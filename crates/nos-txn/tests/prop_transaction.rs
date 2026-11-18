@@ -134,11 +134,11 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
@@ -146,7 +146,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
             .env(VAR_USER, random("u"))
             .env(VAR_PASSWORD, random("mdp"))
             .output(),
-        "lancement du test enfant",
+        "starting the child test",
     );
     let text = format!(
         "{}\n{}",
@@ -155,7 +155,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{text}"
+        "the child test {test} failed:\n{text}"
     );
     None
 }
@@ -217,7 +217,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 /// Data tree of the roots `conf` of a `<data>`.
@@ -233,7 +233,7 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config",
+        "config decoding",
     )
 }
 
@@ -374,14 +374,14 @@ impl Connector for BenchConnector {
         if refused {
             return Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "équipement injoignable (test)".to_owned(),
+                message: "device unreachable (test)".to_owned(),
             });
         }
         match self.by_port.get(&target.port) {
             Some(connector) => connector.open(target, observer).await,
             None => Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "port inconnu du banc".to_owned(),
+                message: "unknown port on the test bench".to_owned(),
             }),
         }
     }
@@ -474,7 +474,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         },
     );
     cfg.config_initial = Some(Arc::new(config_departure()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "lightweight schema");
     cfg.modules = vec![ModuleYang {
         name: MODULE_NAME.to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -500,7 +500,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         cfg.capabilities_additional.push(URI_ROLLBACK.to_owned());
     }
     cfg.behaviors.outages = spec.outages.clone();
-    ok(Simulator::start(cfg).await, "démarrage du simulateur")
+    ok(Simulator::start(cfg).await, "simulator start")
 }
 
 /// A fault at a specific step, only once.
@@ -531,7 +531,7 @@ fn failure_error_rpc(operation: &str, tag: TagError) -> Failure {
         trigger: Trigger::Operation(operation.to_owned()),
         effect: Effect::RpcError {
             tag,
-            message: "refusé pour le test".to_owned(),
+            message: "refused for the test".to_owned(),
         },
         repetition: Repetition::Once,
     }
@@ -595,7 +595,7 @@ impl Bench {
             .with_port(port);
             ok(
                 Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
-                "déclaration de l'équipement",
+                "device declaration",
             );
             devices.push((spec.name.clone(), spec.syncing));
             sims.insert(spec.name.clone(), sim);
@@ -613,8 +613,8 @@ impl Bench {
             }
             let id = ok(DeviceId::new(name), "identifiant");
             let eq = present(
-                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
-                "équipement déclaré",
+                ok(Inventory::on(&store).obtain(&id), "get the device"),
+                "device declared",
             );
             ok(
                 sync_from(
@@ -627,7 +627,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "synchronisation initiale",
+                "initial synchronization",
             );
         }
         for sim in sims.values() {
@@ -635,8 +635,8 @@ impl Bench {
         }
         connector._openings.store(0, Ordering::SeqCst);
         let base = present(
-            ok(store.last_commit(), "dernier commit"),
-            "au moins un commit",
+            ok(store.last_commit(), "last commit"),
+            "at least one commit",
         );
         leak(Bench {
             sims,
@@ -658,7 +658,7 @@ impl Bench {
     fn sim(&self, name: &str) -> &SimulatorHandle {
         match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("simulateur {name} inconnu"),
+            None => panic!("unknown simulator {name}"),
         }
     }
 
@@ -712,8 +712,8 @@ impl Bench {
     /// `threshold`.
     fn _invalid_config(&self, name: &str) -> DataTree {
         let mut tree = self.copy(name).tree.clone();
-        let path = ok(DataPath::parse("/nos-wp216t:sonde"), "chemin de la sonde");
-        ok(tree.create(&path), "création de la sonde");
+        let path = ok(DataPath::parse("/nos-wp216t:sonde"), "probe path");
+        ok(tree.create(&path), "probe creation");
         tree
     }
 
@@ -725,7 +725,7 @@ impl Bench {
         present(
             ok(
                 self.store.read_config(&self.id(name), &self.schema),
-                "lire la copie",
+                "read the copy",
             ),
             "copie",
         )
@@ -741,7 +741,7 @@ impl Bench {
     }
 
     fn _last_commit(&self) -> Option<CommitNumber> {
-        ok(self.store.last_commit(), "dernier commit")
+        ok(self.store.last_commit(), "last commit")
     }
 
     fn log(&self) -> Vec<CommitSummary> {
@@ -841,9 +841,9 @@ impl Bench {
         match self.connector.by_port.get(&target.port) {
             Some(connector) => ok(
                 connector.open(&target, None).await,
-                "ouverture d'une session de test",
+                "opening a test session",
             ),
-            None => panic!("port inconnu"),
+            None => panic!("unknown port"),
         }
     }
 
@@ -1028,12 +1028,12 @@ fn _verify_undone(name: &str, ops: &[String]) {
     if let Some(i) = position("commit-confirme") {
         assert!(
             ops.iter().skip(i).any(|o| o == "cancel-commit:persist-id"),
-            "{name} : commit confirmé sans cancel-commit après lui : {ops:?}"
+            "{name} : commit confirmed without cancel-commit after it: {ops:?}"
         );
     } else if let Some(i) = position("edit-config:candidate") {
         assert!(
             ops.iter().skip(i).any(|o| o == "discard-changes"),
-            "{name} : édition de candidate sans discard-changes après elle : {ops:?}"
+            "{name} : candidate edit without discard-changes after it: {ops:?}"
         );
     }
     assert!(
@@ -1042,7 +1042,7 @@ fn _verify_undone(name: &str, ops: &[String]) {
             "unlock:candidate",
             "close-session"
         ])),
-        "{name} : les verrous ne sont pas rendus à la fin : {ops:?}"
+        "{name} : locks not released at the end: {ops:?}"
     );
 }
 
@@ -1116,7 +1116,7 @@ impl Bench {
     fn unfinished(&self) -> Vec<UnfinishedTransaction> {
         ok(
             multiple_unfinished_transactions(&self.store),
-            "transactions inachevées",
+            "unfinished transactions",
         )
     }
 
@@ -1168,10 +1168,10 @@ fn _assert_ends_unchanged(bench: &Bench, id: IdTransaction, names: &[&str]) {
             ends.iter().any(|m| matches!(m,
                 _Brand::DeviceFailure { device, effect, .. }
                     if device == name && effect == "inchange")),
-            "{name} : fin « échec (effet inchange) » absente : {ends:?}"
+            "{name} : end 'failure (no effect)' missing: {ends:?}"
         );
     }
-    assert!(bench.unfinished().is_empty(), "plus rien à résoudre");
+    assert!(bench.unfinished().is_empty(), "nothing left to resolve");
 }
 
 /// Final state of a transaction that failed cleanly: all devices and all copies
@@ -1180,16 +1180,16 @@ fn _assert_all_to_copy(bench: &Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name} : l'équipement n'est pas revenu à sa config de départ"
+            "{name} : the device did not return to its starting config"
         );
         assert!(
             bench.copy(name).tree == bench.departure(),
-            "{name} : la copie a changé"
+            "{name} : the copy changed"
         );
     }
     assert!(
         bench.commits_config().is_empty(),
-        "aucun commit de configuration attendu : {:?}",
+        "no configuration commit expected: {:?}",
         bench.commits_config()
     );
 }
@@ -1198,7 +1198,7 @@ fn _assert_all_to_copy(bench: &Bench, names: &[&str]) {
 fn _device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
         TxnError::DeviceFailure { device, step, .. } => (device, step.as_str()),
-        other => panic!("EchecEquipement attendue, obtenu {other:?}"),
+        other => panic!("Expected EchecEquipement, got {other:?}"),
     }
 }
 
@@ -1206,7 +1206,7 @@ fn _device_failure(e: &TxnError) -> (&DeviceId, &str) {
 fn _failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
+        Ok(report) => panic!("a failure was expected, received {report:?}"),
     }
 }
 
@@ -1214,14 +1214,14 @@ fn _failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
 fn _succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
-        Err(e) => panic!("un succès était attendu, reçu {e:?}"),
+        Err(e) => panic!("a success was expected, received {e:?}"),
     }
 }
 
 fn _version_of(report: &TransactionReport) -> CommitNumber {
     match &report.outcome {
         TransactionResult::WasApplied { version } => *version,
-        other => panic!("Appliquee attendue, obtenu {other:?}"),
+        other => panic!("Appliquee expected, got {other:?}"),
     }
 }
 
@@ -1386,7 +1386,7 @@ async fn launch_concurrent(
             }
             let mut outputs = Vec::new();
             while let Some(end) = set_tasks.join_next().await {
-                outputs.push(ok(end, "tâche de transaction"));
+                outputs.push(ok(end, "transaction task"));
             }
             outputs
         })
@@ -1416,15 +1416,15 @@ fn verify_concurrent(
         match outcome {
             Ok(report) => match &report.outcome {
                 TransactionResult::WasApplied { version } => success.push((k, *version)),
-                other => return Err(format!("transaction {k} : résultat inattendu {other:?}")),
+                other => return Err(format!("transaction {k}: unexpected result {other:?}")),
             },
             Err(TxnError::TransactionConflict { .. } | TxnError::LockNotObtained { .. }) => {}
-            Err(other) => return Err(format!("transaction {k} : échec impropre {other:?}")),
+            Err(other) => return Err(format!("transaction {k}: improper failure {other:?}")),
         }
     }
     if commits.len() != success.len() {
         return Err(format!(
-            "{} commit(s) de config pour {} succès",
+            "{} config commit(s) for {} successes",
             commits.len(),
             success.len()
         ));
@@ -1443,7 +1443,7 @@ fn verify_concurrent(
         expected_all.sort();
         if touches != expected_all {
             return Err(format!(
-                "transaction {k} : le commit touche {touches:?}, attendu {expected_all:?}"
+                "transaction {k}: the commit touches {touches:?}, expected {expected_all:?}"
             ));
         }
     }
@@ -1459,17 +1459,17 @@ fn verify_concurrent(
             None => bench.departure(),
         };
         if bench.running(name) != expected_value {
-            return Err(format!("{name} : config de l'équipement mélangée"));
+            return Err(format!("{name} : device config mixed up"));
         }
         if bench.copy(name).tree != expected_value {
-            return Err(format!("{name} : la copie diffère de l'équipement"));
+            return Err(format!("{name} : the copy differs from the device"));
         }
     }
     if !bench.locks.state().is_empty() {
-        return Err("verrous fins non rendus".to_owned());
+        return Err("fine-grained locks not released".to_owned());
     }
     if !bench.unfinished().is_empty() {
-        return Err("une transaction reste à résoudre".to_owned());
+        return Err("a transaction remains to be resolved".to_owned());
     }
     Ok(())
 }
@@ -1590,60 +1590,59 @@ fn verify_all_or_nothing(issue: &Issue, choice: usize) -> Result<(), String> {
     match &issue.outcome {
         Ok(_) => {
             if commits.len() != 1 {
-                return Err(format!(
-                    "{} commit(s) de config au lieu d'un",
-                    commits.len()
-                ));
+                return Err(format!("{} config commit(s) instead of one", commits.len()));
             }
             for name in &issue.names {
                 let desired = bench.tree(&config_of(&format!("nouvelle-{name}")));
                 if bench.running(name) != desired {
-                    return Err(format!("{name} : pas la config voulue"));
+                    return Err(format!("{name} : not the desired config"));
                 }
                 if bench.copy(name).tree != desired {
-                    return Err(format!("{name} : la copie n'est pas la config voulue"));
+                    return Err(format!("{name} : the copy is not the desired config"));
                 }
             }
             let touches = commits.first().map(|c| names_of(&c.devices));
             let mut touches = touches.unwrap_or_default();
             touches.sort();
             if touches != issue.names {
-                return Err(format!("le commit touche {touches:?}"));
+                return Err(format!("the commit touches {touches:?}"));
             }
             Ok(())
         }
         Err(TxnError::IncompleteAbandon { devices, .. }) => {
             if choice % 12 != 11 {
                 return Err(
-                    "AbandonIncomplet alors que la reprise de connexion était possible".to_owned(),
+                    "AbandonIncomplet although connection resumption was possible".to_owned(),
                 );
             }
             let list = names_of(devices);
             if !list.contains(&issue.targeted) {
-                return Err(format!("AbandonIncomplet ne liste pas {}", issue.targeted));
+                return Err(format!("AbandonIncomplet does not list {}", issue.targeted));
             }
             if !commits.is_empty() {
-                return Err("commit de config malgré l'abandon".to_owned());
+                return Err("config commit despite abandonment".to_owned());
             }
             for name in issue.names.iter().filter(|n| !list.contains(n)) {
                 if bench.running(name) != bench.departure()
                     || bench.copy(name).tree != bench.departure()
                 {
-                    return Err(format!("{name} : non listé mais pas revenu à la copie"));
+                    return Err(format!(
+                        "{name} : not listed but did not return to the copy"
+                    ));
                 }
             }
             Ok(())
         }
         Err(_) => {
             if !commits.is_empty() {
-                return Err("commit de config malgré l'échec".to_owned());
+                return Err("config commit despite failure".to_owned());
             }
             for name in &issue.names {
                 if bench.running(name) != bench.departure() {
-                    return Err(format!("{name} : pas revenu à sa config de départ"));
+                    return Err(format!("{name} : did not return to its starting config"));
                 }
                 if bench.copy(name).tree != bench.departure() {
-                    return Err(format!("{name} : la copie a changé"));
+                    return Err(format!("{name} : the copy changed"));
                 }
             }
             Ok(())
@@ -1656,7 +1655,7 @@ fn do_block<F: std::future::Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build(),
-        "moteur tokio",
+        "tokio engine",
     )
     .block_on(future)
 }
@@ -1675,7 +1674,7 @@ fn setting() -> ProptestConfig {
 // ---------------------------------------------------------------------------------------
 
 /// Possible descriptions (some equal to the starting config: empty plan for the device).
-const DESCRIPTIONS: [&str; 4] = ["ancienne", "fibre-1", "lien principal", "secours"];
+const DESCRIPTIONS: [&str; 4] = ["ancienne", "fibre-1", "main link", "secours"];
 const MTUS: [u32; 3] = [1500, 1400, 9000];
 
 /// Generated desired config: description and MTU of `eth0` (the description of `eth1` does not change).
@@ -1755,26 +1754,28 @@ fn prop_plan_equal_to_what_is_sent() {
                 }
                 for (name, desired) in &requested {
                     let Some(pe) = plan.plan_of(&bench.id(name)) else {
-                        return Err(format!("{name} : absent du plan"));
+                        return Err(format!("{name} : missing from the plan"));
                     };
                     if pe.plan.is_empty() {
                         // removed from preparation: no message
                         if !ops_of(bench.sim(name)).is_empty() {
-                            return Err(format!("{name} : message reçu malgré un plan vide"));
+                            return Err(format!("{name} : message received despite an empty plan"));
                         }
                     } else {
                         let Some(edit) = bytes_of(bench.sim(name), "edit-config:candidate") else {
-                            return Err(format!("{name} : aucun edit-config"));
+                            return Err(format!("{name} : no edit-config"));
                         };
                         if !contains_bytes(&edit, pe.plan.native()) {
-                            return Err(format!("{name} : edit-config différent du natif du plan"));
+                            return Err(format!(
+                                "{name} : edit-config differs from the plan's native"
+                            ));
                         }
                     }
                     if bench.running(name) != bench.tree(desired) {
-                        return Err(format!("{name} : la config relue n'est pas celle du plan"));
+                        return Err(format!("{name} : the reread config is not the plan's"));
                     }
                     if bench.copy(name).tree != bench.running(name) {
-                        return Err(format!("{name} : copie différente de la relecture"));
+                        return Err(format!("{name} : copy differs from the reread"));
                     }
                 }
                 Ok(())
@@ -1832,8 +1833,8 @@ fn prop_disjoint_devices_never_block() {
             let sluggish = bench.transaction(&refs(&va));
             let fast = bench.transaction(&refs(&vb));
             let options = bench.options();
-            let plan_slow = ok(sluggish.schedule(&bench.ctx(), &options), "plan lent");
-            let plan_fast = ok(fast.schedule(&bench.ctx(), &options), "plan rapide");
+            let plan_slow = ok(sluggish.schedule(&bench.ctx(), &options), "slow plan");
+            let plan_fast = ok(fast.schedule(&bench.ctx(), &options), "fast plan");
             let local = tokio::task::LocalSet::new();
             local
                 .run_until(async move {
@@ -1851,11 +1852,12 @@ fn prop_disjoint_devices_never_block() {
                     .await;
                     let verdict = match end {
                         Err(_) => {
-                            Err("la transaction disjointe attend la transaction lente".to_owned())
+                            Err("the disjoint transaction waits for the slow transaction"
+                                .to_owned())
                         }
-                        Ok(Err(e)) => Err(format!("la transaction disjointe a échoué : {e:?}")),
+                        Ok(Err(e)) => Err(format!("the disjoint transaction failed: {e:?}")),
                         Ok(Ok(_)) if task.is_finished() => {
-                            Err("la transaction lente aurait dû rester bloquée".to_owned())
+                            Err("the slow transaction should have stayed blocked".to_owned())
                         }
                         Ok(Ok(_)) => Ok(()),
                     };
@@ -1903,7 +1905,7 @@ fn prop_locks_always_released() {
         let issue = do_block(execute_default(ids.clone(), n, choice, k));
         prop_assert!(
             issue.bench.locks.state().is_empty(),
-            "verrous fins non rendus : {:?}",
+            "fine-grained locks not released: {:?}",
             issue.bench.locks.state()
         );
         Ok(())
@@ -1947,13 +1949,13 @@ fn prop_plan_order_deterministic() {
                 let t2 = build(&order);
                 let (Ok(p1), Ok(p2)) = (t1.schedule(&ctx, &options), t2.schedule(&ctx, &options))
                 else {
-                    return Err("planification impossible".to_owned());
+                    return Err("scheduling impossible".to_owned());
                 };
                 if p1.fingerprint != p2.fingerprint {
-                    return Err("l'empreinte dépend de l'ordre d'appel".to_owned());
+                    return Err("the fingerprint depends on call order".to_owned());
                 }
                 if p1.display() != p2.display() {
-                    return Err("le plan affiché dépend de l'ordre d'appel".to_owned());
+                    return Err("the displayed plan depends on the call order".to_owned());
                 }
                 let noms1: Vec<&str> = p1
                     .devices
@@ -1968,7 +1970,7 @@ fn prop_plan_order_deterministic() {
                 let mut sorted_entries = noms1.clone();
                 sorted_entries.sort();
                 if noms1 != sorted_entries || noms1 != noms2 {
-                    return Err(format!("plans non triés par nom : {noms1:?} / {noms2:?}"));
+                    return Err(format!("plans not sorted by name: {noms1:?} / {noms2:?}"));
                 }
                 if p1.is_empty() {
                     return Ok(());
@@ -1992,7 +1994,7 @@ fn prop_plan_order_deterministic() {
                     .collect();
                 if seen_items != expected_all {
                     return Err(format!(
-                        "ordre du rapport : {seen_items:?}, attendu {expected_all:?}"
+                        "report order: {seen_items:?}, expected {expected_all:?}"
                     ));
                 }
                 Ok(())
@@ -2022,13 +2024,13 @@ fn prop_markers_resolved_after_any_outcome_without_abrupt_stop() {
                 prop_assert_eq!(
                     remaining_entries,
                     expected_all,
-                    "exactement les équipements de l'erreur"
+                    "exactly the equipment of the error"
                 );
             }
             _ => {
                 prop_assert!(
                     remaining_entries.is_empty(),
-                    "rien à résoudre : {remaining_entries:?}"
+                    "nothing to resolve: {remaining_entries:?}"
                 );
             }
         }

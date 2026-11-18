@@ -51,7 +51,7 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
 fn error<T: std::fmt::Debug, E>(r: Result<T, E>, what: &str) -> E {
     match r {
         Err(e) => e,
-        Ok(v) => panic!("{what} : succès inattendu ({v:?})"),
+        Ok(v) => panic!("{what}: unexpected success ({v:?})"),
     }
 }
 
@@ -62,12 +62,12 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(T_STORE, FormatSource::Yang),
             "module de test",
         );
-        Arc::new(succeeded(b.compile(), "compilation du module de test"))
+        Arc::new(succeeded(b.compile(), "test module compilation"))
     }))
 }
 
 fn id(text: &str) -> DeviceId {
-    succeeded(DeviceId::new(text), "identifiant d'équipement")
+    succeeded(DeviceId::new(text), "equipment identifier")
 }
 
 fn tree(host: &str) -> DataTree {
@@ -80,7 +80,7 @@ fn tree(host: &str) -> DataTree {
 fn commit(changes: Vec<DeviceChange>) -> NewCommit {
     NewCommit {
         author: "alice".to_owned(),
-        message: "test annexe".to_owned(),
+        message: "annex test".to_owned(),
         timestamp: Timestamp(1_000),
         changes,
     }
@@ -127,11 +127,11 @@ fn write(m: &Store, changes: Vec<DeviceChange>) -> CommitNumber {
 }
 
 fn store() -> Store {
-    succeeded(Store::in_memory(), "magasin en mémoire")
+    succeeded(Store::in_memory(), "in-memory store")
 }
 
 fn read(m: &Store, key: &str) -> Option<Vec<u8>> {
-    succeeded(m.read_annex(key), "lecture de l'annexe")
+    succeeded(m.read_annex(key), "reading the annex")
 }
 
 fn is_key_invalid(e: &StorageError) -> bool {
@@ -152,7 +152,7 @@ impl Folder {
             .unwrap_or(0);
         let path =
             std::env::temp_dir().join(format!("nos-store-annexe-{}-{n}-{t}", std::process::id()));
-        succeeded(std::fs::create_dir_all(&path), "dossier temporaire");
+        succeeded(std::fs::create_dir_all(&path), "temporary folder");
         Folder(path)
     }
 }
@@ -333,7 +333,7 @@ fn annex_atomic_if_next_change_fails() {
                 difference: succeeded(diff(&empty, &tree("x")), "différence"),
             },
         ])),
-        "commit refusé",
+        "commit refused",
     );
     assert!(matches!(e, StorageError::BaseObsolete { .. }), "{e:?}");
     assert_eq!(read(&m, "k"), None);
@@ -378,9 +378,9 @@ fn annex_multiple_in_commit_order_preserved() {
 #[test]
 fn annex_write_transaction_abandoned_writes_nothing() {
     let m = store();
-    let mut tx = succeeded(m.writing(), "transaction d'écriture");
+    let mut tx = succeeded(m.writing(), "write transaction");
     succeeded(tx.add(annex("k", b"v")), "ajout");
-    let e = error(tx.add(annex("", b"v")), "clé vide");
+    let e = error(tx.add(annex("", b"v")), "empty key");
     assert!(is_key_invalid(&e), "{e:?}");
     tx.abandon();
     assert_eq!(read(&m, "k"), None);
@@ -396,7 +396,7 @@ fn annex_write_transaction_abandoned_writes_nothing() {
 fn annex_key_invalid_refused() {
     let m = store();
     for key in ["", "a\0b", "a\nb", "a\tb", "a\u{7f}b", "\r"] {
-        let e = error(validate_annex_key(key), "clé invalide");
+        let e = error(validate_annex_key(key), "invalid key");
         assert!(is_key_invalid(&e), "{key:?} : {e:?}");
         let e = error(m.validate_commit(commit(vec![annex(key, b"v")])), "commit");
         assert!(is_key_invalid(&e), "{key:?} : {e:?}");
@@ -429,11 +429,11 @@ fn annex_key_length_limits() {
     assert_eq!(ANNEX_KEY_MAX_LENGTH, 4096);
     let m = store();
     let limit = "a".repeat(4096);
-    succeeded(validate_annex_key(&limit), "4096 octets");
+    succeeded(validate_annex_key(&limit), "4096 bytes");
     write(&m, vec![annex(&limit, b"v")]);
     assert_eq!(read(&m, &limit), Some(b"v".to_vec()));
     let too_much = "a".repeat(4097);
-    let e = error(validate_annex_key(&too_much), "4097 octets");
+    let e = error(validate_annex_key(&too_much), "4097 bytes");
     assert!(is_key_invalid(&e), "{e:?}");
     let e = error(
         m.validate_commit(commit(vec![annex(&too_much, b"v")])),
@@ -488,7 +488,7 @@ fn annex_commit_number_of_last_write() {
     assert_eq!(succeeded(m.commit_number_annex("k"), "inchangée"), Some(n1));
     let n3 = write(&m, vec![annex("k", b"v")]);
     assert_eq!(
-        succeeded(m.commit_number_annex("k"), "réécrite à l'identique"),
+        succeeded(m.commit_number_annex("k"), "rewritten identically"),
         Some(n3)
     );
     write(&m, vec![removal("k")]);
@@ -528,7 +528,7 @@ fn annex_persists_after_reopening() {
         write(&m, initial_values("pe1", "pe1"))
     };
     let n2 = {
-        let m = succeeded(Store::open(&path, StoreOptions::default()), "réouverture 1");
+        let m = succeeded(Store::open(&path, StoreOptions::default()), "reopening 1");
         assert_eq!(read(&m, "k"), None);
         assert!(succeeded(m.annex_keys(""), "clés").is_empty());
         let mut changes = vec![annex("k", b"durable")];
@@ -538,7 +538,7 @@ fn annex_persists_after_reopening() {
         });
         write(&m, changes)
     };
-    let m = succeeded(Store::open(&path, StoreOptions::default()), "réouverture 2");
+    let m = succeeded(Store::open(&path, StoreOptions::default()), "reopening 2");
     assert_eq!(read(&m, "k"), Some(b"durable".to_vec()));
     assert_eq!(succeeded(m.commit_number_annex("k"), "numéro"), Some(n2));
     let config = succeeded(m.read_config(&id("pe1"), &ctx()), "config");
@@ -577,7 +577,7 @@ fn annex_visible_in_commit_detail() {
     let schemas = ctx();
     // the details and the journal remain readable and do not count the annex among the devices
     let detail = succeeded(m.detail_commit(n, &schemas), "détail");
-    let detail = detail.unwrap_or_else(|| panic!("détail absent"));
+    let detail = detail.unwrap_or_else(|| panic!("detail missing"));
     assert_eq!(detail.changes.len(), 2);
     assert_eq!(detail.summary.devices, vec![id("pe1")]);
     let log = succeeded(m.log(&LogFilter::default()), "journal");
@@ -604,13 +604,13 @@ fn annex_log_round_trip_and_bytes_j1() {
     let e = entry_j1();
     // (a) without annex: exactly the J1 bytes
     let j1 = bytes_j1();
-    assert_eq!(succeeded(encode_entry(&e), "encodage J1"), j1);
+    assert_eq!(succeeded(encode_entry(&e), "J1 encoding"), j1);
     assert_eq!(
-        succeeded(encode_entry_with_annexes(&e, &[]), "sans annexe"),
+        succeeded(encode_entry_with_annexes(&e, &[]), "without annex"),
         j1
     );
     let (reread_entry, annexes) =
-        succeeded(decode_entry_with_annexes(&j1, &schemas), "décodage J1");
+        succeeded(decode_entry_with_annexes(&j1, &schemas), "J1 decoding");
     assert_eq!(reread_entry, e);
     assert!(annexes.is_empty());
     // (b) with annexes: exact round trip, stable bytes
@@ -619,10 +619,10 @@ fn annex_log_round_trip_and_bytes_j1() {
         stored("b", None),
         stored("a", Some(&[])),
     ];
-    let bytes = succeeded(encode_entry_with_annexes(&e, &list), "avec annexes");
+    let bytes = succeeded(encode_entry_with_annexes(&e, &list), "with annexes");
     assert_ne!(bytes, j1);
     assert_eq!(
-        succeeded(encode_entry_with_annexes(&e, &list), "deuxième encodage"),
+        succeeded(encode_entry_with_annexes(&e, &list), "second encoding"),
         bytes
     );
     let (reread_entry, annexes) =
@@ -630,7 +630,7 @@ fn annex_log_round_trip_and_bytes_j1() {
     assert_eq!(reread_entry, e);
     assert_eq!(annexes, list);
     // a J1 reader rejects an entry with an annex
-    let denial = error(decode_entry(&bytes, &schemas), "lecteur de J1");
+    let denial = error(decode_entry(&bytes, &schemas), "J1 reader");
     assert!(
         matches!(denial, StorageError::Corrupted { .. }),
         "{denial:?}"
@@ -670,9 +670,9 @@ fn annex_reconstruction_from_log() {
             assert_eq!(
                 state.annexes().get(key).cloned(),
                 read(&m, key),
-                "clé {key} après l'entrée {n}"
+                "key {key} after entry {n}"
             );
         }
     }
-    succeeded(m.rebuild_from_log(&schemas), "reconstruction complète");
+    succeeded(m.rebuild_from_log(&schemas), "full reconstruction");
 }

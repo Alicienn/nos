@@ -405,7 +405,7 @@ impl DetectorSettings {
             || self.signaled_max_bytes > self.detector_max_bytes;
         if invalid {
             return Err(DriftError::InvalidSettings {
-                reason: "durée ou budget hors des limites J7".to_owned(),
+                reason: "duration or budget outside J7 limits".to_owned(),
             });
         }
         let max_nanos = i64::MAX as u128;
@@ -417,7 +417,7 @@ impl DetectorSettings {
         ] {
             if duration.as_nanos() > max_nanos {
                 return Err(DriftError::InvalidSettings {
-                    reason: "échéance non représentable".to_owned(),
+                    reason: "deadline not representable".to_owned(),
                 });
             }
         }
@@ -520,7 +520,7 @@ impl DirectDriftDetector {
         }
         if self.devices.len() >= self.settings.max_devices {
             return Err(DriftError::LimitReached {
-                what: "équipements suivis".to_owned(),
+                what: "tracked devices".to_owned(),
                 limit: self.settings.max_devices,
             });
         }
@@ -528,7 +528,7 @@ impl DirectDriftDetector {
         let next_deadline = match source {
             ChangeSource::Poll { period } => {
                 add_duration(zero, period).ok_or_else(|| DriftError::InvalidSettings {
-                    reason: "première échéance de sondage non représentable".to_owned(),
+                    reason: "first poll deadline not representable".to_owned(),
                 })?
             }
             _ => zero,
@@ -775,11 +775,11 @@ impl DirectDriftDetector {
             .remove(&transaction)
             .ok_or_else(|| DriftError::InvalidData {
                 device: device.clone(),
-                reason: "fin de transaction inconnue".to_owned(),
+                reason: "unknown transaction end".to_owned(),
             })?;
         let deadline = add_duration(now, self.settings.grace_window).ok_or_else(|| {
             DriftError::InvalidSettings {
-                reason: "échéance de grâce non représentable".to_owned(),
+                reason: "grace deadline not representable".to_owned(),
             }
         })?;
         let state = self
@@ -926,7 +926,7 @@ impl DirectDriftDetector {
         } else {
             let deadline = add_duration(received, self.settings.damping).ok_or_else(|| {
                 DriftError::InvalidSettings {
-                    reason: "échéance d'amortissement non représentable".to_owned(),
+                    reason: "amortization deadline not representable".to_owned(),
                 }
             })?;
             let cost = change_cost(&change.path, &change.value)
@@ -982,7 +982,7 @@ impl DirectDriftDetector {
             }
             self.guarded_bytes = self.recalculate_bytes();
             return Err(DriftError::LimitReached {
-                what: "changements en attente".to_owned(),
+                what: "pending changes".to_owned(),
                 limit: self.settings.detector_max_bytes,
             });
         }
@@ -1121,7 +1121,7 @@ mod tests {
                 .lock()
                 .map_err(|_| DriftError::ReadConfiguration {
                     device: device.clone(),
-                    reason: "verrou de test empoisonné".to_owned(),
+                    reason: "test lock poisoned".to_owned(),
                 })?
                 .get(&(device.clone(), path.clone()))
                 .cloned()
@@ -1144,7 +1144,7 @@ mod tests {
         ) -> Result<(), DriftError> {
             let mut calls = self.0.lock().map_err(|_| DriftError::Application {
                 device: device.clone(),
-                reason: "verrou de test empoisonné".to_owned(),
+                reason: "test lock poisoned".to_owned(),
             })?;
             *calls += 1;
             Ok(())
@@ -1152,12 +1152,12 @@ mod tests {
     }
 
     fn device_test() -> DeviceId {
-        DeviceId::new("unite").unwrap_or_else(|e| panic!("nom de test valide: {e:?}"))
+        DeviceId::new("unite").unwrap_or_else(|e| panic!("valid test name: {e:?}"))
     }
 
     fn test_path(name: &str) -> DataPath {
         DataPath::parse(&format!("/test:interfaces/interface[nom='eth0']/{name}"))
-            .unwrap_or_else(|e| panic!("chemin de test valide: {e:?}"))
+            .unwrap_or_else(|e| panic!("valid test path: {e:?}"))
     }
 
     fn date_test(ms: i64) -> DateTime {
@@ -1301,7 +1301,7 @@ mod tests {
         ));
         assert!(matches!(
             detector.start(
-                DeviceId::new("second").unwrap_or_else(|e| panic!("id valide: {e:?}")),
+                DeviceId::new("second").unwrap_or_else(|e| panic!("valid id: {e:?}")),
                 ChangeSource::GnmiOnChange
             ),
             Err(DriftError::LimitReached { .. })
@@ -1341,7 +1341,7 @@ mod tests {
                     device: device.clone(),
                     received: date_test(200),
                     content: ChangeContent::LostSource {
-                        reason: "flux terminé".to_owned(),
+                        reason: "stream finished".to_owned(),
                     },
                 })
                 .is_ok()

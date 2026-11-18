@@ -73,9 +73,9 @@ fn rpc_no_operation_pending(error: &nos_connect::errors::ConnectionError) -> boo
     errors.iter().any(|rpc| {
         rpc.message.as_deref().is_some_and(|message| {
             let message = message.to_ascii_lowercase();
-            message.contains("aucune opération en attente")
-                || message.contains("aucun commit confirmé n'est en attente")
-                || message.contains("persist-id fourni sans confirmation en attente")
+            message.contains("no operation pending")
+                || message.contains("no confirmed commit is pending")
+                || message.contains("persist-id given without a pending confirmation")
                 || message.contains("no confirmed commit pending")
                 || message.contains("no confirmed commit in progress")
         })
@@ -169,7 +169,7 @@ impl Drop for TransactionInterruptionGuard {
                 transaction_id = %self.id,
                 equipements = self.devices.len(),
                 effet = "incertain",
-                "transaction interrompue avant sa clôture"
+                "transaction interrupted before its close"
             );
         }
     }
@@ -357,7 +357,7 @@ impl TransactionSettings {
             if value < min || value > max {
                 return Err(TxnError::InvalidSettings {
                     field: field.to_owned(),
-                    reason: format!("doit être entre {min:?} et {max:?}"),
+                    reason: format!("must be between {min:?} and {max:?}"),
                 });
             }
         }
@@ -366,13 +366,13 @@ impl TransactionSettings {
         {
             return Err(TxnError::InvalidSettings {
                 field: "delai_verrou".to_owned(),
-                reason: "doit être entre 1 ms et 24 h".to_owned(),
+                reason: "must be between 1 ms and 24 h".to_owned(),
             });
         }
         if !(1..=1024).contains(&self.parallelism) {
             return Err(TxnError::InvalidSettings {
                 field: "parallelisme".to_owned(),
-                reason: "doit être entre 1 et 1024".to_owned(),
+                reason: "must be between 1 and 1024".to_owned(),
             });
         }
         if self.decision_timeout
@@ -383,7 +383,7 @@ impl TransactionSettings {
         {
             return Err(TxnError::InvalidSettings {
                 field: "delai_decision".to_owned(),
-                reason: "doit couvrir deux préparations et une étape de décision".to_owned(),
+                reason: "must cover two preparations and one decision step".to_owned(),
             });
         }
         Ok(())
@@ -532,7 +532,7 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
             if self.audit.is_none() {
                 return Err(TxnError::Audit(Box::new(
                     nos_store::errors::AuditError::InvalidFormat {
-                        reason: "journal requis pour appliquer des règles de sécurité".to_owned(),
+                        reason: "journal required to apply security rules".to_owned(),
                     },
                 )));
             }
@@ -688,7 +688,7 @@ impl fmt::Display for TransactionStep {
                 timeout,
                 with_persist,
             } => format!(
-                "commit confirmé {} s{}",
+                "confirmed commit {} s{}",
                 timeout.as_secs(),
                 if *with_persist { " (persist)" } else { "" }
             ),
@@ -702,7 +702,7 @@ impl fmt::Display for TransactionStep {
             Self::Cancel { with_persist: true } => "cancel-commit persist-id".to_owned(),
             Self::Cancel {
                 with_persist: false,
-            } => "fermer la session".to_owned(),
+            } => "close the session".to_owned(),
             Self::Abandon => "discard-changes".to_owned(),
             Self::Restore => "edit-config plan inverse".to_owned(),
         };
@@ -850,8 +850,8 @@ impl DevicePlan {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        if let Some(line) = text.lines().find(|l| l.starts_with("étapes :")) {
-            text = text.replacen(line, &format!("étapes : {steps}"), 1);
+        if let Some(line) = text.lines().find(|l| l.starts_with("steps:")) {
+            text = text.replacen(line, &format!("steps: {steps}"), 1);
         }
         text
     }
@@ -967,7 +967,7 @@ impl PlanTransaction {
     /// ```
     pub fn display(&self) -> String {
         let mut s = format!(
-            "transaction : {} équipement(s)\nempreinte : {}\n",
+            "transaction: {} device(s)\nfingerprint: {}\n",
             self.devices.len(),
             self.fingerprint
         );
@@ -1309,7 +1309,7 @@ impl Transaction {
         if options.confirmed.is_some() && !self.annexes.is_empty() {
             return Err(TxnError::InvalidSettings {
                 field: "confirme".to_owned(),
-                reason: "un commit confirmé ne peut pas inclure une annexe".to_owned(),
+                reason: "a confirmed commit cannot include an annex".to_owned(),
             });
         }
         ctx.settings.verify()?;
@@ -1325,7 +1325,7 @@ impl Transaction {
         {
             return Err(TxnError::InvalidToken {
                 transaction: Some(self.id),
-                reason: "format attendu : 1 à 64 caractères ASCII [A-Za-z0-9._-]".to_owned(),
+                reason: "expected format: 1 to 64 ASCII characters [A-Za-z0-9._-]".to_owned(),
             });
         }
         let mut results = Vec::new();
@@ -1409,7 +1409,7 @@ impl Transaction {
                             tracing::warn!(
                                 device = %id,
                                 path = %error.path,
-                                "violation du modèle déjà présente dans la configuration synchronisée, non touchée par la transaction : ignorée"
+                                "model violation already present in the synchronized configuration, not touched by the transaction: ignored"
                             );
                         }
                         !existing
@@ -1689,14 +1689,14 @@ impl Transaction {
             return Err(TxnError::Storage(
                 nos_store::errors::StorageError::InvalidIdentifier {
                     value: String::new(),
-                    reason: "l'auteur ne doit pas être vide".into(),
+                    reason: "the author must not be empty".into(),
                 },
             ));
         }
         if plan.id != self.id {
             return Err(TxnError::InvalidIdentifier {
                 text: plan.id.to_string(),
-                reason: "le plan ne correspond pas à la transaction".into(),
+                reason: "the plan does not match the transaction".into(),
             });
         }
         ctx.verify_rules(&plan)?;
@@ -2352,7 +2352,7 @@ impl Transaction {
                     .ok_or_else(|| TxnError::UnverifiedApplication {
                         device: pe.plan.device.clone(),
                         source: Box::new(nos_devices::errors::DeviceError::InventoryInvalid {
-                            reason: "relecture absente".into(),
+                            reason: "reread absent".into(),
                         }),
                     })?;
             let d = diff(&copy.tree, reread_entry).map_err(TxnError::Data)?;
@@ -2583,7 +2583,7 @@ pub fn device_failure_message(
     effect: EffectOnDevice,
 ) -> String {
     format!(
-        "transaction {id} : équipement {device} : échec (effet {})",
+        "transaction {id}: device {device}: failure (effect {})",
         effect.label()
     )
 }
@@ -2599,7 +2599,7 @@ pub fn device_failure_message(
 /// ```
 pub fn closure_device_message(id: IdTransaction, device: &DeviceId, reason: &str) -> String {
     format!(
-        "transaction {id} : équipement {device} : clôture ({})",
+        "transaction {id}: device {device}: closed ({})",
         reason.replace(['\n', '\r'], " ")
     )
 }
@@ -2625,7 +2625,7 @@ pub fn parse_device_message(message: &str) -> Option<DeviceMark> {
         }
     } else {
         let s = kind
-            .strip_prefix("clôture (")
+            .strip_prefix("closure (")
             .and_then(|s| s.strip_suffix(')'))?;
         DeviceBrandKind::Closure {
             reason: s.to_owned(),
@@ -2842,7 +2842,7 @@ pub fn start_target_message(
     target: &PlanFingerprint,
 ) -> String {
     format!(
-        "cible {target}\n{}",
+        "target {target}\n{}",
         start_message(id, device, fingerprint_plan)
     )
 }
@@ -2924,7 +2924,7 @@ pub async fn resume_transactions<C: Connector>(
         }) {
             "expirée".to_owned()
         } else {
-            "reprise : retour à la copie".to_owned()
+            "resume: revert to the copy".to_owned()
         };
         for t in targets {
             let eq = match ctx
@@ -3092,7 +3092,7 @@ pub async fn resume_transactions<C: Connector>(
                     results.push((t.device, IssueResumption::Restored));
                 }
                 Err(TxnError::ManualChangeDetected { device, difference }) => {
-                    reason = "changement manuel détecté".to_owned();
+                    reason = "manual change detected".to_owned();
                     report.manual_changes.push((id, device.clone(), difference));
                     results.push((device, IssueResumption::ToResolve));
                 }
@@ -3164,7 +3164,7 @@ mod tests_resumption_wp217 {
                 id,
                 until: Timestamp(1),
                 token: "mon-jeton-x".to_owned(),
-                devices: vec![DeviceId::new("r1").expect("id valide")],
+                devices: vec![DeviceId::new("r1").expect("valid id")],
                 message: String::new(),
             },
             author: "alice".to_owned(),
@@ -3224,9 +3224,7 @@ mod tests {
                 info: Vec::new(),
             }],
         };
-        assert!(rpc_no_operation_pending(&rpc(
-            "aucune opération en attente"
-        )));
+        assert!(rpc_no_operation_pending(&rpc("no operation pending")));
         assert!(!rpc_no_operation_pending(&rpc("permission denied")));
         assert!(!rpc_no_operation_pending(&ConnectionError::ClosedSession));
     }
@@ -3270,7 +3268,7 @@ mod tests {
         let outcome = read_current_copy_or_keep(
             Err(nos_store::errors::StorageError::Io {
                 path: std::path::PathBuf::from("store"),
-                message: "lecture impossible".into(),
+                message: "read impossible".into(),
             }),
             &mut copy_to,
         );
@@ -3366,7 +3364,7 @@ mod tests {
                     until: Timestamp(u64::MAX),
                     token: "persist-701".into(),
                     devices: vec![dev_wait],
-                    message: "confirmation en attente".into(),
+                    message: "confirmation pending".into(),
                 }),
                 timestamp: Timestamp(2),
                 changes: Vec::new(),
@@ -3534,7 +3532,7 @@ mod tests {
                 TransactionStep::Cancel {
                     with_persist: false,
                 },
-                "fermer la session",
+                "close the session",
             ),
             (TransactionStep::Reread, "get-config running"),
             (
@@ -3574,7 +3572,7 @@ mod tests {
             },
         };
         assert!(format!("{device_plan:?}").contains("PlanEquipement"));
-        assert!(device_plan.display().contains("étapes : aucune"));
+        assert!(device_plan.display().contains("steps: none"));
         let plan_transaction = PlanTransaction {
             id: IdTransaction::from_value(1),
             devices: vec![device_plan],
@@ -3589,14 +3587,14 @@ mod tests {
         assert!(
             plan_transaction
                 .summary()
-                .contains("routeur-test : aucun changement")
+                .contains("router-test: no change")
         );
         assert!(
             plan_transaction
                 .display()
-                .contains("transaction : 1 équipement(s)")
+                .contains("transaction: 1 device(s)")
         );
-        assert!(format!("{plan_transaction:?}").contains("equipements: 1"));
+        assert!(format!("{plan_transaction:?}").contains("equipment: 1"));
 
         let report = TransactionReport {
             id: IdTransaction::from_value(1),
@@ -3664,7 +3662,7 @@ mod tests {
         store
             .validate_commit(NewCommit {
                 author: "alice".into(),
-                message: "initialisation de la copie".into(),
+                message: "copy initialization".into(),
                 timestamp: Timestamp(2),
                 changes: vec![nos_store::engine::DeviceChange::Config {
                     device: device.clone(),
@@ -3833,22 +3831,19 @@ mod tests {
             )
             .unwrap();
         let plan_edition = edition
-            .schedule(
-                &ctx,
-                &OptionsTransaction::new_items("alice", "édition vide"),
-            )
+            .schedule(&ctx, &OptionsTransaction::new_items("alice", "empty edit"))
             .unwrap();
         assert!(plan_edition.is_empty());
 
-        let mut invalid_token = OptionsTransaction::new_items("alice", "jeton invalide");
-        invalid_token.persist = Some("jeton invalide!".into());
+        let mut invalid_token = OptionsTransaction::new_items("alice", "invalid token");
+        invalid_token.persist = Some("invalid token!".into());
         assert!(matches!(
             transaction.schedule(&ctx, &invalid_token),
             Err(TxnError::InvalidToken { .. })
         ));
 
         let mut options_confirmed =
-            OptionsTransaction::new_items("alice", "confirmation non supportée");
+            OptionsTransaction::new_items("alice", "confirmation not supported");
         options_confirmed.confirmed = Some(Duration::from_secs(30));
         assert!(matches!(
             transaction.schedule(&ctx, &options_confirmed),
@@ -3884,7 +3879,7 @@ mod tests {
         let locks = crate::locks::LockManager::new();
         let clock = SystemClock;
         let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
-        let options = OptionsTransaction::new_items("alice", "annexe seule");
+        let options = OptionsTransaction::new_items("alice", "annex only");
         let mut transaction = Transaction::new_value();
         transaction.write_annex("service/a", vec![1, 2, 3]);
 

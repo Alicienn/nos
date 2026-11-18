@@ -83,7 +83,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
+            Err(e) => panic!("expected result, got error {e:?}"),
         }
     }
 }
@@ -92,7 +92,7 @@ impl<T> Expected<T> for Option<T> {
     fn expected(self) -> T {
         match self {
             Some(v) => v,
-            None => panic!("valeur attendue, obtenu None"),
+            None => panic!("value expected, got None"),
         }
     }
 }
@@ -745,7 +745,7 @@ fn q07(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
             for other in &all {
                 prop_assert!(
                     !prefix_strict(&c.path, other),
-                    "{} est un descendant de {}",
+                    "{} is a descendant of {}",
                     other,
                     c.path
                 );
@@ -801,7 +801,7 @@ fn traverse(
     seen_items.insert(n.path.clone());
     let key = parent.is_some_and(|pa| is_key_of(pa, &n.path) && c.on_path(pa));
     let in_place = c.on_path(&n.path) || c.sub_created(&n.path) || key;
-    prop_assert!(in_place, "nœud en trop dans l'édition : {}", n.path);
+    prop_assert!(in_place, "extra node in the edit: {}", n.path);
     if n.value.is_some() && !c.sub_created(&n.path) {
         let deletion = matches!(
             n.operation,
@@ -809,7 +809,7 @@ fn traverse(
         );
         prop_assert!(
             key || c.modifies.contains(&n.path) || (deletion && c.touches.contains(&n.path)),
-            "feuille avec valeur en trop dans l'édition : {}",
+            "leaf with extra value in the edit: {}",
             n.path
         );
     }
@@ -865,7 +865,7 @@ fn q08(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
     for t in &ctx08.touches {
         prop_assert!(
             seen_items.contains(t),
-            "chemin touché absent de l'édition : {}",
+            "touched path missing from the edition: {}",
             t
         );
     }
@@ -929,7 +929,7 @@ fn q10(a: &DataTree, items: &[Item], pos: usize, kind: u8) -> Result<(), TestCas
     }
     let prior = a.clone();
     let outcome = apply_edition(&mut a, &e, DefaultOperation::Merge);
-    prop_assert!(outcome.is_err(), "l'édition invalide a été acceptée");
+    prop_assert!(outcome.is_err(), "the invalid edit was accepted");
     if let Err(err) = outcome {
         prop_assert_eq!(err.netconf_label(), label);
     }

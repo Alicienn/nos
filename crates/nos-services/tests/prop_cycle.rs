@@ -117,7 +117,7 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
             "module de test",
         );
     }
-    Arc::new(ok(builder.compile(), "compilation des modules"))
+    Arc::new(ok(builder.compile(), "compilation of modules"))
 }
 
 fn decoder(schema: &Arc<YangContext>, xml: &str) -> DataTree {
@@ -200,7 +200,7 @@ fn world(network: &Network) -> World {
     let template = ok(Template::parse("vpn", TEMPLATE_VPN), "template");
     ok(
         registry.record("vpn-p1", Implementation::OnlyTemplate(Arc::new(template))),
-        "enregistrement du point",
+        "point recording",
     );
     World {
         cycle: CycleServices::new(Arc::new(registry), schemas),
@@ -373,7 +373,7 @@ proptest! {
         let empty = ServiceMemory::new_value();
         let first_one = ok(
             m.compute(&m.data(&[("v", &p1)]), &departure, &empty, &[create("v")]),
-            "création avec P1",
+            "creation with P1",
         );
         let apres_p1 = with_targets(&departure, &first_one);
         // modify from P1 to P2
@@ -385,7 +385,7 @@ proptest! {
         // create directly with P2
         let directe = ok(
             m.compute(&donnees_p2, &departure, &empty, &[create("v")]),
-            "création avec P2",
+            "creation with P2",
         );
         prop_assert_eq!(
             with_targets(&apres_p1, &modification),
@@ -402,8 +402,8 @@ proptest! {
         let memory = ServiceMemory::new_value();
         let data = m.data(&[("va", &p1), ("vb", &p2)]);
         let operations = [create("vb"), create("va")];
-        let a = ok(m.compute(&data, &departure, &memory, &operations), "premier calcul");
-        let b = ok(m.compute(&data, &departure, &memory, &operations), "second calcul");
+        let a = ok(m.compute(&data, &departure, &memory, &operations), "first computation");
+        let b = ok(m.compute(&data, &departure, &memory, &operations), "second computation");
         prop_assert_eq!(a.operations(), b.operations());
         prop_assert_eq!(a.targets(), b.targets());
         prop_assert!(a.memory_after() == b.memory_after());

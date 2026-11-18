@@ -254,15 +254,13 @@ impl Difference {
                 if is_strict_descendant(&c.path, cs) {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "changement sur un descendant d'un nœud créé ou supprimé"
-                            .to_owned(),
+                        reason: "change on a descendant of a created or deleted node".to_owned(),
                     });
                 }
                 if is_strict_descendant(cs, &c.path) {
                     return Err(DataError::Conflict {
                         path: cs.clone(),
-                        reason: "changement sur un descendant d'un nœud créé ou supprimé"
-                            .to_owned(),
+                        reason: "change on a descendant of a created or deleted node".to_owned(),
                     });
                 }
             }
@@ -294,13 +292,13 @@ impl Difference {
                     if content.path() != c.path {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "le chemin du sous-arbre diffère du changement".to_owned(),
+                            reason: "the subtree path differs from the change".to_owned(),
                         });
                     }
                     if position.is_some() && !schema_node.ordered_by_user() {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "position sur un nœud non ordonné par l'utilisateur".to_owned(),
+                            reason: "position on a node not ordered by user".to_owned(),
                         });
                     }
                 }
@@ -317,13 +315,13 @@ impl Difference {
                     if old.path() != c.path {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "le chemin du sous-arbre diffère du changement".to_owned(),
+                            reason: "the subtree path differs from the change".to_owned(),
                         });
                     }
                     if former_position.is_some() && !schema_node.ordered_by_user() {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "position sur un nœud non ordonné par l'utilisateur".to_owned(),
+                            reason: "position on a node not ordered by user".to_owned(),
                         });
                     }
                 }
@@ -331,8 +329,7 @@ impl Difference {
                     if schema_node.kind() != NodeKind::Leaf {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "ValeurModifiee sur un nœud qui n'est pas une feuille"
-                                .to_owned(),
+                            reason: "ValeurModifiee on a node that is not a leaf".to_owned(),
                         });
                     }
                     if schema_node.is_key() {
@@ -353,7 +350,7 @@ impl Difference {
                     {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "Deplace sur un nœud non ordonné par l'utilisateur".to_owned(),
+                            reason: "Moved to a node not ordered by the user".to_owned(),
                         });
                     }
                     if matches!(prior, Position::First | Position::After(_))
@@ -361,7 +358,7 @@ impl Difference {
                     {
                         return Err(DataError::IncompatibleKind {
                             path: c.path.clone(),
-                            reason: "position Premier ou Apres interdite".to_owned(),
+                            reason: "First or After position forbidden".to_owned(),
                         });
                     }
                 }
@@ -736,16 +733,16 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
             ChangeKind::Deleted { old, .. } => {
                 let _view = tree.obtain(&c.path).ok_or_else(|| DataError::Conflict {
                     path: c.path.clone(),
-                    reason: "le nœud à delete n'existe pas".to_owned(),
+                    reason: "the node to delete does not exist".to_owned(),
                 })?;
                 let sa = tree.sub_tree(&c.path).ok_or_else(|| DataError::Conflict {
                     path: c.path.clone(),
-                    reason: "impossible d'extraire le sous-arbre".to_owned(),
+                    reason: "cannot extract the subtree".to_owned(),
                 })?;
                 if &sa != old {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "le sous-arbre actuel diffère de l'état attendu".to_owned(),
+                        reason: "the current subtree differs from the expected state".to_owned(),
                     });
                 }
             }
@@ -753,7 +750,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 if tree.obtain(&c.path).is_some() {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "le nœud à créer existe déjà".to_owned(),
+                        reason: "the node to create already exists".to_owned(),
                     });
                 }
                 if let Some(Position::Before(pred) | Position::After(pred)) = position
@@ -775,7 +772,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
             ChangeKind::ModifiedValue { prior, .. } => {
                 let view = tree.obtain(&c.path).ok_or_else(|| DataError::Conflict {
                     path: c.path.clone(),
-                    reason: "la feuille à modifier n'existe pas".to_owned(),
+                    reason: "the leaf to modify does not exist".to_owned(),
                 })?;
                 if view.schema().is_key() {
                     return Err(DataError::ImmutableKey {
@@ -788,7 +785,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "la valeur actuelle diffère de la valeur attendue".to_owned(),
+                        reason: "the current value differs from the expected value".to_owned(),
                     });
                 }
             }
@@ -796,7 +793,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 if tree.obtain(&c.path).is_none() {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "l'entrée à déplacer n'existe pas".to_owned(),
+                        reason: "the entry to move does not exist".to_owned(),
                     });
                 }
                 if let Position::Before(pred) | Position::After(pred) = after
@@ -937,8 +934,9 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
             {
                 return Err(DataError::Conflict {
                     path: c.path.clone(),
-                    reason: "l'entrée de référence pour l'insertion n'existe pas dans l'état final"
-                        .to_owned(),
+                    reason:
+                        "the reference entry for the insertion does not exist in the final state"
+                            .to_owned(),
                 });
             }
         }
@@ -2130,7 +2128,7 @@ module t-diff {
     fn test_ctx() -> Arc<YangContext> {
         let ctx = ContextBuilder::new()
             .add_module_text(YANG_TEST, FormatSource::Yang)
-            .expect("module valide")
+            .expect("valid module")
             .compile()
             .expect("compilation");
         Arc::new(ctx)
@@ -2195,7 +2193,7 @@ module t-donnees {
     fn t_data_ctx() -> Arc<YangContext> {
         let ctx = ContextBuilder::new()
             .add_module_text(T_DATA, FormatSource::Yang)
-            .expect("module valide")
+            .expect("valid module")
             .compile()
             .expect("compilation");
         Arc::new(ctx)
@@ -2379,7 +2377,7 @@ module t-donnees {
                 },
             }],
         )
-        .expect("diff valide");
+        .expect("valid diff");
         assert_eq!(
             diff_ok.summary(),
             DiffSummary {
@@ -2444,7 +2442,7 @@ module t-donnees {
         let t0 = std::time::Instant::now();
         let d = diff(&a, &b).unwrap();
         let duration = t0.elapsed();
-        assert!(duration.as_secs() < 2, "diff a pris {:?}", duration);
+        assert!(duration.as_secs() < 2, "diff took {:?}", duration);
 
         let mut has_copy = a.clone();
         apply(&mut has_copy, &d).unwrap();
@@ -2650,7 +2648,7 @@ module t-donnees {
         let duration = t0.elapsed();
         assert!(
             duration.as_secs() < 5,
-            "appliquer 10k créations a pris {:?}",
+            "applying 10k creations took {:?}",
             duration
         );
         assert_eq!(tree, b);
@@ -2727,14 +2725,14 @@ module t-premier {
     fn t_first_ctx() -> Arc<YangContext> {
         let ctx = ContextBuilder::new()
             .add_module_text(T_FIRST, FormatSource::Yang)
-            .expect("module valide")
+            .expect("valid module")
             .compile()
             .expect("compilation");
         Arc::new(ctx)
     }
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin valide")
+        DataPath::parse(text).expect("valid path")
     }
 
     fn key_id(id: u32) -> Predicate {
@@ -2903,7 +2901,7 @@ module t-premier {
                     assert_eq!(
                         keys_of(&find_plsc(&commons)),
                         expected,
-                        "perm {perm:?}, clés {keys:?}"
+                        "perm {perm:?}, keys {keys:?}"
                     );
                 }
             }
@@ -2945,7 +2943,7 @@ module t-premier {
         let mut c = a.clone();
         apply(&mut c, &d).expect("appliquer");
         assert_eq!(c, b);
-        assert!(duration.as_secs() < 2, "diff a pris {duration:?}");
+        assert!(duration.as_secs() < 2, "diff took {duration:?}");
     }
 
     fn two_crossed_creations(ctx: &Arc<YangContext>) -> Vec<Change> {
@@ -3044,7 +3042,7 @@ module t-premier {
             changes,
         };
         assert!(apply(&mut a, &d).is_err());
-        let view = a.obtain(&mtu).expect("mtu présent");
+        let view = a.obtain(&mtu).expect("mtu present");
         assert_eq!(view.value(), Some(&DataValue::Uint16(1500)));
         assert!(view.is_default());
         assert_eq!(a, copy);
@@ -3065,7 +3063,7 @@ module t-premier {
         b.place(&cur_path("/t-premier:top[id='1']"), Position::Last)
             .expect("placer");
         let d = diff(&a, &b).expect("diff");
-        apply(&mut a, &d).expect("appliquer au premier niveau");
+        apply(&mut a, &d).expect("apply at the first level");
         assert_eq!(a, b);
         assert_eq!(order_list(&a, "", "top"), vec!["2", "1"]);
     }
@@ -3136,8 +3134,8 @@ module t-premier {
         let big = measure_run(8_000);
         assert!(
             big < small * 10,
-            "croissance trop forte : {small:?} pour 2 000, {big:?} pour 8 000"
+            "growth too high: {small:?} for 2,000, {big:?} for 8,000"
         );
-        assert!(big.as_secs() < 10, "appliquer a pris {big:?}");
+        assert!(big.as_secs() < 10, "apply took {big:?}");
     }
 }

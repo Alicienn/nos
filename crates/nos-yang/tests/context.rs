@@ -19,7 +19,7 @@ fn fixtures() -> PathBuf {
 fn read(name: &str) -> String {
     match std::fs::read_to_string(fixtures().join(name)) {
         Ok(t) => t,
-        Err(e) => panic!("fixture illisible {name} : {e}"),
+        Err(e) => panic!("unreadable fixture {name}: {e}"),
     }
 }
 
@@ -35,14 +35,14 @@ impl Temporary {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!("nos-yang-wp110t-{}-{n}", std::process::id()));
         if let Err(e) = std::fs::create_dir_all(&path) {
-            panic!("création de {} impossible : {e}", path.display());
+            panic!("creation of {} impossible: {e}", path.display());
         }
         Temporary { path }
     }
 
     fn do_copy(&self, name: &str) {
         if let Err(e) = std::fs::copy(fixtures().join(name), self.path.join(name)) {
-            panic!("copie de {name} impossible : {e}");
+            panic!("copy of {name} impossible: {e}");
         }
     }
 }
@@ -63,7 +63,7 @@ fn compile(c: Result<ContextBuilder, YangError>) -> Result<YangContext, YangErro
 
 fn error(r: Result<YangContext, YangError>) -> YangError {
     match r {
-        Ok(_) => panic!("une erreur était attendue"),
+        Ok(_) => panic!("an error was expected"),
         Err(e) => e,
     }
 }
@@ -71,7 +71,7 @@ fn error(r: Result<YangContext, YangError>) -> YangError {
 fn context(r: Result<YangContext, YangError>) -> YangContext {
     match r {
         Ok(c) => c,
-        Err(e) => panic!("compilation inattendue en erreur : {e}"),
+        Err(e) => panic!("unexpected compilation error: {e}"),
     }
 }
 
@@ -103,7 +103,7 @@ fn c01_compile_unique_module_from_text() {
     let ctx = context(compile(
         ContextBuilder::new().add_module_text(&text, FormatSource::Yang),
     ));
-    let m = ctx.module("ex-types").expect("module présent");
+    let m = ctx.module("ex-types").expect("module present");
     assert_eq!(m.name, "ex-types");
     assert_eq!(m.revision.as_deref(), Some("2024-01-10"));
     assert_eq!(m.namespace, "urn:exemple:types");
@@ -159,7 +159,7 @@ fn c03_import_exact_revision() {
 #[test]
 fn c04_without_revision_most_recent() {
     let ctx = context(compile(base().load_module("ex-types", None)));
-    let m = ctx.module("ex-types").expect("module présent");
+    let m = ctx.module("ex-types").expect("module present");
     assert_eq!(m.revision.as_deref(), Some("2024-01-10"));
     assert!(m.implemented);
     // The recent revision carries the ethernet-rapide identity; the old one does not.
@@ -180,10 +180,10 @@ fn c04_without_revision_most_recent() {
 #[test]
 fn c05_submodule_included() {
     let ctx = context(compile(base().load_module("ex-reseau", None)));
-    let n = ctx.node("/ex-reseau:journal").expect("nœud du sous-module");
+    let n = ctx.node("/ex-reseau:journal").expect("submodule node");
     assert_eq!(n.name(), "journal");
     assert_eq!(n.module(), "ex-reseau");
-    let m = ctx.module("ex-reseau").expect("module présent");
+    let m = ctx.module("ex-reseau").expect("module present");
     assert_eq!(
         m.sub_modules,
         [("ex-reseau-sous".to_owned(), Some("2024-02-01".to_owned()))]
@@ -204,7 +204,7 @@ fn c06_feature_absent_by_default() {
         }
     );
     assert!(ctx.node("/ex-option:securite").is_ok());
-    let m = ctx.module("ex-option").expect("module présent");
+    let m = ctx.module("ex-option").expect("module present");
     assert!(m.active_features.is_empty());
 }
 
@@ -216,9 +216,9 @@ fn c07_feature_activated() {
             .load_module("ex-option", None)
             .map(|c| c.activate_features("ex-option", &["chiffrement"])),
     ));
-    let n = ctx.node("/ex-option:securite/cle").expect("nœud présent");
+    let n = ctx.node("/ex-option:securite/cle").expect("node present");
     assert_eq!(n.name(), "cle");
-    let m = ctx.module("ex-option").expect("module présent");
+    let m = ctx.module("ex-option").expect("module present");
     assert_eq!(m.active_features, ["chiffrement"]);
 
     // `all_features` enables the same.
@@ -270,7 +270,7 @@ fn c09_deviation_applied() {
     let ranges = mtu.leaf_type().expect("type").ranges();
     assert_eq!(ranges, [nos_yang::schema::Range::integers(68, 1500)]);
     assert_eq!(mtu.defaults(), ["1400"]);
-    let m = ctx.module("ex-reseau").expect("module présent");
+    let m = ctx.module("ex-reseau").expect("module present");
     assert_eq!(m.deviations, ["ex-deviation"]);
     // Without the deviation module, nothing changes.
     let without = context(compile(base().load_module("ex-reseau", None)));
@@ -287,7 +287,7 @@ fn c10_augment_other_module() {
     let ctx = context(compile(base().load_module("ex-augment", None)));
     let n = ctx
         .node("/ex-reseau:reseau/interface/ex-augment:cout")
-        .expect("nœud augmenté");
+        .expect("augmented node");
     assert_eq!(n.name(), "cout");
     assert_eq!(n.module(), "ex-augment");
     assert_eq!(n.namespace(), "urn:exemple:augment");
@@ -351,7 +351,7 @@ fn c13_error_syntax_localized() {
         .lines()
         .position(|l| l.trim_start().starts_with("enonce-inconnu"))
         .map(|i| i as u32 + 1)
-        .expect("ligne fautive repérée");
+        .expect("faulty line identified");
     let r = compile(ContextBuilder::new().add_file(&fixtures().join("ex-cassee@2024-01-01.yang")));
     match error(r) {
         YangError::Syntax {
@@ -363,7 +363,7 @@ fn c13_error_syntax_localized() {
             assert_eq!(l, Some(line));
             assert!(!message.is_empty());
         }
-        other => panic!("Syntaxe attendue, reçu {other:?}"),
+        other => panic!("Syntax expected, received {other:?}"),
     }
 }
 
@@ -393,7 +393,7 @@ fn c15_error_target_augment() {
             assert_eq!(module, "ex-chemin-invalide");
             assert!(!message.is_empty());
         }
-        other => panic!("Compilation attendue, reçu {other:?}"),
+        other => panic!("Expected Compilation, got {other:?}"),
     }
 }
 
@@ -465,12 +465,12 @@ fn c18_search_path_nonexistent() {
             assert_eq!(path, absent);
             assert!(!message.is_empty());
         }
-        other => panic!("Io attendue, reçu {other:?}"),
+        other => panic!("Expected Io, got {other:?}"),
     }
     let r = ContextBuilder::new().add_file(&absent.join("x.yang"));
     match r {
         Err(YangError::Io { path, .. }) => assert_eq!(path, absent.join("x.yang")),
-        other => panic!("Io attendue, reçu {other:?}"),
+        other => panic!("Expected Io, got {other:?}"),
     }
 }
 
@@ -495,7 +495,7 @@ fn c19_context_shared_between_threads() {
             son.push(s.spawn(move || (all_nodes(&ctx), ctx.fingerprint())));
         }
         for f in son {
-            let (paths, e) = f.join().expect("fil terminé sans panique");
+            let (paths, e) = f.join().expect("thread finished without panic");
             assert_eq!(paths, expected);
             assert_eq!(e, fingerprint);
         }
@@ -556,7 +556,7 @@ fn c21_duplicates_at_build() {
     ));
     assert_eq!(names(&ctx.modules()), ["ex-types"]);
     // Different texts for the same name@revision: compilation error that cites name@revision.
-    let variant = format!("{text}\n// variante\n");
+    let variant = format!("{text}\n// variant\n");
     let r = compile(
         ContextBuilder::new()
             .add_module_text(&text, FormatSource::Yang)
@@ -572,7 +572,7 @@ fn c21_duplicates_at_build() {
             assert_eq!(path, None);
             assert!(message.contains("ex-types@2024-01-10"), "{message}");
         }
-        other => panic!("Compilation attendue, reçu {other:?}"),
+        other => panic!("Expected Compilation, got {other:?}"),
     }
     // A module added explicitly and also imported is implemented.
     let ctx = context(compile(
@@ -597,7 +597,7 @@ fn c22_submodule_alone_or_inclusion_wrong() {
     let r = compile(base().load_module("ex-inclusion-fausse", None));
     match error(r) {
         YangError::Compilation { message, .. } => assert!(!message.is_empty()),
-        other => panic!("Compilation attendue, reçu {other:?}"),
+        other => panic!("Expected Compilation, got {other:?}"),
     }
 }
 
@@ -617,20 +617,20 @@ fn c23_yin_doctype_and_syntax_localized() {
     let r = compile(ContextBuilder::new().add_module_text("<module name=\"x\"", FormatSource::Yin));
     match error(r) {
         YangError::Syntax { message, .. } => assert!(!message.is_empty()),
-        other => panic!("Syntaxe attendue, reçu {other:?}"),
+        other => panic!("Syntax expected, received {other:?}"),
     }
     // An extra `}` is located (here on the last line, line 5).
     let too_many = "module m {\n  namespace \"urn:m\";\n  prefix m;\n}\n}\n";
     let r = compile(ContextBuilder::new().add_module_text(too_many, FormatSource::Yang));
     match error(r) {
         YangError::Syntax { line, .. } => assert_eq!(line, Some(5)),
-        other => panic!("Syntaxe attendue, reçu {other:?}"),
+        other => panic!("Syntax expected, received {other:?}"),
     }
     // Empty text: no line.
     let r = compile(ContextBuilder::new().add_module_text("", FormatSource::Yang));
     match error(r) {
         YangError::Syntax { line, .. } => assert_eq!(line, None),
-        other => panic!("Syntaxe attendue, reçu {other:?}"),
+        other => panic!("Syntax expected, received {other:?}"),
     }
     // Text too large (more than 16 MiB).
     let huge = " ".repeat(16 * 1024 * 1024 + 1);
@@ -642,7 +642,7 @@ fn c23_yin_doctype_and_syntax_localized() {
 #[test]
 fn c24_module_of_node_derived_from_grouping() {
     let ctx = context(compile(base().load_module("ex-usage", None)));
-    let n = ctx.node("/ex-usage:usage/debit").expect("nœud du grouping");
+    let n = ctx.node("/ex-usage:usage/debit").expect("grouping node");
     // The module of a node coming from a grouping is the one that makes the `uses`.
     assert_eq!(n.module(), "ex-usage");
     assert_eq!(n.namespace(), "urn:exemple:usage");

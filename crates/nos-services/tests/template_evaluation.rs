@@ -190,7 +190,7 @@ fn on(device: &str, body: &[&str]) -> String {
 
 /// Reads a template (given file name).
 fn read(name: &str, source: &str) -> Template {
-    succeeded_r(Template::parse(name, source), "analyse du template de test")
+    succeeded_r(Template::parse(name, source), "test template parsing")
 }
 
 /// Reads a template on device `r1`; `body` starts at line 6.
@@ -209,7 +209,7 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
     for m in modules {
         b = succeeded_r(b.add_module_text(m, FormatSource::Yang), "module de test");
     }
-    Arc::new(succeeded_r(b.compile(), "compilation du schéma de test"))
+    Arc::new(succeeded_r(b.compile(), "test schema compilation"))
 }
 
 /// Schema of the data view.
@@ -310,7 +310,7 @@ fn configs(lines: &[(&str, &str, Option<&str>)]) -> DevicesState {
     }
     for (eq, path, value) in lines {
         let Some(tree) = e.get_mut(*eq) else {
-            panic!("équipement {eq} inconnu du banc");
+            panic!("device {eq} unknown to the testbed");
         };
         match value {
             Some(v) => set(tree, path, v),
@@ -357,7 +357,7 @@ fn render_with(
 fn success(r: Result<Effects, TemplateError>) -> Effects {
     match r {
         Ok(e) => e,
-        Err(e) => panic!("l'évaluation devait réussir : {e:?}"),
+        Err(e) => panic!("the evaluation was expected to succeed: {e:?}"),
     }
 }
 
@@ -366,7 +366,7 @@ fn error(r: Result<Effects, TemplateError>) -> TemplateError {
     match r {
         Err(e) => e,
         Ok(e) => panic!(
-            "une erreur était attendue, {} effet(s) rendu(s)",
+            "an error was expected, {} effect(s) returned",
             e.effects().len()
         ),
     }
@@ -405,8 +405,8 @@ fn insertion_text(p: &PositionInsertion) -> String {
     match p {
         PositionInsertion::First => "premier".to_owned(),
         PositionInsertion::Last => "dernier".to_owned(),
-        PositionInsertion::Before(e) => format!("avant {}", step_text(e)),
-        PositionInsertion::After(e) => format!("apres {}", step_text(e)),
+        PositionInsertion::Before(e) => format!("before {}", step_text(e)),
+        PositionInsertion::After(e) => format!("after {}", step_text(e)),
     }
 }
 
@@ -513,10 +513,10 @@ fn value_invalid_refused() {
             assert_eq!(path.to_string(), "/ex-dev:interface[name='eth0']/mtu");
             assert!(
                 !reason.contains("abc"),
-                "la raison recopie la valeur : {reason}"
+                "the reason copies the value: {reason}"
             );
         }
-        other => panic!("ValeurInvalide attendue : {other:?}"),
+        other => panic!("ValeurInvalide expected: {other:?}"),
     }
     assert!(!e.to_string().contains("abc"));
 
@@ -536,7 +536,7 @@ fn value_invalid_refused() {
             assert_eq!(position, &pos(9, 1));
             assert!(!reason.contains("70000"));
         }
-        other => panic!("ValeurInvalide attendue : {other:?}"),
+        other => panic!("ValeurInvalide expected: {other:?}"),
     }
     assert!(!e.to_string().contains("70000"));
 }
@@ -570,7 +570,7 @@ fn variable_and_xpath_substitutions() {
     assert_eq!(
         values(&e)[2],
         Some(DataValue::Uint16(1400)),
-        "une expression seule est convertie dans le type de la feuille"
+        "a single expression is converted to the type of the leaf"
     );
 }
 
@@ -681,7 +681,7 @@ fn predefined_variables() {
         assert!(
             matches!(&e, TemplateError::ReservedVariable { position, name: n }
                 if position == &pos(6, 1) && n == name),
-            "VariableReservee attendue pour {name} : {e:?}"
+            "VariableReservee expected for {name}: {e:?}"
         );
     }
 }
@@ -814,7 +814,7 @@ fn absolute_and_relative_paths() {
             assert_eq!(position, pos(8, 14));
             assert!(matches!(*error, XPathError::NodeUnknown { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("Expected ExpressionXPath: {other:?}"),
     }
 }
 
@@ -884,7 +884,7 @@ fn conditions_if_elif_else() {
             assert_eq!(position, pos(8, 8));
             assert!(matches!(*error, XPathError::Syntax { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("Expected ExpressionXPath: {other:?}"),
     }
 }
 
@@ -975,7 +975,7 @@ fn foreach_union_and_refused_value() {
             assert_eq!(position, pos(6, 11));
             assert!(matches!(*error, XPathError::Type { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("Expected ExpressionXPath: {other:?}"),
     }
 }
 
@@ -1012,7 +1012,7 @@ fn loop_for_and_variables() {
     assert!(
         matches!(&e, TemplateError::AbsentVariable { position, name }
             if position == &pos(10, 14) && name == "tmp"),
-        "VariableAbsente attendue : {e:?}"
+        "VariableAbsente expected: {e:?}"
     );
 
     // The for variable is discarded on exiting the loop.
@@ -1031,7 +1031,7 @@ fn loop_for_and_variables() {
     assert!(
         matches!(&e, TemplateError::AbsentVariable { position, name }
             if position == &pos(11, 14) && name == "i"),
-        "VariableAbsente attendue : {e:?}"
+        "VariableAbsente expected: {e:?}"
     );
 
     // Explicit conversion to compare string variables as numbers.
@@ -1107,7 +1107,7 @@ fn set_variable_scope() {
     assert!(
         matches!(&e, TemplateError::AbsentVariable { position, name }
             if position == &pos(13, 14) && name == "v"),
-        "VariableAbsente attendue : {e:?}"
+        "VariableAbsente expected: {e:?}"
     );
 
     // An already defined variable is modified where it lives.
@@ -1178,7 +1178,7 @@ fn change_root() {
         assert!(
             matches!(&e, TemplateError::NonUniqueSet { position, instruction, found_all }
                 if position == &pos(6, 1) && instruction == "set-root-node" && *found_all == n),
-            "EnsembleNonUnique attendue : {e:?}"
+            "Expected EnsembleNonUnique: {e:?}"
         );
     }
 }
@@ -1223,7 +1223,7 @@ fn change_context() {
         assert!(
             matches!(&e, TemplateError::NonUniqueSet { position, instruction, found_all }
                 if position == &pos(6, 1) && instruction == "set-context-node" && *found_all == n),
-            "EnsembleNonUnique attendue : {e:?}"
+            "Expected EnsembleNonUnique: {e:?}"
         );
     }
 }
@@ -1297,7 +1297,7 @@ fn save_and_switch_context() {
     assert!(
         matches!(&e, TemplateError::UnknownContext { position, name }
             if position == &pos(6, 1) && name == "zz"),
-        "ContexteInconnu attendue : {e:?}"
+        "Expected ContexteInconnu: {e:?}"
     );
 }
 
@@ -1499,7 +1499,7 @@ fn copy_tree() {
         assert!(
             matches!(&e, TemplateError::NonUniqueSet { position, instruction, found_all }
                 if position == &pos(7, 1) && instruction == "copy-tree" && *found_all == n),
-            "EnsembleNonUnique attendue : {e:?}"
+            "Expected EnsembleNonUnique: {e:?}"
         );
     }
 }
@@ -1651,7 +1651,7 @@ fn creation_on_existing_entry_refused() {
             assert_eq!(position, pos(9, 1));
             assert_eq!(path.to_string(), "/ex-dev:interface[name='eth0']");
         }
-        other => panic!("CreationExistante attendue : {other:?}"),
+        other => panic!("Expected CreationExistante: {other:?}"),
     }
     // An existing leaf too.
     let e = error(render_with(
@@ -1669,7 +1669,7 @@ fn creation_on_existing_entry_refused() {
             assert_eq!(position, pos(8, 1));
             assert_eq!(path.to_string(), "/ex-dev:interface[name='eth0']/mtu");
         }
-        other => panic!("CreationExistante attendue : {other:?}"),
+        other => panic!("Expected CreationExistante: {other:?}"),
     }
 }
 
@@ -1694,7 +1694,7 @@ fn overlay_view_create_and_nocreate() {
     ));
     assert!(
         matches!(&e, TemplateError::ExistingCreation { position, .. } if position == &pos(9, 1)),
-        "CreationExistante attendue : {e:?}"
+        "Expected CreationExistante: {e:?}"
     );
 
     // nocreate sees the node created above.
@@ -1825,7 +1825,7 @@ fn inheritance_of_operations() {
     for (attributes, ops) in case {
         let l = bfd_lines(attributes);
         let e = success(render_with(&refs(&l), &[], &existing_entry));
-        assert_eq!(summary(&e), bfd_expected(ops), "attributs {attributes}");
+        assert_eq!(summary(&e), bfd_expected(ops), "attributes {attributes}");
     }
 
     // create is not passed on to the children (empty config, bfd absent).
@@ -2005,7 +2005,7 @@ fn order_insert_and_guard() {
     ));
     assert!(
         matches!(&e, TemplateError::InvalidAttribute { name, .. } if name == "insert"),
-        "AttributInvalide attendue : {e:?}"
+        "AttributInvalide expected: {e:?}"
     );
 }
 
@@ -2067,7 +2067,7 @@ fn nso_functions_sort_by_compare_max_min() {
             assert_eq!(position, pos(8, 14));
             assert!(matches!(*error, XPathError::Type { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("Expected ExpressionXPath: {other:?}"),
     }
 }
 
@@ -2159,7 +2159,7 @@ fn namespace_ignored_or_unknown() {
             assert_eq!(position, pos(8, 1));
             assert_eq!(space, "urn:ex314:rien");
         }
-        other => panic!("EspaceDeNomsInconnu attendue : {other:?}"),
+        other => panic!("Expected EspaceDeNomsInconnu: {other:?}"),
     }
 }
 
@@ -2185,7 +2185,7 @@ fn unknown_device_and_no_create() {
     assert!(
         matches!(&e, TemplateError::UnknownDevice { position, device }
             if position == &pos(3, 1) && device == "zz9"),
-        "EquipementInconnu attendue : {e:?}"
+        "Expected EquipementInconnu: {e:?}"
     );
     let e = success(launch(
         &read("t.xml", &body(r#"<device tags="nocreate">"#)),
@@ -2228,7 +2228,7 @@ fn nodes_out_of_config_or_schema() {
         assert!(
             matches!(&e, TemplateError::NodeUnknown { position, .. }
                 if position == &pos(ligne_attendue, 1)),
-            "NoeudInconnu attendue à la ligne {ligne_attendue} : {e:?}"
+            "Expected NoeudInconnu at line {ligne_attendue}: {e:?}"
         );
     }
     // A node absent from the device schema.
@@ -2246,7 +2246,7 @@ fn nodes_out_of_config_or_schema() {
             assert_eq!(position, pos(8, 1));
             assert!(path.contains("inexistant"), "{path}");
         }
-        other => panic!("NoeudInconnu attendue : {other:?}"),
+        other => panic!("Expected NoeudInconnu: {other:?}"),
     }
 }
 
@@ -2265,7 +2265,7 @@ fn if_ned_id_unsupported() {
     assert!(
         matches!(&e, TemplateError::InstructionNotSupported { position, name }
             if position == &pos(7, 1) && name == "if-ned-id"),
-        "InstructionNonSupportee attendue : {e:?}"
+        "Expected InstructionNonSupportee: {e:?}"
     );
     let e = error(render(
         &[
@@ -2277,7 +2277,7 @@ fn if_ned_id_unsupported() {
     ));
     assert!(
         matches!(&e, TemplateError::InstructionNotSupported { name, .. } if name == "if-ned-id-match"),
-        "InstructionNonSupportee attendue : {e:?}"
+        "Expected InstructionNonSupportee: {e:?}"
     );
 }
 
@@ -2292,7 +2292,7 @@ fn cbtype_unsupported() {
     let e = error(launch(&t, &d, None, &[]));
     assert!(
         matches!(&e, TemplateError::InstructionNotSupported { name, .. } if name == "cbtype"),
-        "InstructionNonSupportee attendue : {e:?}"
+        "Expected InstructionNonSupportee: {e:?}"
     );
 }
 
@@ -2312,7 +2312,7 @@ fn xpath_template_errors() {
             assert_eq!(position, pos(8, 14));
             assert!(matches!(*error, XPathError::Syntax { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("Expected ExpressionXPath: {other:?}"),
     }
     // Unknown prefix.
     match evaluate("x:a") {
@@ -2323,14 +2323,14 @@ fn xpath_template_errors() {
                 "{error:?}"
             );
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("Expected ExpressionXPath: {other:?}"),
     }
     // Absent variable: the proper error of `TemplateError`.
     let e = evaluate("$absente");
     assert!(
         matches!(&e, TemplateError::AbsentVariable { position, name }
             if position == &pos(8, 14) && name == "absente"),
-        "VariableAbsente attendue : {e:?}"
+        "VariableAbsente expected: {e:?}"
     );
     // Type incompatible.
     match evaluate("count(1)") {
@@ -2338,7 +2338,7 @@ fn xpath_template_errors() {
             assert_eq!(position, pos(8, 14));
             assert!(matches!(*error, XPathError::Type { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("Expected ExpressionXPath: {other:?}"),
     }
 }
 
@@ -2696,7 +2696,7 @@ fn cost_foreach_20000_turns_with_create() {
     let e = success(launch(&t, &d, None, &[]));
     let duration = start.elapsed();
     assert_eq!(e.effects().len(), 20_000);
-    assert!(duration < COST_BOUND, "trop lent : {duration:?}");
+    assert!(duration < COST_BOUND, "too slow: {duration:?}");
 }
 
 // exigence: BRIEF-PERF-4, BRIEF-TEST-1
@@ -2713,5 +2713,5 @@ fn template_cost_20000_elements() {
     let e = success(launch(&t, &d, None, &[]));
     let duration = start.elapsed();
     assert_eq!(e.effects().len(), 20_000);
-    assert!(duration < COST_BOUND, "trop lent : {duration:?}");
+    assert!(duration < COST_BOUND, "too slow: {duration:?}");
 }

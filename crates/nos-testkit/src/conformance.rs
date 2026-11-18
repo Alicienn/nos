@@ -228,20 +228,20 @@ impl KitControl {
     /// Short title, in French, for the Markdown report.
     pub fn title(&self) -> &'static str {
         match self {
-            KitControl::Kit01 => "structure du profil",
-            KitControl::Kit02 => "propreté (secrets, modèles, licence)",
-            KitControl::Kit03 => "négociation TLS ou SSH et capacités",
-            KitControl::Kit04 => "source et compilation des modèles",
-            KitControl::Kit05 => "lecture idempotente",
-            KitControl::Kit06 => "plan affiché égal à la requête reçue",
-            KitControl::Kit07 => "suppression et retour à vide",
-            KitControl::Kit08 => "atomicité en cas d'erreur",
-            KitControl::Kit09 => "commit confirmé",
-            KitControl::Kit10 => "détection d'un écart hors bande",
+            KitControl::Kit01 => "profile structure",
+            KitControl::Kit02 => "cleanliness (secrets, models, license)",
+            KitControl::Kit03 => "TLS or SSH negotiation and capabilities",
+            KitControl::Kit04 => "source and model compilation",
+            KitControl::Kit05 => "idempotent read",
+            KitControl::Kit06 => "displayed plan equals the received request",
+            KitControl::Kit07 => "deletion and return to empty",
+            KitControl::Kit08 => "atomicity on error",
+            KitControl::Kit09 => "confirmed commit",
+            KitControl::Kit10 => "out-of-band drift detected",
             KitControl::Kit11 => "mode with-defaults",
-            KitControl::Kit12 => "résilience en cas de cible muette",
-            KitControl::Kit13 => "conformité OpenConfig",
-            KitControl::Kit14 => "temps de lecture complète (informatif)",
+            KitControl::Kit12 => "resilience when target is silent",
+            KitControl::Kit13 => "OpenConfig conformance",
+            KitControl::Kit14 => "full read time (informational)",
         }
     }
 }
@@ -537,26 +537,26 @@ impl OptionsAudit {
     pub fn verify(&self) -> Result<(), TestkitError> {
         if self.control_timeout.is_zero() || self.silent_timeout.is_zero() {
             return Err(TestkitError::Configuration {
-                reason: "les délais de contrôle doivent être positifs".into(),
+                reason: "the check timeouts must be positive".into(),
             });
         }
         if self.secrets_known.iter().any(|s| s.value().len() < 6) {
             return Err(TestkitError::Configuration {
-                reason: "un secret connu doit contenir au moins six octets".into(),
+                reason: "a known secret must contain at least six bytes".into(),
             });
         }
         if let Some(date) = &self.timestamp
             && (!date.ends_with('Z') || date.len() < 20 || !date.contains('T'))
         {
             return Err(TestkitError::Configuration {
-                reason: "l'horodatage doit être RFC 3339 en UTC".into(),
+                reason: "the timestamp must be RFC 3339 in UTC".into(),
             });
         }
         if let Some(checks) = &self.checks {
             let mut seen_items = HashSet::new();
             if checks.iter().any(|c| !seen_items.insert(*c)) {
                 return Err(TestkitError::Configuration {
-                    reason: "la sélection contient un contrôle répété".into(),
+                    reason: "the selection contains a repeated control".into(),
                 });
             }
         }
@@ -619,7 +619,7 @@ impl SeenProfile {
         if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 1024 * 1024 {
             return Err(profile_error(
                 &path,
-                "fichier non ordinaire ou supérieur à 1 Mio",
+                "file not regular or larger than 1 MiB",
             ));
         }
         let content = fs::read_to_string(&path).map_err(|e| profile_error(&path, e.to_string()))?;
@@ -717,7 +717,7 @@ impl SeenProfile {
         if raw.name != profile.folder_name() {
             return Err(profile_error(
                 &path,
-                "le nom déclaré doit correspondre au nom du dossier",
+                "the declared name must match the directory name",
             ));
         }
         let _struct_fields = (
@@ -734,27 +734,27 @@ impl SeenProfile {
         let level_declared = match raw.support_level.as_deref() {
             Some(t) => Some(
                 SupportLevel::from_text(t)
-                    .ok_or_else(|| profile_error(&path, "niveau_support inconnu"))?,
+                    .ok_or_else(|| profile_error(&path, "niveau_support unknown"))?,
             ),
             None => None,
         };
         if raw.transport.is_some() && raw.transports.is_some() {
             return Err(profile_error(
                 &path,
-                "transport et transports ne peuvent pas coexister",
+                "transport and transports cannot coexist",
             ));
         }
         let transports_raw = raw
             .transports
             .unwrap_or_else(|| raw.transport.into_iter().collect());
         if transports_raw.is_empty() {
-            return Err(profile_error(&path, "au moins un transport est requis"));
+            return Err(profile_error(&path, "at least one transport is required"));
         }
         let mut transports = Vec::with_capacity(transports_raw.len());
         for t in transports_raw {
             let _recognition = &t.recognition;
             if !matches!(t.kind.as_str(), "netconf" | "gnmi" | "cli") {
-                return Err(profile_error(&path, "type de transport inconnu"));
+                return Err(profile_error(&path, "unknown transport type"));
             }
             if t.kind == "gnmi"
                 && (t.read_paths.is_empty()
@@ -762,7 +762,7 @@ impl SeenProfile {
             {
                 return Err(profile_error(
                     &path,
-                    "transport gNMI sans chemins de lecture ou encodage JSON_IETF",
+                    "gNMI transport without read paths or JSON_IETF encoding",
                 ));
             }
             transports.push(SeenTransport {
@@ -777,7 +777,7 @@ impl SeenProfile {
         if let Some(m) = &raw.modules
             && m.departure.is_empty()
         {
-            return Err(profile_error(&path, "modules.depart ne peut pas être vide"));
+            return Err(profile_error(&path, "modules.depart cannot be empty"));
         }
         let (write_strategy, confirmed_commit) = match raw.write_strategy {
             Some(RawStrategy::Text(s)) => (Some(s), false),
@@ -790,10 +790,7 @@ impl SeenProfile {
                 .map(|x| x.type_transport.as_str())
                 .unwrap_or("");
             if (t == "gnmi") != (s == "set-gnmi") {
-                return Err(profile_error(
-                    &path,
-                    "stratégie incohérente avec le transport",
-                ));
+                return Err(profile_error(&path, "strategy inconsistent with transport"));
             }
         }
         let mut functions = raw.openconfig_functions;
@@ -803,7 +800,7 @@ impl SeenProfile {
         if let Some(ds) = raw.target_datastore.as_deref()
             && ds.is_empty()
         {
-            return Err(profile_error(&path, "datastore_cible vide"));
+            return Err(profile_error(&path, "empty datastore_cible"));
         }
         let profile_seen = SeenProfile {
             name: raw.name,
@@ -819,7 +816,7 @@ impl SeenProfile {
         };
         for fragment in &profile_seen.fragments {
             FragmentKit::do_load(profile, fragment)
-                .map_err(|_| profile_error(&path, "fragment déclaré absent ou invalide"))?;
+                .map_err(|_| profile_error(&path, "declared fragment missing or invalid"))?;
         }
         Ok(profile_seen)
     }
@@ -837,7 +834,7 @@ pub fn fingerprint_profile(profile: &ProfilePath) -> Result<String, TestkitError
     collect_files(profile.folder(), profile.folder(), &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
     if files.len() > 256 {
-        return Err(profile_error(profile.folder(), "plus de 256 fichiers"));
+        return Err(profile_error(profile.folder(), "more than 256 files"));
     }
     let mut hash = Sha256::new();
     for (rel, path) in files {
@@ -846,7 +843,7 @@ pub fn fingerprint_profile(profile: &ProfilePath) -> Result<String, TestkitError
         }
         let meta = fs::symlink_metadata(&path).map_err(|e| profile_error(&path, e.to_string()))?;
         if meta.len() > 1024 * 1024 {
-            return Err(profile_error(&path, "fichier supérieur à 1 Mio"));
+            return Err(profile_error(&path, "file larger than 1 MiB"));
         }
         let data = fs::read(&path).map_err(|e| profile_error(&path, e.to_string()))?;
         hash.update(rel.as_bytes());
@@ -960,7 +957,7 @@ impl FragmentKit {
     pub fn do_load(profile: &ProfilePath, relative: &str) -> Result<FragmentKit, TestkitError> {
         let rel = Path::new(relative);
         if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-            return Err(fragment_error(relative, "chemin relatif invalide"));
+            return Err(fragment_error(relative, "invalid relative path"));
         }
         let path = profile.folder().join(rel);
         let canonical_base = fs::canonicalize(profile.folder())
@@ -976,7 +973,7 @@ impl FragmentKit {
         {
             return Err(fragment_error(
                 relative,
-                "fichier absent, non ordinaire, trop grand ou hors du profil",
+                "file missing, not regular, too large, or outside the profile",
             ));
         }
         let text = fs::read_to_string(path).map_err(|e| fragment_error(relative, e.to_string()))?;
@@ -1056,17 +1053,18 @@ impl DisplayedPlan {
                 "delete" => DisplayedKind::Deletion,
                 "replace" => DisplayedKind::Replacement,
                 "update" => DisplayedKind::Update,
-                _ => return Err(protocole("genre de ligne inconnu")),
+                _ => return Err(protocole("unknown line kind")),
             };
             let value = if kind == DisplayedKind::Deletion {
                 None
             } else {
                 let raw = it
                     .next()
-                    .ok_or_else(|| protocole("valeur absente du plan"))?;
-                Some(DisplayedValue::Json(serde_json::from_str(raw).map_err(
-                    |_| protocole("valeur JSON invalide dans le plan"),
-                )?))
+                    .ok_or_else(|| protocole("value missing from the plan"))?;
+                Some(DisplayedValue::Json(
+                    serde_json::from_str(raw)
+                        .map_err(|_| protocole("invalid JSON value in the plan"))?,
+                ))
             };
             operations.push(DisplayedOperation {
                 kind,
@@ -1124,21 +1122,21 @@ pub fn plan_equal_request(
             && let Some((_, path, _)) = received_ops.get(i).or_else(|| expected.get(i))
         {
             return Err(format!(
-                "opération {} : requête différente au chemin {}",
+                "operation {}: different request at path {}",
                 i + 1,
                 path
             ));
         }
-        return Err("la requête reçue diffère du fragment".into());
+        return Err("the received request differs from the fragment".into());
     }
     if plan.operations.len() != received_ops.len() {
-        return Err("le plan et la requête n'ont pas le même nombre d'opérations".into());
+        return Err("the plan and the request do not have the same number of operations".into());
     }
     for (i, ((kind, path, value), displayed)) in
         received_ops.iter().zip(&plan.operations).enumerate()
     {
         if kind != &displayed.kind || !path.equivalent(&displayed.path) {
-            return Err(format!("opération {} : genre ou chemin différent", i + 1));
+            return Err(format!("operation {}: kind or path different", i + 1));
         }
         let displayed_value = match (&displayed.value, value) {
             (None, None) => true,
@@ -1148,7 +1146,7 @@ pub fn plan_equal_request(
         };
         if !displayed_value {
             return Err(format!(
-                "opération {} : valeur différente au chemin {}",
+                "operation {}: different value at path {}",
                 i + 1,
                 path
             ));
@@ -1171,7 +1169,7 @@ pub fn request_equal_fragment(
     {
         Ok(())
     } else {
-        Err("la requête reçue diffère des opérations du fragment".into())
+        Err("the received request differs from the fragment's operations".into())
     }
 }
 
@@ -1188,7 +1186,7 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
         match reader.read_event() {
             Ok(quick_xml::events::Event::Eof) => {
                 if !names.is_empty() {
-                    return Err(protocole("balise XML non refermée"));
+                    return Err(protocole("XML tag not re-closed"));
                 }
                 break;
             }
@@ -1196,7 +1194,7 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
                 let attrs = e
                     .attributes()
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| protocole("attribut XML invalide"))?;
+                    .map_err(|_| protocole("invalid XML attribute"))?;
                 let mut ns = spaces.last().cloned().unwrap_or_default();
                 for a in &attrs {
                     let k = a.key.as_ref();
@@ -1226,31 +1224,31 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
                 }
                 writer
                     .write_event(quick_xml::events::Event::Start(start))
-                    .map_err(|_| protocole("écriture XML impossible"))?;
+                    .map_err(|_| protocole("cannot write XML"))?;
             }
             Ok(quick_xml::events::Event::End(e)) => {
                 let name = extended_xml_name(
                     e.name().as_ref(),
                     spaces
                         .last()
-                        .ok_or_else(|| protocole("fermeture XML inattendue"))?,
+                        .ok_or_else(|| protocole("unexpected XML closing"))?,
                     false,
                 )?;
                 if names.pop().as_deref() != Some(name.as_str()) {
-                    return Err(protocole("balises XML non correspondantes"));
+                    return Err(protocole("mismatched XML tags"));
                 }
                 spaces.pop();
                 writer
                     .write_event(quick_xml::events::Event::End(
                         quick_xml::events::BytesEnd::new(name),
                     ))
-                    .map_err(|_| protocole("écriture XML impossible"))?;
+                    .map_err(|_| protocole("cannot write XML"))?;
             }
             Ok(quick_xml::events::Event::Empty(e)) => {
                 let attrs = e
                     .attributes()
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| protocole("attribut XML invalide"))?;
+                    .map_err(|_| protocole("invalid XML attribute"))?;
                 let mut ns = spaces.last().cloned().unwrap_or_default();
                 for a in &attrs {
                     let k = a.key.as_ref();
@@ -1277,12 +1275,12 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
                 }
                 writer
                     .write_event(quick_xml::events::Event::Empty(empty))
-                    .map_err(|_| protocole("écriture XML impossible"))?;
+                    .map_err(|_| protocole("cannot write XML"))?;
             }
             Ok(event) => writer
                 .write_event(event)
-                .map_err(|_| protocole("écriture XML impossible"))?,
-            Err(_) => return Err(protocole("document XML mal formé")),
+                .map_err(|_| protocole("cannot write XML"))?,
+            Err(_) => return Err(protocole("malformed XML document")),
         }
     }
     String::from_utf8(writer.into_inner()).map_err(|_| protocole("XML non UTF-8"))
@@ -1300,7 +1298,7 @@ fn extended_xml_name(
         spaces.get(path_prefix).map(String::as_str)
     };
     match (path_prefix.is_empty(), uri) {
-        (false, None) => Err(protocole("préfixe XML non déclaré")),
+        (false, None) => Err(protocole("undeclared XML prefix")),
         (_, Some(uri)) if !uri.is_empty() => Ok(format!("{{{uri}}}{local}")),
         _ => Ok(local.to_string()),
     }
@@ -1480,12 +1478,12 @@ impl TcpRelay {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|e| TestkitError::Configuration {
-                reason: format!("écoute relais impossible : {e}"),
+                reason: format!("cannot listen for relay: {e}"),
             })?;
         let address = listener
             .local_addr()
             .map_err(|e| TestkitError::Configuration {
-                reason: format!("adresse relais impossible : {e}"),
+                reason: format!("relay address impossible: {e}"),
             })?;
         let silent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let state = silent.clone();
@@ -1607,7 +1605,7 @@ impl ServerDriver for RestconfDriver {
         let _ = device;
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1620,7 +1618,7 @@ impl ServerDriver for RestconfDriver {
         let _ = (device, operations, origin);
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1633,7 +1631,7 @@ impl ServerDriver for RestconfDriver {
         let _ = (device, operations, origin);
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1641,7 +1639,7 @@ impl ServerDriver for RestconfDriver {
         let _ = device;
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1649,7 +1647,7 @@ impl ServerDriver for RestconfDriver {
         let _ = device;
         Box::pin(async {
             Err(TestkitError::Transport {
-                reason: "pilote RESTCONF indisponible".into(),
+                reason: "RESTCONF driver unavailable".into(),
             })
         })
     }
@@ -1663,7 +1661,7 @@ fn verify_external_nature(nature: TargetNature) -> Result<(), TestkitError> {
     match nature {
         TargetNature::ImageBuilder | TargetNature::RealHardware => Ok(()),
         TargetNature::TestkitSimulator => Err(TestkitError::Configuration {
-            reason: "une sonde externe vise une image ou un materiel ; un simulateur passe par SondeGnmi::simulateur".to_string(),
+            reason: "an external probe targets an image or hardware; a simulator goes through SondeGnmi::simulateur".to_string(),
         }),
     }
 }
@@ -1753,7 +1751,7 @@ impl DeviceProbe for GnmiProbe {
             };
             if effective_paths.is_empty() {
                 return Err(TestkitError::Configuration {
-                    reason: "le profil gNMI ne déclare aucun chemin de lecture".into(),
+                    reason: "the gNMI profile declares no read path".into(),
                 });
             }
             let paths = effective_paths
@@ -1803,7 +1801,7 @@ impl DeviceProbe for GnmiProbe {
         let _ = mode;
         Box::pin(async {
             Err(TestkitError::Configuration {
-                reason: "with-defaults ne s'applique pas à gNMI".into(),
+                reason: "with-defaults does not apply to gNMI".into(),
             })
         })
     }
@@ -1812,7 +1810,7 @@ impl DeviceProbe for GnmiProbe {
         let _ = timeout_s;
         Box::pin(async {
             Err(TestkitError::Configuration {
-                reason: "commit confirmé indisponible sur gNMI".into(),
+                reason: "confirmed commit unavailable on gNMI".into(),
             })
         })
     }
@@ -1848,7 +1846,7 @@ impl DeviceProbe for GnmiProbe {
                 return Ok(());
             }
             Err(TestkitError::Configuration {
-                reason: "mutisme gNMI indisponible sans relais".into(),
+                reason: "gNMI silence unavailable without relay".into(),
             })
         })
     }
@@ -1862,7 +1860,7 @@ async fn connect_gnmi(
         .address
         .parse()
         .map_err(|_| TestkitError::Configuration {
-            reason: "adresse gNMI invalide".into(),
+            reason: "invalid gNMI address".into(),
         })?;
     let verification = if let Some(sim) = simulator {
         TlsControlVerification::Fingerprint(sim.fingerprint_certificate())
@@ -1871,7 +1869,7 @@ async fn connect_gnmi(
             .verification_tls
             .clone()
             .ok_or_else(|| TestkitError::Configuration {
-                reason: "vérification TLS gNMI requise".into(),
+                reason: "gNMI TLS verification required".into(),
             })?
     };
     let mut params = crate::sim_gnmi::GnmiControlParameters::new(
@@ -1881,7 +1879,7 @@ async fn connect_gnmi(
     );
     if let (Some(user), Some(var)) = (&access.user, &access.variable_password) {
         let password = std::env::var(var).map_err(|_| TestkitError::Configuration {
-            reason: "variable d'environnement d'authentification absente".into(),
+            reason: "authentication environment variable missing".into(),
         })?;
         params = params.with_credentials(user, SecretGnmi::new(&password));
     }
@@ -1895,36 +1893,36 @@ async fn connect_netconf(
         .user
         .as_deref()
         .ok_or_else(|| TestkitError::Configuration {
-            reason: "nom d'utilisateur NETCONF requis".into(),
+            reason: "NETCONF username required".into(),
         })?;
     let variable =
         access
             .variable_password
             .as_deref()
             .ok_or_else(|| TestkitError::Configuration {
-                reason: "variable du mot de passe NETCONF requise".into(),
+                reason: "NETCONF password variable required".into(),
             })?;
     let secret = std::env::var(variable).map_err(|_| TestkitError::Configuration {
-        reason: "variable d'environnement NETCONF absente".into(),
+        reason: "NETCONF environment variable missing".into(),
     })?;
     let (host, port) =
         access
             .address
             .rsplit_once(':')
             .ok_or_else(|| TestkitError::Configuration {
-                reason: "adresse NETCONF attend hôte:port".into(),
+                reason: "NETCONF address expects host:port".into(),
             })?;
     let port = port
         .parse::<u16>()
         .map_err(|_| TestkitError::Configuration {
-            reason: "port NETCONF invalide".into(),
+            reason: "invalid NETCONF port".into(),
         })?;
     let fingerprint =
         access
             .fingerprint_host_key
             .clone()
             .ok_or_else(|| TestkitError::Configuration {
-                reason: "empreinte de clé d'hôte SSH requise".into(),
+                reason: "SSH host key fingerprint required".into(),
             })?;
     crate::client_netconf::ClientNetconf::connect(crate::client_netconf::ConnectionParameters {
         host: host
@@ -1943,7 +1941,7 @@ async fn connect_netconf(
     })
     .await
     .map_err(|e| TestkitError::Transport {
-        reason: format!("connexion NETCONF : {e}"),
+        reason: format!("NETCONF connection: {e}"),
     })
 }
 
@@ -2019,13 +2017,13 @@ async fn restore_hostname(
     // already be final and `cancel-commit` is then refused. Keep the outcome
     // for diagnosis, but still attempt the manual restoration.
     let diagnostic_cancel = match session.rpc("<cancel-commit/>").await {
-        Ok(response) if response.ok => "cancel-commit accepté".to_string(),
-        Ok(_) => "cancel-commit refusé".to_string(),
-        Err(_) => "cancel-commit impossible (erreur de transport)".to_string(),
+        Ok(response) if response.ok => "cancel-commit accepted".to_string(),
+        Ok(_) => "cancel-commit refused".to_string(),
+        Err(_) => "cancel-commit impossible (transport error)".to_string(),
     };
     let restore_error = |operation: &str| {
         protocole(format!(
-            "{operation} NETCONF impossible après {diagnostic_cancel}"
+            "{operation} NETCONF not possible after {diagnostic_cancel}"
         ))
     };
     let copy = session
@@ -2144,7 +2142,7 @@ fn hostname_profile_configuration(
         })
     {
         return Err(TestkitError::Configuration {
-            reason: "chemin hostname invalide dans le profil".into(),
+            reason: "invalid hostname path in profile".into(),
         });
     }
     Ok(Some((
@@ -2190,7 +2188,7 @@ impl DeviceProbe for NetconfProbe {
                 .get_config(crate::sim_store::Datastore::Running, None)
                 .await
                 .map_err(|e| TestkitError::Transport {
-                    reason: format!("lecture NETCONF : {e}"),
+                    reason: format!("NETCONF read: {e}"),
                 })?;
             let value = data_response_netconf(&response).unwrap_or(Value::Null);
             let _ = session.close_session().await;
@@ -2230,7 +2228,7 @@ impl DeviceProbe for NetconfProbe {
                 "trim" | "report-all" | "explicit" | "report-all-tagged"
             ) {
                 return Err(TestkitError::Configuration {
-                    reason: "mode with-defaults inconnu".into(),
+                    reason: "unknown with-defaults mode".into(),
                 });
             }
             let mut session = connect_netconf(&self.access).await?;
@@ -2241,7 +2239,7 @@ impl DeviceProbe for NetconfProbe {
                 .rpc(&rpc)
                 .await
                 .map_err(|e| TestkitError::Transport {
-                    reason: format!("lecture with-defaults : {e}"),
+                    reason: format!("with-defaults read: {e}"),
                 })?;
             let value = data_response_netconf(&response).unwrap_or(Value::Null);
             let _ = session.close_session().await;
@@ -2257,12 +2255,12 @@ impl DeviceProbe for NetconfProbe {
         Box::pin(async move {
             if timeout_s == 0 {
                 return Err(TestkitError::Configuration {
-                    reason: "délai de commit confirmé nul".into(),
+                    reason: "confirmed commit timeout is zero".into(),
                 });
             }
             if timeout_s > 60 {
                 return Err(TestkitError::Configuration {
-                    reason: "délai de commit confirmé supérieur à la limite de 60 secondes".into(),
+                    reason: "confirmed commit timeout exceeds the 60 second limit".into(),
                 });
             }
             let mut session = connect_netconf(&self.access).await?;
@@ -2285,11 +2283,11 @@ impl DeviceProbe for NetconfProbe {
                 .get_config(crate::sim_store::Datastore::Running, None)
                 .await
                 .map_err(|e| TestkitError::Transport {
-                    reason: format!("lecture avant commit confirmé : {e}"),
+                    reason: format!("read before confirmed commit: {e}"),
                 })?;
             let prior =
                 data_response_netconf(&response_before).ok_or_else(|| TestkitError::Protocol {
-                    reason: "configuration absente avant commit confirmé".into(),
+                    reason: "configuration missing before confirmed commit".into(),
                 })?;
             let Some((chemin_hostname, namespace_names)) = self.hostname_profile.clone() else {
                 return Ok(ConfirmedCommitResult {
@@ -2394,7 +2392,11 @@ impl DeviceProbe for NetconfProbe {
     fn modify_out_of_band<'a>(&'a self, path: &'a str, value: &'a Value) -> FutureKit<'a, ()> {
         Box::pin(async move {
             let _ = (path, value);
-            Err(TestkitError::Configuration { reason: "écriture NETCONF hors bande exige un fragment XML avec espaces de noms explicites".into() })
+            Err(TestkitError::Configuration {
+                reason:
+                    "out-of-band NETCONF write requires an XML fragment with explicit namespaces"
+                        .into(),
+            })
         })
     }
     fn render_silent<'a>(&'a self, silent: bool) -> FutureKit<'a, ()> {
@@ -2404,7 +2406,7 @@ impl DeviceProbe for NetconfProbe {
                 Ok(())
             } else {
                 Err(TestkitError::Configuration {
-                    reason: "mutisme indisponible sans relais".into(),
+                    reason: "silence unavailable without relay".into(),
                 })
             }
         })
@@ -2480,11 +2482,11 @@ impl HumanSignature {
         }
         if text.len() > 8192 {
             return Err(TestkitError::Signature {
-                reason: "signature trop volumineuse".into(),
+                reason: "signature too large".into(),
             });
         }
         let b: Raw = yaml_serde::from_str(text).map_err(|_| TestkitError::Signature {
-            reason: "YAML de signature invalide".into(),
+            reason: "Invalid signature YAML".into(),
         })?;
         if b.signer.trim().is_empty()
             || b.date.trim().is_empty()
@@ -2492,7 +2494,7 @@ impl HumanSignature {
             || !sha_valid(&b.fingerprint_report)
         {
             return Err(TestkitError::Signature {
-                reason: "champs de signature incomplets ou empreinte invalide".into(),
+                reason: "incomplete signature fields or invalid fingerprint".into(),
             });
         }
         Ok(HumanSignature {
@@ -2575,7 +2577,7 @@ impl ConformanceReport {
             .any(|c| diagnostic_contains_sensitive_field_unmasked(&c.diagnostic))
         {
             return Err(TestkitError::Configuration {
-                reason: "un diagnostic contient un champ sensible".into(),
+                reason: "a diagnostic contains a sensitive field".into(),
             });
         }
         if entry.checks.len() > 14
@@ -2585,7 +2587,7 @@ impl ConformanceReport {
                 .any(|w| w[0].control >= w[1].control)
         {
             return Err(TestkitError::Configuration {
-                reason: "contrôles répétés ou dans un ordre invalide".into(),
+                reason: "repeated controls or in an invalid order".into(),
             });
         }
         if entry.checks.iter().any(|c| {
@@ -2596,7 +2598,7 @@ impl ConformanceReport {
                     .any(|p| p.summary.len() > 2048 || !sha_valid(&p.sha256))
         }) {
             return Err(TestkitError::Configuration {
-                reason: "diagnostic ou preuve hors limites".into(),
+                reason: "diagnostic or proof out of bounds".into(),
             });
         }
         let (level_reached, level_assigned, certification) =
@@ -2686,7 +2688,7 @@ impl ConformanceReport {
     /// JSON report (indented, keys in field order, `NaN` impossible). No secret.
     pub fn to_json(&self) -> Result<String, TestkitError> {
         serde_json::to_string_pretty(&self.as_json_value())
-            .map_err(|_| protocole("sérialisation du rapport impossible"))
+            .map_err(|_| protocole("report serialization failed"))
     }
 
     /// Rereads a JSON report (limit 16 MiB; unknown format version refused)
@@ -2694,13 +2696,12 @@ impl ConformanceReport {
     /// recomputed and must match those of the text, otherwise [`TestkitError::Protocol`].
     pub fn from_json(text: &str) -> Result<ConformanceReport, TestkitError> {
         if text.len() > 16 * 1024 * 1024 {
-            return Err(protocole("rapport supérieur à 16 Mio"));
+            return Err(protocole("report larger than 16 MiB"));
         }
-        let v: Value =
-            serde_json::from_str(text).map_err(|_| protocole("JSON de rapport invalide"))?;
+        let v: Value = serde_json::from_str(text).map_err(|_| protocole("Invalid report JSON"))?;
         if v.get("version_format").and_then(Value::as_u64) != Some(u64::from(VERSION_REPORT_FORMAT))
         {
-            return Err(protocole("version de rapport inconnue"));
+            return Err(protocole("unknown report version"));
         }
         let e = entry_from_json(&v)?;
         let r = Self::build(e)?;
@@ -2712,7 +2713,7 @@ impl ConformanceReport {
                 .and_then(Value::as_str)
                 != Some(certification_text(r.certification))
         {
-            return Err(protocole("niveaux ou certification du rapport incohérents"));
+            return Err(protocole("report levels or certification inconsistent"));
         }
         Ok(r)
     }
@@ -2757,7 +2758,7 @@ impl ConformanceReport {
                 }
             }
         }
-        let b = serde_json::to_vec(&v).map_err(|_| protocole("empreinte du rapport impossible"))?;
+        let b = serde_json::to_vec(&v).map_err(|_| protocole("report fingerprint impossible"))?;
         Ok(hex(&Sha256::digest(b)))
     }
 
@@ -2794,7 +2795,7 @@ impl ConformanceReport {
                 .any(|form| text.contains(form))
         }) {
             return Err(TestkitError::Internal {
-                reason: "un secret connu est présent dans le rapport".into(),
+                reason: "a known secret is present in the report".into(),
             });
         }
         if SECRET_WORDS.iter().any(|m| {
@@ -2802,7 +2803,7 @@ impl ConformanceReport {
                 .contains(&format!("{m}:").to_ascii_lowercase())
         }) {
             return Err(TestkitError::Internal {
-                reason: "un champ sensible est présent dans le rapport".into(),
+                reason: "a sensitive field is present in the report".into(),
             });
         }
         Ok(())
@@ -2964,7 +2965,7 @@ pub async fn audit(
     options.verify()?;
     if probe.nature() != target.nature() {
         return Err(TestkitError::Configuration {
-            reason: "la nature déclarée ne correspond pas à la sonde".into(),
+            reason: "the declared kind does not match the probe".into(),
         });
     }
     let meta_folder =
@@ -2975,7 +2976,7 @@ pub async fn audit(
     if !meta_folder.is_dir() || meta_folder.file_type().is_symlink() {
         return Err(TestkitError::Profile {
             path: profile.folder().display().to_string(),
-            reason: "dossier de profil absent ou non ordinaire".into(),
+            reason: "profile folder missing or not regular".into(),
         });
     }
     let start = Instant::now();
@@ -2986,7 +2987,7 @@ pub async fn audit(
                 KitControl::Kit01,
                 Verdict::Failed,
                 None,
-                "profil refusé : structure ou contenu du profil invalide".to_string(),
+                "profile rejected: invalid profile structure or content".to_string(),
                 start.elapsed(),
             );
             let entry = ReportEntry {
@@ -3029,7 +3030,7 @@ pub async fn audit(
                 control,
                 Verdict::Failed,
                 None,
-                "délai du contrôle dépassé".into(),
+                "control timeout exceeded".into(),
                 options.control_timeout,
             ),
         };
@@ -3083,7 +3084,7 @@ pub async fn execute_control(
             control,
             Verdict::NotApplicable,
             Some(r),
-            "contrôle non applicable selon le profil ou la cible".into(),
+            "control not applicable for the profile or target".into(),
             start.elapsed(),
         ))
     };
@@ -3107,32 +3108,32 @@ pub async fn execute_control(
     };
     let access = target.access();
     match control {
-        KitControl::Kit01 => ok("structure du profil valide".into()),
+        KitControl::Kit01 => ok("valid profile structure".into()),
         KitControl::Kit02 => {
             let mut queues = Vec::new();
             if collect_files(profile.folder(), profile.folder(), &mut queues).is_err() {
-                return fail("fichier de profil inaccessible ou lien symbolique".into());
+                return fail("profile file inaccessible or symbolic link".into());
             }
             if queues.len() > 256 {
-                return fail("profil supérieur à 256 fichiers".into());
+                return fail("profile over 256 files".into());
             }
             for (name, path) in queues {
                 if name.to_ascii_lowercase().ends_with(".yang") {
-                    return fail("un modèle YANG est présent dans le profil".into());
+                    return fail("a YANG model is present in the profile".into());
                 }
                 let meta = match fs::metadata(&path) {
                     Ok(m) => m,
-                    Err(_) => return fail("fichier du profil illisible".into()),
+                    Err(_) => return fail("profile file unreadable".into()),
                 };
                 if meta.len() > 1024 * 1024 {
-                    return fail("fichier du profil supérieur à 1 Mio".into());
+                    return fail("profile file larger than 1 MiB".into());
                 }
                 let mut bytes = Vec::new();
                 if fs::File::open(path)
                     .and_then(|f| f.take(1024 * 1024 + 1).read_to_end(&mut bytes))
                     .is_err()
                 {
-                    return fail("fichier du profil illisible".into());
+                    return fail("profile file unreadable".into());
                 }
                 let t = String::from_utf8_lossy(&bytes);
                 let lower = t.to_ascii_lowercase();
@@ -3145,10 +3146,10 @@ pub async fn execute_control(
                     .any(|s| s.value().len() >= 6 && t.contains(s.value()));
                 let field = contains_secret_field(&lower);
                 if pem || known || field {
-                    return fail("secret, clé privée ou champ sensible détecté".into());
+                    return fail("secret, private key or sensitive field detected".into());
                 }
             }
-            ok("aucun secret ni modèle interdit détecté".into())
+            ok("no secret or forbidden pattern detected".into())
         }
         KitControl::Kit03 => {
             let caps = match limit(probe.capabilities(), options.control_timeout, "capacités").await
@@ -3176,9 +3177,9 @@ pub async fn execute_control(
                         .all(|x| caps.capabilities.iter().any(|c| c.contains(x)))
             };
             if coherence {
-                ok("capacités observées conformes".into())
+                ok("observed capabilities compliant".into())
             } else {
-                fail("une capacité déclarée est absente de la cible".into())
+                fail("a declared capability is absent from the target".into())
             }
         }
         KitControl::Kit04 => {
@@ -3191,7 +3192,7 @@ pub async fn execute_control(
             let schema = match limit(
                 probe.read_schema(),
                 options.control_timeout,
-                "lecture du schéma",
+                "reading the schema",
             )
             .await
             {
@@ -3204,25 +3205,24 @@ pub async fn execute_control(
                     .iter()
                     .all(|n| schema.modules.iter().any(|m| &m.name == n))
             {
-                ok("source de modèles joignable".into())
+                ok("model source reachable".into())
             } else {
-                fail("module demandé absent du schéma".into())
+                fail("requested module missing from the schema".into())
             }
         }
         KitControl::Kit05 => {
-            let a = match limit(probe.read(&[]), options.control_timeout, "première lecture").await
-            {
+            let a = match limit(probe.read(&[]), options.control_timeout, "first read").await {
                 Ok(v) => v,
                 Err(e) => return fail(e.to_string()),
             };
-            let b = match limit(probe.read(&[]), options.control_timeout, "seconde lecture").await {
+            let b = match limit(probe.read(&[]), options.control_timeout, "second read").await {
                 Ok(v) => v,
                 Err(e) => return fail(e.to_string()),
             };
             if a.is_null() || a == serde_json::json!({}) || a != b {
-                fail("les deux lectures complètes sont vides ou différentes".into())
+                fail("both full reads are empty or different".into())
             } else {
-                ok("les deux lectures complètes sont identiques".into())
+                ok("both full reads are identical".into())
             }
         }
         KitControl::Kit06 | KitControl::Kit07 | KitControl::Kit08 | KitControl::Kit13 => {
@@ -3247,7 +3247,7 @@ pub async fn execute_control(
                         verified_functions.extend(touched_functions);
                     }
                     if f.expected.is_empty() {
-                        return fail("fragment OpenConfig sans attendu vérifiable".into());
+                        return fail("OpenConfig fragment without verifiable expectation".into());
                     }
                 }
                 if matches!(
@@ -3259,7 +3259,7 @@ pub async fn execute_control(
                         || control == KitControl::Kit08)
                 {
                     return fail(format!(
-                        "{} : fragment sans attendu, aucune preuve de l'effet sur la cible",
+                        "{}: fragment without expectation, no proof of effect on the target",
                         control.code()
                     ));
                 }
@@ -3278,8 +3278,7 @@ pub async fn execute_control(
                     return no(NotApplicableReason::AbsentProfileData);
                 }
                 let prior =
-                    match limit(probe.read(&[]), options.control_timeout, "lecture initiale").await
-                    {
+                    match limit(probe.read(&[]), options.control_timeout, "initial read").await {
                         Ok(v) => v,
                         Err(e) => return fail(e.to_string()),
                     };
@@ -3319,7 +3318,7 @@ pub async fn execute_control(
                         Err(e) => return fail(e.to_string()),
                     };
                     if log_count(&during) > log_count(&before) {
-                        return fail("l'affichage du plan a envoyé une écriture".into());
+                        return fail("the plan display sent a write".into());
                     }
                     macro_rules! fail_after_application {
                         ($message:expr) => {{
@@ -3350,12 +3349,12 @@ pub async fn execute_control(
                     };
                     if !applied.success {
                         fail_after_application!(
-                            "le serveur a refusé le fragment d'application".to_string()
+                            "the server rejected the application fragment".to_string()
                         );
                     }
                     if applied.plan != plan {
                         fail_after_application!(
-                            "le plan utilisé diffère du plan affiché".to_string()
+                            "the plan used differs from the displayed plan".to_string()
                         );
                     }
                     let after = match limit(
@@ -3373,11 +3372,11 @@ pub async fn execute_control(
                     {
                         if log_count(&after).saturating_sub(log_count(&before)) != 1 {
                             fail_after_application!(
-                                "l'application doit envoyer exactement un Set".to_string()
+                                "the application must send exactly one Set".to_string()
                             );
                         }
                         let Some(RequestSource::Gnmi(j)) = after.as_ref() else {
-                            fail_after_application!("journal de requêtes absent".to_string());
+                            fail_after_application!("request journal absent".to_string());
                         };
                         if let Some(last) = j.last() {
                             let req = crate::sim_gnmi::decode_set_request(&last.bytes);
@@ -3396,16 +3395,16 @@ pub async fn execute_control(
                                     direction: ProofDirection::Sent,
                                     protocole: ProofProtocol::Gnmi,
                                     summary: format!(
-                                        "Set reçu : {} opération(s)",
+                                        "Set received: {} operation(s)",
                                         request_to_ops(&req).len()
                                     ),
                                     sha256: hex(&Sha256::digest(&last.bytes)),
                                 });
                             } else {
-                                fail_after_application!("requête reçue illisible".to_string());
+                                fail_after_application!("received request unreadable".to_string());
                             }
                         } else {
-                            fail_after_application!("journal de requêtes vide".to_string());
+                            fail_after_application!("empty request journal".to_string());
                         }
                         proof = Some(ProofLevel::ReceivedBytes);
                     } else {
@@ -3414,7 +3413,7 @@ pub async fn execute_control(
                     let lu = match limit(
                         probe.read(&[]),
                         options.control_timeout,
-                        "relecture après application",
+                        "reread after applying",
                     )
                     .await
                     {
@@ -3422,7 +3421,9 @@ pub async fn execute_control(
                         Err(e) => fail_after_application!(e.to_string()),
                     };
                     if !expected_compliant(&f.expected, &lu) {
-                        fail_after_application!("effet observé différent du plan".to_string());
+                        fail_after_application!(
+                            "observed effect differs from the plan".to_string()
+                        );
                     }
                     if control == KitControl::Kit07
                         && let Some(ret) = &f.return_to_empty
@@ -3430,20 +3431,20 @@ pub async fn execute_control(
                         let r = limit(
                             server.apply(&access.name, ret, origin),
                             options.control_timeout,
-                            "retour à vide KIT-07",
+                            "revert to empty KIT-07",
                         )
                         .await;
                         if r.as_ref().map(|x| !x.success).unwrap_or(true) {
-                            fail_after_application!("retour à vide refusé".to_string());
+                            fail_after_application!("revert to empty refused".to_string());
                         }
                         let reread = limit(
                             probe.read(&[]),
                             options.control_timeout,
-                            "relecture après KIT-07",
+                            "reread after KIT-07",
                         )
                         .await;
                         if reread.as_ref().map(|v| v != &prior).unwrap_or(true) {
-                            fail_after_application!("la suppression laisse un résidu".to_string());
+                            fail_after_application!("the removal leaves a residue".to_string());
                         }
                     }
                     if control == KitControl::Kit08 {
@@ -3453,30 +3454,30 @@ pub async fn execute_control(
                             // sending the deliberately invalid transaction.
                             let Some(ret) = &f.return_to_empty else {
                                 fail_after_application!(
-                                    "retour à vide absent pour KIT-08".to_string()
+                                    "revert to empty missing for KIT-08".to_string()
                                 );
                             };
                             let cancellation = limit(
                                 server.apply(&access.name, ret, origin),
                                 options.control_timeout,
-                                "annulation avant KIT-08",
+                                "cancellation before KIT-08",
                             )
                             .await;
                             if cancellation.as_ref().map(|x| !x.success).unwrap_or(true) {
                                 fail_after_application!(
-                                    "le fragment valide n'a pas pu être défait avant KIT-08"
+                                    "the valid fragment could not be undone before KIT-08"
                                         .to_string()
                                 );
                             }
                             let reread_before = limit(
                                 probe.read(&[]),
                                 options.control_timeout,
-                                "relecture avant KIT-08",
+                                "reread before KIT-08",
                             )
                             .await;
                             if reread_before.as_ref().map(|v| v != &prior).unwrap_or(true) {
                                 fail_after_application!(
-                                    "l'état initial n'a pas été restauré avant KIT-08".to_string()
+                                    "the initial state was not restored before KIT-08".to_string()
                                 );
                             }
                             let mut combo = f.apply.clone();
@@ -3492,7 +3493,7 @@ pub async fn execute_control(
                             let log_before_combo = limit(
                                 probe.requests_received(),
                                 options.control_timeout,
-                                "journal avant KIT-08",
+                                "journal before KIT-08",
                             )
                             .await
                             .ok()
@@ -3500,13 +3501,13 @@ pub async fn execute_control(
                             let r = limit(
                                 server.apply(&access.name, &combo, origin),
                                 options.control_timeout,
-                                "transaction invalide KIT-08",
+                                "invalid transaction KIT-08",
                             )
                             .await;
                             let j = limit(
                                 probe.requests_received(),
                                 options.control_timeout,
-                                "journal après KIT-08",
+                                "journal after KIT-08",
                             )
                             .await
                             .ok()
@@ -3514,7 +3515,7 @@ pub async fn execute_control(
                             let state = limit(
                                 probe.read(&[]),
                                 options.control_timeout,
-                                "relecture après KIT-08",
+                                "reread after KIT-08",
                             )
                             .await;
                             if r.as_ref()
@@ -3531,8 +3532,7 @@ pub async fn execute_control(
                                 || state.as_ref().map(|v| v != &prior).unwrap_or(true)
                             {
                                 fail_after_application!(
-                                    "échec atomique non démontré ou modification résiduelle"
-                                        .to_string()
+                                    "atomic failure not shown or residual change".to_string()
                                 );
                             }
                         }
@@ -3540,7 +3540,7 @@ pub async fn execute_control(
                             let cleanup = limit(
                                 server.apply(&access.name, ret, origin),
                                 options.control_timeout,
-                                "retour à vide KIT-08",
+                                "revert to empty KIT-08",
                             )
                             .await;
                             if cleanup.as_ref().map(|r| !r.success).unwrap_or(true) {
@@ -3549,7 +3549,7 @@ pub async fn execute_control(
                                     Ok(r) => format!(": {}", r.message),
                                 };
                                 fail_after_application!(format!(
-                                    "retour à vide KIT-08 impossible{detail}"
+                                    "revert to empty KIT-08 impossible{detail}"
                                 ));
                             }
                         }
@@ -3560,11 +3560,11 @@ pub async fn execute_control(
                         let r = limit(
                             server.apply(&access.name, ret, origin),
                             options.control_timeout,
-                            "nettoyage du fragment",
+                            "fragment cleanup",
                         )
                         .await;
                         if r.as_ref().map(|x| !x.success).unwrap_or(true) {
-                            fail_after_application!("nettoyage du fragment impossible".to_string());
+                            fail_after_application!("cannot clean up fragment".to_string());
                         }
                     }
                 }
@@ -3573,7 +3573,7 @@ pub async fn execute_control(
                 control,
                 Verdict::Succeeded,
                 None,
-                "contrôle des fragments réussi".into(),
+                "fragment control passed".into(),
                 start.elapsed(),
             );
             r.proof_level = proof;
@@ -3587,7 +3587,7 @@ pub async fn execute_control(
                     .all(|f| verified_functions.contains(&f.as_str()))
             {
                 return fail(
-                    "une fonction OpenConfig déclarée n'est couverte par aucun fragment".into(),
+                    "a declared OpenConfig function is not covered by any fragment".into(),
                 );
             }
             Ok(r)
@@ -3601,18 +3601,18 @@ pub async fn execute_control(
                 Err(e) => return fail(e.to_string()),
             };
             if x.announcement && x.undone_only {
-                ok("commit confirmé annulé automatiquement".into())
+                ok("confirmed commit automatically rolled back".into())
             } else if access.transport == TargetTransport::Netconf
                 && matches!(hostname_profile_configuration(profile), Ok(None))
             {
-                fail("profil incomplet : chemin_hostname et namespace_hostname requis".into())
+                fail("incomplete profile: chemin_hostname and namespace_hostname required".into())
             } else {
                 let diagnostic = probe
                     .diagnostic_commit_confirmed()
-                    .map(|d| format!("; restauration manuelle: {d}"))
+                    .map(|d| format!("; manual restore: {d}"))
                     .unwrap_or_default();
                 fail(format!(
-                    "commit confirmé absent ou non défait par l'équipement{diagnostic}"
+                    "confirmed commit missing or not undone by the device{diagnostic}"
                 ))
             }
         }
@@ -3622,26 +3622,25 @@ pub async fn execute_control(
             }
             let sync = server.verify_sync(&access.name).await;
             if !matches!(sync, Ok(SyncState::InSync)) {
-                return fail("serveur déjà hors synchronisation avant l'essai".into());
+                return fail("server already out of sync before the attempt".into());
             }
             let fragments = match load_fragments(profile, seen) {
                 Ok(f) => f,
                 Err(e) => return fail(e.to_string()),
             };
-            let prior =
-                match limit(probe.read(&[]), options.control_timeout, "lecture KIT-10").await {
-                    Ok(v) => v,
-                    Err(e) => return fail(e.to_string()),
-                };
+            let prior = match limit(probe.read(&[]), options.control_timeout, "KIT-10 read").await {
+                Ok(v) => v,
+                Err(e) => return fail(e.to_string()),
+            };
             let Some(path) = fragments
                 .iter()
                 .flat_map(|f| &f.expected)
                 .find_map(|a| present_path(&prior, &a.path))
             else {
-                return fail("aucun chemin de fragment présent sur la cible pour KIT-10".into());
+                return fail("no fragment path present on the target for KIT-10".into());
             };
             let Some(valeur_initiale) = value_path(&prior, &path).cloned() else {
-                return fail("chemin de test absent avant l'écart hors bande".into());
+                return fail("test path missing before the out-of-band gap".into());
             };
             let value_test = match &valeur_initiale {
                 Value::Number(n) if n.as_i64().is_some() => {
@@ -3652,12 +3651,12 @@ pub async fn execute_control(
                 }
                 Value::Bool(b) => Value::Bool(!b),
                 Value::String(s) => Value::String(format!("{s}-kit")),
-                _ => return fail("type de valeur du chemin KIT-10 non modifiable".into()),
+                _ => return fail("KIT-10 path value type not modifiable".into()),
             };
             if limit(
                 probe.modify_out_of_band(&path, &value_test),
                 options.control_timeout,
-                "écriture hors bande",
+                "out-of-band write",
             )
             .await
             .is_err()
@@ -3665,16 +3664,16 @@ pub async fn execute_control(
                 let _ = limit(
                     probe.modify_out_of_band(&path, &valeur_initiale),
                     options.control_timeout,
-                    "restauration après échec KIT-10",
+                    "restoration after KIT-10 failure",
                 )
                 .await;
-                return fail("écriture hors bande impossible".into());
+                return fail("out-of-band write not possible".into());
             }
             let detected = matches!(
                 limit(
                     server.verify_sync(&access.name),
                     options.control_timeout,
-                    "vérification de synchronisation",
+                    "synchronization check",
                 )
                 .await,
                 Ok(SyncState::OutOfSync { ref drifts }) if drifts.iter().any(|c| c == &path)
@@ -3682,16 +3681,16 @@ pub async fn execute_control(
             let restoration = limit(
                 probe.modify_out_of_band(&path, &valeur_initiale),
                 options.control_timeout,
-                "restauration KIT-10",
+                "KIT-10 restoration",
             )
             .await;
             if restoration.is_err() {
-                return fail("restauration de l'état après KIT-10 impossible".into());
+                return fail("state restoration after KIT-10 impossible".into());
             }
             if detected {
-                ok("écart hors bande détecté et valeur restaurée".into())
+                ok("out-of-band drift detected and value restored".into())
             } else {
-                fail("écart hors bande non détecté".into())
+                fail("out-of-band drift not detected".into())
             }
         }
         KitControl::Kit11 => {
@@ -3707,18 +3706,18 @@ pub async fn execute_control(
                 .map(|c| !c.default_modes.iter().any(|m| m == mode))
                 .unwrap_or(true)
             {
-                return fail("mode with-defaults non annoncé par la cible".into());
+                return fail("mode with-defaults not announced by the target".into());
             }
             let rendered = match probe.read_with_defaults(mode).await {
                 Ok(v) if !v.is_null() && v != serde_json::json!({}) => v,
-                _ => return fail("lecture with-defaults vide ou impossible".into()),
+                _ => return fail("with-defaults read empty or impossible".into()),
             };
             let report_all = if matches!(mode, "report-all" | "report-all-tagged") {
                 rendered.clone()
             } else {
                 match probe.read_with_defaults("report-all").await {
                     Ok(v) if !v.is_null() && v != serde_json::json!({}) => v,
-                    _ => return fail("lecture report-all vide ou impossible".into()),
+                    _ => return fail("report-all read empty or impossible".into()),
                 }
             };
             let trim = if mode == "trim" {
@@ -3726,7 +3725,7 @@ pub async fn execute_control(
             } else {
                 match probe.read_with_defaults("trim").await {
                     Ok(v) if !v.is_null() && v != serde_json::json!({}) => v,
-                    _ => return fail("lecture trim vide ou impossible".into()),
+                    _ => return fail("trim read empty or impossible".into()),
                 }
             };
             fn contains_all(complete: &Value, reduced: &Value) -> bool {
@@ -3752,9 +3751,9 @@ pub async fn execute_control(
                 _ => false,
             };
             if conformant {
-                ok("mode with-defaults conforme".into())
+                ok("with-defaults mode compliant".into())
             } else {
-                fail("mode with-defaults déclaré différent du comportement".into())
+                fail("declared with-defaults mode differs from behavior".into())
             }
         }
         KitControl::Kit12 => {
@@ -3773,9 +3772,9 @@ pub async fn execute_control(
                 || silent_start.elapsed() > options.silent_timeout
                 || avail != Ok(true)
             {
-                fail("le délai ou la disponibilité du serveur n'est pas respecté".into())
+                fail("the timeout or server availability is not met".into())
             } else {
-                ok("la cible muette expire dans le délai et le serveur reste disponible".into())
+                ok("the silent target times out within the deadline and the server stays available".into())
             }
         }
         KitControl::Kit14 => {
@@ -3786,7 +3785,7 @@ pub async fn execute_control(
                 control,
                 Verdict::Succeeded,
                 None,
-                "mesure informative de lecture complète".into(),
+                "full read informational measure".into(),
                 duration,
             );
             if let Ok(value) = reading {
@@ -3797,7 +3796,7 @@ pub async fn execute_control(
                         TargetTransport::Gnmi => ProofProtocol::Gnmi,
                         TargetTransport::Netconf => ProofProtocol::Netconf,
                     },
-                    summary: format!("lecture complète : {} ms", duration.as_millis()),
+                    summary: format!("full read: {} ms", duration.as_millis()),
                     sha256: hex(&Sha256::digest(bytes)),
                 });
             }
@@ -3884,13 +3883,13 @@ async fn clean_after_failure(
     match limit(
         server.apply(device, returned, origin),
         timeout,
-        "retour à vide après erreur",
+        "revert to empty after error",
     )
     .await
     {
         Ok(outcome) if outcome.success => None,
-        Ok(_) => Some("retour à vide refusé".to_string()),
-        Err(error) => Some(format!("retour à vide impossible : {error}")),
+        Ok(_) => Some("revert to empty refused".to_string()),
+        Err(error) => Some(format!("revert to empty impossible: {error}")),
     }
 }
 
@@ -3995,7 +3994,7 @@ fn required_modules(profile: &ProfilePath) -> Result<Vec<String>, TestkitError> 
     let text = fs::read_to_string(profile.profile_file())
         .map_err(|e| profile_error(&profile.profile_file(), e.to_string()))?;
     let v: Value = yaml_serde::from_str(&text)
-        .map_err(|_| profile_error(&profile.profile_file(), "YAML invalide"))?;
+        .map_err(|_| profile_error(&profile.profile_file(), "Invalid YAML"))?;
     Ok(v.get("modules")
         .and_then(|m| m.get("departure"))
         .and_then(Value::as_array)
@@ -4247,14 +4246,14 @@ pub fn update_registry(
     if !sha_valid(&report.profile().fingerprint_sha256) {
         return Err(registry_error(
             registry_path,
-            "empreinte de profil absente ou invalide",
+            "profile fingerprint missing or invalid",
         ));
     }
     let mut root = read_registry(registry_path)?;
     let profiles = root
         .get_mut("profiles")
         .and_then(Value::as_object_mut)
-        .ok_or_else(|| registry_error(registry_path, "profils doit être un objet"))?;
+        .ok_or_else(|| registry_error(registry_path, "profils must be an object"))?;
     let name = &report.profile().name;
     let existing = profiles.get(name).cloned();
     if report.target().nature == TargetNature::TestkitSimulator {
@@ -4341,34 +4340,34 @@ pub fn apply_human_signature(
 ) -> Result<(), TestkitError> {
     if authorized_signers.is_empty() || !authorized_signers.iter().any(|s| s == &signature.signer) {
         return Err(TestkitError::Signature {
-            reason: "signataire non autorisé".into(),
+            reason: "unauthorized signer".into(),
         });
     }
     if !sha_valid(&signature.fingerprint_profile) || !sha_valid(&signature.fingerprint_report) {
         return Err(TestkitError::Signature {
-            reason: "empreinte invalide".into(),
+            reason: "invalid fingerprint".into(),
         });
     }
     let current = fingerprint_profile(profile).map_err(|_| TestkitError::Signature {
-        reason: "empreinte courante du profil illisible".into(),
+        reason: "current profile fingerprint unreadable".into(),
     })?;
     let mut root = read_registry(registry_path)?;
     let profiles = root
         .get_mut("profiles")
         .and_then(Value::as_object_mut)
         .ok_or_else(|| TestkitError::Signature {
-            reason: "registre sans profils".into(),
+            reason: "registry without profiles".into(),
         })?;
     let entry =
         profiles
             .get_mut(&profile.folder_name())
             .ok_or_else(|| TestkitError::Signature {
-                reason: "profil absent du registre".into(),
+                reason: "profile missing from the registry".into(),
             })?;
     let prop = entry
         .get("proposition")
         .ok_or_else(|| TestkitError::Signature {
-            reason: "proposition absente".into(),
+            reason: "proposal missing".into(),
         })?;
     if prop.get("level").and_then(Value::as_str) != Some("certifie")
         || prop.get("rapport_sha256").and_then(Value::as_str) != Some(&signature.fingerprint_report)
@@ -4377,13 +4376,13 @@ pub fn apply_human_signature(
         || current != signature.fingerprint_profile
     {
         return Err(TestkitError::Signature {
-            reason: "la signature ne correspond pas à la proposition et au profil courant".into(),
+            reason: "the signature does not match the proposal and the current profile".into(),
         });
     }
     let o = entry
         .as_object_mut()
         .ok_or_else(|| TestkitError::Signature {
-            reason: "entrée de registre invalide".into(),
+            reason: "invalid registry entry".into(),
         })?;
     o.insert("level".into(), Value::String("certifie".into()));
     o.insert("signature_humaine".into(),serde_json::json!({"signer":signature.signer,"date":signature.date,"fingerprint_profile":signature.fingerprint_profile,"fingerprint_report":signature.fingerprint_report}));
@@ -4411,11 +4410,11 @@ pub fn profile_registry_state(
         .get("level")
         .and_then(Value::as_str)
         .and_then(SupportLevel::from_text)
-        .ok_or_else(|| registry_error(registry_path, "niveau absent ou invalide"))?;
+        .ok_or_else(|| registry_error(registry_path, "level missing or invalid"))?;
     if level == SupportLevel::Certified {
         let Some(sig) = entry.get("signature_humaine") else {
             return Ok(ProfileRegistryState::Incoherent {
-                reason: "niveau certifie sans signature humaine".into(),
+                reason: "level certified without human signature".into(),
             });
         };
         if sig.get("fingerprint_profile").and_then(Value::as_str)
@@ -4427,7 +4426,7 @@ pub fn profile_registry_state(
                 .is_empty()
         {
             return Ok(ProfileRegistryState::Incoherent {
-                reason: "signature humaine incohérente".into(),
+                reason: "inconsistent human signature".into(),
             });
         }
     }
@@ -4471,19 +4470,19 @@ fn collect_files(
         let path = entry.path();
         let meta = fs::symlink_metadata(&path).map_err(|e| profile_error(&path, e.to_string()))?;
         if meta.file_type().is_symlink() {
-            return Err(profile_error(&path, "lien symbolique interdit"));
+            return Err(profile_error(&path, "symbolic link forbidden"));
         }
         if meta.is_dir() {
             collect_files(base, &path, outcome)?;
         } else if meta.is_file() {
             let rel = path
                 .strip_prefix(base)
-                .map_err(|_| profile_error(&path, "chemin hors profil"))?
+                .map_err(|_| profile_error(&path, "path outside profile"))?
                 .to_string_lossy()
                 .replace('\\', "/");
             outcome.push((rel, path));
         } else {
-            return Err(profile_error(&path, "type de fichier interdit"));
+            return Err(profile_error(&path, "forbidden file type"));
         }
     }
     Ok(())
@@ -4556,24 +4555,24 @@ fn ops_convert(x: RawOps) -> OperationsFragment {
 }
 fn parse_fragment(text: &str, file: &str) -> Result<FragmentKit, TestkitError> {
     if text.len() > 1024 * 1024 {
-        return Err(fragment_error(file, "fragment supérieur à 1 Mio"));
+        return Err(fragment_error(file, "fragment larger than 1 MiB"));
     }
     let low = text.to_ascii_lowercase();
     if ["mot_de_passe:", "secret:", "cle_privee:", "jeton:"]
         .iter()
         .any(|m| low.contains(m))
     {
-        return Err(fragment_error(file, "champ sensible interdit"));
+        return Err(fragment_error(file, "sensitive field not allowed"));
     }
     let b: RawFragment =
         yaml_serde::from_str(text).map_err(|e| fragment_error(file, e.to_string()))?;
     if b.format != 1 || b.name.is_empty() {
-        return Err(fragment_error(file, "format ou nom invalide"));
+        return Err(fragment_error(file, "invalid format or name"));
     }
     let mut total = 0usize;
     let apply = ops_convert(
         b.apply
-            .ok_or_else(|| fragment_error(file, "appliquer absent"))?,
+            .ok_or_else(|| fragment_error(file, "apply missing"))?,
     );
     total = total
         .saturating_add(apply.deletions.len() + apply.replacements.len() + apply.updates.len());
@@ -4588,7 +4587,7 @@ fn parse_fragment(text: &str, file: &str) -> Result<FragmentKit, TestkitError> {
         }))
         .saturating_add(b.expected.len());
     if total > 1000 {
-        return Err(fragment_error(file, "plus de 1 000 opérations"));
+        return Err(fragment_error(file, "more than 1,000 operations"));
     }
     let mut expected_all = Vec::new();
     for a in b.expected {
@@ -4604,7 +4603,7 @@ fn parse_fragment(text: &str, file: &str) -> Result<FragmentKit, TestkitError> {
             _ => {
                 return Err(fragment_error(
                     file,
-                    "attendu doit avoir valeur ou absent: true",
+                    "expected must have value or be absent: true",
                 ));
             }
         }
@@ -4622,8 +4621,7 @@ fn parse_fragment(text: &str, file: &str) -> Result<FragmentKit, TestkitError> {
                 .flat_map(|o| o.replacements.iter().chain(&o.updates)),
         )
     {
-        parse_local_path(&op.path)
-            .map_err(|_| fragment_error(file, "chemin d'opération invalide"))?;
+        parse_local_path(&op.path).map_err(|_| fragment_error(file, "invalid operation path"))?;
     }
     Ok(FragmentKit {
         name: b.name,
@@ -4687,7 +4685,7 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
         (None, text)
     };
     if !body.starts_with('/') || body.len() > 8192 {
-        return Err(protocole("chemin absolu invalide"));
+        return Err(protocole("invalid absolute path"));
     }
     if body == "/" {
         return Ok(ControlPath {
@@ -4698,7 +4696,7 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
     let mut elements = Vec::new();
     for segment in body.split('/').skip(1) {
         if segment.is_empty() {
-            return Err(protocole("segment de chemin vide"));
+            return Err(protocole("empty path segment"));
         }
         let mut chars = segment.chars().peekable();
         let mut name = String::new();
@@ -4710,7 +4708,7 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
             name.push(c);
         }
         if name.is_empty() {
-            return Err(protocole("nom d'élément absent"));
+            return Err(protocole("element name missing"));
         }
         while chars.peek().is_some() {
             let mut key = String::new();
@@ -4721,12 +4719,12 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
                     break;
                 }
                 if c == ']' {
-                    return Err(protocole("prédicat invalide"));
+                    return Err(protocole("invalid predicate"));
                 }
                 key.push(c);
             }
             if !equal || key.is_empty() {
-                return Err(protocole("clé de prédicat invalide"));
+                return Err(protocole("invalid predicate key"));
             }
             let mut value = String::new();
             let mut closed = false;
@@ -4735,7 +4733,7 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
                     value.push(
                         chars
                             .next()
-                            .ok_or_else(|| protocole("échappement final dans le chemin"))?,
+                            .ok_or_else(|| protocole("trailing escape in the path"))?,
                     );
                 } else if c == ']' {
                     closed = true;
@@ -4745,12 +4743,12 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
                 }
             }
             if !closed || keys.insert(key, value).is_some() {
-                return Err(protocole("prédicat invalide ou dupliqué"));
+                return Err(protocole("invalid or duplicate predicate"));
             }
             if chars.peek() == Some(&'[') {
                 chars.next();
             } else if chars.peek().is_some() {
-                return Err(protocole("texte après prédicat"));
+                return Err(protocole("text after predicate"));
             }
         }
         elements.push(crate::sim_gnmi::ControlItem { name, keys });
@@ -4770,16 +4768,16 @@ fn read_registry(path: &Path) -> Result<Value, TestkitError> {
     }
     let meta = fs::metadata(path).map_err(|e| registry_error(path, e.to_string()))?;
     if meta.len() > 4 * 1024 * 1024 {
-        return Err(registry_error(path, "registre supérieur à 4 Mio"));
+        return Err(registry_error(path, "registry larger than 4 MiB"));
     }
     let content = fs::read_to_string(path).map_err(|e| registry_error(path, e.to_string()))?;
     let v: Value =
-        yaml_serde::from_str(&content).map_err(|_| registry_error(path, "YAML illisible"))?;
+        yaml_serde::from_str(&content).map_err(|_| registry_error(path, "Unreadable YAML"))?;
     if v.get("version_format").and_then(Value::as_u64) != Some(1) {
-        return Err(registry_error(path, "version_format inconnue"));
+        return Err(registry_error(path, "unknown version_format"));
     }
     if !v.get("profiles").is_some_and(Value::is_object) {
-        return Err(registry_error(path, "profils doit être un objet"));
+        return Err(registry_error(path, "profils must be an object"));
     }
     Ok(v)
 }
@@ -4807,7 +4805,7 @@ fn write_registry_atomic(path: &Path, value: &Value) -> Result<(), TestkitError>
         fs::create_dir_all(parent).map_err(|e| registry_error(path, e.to_string()))?;
     }
     let text = yaml_serde::to_string(value)
-        .map_err(|_| registry_error(path, "sérialisation YAML impossible"))?;
+        .map_err(|_| registry_error(path, "YAML serialization failed"))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -4903,13 +4901,13 @@ fn certification_text(v: CertificationState) -> &'static str {
 fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
     fn obj<'a>(x: &'a Value, k: &str) -> Result<&'a Value, TestkitError> {
         x.get(k)
-            .ok_or_else(|| protocole(format!("champ {k} absent")))
+            .ok_or_else(|| protocole(format!("field {k} missing")))
     }
     let strf = |x: &Value, k: &str| {
         obj(x, k)?
             .as_str()
             .map(str::to_string)
-            .ok_or_else(|| protocole(format!("champ {k} invalide")))
+            .ok_or_else(|| protocole(format!("field {k} invalid")))
     };
     let p = obj(v, "profile")?;
     let c = obj(v, "target")?;
@@ -4918,11 +4916,11 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
         path: strf(p, "path")?,
         fingerprint_sha256: strf(p, "empreinte_sha256")?,
     };
-    let nature = nature_parse(&strf(c, "nature")?).ok_or_else(|| protocole("nature inconnue"))?;
+    let nature = nature_parse(&strf(c, "nature")?).ok_or_else(|| protocole("unknown kind"))?;
     let transport = match strf(c, "transport")?.as_str() {
         "gnmi" => TargetTransport::Gnmi,
         "netconf" => TargetTransport::Netconf,
-        _ => return Err(protocole("transport inconnu")),
+        _ => return Err(protocole("unknown transport")),
     };
     let reference = c
         .get("reference")
@@ -4936,19 +4934,19 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
     };
     let arr = obj(v, "controles")?
         .as_array()
-        .ok_or_else(|| protocole("controles doit être une liste"))?;
+        .ok_or_else(|| protocole("controles must be a list"))?;
     if arr.len() > 14 {
-        return Err(protocole("trop de contrôles"));
+        return Err(protocole("too many checks"));
     }
     let mut checks = Vec::with_capacity(arr.len());
     for x in arr {
         let ctrl = KitControl::from_code(&strf(x, "controle")?)
-            .ok_or_else(|| protocole("code de contrôle inconnu"))?;
+            .ok_or_else(|| protocole("unknown control code"))?;
         let verdict = match strf(x, "verdict")?.as_str() {
             "succeeded" => Verdict::Succeeded,
             "echoue" => Verdict::Failed,
             "non_applicable" => Verdict::NotApplicable,
-            _ => return Err(protocole("verdict inconnu")),
+            _ => return Err(protocole("unknown verdict")),
         };
         let enum_opt = |key: &str| x.get(key).and_then(Value::as_str);
         let reason = match enum_opt("raison_non_applicable") {
@@ -4956,18 +4954,18 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
             Some("fonction_non_declaree") => Some(NotApplicableReason::UndeclaredFunction),
             Some("donnee_profil_absente") => Some(NotApplicableReason::AbsentProfileData),
             Some("cible_inadaptee") => Some(NotApplicableReason::UnsuitableTarget),
-            _ => return Err(protocole("raison non applicable inconnue")),
+            _ => return Err(protocole("unknown non-applicable reason")),
         };
         let proof = match enum_opt("niveau_preuve") {
             None => None,
             Some("octets_recus") => Some(ProofLevel::ReceivedBytes),
             Some("effet_relu") => Some(ProofLevel::RereadEffect),
-            _ => return Err(protocole("niveau de preuve inconnu")),
+            _ => return Err(protocole("unknown evidence level")),
         };
         let d = x
             .get("duration_ms")
             .and_then(Value::as_u64)
-            .ok_or_else(|| protocole("durée invalide"))?;
+            .ok_or_else(|| protocole("invalid duration"))?;
         let diagnostic = strf(x, "diagnostic")?;
         checks.push(ControlResult {
             control: ctrl,
@@ -4979,29 +4977,29 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
             proofs: x
                 .get("preuves")
                 .and_then(Value::as_array)
-                .ok_or_else(|| protocole("preuves doit être une liste"))?
+                .ok_or_else(|| protocole("proofs must be a list"))?
                 .iter()
                 .map(|p| {
                     let s = |k: &str| {
                         p.get(k)
                             .and_then(Value::as_str)
-                            .ok_or_else(|| protocole(format!("preuve {k} invalide")))
+                            .ok_or_else(|| protocole(format!("proof {k} invalid")))
                     };
                     let direction = match s("direction")? {
                         "envoye" => ProofDirection::Sent,
                         "recu" => ProofDirection::Received,
-                        _ => return Err(protocole("sens de preuve inconnu")),
+                        _ => return Err(protocole("unknown proof direction")),
                     };
                     let protocol_exchange = match s("protocole")? {
                         "restconf" => ProofProtocol::Restconf,
                         "netconf" => ProofProtocol::Netconf,
                         "gnmi" => ProofProtocol::Gnmi,
                         "fichier" => ProofProtocol::File,
-                        _ => return Err(protocole("protocole de preuve inconnu")),
+                        _ => return Err(protocole("unknown proof protocol")),
                     };
                     let sha256 = s("sha256")?.to_string();
                     if !sha_valid(&sha256) {
-                        return Err(protocole("empreinte de preuve invalide"));
+                        return Err(protocole("invalid proof fingerprint"));
                     }
                     Ok(ExchangeProof {
                         direction,
@@ -5016,7 +5014,7 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
     let nd = match v.get("niveau_declare").and_then(Value::as_str) {
         None => None,
         Some(s) => {
-            Some(SupportLevel::from_text(s).ok_or_else(|| protocole("niveau déclaré invalide"))?)
+            Some(SupportLevel::from_text(s).ok_or_else(|| protocole("declared level invalid"))?)
         }
     };
     let measures = InformativeMeasures {
@@ -5035,7 +5033,7 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
         partial: v
             .get("partiel")
             .and_then(Value::as_bool)
-            .ok_or_else(|| protocole("champ partiel invalide"))?,
+            .ok_or_else(|| protocole("invalid partial field"))?,
     })
 }
 
@@ -5064,7 +5062,7 @@ mod tests {
     fn inert_error<'a, T: Send + 'a>() -> FutureKit<'a, T> {
         Box::pin(async {
             Err(TestkitError::Configuration {
-                reason: "opération non utilisée par KIT-02".into(),
+                reason: "operation not used by KIT-02".into(),
             })
         })
     }
@@ -5124,7 +5122,7 @@ mod tests {
                 Ok(ApplicationResult {
                     plan: DisplayedPlan::default(),
                     success: true,
-                    message: "retour appliqué".into(),
+                    message: "revert applied".into(),
                 })
             })
         }
@@ -5164,7 +5162,7 @@ mod tests {
                 Ok(ApplicationResult {
                     plan: DisplayedPlan::default(),
                     success: true,
-                    message: "application réussie".into(),
+                    message: "application succeeded".into(),
                 })
             })
         }
@@ -5205,17 +5203,17 @@ mod tests {
                     0 | 1 => ApplicationResult {
                         plan: DisplayedPlan::default(),
                         success: true,
-                        message: "application réussie".into(),
+                        message: "application succeeded".into(),
                     },
                     2 => ApplicationResult {
                         plan: DisplayedPlan::default(),
                         success: false,
-                        message: "/interfaces/interface[name=Ethernet1]/config/mtu refusé".into(),
+                        message: "/interfaces/interface[name=Ethernet1]/config/mtu refused".into(),
                     },
                     _ => ApplicationResult {
                         plan: DisplayedPlan::default(),
                         success: false,
-                        message: "retour à vide refusé".into(),
+                        message: "revert to empty refused".into(),
                     },
                 })
             })
@@ -5250,7 +5248,7 @@ mod tests {
         fn confirmed_commit<'a>(&'a self, _: u32) -> FutureKit<'a, ConfirmedCommitResult> {
             Box::pin(async {
                 Err(TestkitError::Protocol {
-                    reason: "restauration NETCONF impossible".into(),
+                    reason: "NETCONF restoration impossible".into(),
                 })
             })
         }
@@ -5361,7 +5359,7 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&folder).expect("dossier temporaire");
+        std::fs::create_dir_all(&folder).expect("temporary folder");
         let name = folder.file_name().and_then(|x| x.to_str()).expect("name");
         std::fs::write(
             folder.join("profil.yaml"),
@@ -5387,7 +5385,7 @@ mod tests {
             &options,
         )
         .await
-        .expect("audit KIT-11 conforme");
+        .expect("KIT-11 audit compliant");
         assert_eq!(conformant.checks()[0].verdict, Verdict::Succeeded);
         let invalid = audit(
             &ProfilePath::new(&folder),
@@ -5399,7 +5397,7 @@ mod tests {
             &options,
         )
         .await
-        .expect("audit KIT-11 invalide");
+        .expect("KIT-11 audit invalid");
         assert_eq!(invalid.checks()[0].verdict, Verdict::Failed);
         std::fs::remove_dir_all(folder).expect("nettoyage");
     }
@@ -5435,7 +5433,7 @@ mod tests {
         const VARIABLE: &str = "NOS_TESTKIT_KIT09_RESTAURATION_MDP";
         if std::env::var_os(VARIABLE).is_none() {
             let output = std::process::Command::new(
-                std::env::current_exe().expect("binaire de test courant"),
+                std::env::current_exe().expect("current test binary"),
             )
             .args([
                 "--exact",
@@ -5444,10 +5442,10 @@ mod tests {
             ])
             .env(VARIABLE, "mot-de-passe-test")
             .output()
-            .expect("lancer le sous-processus NETCONF isolé");
+            .expect("start the isolated NETCONF subprocess");
             assert!(
                 output.status.success(),
-                "test enfant NETCONF échoué: {}",
+                "NETCONF child test failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
             return;
@@ -5470,7 +5468,7 @@ mod tests {
             trigger: Trigger::AfterMessages(8),
             effect: Effect::RpcError {
                 tag: TagError::OperationFailed,
-                message: "édition de restauration refusée".into(),
+                message: "restore edit rejected".into(),
             },
             repetition: Repetition::Once,
         });
@@ -5486,7 +5484,7 @@ mod tests {
             )
             .expect("configuration hostname"),
         ));
-        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("NETCONF simulator");
         let mut access = DeviceAccess::new(
             "fixture",
             TargetTransport::Netconf,
@@ -5503,21 +5501,21 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&folder).expect("dossier profil");
+        std::fs::create_dir_all(&folder).expect("profile folder");
         let profile_name = folder
             .file_name()
             .and_then(|x| x.to_str())
-            .expect("nom dossier");
+            .expect("folder name");
         std::fs::write(
             folder.join("profil.yaml"),
             format!("name: {profile_name}\nbrand: test\ntransport: {{ type: netconf }}\nwrite_strategy:\n  type: candidate-commit\n  confirmed_commit:\n    chemin_hostname: /system/config/hostname\n    namespace_hostname: urn:ietf:params:xml:ns:yang:ietf-system\n"),
         )
-        .expect("profil KIT-09");
+        .expect("KIT-09 profile");
         let profile = ProfilePath::new(&folder);
-        let seen = SeenProfile::read(&profile).expect("profil lu");
+        let seen = SeenProfile::read(&profile).expect("profile read");
         let probe =
             NetconfProbe::new_for_profile(access, TargetNature::ImageBuilder, None, &profile)
-                .expect("sonde NETCONF");
+                .expect("NETCONF probe");
         let target = VerificationTarget::ImageBuilder {
             image: "fixture".into(),
             access: probe.access().clone(),
@@ -5532,14 +5530,14 @@ mod tests {
             &OptionsAudit::by_default(),
         )
         .await
-        .expect("contrôle KIT-09");
+        .expect("control KIT-09");
         assert_eq!(outcome.verdict, Verdict::Failed);
         assert!(
             outcome
                 .diagnostic
                 .contains("edit-config NETCONF impossible")
         );
-        assert!(outcome.diagnostic.contains("cancel-commit refusé"));
+        assert!(outcome.diagnostic.contains("cancel-commit refused"));
         sim.stop().await;
         std::fs::remove_dir_all(folder).expect("nettoyage");
     }
@@ -5554,15 +5552,15 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(folder.join("fragments")).expect("dossier profil");
+        std::fs::create_dir_all(folder.join("fragments")).expect("profile folder");
         std::fs::write(
             folder.join("profil.yaml"),
             format!(
                 "name: {}\nbrand: test\ntransport: {{ type: gnmi, encoding: json_ietf, read_paths: [/interfaces] }}\nmodules: {{ source: capacites-gnmi, departure: [openconfig-interfaces] }}\nwrite_strategy: {{ type: set-gnmi }}\nconformance_kit: {{ fragments: [fragments/test.yaml] }}\n",
-                folder.file_name().and_then(|x| x.to_str()).expect("nom dossier")
+                folder.file_name().and_then(|x| x.to_str()).expect("folder name")
             ),
         )
-        .expect("profil fixture");
+        .expect("fixture profile");
         std::fs::write(
             folder.join("fragments/test.yaml"),
             "format: 1\nname: test\napply:\n  updates:\n    - path: /interfaces/interface[name=Ethernet1]/config/mtu\n      value: 9000\nreturn_to_empty:\n  deletions: [\"/interfaces/interface[name=Ethernet1]\"]\ninvalid:\n  updates:\n    - path: /interfaces/interface[name=Ethernet1]/config/mtu\n      value: faux\n",
@@ -5587,7 +5585,7 @@ mod tests {
                 &options,
             )
             .await
-            .expect("audit simulé");
+            .expect("simulated audit");
             assert_ne!(report.checks()[0].verdict, Verdict::Succeeded);
         }
         std::fs::remove_dir_all(folder).expect("nettoyage");
@@ -5598,7 +5596,7 @@ mod tests {
         const VARIABLE: &str = "NOS_TESTKIT_CANCEL_REFUSE_MDP";
         if std::env::var_os(VARIABLE).is_none() {
             let output = std::process::Command::new(
-                std::env::current_exe().expect("binaire de test courant"),
+                std::env::current_exe().expect("current test binary"),
             )
             .args([
                 "--exact",
@@ -5607,10 +5605,10 @@ mod tests {
             ])
             .env(VARIABLE, "mot-de-passe-test")
             .output()
-            .expect("lancer le sous-processus NETCONF isolé");
+            .expect("start the isolated NETCONF subprocess");
             assert!(
                 output.status.success(),
-                "test enfant NETCONF échoué: {}",
+                "NETCONF child test failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
             return;
@@ -5638,7 +5636,7 @@ mod tests {
             )
             .expect("configuration hostname"),
         ));
-        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("NETCONF simulator");
         let mut access = DeviceAccess::new(
             "fixture",
             TargetTransport::Netconf,
@@ -5651,38 +5649,38 @@ mod tests {
         let prior = session
             .get_config(crate::sim_store::Datastore::Running, None)
             .await
-            .expect("lecture initiale");
+            .expect("initial read");
         assert!(prior.ok);
         let copy = session
             .copy_config(crate::sim_store::Datastore::Candidate, "<running/>")
             .await
-            .expect("copie candidate");
+            .expect("candidate copy");
         assert!(copy.ok);
         let probe = rpc_edit_config_leaf(
             "/system/config/hostname",
             "router-finalise",
             "urn:ietf:params:xml:ns:yang:ietf-system",
         );
-        assert!(session.rpc(&probe).await.expect("édition hostname").ok);
+        assert!(session.rpc(&probe).await.expect("hostname edit").ok);
         assert!(
             session
                 .rpc("<commit><confirmed/><confirm-timeout>30</confirm-timeout></commit>")
                 .await
-                .expect("commit confirmé")
+                .expect("confirmed commit")
                 .ok
         );
         assert!(
             session
                 .rpc("<commit/>")
                 .await
-                .expect("confirmation définitive")
+                .expect("final confirmation")
                 .ok
         );
         assert!(
             !session
                 .rpc("<cancel-commit/>")
                 .await
-                .expect("réponse cancel-commit")
+                .expect("cancel-commit response")
                 .ok
         );
         let diagnostic = restore_hostname(
@@ -5692,15 +5690,15 @@ mod tests {
             "urn:ietf:params:xml:ns:yang:ietf-system",
         )
         .await
-        .expect("restauration malgré le refus cancel-commit");
-        assert_eq!(diagnostic, "cancel-commit refusé");
+        .expect("restoration despite the cancel-commit refusal");
+        assert_eq!(diagnostic, "cancel-commit refused");
         let after = session
             .get_config(crate::sim_store::Datastore::Running, None)
             .await
-            .expect("lecture après restauration");
+            .expect("read after restore");
         assert_eq!(
             value_path(
-                &data_response_netconf(&after).expect("configuration relue"),
+                &data_response_netconf(&after).expect("configuration reread"),
                 "/system/config/hostname"
             ),
             Some(&Value::String("router-original".into()))
@@ -5719,27 +5717,27 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(folder.join("fragments")).expect("dossier profil");
+        std::fs::create_dir_all(folder.join("fragments")).expect("profile folder");
         std::fs::write(
             folder.join("profil.yaml"),
             format!(
                 "name: {}\nbrand: test\ntransport: {{ type: gnmi, encoding: json_ietf, read_paths: [/interfaces] }}\nmodules: {{ source: capacites-gnmi, departure: [openconfig-interfaces] }}\nwrite_strategy: {{ type: set-gnmi }}\nconformance_kit: {{ fragments: [fragments/test.yaml] }}\n",
-                folder.file_name().and_then(|x| x.to_str()).expect("nom dossier")
+                folder.file_name().and_then(|x| x.to_str()).expect("folder name")
             ),
         )
-        .expect("profil fixture");
+        .expect("fixture profile");
         std::fs::write(
             folder.join("fragments/test.yaml"),
             "format: 1\nname: test\napply:\n  updates:\n    - path: /interfaces/interface[name=Ethernet1]/config/mtu\n      value: 9000\nreturn_to_empty:\n  deletions: [\"/interfaces/interface[name=Ethernet1]\"]\ninvalid:\n  updates:\n    - path: /interfaces/interface[name=Ethernet1]/config/mtu\n      value: faux\n",
         )
-        .expect("fragment sans attendu");
+        .expect("fragment without expectation");
         let profile = ProfilePath::new(&folder);
         parse_fragment(
             &std::fs::read_to_string(folder.join("fragments/test.yaml")).expect("fragment"),
             "fragments/test.yaml",
         )
-        .expect("fragment valide");
-        SeenProfile::read(&profile).expect("profil fixture valide");
+        .expect("valid fragment");
+        SeenProfile::read(&profile).expect("valid fixture profile");
         let target = VerificationTarget::TestkitSimulator(DeviceAccess::new(
             "sim",
             TargetTransport::Gnmi,
@@ -5762,14 +5760,14 @@ mod tests {
                 &options,
             )
             .await
-            .expect("audit simulé");
+            .expect("simulated audit");
             let outcome = &report.checks()[0];
             assert_eq!(outcome.verdict, Verdict::Failed);
             assert!(
                 outcome
                     .diagnostic
-                    .contains(&format!("{} : fragment sans attendu", control.code())),
-                "diagnostic inattendu pour {}: {}",
+                    .contains(&format!("{}: fragment without expectation", control.code())),
+                "unexpected diagnostic for {}: {}",
                 control.code(),
                 outcome.diagnostic
             );
@@ -5794,18 +5792,18 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(folder.join("fragments")).expect("dossier profil");
+        std::fs::create_dir_all(folder.join("fragments")).expect("profile folder");
         let name = folder
             .file_name()
             .and_then(|x| x.to_str())
-            .expect("nom dossier");
+            .expect("folder name");
         std::fs::write(
             folder.join("profil.yaml"),
             format!(
                 "name: {name}\nbrand: test\ntransport: {{ type: gnmi, encoding: json_ietf, read_paths: [/interfaces] }}\nmodules: {{ source: capacites-gnmi, departure: [openconfig-interfaces] }}\nwrite_strategy: {{ type: set-gnmi }}\nconformance_kit: {{ fragments: [fragments/test.yaml] }}\n"
             ),
         )
-        .expect("profil fixture");
+        .expect("fixture profile");
         std::fs::write(
             folder.join("fragments/test.yaml"),
             "format: 1\nname: test\napply:\n  updates:\n    - path: /interfaces/interface[name=Ethernet1]/config/mtu\n      value: 9000\nexpected:\n  - path: /interfaces/interface[name=Ethernet1]/config/mtu\n    value: 9000\nreturn_to_empty:\n  deletions: [\"/interfaces/interface[name=Ethernet1]\"]\ninvalid:\n  updates:\n    - path: /interfaces/interface[name=Ethernet1]/config/mtu\n      value: faux\n",
@@ -5836,11 +5834,11 @@ mod tests {
         assert!(
             outcome
                 .diagnostic
-                .contains("retour à vide KIT-08 impossible"),
-            "diagnostic inattendu: {}",
+                .contains("revert to empty KIT-08 impossible"),
+            "unexpected diagnostic: {}",
             outcome.diagnostic
         );
-        assert!(outcome.diagnostic.contains("retour à vide refusé"));
+        assert!(outcome.diagnostic.contains("revert to empty refused"));
         std::fs::remove_dir_all(folder).expect("nettoyage");
     }
 
@@ -5854,11 +5852,11 @@ mod tests {
                 .map(|d| d.as_nanos())
                 .unwrap_or_default()
         ));
-        fs::create_dir_all(&folder).expect("dossier fixture");
-        fs::write(folder.join("profil.yaml"), "name: nokia-sros\nbrand: nokia\ntransport: { type: gnmi, encoding: json_ietf, read_paths: [/interfaces] }\n").expect("profil fixture");
+        fs::create_dir_all(&folder).expect("fixture folder");
+        fs::write(folder.join("profil.yaml"), "name: nokia-sros\nbrand: nokia\ntransport: { type: gnmi, encoding: json_ietf, read_paths: [/interfaces] }\n").expect("fixture profile");
         let result = SeenProfile::read(&ProfilePath::new(&folder));
         assert!(matches!(result, Err(TestkitError::Profile { .. })));
-        fs::remove_dir_all(folder).expect("nettoyage fixture");
+        fs::remove_dir_all(folder).expect("fixture cleanup");
     }
 
     #[test]
@@ -5873,7 +5871,7 @@ mod tests {
     #[test]
     fn local_path_accepts_escaped_keys_and_rejects_empty_segments() {
         let c = parse_local_path("openconfig:/interfaces/interface[name=Ethernet\\]1]/config")
-            .expect("chemin de fixture valide");
+            .expect("valid fixture path");
         assert_eq!(c.origin.as_deref(), Some("openconfig"));
         assert_eq!(c.elements.len(), 3);
         assert!(parse_local_path("/interfaces//config").is_err());
@@ -5903,16 +5901,16 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&folder).expect("dossier profil");
+        std::fs::create_dir_all(&folder).expect("profile folder");
         std::fs::write(
             folder.join("profil.yaml"),
             "name: hostname-profil\nbrand: test\ntransport: { type: netconf }\nwrite_strategy:\n  type: candidate-commit\n  confirmed_commit:\n    chemin_hostname: /constructeur/systeme/config/hostname\n    namespace_hostname: urn:vendor:test\n",
         )
-        .expect("profil fixture");
+        .expect("fixture profile");
         let profile = ProfilePath::new(&folder);
         let (path, namespace) = hostname_profile_configuration(&profile)
-            .expect("profil lu")
-            .expect("hostname déclaré");
+            .expect("profile read")
+            .expect("declared hostname");
         assert_eq!(path, "/constructeur/systeme/config/hostname");
         assert_eq!(namespace, "urn:vendor:test");
         assert!(
@@ -5974,7 +5972,7 @@ mod tests {
             measures: InformativeMeasures::default(),
             partial: false,
         })
-        .expect("rapport de test valide")
+        .expect("valid test report")
     }
 
     #[test]
@@ -5991,7 +5989,7 @@ mod tests {
                     .as_nanos(),
                 failure
             ));
-            std::fs::create_dir_all(&folder).expect("dossier temporaire");
+            std::fs::create_dir_all(&folder).expect("temporary folder");
             let path = folder.join("registre.yaml");
             std::fs::write(
                 &path,
@@ -6001,12 +5999,12 @@ mod tests {
                     "a".repeat(64)
                 ),
             )
-            .expect("registre initial");
+            .expect("initial registry");
             let report = report_with_nature_and_failure(TargetNature::ImageBuilder, failure);
-            update_registry(&path, &report).expect("mise à jour du registre");
+            update_registry(&path, &report).expect("registry update");
             let registry: Value =
-                yaml_serde::from_str(&std::fs::read_to_string(&path).expect("registre relu"))
-                    .expect("YAML valide");
+                yaml_serde::from_str(&std::fs::read_to_string(&path).expect("registry reread"))
+                    .expect("Valid YAML");
             let entry = &registry["profiles"]["fixture"];
             assert_eq!(entry["level"], niveau_attendu);
             assert_eq!(entry.get("signature_humaine").is_some(), signature_attendue);
@@ -6024,7 +6022,7 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&folder).expect("dossier temporaire");
+        std::fs::create_dir_all(&folder).expect("temporary folder");
         let path = folder.join("registre.yaml");
         std::fs::write(
             &path,
@@ -6033,12 +6031,12 @@ mod tests {
                 "b".repeat(64), "b".repeat(64)
             ),
         )
-        .expect("registre signé initial");
+        .expect("initial signed registry");
         let report = report_with_nature_and_failure(TargetNature::RealHardware, false);
-        update_registry(&path, &report).expect("proposition mise à jour");
+        update_registry(&path, &report).expect("proposal updated");
         let registry: Value =
-            yaml_serde::from_str(&std::fs::read_to_string(&path).expect("registre relu"))
-                .expect("YAML valide");
+            yaml_serde::from_str(&std::fs::read_to_string(&path).expect("registry reread"))
+                .expect("Valid YAML");
         let entry = &registry["profiles"]["fixture"];
         assert_eq!(entry["level"], "communautaire");
         assert!(entry.get("signature_humaine").is_none());
@@ -6056,17 +6054,17 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&folder).expect("dossier temporaire");
+        std::fs::create_dir_all(&folder).expect("temporary folder");
         let path = folder.join("registre.yaml");
-        std::fs::write(&path, "version_format: 1\nprofiles: {}\n").expect("registre vide");
+        std::fs::write(&path, "version_format: 1\nprofiles: {}\n").expect("empty registry");
         let report = report_with_nature_and_failure(TargetNature::RealHardware, false);
-        update_registry(&path, &report).expect("proposition inscrite");
+        update_registry(&path, &report).expect("proposal registered");
         let registry: Value =
-            yaml_serde::from_str(&std::fs::read_to_string(&path).expect("registre relu"))
-                .expect("YAML valide");
+            yaml_serde::from_str(&std::fs::read_to_string(&path).expect("registry reread"))
+                .expect("Valid YAML");
         assert_eq!(
             registry["profiles"]["fixture"]["proposition"]["rapport_sha256"],
-            report.fingerprint_proposed().expect("empreinte actuelle")
+            report.fingerprint_proposed().expect("current fingerprint")
         );
         std::fs::remove_dir_all(folder).expect("nettoyage");
     }
@@ -6086,7 +6084,7 @@ mod tests {
                     vec![ExchangeProof {
                         direction: ProofDirection::Received,
                         protocole: ProofProtocol::Gnmi,
-                        summary: "preuve test".into(),
+                        summary: "test proof".into(),
                         sha256: "b".repeat(64),
                     }]
                 } else {
@@ -6112,8 +6110,8 @@ mod tests {
             measures: InformativeMeasures::default(),
             partial: false,
         })
-        .expect("rapport valide");
-        let json = report.to_json().expect("JSON du rapport");
+        .expect("valid report");
+        let json = report.to_json().expect("Report JSON");
         assert_eq!(ConformanceReport::from_json(&json), Ok(report));
     }
 
@@ -6132,7 +6130,7 @@ mod tests {
         ] {
             assert!(
                 contains_secret_field(&input.to_ascii_lowercase()),
-                "champ non détecté: {input}"
+                "field not detected: {input}"
             );
         }
     }
@@ -6143,21 +6141,20 @@ mod tests {
         const VARIABLE_SECRET: &str = "NOS_TESTKIT_AUDIT_SECRET";
         const SECRET_VALUE: &str = "Secret-env-2026-long";
         if std::env::var_os(MARKER).is_none() {
-            let output = std::process::Command::new(
-                std::env::current_exe().expect("binaire de test courant"),
-            )
-            .args([
-                "--exact",
-                "conformite::tests::auditer_masque_un_secret_de_la_variable_environnement",
-                "--nocapture",
-            ])
-            .env(MARKER, "1")
-            .env(VARIABLE_SECRET, SECRET_VALUE)
-            .output()
-            .expect("lancer le sous-processus de test isolé");
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("current test binary"))
+                    .args([
+                        "--exact",
+                        "conformite::tests::auditer_masque_un_secret_de_la_variable_environnement",
+                        "--nocapture",
+                    ])
+                    .env(MARKER, "1")
+                    .env(VARIABLE_SECRET, SECRET_VALUE)
+                    .output()
+                    .expect("start the isolated test subprocess");
             assert!(
                 output.status.success(),
-                "test enfant de masquage échoué: {}",
+                "masking child test failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
             return;
@@ -6167,24 +6164,24 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge monotone")
+                .expect("monotonic clock")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&folder).expect("dossier profil");
+        std::fs::create_dir_all(&folder).expect("profile folder");
         let profile_name = folder
             .file_name()
             .and_then(|name| name.to_str())
-            .expect("nom de dossier UTF-8");
+            .expect("UTF-8 folder name");
         std::fs::write(
             folder.join("profil.yaml"),
             format!("name: {profile_name}\nbrand: test\nmodel: test\nfamily: test\ntransport: {{ type: gnmi, encoding: json_ietf, read_paths: [/interfaces] }}\n"),
         )
-        .expect("profil minimal");
+        .expect("minimal profile");
         std::fs::write(
             folder.join("LISEZMOI.md"),
-            format!("secret temporaire: {SECRET_VALUE}"),
+            format!("temporary secret: {SECRET_VALUE}"),
         )
-        .expect("fichier contenant le secret d'environnement");
+        .expect("file containing the environment secret");
         let mut options = OptionsAudit::by_default();
         options.checks = Some(vec![KitControl::Kit02]);
         let mut access = DeviceAccess::new("target", TargetTransport::Gnmi, "127.0.0.1:6030");
@@ -6203,15 +6200,15 @@ mod tests {
             &options,
         )
         .await
-        .expect("audit partiel KIT-02");
+        .expect("partial KIT-02 audit");
         let kit02 = report
             .checks()
             .iter()
             .find(|c| c.control == KitControl::Kit02)
-            .expect("résultat KIT-02");
+            .expect("KIT-02 result");
         assert_eq!(kit02.verdict, Verdict::Failed);
         assert!(!kit02.diagnostic.contains(SECRET_VALUE));
-        std::fs::remove_dir_all(folder).expect("nettoyage profil");
+        std::fs::remove_dir_all(folder).expect("profile cleanup");
     }
 
     #[tokio::test]
@@ -6221,21 +6218,21 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("horloge monotone")
+                .expect("monotonic clock")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(folder.join("fragments")).expect("dossier fragments");
+        std::fs::create_dir_all(folder.join("fragments")).expect("fragments folder");
         let profile_name = folder
             .file_name()
             .and_then(|name| name.to_str())
-            .expect("nom de dossier UTF-8");
+            .expect("UTF-8 folder name");
         std::fs::write(
             folder.join("profil.yaml"),
             format!(
                 "name: {profile_name}\nbrand: test\nmodel: test\nfamily: test\ntransport: {{ type: gnmi, encoding: json_ietf, read_paths: [/interfaces] }}\nopenconfig_functions: [interfaces]\nconformance_kit: {{ fragments: [fragments/interface.yaml] }}\n"
             ),
         )
-        .expect("profil nominal");
+        .expect("nominal profile");
         let fragment_base = "format: 1\nname: interface-test\norigin: openconfig\napply:\n  updates:\n    - path: /interfaces/interface[name=Ethernet1]/config\n      value: { name: Ethernet1, mtu: 9000 }\n";
         let fragment_with_expected = format!(
             "{fragment_base}expected:\n  - path: /interfaces/interface[name=Ethernet1]/config/mtu\n    value: 9000\n"
@@ -6251,7 +6248,8 @@ mod tests {
             KitControl::Kit13,
         ] {
             let fragment_path = folder.join("fragments/interface.yaml");
-            std::fs::write(&fragment_path, &fragment_with_expected).expect("fragment sans retour");
+            std::fs::write(&fragment_path, &fragment_with_expected)
+                .expect("fragment without return");
             let mut options = OptionsAudit::by_default();
             options.checks = Some(vec![control]);
             let report = audit(
@@ -6264,8 +6262,8 @@ mod tests {
                 &options,
             )
             .await
-            .expect("audit fragment sans retour");
-            let outcome = report.checks().first().expect("résultat du contrôle");
+            .expect("fragment audit without return");
+            let outcome = report.checks().first().expect("check result");
             assert_eq!(outcome.control, control);
             assert_eq!(
                 outcome.verdict,
@@ -6275,7 +6273,8 @@ mod tests {
             );
 
             if control != KitControl::Kit13 {
-                std::fs::write(&fragment_path, fragment_base).expect("fragment sans attendu");
+                std::fs::write(&fragment_path, fragment_base)
+                    .expect("fragment without expectation");
                 let report = audit(
                     &ProfilePath::new(&folder),
                     &target,
@@ -6286,12 +6285,12 @@ mod tests {
                     &options,
                 )
                 .await
-                .expect("audit fragment sans attendu");
-                let outcome = report.checks().first().expect("résultat du contrôle");
+                .expect("fragment audit without expected value");
+                let outcome = report.checks().first().expect("check result");
                 assert_eq!(outcome.verdict, Verdict::Failed, "{control:?}");
             }
         }
-        std::fs::remove_dir_all(folder).expect("nettoyage profil");
+        std::fs::remove_dir_all(folder).expect("profile cleanup");
     }
 
     #[tokio::test]
@@ -6299,9 +6298,9 @@ mod tests {
         use crate::sim_gnmi::{ConfigGnmiSimulator, FixtureTls, GnmiSimulator, OptionsFixtureTls};
 
         let fixture =
-            FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS générée");
+            FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("generated TLS fixture");
         let config = ConfigGnmiSimulator::new_value("sonde-conformite", fixture.identity_server());
-        let sim = GnmiSimulator::start(config).await.expect("simulateur gNMI");
+        let sim = GnmiSimulator::start(config).await.expect("gNMI simulator");
         let mut access = DeviceAccess::new(
             "sonde-conformite",
             TargetTransport::Gnmi,
@@ -6311,7 +6310,7 @@ mod tests {
             sim.fingerprint_certificate(),
         ));
         let probe = GnmiProbe::external(access, TargetNature::ImageBuilder, None)
-            .expect("sonde gNMI externe");
+            .expect("external gNMI probe");
         let caps = probe.capabilities().await.expect("Capabilities gNMI");
         assert!(caps.capabilities.iter().any(|c| c == "encodage:JSON_IETF"));
         sim.stop().await;
@@ -6321,21 +6320,20 @@ mod tests {
     async fn probe_netconf_queries_real_simulator() {
         const CHILD: &str = "NOS_TESTKIT_SONDE_NETCONF_ENFANT";
         if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(
-                std::env::current_exe().expect("binaire de test courant"),
-            )
-            .args([
-                "--exact",
-                "conformite::tests::sonde_netconf_interroge_le_simulateur_reel",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env("NOS_TESTKIT_SONDE_NETCONF_MDP", "mot-de-passe-test")
-            .output()
-            .expect("lancer le sous-processus de test isolé");
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("current test binary"))
+                    .args([
+                        "--exact",
+                        "conformite::tests::sonde_netconf_interroge_le_simulateur_reel",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, "1")
+                    .env("NOS_TESTKIT_SONDE_NETCONF_MDP", "mot-de-passe-test")
+                    .output()
+                    .expect("start the isolated test subprocess");
             assert!(
                 output.status.success(),
-                "test enfant NETCONF échoué: {}",
+                "NETCONF child test failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
             return;
@@ -6360,9 +6358,9 @@ mod tests {
             NodeXml::parse(
                 "<data xmlns=\"urn:ietf:params:netconf:base:1.0\"><system xmlns=\"urn:ietf:params:xml:ns:yang:ietf-system\"><config><hostname>test-router</hostname></config></system></data>",
             )
-            .expect("configuration avec hostname"),
+            .expect("configuration with hostname"),
         ));
-        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("NETCONF simulator");
         let mut access = DeviceAccess::new(
             "sonde-conformite-netconf",
             TargetTransport::Netconf,
@@ -6379,23 +6377,23 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&folder_profile).expect("dossier profil");
+        std::fs::create_dir_all(&folder_profile).expect("profile folder");
         std::fs::write(
             folder_profile.join("profil.yaml"),
             "name: sonde-netconf-profil\nbrand: test\ntransport: { type: netconf }\nwrite_strategy:\n  type: candidate-commit\n  confirmed_commit:\n    chemin_hostname: /system/config/hostname\n    namespace_hostname: urn:ietf:params:xml:ns:yang:ietf-system\n",
         )
-        .expect("profil KIT-09");
+        .expect("KIT-09 profile");
         let profile_path = ProfilePath::new(&folder_profile);
         let probe =
             NetconfProbe::new_for_profile(access, TargetNature::ImageBuilder, None, &profile_path)
-                .expect("sonde NETCONF externe");
+                .expect("external NETCONF probe");
         let caps = probe.capabilities().await.expect("hello NETCONF");
         assert!(
             caps.capabilities
                 .iter()
                 .any(|c| c.contains(":confirmed-commit:1.1"))
         );
-        let read_data = probe.read(&[]).await.expect("lecture gNMI de contrôle");
+        let read_data = probe.read(&[]).await.expect("gNMI control read");
         assert_eq!(
             read_data.pointer("/system/config/hostname"),
             Some(&serde_json::json!("test-router"))
@@ -6403,10 +6401,10 @@ mod tests {
         let commit = probe
             .confirmed_commit(1)
             .await
-            .expect("sonde du commit confirmé");
+            .expect("confirmed-commit probe");
         assert!(commit.announcement && commit.undone_only, "{commit:?}");
         sim.stop().await;
-        std::fs::remove_dir_all(folder_profile).expect("nettoyage profil");
+        std::fs::remove_dir_all(folder_profile).expect("profile cleanup");
     }
 
     #[tokio::test]
@@ -6414,7 +6412,7 @@ mod tests {
         const VARIABLE: &str = "NOS_TESTKIT_RESTAURATION_MDP";
         if std::env::var_os(VARIABLE).is_none() {
             let output = std::process::Command::new(
-                std::env::current_exe().expect("binaire de test courant"),
+                std::env::current_exe().expect("current test binary"),
             )
             .args([
                 "--exact",
@@ -6423,10 +6421,10 @@ mod tests {
             ])
             .env(VARIABLE, "mot-de-passe-test")
             .output()
-            .expect("lancer le sous-processus NETCONF isolé");
+            .expect("start the isolated NETCONF subprocess");
             assert!(
                 output.status.success(),
-                "test enfant NETCONF échoué: {}",
+                "NETCONF child test failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
             return;
@@ -6452,9 +6450,9 @@ mod tests {
             NodeXml::parse(
                 "<data xmlns=\"urn:ietf:params:netconf:base:1.0\"><system xmlns=\"urn:ietf:params:xml:ns:yang:ietf-system\"><config><hostname>router-original</hostname></config></system></data>",
             )
-            .expect("configuration avec hostname"),
+            .expect("configuration with hostname"),
         ));
-        let sim = Simulator::start(config).await.expect("simulateur NETCONF");
+        let sim = Simulator::start(config).await.expect("NETCONF simulator");
         let mut access = DeviceAccess::new(
             "hostname-restauration",
             TargetTransport::Netconf,
@@ -6471,21 +6469,21 @@ mod tests {
                 .expect("horloge")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&folder).expect("dossier profil");
+        std::fs::create_dir_all(&folder).expect("profile folder");
         let profile_name = folder
             .file_name()
             .and_then(|x| x.to_str())
-            .expect("nom dossier");
+            .expect("folder name");
         std::fs::write(
             folder.join("profil.yaml"),
             format!("name: {profile_name}\nbrand: test\ntransport: {{ type: netconf }}\nwrite_strategy:\n  type: candidate-commit\n  confirmed_commit:\n    chemin_hostname: /system/config/hostname\n    namespace_hostname: urn:ietf:params:xml:ns:yang:ietf-system\n"),
         )
-        .expect("profil KIT-09");
+        .expect("KIT-09 profile");
         let profile = ProfilePath::new(&folder);
         let probe =
             NetconfProbe::new_for_profile(access, TargetNature::ImageBuilder, None, &profile)
-                .expect("sonde NETCONF");
-        let seen = SeenProfile::read(&profile).expect("profil lu");
+                .expect("NETCONF probe");
+        let seen = SeenProfile::read(&profile).expect("profile read");
         let target = VerificationTarget::ImageBuilder {
             image: "fixture".into(),
             access: probe.access().clone(),
@@ -6500,17 +6498,17 @@ mod tests {
             &OptionsAudit::by_default(),
         )
         .await
-        .expect("contrôle après commit confirmé");
+        .expect("control after confirmed commit");
         assert_eq!(outcome.verdict, Verdict::Failed);
-        assert!(outcome.diagnostic.contains("non défait par l'équipement"));
-        assert!(outcome.diagnostic.contains("cancel-commit accepté"));
-        let configuration = probe.read(&[]).await.expect("lecture après restauration");
+        assert!(outcome.diagnostic.contains("not undone by the device"));
+        assert!(outcome.diagnostic.contains("cancel-commit accepted"));
+        let configuration = probe.read(&[]).await.expect("read after restore");
         assert_eq!(
             value_path(&configuration, "/system/config/hostname"),
             Some(&Value::String("router-original".into()))
         );
         sim.stop().await;
-        std::fs::remove_dir_all(folder).expect("nettoyage profil");
+        std::fs::remove_dir_all(folder).expect("profile cleanup");
     }
 
     #[test]
@@ -6572,7 +6570,7 @@ mod tests {
     async fn probe_netconf_rejects_each_operation_without_verified_identity() {
         let access = DeviceAccess::new("edge", TargetTransport::Netconf, "127.0.0.1:830");
         let probe = NetconfProbe::new_value(access, TargetNature::ImageBuilder, None)
-            .expect("sonde externe");
+            .expect("external probe");
         assert!(probe.capabilities().await.is_err());
         assert!(probe.read(&[]).await.is_err());
         assert!(probe.read_schema().await.is_err());
@@ -6595,8 +6593,8 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let server = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
-            .expect("serveur echo");
-        let server_address = server.local_addr().expect("adresse serveur");
+            .expect("echo server");
+        let server_address = server.local_addr().expect("server address");
         let server_task = tokio::spawn(async move {
             let Ok((mut flow, _)) = server.accept().await else {
                 return;
@@ -6610,22 +6608,22 @@ mod tests {
         });
         let relay = TcpRelay::start(server_address)
             .await
-            .expect("relais démarré");
+            .expect("relay started");
         let mut client = tokio::net::TcpStream::connect(relay.address())
             .await
-            .expect("connexion relais");
-        client.write_all(b"ping").await.expect("écriture initiale");
+            .expect("relay connection");
+        client.write_all(b"ping").await.expect("initial write");
         let mut buf = [0u8; 4];
         tokio::time::timeout(Duration::from_secs(1), client.read_exact(&mut buf))
             .await
-            .expect("réponse initiale à temps")
-            .expect("réponse initiale");
+            .expect("initial response on time")
+            .expect("initial response");
         assert_eq!(&buf, b"ping");
         relay.render_silent(true);
         client
             .write_all(b"drop")
             .await
-            .expect("écriture pendant mutisme");
+            .expect("write during silence");
         assert!(
             tokio::time::timeout(Duration::from_millis(40), client.read_exact(&mut buf))
                 .await
@@ -6635,11 +6633,11 @@ mod tests {
         client
             .write_all(b"pong")
             .await
-            .expect("écriture après rétablissement");
+            .expect("write after restoration");
         tokio::time::timeout(Duration::from_secs(1), client.read_exact(&mut buf))
             .await
-            .expect("reprise à temps")
-            .expect("réponse après reprise");
+            .expect("resume on time")
+            .expect("response after resume");
         assert_eq!(&buf, b"pong");
         relay.stop().await;
         server_task.abort();
@@ -6648,7 +6646,7 @@ mod tests {
     #[test]
     fn xml_canonical_rejects_malformed_document() {
         assert_eq!(
-            canonical_xml("<a z=\"1\" a=\"2\">  <b/> </a>").expect("XML valide"),
+            canonical_xml("<a z=\"1\" a=\"2\">  <b/> </a>").expect("Valid XML"),
             "<a a=\"2\" z=\"1\"><b/></a>"
         );
         assert!(canonical_xml("<a>").is_err());

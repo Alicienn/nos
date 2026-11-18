@@ -183,7 +183,7 @@ mod tests {
                     return ((*name).to_owned(), v);
                 }
             }
-            panic!("aucune variable d'environnement parmi {candidates:?}");
+            panic!("no environment variable among {candidates:?}");
         };
         (
             choose(&["USER", "LOGNAME", "USERNAME"]),
@@ -297,7 +297,7 @@ defaults_mode: explicit
 
         /// Writes a transaction marker commit (without config change), like `nos-txn`.
         fn write_marker(&self, id: &DeviceId, message: String) {
-            let schema = self.schema_load().expect("modèles chargés");
+            let schema = self.schema_load().expect("models loaded");
             self.store
                 .validate_commit(NewCommit {
                     author: "testeur".to_owned(),
@@ -390,7 +390,7 @@ defaults_mode: explicit
             self.schema_load().ok_or_else(|| {
                 ee(DeviceError::IncompatibleProfile {
                     device: id.clone(),
-                    reason: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+                    reason: "models not loaded: run sync-from or charger-modeles".to_owned(),
                 })
             })
         }
@@ -507,7 +507,7 @@ defaults_mode: explicit
             number_value: CommitNumber,
         ) -> Result<Option<DetailCommit>, NorthError> {
             let schema = self.schema_load().ok_or_else(|| NorthError::Usage {
-                message: "modèles non chargés".to_owned(),
+                message: "models not loaded".to_owned(),
             })?;
             self.store.detail_commit(number_value, &schema).map_err(es)
         }
@@ -592,10 +592,10 @@ defaults_mode: explicit
         async fn ready_with(outages: Vec<Failure>, response_s: u32) -> Bench {
             let mut bench = Bench::start(outages, response_s).await;
             let s = bench.add_r1().await;
-            assert_eq!(s.code, ExitCode::Success, "ajouter : {}", s.err);
+            assert_eq!(s.code, ExitCode::Success, "add: {}", s.err);
             let s = bench.launch(&["device", "r1", "sync-from"]).await;
             assert_eq!(s.code, ExitCode::Success, "sync-from : {}", s.err);
-            bench.sync_version = count_after(&s.out, "version ").expect("version de la synchro");
+            bench.sync_version = count_after(&s.out, "version ").expect("sync version");
             bench
         }
 
@@ -667,11 +667,11 @@ defaults_mode: explicit
             self.engine
                 .transactions_to_resolve(&self.id)
                 .await
-                .expect("transactions à résoudre")
+                .expect("transactions to resolve")
         }
 
         fn last_commit(&self) -> Option<CommitNumber> {
-            self.engine.store.last_commit().expect("dernier commit")
+            self.engine.store.last_commit().expect("last commit")
         }
 
         /// Plan computed by the API of `nos-txn` for the given description of `eth0`.
@@ -680,15 +680,15 @@ defaults_mode: explicit
                 .engine
                 .read_config(&self.id, None)
                 .await
-                .expect("lecture de la copie")
-                .expect("copie présente");
+                .expect("reading the copy")
+                .expect("copy present");
             desired
                 .define_text(&DataPath::parse(DESC_ETH0).expect("chemin"), description)
                 .expect("valeur");
             self.engine
                 .compute_plan(&self.id, ModificationTarget::Wanted(desired))
                 .await
-                .expect("plan de référence")
+                .expect("reference plan")
         }
     }
 
@@ -705,7 +705,7 @@ defaults_mode: explicit
             trigger: Trigger::Operation("edit-config".to_owned()),
             effect: Effect::RpcError {
                 tag: TagError::InvalidValue,
-                message: "refus du test".to_owned(),
+                message: "test refusal".to_owned(),
             },
             repetition: Repetition::Always,
         }]
@@ -735,7 +735,7 @@ defaults_mode: explicit
             "history",
             "device",
         ] {
-            assert!(s.out.contains(word), "l'aide ne cite pas « {word} »");
+            assert!(s.out.contains(word), "help does not mention '{word}'");
         }
         assert!(s.err.is_empty());
     }
@@ -746,7 +746,7 @@ defaults_mode: explicit
         let bench = Bench::simple().await;
         let s = bench.launch(&["bidule"]).await;
         assert_eq!(s.code, ExitCode::Usage);
-        assert!(s.err.contains("bidule"), "message : {}", s.err);
+        assert!(s.err.contains("bidule"), "message: {}", s.err);
         assert!(!s.out.contains("bidule"));
         assert_eq!(bench.connections(), 0);
     }
@@ -757,7 +757,7 @@ defaults_mode: explicit
         let bench = Bench::simple().await;
         let s = bench.launch(&["device"]).await;
         assert_eq!(s.code, ExitCode::Usage);
-        assert!(s.err.contains("<id>"), "message : {}", s.err);
+        assert!(s.err.contains("<id>"), "message: {}", s.err);
         assert_eq!(bench.connections(), 0);
     }
 
@@ -769,7 +769,7 @@ defaults_mode: explicit
         for option in ["--password", "--password", "--secret", "--motdepasse"] {
             assert!(
                 !help_text.contains(option),
-                "l'aide présente une option qui prend un secret : {option}"
+                "help shows an option that takes a secret: {option}"
             );
         }
         let secret = format!("Zq9-{}-secret", random());
@@ -794,13 +794,13 @@ defaults_mode: explicit
                 assert!(!e.to_string().contains(&secret));
                 assert!(!format!("{e:?}").contains(&secret));
             }
-            Err(other) => panic!("une erreur d'utilisation était attendue : {other}"),
+            Err(other) => panic!("a usage error was expected: {other}"),
             Ok(c) => {
                 assert!(
                     !format!("{c:?}").contains(&secret),
-                    "la commande accepte l'option et recopie la valeur"
+                    "the command accepts the option and echoes the value"
                 );
-                panic!("l'option --password ne doit pas exister");
+                panic!("the --password option must not exist");
             }
         }
         // The valid command carries only variable names, masked in `Debug`.
@@ -819,7 +819,7 @@ defaults_mode: explicit
             "--var-password",
             "NOS_R1_P",
         ]))
-        .expect("commande valide");
+        .expect("valid command");
         assert!(matches!(ok, Command::Add { .. }));
         assert!(!format!("{ok:?}").contains("NOS_R1_P"));
     }
@@ -856,10 +856,10 @@ defaults_mode: explicit
         let s = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(s.out.contains("r1"));
-        assert!(s.out.contains("synchronisé"), "sortie : {}", s.out);
+        assert!(s.out.contains("synchronisé"), "output: {}", s.out);
         let s2 = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s2.code, ExitCode::Success, "{}", s2.err);
-        assert!(s2.out.contains("inchangé"), "sortie : {}", s2.out);
+        assert!(s2.out.contains("inchangé"), "output: {}", s2.out);
         assert!(!s2.out.contains("synchronisé"));
     }
 
@@ -869,12 +869,8 @@ defaults_mode: explicit
         let bench = Bench::simple().await;
         let s = bench.launch(&["device", "r9", "sync-from"]).await;
         assert_eq!(s.code, ExitCode::UnknownDevice);
-        assert!(s.err.contains("r9"), "message : {}", s.err);
-        assert!(
-            s.err.contains("not in the inventory"),
-            "message : {}",
-            s.err
-        );
+        assert!(s.err.contains("r9"), "message: {}", s.err);
+        assert!(s.err.contains("not in the inventory"), "message: {}", s.err);
         assert!(s.out.is_empty());
         assert_eq!(bench.connections(), 0);
     }
@@ -891,7 +887,7 @@ defaults_mode: explicit
         for value in ["initiale", "eth0", "ancienne", "1500", "eth1", "autre"] {
             assert!(s.out.contains(value), "« {value} » absent : {}", s.out);
         }
-        assert_eq!(bench.connections(), prior, "show-config ne se connecte pas");
+        assert_eq!(bench.connections(), prior, "show-config does not connect");
     }
 
     // exigence: NSO-CLI-AFFICHAGE-01
@@ -903,10 +899,7 @@ defaults_mode: explicit
         assert!(s.out.contains("eth1"));
         assert!(s.out.contains("autre"));
         for absent in ["eth0", "ancienne", "initiale", "1500"] {
-            assert!(
-                !s.out.contains(absent),
-                "« {absent} » ne doit pas apparaître"
-            );
+            assert!(!s.out.contains(absent), "'{absent}' must not appear");
         }
         let unknown = bench
             .launch(&["device", "r1", "show-config", ETH1_ABSENT])
@@ -926,7 +919,7 @@ defaults_mode: explicit
     async fn cmd_plan_displayed_native_and_summary() {
         let bench = Bench::ready().await;
         let reference = bench.plan_reference("nouvelle").await;
-        let native = String::from_utf8(reference.native().to_vec()).expect("natif en UTF-8");
+        let native = String::from_utf8(reference.native().to_vec()).expect("native in UTF-8");
         let s = bench
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
@@ -935,16 +928,16 @@ defaults_mode: explicit
         assert!(
             s.out
                 .contains(&format!("version de base : {}", reference.version_base)),
-            "sortie : {}",
+            "output: {}",
             s.out
         );
         assert_eq!(
             field(&s.out, "empreinte : "),
             Some(reference.fingerprint.to_string())
         );
-        assert!(s.out.contains(&native), "natif absent : {}", s.out);
+        assert!(s.out.contains(&native), "native missing: {}", s.out);
         for line in reference.summary().lines() {
-            assert!(s.out.contains(line), "ligne du résumé absente : {line}");
+            assert!(s.out.contains(line), "summary line missing: {line}");
         }
         assert!(s.out.contains("interface[nom='eth0']/description"));
         // xml format: only the native bytes.
@@ -972,7 +965,7 @@ defaults_mode: explicit
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "ancienne")])
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert!(s.out.contains("aucun changement"), "sortie : {}", s.out);
+        assert!(s.out.contains("no change"), "output: {}", s.out);
         // `apply` of an empty plan sends nothing and writes nothing.
         let prior = (bench.last_commit(), bench.connections());
         let ap = bench
@@ -985,7 +978,7 @@ defaults_mode: explicit
             ])
             .await;
         assert_eq!(ap.code, ExitCode::Success, "{}", ap.err);
-        assert!(ap.out.contains("aucun changement"));
+        assert!(ap.out.contains("no change"));
         assert_eq!((bench.last_commit(), bench.connections()), prior);
     }
 
@@ -1000,11 +993,11 @@ defaults_mode: explicit
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert_eq!(bench.connections(), prior.0, "plan ne se connecte pas");
-        assert_eq!(bench.last_commit(), prior.1, "plan n'écrit rien");
+        assert_eq!(bench.connections(), prior.0, "plan does not connect");
+        assert_eq!(bench.last_commit(), prior.1, "plan writes nothing");
         assert!(
             bench.writes_received().is_empty(),
-            "le simulateur a reçu : {:?}",
+            "the simulator received: {:?}",
             bench.writes_received()
         );
         assert!(s.out.contains("nouvelle"));
@@ -1020,7 +1013,7 @@ defaults_mode: explicit
         let p = bench
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
-        let fingerprint = field(&p.out, "empreinte : ").expect("empreinte affichée par plan");
+        let fingerprint = field(&p.out, "empreinte : ").expect("fingerprint shown by plan");
         bench.sim.clear_log();
         let s = bench
             .launch(&[
@@ -1038,19 +1031,16 @@ defaults_mode: explicit
             ])
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert!(s.out.contains("appliqué"), "sortie : {}", s.out);
+        assert!(s.out.contains("appliqué"), "output: {}", s.out);
         assert!(s.out.contains("r1"));
-        let version = count_after(&s.out, "version ").expect("numéro de version");
+        let version = count_after(&s.out, "version ").expect("version number");
         assert_eq!(bench.last_commit(), Some(CommitNumber(version)));
         assert!(
             !bench.writes_received().is_empty(),
-            "l'équipement doit avoir reçu l'écriture"
+            "the device must have received the write"
         );
         let config = format!("{:?}", bench.sim.config(Datastore::Running));
-        assert!(
-            config.contains("nouvelle"),
-            "config du simulateur : {config}"
-        );
+        assert!(config.contains("nouvelle"), "simulator config: {config}");
         let copy = bench.launch(&["device", "r1", "show-config"]).await;
         assert!(copy.out.contains("nouvelle"));
     }
@@ -1062,9 +1052,9 @@ defaults_mode: explicit
         let p = bench
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
-        let view = field(&p.out, "empreinte : ").expect("empreinte affichée par plan");
+        let view = field(&p.out, "empreinte : ").expect("fingerprint shown by plan");
         // The copy changes between `plan` and `apply`: change on the device, then sync-from.
-        bench.change_device("modifie hors outil");
+        bench.change_device("modified outside the tool");
         assert_eq!(
             bench.launch(&["device", "r1", "sync-from"]).await.code,
             ExitCode::Success
@@ -1084,8 +1074,8 @@ defaults_mode: explicit
             .await;
         assert_eq!(s.code, ExitCode::ExpiredPlan, "{}", s.err);
         assert_ne!(s.code, ExitCode::Success);
-        assert!(s.err.contains(&view), "message : {}", s.err);
-        assert_eq!(bench.connections(), prior.0, "rien n'est envoyé");
+        assert!(s.err.contains(&view), "message: {}", s.err);
+        assert_eq!(bench.connections(), prior.0, "nothing is sent");
         assert_eq!(bench.last_commit(), prior.1);
         assert!(bench.writes_received().is_empty());
     }
@@ -1105,14 +1095,14 @@ defaults_mode: explicit
             ])
             .await;
         assert_eq!(s.code, ExitCode::Device, "{}", s.err);
-        assert!(s.err.contains("r1"), "message : {}", s.err);
-        assert!(s.err.contains(SEND_SCOPE), "message : {}", s.err);
-        assert!(s.err.contains("invalid-value"), "message : {}", s.err);
+        assert!(s.err.contains("r1"), "message: {}", s.err);
+        assert!(s.err.contains(SEND_SCOPE), "message: {}", s.err);
+        assert!(s.err.contains("invalid-value"), "message: {}", s.err);
         assert!(!s.out.contains("appliqué"));
         assert_eq!(
             bench.engine.version_config(&bench.id),
             prior,
-            "copie inchangée"
+            "copy unchanged"
         );
     }
 
@@ -1120,7 +1110,7 @@ defaults_mode: explicit
     #[tokio::test]
     async fn cmd_apply_out_of_sync() {
         let bench = Bench::ready().await;
-        bench.change_device("modifie hors outil");
+        bench.change_device("modified outside the tool");
         let p = bench
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])
             .await;
@@ -1136,7 +1126,7 @@ defaults_mode: explicit
             ])
             .await;
         assert_eq!(s.code, ExitCode::Drift, "{}", s.err);
-        assert!(s.err.contains("r1"), "message : {}", s.err);
+        assert!(s.err.contains("r1"), "message: {}", s.err);
         assert!(s.err.contains("interface[nom='eth0']/description"));
         assert!(
             s.err
@@ -1146,13 +1136,13 @@ defaults_mode: explicit
         assert!(
             s.err
                 .lines()
-                .any(|l| l.starts_with("+ ") && l.contains("modifie hors outil"))
+                .any(|l| l.starts_with("+ ") && l.contains("modified outside the tool"))
         );
-        assert!(s.err.contains("sync-from"), "message : {}", s.err);
+        assert!(s.err.contains("sync-from"), "message: {}", s.err);
         for m in bench.writes_received() {
             assert!(
                 !m.xml.contains("edit-config") && !m.xml.contains("commit"),
-                "écriture reçue : {}",
+                "write received: {}",
                 m.xml
             );
         }
@@ -1175,13 +1165,13 @@ defaults_mode: explicit
             .await;
         assert_eq!(s.code, ExitCode::UnknownEffect, "{}", s.err);
         assert_eq!(s.code.value(), 10);
-        assert!(s.err.contains("r1"), "message : {}", s.err);
-        assert!(s.err.contains(COMMIT_SCOPE), "message : {}", s.err);
-        assert!(s.err.contains("check-sync"), "message : {}", s.err);
+        assert!(s.err.contains("r1"), "message: {}", s.err);
+        assert!(s.err.contains(COMMIT_SCOPE), "message: {}", s.err);
+        assert!(s.err.contains("check-sync"), "message: {}", s.err);
         assert_eq!(
             bench.engine.version_config(&bench.id),
             prior,
-            "copie inchangée"
+            "copy unchanged"
         );
     }
 
@@ -1211,10 +1201,10 @@ defaults_mode: explicit
             ])
             .await;
         assert_eq!(s.code, ExitCode::ExpiredPlan, "{}", s.err);
-        assert!(s.err.contains("effet incertain"), "message : {}", s.err);
-        assert!(s.err.contains("sync-from"), "message : {}", s.err);
-        assert!(s.err.contains("acknowledge"), "message : {}", s.err);
-        assert_eq!(bench.connections(), prior.0, "aucune connexion");
+        assert!(s.err.contains("uncertain effect"), "message: {}", s.err);
+        assert!(s.err.contains("sync-from"), "message: {}", s.err);
+        assert!(s.err.contains("acknowledge"), "message: {}", s.err);
+        assert_eq!(bench.connections(), prior.0, "no connection");
         assert_eq!(bench.last_commit(), prior.1);
         assert!(bench.writes_received().is_empty());
     }
@@ -1241,17 +1231,11 @@ defaults_mode: explicit
         // Without --confirm: preview, code 2, nothing is closed.
         let preview = bench.launch(&["device", "r1", "acknowledge"]).await;
         assert_eq!(preview.code, ExitCode::Usage, "{}", preview.err);
-        assert!(preview.out.contains(&id_tx), "sortie : {}", preview.out);
+        assert!(preview.out.contains(&id_tx), "output: {}", preview.out);
         assert_eq!(bench.to_resolve().await.len(), 1);
         // --reason alone, without --confirm: always a preview.
         let reason_only = bench
-            .launch(&[
-                "device",
-                "r1",
-                "acknowledge",
-                "--reason",
-                "verifie a la main",
-            ])
+            .launch(&["device", "r1", "acknowledge", "--reason", "checked by hand"])
             .await;
         assert_eq!(reason_only.code, ExitCode::Usage);
         assert_eq!(bench.to_resolve().await.len(), 1);
@@ -1270,7 +1254,7 @@ defaults_mode: explicit
                 "acknowledge",
                 "--confirm",
                 "--reason",
-                "verifie a la main",
+                "checked by hand",
                 "--author",
                 "alice",
             ])
@@ -1283,9 +1267,9 @@ defaults_mode: explicit
             .out
             .lines()
             .find(|l| l.contains("clôture"))
-            .expect("la clôture est dans l'historique");
-        assert!(line.contains("alice"), "ligne : {line}");
-        assert!(line.contains("verifie a la main"), "ligne : {line}");
+            .expect("the close is in the history");
+        assert!(line.contains("alice"), "line: {line}");
+        assert!(line.contains("checked by hand"), "line: {line}");
 
         // Second call: nothing to close.
         let last = bench.last_commit();
@@ -1296,14 +1280,14 @@ defaults_mode: explicit
                 "acknowledge",
                 "--confirm",
                 "--reason",
-                "verifie a la main",
+                "checked by hand",
                 "--author",
                 "alice",
             ])
             .await;
         assert_eq!(still.code, ExitCode::Success, "{}", still.err);
-        assert_eq!(bench.last_commit(), last, "aucun commit de plus");
-        assert_eq!(bench.connections(), connections, "aucune connexion");
+        assert_eq!(bench.last_commit(), last, "no more commits");
+        assert_eq!(bench.connections(), connections, "no connection");
 
         // `apply` is no longer refused because of the transaction.
         let sequence = bench
@@ -1328,10 +1312,10 @@ defaults_mode: explicit
             .engine
             .mark_failure(&bench.id, 0x11, EffectOnDevice::Uncertain);
         assert_eq!(bench.to_resolve().await.len(), 1);
-        bench.change_device("modifie hors outil");
+        bench.change_device("modified outside the tool");
         let s = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert!(s.out.contains("synchronisé"), "sortie : {}", s.out);
+        assert!(s.out.contains("synchronisé"), "output: {}", s.out);
         assert!(bench.to_resolve().await.is_empty());
         assert_eq!(
             bench.launch(&["device", "r1", "check-sync"]).await.code,
@@ -1343,7 +1327,7 @@ defaults_mode: explicit
         assert_eq!(bench.to_resolve().await.len(), 1);
         let s2 = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s2.code, ExitCode::Success, "{}", s2.err);
-        assert!(s2.out.contains("inchangé"), "sortie : {}", s2.out);
+        assert!(s2.out.contains("inchangé"), "output: {}", s2.out);
         assert!(bench.to_resolve().await.is_empty());
 
         // The closing reason is "sync-from r1".
@@ -1353,9 +1337,9 @@ defaults_mode: explicit
             .lines()
             .filter(|l| l.contains("clôture"))
             .collect();
-        assert_eq!(closures.len(), 2, "historique : {}", history_view.out);
+        assert_eq!(closures.len(), 2, "history: {}", history_view.out);
         for l in closures {
-            assert!(l.contains("sync-from r1"), "ligne : {l}");
+            assert!(l.contains("sync-from r1"), "line: {l}");
         }
         // `apply` redevient possible.
         let ap = bench
@@ -1378,8 +1362,8 @@ defaults_mode: explicit
         let bench = Bench::ready().await;
         let s = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert!(s.out.contains("en phase"), "sortie : {}", s.out);
-        assert!(s.err.is_empty(), "sortie d'erreur : {}", s.err);
+        assert!(s.out.contains("in phase"), "output: {}", s.out);
+        assert!(s.err.is_empty(), "error output: {}", s.err);
         let c = bench.launch(&["device", "r1", "compare-config"]).await;
         assert_eq!(c.code, ExitCode::Success);
         assert!(c.out.trim().is_empty());
@@ -1390,12 +1374,12 @@ defaults_mode: explicit
     #[tokio::test]
     async fn cmd_drift_detected() {
         let bench = Bench::ready().await;
-        bench.change_device("modifie hors outil");
+        bench.change_device("modified outside the tool");
         let s = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(s.code, ExitCode::Drift, "{}", s.err);
         assert_ne!(s.code, ExitCode::Success);
         assert_ne!(s.code, ExitCode::Device);
-        assert!(!s.out.contains("en phase"));
+        assert!(!s.out.contains("in phase"));
         let c = bench.launch(&["device", "r1", "compare-config"]).await;
         assert_eq!(c.code, ExitCode::Drift, "{}", c.err);
         assert!(c.out.contains("interface[nom='eth0']/description"));
@@ -1403,14 +1387,14 @@ defaults_mode: explicit
             c.out
                 .lines()
                 .any(|l| l.starts_with("- ") && l.contains("ancienne")),
-            "ligne « - » (copie) absente : {}",
+            "'-' (copy) line missing: {}",
             c.out
         );
         assert!(
             c.out
                 .lines()
-                .any(|l| l.starts_with("+ ") && l.contains("modifie hors outil")),
-            "ligne « + » (équipement) absente : {}",
+                .any(|l| l.starts_with("+ ") && l.contains("modified outside the tool")),
+            "'+' (device) line missing: {}",
             c.out
         );
     }
@@ -1442,30 +1426,30 @@ defaults_mode: explicit
         assert_eq!(
             numbers_list.len(),
             lines.len(),
-            "chaque ligne commence par un numéro"
+            "each line starts with a number"
         );
         assert!(
             numbers_list.windows(2).all(|w| w[0] > w[1]),
-            "du plus récent au plus ancien : {numbers_list:?}"
+            "from newest to oldest: {numbers_list:?}"
         );
         // Marker commits are hidden.
         for l in &lines {
             assert!(
-                !l.contains(" : début (")
-                    && !l.contains(" : échec (")
-                    && !l.contains(" : clôture ("),
-                "marqueur visible : {l}"
+                !l.contains(" : start (")
+                    && !l.contains(" : failure (")
+                    && !l.contains(" : closing ("),
+                "visible marker: {l}"
             );
         }
         let line_application = lines
             .iter()
             .find(|l| l.contains("creer-lo1"))
-            .expect("ligne de l'application");
+            .expect("application line");
         let fields: Vec<&str> = line_application.split("  ").collect();
-        assert!(fields.len() >= 5, "ligne : {line_application}");
+        assert!(fields.len() >= 5, "line: {line_application}");
         assert!(
             fields[1].ends_with('Z') && fields[1].contains('T'),
-            "heure : {}",
+            "time: {}",
             fields[1]
         );
         assert_eq!(fields[2], "alice");
@@ -1473,12 +1457,12 @@ defaults_mode: explicit
         let line_sync = lines
             .iter()
             .find(|l| l.contains("sync-from r1"))
-            .expect("ligne de la synchronisation");
+            .expect("synchronization line");
         let n_application: u64 = fields[0].trim().parse().expect("numéro");
         let n_sync = number_list(line_sync)[0];
         assert!(
             n_application > n_sync + 1,
-            "le marqueur de début consomme un numéro : {n_sync} puis {n_application}"
+            "the start marker consumes a number: {n_sync} then {n_application}"
         );
     }
 
@@ -1496,13 +1480,13 @@ defaults_mode: explicit
             ])
             .await;
         assert_eq!(ap.code, ExitCode::Success, "{}", ap.err);
-        let v_application = count_after(&ap.out, "version ").expect("version appliquée");
+        let v_application = count_after(&ap.out, "version ").expect("version applied");
         let n = bench.sync_version.to_string();
         let former = bench.launch(&["history", &n, "--device", "r1"]).await;
         assert_eq!(former.code, ExitCode::Success, "{}", former.err);
         assert!(former.out.contains("initiale"));
         assert!(former.out.contains("ancienne"));
-        assert!(!former.out.contains("nouvelle"), "sortie : {}", former.out);
+        assert!(!former.out.contains("nouvelle"), "output: {}", former.out);
         let recent_alarm = bench
             .launch(&["history", &v_application.to_string(), "--device", "r1"])
             .await;
@@ -1544,9 +1528,9 @@ defaults_mode: explicit
 
         let markers = |text: &str| -> (bool, bool, bool) {
             (
-                text.contains(" : début ("),
-                text.contains(" : échec ("),
-                text.contains(" : clôture ("),
+                text.contains(" : start ("),
+                text.contains(" : failure ("),
+                text.contains(" : closing ("),
             )
         };
         let masked = bench.launch(&["history"]).await;
@@ -1585,21 +1569,17 @@ defaults_mode: explicit
 
         let s = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(s.code, ExitCode::Drift, "{}", s.err);
-        assert!(s.err.contains(&id_a), "Ouverte non signalée : {}", s.err);
-        assert!(
-            s.err.contains(&id_c),
-            "dernière à effet non signalée : {}",
-            s.err
-        );
+        assert!(s.err.contains(&id_a), "Open not reported: {}", s.err);
+        assert!(s.err.contains(&id_c), "last unreported effect: {}", s.err);
         assert!(
             !s.err.contains(&id_b),
-            "seule la dernière à effet est signalée : {}",
+            "only the last effective one is reported: {}",
             s.err
         );
-        assert!(s.err.contains("sync-from"), "remède absent : {}", s.err);
+        assert!(s.err.contains("sync-from"), "remedy absent: {}", s.err);
         assert!(
-            s.out.contains("en phase"),
-            "l'équipement est en phase : {}",
+            s.out.contains("in phase"),
+            "the device is in phase: {}",
             s.out
         );
 
@@ -1608,8 +1588,8 @@ defaults_mode: explicit
         assert_eq!(sf.code, ExitCode::Success, "{}", sf.err);
         let after = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(after.code, ExitCode::Success, "{}", after.err);
-        assert!(after.out.contains("en phase"));
-        assert!(after.err.is_empty(), "sortie d'erreur : {}", after.err);
+        assert!(after.out.contains("in phase"));
+        assert!(after.err.is_empty(), "error output: {}", after.err);
     }
 
     // ------------------------------------------------------------------ tests: flows and secrets
@@ -1653,14 +1633,14 @@ defaults_mode: explicit
         // drift: in sync
         let ph = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(ph.code, ExitCode::Success, "{}", ph.err);
-        assert!(ph.out.contains("en phase"));
+        assert!(ph.out.contains("in phase"));
         // out-of-band change, then drift
-        bench.change_device("modifie hors outil");
+        bench.change_device("modified outside the tool");
         let ec = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(ec.code, ExitCode::Drift, "{}", ec.err);
         let cmp = bench.launch(&["device", "r1", "compare-config"]).await;
         assert_eq!(cmp.code, ExitCode::Drift);
-        assert!(cmp.out.contains("modifie hors outil"));
+        assert!(cmp.out.contains("modified outside the tool"));
         // history
         let h = bench.launch(&["history"]).await;
         assert_eq!(h.code, ExitCode::Success);
@@ -1672,10 +1652,7 @@ defaults_mode: explicit
     #[tokio::test]
     async fn cmd_output_without_secret() {
         let bench = Bench::simple().await;
-        assert!(
-            bench.secret.len() >= 4,
-            "le mot de passe de test est trop court"
-        );
+        assert!(bench.secret.len() >= 4, "the test password is too short");
         let mut everything = String::new();
         let mut note = |s: Output| {
             everything.push_str(&s.out);
@@ -1723,7 +1700,7 @@ defaults_mode: explicit
                 .await,
         );
         note(bench.launch(&["device", "r1", "check-sync"]).await);
-        bench.change_device("modifie hors outil");
+        bench.change_device("modified outside the tool");
         note(bench.launch(&["device", "r1", "check-sync"]).await);
         note(bench.launch(&["device", "r1", "compare-config"]).await);
         note(bench.launch(&["device", "r1", "acknowledge"]).await);
@@ -1736,7 +1713,7 @@ defaults_mode: explicit
         assert!(!everything.is_empty());
         assert!(
             !everything.contains(&bench.secret),
-            "le mot de passe apparaît dans les sorties"
+            "the password appears in the outputs"
         );
     }
 }

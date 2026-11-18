@@ -79,7 +79,7 @@ fn schema() -> Arc<YangContext> {
                 ContextBuilder::new().add_module_text(MODULE_DEVICE, FormatSource::Yang),
                 "module ex-eq",
             );
-            Arc::new(ok(builder.compile(), "compilation du schéma"))
+            Arc::new(ok(builder.compile(), "schema compilation"))
         })
         .clone()
 }
@@ -153,7 +153,7 @@ fn plan_device(name: &str, prior: &DataTree, after: &DataTree) -> Option<DeviceP
         "encodage",
     )
     .into_bytes();
-    let id = ok(DeviceId::new(name), "identifiant d'équipement");
+    let id = ok(DeviceId::new(name), "equipment identifier");
     let plan = Plan {
         id: IdTransaction::new(),
         device: id.clone(),
@@ -263,7 +263,7 @@ fn received_bytes(point: &PlanTransaction) -> BTreeMap<String, Vec<u8>> {
 fn expected_native(received_list: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     let mut output = Vec::new();
     for (name, bytes) in received_list {
-        output.extend_from_slice(format!("équipement : {name}\n").as_bytes());
+        output.extend_from_slice(format!("device: {name}\n").as_bytes());
         output.extend_from_slice(bytes);
         output.push(b'\n');
     }
@@ -277,7 +277,7 @@ fn diff_expected(point: &PlanTransaction) -> String {
     sorted_list.sort_by(|a, b| a.sequence.device.cmp(&b.sequence.device));
     sorted_list
         .iter()
-        .map(|e| format!("équipement : {}\n{}", e.sequence.device, e.plan.summary()))
+        .map(|e| format!("device: {}\n{}", e.sequence.device, e.plan.summary()))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -339,7 +339,7 @@ fn warning_mtu() -> ServiceWarning {
     }
 }
 
-const LINE_WARNING: &str = "avertissement : écriture concurrente sur r1 /ex-eq:conf/interface[nom='eth0']/mtu : /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']\n";
+const LINE_WARNING: &str = "warning: concurrent write on r1 /ex-eq:conf/interface[nom='eth0']/mtu : /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']\n";
 
 // ---------------------------------------------------------------------------------------
 // Tests
@@ -376,7 +376,7 @@ fn dry_run_without_connection_nor_write() {
         let text = write(&options, &plan, Some(&point), format);
         assert!(
             text.contains("r1"),
-            "le format {format} doit parler de r1 :\n{text}"
+            "the format {format} must mention r1:\n{text}"
         );
     }
 
@@ -399,7 +399,7 @@ fn dry_run_without_connection_nor_write() {
     );
     for format in three_formats() {
         let text = write(&options, &plan, Some(&point), format);
-        assert!(!text.contains("r3"), "r3 n'a aucune différence :\n{text}");
+        assert!(!text.contains("r3"), "r3 has no difference:\n{text}");
     }
 }
 
@@ -419,7 +419,7 @@ fn dry_run_native_identical_payload_sent() {
     assert_eq!(
         received_list.len(),
         2,
-        "r1 et r2 reçoivent un edit-config, pas r3"
+        "r1 and r2 receive an edit-config, not r3"
     );
 
     let text = write(
@@ -433,7 +433,7 @@ fn dry_run_native_identical_payload_sent() {
     assert_eq!(text.as_bytes(), expected_native(&received_list).as_slice());
     for (name, bytes) in &received_list {
         let block = [
-            format!("équipement : {name}\n").into_bytes(),
+            format!("device: {name}\n").into_bytes(),
             bytes.clone(),
             b"\n".to_vec(),
         ]
@@ -442,10 +442,10 @@ fn dry_run_native_identical_payload_sent() {
             text.as_bytes()
                 .windows(block.len())
                 .any(|f| f == block.as_slice()),
-            "le bloc de {name} doit contenir exactement les octets reçus"
+            "the block of {name} must contain exactly the bytes received"
         );
     }
-    assert!(position(&text, "équipement : r1") < position(&text, "équipement : r2"));
+    assert!(position(&text, "device: r1") < position(&text, "device: r2"));
     // The payload received by r1 carries the new MTU.
     assert!(text.contains("<mtu>9000</mtu>"), "{text}");
 }
@@ -464,13 +464,7 @@ fn dryrun_format_diff() {
     let options = PreviewOptions::default();
     // Without `PlanTransaction`: contract rule (sort by path, `-` / `+`, one blank line between two
     // devices, no device without a diff).
-    let expected = "équipement : r1\n\
-- /ex-eq:conf/interface[nom='eth0']/mtu = 1500\n\
-+ /ex-eq:conf/interface[nom='eth0']/mtu = 9000\n\
-\n\
-équipement : r2\n\
-+ /ex-eq:conf/interface[nom='eth1']/nom = eth1\n\
-- /ex-eq:conf/interface[nom='eth5']/nom = eth5\n";
+    let expected = "device: r1\n\n- /ex-eq:conf/interface[nom='eth0']/mtu = 1500\n\n+ /ex-eq:conf/interface[nom='eth0']/mtu = 9000\n\n\n\ndevice: r2\n\n+ /ex-eq:conf/interface[nom='eth1']/nom = eth1\n\n- /ex-eq:conf/interface[nom='eth5']/nom = eth5\n";
     let text = write(&options, &plan, None, PreviewFormat::Diff);
     assert_eq!(text, expected);
     // Two identical calls give the same text.
@@ -503,7 +497,7 @@ fn dry_run_format_diff_equal_transaction_plan_summary() {
     assert_eq!(with, diff_expected(&point));
     assert!(
         !with.contains("description"),
-        "la description est normalisée :\n{with}"
+        "the description is normalized:\n{with}"
     );
     assert!(
         with.contains("+ /ex-eq:conf/interface[nom='eth0']/mtu = 9000\n"),
@@ -551,19 +545,19 @@ fn dryrun_format_xml() {
                 text[start..end].trim().as_bytes(),
                 &DecodingOptions::default(),
             ),
-            "relecture de l'édition",
+            "reread of the edition",
         );
         let expected_value = difference.in_revision(Deletion::Delete);
         assert_eq!(
             ok(
                 encoder_edition_xml(&reread_entry, &EncodingOptions::default()),
-                "encodage relu"
+                "encoding read back"
             ),
             ok(
                 encoder_edition_xml(&expected_value, &EncodingOptions::default()),
-                "encodage attendu"
+                "expected encoding"
             ),
-            "édition de {name}"
+            "edit of {name}"
         );
     }
     // The edits of `r1` and `r2` do carry their change.
@@ -607,7 +601,7 @@ fn dry_run_with_metadata() {
     let after = configs
         .get("r1")
         .cloned()
-        .unwrap_or_else(|| panic!("r1 disparu"));
+        .unwrap_or_else(|| panic!("r1 disappeared"));
     let devs: Vec<Device<'_>> = vec![("r1", &base, &after)];
     let plan = plan_service(&devs, vec![create("v1"), create("v2")], Vec::new(), memory);
 
@@ -622,7 +616,7 @@ fn dry_run_with_metadata() {
     );
     assert!(
         !without.lines().any(|l| l.starts_with('#')),
-        "sans l'option, rien de tel :\n{without}"
+        "without the option, nothing of the sort:\n{without}"
     );
 
     let entry = "# /ex-eq:conf/interface[nom='eth9'] compteur 2 pointeurs /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']\n";
@@ -641,7 +635,7 @@ fn dry_run_with_metadata() {
     // All nodes referenced by both instances have counter 2 and both pointers.
     for line in with.lines().filter(|l| l.starts_with('#')) {
         assert!(
-            line.contains(" compteur 2 pointeurs /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']"),
+            line.contains(" 2-pointer counter /ex-svc:vpn[name='v1'], /ex-svc:vpn[name='v2']"),
             "{line}"
         );
     }
@@ -663,11 +657,11 @@ fn dry_run_plan_empty() {
     assert!(empty.is_empty());
     assert_eq!(
         write(&options, &empty, None, PreviewFormat::Native),
-        "aucun changement\n"
+        "no change\n"
     );
     assert_eq!(
         write(&options, &empty, None, PreviewFormat::Diff),
-        "aucun changement\n"
+        "no change\n"
     );
     assert_eq!(
         write(&options, &empty, None, PreviewFormat::Xml),
@@ -688,11 +682,11 @@ fn dry_run_plan_empty() {
     assert!(empty_with_warning.memory_modified());
     assert_eq!(
         write(&options, &empty_with_warning, None, PreviewFormat::Native),
-        format!("aucun changement\n{LINE_WARNING}")
+        format!("no change\n{LINE_WARNING}")
     );
     assert_eq!(
         write(&options, &empty_with_warning, None, PreviewFormat::Diff),
-        format!("aucun changement\n{LINE_WARNING}")
+        format!("no change\n{LINE_WARNING}")
     );
     assert_eq!(
         write(&options, &empty_with_warning, None, PreviewFormat::Xml),
@@ -712,26 +706,26 @@ fn dry_run_plan_empty() {
     let mut memory = ServiceMemory::new_value();
     let _first = ok(
         memory.record(&instance("v1"), &mut configs, &effects),
-        "première instance",
+        "first instance",
     );
     let before_v2 = configs
         .get("r1")
         .cloned()
-        .unwrap_or_else(|| panic!("r1 disparu"));
+        .unwrap_or_else(|| panic!("r1 disappeared"));
     let _second = ok(
         memory.record(&instance("v2"), &mut configs, &effects),
-        "instance identique",
+        "identical instance",
     );
     let after_v2 = configs
         .get("r1")
         .cloned()
-        .unwrap_or_else(|| panic!("r1 disparu"));
+        .unwrap_or_else(|| panic!("r1 disappeared"));
     let devs_identical: Vec<Device<'_>> = vec![("r1", &before_v2, &after_v2)];
     let plan = plan_service(&devs_identical, vec![create("v2")], Vec::new(), memory);
     assert!(plan.is_empty() && plan.memory_modified());
     assert_eq!(
         write(&options, &plan, None, PreviewFormat::Diff),
-        "aucun changement\n"
+        "no change\n"
     );
     assert_eq!(
         write(&options, &plan, None, PreviewFormat::Xml),
@@ -761,13 +755,13 @@ fn dry_run_native_without_transaction_plan_unavailable() {
                 format: PreviewFormat::Native
             })
         ),
-        "attendu FormatIndisponible {{ Natif }}, obtenu {error:?}"
+        "expected FormatIndisponible {{ Natif }}, got {error:?}"
     );
     // `Xml` and `Diff` work without `PlanTransaction`.
     let xml = write(&options, &plan, None, PreviewFormat::Xml);
     let diff_text = write(&options, &plan, None, PreviewFormat::Diff);
     assert!(xml.starts_with("<plan-service>"), "{xml}");
-    assert!(diff_text.starts_with("équipement : r1\n"), "{diff_text}");
+    assert!(diff_text.starts_with("device: r1\n"), "{diff_text}");
 
     // A payload that is not UTF-8: same error.
     let mut point = plan_transaction(&devs);
@@ -782,7 +776,7 @@ fn dry_run_native_without_transaction_plan_unavailable() {
                 format: PreviewFormat::Native
             })
         ),
-        "attendu FormatIndisponible {{ Natif }}, obtenu {error:?}"
+        "expected FormatIndisponible {{ Natif }}, got {error:?}"
     );
 }
 
@@ -803,10 +797,7 @@ fn dry_run_concurrent_write_visible() {
     assert_eq!(plan.warnings().len(), 1);
     let text = write(&PreviewOptions::default(), &plan, None, PreviewFormat::Diff);
     let expected = format!(
-        "équipement : r1\n\
-- /ex-eq:conf/interface[nom='eth0']/mtu = 1500\n\
-+ /ex-eq:conf/interface[nom='eth0']/mtu = 9000\n\
-{LINE_WARNING}"
+        "device: r1\n\n- /ex-eq:conf/interface[nom='eth0']/mtu = 1500\n\n+ /ex-eq:conf/interface[nom='eth0']/mtu = 9000\n\n{LINE_WARNING}"
     );
     assert_eq!(text, expected);
 }
@@ -848,19 +839,19 @@ fn dry_run_devices_sorted() {
                 position(&text, "nom=\"r3\""),
             ),
             _ => (
-                position(&text, "équipement : r1"),
-                position(&text, "équipement : r2"),
-                position(&text, "équipement : r3"),
+                position(&text, "device: r1"),
+                position(&text, "device: r2"),
+                position(&text, "device: r3"),
             ),
         };
         assert!(
             p1 < p2 && p2 < p3,
-            "sections dans l'ordre r1, r2, r3 ({format}) :\n{text}"
+            "sections in order r1, r2, r3 ({format}):\n{text}"
         );
         assert_eq!(
             text,
             write(&options, &plan, Some(&point_disorder), format),
-            "deux appels identiques ({format})"
+            "two identical calls ({format})"
         );
     }
     let native = write(
@@ -883,19 +874,19 @@ fn formats_from_text() {
     assert_eq!("diff".parse::<PreviewFormat>(), Ok(PreviewFormat::Diff));
     for refused in ["NATIF", "autre", ""] {
         let error = match refused.parse::<PreviewFormat>() {
-            Ok(f) => panic!("« {refused} » ne doit pas être accepté, obtenu {f}"),
+            Ok(f) => panic!("'{refused}' must not be accepted, got {f}"),
             Err(e) => e,
         };
         for choice in ["natif", "xml", "diff"] {
             assert!(
                 error.contains(choice),
-                "l'erreur doit citer le choix « {choice} » : {error}"
+                "the error must cite the choice '{choice}': {error}"
             );
         }
         if !refused.is_empty() {
             assert!(
                 error.contains(refused),
-                "l'erreur doit nommer la valeur « {refused} » : {error}"
+                "the error must name the value '{refused}': {error}"
             );
         }
     }

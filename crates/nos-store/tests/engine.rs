@@ -62,7 +62,7 @@ fn succeeded<T, E: Debug>(r: Result<T, E>, what: &str) -> T {
 fn error<T: Debug, E>(r: Result<T, E>, what: &str) -> E {
     match r {
         Err(e) => e,
-        Ok(v) => panic!("{what} : succès inattendu ({v:?})"),
+        Ok(v) => panic!("{what}: unexpected success ({v:?})"),
     }
 }
 
@@ -94,7 +94,7 @@ fn ctx_other() -> Arc<YangContext> {
 }
 
 fn id(text: &str) -> DeviceId {
-    succeeded(DeviceId::new(text), "identifiant d'équipement")
+    succeeded(DeviceId::new(text), "equipment identifier")
 }
 
 fn tree(nodes: &[(&str, Option<&str>)]) -> DataTree {
@@ -166,7 +166,7 @@ fn initial_changes(device: &str, config: &DataTree) -> Vec<DeviceChange> {
         DeviceChange::Config {
             device: id(device),
             base: None,
-            difference: succeeded(diff(&empty, config), "différence depuis l'arbre vide"),
+            difference: succeeded(diff(&empty, config), "difference from the empty tree"),
         },
     ]
 }
@@ -175,14 +175,14 @@ fn change_sequence(device: &str, base: u64, old: &DataTree, new: &DataTree) -> D
     DeviceChange::Config {
         device: id(device),
         base: Some(CommitNumber(base)),
-        difference: succeeded(diff(old, new), "différence entre deux versions"),
+        difference: succeeded(diff(old, new), "difference between two versions"),
     }
 }
 
 fn write_initial(m: &Store, device: &str, config: &DataTree) -> CommitNumber {
     succeeded(
         m.validate_commit(commit(initial_changes(device, config))),
-        "premier commit",
+        "first commit",
     )
 }
 
@@ -195,17 +195,17 @@ fn write_sequence(
 ) -> CommitNumber {
     succeeded(
         m.validate_commit(commit(vec![change_sequence(device, base, old, new)])),
-        "commit suivant",
+        "next commit",
     )
 }
 
 /// Checks that the config read from `device` is `expected`, at version `version`.
 fn verify_config(m: &Store, device: &str, expected: &DataTree, version: u64) {
-    let read_data = succeeded(m.read_config(&id(device), &ctx()), "lecture de la config");
-    let read_data = read_data.unwrap_or_else(|| panic!("config de {device} absente"));
+    let read_data = succeeded(m.read_config(&id(device), &ctx()), "reading the config");
+    let read_data = read_data.unwrap_or_else(|| panic!("config of {device} missing"));
     assert!(
         read_data.tree == *expected,
-        "config de {device} différente de celle écrite"
+        "config of {device} differs from the one written"
     );
     assert_eq!(
         read_data.version,
@@ -215,12 +215,12 @@ fn verify_config(m: &Store, device: &str, expected: &DataTree, version: u64) {
     assert_eq!(
         read_data.fingerprint_schema,
         ctx().fingerprint(),
-        "empreinte de {device}"
+        "fingerprint of {device}"
     );
 }
 
 fn config_absent(m: &Store, device: &str) -> bool {
-    succeeded(m.read_config(&id(device), &ctx()), "lecture de la config").is_none()
+    succeeded(m.read_config(&id(device), &ctx()), "reading the config").is_none()
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -237,10 +237,7 @@ impl Folder {
             .unwrap_or(0);
         let path =
             std::env::temp_dir().join(format!("nos-store-moteur-{}-{n}-{t}", std::process::id()));
-        succeeded(
-            std::fs::create_dir_all(&path),
-            "création du dossier temporaire",
-        );
+        succeeded(std::fs::create_dir_all(&path), "temporary folder creation");
         Folder(path)
     }
 
@@ -289,22 +286,22 @@ fn is_file_denial(e: &StorageError) -> bool {
 fn engine_new_empty_base() {
     let d = Folder::new();
     let path = d.file("base.nos");
-    let m = succeeded(open(&path), "ouverture dans un dossier vide");
-    assert!(
-        path.is_file(),
-        "le fichier de la base doit exister après l'ouverture"
-    );
+    let m = succeeded(open(&path), "opening in an empty directory");
+    assert!(path.is_file(), "the database file must exist after opening");
     assert!(succeeded(m.devices(), "equipements").is_empty());
     assert!(succeeded(m.records(), "fiches").is_empty());
     assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
     let snapshot = succeeded(m.reading(), "lecture");
     assert_eq!(succeeded(snapshot.last_commit(), "dernier_commit"), None);
     // The empty log is consistent with the empty state (S1).
-    succeeded(m.rebuild_from_log(&ctx()), "reconstruction du journal vide");
+    succeeded(
+        m.rebuild_from_log(&ctx()),
+        "reconstruction of the empty journal",
+    );
     close(snapshot);
     close(m);
     // A fresh base reopens as is: creation is complete, not half done.
-    let m = succeeded(open(&path), "réouverture d'une base neuve");
+    let m = succeeded(open(&path), "reopening a new database");
     assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
     assert!(succeeded(m.devices(), "equipements").is_empty());
 }
@@ -332,7 +329,7 @@ fn engine_write_then_read() {
     let number_value = write_sequence(&m, "r1", 1, &written, &new_value);
     assert_eq!(number_value, CommitNumber(2));
     verify_config(&m, "r1", &new_value, 2);
-    succeeded(m.rebuild_from_log(&ctx()), "S1 après deux commits");
+    succeeded(m.rebuild_from_log(&ctx()), "S1 after two commits");
 }
 
 // exigence: BRIEF-TECH-7
@@ -347,7 +344,7 @@ fn engine_persistence_after_reopening() {
         assert_eq!(write_initial(&m, "r1", &r1), CommitNumber(1));
         assert_eq!(write_initial(&m, "r2", &r2), CommitNumber(2));
     }
-    let m = succeeded(open(&path), "réouverture du même fichier");
+    let m = succeeded(open(&path), "reopening the same file");
     verify_config(&m, "r1", &r1, 1);
     verify_config(&m, "r2", &r2, 2);
     assert_eq!(
@@ -362,7 +359,7 @@ fn engine_persistence_after_reopening() {
         succeeded(m.devices(), "equipements"),
         vec![id("r1"), id("r2")]
     );
-    succeeded(m.rebuild_from_log(&ctx()), "S1 après réouverture");
+    succeeded(m.rebuild_from_log(&ctx()), "S1 after reopening");
     // Numbering continues without gap after reopening.
     assert_eq!(write_sequence(&m, "r1", 1, &r1, &r1_v2()), CommitNumber(3));
 }
@@ -374,10 +371,10 @@ fn engine_abort_without_effect() {
     let m = succeeded(open(&d.file("base.nos")), "ouverture");
     // Transaction destroyed without commit.
     {
-        let mut t = succeeded(m.writing(), "ouverture d'une transaction d'écriture");
+        let mut t = succeeded(m.writing(), "opening a write transaction");
         assert_eq!(t.number_value(), CommitNumber(1));
         for c in initial_changes("r1", &r1_v1()) {
-            succeeded(t.add(c), "ajout d'un changement");
+            succeeded(t.add(c), "adding a change");
         }
         // Nothing is visible before commit.
         assert!(config_absent(&m, "r1"));
@@ -390,9 +387,9 @@ fn engine_abort_without_effect() {
     assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
     // Transaction explicitly aborted.
     {
-        let mut t = succeeded(m.writing(), "ouverture d'une transaction d'écriture");
+        let mut t = succeeded(m.writing(), "opening a write transaction");
         for c in initial_changes("r1", &r1_v1()) {
-            succeeded(t.add(c), "ajout d'un changement");
+            succeeded(t.add(c), "adding a change");
         }
         t.abandon();
     }
@@ -402,10 +399,10 @@ fn engine_abort_without_effect() {
     assert_eq!(write_initial(&m, "r1", &r1_v1()), CommitNumber(1));
     verify_config(&m, "r1", &r1_v1(), 1);
     // A committed transaction becomes visible, with the announced number.
-    let mut t = succeeded(m.writing(), "ouverture d'une transaction d'écriture");
+    let mut t = succeeded(m.writing(), "opening a write transaction");
     assert_eq!(t.number_value(), CommitNumber(2));
     for c in initial_changes("r2", &r2_v1()) {
-        succeeded(t.add(c), "ajout d'un changement");
+        succeeded(t.add(c), "adding a change");
     }
     assert!(config_absent(&m, "r2"));
     let number_value = succeeded(
@@ -414,16 +411,16 @@ fn engine_abort_without_effect() {
     );
     assert_eq!(number_value, CommitNumber(2));
     verify_config(&m, "r2", &r2_v1(), 2);
-    succeeded(m.rebuild_from_log(&ctx()), "S1 après abandons");
+    succeeded(m.rebuild_from_log(&ctx()), "S1 after aborts");
 }
 
 // exigence: RFC8342-5.1.3-MUST-1
 #[test]
 fn engine_reader_sees_snapshot() {
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
+    let m = succeeded(Store::in_memory(), "in-memory store");
     let v1 = r1_v1();
     assert_eq!(write_initial(&m, "r1", &v1), CommitNumber(1));
-    let reader = succeeded(m.reading(), "ouverture d'un lecteur");
+    let reader = succeeded(m.reading(), "opening a reader");
     let number_value = std::thread::scope(|s| {
         let h = s.spawn(|| {
             let old = r1_v1();
@@ -432,17 +429,17 @@ fn engine_reader_sees_snapshot() {
         });
         match h.join() {
             Ok(n) => n,
-            Err(_) => panic!("le fil d'écriture a paniqué"),
+            Err(_) => panic!("the write thread panicked"),
         }
     });
     assert_eq!(number_value, CommitNumber(2));
     // The reader opened before the write sees the entire previous state.
     let old = succeeded(
         reader.read_config(&id("r1"), &ctx()),
-        "lecture dans l'instantané",
+        "read from the snapshot",
     );
-    let old = old.unwrap_or_else(|| panic!("config absente de l'instantané"));
-    assert!(old.tree == v1, "l'instantané doit rester figé");
+    let old = old.unwrap_or_else(|| panic!("config missing from the snapshot"));
+    assert!(old.tree == v1, "the snapshot must stay frozen");
     assert_eq!(old.version, CommitNumber(1));
     assert_eq!(
         succeeded(reader.last_commit(), "dernier_commit"),
@@ -454,13 +451,13 @@ fn engine_reader_sees_snapshot() {
     );
     // A new reader sees the new config.
     verify_config(&m, "r1", &r1_v2(), 2);
-    let new = succeeded(m.reading(), "nouveau lecteur");
+    let new = succeeded(m.reading(), "new reader");
     assert_eq!(
         succeeded(new.last_commit(), "dernier_commit"),
         Some(CommitNumber(2))
     );
     let new = succeeded(new.read_config(&id("r1"), &ctx()), "lecture");
-    let new = new.unwrap_or_else(|| panic!("config absente"));
+    let new = new.unwrap_or_else(|| panic!("config missing"));
     assert!(new.tree == r1_v2());
     // The old reader is still frozen after all these reads.
     assert_eq!(
@@ -472,7 +469,7 @@ fn engine_reader_sees_snapshot() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn engine_device_absent() {
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
+    let m = succeeded(Store::in_memory(), "in-memory store");
     // Empty base: "absent", not an error.
     assert!(config_absent(&m, "jamais-ecrit"));
     assert_eq!(succeeded(m.read_record(&id("jamais-ecrit")), "fiche"), None);
@@ -491,7 +488,7 @@ fn engine_device_absent() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn engine_two_independent_devices() {
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
+    let m = succeeded(Store::in_memory(), "in-memory store");
     let (r1, r2) = (r1_v1(), r2_v1());
     assert_eq!(write_initial(&m, "r1", &r1), CommitNumber(1));
     assert_eq!(write_initial(&m, "r2", &r2), CommitNumber(2));
@@ -520,7 +517,7 @@ fn engine_two_independent_devices() {
 // exigence: BRIEF-TEST-3
 #[test]
 fn engine_sorted_lists() {
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
+    let m = succeeded(Store::in_memory(), "in-memory store");
     for name in ["r2", "r10", "r1"] {
         write_initial(&m, name, &r2_v1());
     }
@@ -545,15 +542,15 @@ fn engine_sorted_lists() {
 fn engine_double_opening_denied() {
     let d = Folder::new();
     let path = d.file("base.nos");
-    let first = succeeded(open(&path), "première ouverture");
-    let e = error(open(&path), "seconde ouverture du même fichier");
-    assert!(matches!(e, StorageError::Engine { .. }), "obtenu : {e:?}");
+    let first = succeeded(open(&path), "first opening");
+    let e = error(open(&path), "second opening of the same file");
+    assert!(matches!(e, StorageError::Engine { .. }), "obtained: {e:?}");
     // The first store remains usable.
     assert_eq!(write_initial(&first, "r1", &r1_v1()), CommitNumber(1));
     verify_config(&first, "r1", &r1_v1(), 1);
     // Once the first is closed, the file opens again, with its data.
     close(first);
-    let second = succeeded(open(&path), "ouverture après fermeture");
+    let second = succeeded(open(&path), "opening after close");
     verify_config(&second, "r1", &r1_v1(), 1);
 }
 
@@ -565,28 +562,28 @@ fn engine_invalid_path() {
     let file = d.file("simple");
     succeeded(
         std::fs::write(&file, b"pas un dossier"),
-        "écriture du fichier ordinaire",
+        "regular file write",
     );
     let path = file.join("base.nos");
-    let e = error(open(&path), "ouverture sous un fichier ordinaire");
+    let e = error(open(&path), "opening under a regular file");
     match &e {
         StorageError::Io { path, .. } => {
             assert!(
                 path.to_string_lossy().contains("simple"),
-                "le chemin de l'erreur doit désigner le fichier fautif : {path:?}"
+                "the error path must designate the faulty file: {path:?}"
             );
         }
-        other => panic!("erreur d'entrée-sortie attendue, obtenu : {other:?}"),
+        other => panic!("expected I/O error, got: {other:?}"),
     }
     assert!(e.to_string().contains("simple"), "message : {e}");
     // Parent that does not exist: the store does not create the directory.
     let absent = d.file("absent");
     let e = error(
         open(&absent.join("base.nos")),
-        "ouverture sous un dossier absent",
+        "opening under a missing directory",
     );
-    assert!(matches!(e, StorageError::Io { .. }), "obtenu : {e:?}");
-    assert!(!absent.exists(), "le dossier parent ne doit pas être créé");
+    assert!(matches!(e, StorageError::Io { .. }), "obtained: {e:?}");
+    assert!(!absent.exists(), "the parent directory must not be created");
     // The ordinary file was not modified.
     assert_eq!(
         succeeded(std::fs::read(&file), "relecture"),
@@ -600,12 +597,9 @@ fn engine_file_corrupted() {
     let d = Folder::new();
     let path = d.file("hasard.nos");
     let content = pseudo_random_bytes(0x9E37_79B9_7F4A_7C15, 4096);
-    succeeded(
-        std::fs::write(&path, &content),
-        "écriture du fichier de hasard",
-    );
-    let e = error(open(&path), "ouverture d'octets pseudo-aléatoires");
-    assert!(is_file_denial(&e), "erreur typée attendue, obtenu : {e:?}");
+    succeeded(std::fs::write(&path, &content), "writing random file");
+    let e = error(open(&path), "opening pseudo-random bytes");
+    assert!(is_file_denial(&e), "expected typed error, got: {e:?}");
 }
 
 // exigence: BRIEF-TECH-8
@@ -614,24 +608,24 @@ fn engine_no_panic_on_bytes() {
     let d = Folder::new();
     // Zero-size file: the contract makes it a fresh base.
     let empty = d.file("vide.nos");
-    succeeded(std::fs::write(&empty, b""), "création du fichier vide");
+    succeeded(std::fs::write(&empty, b""), "creation of empty file");
     {
-        let m = succeeded(open(&empty), "un fichier de taille 0 est une base neuve");
+        let m = succeeded(open(&empty), "a file of size 0 is a new base");
         assert!(succeeded(m.devices(), "equipements").is_empty());
         assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
         assert_eq!(write_initial(&m, "r1", &r1_v1()), CommitNumber(1));
     }
-    let m = succeeded(open(&empty), "réouverture de l'ancien fichier vide");
+    let m = succeeded(open(&empty), "reopening the old empty file");
     verify_config(&m, "r1", &r1_v1(), 1);
     close(m);
     // One-byte file: typed error, file intact.
     let one = d.file("un.nos");
     succeeded(
         std::fs::write(&one, [0x42u8]),
-        "création du fichier d'un octet",
+        "creation of the one-byte file",
     );
-    let e = error(open(&one), "ouverture d'un fichier d'un octet");
-    assert!(is_file_denial(&e), "erreur typée attendue, obtenu : {e:?}");
+    let e = error(open(&one), "opening a one-byte file");
+    assert!(is_file_denial(&e), "expected typed error, got: {e:?}");
 }
 
 // exigence: BRIEF-TECH-8
@@ -643,18 +637,18 @@ fn engine_foreign_file_refused_without_modification() {
         // A redb base that is not ours: an unknown table, not our `meta`.
         let base = succeeded(
             redb::Database::create(&path),
-            "création d'une base redb étrangère",
+            "creation of a foreign redb database",
         );
-        let writing = succeeded(base.begin_write(), "transaction d'écriture étrangère");
+        let writing = succeeded(base.begin_write(), "foreign write transaction");
         {
             let definition = redb::TableDefinition::<&str, &str>::new("autre");
-            let mut table = succeeded(writing.open_table(definition), "table étrangère");
-            let _ = succeeded(table.insert("a", "b"), "insertion étrangère");
+            let mut table = succeeded(writing.open_table(definition), "foreign table");
+            let _ = succeeded(table.insert("a", "b"), "foreign insertion");
         }
-        succeeded(writing.commit(), "validation étrangère");
+        succeeded(writing.commit(), "foreign validation");
     }
-    let prior = succeeded(std::fs::read(&path), "lecture avant");
-    let e = error(open(&path), "ouverture d'une base étrangère");
+    let prior = succeeded(std::fs::read(&path), "read before");
+    let e = error(open(&path), "opening a foreign database");
     match e {
         StorageError::UnknownFormat {
             found_entry,
@@ -663,13 +657,10 @@ fn engine_foreign_file_refused_without_modification() {
             assert_eq!(found_entry, 0);
             assert_eq!(expected_value, VERSION_FORMAT);
         }
-        other => panic!("FormatInconnu attendu, obtenu : {other:?}"),
+        other => panic!("Expected FormatInconnu, got: {other:?}"),
     }
-    let after = succeeded(std::fs::read(&path), "lecture après");
-    assert!(
-        prior == after,
-        "le fichier étranger ne doit pas être modifié"
-    );
+    let after = succeeded(std::fs::read(&path), "read after");
+    assert!(prior == after, "the foreign file must not be modified");
 }
 
 // exigence: BRIEF-TECH-7
@@ -680,12 +671,12 @@ fn engine_redb_base_without_table_is_new() {
     {
         let _base = succeeded(
             redb::Database::create(&path),
-            "création d'une base redb vide",
+            "creation of an empty redb database",
         );
     }
     let m = succeeded(
         open(&path),
-        "une base redb sans aucune table est une base neuve",
+        "a redb database with no tables is a new database",
     );
     assert!(succeeded(m.devices(), "equipements").is_empty());
     assert_eq!(succeeded(m.last_commit(), "dernier_commit"), None);
@@ -698,31 +689,31 @@ fn engine_redb_base_without_table_is_new() {
 // exigence: RFC8342-5.1.3-MUST-1
 #[test]
 fn engine_second_write_same_thread_refused() {
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
-    let mut first_one = succeeded(m.writing(), "première transaction");
+    let m = succeeded(Store::in_memory(), "in-memory store");
+    let mut first_one = succeeded(m.writing(), "first transaction");
     for c in initial_changes("r1", &r1_v1()) {
-        succeeded(first_one.add(c), "ajout d'un changement");
+        succeeded(first_one.add(c), "adding a change");
     }
     // The contract: return `Engine` immediately, instead of blocking.
-    let e = error(m.writing(), "seconde transaction dans le même fil");
-    assert!(matches!(e, StorageError::Engine { .. }), "obtenu : {e:?}");
+    let e = error(m.writing(), "second transaction in the same thread");
+    assert!(matches!(e, StorageError::Engine { .. }), "obtained: {e:?}");
     let e = error(
         m.validate_commit(commit(initial_changes("r2", &r2_v1()))),
-        "valider_commit pendant une transaction ouverte",
+        "valider_commit during an open transaction",
     );
-    assert!(matches!(e, StorageError::Engine { .. }), "obtenu : {e:?}");
+    assert!(matches!(e, StorageError::Engine { .. }), "obtained: {e:?}");
     // This refusal wrote nothing and did not break the first transaction.
     assert!(config_absent(&m, "r2"));
     let number_value = succeeded(
         first_one.validate("alice".to_owned(), "première".to_owned(), Timestamp(1)),
-        "validation de la première transaction",
+        "validation of the first transaction",
     );
     assert_eq!(number_value, CommitNumber(1));
     verify_config(&m, "r1", &r1_v1(), 1);
     // Once the first is finished, writing is possible again.
     assert_eq!(write_initial(&m, "r2", &r2_v1()), CommitNumber(2));
     // Same after an abort.
-    let t = succeeded(m.writing(), "transaction à abandonner");
+    let t = succeeded(m.writing(), "transaction to abort");
     t.abandon();
     assert_eq!(
         write_sequence(&m, "r2", 2, &r2_v1(), &r2_v2()),
@@ -733,15 +724,15 @@ fn engine_second_write_same_thread_refused() {
 // exigence: BRIEF-TECH-8
 #[test]
 fn engine_numbers_without_gap_after_failures() {
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
+    let m = succeeded(Store::in_memory(), "in-memory store");
     assert_eq!(write_initial(&m, "r1", &r1_v1()), CommitNumber(1));
     // Empty author: refused, no number consumed.
     let mut bad = commit(initial_changes("r2", &r2_v1()));
     bad.author = String::new();
-    let e = error(m.validate_commit(bad), "auteur vide");
+    let e = error(m.validate_commit(bad), "empty author");
     assert!(
         matches!(e, StorageError::InvalidIdentifier { .. }),
-        "obtenu : {e:?}"
+        "obtained: {e:?}"
     );
     // Config without prior record: refused.
     let without_record = commit(vec![DeviceChange::Config {
@@ -749,10 +740,10 @@ fn engine_numbers_without_gap_after_failures() {
         base: None,
         difference: succeeded(diff(&DataTree::new(ctx()), &r2_v1()), "différence"),
     }]);
-    let e = error(m.validate_commit(without_record), "config sans fiche");
+    let e = error(m.validate_commit(without_record), "config without record");
     match e {
         StorageError::UnknownDevice { device } => assert_eq!(device, id("inconnu")),
-        other => panic!("EquipementInconnu attendu, obtenu : {other:?}"),
+        other => panic!("Expected EquipementInconnu, got: {other:?}"),
     }
     assert_eq!(
         succeeded(m.last_commit(), "dernier_commit"),
@@ -765,13 +756,13 @@ fn engine_numbers_without_gap_after_failures() {
     );
     // The store remains usable (no I/O error) and numbering has no gap.
     assert_eq!(write_initial(&m, "r2", &r2_v1()), CommitNumber(2));
-    succeeded(m.rebuild_from_log(&ctx()), "S1 après des commits refusés");
+    succeeded(m.rebuild_from_log(&ctx()), "S1 after rejected commits");
 }
 
 // exigence: RFC8342-5.1.3-MUST-1
 #[test]
 fn engine_obsolete_base_without_effect() {
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
+    let m = succeeded(Store::in_memory(), "in-memory store");
     let v1 = r1_v1();
     assert_eq!(write_initial(&m, "r1", &v1), CommitNumber(1));
     let v2 = r1_v2();
@@ -780,12 +771,12 @@ fn engine_obsolete_base_without_effect() {
     let other = tree(&[("/t-store:systeme/nom-hote", Some("autre"))]);
     let second = change_sequence("r1", 1, &v1, &other);
     assert_eq!(
-        succeeded(m.validate_commit(commit(vec![first])), "premier commit"),
+        succeeded(m.validate_commit(commit(vec![first])), "first commit"),
         CommitNumber(2)
     );
     let e = error(
         m.validate_commit(commit(vec![second])),
-        "commit sur une base obsolète",
+        "commit on an obsolete base",
     );
     match e {
         StorageError::BaseObsolete {
@@ -797,7 +788,7 @@ fn engine_obsolete_base_without_effect() {
             assert_eq!(expected_value, Some(CommitNumber(1)));
             assert_eq!(present, Some(CommitNumber(2)));
         }
-        other => panic!("BaseObsolete attendu, obtenu : {other:?}"),
+        other => panic!("BaseObsolete expected, got: {other:?}"),
     }
     assert_eq!(
         succeeded(m.last_commit(), "dernier_commit"),
@@ -829,12 +820,12 @@ fn engine_device_identifier() {
 // exigence: RFC8342-5.1.3-MUST-2
 #[test]
 fn engine_schema_incompatible_on_read() {
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
+    let m = succeeded(Store::in_memory(), "in-memory store");
     write_initial(&m, "r1", &r1_v1());
     assert_ne!(ctx().fingerprint(), ctx_other().fingerprint());
     let e = error(
         m.read_config(&id("r1"), &ctx_other()),
-        "lecture avec un schéma d'empreinte différente",
+        "read with a schema having a different fingerprint",
     );
     match e {
         StorageError::SchemaIncompatible {
@@ -846,7 +837,7 @@ fn engine_schema_incompatible_on_read() {
             assert_eq!(stored, ctx().fingerprint());
             assert_eq!(requested, ctx_other().fingerprint());
         }
-        other => panic!("SchemaIncompatible attendu, obtenu : {other:?}"),
+        other => panic!("SchemaIncompatible expected, got: {other:?}"),
     }
     // The config was not damaged by this refusal.
     verify_config(&m, "r1", &r1_v1(), 1);
@@ -855,7 +846,7 @@ fn engine_schema_incompatible_on_read() {
 // exigence: RFC8342-5.1.3-MUST-2
 #[test]
 fn engine_record_removal_removes_config() {
-    let m = succeeded(Store::in_memory(), "magasin en mémoire");
+    let m = succeeded(Store::in_memory(), "in-memory store");
     write_initial(&m, "r1", &r1_v1());
     write_initial(&m, "r2", &r2_v1());
     let removal = commit(vec![DeviceChange::Record {
@@ -876,18 +867,18 @@ fn engine_record_removal_removes_config() {
         record: None,
     }]);
     assert_eq!(
-        succeeded(m.validate_commit(still), "retrait sans fiche"),
+        succeeded(m.validate_commit(still), "removal without record"),
         CommitNumber(4)
     );
     assert_eq!(succeeded(m.devices(), "equipements"), vec![id("r2")]);
-    succeeded(m.rebuild_from_log(&ctx()), "S1 après retrait");
+    succeeded(m.rebuild_from_log(&ctx()), "S1 after removal");
 }
 
 // exigence: BRIEF-TECH-7
 #[test]
 fn engine_in_memory_independent() {
-    let a = succeeded(Store::in_memory(), "premier magasin en mémoire");
-    let b = succeeded(Store::in_memory(), "second magasin en mémoire");
+    let a = succeeded(Store::in_memory(), "first in-memory store");
+    let b = succeeded(Store::in_memory(), "second in-memory store");
     assert_eq!(write_initial(&a, "r1", &r1_v1()), CommitNumber(1));
     assert!(config_absent(&b, "r1"));
     assert_eq!(succeeded(b.last_commit(), "dernier_commit"), None);

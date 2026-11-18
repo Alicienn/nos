@@ -31,7 +31,7 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 }
 
 fn eq(name: &str) -> DeviceId {
-    ok(DeviceId::new(name), "identifiant d'équipement")
+    ok(DeviceId::new(name), "equipment identifier")
 }
 
 fn keys(names: &[&str]) -> BTreeSet<DeviceId> {
@@ -75,8 +75,8 @@ async fn acquire_fast(v: &LockManager, names: &[&str], n: u64) -> LockGuard {
     )
     .await;
     let fast = prior.elapsed() < ms(1);
-    let guard = ok(ok(r, "acquisition bloquée"), "acquisition refusée");
-    assert!(fast, "l'acquisition aurait dû être immédiate");
+    let guard = ok(ok(r, "acquisition blocked"), "acquisition refused");
+    assert!(fast, "acquisition should have been immediate");
     guard
 }
 
@@ -120,7 +120,7 @@ async fn lock_timeout_exceeded_names_device_and_holder() {
     leave_run().await;
     tokio::time::advance(ms(99)).await;
     leave_run().await;
-    assert!(!h.is_finished(), "pas d'abandon avant la fin du délai");
+    assert!(!h.is_finished(), "no abort before the timeout ends");
     assert_eq!(waited_names(&v), vec![2]);
     tokio::time::advance(ms(2)).await;
     leave_run().await;
@@ -133,13 +133,13 @@ async fn lock_timeout_exceeded_names_device_and_holder() {
         timeout,
     }) = r
     else {
-        panic!("VerrouNonObtenu attendu, obtenu {r:?}");
+        panic!("VerrouNonObtenu expected, got {r:?}");
     };
     assert_eq!(device, eq("A"));
     assert_eq!(tient, Some(t(1)));
     assert_eq!(ahead, None);
     assert_eq!(timeout, ms(100));
-    assert!(v.state().waits.is_empty(), "T2 n'est plus dans la file");
+    assert!(v.state().waits.is_empty(), "T2 is no longer in the queue");
     assert_eq!(holder(&v, "A"), Some(t(1)));
 }
 
@@ -150,10 +150,10 @@ async fn lock_wait_then_acquisition() {
     let g1 = acquire_fast(&v, &["A"], 1).await;
     let h = request(&v, &["A"], 2, None);
     leave_run().await;
-    assert!(!h.is_finished(), "T2 doit wait tant que T1 tient A");
+    assert!(!h.is_finished(), "T2 must wait while T1 holds A");
     drop(g1);
     leave_run().await;
-    assert!(h.is_finished(), "T2 doit être réveillée par la libération");
+    assert!(h.is_finished(), "T2 must be woken by the release");
     let g2 = guard_of(h).await;
     assert_eq!(g2.keys(), &keys(&["A"]));
     assert_eq!(g2.owner(), t(2));
@@ -172,7 +172,7 @@ async fn lock_atomic_acquisition_does_not_hold_part() {
     assert_eq!(
         state.holders.get(&eq("A")),
         None,
-        "A ne doit pas être tenue par T2 pendant l'attente"
+        "A must not be held by T2 during the wait"
     );
     assert_eq!(state.holders.get(&eq("B")), Some(&t(1)));
     // a request on another key passes right away
@@ -199,11 +199,8 @@ async fn lock_fairness_fifo_by_key() {
     assert_eq!(waited_names(&v), vec![2, 3]);
     drop(g1);
     leave_run().await;
-    assert!(
-        h2.is_finished(),
-        "T2, arrivée la première, passe la première"
-    );
-    assert!(!h3.is_finished(), "T3 attend T2");
+    assert!(h2.is_finished(), "T2, arrived first, goes first");
+    assert!(!h3.is_finished(), "T3 waits for T2");
     assert_eq!(holder(&v, "A"), Some(t(2)));
     let g2 = guard_of(h2).await;
     drop(g2);
@@ -223,14 +220,14 @@ async fn lock_no_excess_multi_key_request() {
     leave_run().await;
     assert!(
         !h3.is_finished(),
-        "T3 ne doit pas dépasser T2 sur A, même si A est libre"
+        "T3 must not overtake T2 on A, even if A is free"
     );
     assert_eq!(holder(&v, "A"), None);
     assert_eq!(waited_names(&v), vec![2, 3]);
     drop(g1);
     leave_run().await;
     assert!(h2.is_finished());
-    assert!(!h3.is_finished(), "T3 passe après T2");
+    assert!(!h3.is_finished(), "T3 goes after T2");
     let g2 = guard_of(h2).await;
     drop(g2);
     leave_run().await;
@@ -255,7 +252,7 @@ async fn lock_abandoned_request_releases_queue() {
         ok(h2.await, "tâche"),
         Err(TxnError::LockNotObtained { .. })
     ));
-    assert!(h3.is_finished(), "T3 obtient A dès que T2 a abandonné");
+    assert!(h3.is_finished(), "T3 gets A as soon as T2 has aborted");
     let g3 = guard_of(h3).await;
     assert_eq!(g3.keys(), &keys(&["A"]));
     assert!(v.state().waits.is_empty());
@@ -286,12 +283,12 @@ async fn lock_task_cancelled_while_holding_released() {
         std::future::pending::<()>().await;
     });
     leave_run().await;
-    assert_eq!(v.state().holders.len(), 2, "la tâche tient A et B");
+    assert_eq!(v.state().holders.len(), 2, "the task holds A and B");
     task.abort();
     let end = task.await;
     assert!(end.is_err_and(|e| e.is_cancelled()));
     leave_run().await;
-    assert!(v.state().is_empty(), "l'annulation libère tout");
+    assert!(v.state().is_empty(), "cancellation releases everything");
     let _g = acquire_fast(&v, &["A", "B"], 2).await;
 }
 
@@ -309,10 +306,10 @@ async fn lock_task_cancelled_waiting_leaves_queue() {
     let end = h2.await;
     assert!(end.is_err_and(|e| e.is_cancelled()));
     leave_run().await;
-    assert_eq!(waited_names(&v), vec![3], "T2 est sortie de la file");
+    assert_eq!(waited_names(&v), vec![3], "T2 has left the queue");
     drop(g1);
     leave_run().await;
-    assert!(h3.is_finished(), "T3 passe, T2 ne bloque plus personne");
+    assert!(h3.is_finished(), "T3 goes, T2 no longer blocks anyone");
     assert_eq!(holder(&v, "A"), Some(t(3)));
 }
 
@@ -323,13 +320,13 @@ async fn lock_panic_released() {
     let v2 = v.clone();
     let task = tokio::spawn(async move {
         let _g = v2.acquire(&keys(&["A", "B"]), t(1), None).await;
-        panic!("panique volontaire du test, garde tenue");
+        panic!("deliberate test panic, guard held");
     });
     let end = task.await;
     assert!(end.is_err_and(|e| e.is_panic()));
-    assert!(v.state().is_empty(), "la panique libère tout");
+    assert!(v.state().is_empty(), "the panic releases everything");
     let g = acquire_fast(&v, &["A", "B"], 2).await;
-    assert_eq!(g.keys().len(), 2, "le gestionnaire reste utilisable");
+    assert_eq!(g.keys().len(), 2, "the handler remains usable");
 }
 
 // exigence: NSO-TXN-VERROU-05
@@ -350,7 +347,7 @@ async fn lock_empty_set() {
     assert_eq!(
         v.state().holders.len(),
         1,
-        "libérer une garde vide ne touche à rien"
+        "releasing an empty guard touches nothing"
     );
 }
 
@@ -372,7 +369,7 @@ async fn lock_duplicate_keys() {
     let r = v.acquire(&duplicate, t(2), Some(Duration::ZERO)).await;
     assert!(
         matches!(r, Err(TxnError::LockNotObtained { .. })),
-        "A est tenue par T1 : {r:?}"
+        "A is held by T1: {r:?}"
     );
     drop(g);
     let g2 = ok(
@@ -382,7 +379,7 @@ async fn lock_duplicate_keys() {
     assert_eq!(g2.keys().len(), 1);
     assert_eq!(v.state().holders.len(), 1);
     drop(g2);
-    assert!(v.state().is_empty(), "une seule libération rend la clé");
+    assert!(v.state().is_empty(), "a single release returns the key");
     let _g3 = acquire_fast(&v, &["A"], 3).await;
 }
 
@@ -425,11 +422,8 @@ async fn lock_timeout_zero_fails_immediately() {
         v.acquire(&keys(&["A"]), t(2), Some(Duration::ZERO)),
     )
     .await;
-    assert!(
-        prior.elapsed() < ms(1),
-        "aucune attente avec un délai de zéro"
-    );
-    let r = ok(r, "un délai de zéro n'est pas « sans délai »");
+    assert!(prior.elapsed() < ms(1), "no wait with a zero delay");
+    let r = ok(r, "a timeout of zero is not 'no timeout'");
     let Err(TxnError::LockNotObtained {
         device,
         holder: tient,
@@ -437,7 +431,7 @@ async fn lock_timeout_zero_fails_immediately() {
         ..
     }) = r
     else {
-        panic!("VerrouNonObtenu attendu, obtenu {r:?}");
+        panic!("VerrouNonObtenu expected, got {r:?}");
     };
     assert_eq!(device, eq("A"));
     assert_eq!(tient, Some(t(1)));
@@ -446,7 +440,7 @@ async fn lock_timeout_zero_fails_immediately() {
     // free key: success
     let g = ok(
         v.acquire(&keys(&["B"]), t(2), Some(Duration::ZERO)).await,
-        "clé libre avec un délai de zéro",
+        "free key with a zero delay",
     );
     assert_eq!(g.keys(), &keys(&["B"]));
 }
@@ -467,16 +461,16 @@ async fn lock_release_wakes_correct_next() {
     leave_run().await;
     assert!(
         h2.is_finished() && h3.is_finished(),
-        "T2 et T3 passent ensemble"
+        "T2 and T3 pass together"
     );
-    assert!(!h4.is_finished(), "T4 attend les deux");
+    assert!(!h4.is_finished(), "T4 waits for both");
     assert_eq!(holder(&v, "A"), Some(t(2)));
     assert_eq!(holder(&v, "B"), Some(t(3)));
     let g2 = guard_of(h2).await;
     let g3 = guard_of(h3).await;
     drop(g2);
     leave_run().await;
-    assert!(!h4.is_finished(), "B est encore tenue par T3");
+    assert!(!h4.is_finished(), "B is still held by T3");
     drop(g3);
     leave_run().await;
     assert!(h4.is_finished());
@@ -495,15 +489,15 @@ async fn lock_many_keys() {
     let start = std::time::Instant::now();
     let g = ok(
         v.acquire(&all_of_them, t(1), Some(Duration::ZERO)).await,
-        "acquisition de 1000 clés",
+        "acquisition of 1000 keys",
     );
     drop(g);
     let duration = start.elapsed();
     assert!(
         duration < ms(100),
-        "acquisition et libération de 1000 clés : {duration:?}"
+        "acquisition and release of 1000 keys: {duration:?}"
     );
-    assert!(v.state().is_empty(), "aucune clé ne reste tenue");
+    assert!(v.state().is_empty(), "no key remains held");
 }
 
 // exigence: BRIEF-TEST-6
@@ -517,11 +511,11 @@ async fn lock_poisoned_mutex_no_effect() {
             tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build(),
-            "runtime du fil",
+            "thread runtime",
         );
         rt.block_on(async {
             let _g = v2.acquire(&keys(&["A"]), t(1), None).await;
-            panic!("panique volontaire du fil, garde tenue");
+            panic!("deliberate thread panic, guard held");
         });
     });
     assert!(thread.join().is_err());
@@ -529,7 +523,7 @@ async fn lock_poisoned_mutex_no_effect() {
     let v3 = v.clone();
     let panic = tokio::spawn(async move {
         let _g = v3.acquire(&keys(&["B"]), t(2), None).await;
-        panic!("panique volontaire de la tâche, garde tenue");
+        panic!("deliberate task panic, guard held");
     });
     let v4 = v.clone();
     let other = tokio::spawn(async move {
@@ -537,15 +531,12 @@ async fn lock_poisoned_mutex_no_effect() {
         g.map(|g| g.keys().len())
     });
     assert!(panic.await.is_err_and(|e| e.is_panic()));
-    assert_eq!(ok(ok(other.await, "tâche"), "acquisition de C"), 1);
-    assert!(
-        v.state().is_empty(),
-        "aucune clé ne reste tenue après les paniques"
-    );
+    assert_eq!(ok(ok(other.await, "tâche"), "acquisition of C"), 1);
+    assert!(v.state().is_empty(), "no key remains held after panics");
     let g = ok(
         v.acquire(&keys(&["A", "B", "C"]), t(4), Some(Duration::ZERO))
             .await,
-        "le gestionnaire reste utilisable",
+        "the handler remains usable",
     );
     assert_eq!(g.keys().len(), 3);
 }
@@ -562,10 +553,10 @@ async fn lock_reentrance_denied_immediately() {
             v.acquire(&keys(&["B", "C"]), t(1), timeout),
         )
         .await;
-        assert!(prior.elapsed() < ms(1), "le refus est immédiat");
-        let r = ok(r, "ré-entrance : attente au lieu d'un refus");
+        assert!(prior.elapsed() < ms(1), "the refusal is immediate");
+        let r = ok(r, "re-entrance: wait instead of refusal");
         let Err(TxnError::LockAlreadyHeld { device, owner }) = r else {
-            panic!("VerrouDejaTenu attendu, obtenu {r:?}");
+            panic!("VerrouDejaTenu expected, got {r:?}");
         };
         assert_eq!(device, eq("B"));
         assert_eq!(owner, t(1));
@@ -573,9 +564,9 @@ async fn lock_reentrance_denied_immediately() {
     let state = v.state();
     assert!(
         state.waits.is_empty(),
-        "la demande refusée n'entre pas dans la file"
+        "the refused request does not enter the queue"
     );
-    assert_eq!(state.holders.len(), 2, "C n'est pas prise");
+    assert_eq!(state.holders.len(), 2, "C is not taken");
 }
 
 // exigence: NSO-TXN-VERROU-05
@@ -590,21 +581,21 @@ async fn lock_same_transaction_pending_ask_again() {
     let prior = Instant::now();
     let r =
         tokio::time::timeout(Duration::from_secs(1), v.acquire(&keys(&["A"]), t(2), None)).await;
-    assert!(prior.elapsed() < ms(1), "le refus est immédiat");
-    let r = ok(r, "double demande : attente au lieu d'un refus");
+    assert!(prior.elapsed() < ms(1), "the refusal is immediate");
+    let r = ok(r, "double request: wait instead of refusal");
     let Err(TxnError::LockAlreadyHeld { device, owner }) = r else {
-        panic!("VerrouDejaTenu attendu, obtenu {r:?}");
+        panic!("VerrouDejaTenu expected, got {r:?}");
     };
     assert_eq!(device, eq("A"));
     assert_eq!(owner, t(2));
     assert_eq!(
         waited_names(&v),
         vec![2],
-        "la première demande reste seule dans la file"
+        "the first request stays alone in the queue"
     );
     drop(g1);
     leave_run().await;
-    assert!(h2.is_finished(), "la première demande aboutit normalement");
+    assert!(h2.is_finished(), "the first request completes normally");
     let g2 = guard_of(h2).await;
     assert_eq!(g2.owner(), t(2));
 }
@@ -627,7 +618,7 @@ async fn lock_exit_by_timeout_wakes_multi_key_request() {
         ok(h2.await, "tâche"),
         Err(TxnError::LockNotObtained { .. })
     ));
-    assert!(h3.is_finished(), "la sortie de T2 par délai réveille T3");
+    assert!(h3.is_finished(), "the timeout exit of T2 wakes T3");
     let g3 = guard_of(h3).await;
     assert_eq!(g3.keys(), &keys(&["A", "C"]));
 }
@@ -652,7 +643,7 @@ async fn lock_timeout_names_the_one_ahead() {
         timeout,
     }) = r
     else {
-        panic!("VerrouNonObtenu attendu, obtenu {r:?}");
+        panic!("VerrouNonObtenu expected, got {r:?}");
     };
     assert_eq!(device, eq("A"));
     assert_eq!(tient, Some(t(1)));
@@ -661,7 +652,7 @@ async fn lock_timeout_names_the_one_ahead() {
     assert_eq!(
         waited_names(&v),
         vec![2],
-        "T3 est sortie de la file, T2 reste"
+        "T3 has left the queue, T2 remains"
     );
 }
 
@@ -683,13 +674,9 @@ async fn lock_timeout_names_first_blocking_key() {
         ..
     }) = r
     else {
-        panic!("VerrouNonObtenu attendu, obtenu {r:?}");
+        panic!("VerrouNonObtenu expected, got {r:?}");
     };
-    assert_eq!(
-        device,
-        eq("B"),
-        "A est libre : la première clé qui bloque est B"
-    );
+    assert_eq!(device, eq("B"), "A is free: the first blocking key is B");
     assert_eq!(tient, Some(t(1)));
     assert_eq!(ahead, None);
 }

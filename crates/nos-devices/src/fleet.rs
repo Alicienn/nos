@@ -134,7 +134,7 @@ impl std::fmt::Debug for DeviceResult {
             Self::InPhase => f.write_str("EnPhase"),
             Self::Drift => f.write_str("Ecart"),
             Self::Synced => f.write_str("Synchronise"),
-            Self::Custom(_) => f.write_str("Personnalise([détails expurgés])"),
+            Self::Custom(_) => f.write_str("Personnalise([details redacted])"),
         }
     }
 }
@@ -295,7 +295,7 @@ fn select(
         DeviceSelection::Prefix(path_prefix) => {
             if path_prefix.chars().count() > 64 {
                 return Err(FleetError::InvalidSelection {
-                    reason: "préfixe supérieur à 64 caractères".to_owned(),
+                    reason: "prefix longer than 64 characters".to_owned(),
                 });
             }
             if path_prefix.is_empty() {
@@ -311,7 +311,7 @@ fn select(
         DeviceSelection::List(ids) => {
             if ids.len() > FLEET_DEVICES_MAX {
                 return Err(FleetError::InvalidSelection {
-                    reason: "liste supérieure à la limite".to_owned(),
+                    reason: "list above the limit".to_owned(),
                 });
             }
             let mut seen_items = HashSet::with_capacity(ids.len());
@@ -319,14 +319,14 @@ fn select(
             for id in ids {
                 if !seen_items.insert(id) {
                     return Err(FleetError::InvalidSelection {
-                        reason: "identifiant en double".to_owned(),
+                        reason: "duplicate identifier".to_owned(),
                     });
                 }
                 match inventory.binary_search_by(|e| e.id.cmp(id)) {
                     Ok(pos) => outcome.push(inventory[pos].clone()),
                     Err(_) => {
                         return Err(FleetError::InvalidSelection {
-                            reason: format!("équipement {id} inconnu"),
+                            reason: format!("unknown device {id}"),
                         });
                     }
                 }
@@ -344,7 +344,7 @@ fn select(
     };
     if outcome.len() > FLEET_DEVICES_MAX {
         return Err(FleetError::InvalidSelection {
-            reason: "sélection supérieure à la limite".to_owned(),
+            reason: "selection above the limit".to_owned(),
         });
     }
     Ok(outcome)
@@ -1779,7 +1779,7 @@ mod tests {
     }
 
     fn create_store_with_devices(n: usize, host_prefix: &str) -> Arc<Store> {
-        let store = Arc::new(Store::in_memory().expect("magasin en mémoire"));
+        let store = Arc::new(Store::in_memory().expect("in-memory store"));
         let mut tx = store.writing().expect("transaction");
         for i in 1..=n {
             let name = format!("eq{i:04}");
@@ -1794,12 +1794,12 @@ mod tests {
                 },
                 "empreinte",
             )
-            .expect("équipement valide");
+            .expect("valid device");
             tx.add(DeviceChange::Record {
                 device: eq.id.clone(),
                 record: Some(encode_record(&eq)),
             })
-            .expect("ajout fiche");
+            .expect("adding record");
         }
         tx.validate("test".to_owned(), "init".to_owned(), Timestamp(1))
             .expect("validation");
@@ -1835,7 +1835,7 @@ mod tests {
 
     #[test]
     fn aggregation_detects_duration_overflow() {
-        let id = DeviceId::new("r1").expect("id valide");
+        let id = DeviceId::new("r1").expect("valid id");
         let mut stats = AggregationStats::new();
         stats.add(&DeviceReport {
             device: id.clone(),
@@ -1859,7 +1859,7 @@ mod tests {
 
     #[test]
     fn selection_by_prefix_list_state_and_limits() {
-        let id = DeviceId::new("r1").expect("id valide");
+        let id = DeviceId::new("r1").expect("valid id");
         let devices = vec![IndexEntry {
             id: id.clone(),
             estimated_bytes: 0,
@@ -2120,7 +2120,7 @@ mod tests {
                 None,
             )
             .await
-            .expect("lot 1");
+            .expect("batch 1");
         let t2 = fleet
             .schedule(
                 Task::CustomValue(Arc::new(NetworkReadTask)),
@@ -2132,7 +2132,7 @@ mod tests {
                 None,
             )
             .await
-            .expect("lot 2");
+            .expect("batch 2");
 
         let (r1, r2) = tokio::join!(t1.wait(), t2.wait());
         assert!(r1.is_ok() && r2.is_ok());
@@ -2190,10 +2190,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier 1")
+            .expect("schedule 1")
             .wait()
             .await
-            .expect("rapport 1");
+            .expect("report 1");
         assert_eq!(r1.in_phase, 2);
 
         fleet.define_budget(ResourceBudget {
@@ -2207,10 +2207,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier 2")
+            .expect("schedule 2")
             .wait()
             .await
-            .expect("rapport 2");
+            .expect("report 2");
         assert_eq!(r2.failures, 2);
     }
 
@@ -2364,7 +2364,7 @@ mod tests {
             .expect("sync")
             .wait()
             .await
-            .expect("rapport sync");
+            .expect("sync report");
         assert_eq!(r_sync.synchronized, 1);
         assert_eq!(r_sync.failures, 0);
 
@@ -2375,10 +2375,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("verif 1")
+            .expect("check 1")
             .wait()
             .await
-            .expect("rapport verif 1");
+            .expect("verification report 1");
         assert_eq!(r_ok.total, 1);
         assert_eq!(r_ok.in_phase, 1);
 
@@ -2390,10 +2390,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("verif 2")
+            .expect("check 2")
             .wait()
             .await
-            .expect("rapport verif 2");
+            .expect("verification report 2");
         assert_eq!(r_drift.out_of_phase, 1);
         assert_eq!(r_drift.in_phase, 0);
 
@@ -2404,10 +2404,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("verif 3")
+            .expect("check 3")
             .wait()
             .await
-            .expect("rapport verif 3");
+            .expect("verification report 3");
         assert_eq!(r_state_drift.total, 1);
         assert_eq!(r_state_drift.out_of_phase, 1);
     }
@@ -2463,10 +2463,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier lent");
+            .expect("slow schedule");
         tokio::time::sleep(Duration::from_millis(5)).await;
         tracked_slow.cancel();
-        let report_cancelled = tracked_slow.wait().await.expect("rapport annule");
+        let report_cancelled = tracked_slow.wait().await.expect("report cancelled");
         assert!(report_cancelled.total <= 4);
         assert_eq!(fleet_slow.state().open_connections, 0);
     }

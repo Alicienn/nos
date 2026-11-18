@@ -227,7 +227,7 @@ impl Snapshot<'_> {
             self.transaction_read()
                 .open_table(LOG_TABLE)
                 .map_err(|e| StorageError::Engine {
-                    message: format!("accès table journal : {e}"),
+                    message: format!("access to table journal: {e}"),
                 })?;
 
         let mut outcome = Vec::new();
@@ -237,7 +237,7 @@ impl Snapshot<'_> {
                 self.transaction_read()
                     .open_table(TABLE_VERSIONS)
                     .map_err(|e| StorageError::Engine {
-                        message: format!("accès table versions : {e}"),
+                        message: format!("access to versions table: {e}"),
                     })?;
 
             let range = table_versions
@@ -266,7 +266,7 @@ impl Snapshot<'_> {
                 let val = val_guard.ok_or_else(|| StorageError::Corrupted {
                     table: "journal".to_owned(),
                     key: number.to_string(),
-                    reason: format!("entrée de journal manquante pour le commit {number}"),
+                    reason: format!("missing journal entry for commit {number}"),
                 })?;
                 let summary = decode_summary(val.value())?;
                 if summary.number_value.0 != number {
@@ -274,7 +274,7 @@ impl Snapshot<'_> {
                         table: "journal".to_owned(),
                         key: number.to_string(),
                         reason: format!(
-                            "numéro de commit incohérent : attendu {number}, trouvé {}",
+                            "inconsistent commit number: expected {number}, found {}",
                             summary.number_value.0
                         ),
                     });
@@ -307,7 +307,7 @@ impl Snapshot<'_> {
                         table: "journal".to_owned(),
                         key: number.to_string(),
                         reason: format!(
-                            "numéro de commit incohérent : attendu {number}, trouvé {}",
+                            "inconsistent commit number: expected {number}, found {}",
                             summary.number_value.0
                         ),
                     });
@@ -342,7 +342,7 @@ impl Snapshot<'_> {
             self.transaction_read()
                 .open_table(LOG_TABLE)
                 .map_err(|e| StorageError::Engine {
-                    message: format!("accès table journal : {e}"),
+                    message: format!("access to table journal: {e}"),
                 })?;
 
         let val_opt = table_log
@@ -364,7 +364,7 @@ impl Snapshot<'_> {
                 table: "journal".to_owned(),
                 key: number_value.0.to_string(),
                 reason: format!(
-                    "index d'entrée {} incohérent avec la clé {}",
+                    "entry index {} inconsistent with key {}",
                     entry.index, number_value.0
                 ),
             });
@@ -425,7 +425,7 @@ impl Snapshot<'_> {
             .transaction_read()
             .open_table(TABLE_VERSIONS)
             .map_err(|e| StorageError::Engine {
-                message: format!("accès table versions : {e}"),
+                message: format!("access to versions table: {e}"),
             })?;
 
         let range = table_versions
@@ -452,7 +452,7 @@ impl Snapshot<'_> {
                 return Err(StorageError::Corrupted {
                     table: "versions".to_owned(),
                     key: format!("({}, {})", device, number),
-                    reason: "enregistrement de version vide".to_owned(),
+                    reason: "empty version record".to_owned(),
                 });
             }
 
@@ -473,7 +473,7 @@ impl Snapshot<'_> {
                             table: "versions".to_owned(),
                             key: format!("({}, {})", device, number),
                             reason: format!(
-                                "retrait rencontré avant instantané pour l'équipement {device}"
+                                "removal encountered before snapshot for device {device}"
                             ),
                         });
                     }
@@ -486,7 +486,7 @@ impl Snapshot<'_> {
                     return Err(StorageError::Corrupted {
                         table: "versions".to_owned(),
                         key: format!("({}, {})", device, number),
-                        reason: format!("balise inconnue {} dans la table versions", unknown_entry),
+                        reason: format!("unknown tag {} in versions table", unknown_entry),
                     });
                 }
             }
@@ -502,7 +502,7 @@ impl Snapshot<'_> {
                         table: "versions".to_owned(),
                         key: device.to_string(),
                         reason: format!(
-                            "aucun instantané trouvé pour l'équipement {device} à ou avant {number_value}"
+                            "no snapshot found for device {device} at or before {number_value}"
                         ),
                     });
                 }
@@ -513,7 +513,7 @@ impl Snapshot<'_> {
             return Err(StorageError::Corrupted {
                 table: "versions".to_owned(),
                 key: format!("({}, {})", device, snap_num),
-                reason: format!("octets d'instantané trop courts pour {device} à {snap_num}"),
+                reason: format!("snapshot bytes too short for {device} at {snap_num}"),
             });
         }
 
@@ -523,7 +523,7 @@ impl Snapshot<'_> {
                 table: "versions".to_owned(),
                 key: format!("({}, {})", device, snap_num),
                 reason: format!(
-                    "version de config ({}) incohérente avec le commit ({})",
+                    "config version ({}) inconsistent with commit ({})",
                     cfg_stored.version.0, snap_num
                 ),
             });
@@ -534,7 +534,7 @@ impl Snapshot<'_> {
         if !deltas_to_replay.is_empty() {
             let table_log = self.transaction_read().open_table(LOG_TABLE).map_err(|e| {
                 StorageError::Engine {
-                    message: format!("accès table journal : {e}"),
+                    message: format!("access to table journal: {e}"),
                 }
             })?;
 
@@ -553,7 +553,7 @@ impl Snapshot<'_> {
                     .ok_or_else(|| StorageError::Corrupted {
                         table: "journal".to_owned(),
                         key: v_num.to_string(),
-                        reason: format!("entrée de journal manquante pour le commit {v_num}"),
+                        reason: format!("missing journal entry for commit {v_num}"),
                     })?;
 
                 let summary = decode_summary(j_value.value())?;
@@ -562,7 +562,7 @@ impl Snapshot<'_> {
                         table: "journal".to_owned(),
                         key: v_num.to_string(),
                         reason: format!(
-                            "index d'entrée {} incohérent avec la clé {}",
+                            "entry index {} inconsistent with key {}",
                             summary.number_value.0, v_num
                         ),
                     });
@@ -882,7 +882,7 @@ impl Snapshot<'_> {
             self.transaction_read()
                 .open_table(LOG_TABLE)
                 .map_err(|e| StorageError::Engine {
-                    message: format!("accès table journal pour version temporelle : {e}"),
+                    message: format!("access to table journal for time version: {e}"),
                 })?;
         for number_value in (1..=last.0).rev() {
             let entry = table
@@ -895,14 +895,14 @@ impl Snapshot<'_> {
             let entry = entry.ok_or_else(|| StorageError::Corrupted {
                 table: "journal".to_owned(),
                 key: number_value.to_string(),
-                reason: "entrée absente".to_owned(),
+                reason: "entry missing".to_owned(),
             })?;
             let summary = decode_summary(entry.value())?;
             if summary.number_value.0 != number_value {
                 return Err(StorageError::Corrupted {
                     table: "journal".to_owned(),
                     key: number_value.to_string(),
-                    reason: format!("numéro incohérent : {}", summary.number_value.0),
+                    reason: format!("inconsistent number: {}", summary.number_value.0),
                 });
             }
             if summary.timestamp <= instant {
@@ -941,7 +941,7 @@ impl Snapshot<'_> {
             self.transaction_read()
                 .open_table(LOG_TABLE)
                 .map_err(|e| StorageError::Engine {
-                    message: format!("accès table journal pour recherche temporelle : {e}"),
+                    message: format!("access to table journal for time search: {e}"),
                 })?;
         let bound = filter
             .prior
@@ -959,14 +959,14 @@ impl Snapshot<'_> {
             let entry = entry.ok_or_else(|| StorageError::Corrupted {
                 table: "journal".to_owned(),
                 key: number_value.to_string(),
-                reason: "entrée absente".to_owned(),
+                reason: "entry missing".to_owned(),
             })?;
             let summary = decode_summary(entry.value())?;
             if summary.number_value.0 != number_value {
                 return Err(StorageError::Corrupted {
                     table: "journal".to_owned(),
                     key: number_value.to_string(),
-                    reason: format!("numéro incohérent : {}", summary.number_value.0),
+                    reason: format!("inconsistent number: {}", summary.number_value.0),
                 });
             }
             if filter.since.is_some_and(|v| summary.timestamp < v)
@@ -1063,7 +1063,7 @@ impl Snapshot<'_> {
         if path.steps().iter().any(|e| e.module.is_none()) {
             return Err(StorageError::InvalidPath {
                 path: path.clone(),
-                reason: "chaque étape doit porter son module".to_owned(),
+                reason: "each step must carry its module".to_owned(),
             });
         }
         if filter.limit == Some(0) {
@@ -1139,7 +1139,7 @@ impl Snapshot<'_> {
                     return Err(StorageError::InvalidPath {
                         path: path.clone(),
                         reason: format!(
-                            "le chemin ne se résout pas dans le schéma {}",
+                            "the path does not resolve in schema {}",
                             schema.fingerprint()
                         ),
                     });
@@ -1227,7 +1227,7 @@ fn fingerprint_schema_version(
         .transaction_read()
         .open_table(TABLE_VERSIONS)
         .map_err(|e| StorageError::Engine {
-            message: format!("accès table versions pour empreinte de schéma : {e}"),
+            message: format!("access to versions table for schema fingerprint: {e}"),
         })?;
     let range = table
         .range((device.as_str(), 0)..=(device.as_str(), number_value.0))
@@ -1248,14 +1248,14 @@ fn fingerprint_schema_version(
             return Err(StorageError::Corrupted {
                 table: "versions".to_owned(),
                 key: format!("({device}, {commit})"),
-                reason: "enregistrement vide".to_owned(),
+                reason: "empty record".to_owned(),
             });
         };
         match brand {
             0 => {
                 let log = view.transaction_read().open_table(LOG_TABLE).map_err(|e| {
                     StorageError::Engine {
-                        message: format!("accès table journal : {e}"),
+                        message: format!("access to table journal: {e}"),
                     }
                 })?;
                 let entry = log
@@ -1268,7 +1268,7 @@ fn fingerprint_schema_version(
                     .ok_or_else(|| StorageError::Corrupted {
                         table: "journal".to_owned(),
                         key: commit.to_string(),
-                        reason: "entrée de journal manquante".to_owned(),
+                        reason: "missing journal entry".to_owned(),
                     })?;
                 if let Some(hash) = fingerprint_change_log(entry.value(), device)? {
                     return Ok(Some(hash));
@@ -1279,7 +1279,7 @@ fn fingerprint_schema_version(
                     return Err(StorageError::Corrupted {
                         table: "versions".to_owned(),
                         key: format!("({device}, {commit})"),
-                        reason: "instantané tronqué".to_owned(),
+                        reason: "snapshot truncated".to_owned(),
                     });
                 }
                 return Ok(Some(fingerprint_config(&bytes[1..], device)?));
@@ -1290,7 +1290,7 @@ fn fingerprint_schema_version(
                 return Err(StorageError::Corrupted {
                     table: "versions".to_owned(),
                     key: format!("({device}, {commit})"),
-                    reason: format!("marque inconnue {brand}"),
+                    reason: format!("unknown mark {brand}"),
                 });
             }
         }
@@ -1307,22 +1307,22 @@ fn fingerprint_config(bytes: &[u8], device: &DeviceId) -> Result<SchemaFingerpri
     validate_record(bytes).map_err(reason)?;
     let body = bytes
         .get(6..bytes.len().saturating_sub(4))
-        .ok_or_else(|| reason("encadrement de config invalide"))?;
+        .ok_or_else(|| reason("invalid config framing"))?;
     let mut pos = 8usize;
     let length = read_u32_body(body, &mut pos)
-        .ok_or_else(|| reason("étiquette d'empreinte tronquée"))? as usize;
+        .ok_or_else(|| reason("truncated fingerprint label"))? as usize;
     let end = pos
         .checked_add(length)
-        .ok_or_else(|| reason("longueur d'étiquette invalide"))?;
+        .ok_or_else(|| reason("invalid label length"))?;
     let label = body
         .get(pos..end)
-        .ok_or_else(|| reason("étiquette d'empreinte tronquée"))?;
+        .ok_or_else(|| reason("truncated fingerprint label"))?;
     if label != crate::format::FINGERPRINT_LABEL.as_bytes() {
-        return Err(reason("étiquette d'empreinte inconnue"));
+        return Err(reason("unknown fingerprint label"));
     }
     let fp = body
         .get(end..end + 32)
-        .ok_or_else(|| reason("empreinte de schéma tronquée"))?;
+        .ok_or_else(|| reason("truncated schema fingerprint"))?;
     let mut b = [0u8; 32];
     b.copy_from_slice(fp);
     Ok(SchemaFingerprint::from_bytes(b))
@@ -1339,14 +1339,14 @@ fn fingerprint_change_log(
             .ok_or_else(|| StorageError::Corrupted {
                 table: "journal".to_owned(),
                 key: summary.number_value.to_string(),
-                reason: "encadrement invalide".to_owned(),
+                reason: "invalid framing".to_owned(),
             })?;
     let mut pos = 16usize;
     for _ in 0..2 {
         let length = read_u32_body(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
             table: "journal".to_owned(),
             key: summary.number_value.to_string(),
-            reason: "texte d'en-tête tronqué".to_owned(),
+            reason: "truncated header text".to_owned(),
         })? as usize;
         pos = pos
             .checked_add(length)
@@ -1354,36 +1354,36 @@ fn fingerprint_change_log(
             .ok_or_else(|| StorageError::Corrupted {
                 table: "journal".to_owned(),
                 key: summary.number_value.to_string(),
-                reason: "texte d'en-tête tronqué".to_owned(),
+                reason: "truncated header text".to_owned(),
             })?;
     }
     pos = pos.checked_add(8).ok_or_else(|| StorageError::Corrupted {
         table: "journal".to_owned(),
         key: summary.number_value.to_string(),
-        reason: "en-tête tronqué".to_owned(),
+        reason: "truncated header".to_owned(),
     })?;
     let device_count = read_u32_body(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
         table: "journal".to_owned(),
         key: summary.number_value.to_string(),
-        reason: "liste des équipements tronquée".to_owned(),
+        reason: "device list truncated".to_owned(),
     })?;
     for _ in 0..device_count {
         skip_text(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
             table: "journal".to_owned(),
             key: summary.number_value.to_string(),
-            reason: "liste des équipements tronquée".to_owned(),
+            reason: "device list truncated".to_owned(),
         })?;
     }
     let count = read_u32_body(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
         table: "journal".to_owned(),
         key: summary.number_value.to_string(),
-        reason: "liste des changements tronquée".to_owned(),
+        reason: "change list truncated".to_owned(),
     })?;
     for _ in 0..count {
         let tag = *body.get(pos).ok_or_else(|| StorageError::Corrupted {
             table: "journal".to_owned(),
             key: summary.number_value.to_string(),
-            reason: "changement tronqué".to_owned(),
+            reason: "truncated change".to_owned(),
         })?;
         pos += 1;
         match tag {
@@ -1392,13 +1392,13 @@ fn fingerprint_change_log(
                     read_body_text(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
                         table: "journal".to_owned(),
                         key: summary.number_value.to_string(),
-                        reason: "identifiant de config tronqué".to_owned(),
+                        reason: "config identifier truncated".to_owned(),
                     })?;
                 let length =
                     read_u32_body(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
                         table: "journal".to_owned(),
                         key: summary.number_value.to_string(),
-                        reason: "bloc de config tronqué".to_owned(),
+                        reason: "truncated config block".to_owned(),
                     })? as usize;
                 let end = pos
                     .checked_add(length)
@@ -1406,13 +1406,13 @@ fn fingerprint_change_log(
                     .ok_or_else(|| StorageError::Corrupted {
                         table: "journal".to_owned(),
                         key: summary.number_value.to_string(),
-                        reason: "bloc de config tronqué".to_owned(),
+                        reason: "truncated config block".to_owned(),
                     })?;
                 if target == device.as_str() {
                     let block = body.get(pos..end).ok_or_else(|| StorageError::Corrupted {
                         table: "journal".to_owned(),
                         key: summary.number_value.to_string(),
-                        reason: "bloc de config invalide".to_owned(),
+                        reason: "invalid config block".to_owned(),
                     })?;
                     let mut p = usize::from(block.first() == Some(&1));
                     if block.first() == Some(&1) {
@@ -1422,7 +1422,7 @@ fn fingerprint_change_log(
                         read_u32_body(block, &mut p).ok_or_else(|| StorageError::Corrupted {
                             table: "journal".to_owned(),
                             key: summary.number_value.to_string(),
-                            reason: "étiquette de config tronquée".to_owned(),
+                            reason: "truncated config label".to_owned(),
                         })? as usize;
                     let label_end = p
                         .checked_add(len)
@@ -1430,21 +1430,21 @@ fn fingerprint_change_log(
                         .ok_or_else(|| StorageError::Corrupted {
                             table: "journal".to_owned(),
                             key: summary.number_value.to_string(),
-                            reason: "étiquette de config tronquée".to_owned(),
+                            reason: "truncated config label".to_owned(),
                         })?;
                     if block.get(p..label_end) != Some(crate::format::FINGERPRINT_LABEL.as_bytes())
                     {
                         return Err(StorageError::Corrupted {
                             table: "journal".to_owned(),
                             key: summary.number_value.to_string(),
-                            reason: "étiquette d'empreinte inconnue".to_owned(),
+                            reason: "unknown fingerprint label".to_owned(),
                         });
                     }
                     let fp = block.get(label_end..label_end + 32).ok_or_else(|| {
                         StorageError::Corrupted {
                             table: "journal".to_owned(),
                             key: summary.number_value.to_string(),
-                            reason: "empreinte tronquée".to_owned(),
+                            reason: "truncated fingerprint".to_owned(),
                         }
                     })?;
                     let mut b = [0u8; 32];
@@ -1457,12 +1457,12 @@ fn fingerprint_change_log(
                 let _ = read_body_text(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
                     table: "journal".to_owned(),
                     key: summary.number_value.to_string(),
-                    reason: "identifiant de fiche tronqué".to_owned(),
+                    reason: "record identifier truncated".to_owned(),
                 })?;
                 let present = *body.get(pos).ok_or_else(|| StorageError::Corrupted {
                     table: "journal".to_owned(),
                     key: summary.number_value.to_string(),
-                    reason: "fiche tronquée".to_owned(),
+                    reason: "record truncated".to_owned(),
                 })?;
                 pos += 1;
                 if present == 1 {
@@ -1470,7 +1470,7 @@ fn fingerprint_change_log(
                         read_u32_body(body, &mut pos).ok_or_else(|| StorageError::Corrupted {
                             table: "journal".to_owned(),
                             key: summary.number_value.to_string(),
-                            reason: "fiche tronquée".to_owned(),
+                            reason: "record truncated".to_owned(),
                         })? as usize;
                     pos = pos
                         .checked_add(len)
@@ -1478,7 +1478,7 @@ fn fingerprint_change_log(
                         .ok_or_else(|| StorageError::Corrupted {
                             table: "journal".to_owned(),
                             key: summary.number_value.to_string(),
-                            reason: "fiche tronquée".to_owned(),
+                            reason: "record truncated".to_owned(),
                         })?;
                 }
             }
@@ -1486,7 +1486,7 @@ fn fingerprint_change_log(
                 return Err(StorageError::Corrupted {
                     table: "journal".to_owned(),
                     key: summary.number_value.to_string(),
-                    reason: format!("type de changement inconnu {tag}"),
+                    reason: format!("unknown change type {tag}"),
                 });
             }
         }
@@ -1496,20 +1496,20 @@ fn fingerprint_change_log(
 
 fn validate_record(bytes: &[u8]) -> Result<(), &'static str> {
     if bytes.len() < 10 {
-        return Err("enregistrement trop court");
+        return Err("record too short");
     }
     let version = u16::from_le_bytes([bytes[0], bytes[1]]);
     if version != crate::format::VERSION_FORMAT {
-        return Err("version de format inconnue");
+        return Err("unknown format version");
     }
     let length = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
     if length.checked_add(10) != Some(bytes.len()) {
-        return Err("longueur d'enregistrement incohérente");
+        return Err("record length inconsistent");
     }
     let n = bytes.len();
     let crc = u32::from_le_bytes([bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1]]);
     if crate::format::checksum_control(&bytes[..n - 4]) != crc {
-        return Err("somme de contrôle incorrecte");
+        return Err("incorrect checksum");
     }
     Ok(())
 }
@@ -1587,21 +1587,21 @@ module t-unit-perf {
     fn test_ctx() -> Arc<YangContext> {
         let b = ContextBuilder::new()
             .add_module_text(MODULE_YANG, FormatSource::Yang)
-            .expect("ajout module");
+            .expect("adding module");
         Arc::new(b.compile().expect("compilation"))
     }
 
     fn test_ctx_2() -> Arc<YangContext> {
         let b = ContextBuilder::new()
             .add_module_text(MODULE_YANG_2, FormatSource::Yang)
-            .expect("ajout module 2");
+            .expect("adding module 2");
         Arc::new(b.compile().expect("compilation 2"))
     }
 
     fn test_ctx_perf() -> Arc<YangContext> {
         let b = ContextBuilder::new()
             .add_module_text(MODULE_YANG_PERF, FormatSource::Yang)
-            .expect("ajout module perf");
+            .expect("adding perf module");
         Arc::new(b.compile().expect("compilation perf"))
     }
 
@@ -1654,7 +1654,7 @@ module t-unit-perf {
         );
         assert_eq!(
             m.read_version(&id_r2, CommitNumber(1), &ctx)
-                .expect("lire r2"),
+                .expect("read r2"),
             None
         );
 
@@ -1682,7 +1682,7 @@ module t-unit-perf {
         // Commit 3: commit where only r2 changes (inventory record of r2)
         m.validate_commit(NewCommit {
             author: "charlie".to_owned(),
-            message: "c3 r2 seul".to_owned(),
+            message: "c3 r2 alone".to_owned(),
             timestamp: Timestamp(300),
             changes: vec![DeviceChange::Record {
                 device: id_r2.clone(),
@@ -1694,14 +1694,14 @@ module t-unit-perf {
         // Read of r1 at version 3, where only r2 changed: still returns the version of r1 at c2
         let l3 = m
             .read_version(&id_r1, CommitNumber(3), &ctx)
-            .expect("lire v3")
+            .expect("read v3")
             .expect("arbre");
         assert_eq!(l3, a2);
 
         // Commit 4: record-only commit on r1 (tag 3 in versions)
         m.validate_commit(NewCommit {
             author: "david".to_owned(),
-            message: "c4 r1 fiche seule".to_owned(),
+            message: "c4 r1 record alone".to_owned(),
             timestamp: Timestamp(400),
             changes: vec![DeviceChange::Record {
                 device: id_r1.clone(),
@@ -1713,7 +1713,7 @@ module t-unit-perf {
         // Read of r1 at version 4 after a record-only commit (tag 3): config unchanged
         let l4 = m
             .read_version(&id_r1, CommitNumber(4), &ctx)
-            .expect("lire v4")
+            .expect("read v4")
             .expect("arbre");
         assert_eq!(l4, a2);
 
@@ -1721,7 +1721,7 @@ module t-unit-perf {
         let mut a3 = a2.clone();
         a3.define_text(
             &DataPath::parse("/t-unit-histo:systeme/description").expect("ch"),
-            "routeur principal",
+            "main router",
         )
         .expect("set");
         let d3 = diff(&a2, &a3).expect("diff");
@@ -1773,7 +1773,7 @@ module t-unit-perf {
         // Commit 6: removal of r1
         m.validate_commit(NewCommit {
             author: "frank".to_owned(),
-            message: "c6 retrait r1".to_owned(),
+            message: "c6 removal r1".to_owned(),
             timestamp: Timestamp(600),
             changes: vec![DeviceChange::Record {
                 device: id_r1.clone(),
@@ -1804,7 +1804,7 @@ module t-unit-perf {
                 record: Some(b"fiche".to_vec()),
             }],
         })
-        .expect("commit msg vide");
+        .expect("empty commit msg");
 
         let j = m.log(&LogFilter::default()).expect("journal");
         assert_eq!(j.len(), 1);
@@ -1818,7 +1818,7 @@ module t-unit-perf {
         assert_eq!(dc_empty.summary.message, "");
 
         // Message of 64 KiB with accented UTF-8 characters
-        let pattern = "Événement Réseau #12345 € — Mise à jour de sécurité et routage.\n";
+        let pattern = "Network event #12345 € — Security and routing update.\n";
         let repeat = (65536 / pattern.len()) + 1;
         let mut msg_long = pattern.repeat(repeat);
         msg_long.truncate(65536);
@@ -1863,7 +1863,7 @@ module t-unit-perf {
         let ts = Timestamp(1_700_000_000_000);
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
-            message: "commit 1 même heure".to_owned(),
+            message: "commit 1 same time".to_owned(),
             timestamp: ts,
             changes: vec![DeviceChange::Record {
                 device: id.clone(),
@@ -1874,7 +1874,7 @@ module t-unit-perf {
 
         m.validate_commit(NewCommit {
             author: "alice".to_owned(),
-            message: "commit 2 même heure".to_owned(),
+            message: "commit 2 same time".to_owned(),
             timestamp: ts,
             changes: vec![DeviceChange::Record {
                 device: id.clone(),
@@ -1962,7 +1962,7 @@ module t-unit-perf {
         let ctx = test_ctx();
         assert_eq!(m.detail_commit(CommitNumber(0), &ctx).expect("dc 0"), None);
         assert_eq!(
-            m.detail_commit(CommitNumber(42), &ctx).expect("dc inconnu"),
+            m.detail_commit(CommitNumber(42), &ctx).expect("unknown dc"),
             None
         );
         let d1 = m
@@ -2039,7 +2039,7 @@ module t-unit-perf {
 
         m.validate_commit(NewCommit {
             author: "bob".to_owned(),
-            message: "c2 r1 et r2 avec schémas différents".to_owned(),
+            message: "c2 r1 and r2 with different schemas".to_owned(),
             timestamp: Timestamp(200),
             changes: vec![
                 DeviceChange::Config {
@@ -2087,8 +2087,8 @@ module t-unit-perf {
         // contained r2, which required ctx2. The new code decodes only the changes of r1.
         let reread = m
             .read_version(&id_r1, CommitNumber(3), &ctx1)
-            .expect("relecture sans SchemaIncompatible")
-            .expect("arbre présent");
+            .expect("reread without SchemaIncompatible")
+            .expect("tree present");
         assert_eq!(reread, a3_r1);
     }
 
@@ -2178,7 +2178,7 @@ module t-unit-perf {
                 since: Some(CommitNumber(3)),
                 limit: Some(1),
             })
-            .expect("journal r1 depuis");
+            .expect("journal r1 since");
         assert_eq!(j_r1_since.len(), 1);
         assert_eq!(j_r1_since[0].number_value, CommitNumber(4));
     }
@@ -2242,7 +2242,7 @@ module t-unit-perf {
             let m = Store::open(&path, StoreOptions::default()).expect("ouvrir");
             let err = m
                 .read_version(&id_r1, CommitNumber(2), &ctx)
-                .expect_err("erreur attendue sur version vide");
+                .expect_err("expected error on empty version");
             assert!(
                 matches!(err, StorageError::Corrupted { ref table, ref reason, .. }
                 if table == "versions" && reason.contains("vide"))
@@ -2256,7 +2256,7 @@ module t-unit-perf {
             {
                 let mut tv = write_tx.open_table(TABLE_VERSIONS).expect("open versions");
                 tv.insert(("r1", 2), &[4u8, 0, 0][..])
-                    .expect("insert balise 4");
+                    .expect("insert tag 4");
             }
             write_tx.commit().expect("commit");
         }
@@ -2264,10 +2264,10 @@ module t-unit-perf {
             let m = Store::open(&path, StoreOptions::default()).expect("ouvrir");
             let err = m
                 .read_version(&id_r1, CommitNumber(2), &ctx)
-                .expect_err("erreur attendue sur balise inconnue");
+                .expect_err("expected error on unknown tag");
             assert!(
                 matches!(err, StorageError::Corrupted { ref table, ref reason, .. }
-                if table == "versions" && reason.contains("balise inconnue 4"))
+                if table == "versions" && reason.contains("unknown tag 4"))
             );
         }
 
@@ -2279,7 +2279,7 @@ module t-unit-perf {
                 let mut tv = write_tx.open_table(TABLE_VERSIONS).expect("open versions");
                 // We insert a line pointing to commit 99 (absent from the journal)
                 tv.insert(("r1", 99), &[0u8][..])
-                    .expect("insert version vers 99");
+                    .expect("insert version to 99");
                 let mut tm = write_tx
                     .open_table(crate::engine::TABLE_META)
                     .expect("meta");
@@ -2295,7 +2295,7 @@ module t-unit-perf {
                     device: Some(id_r1.clone()),
                     ..Default::default()
                 })
-                .expect_err("erreur attendue sur entrée journal manquante");
+                .expect_err("expected error on missing journal entry");
             assert!(
                 matches!(err, StorageError::Corrupted { ref table, ref key, .. }
                 if table == "journal" && key == "99")
@@ -2325,7 +2325,7 @@ module t-unit-perf {
             let m = Store::open(&path, StoreOptions::default()).expect("ouvrir");
             let err = m
                 .detail_commit(CommitNumber(2), &ctx)
-                .expect_err("erreur attendue sur index incohérent");
+                .expect_err("expected error on inconsistent index");
             assert!(
                 matches!(err, StorageError::Corrupted { ref table, ref key, ref reason }
                 if table == "journal" && key == "2" && reason.contains("incohérent"))
@@ -2348,7 +2348,7 @@ module t-unit-perf {
             let m = Store::open(&path, StoreOptions::default()).expect("ouvrir");
             let err = m
                 .read_version(&id_r1, CommitNumber(2), &ctx)
-                .expect_err("erreur attendue sur rejeu avec index incohérent");
+                .expect_err("expected error on replay with inconsistent index");
             assert!(
                 matches!(err, StorageError::Corrupted { ref table, ref key, ref reason }
                 if table == "journal" && key == "2" && reason.contains("incohérent"))
@@ -2375,7 +2375,7 @@ module t-unit-perf {
             a_2500
                 .define_text(
                     &DataPath::parse(&format!("{base}/description")).expect("ch"),
-                    &format!("Lien gigabit numéro {i}"),
+                    &format!("Gigabit link number {i}"),
                 )
                 .expect("set desc");
             a_2500
@@ -2395,7 +2395,7 @@ module t-unit-perf {
                     &DataPath::parse(&format!("{base}/statut")).expect("ch"),
                     "actif",
                 )
-                .expect("set statut");
+                .expect("set status");
         }
         println!("TAILLE_ARBRE_R2500 = {}", a_2500.size());
 
@@ -2422,8 +2422,8 @@ module t-unit-perf {
         let start_2500 = std::time::Instant::now();
         let reread_2500 = m
             .read_version(&id_r2500, CommitNumber(1), &ctx)
-            .expect("lire 1")
-            .expect("some arbre");
+            .expect("read 1")
+            .expect("some tree");
         let duration_2500 = start_2500.elapsed();
         println!(
             "MESURE_REELLE_INSTANTANE_PUR_2500_INTERFACES_15K_NOEUDS = {:?}",
@@ -2434,7 +2434,7 @@ module t-unit-perf {
         if !cfg!(debug_assertions) {
             assert!(
                 duration_2500 < std::time::Duration::from_millis(100),
-                "relecture 2 500 interfaces (15 001 nœuds) > 100 ms: {duration_2500:?}"
+                "reread 2 500 interfaces (15 001 nodes) > 100 ms: {duration_2500:?}"
             );
         }
 
@@ -2447,7 +2447,7 @@ module t-unit-perf {
             a_12500
                 .define_text(
                     &DataPath::parse(&format!("{base}/description")).expect("ch"),
-                    &format!("Lien gigabit numéro {i}"),
+                    &format!("Gigabit link number {i}"),
                 )
                 .expect("set desc");
             a_12500
@@ -2467,14 +2467,14 @@ module t-unit-perf {
                     &DataPath::parse(&format!("{base}/statut")).expect("ch"),
                     "actif",
                 )
-                .expect("set statut");
+                .expect("set status");
         }
         println!("TAILLE_ARBRE_R12500_A1 = {}", a_12500.size());
 
         let d1_12500 = diff(&DataTree::new(Arc::clone(&ctx)), &a_12500).expect("diff");
         m.validate_commit(NewCommit {
             author: "admin".to_owned(),
-            message: "commit 12500 interfaces / 50000 feuilles".to_owned(),
+            message: "commit 12500 interfaces / 50000 leaves".to_owned(),
             timestamp: Timestamp(200),
             changes: vec![
                 DeviceChange::Record {
@@ -2502,12 +2502,12 @@ module t-unit-perf {
                     .expect("ch"),
                     "maintenance",
                 )
-                .expect("set statut mod");
+                .expect("set status mod");
         }
         let d2_12500 = diff(&a_12500, &a_12500_v2).expect("diff");
         m.validate_commit(NewCommit {
             author: "admin".to_owned(),
-            message: "commit modif delta r12500".to_owned(),
+            message: "commit change delta r12500".to_owned(),
             timestamp: Timestamp(300),
             changes: vec![DeviceChange::Config {
                 device: id_r12500.clone(),
@@ -2522,7 +2522,7 @@ module t-unit-perf {
         let relu1_12500 = m
             .read_version(&id_r12500, CommitNumber(2), &ctx)
             .expect("lire_version 2")
-            .expect("some arbre");
+            .expect("some tree");
         let duree1_12500 = debut1_12500.elapsed();
         println!(
             "MESURE_REELLE_INSTANTANE_PUR_12500_INTERFACES_75K_NOEUDS = {:?}",
@@ -2535,7 +2535,7 @@ module t-unit-perf {
         let relu2_12500 = m
             .read_version(&id_r12500, CommitNumber(3), &ctx)
             .expect("lire_version 3")
-            .expect("some arbre");
+            .expect("some tree");
         let duree2_12500 = debut2_12500.elapsed();
         println!(
             "MESURE_REELLE_INSTANTANE_PLUS_DELTA_12500_INTERFACES_75K_NOEUDS = {:?}",
@@ -2549,11 +2549,11 @@ module t-unit-perf {
         if !cfg!(debug_assertions) {
             assert!(
                 duree1_12500 < std::time::Duration::from_millis(100),
-                "relecture instantané pur 12 500 interfaces > 100 ms: {duree1_12500:?}"
+                "reread pure snapshot 12 500 interfaces > 100 ms: {duree1_12500:?}"
             );
             assert!(
                 duree2_12500 < std::time::Duration::from_millis(100),
-                "relecture avec delta 12 500 interfaces > 100 ms: {duree2_12500:?}"
+                "reread with delta 12 500 interfaces > 100 ms: {duree2_12500:?}"
             );
         }
     }
@@ -2579,12 +2579,12 @@ module t-unit-perf {
                     bytes: Some(vec![4]),
                 }],
             })
-            .expect("commit annexe");
+            .expect("annex commit");
         let schemas = test_ctx();
         let detail = store
             .detail_commit(number_value, &schemas)
             .expect("détail")
-            .expect("commit présent");
+            .expect("commit present");
         assert!(detail.changes.is_empty());
         assert_eq!(store.log(&LogFilter::default()).expect("journal").len(), 1);
     }

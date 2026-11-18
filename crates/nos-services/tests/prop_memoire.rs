@@ -58,7 +58,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
+            Err(e) => panic!("expected result, got error {e:?}"),
         }
     }
 }
@@ -509,21 +509,21 @@ fn violation_counters(
         let pointers = m.back_pointers(&eq, &c);
         let preexisted = base.get(&eq).and_then(|a| a.obtain(&c)).is_some();
         if !pointers.is_subset(alive) {
-            return Some(format!("{eq} {path} : pointeur vers une instance retirée"));
+            return Some(format!("{eq} {path} : pointer to a removed instance"));
         }
         let expected = pointers.len() + usize::from(preexisted);
         match m.counter(&eq, &c) {
             Some(n) if n >= 1 && n as usize == expected => {}
             Some(n) => {
                 return Some(format!(
-                    "{eq} {path} : compteur {n}, attendu {expected} ({} pointeurs, préexistant {preexisted})",
+                    "{eq} {path} : counter {n}, expected {expected} ({} pointers, pre-existing {preexisted})",
                     pointers.len()
                 ));
             }
             None if pointers.is_empty() => {}
             None => {
                 return Some(format!(
-                    "{eq} {path} : pas de compteur malgré {} pointeurs",
+                    "{eq} {path} : no counter despite {} pointers",
                     pointers.len()
                 ));
             }

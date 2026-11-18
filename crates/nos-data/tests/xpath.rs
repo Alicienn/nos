@@ -83,7 +83,7 @@ fn schema() -> Arc<YangContext> {
         for m in [EXAMPLE_XP, EXAMPLE_YP] {
             b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
         }
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -189,28 +189,28 @@ fn value(c: &XPathContext<'_>, text: &str) -> XPathValue {
 fn nodes(c: &XPathContext<'_>, text: &str) -> Vec<String> {
     match value(c, text) {
         XPathValue::Nodes(n) => n.iter().map(ToString::to_string).collect(),
-        other => panic!("{text} : ensemble de nœuds attendu, reçu {other:?}"),
+        other => panic!("{text} : node set expected, got {other:?}"),
     }
 }
 
 fn chain(c: &XPathContext<'_>, text: &str) -> String {
     match value(c, text) {
         XPathValue::Chain(s) => s,
-        other => panic!("{text} : chaîne attendue, reçu {other:?}"),
+        other => panic!("{text} : string expected, got {other:?}"),
     }
 }
 
 fn count(c: &XPathContext<'_>, text: &str) -> f64 {
     match value(c, text) {
         XPathValue::Count(n) => n,
-        other => panic!("{text} : nombre attendu, reçu {other:?}"),
+        other => panic!("{text} : number expected, got {other:?}"),
     }
 }
 
 fn boolean(c: &XPathContext<'_>, text: &str) -> bool {
     match value(c, text) {
         XPathValue::Boolean(b) => b,
-        other => panic!("{text} : booléen attendu, reçu {other:?}"),
+        other => panic!("{text} : boolean expected, got {other:?}"),
     }
 }
 
@@ -220,7 +220,7 @@ fn error(c: &XPathContext<'_>, text: &str) -> XPathError {
         Err(e) => e,
         Ok(x) => match x.evaluate(c) {
             Err(e) => e,
-            Ok(v) => panic!("{text} : erreur attendue, reçu {v:?}"),
+            Ok(v) => panic!("{text} : error expected, got {v:?}"),
         },
     }
 }
@@ -338,7 +338,7 @@ fn xpath_document_order_deterministic() {
             assert_eq!(
                 nodes(&c, "//xp:interface/xp:name"),
                 expected,
-                "ordre {order:?}"
+                "order {order:?}"
             );
         }
     }
@@ -397,10 +397,7 @@ fn xpath_unknown_prefix_error() {
     );
     // Table prefix whose module is not in the schema: evaluation error.
     let p = Prefixes::new().with("zz", "ex-absent");
-    let x = succeeded(
-        Expression::parse("/zz:interfaces", &p),
-        "préfixe de la table",
-    );
+    let x = succeeded(Expression::parse("/zz:interfaces", &p), "table prefix");
     assert!(matches!(
         x.evaluate(&c),
         Err(XPathError::UnknownPrefix { .. })
@@ -1174,7 +1171,7 @@ fn xpath_depth_limit() {
             limit: XPathLimit::Depth
         })
     );
-    assert!(start.elapsed().as_secs_f64() < 1.0, "analyse trop lente");
+    assert!(start.elapsed().as_secs_f64() < 1.0, "parsing too slow");
     // Default: 64.
     assert_eq!(
         parse(&parentheses(100)).err(),
@@ -1385,18 +1382,18 @@ fn xpath_syntax_invalid_position() {
                 position: p,
                 reason,
             }) => {
-                assert_eq!(p, position, "position de l'erreur de {text:?}");
-                assert!(!reason.is_empty(), "raison vide pour {text:?}");
+                assert_eq!(p, position, "error position of {text:?}");
+                assert!(!reason.is_empty(), "empty reason for {text:?}");
             }
-            other => panic!("{text:?} : Syntaxe attendue, reçu {other:?}"),
+            other => panic!("{text:?} : Syntaxe expected, got {other:?}"),
         }
     }
     // Unclosed string: a syntax error whose position is within the text.
-    match parse("'non fermée") {
+    match parse("'unclosed") {
         Err(XPathError::Syntax { position, .. }) => {
-            assert!(position <= "'non fermée".len(), "position hors du texte");
+            assert!(position <= "'unclosed".len(), "position outside the text");
         }
-        other => panic!("Syntaxe attendue, reçu {other:?}"),
+        other => panic!("Syntax expected, received {other:?}"),
     }
     // The syntax error comes before any tree read: it does not depend on the tree.
     let a = tree_standard();
@@ -1421,7 +1418,7 @@ impl XPathFunction for First {
         match arguments.first() {
             Some(v) => Ok(v.clone()),
             None => Err(XPathError::Type {
-                reason: "aucun argument".to_owned(),
+                reason: "no argument".to_owned(),
             }),
         }
     }
@@ -1465,7 +1462,7 @@ impl XPathFunction for Failed {
         _arguments: &[XPathValue],
     ) -> Result<XPathValue, XPathError> {
         Err(XPathError::Type {
-            reason: "échec voulu".to_owned(),
+            reason: "intended failure".to_owned(),
         })
     }
 }
@@ -1501,13 +1498,13 @@ fn xpath_external_function_recorded() {
     assert_eq!(
         error(&f, "echoue()"),
         XPathError::Type {
-            reason: "échec voulu".to_owned()
+            reason: "intended failure".to_owned()
         }
     );
     assert_eq!(
         error(&f, "count(//xp:mtu) + echoue()"),
         XPathError::Type {
-            reason: "échec voulu".to_owned()
+            reason: "intended failure".to_owned()
         }
     );
     // Without the function: `UnknownFunction`.
@@ -1606,7 +1603,7 @@ fn xpath_no_panic_hostile_entries() {
         "-1 div 0".to_owned(),
         "1 mod 0".to_owned(),
         "e\u{301}\u{301}\u{301}".to_owned(),
-        "caf\u{e9} | cafe\u{301}".to_owned(),
+        "café | café".to_owned(),
         "-".repeat(10_000) + "1",
         "(".repeat(200_000),
         "not(".repeat(1000),
@@ -1643,7 +1640,7 @@ fn xpath_no_panic_hostile_entries() {
                 Err(e) => Err(e),
             }
         }));
-        assert!(output.is_ok(), "panique pour {abbreviated:?}");
+        assert!(output.is_ok(), "panic for {abbreviated:?}");
     }
     // `a/a/a…` over 5,000 levels: a name absent from the schema finds nothing.
     let c = ctx(&a, "");
@@ -1852,7 +1849,7 @@ fn xpath_regression_operator_names() {
         "and",
         "or",
     ] {
-        assert!(parse(text).is_ok(), "{text} doit s'analyser");
+        assert!(parse(text).is_ok(), "{text} must parse");
     }
     let a = tree_standard();
     let c = ctx(&a, "");
@@ -2020,7 +2017,7 @@ fn xpath_regression_flat_depth() {
     };
     let x = succeeded(
         Expression::parse_with_limits(&nested_items, &prefixes(), &large),
-        "analyse profonde",
+        "deep parsing",
     );
     assert_eq!(
         x.evaluate(&c),
@@ -2116,11 +2113,11 @@ fn small_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T 
         std::thread::Builder::new()
             .stack_size(2 * 1024 * 1024)
             .spawn(f),
-        "création du thread",
+        "thread creation",
     );
     match h.join() {
         Ok(v) => v,
-        Err(_) => panic!("panique dans le thread de 2 Mo"),
+        Err(_) => panic!("panic in the 2 MB thread"),
     }
 }
 
@@ -2246,7 +2243,7 @@ fn xpath_review2_list_entry_string_value() {
     );
     assert!(
         start.elapsed().as_secs_f64() < 2.0,
-        "valeur-chaîne d'une entrée trop lente : {:?}",
+        "string value of an entry too slow: {:?}",
         start.elapsed()
     );
     // Standard tree: `lo` + `500` + `iteration`.
@@ -2316,7 +2313,7 @@ fn xpath_review2_sibling_axes_big_tree() {
     );
     assert!(
         start.elapsed().as_secs_f64() < 5.0,
-        "axes de fratrie trop lents : {:?}",
+        "sibling axes too slow: {:?}",
         start.elapsed()
     );
 }
@@ -2466,7 +2463,7 @@ fn xpath_review2_evaluation_call_depth() {
     // Under the limit: the error is that of the unknown function, never a limit.
     match error(&large, "f(g((a[b])))") {
         XPathError::UnknownFunction { name } => assert!(name == "f" || name == "g", "{name}"),
-        other => panic!("FonctionInconnue attendue, reçu {other:?}"),
+        other => panic!("Expected FonctionInconnue, got {other:?}"),
     }
 }
 

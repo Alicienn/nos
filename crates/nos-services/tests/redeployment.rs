@@ -110,7 +110,7 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
     for m in modules {
         c = ok(c.add_module_text(m, FormatSource::Yang), "module");
     }
-    Arc::new(ok(c.compile(), "compilation du schéma"))
+    Arc::new(ok(c.compile(), "schema compilation"))
 }
 
 fn schema_device() -> Arc<YangContext> {
@@ -157,7 +157,7 @@ impl ServiceCallback for VpnCallback {
             .obtain(context.instance())
             .ok_or_else(|| ServiceError::CallbackFailed {
                 point: POINT.to_owned(),
-                reason: "instance absente".to_owned(),
+                reason: "instance absent".to_owned(),
             })?;
         let mut mtu = 0;
         let mut devices = Vec::new();
@@ -201,7 +201,7 @@ fn cycle_with_point(record: bool) -> CycleServices {
     if record {
         ok(
             registry.record(POINT, Implementation::Callback(Arc::new(VpnCallback))),
-            "enregistrement du point",
+            "point recording",
         );
     }
     CycleServices::new(Arc::new(registry), Arc::new(Schemas))
@@ -222,7 +222,7 @@ fn data_service(mtu: u32, default_value: u32, devices: &[&str]) -> DataTree {
             xml.as_bytes(),
             &DecodingOptions::default(),
         ),
-        "données de service",
+        "service data",
     )
 }
 
@@ -237,8 +237,8 @@ fn config_device() -> DataTree {
 fn out_of_band(configs: &DevicesState, device: &str, c: &str, text: &str) -> DevicesState {
     let mut copy = configs.clone();
     match copy.get_mut(device) {
-        Some(tree) => ok(tree.define_text(&path(c), text), "changement hors bande"),
-        None => panic!("équipement {device} absent"),
+        Some(tree) => ok(tree.define_text(&path(c), text), "out-of-band change"),
+        None => panic!("device {device} missing"),
     }
     copy
 }
@@ -291,7 +291,7 @@ fn world(mtu: u32, default_value: u32, devices: &[&str]) -> World {
             memory: &memory,
             operations: &operations,
         }),
-        "création de départ",
+        "initial creation",
     );
     let configs = apply(&configs, &plan);
     let memory = plan.memory_after().clone();
@@ -321,7 +321,7 @@ fn plan_transaction_r1(prior: &DataTree, after: &DataTree) -> PlanTransaction {
         "encodage",
     )
     .into_bytes();
-    let device = ok(DeviceId::new("r1"), "identifiant d'équipement");
+    let device = ok(DeviceId::new("r1"), "equipment identifier");
     let plan = Plan {
         id: IdTransaction::new(),
         device: device.clone(),
@@ -456,7 +456,7 @@ fn check_sync_device_absent_from_real() {
     );
     let drifts = match state {
         ServiceSyncState::NotSynced { drifts } => drifts,
-        ServiceSyncState::Synced => panic!("un équipement absent n'est pas en phase"),
+        ServiceSyncState::Synced => panic!("an absent equipment is not in phase"),
     };
     let modifications_r1 = ok(m.memory.modifications(&id("v1")), "modifications")
         .into_iter()
@@ -464,13 +464,9 @@ fn check_sync_device_absent_from_real() {
         .count();
     assert!(
         modifications_r1 >= 2,
-        "MTU et description sont écrites sur r1"
+        "MTU and description are written on r1"
     );
-    assert_eq!(
-        drifts.len(),
-        modifications_r1,
-        "un écart par chemin du service"
-    );
+    assert_eq!(drifts.len(), modifications_r1, "a gap per service path");
     assert!(
         drifts.iter().all(|e| e.device == "r1" && e.found.is_none()),
         "{drifts:?}"
@@ -572,7 +568,7 @@ fn check_sync_list_order_ordered_by_user_not_compared() {
                 .any(|x| x.path == path("/ex-eq:conf/route[id='a']") && x.found.is_none()),
             "{drifts:?}"
         ),
-        ServiceSyncState::Synced => panic!("la route a manque"),
+        ServiceSyncState::Synced => panic!("the route is missing"),
     }
 }
 
@@ -617,7 +613,7 @@ fn redeploy_fixes_drift() {
     );
     let changes = match plan.differences().get("r1") {
         Some(d) => d.changes().to_vec(),
-        None => panic!("r1 doit être dans le plan"),
+        None => panic!("r1 must be in the plan"),
     };
     assert_eq!(changes.len(), 1, "{changes:?}");
     assert_eq!(changes[0].path, path(MTU));
@@ -656,7 +652,7 @@ fn redeploy_data_read_changed() {
     let mut data = m.data.clone();
     ok(
         data.define_text(&path("/ex-svc:defaults/mtu"), "1600"),
-        "donnée lue",
+        "data read",
     );
     let plan = ok(
         redeploy(&m.cycle, &entry(&data, &m.configs, &m.memory), &id("v1")),
@@ -669,7 +665,7 @@ fn redeploy_data_read_changed() {
     );
     let changes = match plan.differences().get("r2") {
         Some(d) => d.changes().to_vec(),
-        None => panic!("r2 doit être dans le plan"),
+        None => panic!("r2 must be in the plan"),
     };
     assert_eq!(changes.len(), 1, "{changes:?}");
     assert_eq!(changes[0].path, path(MTU));
@@ -700,7 +696,7 @@ fn redeploy_without_change_empty_plan() {
         make_preview(&plan, None, PreviewFormat::Diff, &PreviewOptions::default()),
         "previsualiser",
     );
-    assert_eq!(text, "aucun changement\n");
+    assert_eq!(text, "no change\n");
 }
 
 // exigence: NSO-SERVICE-REDEPLOY-01
@@ -764,7 +760,7 @@ fn redeploy_ignores_entry_operations() {
             },
             &id("v1"),
         ),
-        "redeployer avec operations",
+        "redeploy with operations",
     );
     assert_eq!(with_operations.operations(), normal.operations());
     assert_eq!(with_operations.targets(), normal.targets());
@@ -787,7 +783,7 @@ fn redeploy_dry_run_three_formats() {
     );
     let (avant_r1, apres_r1) = match (configs_up_to_date.get("r1"), plan.targets().get("r1")) {
         (Some(a), Some(b)) => (a, b),
-        _ => panic!("r1 doit être dans le plan"),
+        _ => panic!("r1 must be in the plan"),
     };
     let point = plan_transaction_r1(avant_r1, apres_r1);
     let options = PreviewOptions::default();
@@ -800,7 +796,7 @@ fn redeploy_dry_run_three_formats() {
 
     // The three formats show the same diff: the MTU of `r1`, nothing else.
     let native = output(PreviewFormat::Native);
-    assert!(native.starts_with("équipement : r1\n"), "{native}");
+    assert!(native.starts_with("device: r1\n"), "{native}");
     assert!(native.contains("<mtu>9000</mtu>"), "{native}");
     assert!(
         !native.contains("r2") && !native.contains("description"),
@@ -810,9 +806,7 @@ fn redeploy_dry_run_three_formats() {
     let diff_text = output(PreviewFormat::Diff);
     assert_eq!(
         diff_text,
-        "équipement : r1\n\
-- /ex-eq:conf/interface[nom='eth0']/mtu = 1400\n\
-+ /ex-eq:conf/interface[nom='eth0']/mtu = 9000\n"
+        "device: r1\n\n- /ex-eq:conf/interface[nom='eth0']/mtu = 1400\n\n+ /ex-eq:conf/interface[nom='eth0']/mtu = 9000\n"
     );
 
     let xml = output(PreviewFormat::Xml);
@@ -851,7 +845,7 @@ proptest! {
         // The service is applied: a first `redeploy`, then a second, return an empty plan.
         let first = ok(
             redeploy(&m.cycle, &entry(&m.data, &m.configs, &m.memory), &id("v1")),
-            "premier redeployer",
+            "first redeploy",
         );
         prop_assert!(first.is_empty());
         prop_assert!(first.touched_devices().is_empty());
@@ -859,7 +853,7 @@ proptest! {
         let memory = first.memory_after().clone();
         let second = ok(
             redeploy(&m.cycle, &entry(&m.data, &configs, &memory), &id("v1")),
-            "second redeployer",
+            "second redeploy",
         );
         prop_assert!(second.is_empty());
         prop_assert_eq!(second.memory_after(), &m.memory);

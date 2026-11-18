@@ -177,7 +177,7 @@ mod tests {
                 .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
                 .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
+                .unwrap_or_else(|e| panic!("server schema: {e:?}"));
             let device_text = EXAMPLE_YANG.replace(
                 "leaf nom { type string; }",
                 "leaf nom { type string; }\n    leaf materiel { type string; }",
@@ -185,7 +185,7 @@ mod tests {
             let device = ContextBuilder::new()
                 .add_module_text(&device_text, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
+                .unwrap_or_else(|e| panic!("device schema: {e:?}"));
             Schemas {
                 server: Arc::new(server),
                 device: Arc::new(device),
@@ -196,17 +196,17 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("path '{text}': {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
+            .unwrap_or_else(|e| panic!("set {path} = {value}: {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
         tree.create(&cur_path(path))
-            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
+            .unwrap_or_else(|e| panic!("create {path}: {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
@@ -258,7 +258,7 @@ mod tests {
     }
 
     fn device_id(name: &str) -> DeviceId {
-        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
+        DeviceId::new(name).unwrap_or_else(|e| panic!("device {name}: {e:?}"))
     }
 
     fn test_settings() -> EffectiveSettings {
@@ -396,7 +396,7 @@ mod tests {
             return Err(protocole(
                 ErrorType::Protocol,
                 ErrorLabel::LockDenied,
-                "le datastore est verrouillé par une autre session",
+                "the datastore is locked by another session",
                 vec![("session-id".to_owned(), lock.session.to_string())],
             ));
         }
@@ -404,7 +404,7 @@ mod tests {
             return Err(protocole(
                 ErrorType::Application,
                 ErrorLabel::InUse,
-                "un commit confirmé est en attente de confirmation",
+                "a confirmed commit is waiting for confirmation",
                 Vec::new(),
             ));
         }
@@ -423,7 +423,7 @@ mod tests {
         };
         let mut session = match ClientNetconf::connect(parameters).await {
             Ok(s) => s,
-            Err(e) => return usage(&format!("connexion au simulateur : {e:?}")),
+            Err(e) => return usage(&format!("connection to the simulator: {e:?}")),
         };
         let response = session
             .edit_config(DatastoreSim::Running, load, OptionsEdition::default())
@@ -431,7 +431,7 @@ mod tests {
         match response {
             Ok(r) if r.ok => {}
             Ok(r) => {
-                return usage(&format!("edit-config refusé par le simulateur : {}", r.raw));
+                return usage(&format!("edit-config rejected by the simulator: {}", r.raw));
             }
             Err(e) => return usage(&format!("edit-config : {e:?}")),
         }
@@ -482,7 +482,7 @@ mod tests {
             record_commit(
                 &mut state,
                 "systeme",
-                "configuration initiale".to_owned(),
+                "initial configuration".to_owned(),
                 Vec::new(),
             );
             TestCore {
@@ -507,7 +507,7 @@ mod tests {
                 .devices
                 .get(&device_id(name))
                 .and_then(|e| e.copy.clone())
-                .unwrap_or_else(|| panic!("équipement {name} sans copie"))
+                .unwrap_or_else(|| panic!("device {name} has no copy"))
         }
 
         fn device_version(&self, name: &str) -> u64 {
@@ -546,12 +546,7 @@ mod tests {
         fn write_direct(&self, modify: impl FnOnce(&mut DataTree)) {
             let mut state = self.acquire_lock();
             modify(&mut state.running);
-            record_commit(
-                &mut state,
-                "autre",
-                "écriture directe".to_owned(),
-                Vec::new(),
-            );
+            record_commit(&mut state, "autre", "direct write".to_owned(), Vec::new());
         }
 
         /// The state data changes: no commit, no configuration modified.
@@ -633,11 +628,11 @@ mod tests {
             state.calls.push("prepare_plan".to_owned());
             refuse_if_busy(&state, identity)?;
             let Some(first_one) = modifications.first() else {
-                return usage("aucune modification");
+                return usage("no modification");
             };
             let target = first_one.device.clone();
             if modifications.iter().any(|m| m.device != target) {
-                return usage("modifications de plusieurs cibles dans un seul plan");
+                return usage("modifications of several targets in a single plan");
             }
             let (base, version) = match &target {
                 None => {
@@ -750,7 +745,7 @@ mod tests {
             self.acquire_lock()
                 .calls
                 .push("preparer_plan_candidate".to_owned());
-            Box::pin(ready(usage("candidate ne doit pas être touché")))
+            Box::pin(ready(usage("candidate must not be touched")))
         }
 
         fn apply_plan(
@@ -768,10 +763,10 @@ mod tests {
                     state.calls.push("apply_plan".to_owned());
                     refuse_if_busy(&state, &identity)?;
                     let Some(prepare) = state.last_plan.as_ref() else {
-                        return usage("appliquer_plan sans preparer_plan");
+                        return usage("appliquer_plan without preparer_plan");
                     };
                     if prepare.fingerprint != plan.fingerprint {
-                        return usage("le plan appliqué n'est pas celui qui a été préparé");
+                        return usage("the applied plan is not the one that was prepared");
                     }
                     let target = prepare.target.clone();
                     let port = target
@@ -788,7 +783,7 @@ mod tests {
                 }
                 let mut state = self.acquire_lock();
                 let Some(prepare) = state.last_plan.take() else {
-                    return usage("plan perdu");
+                    return usage("lost plan");
                 };
                 if plan.empty {
                     return Ok(NorthboundCommitResult {
@@ -833,13 +828,13 @@ mod tests {
             self.acquire_lock()
                 .calls
                 .push("modifier_candidate".to_owned());
-            Box::pin(ready(usage("candidate ne doit pas être touché")))
+            Box::pin(ready(usage("candidate must not be touched")))
         }
 
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             self.acquire_lock()
                 .calls
-                .push(format!("valider {}", datastore.name()));
+                .push(format!("validate {}", datastore.name()));
             Box::pin(ready(Ok(())))
         }
 
@@ -847,12 +842,12 @@ mod tests {
             self.acquire_lock()
                 .calls
                 .push("annuler_candidate".to_owned());
-            Box::pin(ready(usage("candidate ne doit pas être touché")))
+            Box::pin(ready(usage("candidate must not be touched")))
         }
 
         fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let Some(session) = identity.session else {
-                return Box::pin(ready(usage("session exigée")));
+                return Box::pin(ready(usage("session required")));
             };
             let mut state = self.acquire_lock();
             if let Some(v) = state.locks.get(datastore.name())
@@ -861,7 +856,7 @@ mod tests {
                 return Box::pin(ready(Err(protocole(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "verrou tenu",
+                    "lock held",
                     vec![("session-id".to_owned(), v.session.to_string())],
                 ))));
             }
@@ -906,7 +901,7 @@ mod tests {
         }
 
         fn confirm(&self, _identity: &Identity, _persist_id: Option<&str>) -> FutureCore<'_, ()> {
-            Box::pin(ready(usage("hors périmètre")))
+            Box::pin(ready(usage("out of scope")))
         }
 
         fn cancel_confirmation(
@@ -914,7 +909,7 @@ mod tests {
             _identity: &Identity,
             _persist_id: Option<&str>,
         ) -> FutureCore<'_, ()> {
-            Box::pin(ready(usage("hors périmètre")))
+            Box::pin(ready(usage("out of scope")))
         }
 
         fn execute_operation(
@@ -923,11 +918,11 @@ mod tests {
             _device: Option<&DeviceId>,
             _entry: nos_data::codec_json::OperationTree,
         ) -> FutureCore<'_, Option<nos_data::codec_json::OperationTree>> {
-            Box::pin(ready(usage("hors périmètre")))
+            Box::pin(ready(usage("out of scope")))
         }
 
         fn source_module(&self, _name: &str, _revision: Option<&str>) -> FutureCore<'_, String> {
-            Box::pin(ready(usage("hors périmètre")))
+            Box::pin(ready(usage("out of scope")))
         }
 
         fn history_log(
@@ -1022,10 +1017,10 @@ mod tests {
                 },
             );
             config.schema = LightSchema::from_yaml(LIGHT_SCHEMA_SIM)
-                .unwrap_or_else(|e| panic!("schéma léger du simulateur : {e:?}"));
+                .unwrap_or_else(|e| panic!("simulator lightweight schema: {e:?}"));
             let sim = Simulator::start(config)
                 .await
-                .unwrap_or_else(|e| panic!("démarrage du simulateur : {e:?}"));
+                .unwrap_or_else(|e| panic!("simulator start: {e:?}"));
             bench.core.attach_simulator("sim1", sim.address().port());
             bench.sim = Some(sim);
             bench
@@ -1111,7 +1106,7 @@ mod tests {
 
     fn value_json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
+            .unwrap_or_else(|e| panic!("invalid JSON body ({e}): {}", text(r)))
     }
 
     /// The member of `v` named `name`, with or without module prefix.
@@ -1149,7 +1144,7 @@ mod tests {
             .and_then(|e| e.as_array())
             .and_then(|a| a.first())
             .cloned()
-            .unwrap_or_else(|| panic!("pas de corps d'erreur : {}", text(r)))
+            .unwrap_or_else(|| panic!("no error body: {}", text(r)))
     }
 
     fn label(r: &RestconfResponse) -> String {
@@ -1161,17 +1156,13 @@ mod tests {
     }
 
     fn require_status(r: &RestconfResponse, status: u16) {
-        assert_eq!(r.status, status, "corps : {}", text(r));
+        assert_eq!(r.status, status, "body: {}", text(r));
     }
 
     fn require_error(r: &RestconfResponse, status: u16, tag: &str) {
         require_status(r, status);
-        assert_eq!(
-            header(r, "Content-Type"),
-            Some(JSON),
-            "type de contenu de l'erreur"
-        );
-        assert_eq!(label(r), tag, "error-tag ; corps : {}", text(r));
+        assert_eq!(header(r, "Content-Type"), Some(JSON), "error content type");
+        assert_eq!(label(r), tag, "error-tag; body: {}", text(r));
     }
 
     fn permitted_methods(r: &RestconfResponse) -> Vec<String> {
@@ -1185,11 +1176,11 @@ mod tests {
 
     fn id_header(r: &RestconfResponse) -> String {
         let id = header(r, "Nos-Transaction-Id")
-            .unwrap_or_else(|| panic!("Nos-Transaction-Id absent (statut {})", r.status));
-        assert_eq!(id.len(), 16, "16 chiffres hexadécimaux : {id}");
+            .unwrap_or_else(|| panic!("Nos-Transaction-Id missing (status {})", r.status));
+        assert_eq!(id.len(), 16, "16 hexadecimal digits : {id}");
         assert!(
             id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "hexadécimal : {id}"
+            "hexadecimal: {id}"
         );
         id.to_owned()
     }
@@ -1204,19 +1195,19 @@ mod tests {
         let bench = Bench::new();
         let r = bench.send(get("/restconf/data/ex:top/item=a,b")).await;
         require_status(&r, 200);
-        assert!(contains_chain(&r, "ab"), "entrée (a,b) : {}", text(&r));
+        assert!(contains_chain(&r, "ab"), "entry (a,b): {}", text(&r));
         assert!(
             !contains_chain(&r, "ba"),
-            "pas l'entrée (b,a) : {}",
+            "not the entry (b,a): {}",
             text(&r)
         );
         // The key order is that of `key`: (b,a) is another entry.
         let r = bench.send(get("/restconf/data/ex:top/item=b,a")).await;
         require_status(&r, 200);
-        assert!(contains_chain(&r, "ba"), "entrée (b,a) : {}", text(&r));
+        assert!(contains_chain(&r, "ba"), "entry (b,a): {}", text(&r));
         assert!(
             !contains_chain(&r, "ab"),
-            "pas l'entrée (a,b) : {}",
+            "not the entry (a,b): {}",
             text(&r)
         );
         // An entry that does not exist.
@@ -1231,12 +1222,8 @@ mod tests {
         // `a%2Cb` is ONE key "a,b".
         let r = bench.send(get("/restconf/data/ex:top/simple=a%2Cb")).await;
         require_status(&r, 200);
-        assert!(
-            contains_chain(&r, "virgule"),
-            "entrée « a,b » : {}",
-            text(&r)
-        );
-        assert!(contains_chain(&r, "a,b"), "clé décodée : {}", text(&r));
+        assert!(contains_chain(&r, "virgule"), "entry 'a,b': {}", text(&r));
+        assert!(contains_chain(&r, "a,b"), "decoded key: {}", text(&r));
         // `a,b` not encoded in a list with a simple key: two key values for one key.
         let r = bench.send(get("/restconf/data/ex:top/simple=a,b")).await;
         require_error(&r, 400, "invalid-value");
@@ -1248,11 +1235,11 @@ mod tests {
         let bench = Bench::new();
         let r = bench.send(get("/restconf/data/ex:top/simple=a%2Fb")).await;
         require_status(&r, 200);
-        assert!(contains_chain(&r, "barre"), "entrée « a/b » : {}", text(&r));
+        assert!(contains_chain(&r, "barre"), "entry 'a/b': {}", text(&r));
         // Single decoding: `x%2541` is the literal key "x%41" ...
         let r = bench.send(get("/restconf/data/ex:top/simple=x%2541")).await;
         require_status(&r, 200);
-        assert!(contains_chain(&r, "pct"), "clé « x%41 » : {}", text(&r));
+        assert!(contains_chain(&r, "pct"), "key 'x%41': {}", text(&r));
         // ... and `x%41` is the key "xA", which does not exist.
         let r = bench.send(get("/restconf/data/ex:top/simple=x%41")).await;
         require_error(&r, 404, "invalid-value");
@@ -1352,8 +1339,8 @@ mod tests {
         let v = value_json(&r);
         let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
-        assert_eq!(object_value.len(), 1, "un seul membre : {}", text(&r));
+            .unwrap_or_else(|| panic!("object: {}", text(&r)));
+        assert_eq!(object_value.len(), 1, "a single member: {}", text(&r));
         let data = object_value
             .get("ietf-restconf:data")
             .unwrap_or_else(|| panic!("ietf-restconf:data : {}", text(&r)));
@@ -1489,7 +1476,7 @@ mod tests {
         let h = bench.send(request(HttpMethod::Head, uri)).await;
         require_status(&g, 200);
         assert_eq!(h.status, g.status);
-        assert!(h.body.is_empty(), "HEAD sans corps : {}", text(&h));
+        assert!(h.body.is_empty(), "HEAD without body: {}", text(&h));
         assert_eq!(header(&h, "Content-Type"), header(&g, "Content-Type"));
         assert!(header(&h, "ETag").is_some(), "ETag de HEAD");
         assert_eq!(header(&h, "ETag"), header(&g, "ETag"));
@@ -1507,7 +1494,7 @@ mod tests {
             ))
             .await;
         require_status(&h, 404);
-        assert!(h.body.is_empty(), "HEAD sans corps : {}", text(&h));
+        assert!(h.body.is_empty(), "HEAD without body: {}", text(&h));
         assert!(header(&h, "Cache-Control").is_some());
     }
 
@@ -1530,7 +1517,7 @@ mod tests {
         for uri in ["/", "/data/ex:top", "/ex:top"] {
             let r = bench.send(request(HttpMethod::Head, uri)).await;
             require_status(&r, 404);
-            assert!(r.body.is_empty(), "HEAD sans corps");
+            assert!(r.body.is_empty(), "HEAD without body");
         }
     }
 
@@ -1625,7 +1612,7 @@ mod tests {
         );
         assert!(
             !text(&r).contains("errors"),
-            "pas d'informations d'erreur : {}",
+            "no error information: {}",
             text(&r)
         );
         assert_eq!(
@@ -1693,9 +1680,9 @@ mod tests {
         assert_eq!(
             text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va"),
-            "l'entrée existante n'est pas modifiée"
+            "the existing entry is not modified"
         );
-        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
+        assert_eq!(bench.core.commit_count(), prior, "no commit");
         // An existing leaf too.
         let r = bench
             .send(
@@ -1728,7 +1715,7 @@ mod tests {
             .await;
         require_error(&r, 400, "malformed-message");
         assert!(!exists(&bench.core.running(), "/ex:top/simple[id='x1']"));
-        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
+        assert_eq!(bench.core.commit_count(), prior, "no commit");
     }
 
     // exigence: RFC8040-4.4-MUST-1
@@ -1781,7 +1768,7 @@ mod tests {
             )
             .await;
         require_status(&r, 204);
-        assert!(r.body.is_empty(), "204 sans corps");
+        assert!(r.body.is_empty(), "204 without body");
         let running = bench.core.running();
         assert_eq!(
             text_of(&running, "/ex:top/simple[id='n1']/valeur").as_deref(),
@@ -1789,7 +1776,7 @@ mod tests {
         );
         assert!(
             !exists(&running, "/ex:top/simple[id='n1']/note"),
-            "remplacement, pas fusion"
+            "replacement, not merge"
         );
         // An existing leaf.
         let r = bench
@@ -1817,7 +1804,7 @@ mod tests {
             .send(request(HttpMethod::Put, uri).with_json(""))
             .await;
         require_status(&r, 400);
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
         assert!(exists(
             &bench.core.running(),
             "/ex:top/simple[id='a']/valeur"
@@ -1839,7 +1826,7 @@ mod tests {
         assert_eq!(text_of(&running, "/ex:autre/x").as_deref(), Some("1"));
         assert!(
             !exists(&running, "/ex:top/simple[id='a']"),
-            "toute la config est remplacée"
+            "the whole config is replaced"
         );
         assert!(!exists(&running, "/ex:top/item[k1='a'][k2='b']"));
         assert!(!exists(&running, "/ex:top/ex-aug:bonus"));
@@ -1866,7 +1853,7 @@ mod tests {
             text_of(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
             Some("vb")
         );
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
         // Composite key: only one of the two components changes.
         let r = bench
             .send(
@@ -1875,7 +1862,7 @@ mod tests {
             )
             .await;
         require_error(&r, 400, "invalid-value");
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
     }
 
     // exigence: RFC8040-4.5-MUST-6
@@ -1893,10 +1880,10 @@ mod tests {
         let running = bench.core.running();
         assert!(
             exists(&running, "/ex:top/tags[.='rouge']"),
-            "valeur inchangée"
+            "value unchanged"
         );
         assert!(!exists(&running, "/ex:top/tags[.='bleu']"));
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
     }
 
     // ================================================================== PATCH (§4.6, §4.6.1)
@@ -1912,7 +1899,7 @@ mod tests {
             )
             .await;
         require_status(&r, 204);
-        assert!(r.body.is_empty(), "204 sans corps");
+        assert!(r.body.is_empty(), "204 without body");
         let running = bench.core.running();
         assert_eq!(
             text_of(&running, "/ex:top/simple[id='a']/valeur").as_deref(),
@@ -1921,7 +1908,7 @@ mod tests {
         assert_eq!(
             text_of(&running, "/ex:top/simple[id='a']/note").as_deref(),
             Some("na"),
-            "la feuille non envoyée est conservée (fusion)"
+            "the unsent leaf is kept (merge)"
         );
         assert_eq!(
             text_of(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
@@ -1943,9 +1930,9 @@ mod tests {
         require_error(&r, 404, "invalid-value");
         assert!(
             !exists(&bench.core.running(), "/ex:top/simple[id='zzz']"),
-            "rien n'est créé"
+            "nothing is created"
         );
-        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
+        assert_eq!(bench.core.commit_count(), prior, "no commit");
     }
 
     // exigence: RFC8040-4.6.1-MUST-1, RFC8040-4.6.1-MUST-2, RFC8040-5.2-MUST-4
@@ -1967,7 +1954,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va")
         );
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
     }
 
     // exigence: RFC8040-4.6.1-MUST-4, RFC8040-4.6.1-MUST-5
@@ -1991,7 +1978,7 @@ mod tests {
             text_of(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
             Some("vb")
         );
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
     }
 
     // exigence: RFC8040-4.6.1-MUST-3
@@ -2009,10 +1996,10 @@ mod tests {
         let running = bench.core.running();
         assert!(
             exists(&running, "/ex:top/tags[.='rouge']"),
-            "valeur inchangée"
+            "value unchanged"
         );
         assert!(!exists(&running, "/ex:top/tags[.='bleu']"));
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
     }
 
     // ================================================================== DELETE (§4.7)
@@ -2028,12 +2015,12 @@ mod tests {
             ))
             .await;
         require_status(&r, 204);
-        assert!(r.body.is_empty(), "204 sans corps");
+        assert!(r.body.is_empty(), "204 without body");
         let running = bench.core.running();
         assert!(!exists(&running, "/ex:top/simple[id='b']"));
         assert!(
             exists(&running, "/ex:top/simple[id='a']"),
-            "les autres entrées restent"
+            "the other entries remain"
         );
         let r = bench.send(get("/restconf/data/ex:top/simple=b")).await;
         require_error(&r, 404, "invalid-value");
@@ -2066,7 +2053,7 @@ mod tests {
             .send(request(HttpMethod::Delete, "/restconf/data/ex:autre"))
             .await;
         require_error(&r, 404, "invalid-value");
-        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
+        assert_eq!(bench.core.commit_count(), prior, "no commit");
     }
 
     // exigence: RFC8040-4.7-MUST-2, RFC8040-4.7-MUST-3
@@ -2086,11 +2073,11 @@ mod tests {
         for key in ["a", "b", "a,b", "a/b", "x%41"] {
             assert!(
                 exists(&running, &format!("/ex:top/simple[id='{key}']")),
-                "{key} supprimée"
+                "{key} deleted"
             );
         }
         assert!(exists(&running, "/ex:top/tags[.='rouge']"));
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est supprimé");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is deleted");
     }
 
     // ================================================================== encoding and headers (§5)
@@ -2128,7 +2115,7 @@ mod tests {
         let content_type = header(r, "Content-Type").unwrap_or_default();
         assert!(
             content_type == JSON || content_type == XML,
-            "type de l'erreur : {content_type}"
+            "error type: {content_type}"
         );
         let t = text(r);
         assert!(t.contains(tag), "error-tag {tag} : {t}");
@@ -2147,7 +2134,7 @@ mod tests {
         r.body = br#"{"ex:simple":[{"id":"x"}]}"#.to_vec();
         let rep = bench.send(r).await;
         require_error(&rep, 400, "malformed-message");
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
     }
 
     // exigence: RFC8040-5.2-MUST-4
@@ -2164,7 +2151,7 @@ mod tests {
                 .await;
             require_error(&r, 415, "invalid-value");
         }
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
     }
 
     // exigence: RFC8040-5.5-MUST-1
@@ -2232,18 +2219,18 @@ mod tests {
             let cache = header(r, "Cache-Control");
             assert!(
                 cache.is_some_and(|c| c.contains("no-cache") || c.contains("no-store")),
-                "Cache-Control absent (statut {}) : {:?}",
+                "Cache-Control missing (status {}): {:?}",
                 r.status,
                 cache
             );
         }
         assert!(
             statuses.iter().any(|s| *s >= 400),
-            "des erreurs ont été testées : {statuses:?}"
+            "errors were tested: {statuses:?}"
         );
         assert!(
             statuses.iter().any(|s| *s < 300),
-            "des succès ont été testés : {statuses:?}"
+            "successes were tested: {statuses:?}"
         );
     }
 
@@ -2286,13 +2273,13 @@ mod tests {
         for r in &responses {
             assert!(
                 (200..300).contains(&r.status),
-                "statut {} : {}",
+                "status {}: {}",
                 r.status,
                 text(r)
             );
             assert!(
                 !text(r).contains("ietf-restconf:errors") && !text(r).contains("<errors"),
-                "pas d'informations d'erreur dans une réponse 2xx : {}",
+                "no error information in a 2xx response: {}",
                 text(r)
             );
         }
@@ -2310,8 +2297,8 @@ mod tests {
         let v = value_json(&r);
         let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
-        assert_eq!(object_value.len(), 1, "un seul membre : {}", text(&r));
+            .unwrap_or_else(|| panic!("object: {}", text(&r)));
+        assert_eq!(object_value.len(), 1, "a single member: {}", text(&r));
         let errors = object_value
             .get("ietf-restconf:errors")
             .unwrap_or_else(|| panic!("ietf-restconf:errors : {}", text(&r)));
@@ -2335,7 +2322,7 @@ mod tests {
             error_type: ErrorType::Application,
             label: ErrorLabel::LockDenied,
             path: Some("/ex:top/simple[id='a']".to_owned()),
-            message: "verrou tenu".to_owned(),
+            message: "lock held".to_owned(),
             app_tag: Some("candidate-perime".to_owned()),
             info: vec![("session-id".to_owned(), "7".to_owned())],
         };
@@ -2361,7 +2348,7 @@ mod tests {
         );
         assert_eq!(
             e.get("error-message").and_then(Value::as_str),
-            Some("verrou tenu")
+            Some("lock held")
         );
         let info = e
             .get("error-info")
@@ -2392,17 +2379,17 @@ mod tests {
             "/restconf/operations/ex:reset",
         ] {
             let r = bench.send(get(uri).without_header("Accept")).await;
-            assert!(r.status >= 400, "erreur attendue pour {uri} : {}", r.status);
+            assert!(r.status >= 400, "expected error for {uri}: {}", r.status);
             let content_type = header(&r, "Content-Type").unwrap_or_default().to_owned();
             assert!(
                 content_type == JSON || content_type == XML,
-                "type de l'erreur pour {uri} : {content_type}"
+                "error type for {uri}: {content_type}"
             );
             types.push(content_type);
         }
         assert!(
             types.windows(2).all(|p| p[0] == p[1]),
-            "toujours le même type : {types:?}"
+            "still the same type: {types:?}"
         );
     }
 
@@ -2435,7 +2422,7 @@ mod tests {
         for (tag, status) in expected {
             assert!(ErrorLabel::ALL_ITEMS.contains(&tag));
             let r = error_response(&error(tag), SituationHttp::General, BodyFormat::Json);
-            assert_eq!(r.status, status, "statut de {}", tag.text());
+            assert_eq!(r.status, status, "status of {}", tag.text());
             assert_eq!(header(&r, "Content-Type"), Some(JSON));
             assert_eq!(label(&r), tag.text());
         }
@@ -2483,14 +2470,14 @@ mod tests {
         ];
         for (tag, situation, status) in case {
             let r = error_response(&error(tag), situation, BodyFormat::Json);
-            assert_eq!(r.status, status, "{} en {situation:?}", tag.text());
+            assert_eq!(r.status, status, "{} in {situation:?}", tag.text());
             assert!(header(&r, "Cache-Control").is_some());
             if status == 401 {
                 let auth = header(&r, "WWW-Authenticate").unwrap_or_default();
                 assert!(auth.contains("Basic"), "WWW-Authenticate : {auth}");
             }
             if status == 405 {
-                assert!(header(&r, "Allow").is_some(), "Allow sur un 405");
+                assert!(header(&r, "Allow").is_some(), "Allow on a 405");
             }
         }
     }
@@ -2518,9 +2505,9 @@ mod tests {
         );
         assert!(
             !exists(&bench.core.running(), "/ex:top/niveau"),
-            "rien n'est écrit"
+            "nothing is written"
         );
-        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
+        assert_eq!(bench.core.commit_count(), prior, "no commit");
         // Value within range: accepted (the range is not rejected as a whole).
         let r = bench
             .send(
@@ -2530,7 +2517,7 @@ mod tests {
             .await;
         assert!(
             r.status == 201 || r.status == 204,
-            "statut {} : {}",
+            "status {}: {}",
             r.status,
             text(&r)
         );
@@ -2551,7 +2538,7 @@ mod tests {
         let etag = header(&r1, "ETag").unwrap_or_default().to_owned();
         assert!(
             etag.len() > 2 && etag.trim_start_matches("W/").starts_with('"') && etag.ends_with('"'),
-            "ETag entre guillemets : {etag}"
+            "ETag in quotes: {etag}"
         );
         let modified = header(&r1, "Last-Modified").unwrap_or_default().to_owned();
         assert!(modified.ends_with(" GMT"), "date HTTP : {modified}");
@@ -2567,14 +2554,14 @@ mod tests {
         let etag3 = header(&r3, "ETag").unwrap_or_default().to_owned();
         assert!(
             !etag3.is_empty() && etag3 != etag,
-            "ETag changé : {etag} -> {etag3}"
+            "ETag changed: {etag} -> {etag3}"
         );
         assert_ne!(header(&r3, "Last-Modified"), Some(modified.as_str()));
         // The `ETag` of a resource is served too.
         let r = bench.send(get("/restconf/data/ex:top/simple=a")).await;
         assert!(
             header(&r, "ETag").is_some_and(|e| !e.is_empty()),
-            "ETag de la ressource"
+            "Resource ETag"
         );
     }
 
@@ -2600,10 +2587,7 @@ mod tests {
         let modifie1 = header(&after, "Last-Modified")
             .unwrap_or_default()
             .to_owned();
-        assert_ne!(
-            etag1, etag0,
-            "l'ETag change après une écriture de configuration"
-        );
+        assert_ne!(etag1, etag0, "the ETag changes after a configuration write");
         let top1 = bench.send(get("/restconf/data/ex:top")).await;
         let etag_top1 = header(&top1, "ETag").unwrap_or_default().to_owned();
         assert_ne!(etag_top1, etag_top0);
@@ -2615,14 +2599,14 @@ mod tests {
         assert_eq!(
             header(&state, "ETag"),
             Some(etag1.as_str()),
-            "ETag insensible à l'état"
+            "ETag insensitive to state"
         );
         assert_eq!(header(&state, "Last-Modified"), Some(modifie1.as_str()));
         let top2 = bench.send(get("/restconf/data/ex:top")).await;
         assert_eq!(
             header(&top2, "ETag"),
             Some(etag_top1.as_str()),
-            "ETag de la ressource"
+            "Resource ETag"
         );
         let v = value_json(&bench.send(get("/restconf/data/ex:top/etat/compteur")).await);
         assert_eq!(member(&v, "compteur").and_then(Value::as_u64), Some(42));
@@ -2652,7 +2636,7 @@ mod tests {
         assert_eq!(
             text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("changee-ailleurs"),
-            "rien n'est écrit"
+            "nothing is written"
         );
         assert_eq!(bench.core.commit_count(), prior);
         // With the current ETag, the write goes through.
@@ -2689,7 +2673,7 @@ mod tests {
             let rep = bench.send(r).await;
             require_error(&rep, 412, "operation-failed");
         }
-        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
+        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
         assert_eq!(
             text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va")
@@ -2732,9 +2716,9 @@ mod tests {
         let d1 = header(&bench.send(get(BASE)).await, "ETag")
             .unwrap_or_default()
             .to_owned();
-        assert_ne!(e1, e0, "ETag de l'ancêtre");
-        assert_ne!(d1, d0, "ETag du datastore");
-        assert!(!f1.is_empty(), "ETag de la ressource modifiée");
+        assert_ne!(e1, e0, "Ancestor's ETag");
+        assert_ne!(d1, d0, "Datastore ETag");
+        assert!(!f1.is_empty(), "Modified resource ETag");
         // A descendant deeper still.
         bench
             .core
@@ -2751,17 +2735,17 @@ mod tests {
         let bench = Bench::new();
         let date = |r: &RestconfResponse| header(r, "Last-Modified").unwrap_or_default().to_owned();
         let ds0 = date(&bench.send(get(BASE)).await);
-        assert!(ds0.ends_with(" GMT"), "date du datastore : {ds0}");
+        assert!(ds0.ends_with(" GMT"), "datastore date: {ds0}");
         // A configuration descendant changes (next commit, one hour later).
         bench
             .core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let ds1 = date(&bench.send(get(BASE)).await);
-        assert_ne!(ds1, ds0, "le datastore a été modifié");
+        assert_ne!(ds1, ds0, "the datastore was modified");
         let top1 = date(&bench.send(get("/restconf/data/ex:top")).await);
         let entree1 = date(&bench.send(get("/restconf/data/ex:top/simple=a")).await);
-        assert_eq!(top1, ds1, "ex:top : un descendant a changé");
-        assert_eq!(entree1, ds1, "simple=a : sa feuille a changé");
+        assert_eq!(top1, ds1, "ex:top : a descendant has changed");
+        assert_eq!(entree1, ds1, "simple=a: its sheet changed");
         // An unchanged resource: its own timestamp or that of the datastore.
         let name = date(&bench.send(get("/restconf/data/ex:top/nom")).await);
         assert!(name == ds0 || name == ds1, "ex:top/nom : {name}");
@@ -2804,12 +2788,8 @@ mod tests {
             .into_iter()
             .filter(|a| a.contains("plan") || a.contains("candidate"))
             .collect();
-        assert_eq!(calls, ["prepare_plan", "apply_plan"], "appels du cœur");
-        assert_eq!(
-            bench.core.commit_count(),
-            2,
-            "une seule transaction de plus"
-        );
+        assert_eq!(calls, ["prepare_plan", "apply_plan"], "core calls");
+        assert_eq!(bench.core.commit_count(), 2, "one more transaction");
     }
 
     // exigence: RFC8040-1.4-MUST-4, RFC8040-3.4.1-MUST-1
@@ -2832,7 +2812,7 @@ mod tests {
             let tag = label(&r);
             assert!(tag == "in-use" || tag == "lock-denied", "error-tag : {tag}");
         }
-        assert_eq!(bench.core.commit_count(), prior, "aucune écriture");
+        assert_eq!(bench.core.commit_count(), prior, "no write");
         let running = bench.core.running();
         assert_eq!(text_of(&running, "/ex:top/nom").as_deref(), Some("coeur"));
         assert!(exists(&running, "/ex:top/simple[id='b']"));
@@ -2865,7 +2845,7 @@ mod tests {
             ))
             .await;
         require_status(&r, 409);
-        assert_eq!(bench.core.commit_count(), prior, "aucune écriture");
+        assert_eq!(bench.core.commit_count(), prior, "no write");
         assert_eq!(
             text_of(&bench.core.running(), "/ex:top/nom").as_deref(),
             Some("coeur")
@@ -2909,14 +2889,14 @@ mod tests {
             .core
             .history_log(&identity(), 5)
             .await
-            .unwrap_or_else(|e| panic!("historique : {e}"));
-        assert_eq!(history_log.len(), 2, "commit initial et celui de RESTCONF");
+            .unwrap_or_else(|e| panic!("history: {e}"));
+        assert_eq!(history_log.len(), 2, "initial commit and the RESTCONF one");
         assert_eq!(history_log[0].author, "alice");
         assert!(
             history_log[0]
                 .message
                 .contains(&format!("[transaction {}]", applied_list[0].transaction)),
-            "message : {}",
+            "message: {}",
             history_log[0].message
         );
         assert_eq!(history_log[1].author, "systeme");
@@ -2951,24 +2931,24 @@ mod tests {
             version: CommitNumber(version),
         };
         let expected: Plan = compute_plan(&sim1, &stored, &desired, &test_settings())
-            .unwrap_or_else(|e| panic!("plan attendu : {e}"));
+            .unwrap_or_else(|e| panic!("expected plan: {e}"));
         assert!(!expected.load.is_empty());
         // A single M4 transaction, for `sim1` only, with the plan prepared as is.
         assert_eq!(bench.core.call_count("apply_plan"), 1);
         let applied_list = bench.core.applied_list();
         assert_eq!(applied_list.len(), 1);
         assert_eq!(applied_list[0].devices, std::slice::from_ref(&sim1));
-        assert_eq!(applied_list[0].load, expected.load, "la charge du plan");
+        assert_eq!(applied_list[0].load, expected.load, "the plan's payload");
         assert_eq!(
             applied_list[0].fingerprint, expected.fingerprint,
-            "l'empreinte du plan"
+            "the plan fingerprint"
         );
         // The bytes received by the simulator are those of the plan.
         let load = String::from_utf8_lossy(&expected.load).into_owned();
         let sim = bench
             .sim
             .as_ref()
-            .unwrap_or_else(|| panic!("simulateur absent"));
+            .unwrap_or_else(|| panic!("simulator missing"));
         let received_list: Vec<LogMessage> = sim
             .log()
             .into_iter()
@@ -2977,18 +2957,18 @@ mod tests {
         assert_eq!(
             received_list.len(),
             1,
-            "un seul edit-config reçu : {received_list:?}"
+            "a single edit-config received: {received_list:?}"
         );
         assert!(
             received_list[0].xml.contains(&load),
-            "charge {load} absente de {}",
+            "load {load} missing from {}",
             received_list[0].xml
         );
         // Only the device is touched.
         assert_eq!(
             bench.core.running().size(),
             running_before.size(),
-            "le serveur est inchangé"
+            "the server is unchanged"
         );
         assert!(exists(
             &bench.core.copy_device("sim1"),
@@ -3008,7 +2988,7 @@ mod tests {
         assert!(contains_chain(&r, "copie-sim1"), "{}", text(&r));
         assert!(
             !contains_chain(&r, "va"),
-            "pas la valeur du serveur : {}",
+            "not the server value: {}",
             text(&r)
         );
         let r = bench.send(get(&format!("{base}/ex:top/materiel"))).await;
@@ -3034,7 +3014,7 @@ mod tests {
             .unwrap_or_default()
             .to_lowercase();
         assert!(
-            message.contains("jamais synchronisé"),
+            message.contains("never synchronized"),
             "message : {message}"
         );
     }
@@ -3059,11 +3039,7 @@ mod tests {
             )
             .await;
         require_error(&r, 400, "unknown-element");
-        assert_eq!(
-            bench.core.call_count("apply_plan"),
-            0,
-            "rien n'est appliqué"
-        );
+        assert_eq!(bench.core.call_count("apply_plan"), 0, "nothing is applied");
     }
 
     // exigence: BRIEF-SIG-4
@@ -3110,7 +3086,7 @@ mod tests {
             assert_eq!(
                 id,
                 last.transaction.to_string(),
-                "en-tête et transaction M4"
+                "header and M4 transaction"
             );
             assert_eq!(
                 last.message,
@@ -3121,12 +3097,12 @@ mod tests {
             assert_eq!(commit[0].author, "alice");
             assert!(
                 commit[0].message.starts_with(&last.message),
-                "message du commit : {}",
+                "commit message: {}",
                 commit[0].message
             );
             assert!(
                 commit[0].message.ends_with(&format!("[transaction {id}]")),
-                "message du commit : {}",
+                "commit message: {}",
                 commit[0].message
             );
         }
@@ -3195,8 +3171,8 @@ mod tests {
                 .unwrap_or_else(|e| panic!("runtime : {e}"));
             let bench = Bench::new();
             let r = runtime.block_on(bench.send(request(method, &uri)));
-            prop_assert!((400..500).contains(&r.status), "statut {} pour {uri}", r.status);
-            prop_assert!(bench.core.commit_count() == 1, "rien n'est écrit pour {uri}");
+            prop_assert!((400..500).contains(&r.status), "status {} for {uri}", r.status);
+            prop_assert!(bench.core.commit_count() == 1, "nothing is written for {uri}");
         }
 
         // exigence: BRIEF-TEST-7
@@ -3221,8 +3197,8 @@ mod tests {
                 .unwrap_or_else(|e| panic!("runtime : {e}"));
             let bench = Bench::new();
             let r = runtime.block_on(bench.send(request(method, uri).with_body(content_type, &body)));
-            prop_assert!(r.status == 400 || r.status == 415, "statut {}", r.status);
-            prop_assert!(bench.core.commit_count() == 1, "la config est inchangée");
+            prop_assert!(r.status == 400 || r.status == 415, "status {}", r.status);
+            prop_assert!(bench.core.commit_count() == 1, "the config is unchanged");
             prop_assert!(text_of(&bench.core.running(), "/ex:top/nom").as_deref() == Some("coeur"));
         }
     }
@@ -3236,15 +3212,15 @@ mod tests {
             let r = bench.send(request(method, &uri)).await;
             assert!(
                 r.status == 414 || r.status == 400,
-                "statut {} pour {method:?}",
+                "status {} for {method:?}",
                 r.status
             );
             assert!(
                 r.body.len() < 64 * 1024,
-                "réponse bornée : {} octets",
+                "bounded response: {} bytes",
                 r.body.len()
             );
         }
-        assert_eq!(bench.core.commit_count(), 1, "rien n'est écrit");
+        assert_eq!(bench.core.commit_count(), 1, "nothing is written");
     }
 }

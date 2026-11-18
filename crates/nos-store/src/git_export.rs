@@ -46,7 +46,7 @@ use crate::errors::GitError;
 
 fn git_error(message: impl std::fmt::Display) -> GitError {
     GitError::Repository {
-        message: format!("opération locale impossible: {message}"),
+        message: format!("local operation impossible: {message}"),
     }
 }
 
@@ -188,7 +188,7 @@ fn extract_number(message: &[u8]) -> Result<Option<CommitNumber>, GitError> {
                 .map(CommitNumber)
                 .map(Some)
                 .map_err(|_| GitError::Read {
-                    message: "numéro nos-commit invalide".to_owned(),
+                    message: "invalid nos-commit number".to_owned(),
                 });
         }
     }
@@ -214,7 +214,7 @@ fn read_internal_branch(export: &ExportGit, branch: &str) -> Result<DisposeFiles
     while let Some((tree, path_prefix)) = stack.pop() {
         for entry in tree.decode().map_err(git_error)?.entries.iter() {
             let name = std::str::from_utf8(entry.filename).map_err(|_| GitError::Read {
-                message: "nom de fichier Git non UTF-8".to_owned(),
+                message: "non-UTF-8 Git file name".to_owned(),
             })?;
             let path = if path_prefix.is_empty() {
                 name.to_owned()
@@ -238,7 +238,7 @@ fn read_internal_branch(export: &ExportGit, branch: &str) -> Result<DisposeFiles
                     .try_into_blob()
                     .map_err(git_error)?;
                 let content = std::str::from_utf8(blob.data.as_ref())
-                    .map_err(|_| invalid_path(&path, "métadonnée non UTF-8"))?;
+                    .map_err(|_| invalid_path(&path, "metadata not UTF-8"))?;
                 let canonical_form = content
                     .strip_prefix("version=1\n")
                     .and_then(|s| s.strip_prefix("commit="))
@@ -246,7 +246,7 @@ fn read_internal_branch(export: &ExportGit, branch: &str) -> Result<DisposeFiles
                     .and_then(|s| s.parse::<u64>().ok())
                     .map(|n| format!("version=1\ncommit={n}\n"));
                 if canonical_form.as_deref() != Some(content) {
-                    return Err(invalid_path(&path, "format .nos-export invalide"));
+                    return Err(invalid_path(&path, "invalid .nos-export format"));
                 }
                 continue;
             }
@@ -261,7 +261,7 @@ fn read_internal_branch(export: &ExportGit, branch: &str) -> Result<DisposeFiles
                     && components[2].ends_with(".xml")
                     && components[2].len() > 4);
             if !valid_config {
-                return Err(invalid_path(&path, "fichier hors arborescence autorisée"));
+                return Err(invalid_path(&path, "file outside allowed tree"));
             }
             if output.files.len() >= BRANCH_FILES_MAX {
                 return Err(limit_error("fichiers", BRANCH_FILES_MAX));
@@ -461,7 +461,7 @@ impl DisposeFiles {
         for (id, config) in &tree.devices {
             let path = device_file_path(id);
             if id.as_str() == "." || id.as_str() == ".." {
-                return Err(invalid_path(&path, "nom d'équipement réservé"));
+                return Err(invalid_path(&path, "reserved device name"));
             }
             if let Some(config) = config {
                 estimated_total = estimated_total
@@ -477,10 +477,7 @@ impl DisposeFiles {
                     || piece == ".."
                     || encode_component(piece).len() > COMPONENT_MAX
                 {
-                    return Err(invalid_path(
-                        &path,
-                        &format!("composant de {name} invalide"),
-                    ));
+                    return Err(invalid_path(&path, &format!("invalid component of {name}")));
                 }
             }
             if let Some(config) = config {
@@ -497,7 +494,7 @@ impl DisposeFiles {
         for (id, value) in &tree.devices {
             let path = device_file_path(id);
             if id.as_str() == "." || id.as_str() == ".." {
-                return Err(invalid_path(&path, "nom d'équipement réservé"));
+                return Err(invalid_path(&path, "reserved device name"));
             }
             match value {
                 None => {
@@ -528,10 +525,7 @@ impl DisposeFiles {
             for (piece, name) in [(&id.type_service, "type"), (&id.instance, "instance")] {
                 let code = encode_component(piece);
                 if piece.is_empty() || piece == "." || piece == ".." || code.len() > COMPONENT_MAX {
-                    return Err(invalid_path(
-                        &path,
-                        &format!("composant de {name} invalide"),
-                    ));
+                    return Err(invalid_path(&path, &format!("invalid component of {name}")));
                 }
             }
             match value {
@@ -712,7 +706,7 @@ impl ExportGit {
         }
         let repo = gix::open(&config.repository).map_err(|e| GitError::InvalidRepository {
             path: config.repository.clone(),
-            reason: format!("dépôt local illisible: {e}"),
+            reason: format!("local repository unreadable: {e}"),
         })?;
         let refname = format!("refs/heads/{}", config.branch);
         if repo
@@ -895,7 +889,7 @@ impl ExportGit {
                     GitError::Locked { path: lock.clone() }
                 } else {
                     GitError::Write {
-                        message: format!("écriture locale du commit impossible: {e}"),
+                        message: format!("local commit write failed: {e}"),
                     }
                 }
             })?;
@@ -1146,8 +1140,8 @@ mod tests {
         Arc::clone(SCHEMA.get_or_init(|| {
             let builder = ContextBuilder::new()
                 .add_module_text(SCHEMA_TEST, FormatSource::Yang)
-                .expect("schéma unitaire intégré valide");
-            Arc::new(builder.compile().expect("compilation du schéma unitaire"))
+                .expect("valid built-in unit schema");
+            Arc::new(builder.compile().expect("unit schema compilation"))
         }))
     }
 
@@ -1157,16 +1151,15 @@ mod tests {
 
     fn config_test_with_name(host_name: &str) -> DataTree {
         let mut config = DataTree::new(schema_test());
-        let name =
-            DataPath::parse("/git-export-unit:systeme/nom-hote").expect("chemin YANG valide");
+        let name = DataPath::parse("/git-export-unit:systeme/nom-hote").expect("valid YANG path");
         let secret =
-            DataPath::parse("/git-export-unit:systeme/mot-de-passe").expect("chemin YANG valide");
+            DataPath::parse("/git-export-unit:systeme/mot-de-passe").expect("valid YANG path");
         config
             .define_text(&name, host_name)
-            .expect("valeur texte valide");
+            .expect("valid text value");
         config
             .define_text(&secret, "mot-de-passe-secret")
-            .expect("valeur secrète valide");
+            .expect("valid secret value");
         config
     }
 
@@ -1199,7 +1192,7 @@ mod tests {
     }
 
     fn snapshot_test(commit: u64, host_name: &str) -> SnapshotConfig {
-        let id = DeviceId::new("routeur-1").expect("identifiant valide");
+        let id = DeviceId::new("routeur-1").expect("valid identifier");
         SnapshotConfig {
             commit: CommitNumber(commit),
             timestamp: Timestamp(1_700_000_000_000 + commit),
@@ -1228,9 +1221,9 @@ mod tests {
             self.snapshots
                 .get(&number_value.0)
                 .cloned()
-                .map(|snapshot| (snapshot, actor_test(), "mise à jour".to_owned()))
+                .map(|snapshot| (snapshot, actor_test(), "update".to_owned()))
                 .ok_or_else(|| GitError::Source {
-                    message: "instantané de test absent".to_owned(),
+                    message: "test snapshot missing".to_owned(),
                 })
         }
     }
@@ -1250,24 +1243,24 @@ mod tests {
     fn export_list_and_read_persisted_branch() {
         let directory = TemporaryRepository::new();
         let export = ExportGit::new(ConfigExportGit::new_value(directory.0.clone()))
-            .expect("création du dépôt local");
+            .expect("local repository creation");
         let report = export
             .export(
                 &snapshot_test(1, "routeur-1"),
                 &actor_test(),
-                "premier export",
+                "first export",
             )
             .expect("export local");
 
         assert!(report.commit_git.is_some());
         assert_eq!(
-            export.last_exported().expect("dernier commit"),
+            export.last_exported().expect("last commit"),
             Some(CommitNumber(1))
         );
         assert_eq!(export.list_entries(None, 1).expect("historique").len(), 1);
         let branch = export
             .read_branch(&export.config().branch)
-            .expect("lecture branche");
+            .expect("branch read");
         assert!(branch.files.contains_key("equipements/routeur-1.xml"));
         assert!(!branch.files.contains_key(METADATA_FILE));
     }
@@ -1276,7 +1269,7 @@ mod tests {
     fn catch_up_exported_instants_in_order() {
         let directory = TemporaryRepository::new();
         let export = ExportGit::new(ConfigExportGit::new_value(directory.0.clone()))
-            .expect("création du dépôt local");
+            .expect("local repository creation");
         let source = SourceTest {
             snapshots: [
                 (1, snapshot_test(1, "routeur-1")),
@@ -1285,14 +1278,14 @@ mod tests {
             .into(),
         };
 
-        let reports = export.catch_up(&source).expect("rattrapage complet");
+        let reports = export.catch_up(&source).expect("full catch-up");
 
         assert_eq!(
             reports.iter().map(|r| r.commit_nos).collect::<Vec<_>>(),
             [CommitNumber(1), CommitNumber(2)]
         );
         assert_eq!(
-            export.last_exported().expect("tête rattrapée"),
+            export.last_exported().expect("head caught up"),
             Some(CommitNumber(2))
         );
     }
@@ -1322,11 +1315,11 @@ mod tests {
     // exigence: BRIEF-SEC-1
     #[test]
     fn prepare_masks_sensitive_leaves_and_redacts_debug() {
-        let id = DeviceId::new("routeur-1").expect("identifiant valide");
+        let id = DeviceId::new("routeur-1").expect("valid identifier");
         let mut tree = ConfigTree::default();
         tree.devices.insert(id, Some(config_test()));
         let output =
-            DisposeFiles::prepare(&tree, &MaskingRules::by_default()).expect("préparation XML");
+            DisposeFiles::prepare(&tree, &MaskingRules::by_default()).expect("XML preparation");
         let xml =
             std::str::from_utf8(&output.files["equipements/routeur-1.xml"]).expect("XML UTF-8");
         assert!(xml.contains("***"));
@@ -1336,7 +1329,7 @@ mod tests {
 
     #[test]
     fn prepare_applies_path_patterns() {
-        let id = DeviceId::new("routeur-1").expect("identifiant valide");
+        let id = DeviceId::new("routeur-1").expect("valid identifier");
         let rules = MaskingRules {
             keywords: Vec::new(),
             path_patterns: vec!["**/nom-hote".to_owned()],
@@ -1346,7 +1339,7 @@ mod tests {
             ..ConfigTree::default()
         };
 
-        let output = DisposeFiles::prepare(&tree, &rules).expect("XML préparé");
+        let output = DisposeFiles::prepare(&tree, &rules).expect("Prepared XML");
         let xml =
             std::str::from_utf8(&output.files["equipements/routeur-1.xml"]).expect("XML UTF-8");
 
@@ -1358,7 +1351,7 @@ mod tests {
     fn list_refused_null_limit_and_absent_branch_is_empty() {
         let directory = TemporaryRepository::new();
         let export = ExportGit::new(ConfigExportGit::new_value(directory.0.clone()))
-            .expect("création du dépôt local");
+            .expect("local repository creation");
 
         assert!(matches!(
             export.list_entries(None, 0),
@@ -1367,7 +1360,7 @@ mod tests {
         assert!(
             export
                 .list_entries(Some("branche-inexistante"), 1)
-                .expect("branche absente")
+                .expect("branch missing")
                 .is_empty()
         );
         assert!(matches!(
@@ -1393,9 +1386,9 @@ mod tests {
     fn measure_prepare_near_path_and_byte_cap() {
         use std::time::Instant;
 
-        let path = DataPath::parse("/git-export-unit:systeme/nom-hote").expect("chemin valide");
+        let path = DataPath::parse("/git-export-unit:systeme/nom-hote").expect("valid path");
         let mut small = DataTree::new(schema_test());
-        small.define_text(&path, "x").expect("valeur valide");
+        small.define_text(&path, "x").expect("valid value");
         let masked = MaskingRules::by_default();
         let small_prepared = DisposeFiles::prepare(
             &ConfigTree {
@@ -1411,7 +1404,7 @@ mod tests {
             },
             &masked,
         )
-        .expect("préparation de calibrage");
+        .expect("calibration preparation");
         let overhead = small_prepared
             .files
             .values()
@@ -1423,7 +1416,7 @@ mod tests {
         let mut config = DataTree::new(schema_test());
         config
             .define_text(&path, &content)
-            .expect("valeur sous la limite de la feuille");
+            .expect("value under the leaf limit");
         let mut tree = ConfigTree::default();
         for index in 0..EXPORT_FILES_MAX {
             tree.services.insert(
@@ -1435,11 +1428,11 @@ mod tests {
             );
         }
         let start = Instant::now();
-        let files = DisposeFiles::prepare(&tree, &masked).expect("préparation proche du plafond");
+        let files = DisposeFiles::prepare(&tree, &masked).expect("preparation near the ceiling");
         let duration = start.elapsed();
         let total: usize = files.files.values().map(Vec::len).sum();
         eprintln!(
-            "WP719 DisposeFichiers::preparer: {} chemins, {total} octets, {duration:?}",
+            "WP719 DisposeFichiers::preparer: {} paths, {total} bytes, {duration:?}",
             files.files.len()
         );
         assert_eq!(files.files.len(), EXPORT_FILES_MAX);

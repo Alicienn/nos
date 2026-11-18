@@ -199,7 +199,7 @@ async fn violation_existante_non_touchee_ne_bloque_pas_le_commit() {
         .command("devices device sros1 config configure system location revised")
         .await;
     let output = bench.command("commit").await;
-    assert!(output.contains("Commit terminé"), "commit: {output:?}");
+    assert!(output.contains("Commit finished"), "commit: {output:?}");
     assert!(running(&bench.simulator).contains("revised"));
 }
 
@@ -215,7 +215,7 @@ async fn violation_introduite_par_le_commit_reste_refusee() {
         output.contains("minimum 1") && output.contains("Other"),
         "commit: {output:?}"
     );
-    assert!(!output.contains("Commit terminé"), "commit: {output:?}");
+    assert!(!output.contains("Commit finished"), "commit: {output:?}");
     assert_eq!(bench.simulator.log(), before, "nothing sent to the device");
     assert!(!running(&bench.simulator).contains("Other"));
 }

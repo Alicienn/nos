@@ -221,7 +221,7 @@ impl SettingsJ7 {
             let branch = section.branche.unwrap_or_else(|| "nos-config".to_owned());
             if !branch_valid(&branch) {
                 bail!(
-                    "invalid `git` section: branche must be 1 to 128 characters among letters, digits, '.', '_', '-' and '/', without '..'"
+                    "invalid `git` section: branch must be 1 to 128 characters among letters, digits, '.', '_', '-' and '/', without '..'"
                 );
             }
             let interval_ms = section.intervalle_flush_ms.unwrap_or(1000);
@@ -327,7 +327,7 @@ fn definition(rule: RuleYaml) -> Result<RuleDefinition> {
         "avertit" => SeverityLevel::Warn,
         "bloque" => SeverityLevel::Blocked,
         _ => bail!(
-            "invalid rule file: rule `{}`: gravite must be `avertit` or `bloque`",
+            "invalid rule file: rule `{}`: severity must be `avertit` or `bloque`",
             rule.nom
         ),
     };

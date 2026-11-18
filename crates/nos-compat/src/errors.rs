@@ -48,8 +48,8 @@ fn element_suffix(element: &Option<String>) -> String {
 /// Written ` (line L, column C)` when the position is known, nothing otherwise.
 fn position_suffix(line: &Option<u32>, column: &Option<u32>) -> String {
     match (line, column) {
-        (Some(l), Some(c)) => format!(" (ligne {l}, colonne {c})"),
-        (Some(l), None) => format!(" (ligne {l})"),
+        (Some(l), Some(c)) => format!(" (line {l}, column {c})"),
+        (Some(l), None) => format!(" (line {l})"),
         _ => String::new(),
     }
 }
@@ -367,7 +367,7 @@ pub enum CompatError {
 
     /// **J6**: a Python exception interrupted a callback.
     /// The trace is Python's; it never contains a token.
-    #[error("exception Python {class_name} dans le point « {point} » (VM {vm}) : {message}")]
+    #[error("Python exception {class_name} in point '{point}' (VM {vm}): {message}")]
     ExceptionPython {
         /// Name of the VM.
         vm: String,

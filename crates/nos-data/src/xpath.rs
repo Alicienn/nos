@@ -527,7 +527,7 @@ fn lex(text: &str) -> Result<Vec<Token>, XPathError> {
         }
         let start = i;
         if c.is_control() {
-            return Err(xpath_syntax(start, "caractère de contrôle interdit"));
+            return Err(xpath_syntax(start, "control character not allowed"));
         }
         let push = |out: &mut Vec<Token>, kind| out.push(Token { kind, start });
         if c == '\'' || c == '"' {
@@ -547,7 +547,7 @@ fn lex(text: &str) -> Result<Vec<Token>, XPathError> {
                 s.push(cur_path);
             }
             if !closed {
-                return Err(xpath_syntax(start, "littéral non fermé"));
+                return Err(xpath_syntax(start, "unclosed literal"));
             }
             push(&mut out, TokenKind::Chain(s));
             continue;
@@ -611,10 +611,10 @@ fn lex(text: &str) -> Result<Vec<Token>, XPathError> {
                             i += cur_path.len_utf8();
                         }
                     } else {
-                        return Err(xpath_syntax(i, "nom local attendu"));
+                        return Err(xpath_syntax(i, "expected local name"));
                     }
                 } else {
-                    return Err(xpath_syntax(start, "nom local attendu"));
+                    return Err(xpath_syntax(start, "expected local name"));
                 }
             }
             push(&mut out, TokenKind::Name(text[start..i].to_owned()));
@@ -700,7 +700,7 @@ impl<'a> Parser<'a> {
     fn parse(&mut self) -> Result<Expr, XPathError> {
         let e = self.or()?;
         if !matches!(self.current(), TokenKind::End) {
-            return Err(xpath_syntax(self.ts[self.i].start, "jeton inattendu"));
+            return Err(xpath_syntax(self.ts[self.i].start, "unexpected token"));
         }
         Ok(e)
     }
@@ -798,7 +798,7 @@ impl<'a> Parser<'a> {
                 self.takes();
             }
             if descendant && matches!(self.current(), TokenKind::End) {
-                return Err(xpath_syntax(self.text.len(), "pas après // attendu"));
+                return Err(xpath_syntax(self.text.len(), "step after // expected"));
             }
             let mut ps = Vec::new();
             if can_start_step(self.current()) {
@@ -887,7 +887,7 @@ impl<'a> Parser<'a> {
                     predicates: vec![],
                 });
                 if !can_start_step(self.current()) {
-                    return Err(xpath_syntax(self.text.len(), "pas après // attendu"));
+                    return Err(xpath_syntax(self.text.len(), "step after // expected"));
                 }
                 let mut p = self.step(XPathAxis::Child)?;
                 ps.append(&mut p);
@@ -940,7 +940,10 @@ impl<'a> Parser<'a> {
                 "attribute" => XPathAxis::Attribute,
                 "namespace" => XPathAxis::Namespace,
                 _ => {
-                    return Err(xpath_syntax(self.ts[self.i - 2].start, "axe XPath inconnu"));
+                    return Err(xpath_syntax(
+                        self.ts[self.i - 2].start,
+                        "unknown XPath axis",
+                    ));
                 }
             };
         }
@@ -957,17 +960,17 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Name(n) if n == "comment" && self.sym('(') => {
                 if !self.sym(')') {
-                    return Err(xpath_syntax(self.ts[self.i].start, "')' attendu"));
+                    return Err(xpath_syntax(self.ts[self.i].start, "')' expected"));
                 }
                 TestXPath::Comment
             }
             TokenKind::Name(n) if n == "processing-instruction" && self.sym('(') => {
                 if !self.sym(')') {
                     if !matches!(self.takes(), TokenKind::Chain(_)) {
-                        return Err(xpath_syntax(self.ts[self.i].start, "cible attendue"));
+                        return Err(xpath_syntax(self.ts[self.i].start, "target expected"));
                     }
                     if !self.sym(')') {
-                        return Err(xpath_syntax(self.ts[self.i].start, "')' attendu"));
+                        return Err(xpath_syntax(self.ts[self.i].start, "')' expected"));
                     }
                 }
                 TestXPath::ProcessingInstruction
@@ -1003,7 +1006,7 @@ impl<'a> Parser<'a> {
                     } else {
                         self.ts[self.i.saturating_sub(1)].start
                     },
-                    "test de nœud attendu",
+                    "expected node test",
                 ));
             }
         };
@@ -1019,7 +1022,7 @@ impl<'a> Parser<'a> {
             if matches!(self.current(), TokenKind::End) {
                 return Err(xpath_syntax(
                     self.text.len(),
-                    "expression de prédicat attendue",
+                    "predicate expression expected",
                 ));
             }
             let e = self.level(|s| s.or())?;
@@ -1029,7 +1032,7 @@ impl<'a> Parser<'a> {
                 } else {
                     self.ts[self.i].start
                 };
-                return Err(xpath_syntax(position, "']' attendu"));
+                return Err(xpath_syntax(position, "']' expected"));
             }
             p.push(e);
         }
@@ -1052,7 +1055,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     if !self.sym(',') {
-                        return Err(xpath_syntax(self.ts[self.i].start, "',' attendu"));
+                        return Err(xpath_syntax(self.ts[self.i].start, "',' expected"));
                     }
                 }
             }
@@ -1069,13 +1072,13 @@ impl<'a> Parser<'a> {
                 TokenKind::Name(n) => Ok(Expr::Variable(n)),
                 _ => Err(xpath_syntax(
                     self.ts[self.i].start,
-                    "nom de variable attendu",
+                    "expected variable name",
                 )),
             },
             TokenKind::Sym('(') => {
                 let e = self.level(|s| s.or())?;
                 if !self.sym(')') {
-                    return Err(xpath_syntax(self.ts[self.i].start, "')' attendu"));
+                    return Err(xpath_syntax(self.ts[self.i].start, "')' expected"));
                 }
                 let predicates = self.predicates()?;
                 if predicates.is_empty() {
@@ -1115,7 +1118,7 @@ impl<'a> Parser<'a> {
                 } else {
                     self.ts[self.i.saturating_sub(1)].start
                 },
-                "expression attendue",
+                "expression expected",
             )),
         }
     }
@@ -1270,7 +1273,7 @@ impl Expression {
     pub fn evaluate_nodes(&self, context: &XPathContext<'_>) -> Result<Vec<DataPath>, XPathError> {
         match self.evaluate(context)? {
             XPathValue::Nodes(n) => Ok(n),
-            _ => Err(xpath_type("un ensemble de nœuds était attendu")),
+            _ => Err(xpath_type("a set of nodes was expected")),
         }
     }
 }
@@ -1593,7 +1596,7 @@ fn evaluate_expr(
         Expr::Binary(op, operands) => {
             let mut values = operands.iter();
             let mut result = evaluate_expr(
-                values.next().ok_or_else(|| xpath_type("suite vide"))?,
+                values.next().ok_or_else(|| xpath_type("empty suite"))?,
                 c,
                 p,
                 st,
@@ -1612,7 +1615,7 @@ fn evaluate_expr(
                     "or" => Ok(XPathValue::Boolean(y.as_boolean())),
                     "|" => {
                         let (XPathValue::Nodes(mut l), XPathValue::Nodes(r)) = (result, y) else {
-                            return Err(xpath_type("union exige des ensembles de nœuds"));
+                            return Err(xpath_type("union requires node sets"));
                         };
                         l.extend(r);
                         sort_set(&mut l, c, st)?;
@@ -1632,7 +1635,7 @@ fn evaluate_expr(
                             _ => a % b,
                         }))
                     }
-                    _ => Err(xpath_type("opérateur inconnu")),
+                    _ => Err(xpath_type("unknown operator")),
                 }?;
             }
             Ok(result)
@@ -1645,7 +1648,7 @@ fn evaluate_expr(
             let seeds = if let Some(b) = base {
                 match evaluate_expr(b, c, p, st, focus)? {
                     XPathValue::Nodes(v) => v,
-                    _ => return Err(xpath_type("chemin exige un ensemble de nœuds")),
+                    _ => return Err(xpath_type("path requires a node set")),
                 }
             } else if *absolute {
                 vec![DataPath::root()]
@@ -1657,7 +1660,7 @@ fn evaluate_expr(
         Expr::Filter(base, predicates) => {
             let mut nodes = match evaluate_expr(base, c, p, st, focus)? {
                 XPathValue::Nodes(nodes) => nodes,
-                _ => return Err(xpath_type("filtre exige un ensemble de nœuds")),
+                _ => return Err(xpath_type("filter requires a node set")),
             };
             for pred in predicates {
                 let size = nodes.len();
@@ -2374,7 +2377,7 @@ fn call(
 ) -> Result<XPathValue, XPathError> {
     let arity = |min, max| {
         if args.len() < min || args.len() > max {
-            Err(xpath_type("arité de fonction invalide"))
+            Err(xpath_type("invalid function arity"))
         } else {
             Ok(())
         }
@@ -2421,7 +2424,7 @@ fn call(
             if let XPathValue::Nodes(v) = &args[0] {
                 Ok(XPathValue::Count(v.len() as f64))
             } else {
-                Err(xpath_type("count exige un ensemble de nœuds"))
+                Err(xpath_type("count requires a node set"))
             }
         }
         "concat" => {
@@ -2534,14 +2537,14 @@ fn call(
                 }
                 Ok(XPathValue::Count(z))
             } else {
-                Err(xpath_type("sum exige un ensemble de nœuds"))
+                Err(xpath_type("sum requires a node set"))
             }
         }
         "name" | "local-name" | "namespace-uri" => {
             arity(0, 1)?;
             let q = match args.first() {
                 Some(XPathValue::Nodes(v)) => v.first().cloned(),
-                Some(_) => return Err(xpath_type("ensemble de nœuds attendu")),
+                Some(_) => return Err(xpath_type("expected node set")),
                 None => Some(f.node.clone()),
             };
             let out =
@@ -2573,17 +2576,17 @@ fn call(
                 c.tree
                     .schema()
                     .pattern_matches(&m, false, &s)
-                    .map_err(|_| xpath_type("motif invalide"))?,
+                    .map_err(|_| xpath_type("invalid pattern"))?,
             ))
         }
         "derived-from" | "derived-from-or-self" => {
             arity(2, 2)?;
             let XPathValue::Nodes(nodes) = &args[0] else {
-                return Err(xpath_type("ensemble de nœuds attendu"));
+                return Err(xpath_type("expected node set"));
             };
             let identity_text = args[1].as_chain(c)?;
             let identity = identity_from_text(&identity_text, c, p)?
-                .ok_or_else(|| xpath_type("identité YANG inconnue"))?;
+                .ok_or_else(|| xpath_type("unknown YANG identity"))?;
             let mut matched = false;
             for path in nodes {
                 let Some(value) = c.tree.obtain(path).and_then(|v| v.value()) else {
@@ -2606,7 +2609,7 @@ fn call(
         "enum-value" => {
             arity(1, 1)?;
             let XPathValue::Nodes(nodes) = &args[0] else {
-                return Err(xpath_type("ensemble de nœuds attendu"));
+                return Err(xpath_type("expected node set"));
             };
             let Some(path) = nodes.first() else {
                 return Ok(XPathValue::Count(f64::NAN));
@@ -2635,7 +2638,7 @@ fn call(
         "bit-is-set" => {
             arity(2, 2)?;
             let XPathValue::Nodes(nodes) = &args[0] else {
-                return Err(xpath_type("ensemble de nœuds attendu"));
+                return Err(xpath_type("expected node set"));
             };
             let bit = args[1].as_chain(c)?;
             let Some(path) = nodes.first() else {
@@ -2657,7 +2660,7 @@ fn call(
         "deref" => {
             arity(1, 1)?;
             let XPathValue::Nodes(nodes) = &args[0] else {
-                return Err(xpath_type("ensemble de nœuds attendu"));
+                return Err(xpath_type("expected node set"));
             };
             let Some(source) = nodes.first() else {
                 return Ok(XPathValue::Nodes(Vec::new()));
@@ -2854,7 +2857,7 @@ fn identity_from_text(
     let (module, name) = if let Some((prefix, name)) = text.split_once(':') {
         let module = p.module(prefix).ok_or_else(|| {
             xpath_type(&format!(
-                "préfixe d'identité inconnu à l'évaluation : « {prefix} »"
+                "unknown identity prefix at evaluation: '{prefix}'"
             ))
         })?;
         (module, name)

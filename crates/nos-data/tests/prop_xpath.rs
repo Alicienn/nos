@@ -58,7 +58,7 @@ fn schema() -> Arc<YangContext> {
         for m in [EXAMPLE_XP, EXAMPLE_YP] {
             b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
         }
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -229,7 +229,7 @@ proptest! {
             let text = path_to_xpath(&path);
             let x = succeeded(Expression::parse(&text, &prefixes()), &text);
             let n = succeeded(x.evaluate_nodes(&c), &text);
-            prop_assert_eq!(n, vec![path.clone()], "chemin {}", text);
+            prop_assert_eq!(n, vec![path.clone()], "path {}", text);
         }
     }
 
@@ -248,13 +248,13 @@ proptest! {
         for text in &expressions {
             let x1 = Expression::parse(text, &prefixes());
             let x2 = Expression::parse(text, &prefixes());
-            prop_assert_eq!(&x1, &x2, "deux compilations de {}", text);
+            prop_assert_eq!(&x1, &x2, "two compilations of {}", text);
             if let (Ok(x), Ok(y)) = (x1, x2) {
                 let r1 = format!("{:?}", x.evaluate(&c));
                 let r2 = format!("{:?}", x.evaluate(&c));
                 let r3 = format!("{:?}", y.evaluate(&c));
-                prop_assert_eq!(&r1, &r2, "deux évaluations de {}", text);
-                prop_assert_eq!(&r1, &r3, "deux compilations de {}", text);
+                prop_assert_eq!(&r1, &r2, "two evaluations of {}", text);
+                prop_assert_eq!(&r1, &r3, "two compilations of {}", text);
             }
         }
     }
@@ -274,13 +274,13 @@ proptest! {
             .collect();
         let mut seen_items = HashSet::new();
         for path in &n {
-            prop_assert!(seen_items.insert(path.clone()), "doublon {} dans {}", path, t);
+            prop_assert!(seen_items.insert(path.clone()), "duplicate {} in {}", path, t);
         }
         // The nodes that are not in the tree (root, containers without `presence`
         // empty) have no position; the others are strictly increasing.
         let positions: Vec<usize> = n.iter().filter_map(|path| position.get(path).copied()).collect();
         for w in positions.windows(2) {
-            prop_assert!(w[0] < w[1], "ordre du document violé dans {} : {:?}", t, n);
+            prop_assert!(w[0] < w[1], "document order violated in {}: {:?}", t, n);
         }
     }
 
@@ -304,7 +304,7 @@ proptest! {
                                     | XPathError::LimitExceeded { .. }
                             )
                     ),
-                    "erreur d'évaluation inattendue pour {} : {:?}", text, r
+                    "unexpected evaluation error for {}: {:?}", text, r
                 );
             }
             Err(e) => {
@@ -315,7 +315,7 @@ proptest! {
                             | XPathError::UnknownPrefix { .. }
                             | XPathError::LimitExceeded { .. }
                     ),
-                    "erreur d'analyse inattendue pour {} : {:?}", text, e
+                    "unexpected parse error for {}: {:?}", text, e
                 );
             }
         }

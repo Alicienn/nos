@@ -145,7 +145,7 @@ impl Template {
                     if let Some(x) = stack.last_mut() {
                         x.children.push(Tok::Text(s, p));
                     } else if !s.trim().is_empty() {
-                        return Err(xmlerr(name, src, p, "texte hors de la racine"));
+                        return Err(xmlerr(name, src, p, "text outside the root"));
                     }
                 }
                 Tok::Pi(s, p) => {
@@ -179,12 +179,7 @@ impl Template {
             });
         };
         if root_count > 1 {
-            return Err(xmlerr(
-                name,
-                src,
-                second_root_pos,
-                "plusieurs éléments racines",
-            ));
+            return Err(xmlerr(name, src, second_root_pos, "multiple root elements"));
         }
         if root.name.split(':').next_back() != Some("config-template") || root.ns != NS_CONFIG {
             return Err(TemplateError::InvalidRoot {
@@ -388,11 +383,11 @@ fn validate_xml(n: &str, s: &str) -> Result<(), TemplateError> {
     loop {
         match r.read_event() {
             Ok(Event::Eof) => return Ok(()),
-            Ok(Event::DocType(_)) => return Err(xmlerr(n, s, 0, "DOCTYPE interdit")),
+            Ok(Event::DocType(_)) => return Err(xmlerr(n, s, 0, "DOCTYPE forbidden")),
             Ok(_) => {}
             Err(_e) => {
                 let p = r.error_position() as usize;
-                return Err(xmlerr(n, s, p, "document XML mal formé"));
+                return Err(xmlerr(n, s, p, "malformed XML document"));
             }
         }
     }
@@ -440,7 +435,7 @@ fn tokenize(n: &str, s: &str, base: usize) -> Result<Vec<Tok>, TemplateError> {
             }
             let raw = &s[st..i];
             let val = quick_xml::escape::unescape(raw)
-                .map_err(|_| xmlerr(n, s, st, "entité invalide"))?
+                .map_err(|_| xmlerr(n, s, st, "invalid entity"))?
                 .into_owned();
             if let Some(x) = stack.last_mut() {
                 x.children.push(Tok::Text(val, st + base));
@@ -488,12 +483,12 @@ fn tokenize(n: &str, s: &str, base: usize) -> Result<Vec<Tok>, TemplateError> {
             i = e;
             continue;
         }
-        let e = find_tag_end(s, i).ok_or_else(|| xmlerr(n, s, st, "balise non terminée"))?;
+        let e = find_tag_end(s, i).ok_or_else(|| xmlerr(n, s, st, "unterminated tag"))?;
         let inner = &s[i + 1..e];
         if inner.starts_with('/') {
             let r = stack
                 .pop()
-                .ok_or_else(|| xmlerr(n, s, st, "fermeture inattendue"))?;
+                .ok_or_else(|| xmlerr(n, s, st, "unexpected close"))?;
             let parent_ns = stack.last().map(|x| x.ns.clone()).unwrap_or_default();
             let node = Tok::Node(r);
             if let Some(x) = stack.last_mut() {
@@ -540,7 +535,7 @@ fn tokenize(n: &str, s: &str, base: usize) -> Result<Vec<Tok>, TemplateError> {
         i = e + 1;
     }
     if let Some(open) = stack.last() {
-        return Err(xmlerr(n, s, open.pos, "élément non fermé"));
+        return Err(xmlerr(n, s, open.pos, "unclosed element"));
     }
     Ok(out)
 }
@@ -572,22 +567,22 @@ fn parse_tag_attrs(
     while !rest.is_empty() {
         let eq = rest
             .find('=')
-            .ok_or_else(|| xmlerr(n, s, p, "attribut mal formé"))?;
+            .ok_or_else(|| xmlerr(n, s, p, "malformed attribute"))?;
         let key = rest[..eq].trim().to_owned();
         rest = rest[eq + 1..].trim_start();
         let q = rest
             .chars()
             .next()
-            .ok_or_else(|| xmlerr(n, s, p, "attribut mal formé"))?;
+            .ok_or_else(|| xmlerr(n, s, p, "malformed attribute"))?;
         if q != '\'' && q != '"' {
-            return Err(xmlerr(n, s, p, "valeur d'attribut mal formée"));
+            return Err(xmlerr(n, s, p, "malformed attribute value"));
         }
         let end = rest[1..]
             .find(q)
-            .ok_or_else(|| xmlerr(n, s, p, "attribut non fermé"))?
+            .ok_or_else(|| xmlerr(n, s, p, "unclosed attribute"))?
             + 1;
         let v = quick_xml::escape::unescape(&rest[1..end])
-            .map_err(|_| xmlerr(n, s, p, "entité invalide"))?
+            .map_err(|_| xmlerr(n, s, p, "invalid entity"))?
             .into_owned();
         if attrs.iter().any(|(a, _)| a == &key) {
             let second = t
@@ -595,7 +590,7 @@ fn parse_tag_attrs(
                 .nth(1)
                 .map(|(i, _)| p + 1 + i)
                 .unwrap_or(p);
-            return Err(xmlerr(n, s, second, "attribut en double"));
+            return Err(xmlerr(n, s, second, "duplicate attribute"));
         }
         attrs.push((key, v));
         rest = rest[end + 1..].trim_start();
@@ -645,7 +640,7 @@ fn extract_macros(
             Tok::Pi(p, _) if head && pi_parts(p).0 == "macro" => {
                 let (name, args) = pi_parts(p);
                 let (macro_name, params) = parse_macro_args(args).ok_or_else(|| {
-                    exprerr(n, s, pi_pos(&ts[i]), args, "définition de macro mal formée")
+                    exprerr(n, s, pi_pos(&ts[i]), args, "malformed macro definition")
                 })?;
                 let start = pi_pos(&ts[i]);
                 i += 1;
@@ -839,7 +834,7 @@ fn expand_toks(
             let (k, a) = pi_parts(p);
             if k == "expand" {
                 let mut words = split_quoted_words(a)
-                    .ok_or_else(|| exprerr(n, s, at, a, "paramètre d'expansion mal formé"))?
+                    .ok_or_else(|| exprerr(n, s, at, a, "malformed expansion parameter"))?
                     .into_iter();
                 let name = words.next().unwrap_or_default();
                 let Some(d) = defs.iter().find(|d| d.name == name) else {
@@ -857,7 +852,7 @@ fn expand_toks(
                 let mut values = BTreeMap::new();
                 for w in words {
                     let Some((key, val)) = w.split_once('=') else {
-                        return Err(exprerr(n, s, at, a, "paramètre d'expansion mal formé"));
+                        return Err(exprerr(n, s, at, a, "malformed expansion parameter"));
                     };
                     values.insert(key.to_owned(), unquote(val));
                 }
@@ -1187,7 +1182,7 @@ fn build_element(
         }
         let (value, start) = nonblank[0];
         let skipped = value.len() - value.trim_start().len();
-        return Err(xmlerr(n, s, start + skipped, "contenu mixte"));
+        return Err(xmlerr(n, s, start + skipped, "mixed content"));
     }
     let children = if has_el || has_pi {
         build_nodes(&r.children, n, s, dependency_list, prefixes, depth)?
@@ -1298,10 +1293,10 @@ fn parse_value(
         }
         let expression_offset = raw_value_offset(s, base, t, i);
         let end = find_expr_end(t, i + 1)
-            .ok_or_else(|| exprerr(n, s, expression_offset, &t[i..], "accolade non fermée"))?;
+            .ok_or_else(|| exprerr(n, s, expression_offset, &t[i..], "unclosed brace"))?;
         let exp = t[i + 1..end].trim();
         if exp.is_empty() {
-            return Err(exprerr(n, s, expression_offset, "{}", "expression vide"));
+            return Err(exprerr(n, s, expression_offset, "{}", "empty expression"));
         }
         let ep = expression_offset;
         let txt = exp.to_owned();
@@ -1367,11 +1362,11 @@ fn parse_instruction_block(
     let ins = match kind {
         "set" => {
             let Some((v, x)) = args.split_once('=') else {
-                return Err(err("nom et = valeur attendus"));
+                return Err(err("expected name and = value"));
             };
             let name = v.trim();
             if !simple_name(name) {
-                return Err(err("nom de variable invalide"));
+                return Err(err("invalid variable name"));
             }
             let val = parse_value(
                 x.trim(),
@@ -1417,7 +1412,7 @@ fn parse_instruction_block(
         }
         "save-context" | "switch-context" => {
             if !simple_name(args) {
-                return Err(err("nom de contexte invalide"));
+                return Err(err("invalid context name"));
             }
             if kind == "save-context" {
                 InstructionTemplate::SaveContext {
@@ -1448,7 +1443,7 @@ fn parse_instruction_block(
         "for" => {
             let clauses = split_for(args);
             if clauses.len() != 3 || clauses[1].trim().is_empty() {
-                return Err(err("for demande trois clauses et une condition"));
+                return Err(err("for requests three clauses and a condition"));
             }
             let init = parse_assignment(clauses[0], argbase, n, s, dependency_list)?;
             let condition = instruction_expr(
@@ -1582,7 +1577,7 @@ fn parse_instruction_block(
                     }
                     if k == "else" {
                         if !a.is_empty() {
-                            return Err(exprerr(n, s, *ep + 1, a, "else ne prend pas d'argument"));
+                            return Err(exprerr(n, s, *ep + 1, a, "else takes no argument"));
                         }
                         j += 1;
                         let (b, q) = parse_sequence(
@@ -1687,7 +1682,7 @@ fn parse_instruction_block(
                     }
                     if kind == "else" {
                         if !args.is_empty() {
-                            return Err(exprerr(n, s, *ep, args, "else ne prend pas d'argument"));
+                            return Err(exprerr(n, s, *ep, args, "else takes no argument"));
                         }
                         j += 1;
                         let (branch_body, q) = parse_sequence(
@@ -1798,10 +1793,10 @@ mod edits_tests {
         let start = Instant::now();
         let result = Template::parse("grand.xml", &source);
         let elapsed = start.elapsed();
-        assert!(result.is_ok(), "analyse du template: {result:?}");
+        assert!(result.is_ok(), "template parsing: {result:?}");
         assert!(
             elapsed.as_secs() < 5,
-            "analyse de 40 000 éléments trop lente: {elapsed:?}"
+            "parse of 40,000 elements too slow: {elapsed:?}"
         );
     }
 
@@ -1811,29 +1806,29 @@ mod edits_tests {
         let result = Template::parse("expansion.xml", &source);
         assert!(
             result.is_err(),
-            "l'expansion doit échouer à un million de nœuds"
+            "the expansion must fail at one million nodes"
         );
         let Err(error) = result else { return };
         assert!(
             contains_limit(&error, TemplateLimit::Expansion),
-            "erreur reçue: {error:?}"
+            "error received: {error:?}"
         );
     }
 
     #[test]
     fn macro_depth_limited_to_sixteen_calls() {
         let source = chain_template(18, 1);
-        let error = Template::parse("profondeur.xml", &source)
-            .expect_err("le dix-septième appel doit échouer");
+        let error =
+            Template::parse("profondeur.xml", &source).expect_err("the seventeenth call must fail");
         assert!(
             contains_limit(&error, TemplateLimit::Depth),
-            "erreur reçue: {error:?}"
+            "error received: {error:?}"
         );
         let expected_col = source
             .rfind("<?expand M16?>")
             .map(|offset| u32::try_from(offset + 1).unwrap_or(u32::MAX));
         let position = limit_position(&error, TemplateLimit::Depth)
-            .expect("la limite de profondeur conserve sa position");
+            .expect("the depth limit keeps its position");
         assert_eq!((position.line, Some(position.column)), (1, expected_col));
     }
 
@@ -1841,15 +1836,15 @@ mod edits_tests {
     fn parameter_macro_guard_spaces_between_quotes() {
         let source =
             format!("{ROOT}<?macro M x?><leaf>$x</leaf><?endmacro?><?expand M x='b c'?>{END}");
-        let template = Template::parse("quotes.xml", &source).expect("valeur quotée acceptée");
+        let template = Template::parse("quotes.xml", &source).expect("quoted value accepted");
         let NodeTemplate::Element { children, .. } = &template.root else {
-            panic!("racine attendue")
+            panic!("root expected")
         };
         let NodeTemplate::Element { children, .. } = &children[0] else {
-            panic!("élément développé attendu")
+            panic!("expanded element expected")
         };
         let NodeTemplate::Text { segments, .. } = &children[0] else {
-            panic!("texte développé attendu")
+            panic!("expanded text expected")
         };
         assert_eq!(segments, &[ValueSegment::Static("b c".to_owned())]);
     }
@@ -1865,9 +1860,9 @@ mod edits_tests {
         let start = Instant::now();
         let result = Template::parse("limite.xml", &source);
         let elapsed = start.elapsed();
-        assert!(result.is_ok(), "analyse de 8 Mio: {result:?}");
+        assert!(result.is_ok(), "parse of 8 MiB: {result:?}");
         println!(
-            "analyse seule, template de {} bytes: {:?}",
+            "parse only, template of {} bytes: {:?}",
             source.len(),
             elapsed
         );
@@ -1938,12 +1933,12 @@ fn parse_expr_at(
             s,
             at,
             a,
-            "une expression entre accolades est attendue",
+            "a brace-enclosed expression is expected",
         ));
     }
     let text = t[1..t.len() - 1].trim().to_owned();
     if text.is_empty() {
-        return Err(exprerr(n, s, at, a, "expression vide"));
+        return Err(exprerr(n, s, at, a, "empty expression"));
     }
     if !dependency_list.contains(&text) {
         dependency_list.push(text.clone());
@@ -1969,7 +1964,7 @@ fn instruction_expr(
             s,
             instruction_at,
             a,
-            "une expression entre accolades est attendue",
+            "a brace-enclosed expression is expected",
         ));
     }
     parse_expr_at(a, argument_at, n, s, dependency_list)
@@ -2008,11 +2003,11 @@ fn parse_assignment(
         return Ok(None);
     }
     let Some((name, value)) = a.split_once('=') else {
-        return Err(exprerr(n, s, base, a, "affectation sans ="));
+        return Err(exprerr(n, s, base, a, "assignment without ="));
     };
     let name = name.trim();
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err(exprerr(n, s, base, a, "nom de variable invalide"));
+        return Err(exprerr(n, s, base, a, "invalid variable name"));
     }
     Ok(Some(super::TemplateAssignment {
         name: name.into(),
@@ -2044,7 +2039,7 @@ mod tests {
         let source = "x{/a}y";
         let mut dependencies = Vec::new();
         let segments =
-            parse_value(source, 0, "t.xml", source, &mut dependencies).expect("valeur bien formée");
+            parse_value(source, 0, "t.xml", source, &mut dependencies).expect("well-formed value");
         assert_eq!(segments.len(), 3);
         assert_eq!(dependencies, vec!["/a"]);
     }
@@ -2056,7 +2051,7 @@ mod tests {
         let decoded = "<>&\"'/{/x}";
         let mut dependencies = Vec::new();
         let segments = parse_value(decoded, 0, "t.xml", source, &mut dependencies)
-            .expect("références XML valides");
+            .expect("valid XML references");
         assert_eq!(segments[0], ValueSegment::Static("<>&\"'/".into()));
         assert!(matches!(
             &segments[1],

@@ -56,7 +56,7 @@ fn own(s: &str) -> bool {
 fn control() -> impl Strategy<Value = char> {
     prop_oneof![
         (0u8..32)
-            .prop_filter("pas la tabulation", |b| *b != 9)
+            .prop_filter("not the tab", |b| *b != 9)
             .prop_map(char::from),
         Just('\x7f'),
     ]
@@ -82,7 +82,7 @@ proptest! {
             }
         }
         let s = clean_output(&flow);
-        prop_assert!(own(&s), "sortie non nettoyée : {:?}", s);
+        prop_assert!(own(&s), "uncleaned output: {:?}", s);
         prop_assert!(!s.contains('\x1b'));
 
         // Same stream read by the session: never a panic, and a rendered output is clean.
@@ -90,7 +90,7 @@ proptest! {
         avec_invite.extend_from_slice(b"\r\nrouteur#");
         let (mut sess, _) = session(vec![avec_invite]);
         match sess.send_line("show configuration") {
-            Ok(output) => prop_assert!(own(&output), "sortie de session non nettoyée : {:?}", output),
+            Ok(output) => prop_assert!(own(&output), "session output not cleaned up: {:?}", output),
             Err(e) => prop_assert!(!e.to_string().is_empty()),
         }
     }
@@ -102,7 +102,7 @@ proptest! {
         c in control(),
         after in "[a-z ]{0,20}",
     ) {
-        let line = format!("definir {prior}{c}{after}");
+        let line = format!("set {prior}{c}{after}");
         let (mut sess, written) = session(Vec::new());
         let r = sess.send_line(&line);
         prop_assert!(matches!(r, Err(ConnectionError::DeniedOperation { .. })), "{:?}", r);

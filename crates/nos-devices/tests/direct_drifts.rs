@@ -28,11 +28,11 @@ impl ExpectedMemory {
     fn fix(&self, eq: &DeviceId, path: &DataPath, value: ExpectedValue) {
         self.values
             .lock()
-            .unwrap_or_else(|e| panic!("verrou des valeurs: {e:?}"))
+            .unwrap_or_else(|e| panic!("values lock: {e:?}"))
             .insert((eq.clone(), path.clone()), value);
         self.configuration
             .lock()
-            .unwrap_or_else(|e| panic!("verrou des chemins: {e:?}"))
+            .unwrap_or_else(|e| panic!("paths lock: {e:?}"))
             .insert((eq.clone(), path.clone()), true);
     }
 
@@ -40,7 +40,7 @@ impl ExpectedMemory {
     fn mark_state(&self, eq: &DeviceId, path: &DataPath) {
         self.configuration
             .lock()
-            .unwrap_or_else(|e| panic!("verrou des chemins: {e:?}"))
+            .unwrap_or_else(|e| panic!("paths lock: {e:?}"))
             .insert((eq.clone(), path.clone()), false);
     }
 }
@@ -52,7 +52,7 @@ impl ExpectedConfiguration for ExpectedMemory {
             .lock()
             .map_err(|_| DriftError::ReadConfiguration {
                 device: eq.clone(),
-                reason: "verrou empoisonné".to_owned(),
+                reason: "lock poisoned".to_owned(),
             })?
             .push((eq.clone(), path.clone()));
         Ok(self
@@ -60,7 +60,7 @@ impl ExpectedConfiguration for ExpectedMemory {
             .lock()
             .map_err(|_| DriftError::ReadConfiguration {
                 device: eq.clone(),
-                reason: "verrou empoisonné".to_owned(),
+                reason: "lock poisoned".to_owned(),
             })?
             .get(&(eq.clone(), path.clone()))
             .cloned()
@@ -90,7 +90,7 @@ impl Resynchronizer for MemoryResync {
             .lock()
             .map_err(|_| DriftError::Application {
                 device: eq.clone(),
-                reason: "verrou empoisonné".to_owned(),
+                reason: "lock poisoned".to_owned(),
             })?
             .push((eq.clone(), pattern));
         Ok(())
@@ -99,7 +99,7 @@ impl Resynchronizer for MemoryResync {
 
 // exigence: BRIEF-TEST-3
 fn eq(name: &str) -> DeviceId {
-    DeviceId::new(name).unwrap_or_else(|e| panic!("identifiant de test valide: {e:?}"))
+    DeviceId::new(name).unwrap_or_else(|e| panic!("valid test identifier: {e:?}"))
 }
 
 // exigence: BRIEF-TEST-3
@@ -107,7 +107,7 @@ fn path(name: &str) -> DataPath {
     DataPath::parse(&format!(
         "/ex-reseau:interfaces/interface[nom='eth0']/{name}"
     ))
-    .unwrap_or_else(|e| panic!("chemin de test valide: {e:?}"))
+    .unwrap_or_else(|e| panic!("valid test path: {e:?}"))
 }
 
 // exigence: BRIEF-TEST-3
@@ -164,7 +164,7 @@ fn test_drift_leaf_out_of_band() {
     );
     detector
         .start(device.clone(), ChangeSource::YangPushOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
 
     let start = Instant::now();
     let events = detector
@@ -173,11 +173,11 @@ fn test_drift_leaf_out_of_band() {
             instant(1_000),
             vec![change(&path, Some(DataValue::Uint16(9000)))],
         ))
-        .unwrap_or_else(|e| panic!("notification traitée: {e:?}"));
+        .unwrap_or_else(|e| panic!("notification processed: {e:?}"));
 
     assert!(start.elapsed() < Duration::from_secs(1));
     let Some(DriftEvent::Drift(drift)) = events.first() else {
-        panic!("un écart de feuille devait être émis");
+        panic!("a leaf gap should have been emitted");
     };
     assert_eq!(drift.device, device);
     assert_eq!(drift.path, path);
@@ -199,21 +199,21 @@ fn test_drift_damping_rollback() {
     );
     detector
         .start(device.clone(), ChangeSource::GnmiOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
     let first_one = detector
         .process(notification(
             &device,
             instant(1_000),
             vec![change(&path, Some(DataValue::Uint16(9000)))],
         ))
-        .unwrap_or_else(|e| panic!("première notification: {e:?}"));
+        .unwrap_or_else(|e| panic!("first notification: {e:?}"));
     let returned = detector
         .process(notification(
             &device,
             instant(1_200),
             vec![change(&path, Some(DataValue::Uint16(1500)))],
         ))
-        .unwrap_or_else(|e| panic!("notification de retour: {e:?}"));
+        .unwrap_or_else(|e| panic!("return notification: {e:?}"));
     let after_timeout = detector.deadline(instant(2_000));
 
     assert!(first_one.is_empty());
@@ -235,14 +235,14 @@ fn test_drift_ignore_orchestrator_commit() {
     );
     detector
         .start(device.clone(), ChangeSource::YangPushOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
     let tx = LocalTransactionId(11);
     detector
         .transaction_start(&device, tx, vec![path.clone()], instant(1_000))
-        .unwrap_or_else(|e| panic!("début de transaction: {e:?}"));
+        .unwrap_or_else(|e| panic!("transaction start: {e:?}"));
     detector
         .transaction_end(&device, tx, instant(1_100))
-        .unwrap_or_else(|e| panic!("fin de transaction: {e:?}"));
+        .unwrap_or_else(|e| panic!("transaction end: {e:?}"));
 
     let events = detector
         .process(notification(
@@ -250,7 +250,7 @@ fn test_drift_ignore_orchestrator_commit() {
             instant(1_200),
             vec![change(&path, Some(DataValue::Uint16(9000)))],
         ))
-        .unwrap_or_else(|e| panic!("écho de commit traité: {e:?}"));
+        .unwrap_or_else(|e| panic!("commit echo processed: {e:?}"));
 
     assert!(events.is_empty());
 }
@@ -275,11 +275,11 @@ fn test_drift_mixed_commit_and_out_of_band() {
     );
     detector
         .start(device.clone(), ChangeSource::YangPushOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
     let tx = LocalTransactionId(12);
     detector
         .transaction_start(&device, tx, vec![path_a.clone()], instant(1_000))
-        .unwrap_or_else(|e| panic!("début de transaction: {e:?}"));
+        .unwrap_or_else(|e| panic!("transaction start: {e:?}"));
     let events = detector
         .process(notification(
             &device,
@@ -289,11 +289,11 @@ fn test_drift_mixed_commit_and_out_of_band() {
                 change(&path_b, Some(DataValue::Chain("hors-bande".to_owned()))),
             ],
         ))
-        .unwrap_or_else(|e| panic!("notification mixte traitée: {e:?}"));
+        .unwrap_or_else(|e| panic!("mixed notification processed: {e:?}"));
 
     assert_eq!(events.len(), 1);
     let DriftEvent::Drift(drift) = &events[0] else {
-        panic!("seul le changement hors bande doit produire un écart");
+        panic!("only the out-of-band change must produce a gap");
     };
     assert_eq!(drift.path, path_b);
 }
@@ -308,7 +308,7 @@ fn test_drift_ignore_data_state() {
     expected_value.mark_state(&device, &path);
     detector
         .start(device.clone(), ChangeSource::GnmiOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
 
     let events = detector
         .process(notification(
@@ -316,14 +316,14 @@ fn test_drift_ignore_data_state() {
             instant(1_000),
             vec![change(&path, Some(DataValue::Uint64(42)))],
         ))
-        .unwrap_or_else(|e| panic!("donnée d'état traitée: {e:?}"));
+        .unwrap_or_else(|e| panic!("state data processed: {e:?}"));
 
     assert!(events.is_empty());
     assert!(
         resync
             .0
             .lock()
-            .unwrap_or_else(|e| panic!("verrou resync: {e:?}"))
+            .unwrap_or_else(|e| panic!("resync lock: {e:?}"))
             .is_empty()
     );
 }
@@ -341,7 +341,7 @@ fn test_drift_with_defaults_semantic() {
     );
     detector
         .start(device.clone(), ChangeSource::YangPushOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
 
     let events = detector
         .process(notification(
@@ -349,7 +349,7 @@ fn test_drift_with_defaults_semantic() {
             instant(1_000),
             vec![change(&path, Some(DataValue::Uint16(1500)))],
         ))
-        .unwrap_or_else(|e| panic!("valeur par défaut traitée: {e:?}"));
+        .unwrap_or_else(|e| panic!("default value processed: {e:?}"));
 
     assert!(events.is_empty());
 }
@@ -373,7 +373,7 @@ fn test_drift_arrival_order_events() {
     );
     detector
         .start(device.clone(), ChangeSource::YangPushOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
 
     let events = detector
         .process(notification(
@@ -384,14 +384,14 @@ fn test_drift_arrival_order_events() {
                 change(&path_a, Some(DataValue::Chain("hors-bande".to_owned()))),
             ],
         ))
-        .unwrap_or_else(|e| panic!("mises à jour ordonnées traitées: {e:?}"));
+        .unwrap_or_else(|e| panic!("ordered updates processed: {e:?}"));
 
     assert_eq!(events.len(), 2);
     let observed_paths: Vec<_> = events
         .iter()
         .map(|event| match event {
             DriftEvent::Drift(drift) => drift.path.clone(),
-            other => panic!("un écart était attendu, reçu {other:?}"),
+            other => panic!("a gap was expected, received {other:?}"),
         })
         .collect();
     assert_eq!(observed_paths, vec![path_z, path_a]);
@@ -404,7 +404,7 @@ fn test_drift_request_resync_source() {
     let device = eq("routeur-g");
     detector
         .start(device.clone(), ChangeSource::YangPushOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
 
     let events = detector
         .process(ChangeNotification {
@@ -412,7 +412,7 @@ fn test_drift_request_resync_source() {
             received: instant(1_000),
             content: ChangeContent::Resynchronize(ResynchronizationCause::IncompleteUpdate),
         })
-        .unwrap_or_else(|e| panic!("signal incomplet traité: {e:?}"));
+        .unwrap_or_else(|e| panic!("incomplete signal processed: {e:?}"));
 
     assert!(matches!(
         events.as_slice(),
@@ -425,10 +425,10 @@ fn test_drift_request_resync_source() {
         resync
             .0
             .lock()
-            .unwrap_or_else(|e| panic!("verrou resync: {e:?}"))
+            .unwrap_or_else(|e| panic!("resync lock: {e:?}"))
             .len(),
         1,
-        "une relecture complète doit être demandée"
+        "a full re-read must be requested"
     );
 }
 
@@ -453,7 +453,7 @@ fn test_drift_fallback_periodic_polling() {
                 period: Duration::from_secs(30),
             },
         )
-        .unwrap_or_else(|e| panic!("démarrage du sondage: {e:?}"));
+        .unwrap_or_else(|e| panic!("poll start: {e:?}"));
     assert!(detector.deadline(instant(29_000)).is_empty());
     let events = detector.deadline(instant(30_000));
 
@@ -468,7 +468,7 @@ fn test_drift_fallback_periodic_polling() {
         resync
             .0
             .lock()
-            .unwrap_or_else(|e| panic!("verrou resync: {e:?}"))
+            .unwrap_or_else(|e| panic!("resync lock: {e:?}"))
             .len(),
         1
     );
@@ -488,7 +488,7 @@ fn test_drift_fleet_10k_without_change() {
     for n in 0..10_000 {
         detector
             .start(eq(&format!("routeur-{n}")), ChangeSource::GnmiOnChange)
-            .unwrap_or_else(|e| panic!("démarrage du suivi de flotte: {e:?}"));
+            .unwrap_or_else(|e| panic!("fleet tracking start: {e:?}"));
     }
 
     let events = detector.deadline(instant(120_000));
@@ -499,7 +499,7 @@ fn test_drift_fleet_10k_without_change() {
         resync
             .0
             .lock()
-            .unwrap_or_else(|e| panic!("verrou resync: {e:?}"))
+            .unwrap_or_else(|e| panic!("resync lock: {e:?}"))
             .is_empty()
     );
 }
@@ -514,7 +514,7 @@ fn test_drift_fleet_100_modifications() {
         let device = eq(&format!("routeur-{n}"));
         detector
             .start(device.clone(), ChangeSource::YangPushOnChange)
-            .unwrap_or_else(|e| panic!("démarrage du suivi de flotte: {e:?}"));
+            .unwrap_or_else(|e| panic!("fleet tracking start: {e:?}"));
         devices.push(device);
     }
     for device in devices.iter().take(100) {
@@ -533,7 +533,7 @@ fn test_drift_fleet_100_modifications() {
                 instant(1_000),
                 vec![change(&path, Some(DataValue::Uint16(9000)))],
             ))
-            .unwrap_or_else(|e| panic!("modification de flotte traitée: {e:?}"));
+            .unwrap_or_else(|e| panic!("fleet modification processed: {e:?}"));
         drifts += events
             .iter()
             .filter(|e| matches!(e, DriftEvent::Drift(_)))
@@ -551,7 +551,7 @@ fn test_drift_memory_partial_fingerprints() {
     let path_target = path("mtu");
     for n in 0..50_000 {
         let line_path = DataPath::parse(&format!("/ex-reseau:interfaces/ligne-{n}"))
-            .unwrap_or_else(|e| panic!("chemin inventé valide: {e:?}"));
+            .unwrap_or_else(|e| panic!("valid made-up path: {e:?}"));
         expected_value.fix(
             &device,
             &line_path,
@@ -565,7 +565,7 @@ fn test_drift_memory_partial_fingerprints() {
     );
     detector
         .start(device.clone(), ChangeSource::GnmiOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
 
     let events = detector
         .process(notification(
@@ -573,11 +573,11 @@ fn test_drift_memory_partial_fingerprints() {
             instant(1_000),
             vec![change(&path_target, Some(DataValue::Uint16(9000)))],
         ))
-        .unwrap_or_else(|e| panic!("changement ciblé traité: {e:?}"));
+        .unwrap_or_else(|e| panic!("targeted change processed: {e:?}"));
     let reads = expected_value
         .reads
         .lock()
-        .unwrap_or_else(|e| panic!("verrou lectures: {e:?}"));
+        .unwrap_or_else(|e| panic!("reads lock: {e:?}"));
 
     assert_eq!(reads.len(), 1);
     assert_eq!(reads[0].1, path_target);
@@ -591,12 +591,12 @@ fn test_drift_stop_tracked_device() {
     let device = eq("routeur-stop");
     detector
         .start(device.clone(), ChangeSource::GnmiOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
     assert_eq!(detector.tracked_count(), 1);
 
     detector
         .stop(&device)
-        .unwrap_or_else(|e| panic!("arrêt du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("stopping the tracker: {e:?}"));
 
     assert_eq!(detector.tracked_count(), 0);
     assert_eq!(detector.source(&device), None);
@@ -616,21 +616,21 @@ fn test_drift_idempotence_notification() {
     );
     detector
         .start(device.clone(), ChangeSource::YangPushOnChange)
-        .unwrap_or_else(|e| panic!("démarrage du suivi: {e:?}"));
+        .unwrap_or_else(|e| panic!("tracking start: {e:?}"));
     let initial_event = detector
         .process(notification(
             &device,
             instant(1_000),
             vec![change(&path, Some(DataValue::Uint16(9000)))],
         ))
-        .unwrap_or_else(|e| panic!("première notification: {e:?}"));
+        .unwrap_or_else(|e| panic!("first notification: {e:?}"));
     let repeated_event = detector
         .process(notification(
             &device,
             instant(1_100),
             vec![change(&path, Some(DataValue::Uint16(9000)))],
         ))
-        .unwrap_or_else(|e| panic!("notification répétée: {e:?}"));
+        .unwrap_or_else(|e| panic!("repeated notification: {e:?}"));
 
     assert_eq!(
         initial_event

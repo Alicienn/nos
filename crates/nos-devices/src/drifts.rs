@@ -290,8 +290,8 @@ fn format_position(pos: &Position) -> String {
     match pos {
         Position::First => "premier".to_owned(),
         Position::Last => "dernier".to_owned(),
-        Position::Before(pred) => format!("avant {}", format_predicate(pred)),
-        Position::After(pred) => format!("apres {}", format_predicate(pred)),
+        Position::Before(pred) => format!("before {}", format_predicate(pred)),
+        Position::After(pred) => format!("after {}", format_predicate(pred)),
     }
 }
 
@@ -453,7 +453,7 @@ async fn verify_drifts_with_copy<S: DeviceSession>(
             if s != arg {
                 tracing::warn!(
                     device = %eq.id,
-                    "les réglages effectifs de la session diffèrent de l'argument"
+                    "the effective session settings differ from the argument"
                 );
             }
             s.clone()
@@ -463,7 +463,7 @@ async fn verify_drifts_with_copy<S: DeviceSession>(
         (None, None) => {
             return Err(DeviceError::IncompatibleProfile {
                 device: eq.id.clone(),
-                reason: "aucun réglage disponible pour cet équipement".to_owned(),
+                reason: "no setting available for this device".to_owned(),
             });
         }
     };
@@ -600,7 +600,7 @@ pub async fn verify_drifts<C: Connector>(
         tracing::warn!(
             device = %eq.id,
             error = %e,
-            "échec de la fermeture de la session après vérification d'écarts"
+            "session close failure after drift check"
         );
     }
 
@@ -673,7 +673,7 @@ mod tests {
     fn context() -> Arc<YangContext> {
         let builder = ContextBuilder::new()
             .add_module_text(YANG_TEST, FormatSource::Yang)
-            .expect("syntaxe YANG valide");
+            .expect("valid YANG syntax");
         Arc::new(builder.compile().expect("compilation"))
     }
 
@@ -795,7 +795,7 @@ mod tests {
                 .take()
                 .ok_or_else(|| ConnectionError::Network {
                     host: "127.0.0.1:830".to_owned(),
-                    message: "session absente".to_owned(),
+                    message: "session missing".to_owned(),
                 })
         }
     }
@@ -912,7 +912,7 @@ mod tests {
 
         assert_eq!(
             report.text(),
-            "- /test-ecarts:params/nom = ancien\n+ /test-ecarts:params/nom = nouveau\n"
+            "- /test-ecarts:params/nom = old\n+ /test-ecarts:params/nom = new\n"
         );
     }
 
@@ -981,9 +981,9 @@ mod tests {
 
         assert_eq!(format_position(&pos1), "premier");
         assert_eq!(format_position(&pos2), "dernier");
-        assert_eq!(format_position(&pos3), "avant [id='1']");
-        assert_eq!(format_position(&pos4), "apres [.='val']");
-        assert_eq!(format_position(&pos5), "avant [k=\"a'b\"]");
+        assert_eq!(format_position(&pos3), "before [id='1']");
+        assert_eq!(format_position(&pos4), "after [.='val']");
+        assert_eq!(format_position(&pos5), "before [k=\"a'b\"]");
     }
 
     // Internal unit test: nos-data contract of comparison between identical schemas only.
@@ -1211,7 +1211,7 @@ mod tests {
 
         let report = verify_drifts(&connector, &eq, Some(&settings), &ctx, &store)
             .await
-            .expect("succès malgré l'échec de fermeture");
+            .expect("success despite close failure");
         assert_eq!(report.state, SyncState::InPhase);
     }
 

@@ -47,7 +47,11 @@ impl TestMeasure {
 
 impl Drop for TestMeasure {
     fn drop(&mut self) {
-        eprintln!("durée mesurée {}: {:?}", self.name, self.start.elapsed());
+        eprintln!(
+            "measured duration {}: {:?}",
+            self.name,
+            self.start.elapsed()
+        );
     }
 }
 
@@ -237,7 +241,7 @@ fn bench_with(count: usize, lines: usize, modifies: usize, bulk_device: bool) ->
     transaction
         .validate(
             "test".to_owned(),
-            "inventaire synthétique".to_owned(),
+            "synthetic inventory".to_owned(),
             Timestamp(1),
         )
         .ok()?;
@@ -249,7 +253,7 @@ fn bench_with(count: usize, lines: usize, modifies: usize, bulk_device: bool) ->
         transaction
             .validate(
                 "test".to_owned(),
-                "copies de référence synthétiques".to_owned(),
+                "synthetic reference copies".to_owned(),
                 Timestamp(2),
             )
             .ok()?;
@@ -317,7 +321,7 @@ async fn verify_all(bench: &Bench) -> Result<nos_devices::fleet::FleetReport, Fl
 async fn fl_startup_ten_thousand_devices_without_connection() {
     let _measure = TestMeasure::new_value("fl_startup_ten_thousand_devices_without_connection");
     let bench_option = bench(10_000);
-    assert!(bench_option.is_some(), "création de l'inventaire");
+    assert!(bench_option.is_some(), "inventory creation");
     let Some(bench) = bench_option else {
         return;
     };
@@ -335,14 +339,14 @@ async fn fl_cost_per_device_bounded() {
     let _measure = TestMeasure::new_value("fl_cost_per_device_bounded");
     let prior = rss_bytes();
     let option_small_bench = bench(1_000);
-    assert!(option_small_bench.is_some(), "création de l'inventaire");
+    assert!(option_small_bench.is_some(), "inventory creation");
     let Some(petit_banc) = option_small_bench else {
         return;
     };
     assert_eq!(petit_banc.fleet.load_inventory().await.ok(), Some(1_000));
     let rss_1000 = rss_bytes();
     let option_large = bench(10_000);
-    assert!(option_large.is_some(), "création du grand inventaire");
+    assert!(option_large.is_some(), "large inventory creation");
     let Some(large) = option_large else {
         return;
     };
@@ -351,7 +355,7 @@ async fn fl_cost_per_device_bounded() {
     if let (Some(_), Some(small), Some(big)) = (prior, rss_1000, rss_10000) {
         assert!((big.saturating_sub(small)) / 9_000 < 2 * 1024);
     } else {
-        assert!(rss_bytes().is_some(), "VmRSS indisponible sous Linux");
+        assert!(rss_bytes().is_some(), "VmRSS unavailable on Linux");
     }
 }
 
@@ -361,7 +365,7 @@ async fn fl_drifts_thousand_devices_unchanged_under_twelve_seconds() {
     let _measure =
         TestMeasure::new_value("fl_drifts_thousand_devices_unchanged_under_twelve_seconds");
     let option_b = bench_with(1_000, 200, 0, false);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -382,12 +386,12 @@ async fn fl_drifts_thousand_devices_unchanged_under_twelve_seconds() {
 async fn fl_linear_growth_five_hundred_then_thousand() {
     let _measure = TestMeasure::new_value("fl_linear_growth_five_hundred_then_thousand");
     let option_small = bench_with(500, 200, 0, false);
-    assert!(option_small.is_some(), "petit inventaire");
+    assert!(option_small.is_some(), "small inventory");
     let Some(small) = option_small else {
         return;
     };
     let option_big = bench_with(1_000, 200, 0, false);
-    assert!(option_big.is_some(), "grand inventaire");
+    assert!(option_big.is_some(), "large inventory");
     let Some(big) = option_big else {
         return;
     };
@@ -414,7 +418,7 @@ async fn fl_linear_growth_five_hundred_then_thousand() {
 async fn fl_drifts_detected_on_ten_percent_modified() {
     let _measure = TestMeasure::new_value("fl_drifts_detected_on_ten_percent_modified");
     let option_b = bench_with(1_000, 200, 100, false);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -433,7 +437,7 @@ async fn fl_sync_twenty_devices_fifty_thousand_lines_overhead_under_ten_percent(
         "fl_sync_twenty_devices_fifty_thousand_lines_overhead_under_ten_percent",
     );
     let option_b = bench(20);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -450,7 +454,7 @@ async fn fl_sync_twenty_devices_fifty_thousand_lines_overhead_under_ten_percent(
 async fn fl_sync_thousand_devices_fifty_thousand_lines_machine() {
     let _measure = TestMeasure::new_value("fl_sync_thousand_devices_fifty_thousand_lines_machine");
     let option_b = bench(1_000);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -470,7 +474,7 @@ async fn fl_budget_memory_never_exceeded_five_hundred_then_two_thousand() {
     let _measure =
         TestMeasure::new_value("fl_budget_memory_never_exceeded_five_hundred_then_two_thousand");
     let option_b = bench(2_000);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -483,7 +487,7 @@ async fn fl_budget_memory_never_exceeded_five_hundred_then_two_thousand() {
 async fn fl_device_too_big_for_budget() {
     let _measure = TestMeasure::new_value("fl_device_too_big_for_budget");
     let option_b = bench_with(51, 20, 0, true);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -504,7 +508,7 @@ async fn fl_device_too_big_for_budget() {
 async fn fl_connections_never_above_budget() {
     let _measure = TestMeasure::new_value("fl_connections_never_above_budget");
     let option_b = bench(300);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -523,7 +527,7 @@ async fn fl_connections_never_above_budget() {
 async fn fl_ten_percent_very_slow_do_not_stop_others() {
     let _measure = TestMeasure::new_value("fl_ten_percent_very_slow_do_not_stop_others");
     let option_b = bench(200);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -539,7 +543,7 @@ async fn fl_ten_percent_very_slow_do_not_stop_others() {
 async fn fl_devices_that_fall_and_return() {
     let _measure = TestMeasure::new_value("fl_devices_that_fall_and_return");
     let option_b = bench(100);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -554,7 +558,7 @@ async fn fl_devices_that_fall_and_return() {
 async fn fl_budget_modified_hot() {
     let _measure = TestMeasure::new_value("fl_budget_modified_hot");
     let option_b = bench(300);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -570,7 +574,7 @@ async fn fl_budget_modified_hot() {
 async fn fl_report_bounded_and_coherent() {
     let _measure = TestMeasure::new_value("fl_report_bounded_and_coherent");
     let option_b = bench(1_500);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -592,7 +596,7 @@ async fn fl_report_bounded_and_coherent() {
 async fn fl_receiver_receives_report_per_device() {
     let _measure = TestMeasure::new_value("fl_receiver_receives_report_per_device");
     let option_b = bench(400);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -609,7 +613,7 @@ async fn fl_receiver_receives_report_per_device() {
 async fn fl_selection_list_prefix_state_all() {
     let _measure = TestMeasure::new_value("fl_selection_list_prefix_state_all");
     let option_b = bench(100);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -644,7 +648,7 @@ async fn fl_selection_list_prefix_state_all() {
 async fn fl_selection_invalid() {
     let _measure = TestMeasure::new_value("fl_selection_invalid");
     let option_b = bench(3);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -652,7 +656,7 @@ async fn fl_selection_invalid() {
     let id_unknown = DeviceId::new("inconnu");
     assert!(
         id_unknown.is_ok(),
-        "le nom synthétique est un identifiant valide"
+        "the synthetic name is a valid identifier"
     );
     let Ok(unknown) = id_unknown else {
         return;
@@ -687,7 +691,7 @@ async fn fl_selection_invalid() {
 async fn fl_cancel_task() {
     let _measure = TestMeasure::new_value("fl_cancel_task");
     let option_b = bench(1_000);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -707,7 +711,7 @@ async fn fl_cancel_task() {
 async fn fl_fair_order_first_come_first_served() {
     let _measure = TestMeasure::new_value("fl_fair_order_first_come_first_served");
     let option_b = bench(200);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -724,7 +728,7 @@ async fn fl_fair_order_first_come_first_served() {
 async fn fl_overhead_rate_formula() {
     let _measure = TestMeasure::new_value("fl_overhead_rate_formula");
     let option_b = bench(1);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -740,7 +744,7 @@ async fn fl_overhead_rate_formula() {
 async fn fl_budget_zero_fleet_occupied() {
     let _measure = TestMeasure::new_value("fl_budget_zero_fleet_occupied");
     let option_b = bench(1);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -761,7 +765,7 @@ async fn fl_budget_zero_fleet_occupied() {
 async fn fl_inventory_too_big() {
     let _measure = TestMeasure::new_value("fl_inventory_too_big");
     let option_b = bench(100_001);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -781,7 +785,7 @@ async fn fl_inventory_too_big() {
 async fn fl_real_simulators_hundred_devices_ssh() {
     let _measure = TestMeasure::new_value("fl_real_simulators_hundred_devices_ssh");
     let option_b = bench(100);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };
@@ -794,7 +798,7 @@ async fn fl_real_simulators_hundred_devices_ssh() {
 async fn fl_drifts_ten_thousand_devices_machine() {
     let _measure = TestMeasure::new_value("fl_drifts_ten_thousand_devices_machine");
     let option_b = bench(10_000);
-    assert!(option_b.is_some(), "création de l'inventaire");
+    assert!(option_b.is_some(), "inventory creation");
     let Some(b) = option_b else {
         return;
     };

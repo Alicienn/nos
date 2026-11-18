@@ -79,7 +79,7 @@ impl<T, E: std::fmt::Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
+            Err(e) => panic!("expected result, got error {e:?}"),
         }
     }
 }
@@ -88,7 +88,7 @@ impl<T> Expected<T> for Option<T> {
     fn expected(self) -> T {
         match self {
             Some(v) => v,
-            None => panic!("valeur attendue, obtenu None"),
+            None => panic!("value expected, got None"),
         }
     }
 }
@@ -257,7 +257,7 @@ fn rejection(a: &mut DataTree, e: &Edition, d: DefaultOperation) -> DataError {
     let prior = a.clone();
     let t = a.size();
     let err = match apply_edition(a, e, d) {
-        Ok(()) => panic!("une erreur était attendue"),
+        Ok(()) => panic!("an error was expected"),
         Err(x) => x,
     };
     assert_eq!(*a, prior);
@@ -377,7 +377,7 @@ fn f06_creation_exists() {
     assert_eq!(err.netconf_label(), "data-exists");
     match err {
         DataError::ExistingData { path } => assert_eq!(path, p(&mtu_of("a"))),
-        other => panic!("DonneesExistantes attendue, obtenu {other:?}"),
+        other => panic!("Expected DonneesExistantes, got {other:?}"),
     }
     assert_eq!(value_of(&a, &mtu_of("a")), u16v(1400));
 }
@@ -428,7 +428,7 @@ fn f09_deletion_absent() {
     assert_eq!(err.netconf_label(), "data-missing");
     match err {
         DataError::MissingData { path } => assert_eq!(path, p(&i("c"))),
-        other => panic!("DonneesManquantes attendue, obtenu {other:?}"),
+        other => panic!("Expected DonneesManquantes, got {other:?}"),
     }
 }
 
@@ -499,7 +499,7 @@ fn f12_child_operation_priority() {
     assert_eq!(err.netconf_label(), "data-missing");
     match err {
         DataError::MissingData { path } => assert_eq!(path, p(&i("b"))),
-        other => panic!("DonneesManquantes attendue, obtenu {other:?}"),
+        other => panic!("Expected DonneesManquantes, got {other:?}"),
     }
     equal(&a, &base);
 }
@@ -523,7 +523,7 @@ fn f13_none_does_not_create_parents() {
     assert_eq!(err.netconf_label(), "data-missing");
     match err {
         DataError::MissingData { path } => assert_eq!(path, p(ROOT)),
-        other => panic!("DonneesManquantes attendue, obtenu {other:?}"),
+        other => panic!("Expected DonneesManquantes, got {other:?}"),
     }
     assert!(empty_a.is_empty());
 }
@@ -688,7 +688,7 @@ fn f19_insert_reference_absent() {
             assert_eq!(path, p(&r(15)));
             assert!(reference.contains("99"));
         }
-        other => panic!("InstanceManquante attendue, obtenu {other:?}"),
+        other => panic!("Expected InstanceManquante, got {other:?}"),
     }
     assert!(a.obtain(&p(&r(15))).is_none());
 }
@@ -723,7 +723,7 @@ fn f20_insert_list_system() {
             assert_eq!(path, p(&i("a")));
             assert_eq!(attribute, "insert");
         }
-        other => panic!("AttributInconnu attendue, obtenu {other:?}"),
+        other => panic!("AttributInconnu expected, got {other:?}"),
     }
     // Leaf-list `ordered-by system` (`labels`).
     let label = format!("{}/etiquettes[.='x']", i("a"));
@@ -754,7 +754,7 @@ fn f20_insert_list_system() {
             assert_eq!(path, p(&label));
             assert_eq!(attribute, "insert");
         }
-        other => panic!("AttributInconnu attendue, obtenu {other:?}"),
+        other => panic!("AttributInconnu expected, got {other:?}"),
     }
 }
 
@@ -778,7 +778,7 @@ fn f21_element_order() {
     assert_eq!(err.netconf_label(), "bad-attribute");
     match err {
         DataError::InstanceMissing { path, .. } => assert_eq!(path, p(&r(2))),
-        other => panic!("InstanceManquante attendue, obtenu {other:?}"),
+        other => panic!("Expected InstanceManquante, got {other:?}"),
     }
     assert_eq!(order(&a, ROOT, "regle"), list(&["1"]));
 }
@@ -904,7 +904,7 @@ fn f26_default_explicit_mode() {
     assert_eq!(err.netconf_label(), "data-missing");
     match err {
         DataError::MissingData { path: c } => assert_eq!(c, p(&path)),
-        other => panic!("DonneesManquantes attendue, obtenu {other:?}"),
+        other => panic!("Expected DonneesManquantes, got {other:?}"),
     }
     assert!(b.obtain(&p(&path)).is_some_and(|v| v.is_default()));
 }
@@ -924,7 +924,7 @@ fn f27_schema_different() {
             assert_eq!(found, e.fingerprint_schema());
             assert_ne!(expected, found);
         }
-        other => panic!("SchemaDifferent attendue, obtenu {other:?}"),
+        other => panic!("SchemaDifferent expected, got {other:?}"),
     }
     // Empty edit of the same schema: nothing changes.
     let prior = a.clone();

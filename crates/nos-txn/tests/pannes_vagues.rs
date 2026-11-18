@@ -13,7 +13,7 @@ mod tests {
         (0..3)
             .map(|i| {
                 DeviceId::new(&format!("reprise-{i}"))
-                    .unwrap_or_else(|e| panic!("identifiant de test invalide: {e}"))
+                    .unwrap_or_else(|e| panic!("invalid test identifier: {e}"))
             })
             .collect()
     }

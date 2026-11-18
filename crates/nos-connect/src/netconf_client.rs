@@ -226,7 +226,7 @@ fn parse_library_identifier(uris: &[String]) -> Result<Option<LibraryIdentifier>
                         if revision.is_some() {
                             return Err(ConnectionError::Schema(
                                 nos_yang::errors::YangError::InvalidLibrary {
-                                    reason: "paramètre 'revision' répété dans yang-library 1.1"
+                                    reason: "parameter 'revision' repeated in yang-library 1.1"
                                         .to_owned(),
                                 },
                             ));
@@ -238,7 +238,7 @@ fn parse_library_identifier(uris: &[String]) -> Result<Option<LibraryIdentifier>
                         if content_id.is_some() {
                             return Err(ConnectionError::Schema(
                                 nos_yang::errors::YangError::InvalidLibrary {
-                                    reason: "paramètre 'content-id' répété dans yang-library 1.1"
+                                    reason: "parameter 'content-id' repeated in yang-library 1.1"
                                         .to_owned(),
                                 },
                             ));
@@ -257,7 +257,7 @@ fn parse_library_identifier(uris: &[String]) -> Result<Option<LibraryIdentifier>
             })),
             _ => Err(ConnectionError::Schema(
                 nos_yang::errors::YangError::InvalidLibrary {
-                    reason: "paramètre obligatoire absent de yang-library 1.1".to_owned(),
+                    reason: "required parameter missing from yang-library 1.1".to_owned(),
                 },
             )),
         }
@@ -272,7 +272,7 @@ fn parse_library_identifier(uris: &[String]) -> Result<Option<LibraryIdentifier>
                         if revision.is_some() {
                             return Err(ConnectionError::Schema(
                                 nos_yang::errors::YangError::InvalidLibrary {
-                                    reason: "paramètre 'revision' répété dans yang-library 1.0"
+                                    reason: "parameter 'revision' repeated in yang-library 1.0"
                                         .to_owned(),
                                 },
                             ));
@@ -285,7 +285,7 @@ fn parse_library_identifier(uris: &[String]) -> Result<Option<LibraryIdentifier>
                             return Err(ConnectionError::Schema(
                                 nos_yang::errors::YangError::InvalidLibrary {
                                     reason:
-                                        "paramètre 'module-set-id' répété dans yang-library 1.0"
+                                        "parameter 'module-set-id' repeated in yang-library 1.0"
                                             .to_owned(),
                                 },
                             ));
@@ -304,7 +304,7 @@ fn parse_library_identifier(uris: &[String]) -> Result<Option<LibraryIdentifier>
             })),
             _ => Err(ConnectionError::Schema(
                 nos_yang::errors::YangError::InvalidLibrary {
-                    reason: "paramètre obligatoire absent de yang-library 1.0".to_owned(),
+                    reason: "mandatory parameter missing from yang-library 1.0".to_owned(),
                 },
             )),
         }
@@ -320,22 +320,22 @@ fn decode_percentage(s: &str) -> Result<String, ConnectionError> {
         if b == b'%' {
             let h1 = chars.next().copied().ok_or_else(|| {
                 ConnectionError::Schema(nos_yang::errors::YangError::InvalidLibrary {
-                    reason: "encodage en pourcentage incomplet".to_owned(),
+                    reason: "incomplete percent-encoding".to_owned(),
                 })
             })?;
             let h2 = chars.next().copied().ok_or_else(|| {
                 ConnectionError::Schema(nos_yang::errors::YangError::InvalidLibrary {
-                    reason: "encodage en pourcentage incomplet".to_owned(),
+                    reason: "incomplete percent-encoding".to_owned(),
                 })
             })?;
             let v1 = char_hex_val(h1).ok_or_else(|| {
                 ConnectionError::Schema(nos_yang::errors::YangError::InvalidLibrary {
-                    reason: "caractère hexadécimal invalide".to_owned(),
+                    reason: "invalid hexadecimal character".to_owned(),
                 })
             })?;
             let v2 = char_hex_val(h2).ok_or_else(|| {
                 ConnectionError::Schema(nos_yang::errors::YangError::InvalidLibrary {
-                    reason: "caractère hexadécimal invalide".to_owned(),
+                    reason: "invalid hexadecimal character".to_owned(),
                 })
             })?;
             bytes.push((v1 << 4) | v2);
@@ -345,7 +345,7 @@ fn decode_percentage(s: &str) -> Result<String, ConnectionError> {
     }
     String::from_utf8(bytes).map_err(|_| {
         ConnectionError::Schema(nos_yang::errors::YangError::InvalidLibrary {
-            reason: "chaîne UTF-8 invalide après décodage de pourcentage".to_owned(),
+            reason: "invalid UTF-8 string after percent-decoding".to_owned(),
         })
     })
 }
@@ -362,12 +362,12 @@ fn char_hex_val(b: u8) -> Option<u8> {
 /// Parses an XML document `<hello>` and returns `(capacités, session_id_optionnel)`.
 fn parse_hello_xml(hello: &[u8]) -> Result<(Vec<String>, Option<u32>), ConnectionError> {
     let text = std::str::from_utf8(hello).map_err(|e| ConnectionError::XmlInvalid {
-        reason: format!("UTF-8 invalide : {e}"),
+        reason: format!("Invalid UTF-8: {e}"),
     })?;
 
     if text.contains("<!DOCTYPE") {
         return Err(ConnectionError::XmlInvalid {
-            reason: "déclaration <!DOCTYPE interdite".to_owned(),
+            reason: "<!DOCTYPE declaration not allowed".to_owned(),
         });
     }
 
@@ -393,7 +393,7 @@ fn parse_hello_xml(hello: &[u8]) -> Result<(Vec<String>, Option<u32>), Connectio
                     if local.as_ref() != "hello" {
                         return Err(ConnectionError::XmlInvalid {
                             reason: format!(
-                                "élément racine attendu 'hello', trouvé '{}'",
+                                "expected root element 'hello', found '{}'",
                                 local.as_ref()
                             ),
                         });
@@ -410,7 +410,7 @@ fn parse_hello_xml(hello: &[u8]) -> Result<(Vec<String>, Option<u32>), Connectio
                     }
                     if !ns_ok {
                         return Err(ConnectionError::XmlInvalid {
-                            reason: "espace de noms NETCONF manquant sur <hello>".to_owned(),
+                            reason: "NETCONF namespace missing on <hello>".to_owned(),
                         });
                     }
                     root_found = true;
@@ -439,7 +439,7 @@ fn parse_hello_xml(hello: &[u8]) -> Result<(Vec<String>, Option<u32>), Connectio
                     let ref_str = format!("&{};", r.as_ref());
                     let s = quick_xml::escape::unescape(&ref_str).map_err(|err| {
                         ConnectionError::XmlInvalid {
-                            reason: format!("entité XML invalide : {err}"),
+                            reason: format!("invalid XML entity: {err}"),
                         }
                     })?;
                     ongoing_text.push_str(&s);
@@ -468,7 +468,7 @@ fn parse_hello_xml(hello: &[u8]) -> Result<(Vec<String>, Option<u32>), Connectio
             Ok(Event::Eof) => break,
             Err(e) => {
                 return Err(ConnectionError::XmlInvalid {
-                    reason: format!("erreur XML : {e}"),
+                    reason: format!("XML error: {e}"),
                 });
             }
             _ => {}
@@ -478,7 +478,7 @@ fn parse_hello_xml(hello: &[u8]) -> Result<(Vec<String>, Option<u32>), Connectio
 
     if !root_found || !a_element_capabilities {
         return Err(ConnectionError::InvalidHello {
-            reason: "élément <capabilities> absent du <hello>".to_owned(),
+            reason: "element <capabilities> missing from <hello>".to_owned(),
         });
     }
 
@@ -643,7 +643,7 @@ impl ClientNetconf {
                 device: dev_name,
                 operation: "hello".to_owned(),
                 source: Box::new(ConnectionError::InvalidHello {
-                    reason: "aucune capacité de base annoncée par le client".to_owned(),
+                    reason: "no base capability announced by the client".to_owned(),
                 }),
             });
         }
@@ -711,7 +711,7 @@ impl ClientNetconf {
                     device: dev_name,
                     operation: "hello".to_owned(),
                     source: Box::new(ConnectionError::InvalidHello {
-                        reason: "session-id manquant ou nul dans le <hello> du serveur".to_owned(),
+                        reason: "session-id missing or null in the server's <hello>".to_owned(),
                     }),
                 });
             }
@@ -1038,7 +1038,7 @@ impl ClientNetconf {
                 device: self.device_name.clone(),
                 operation: "edit-config".to_owned(),
                 source: Box::new(ConnectionError::XmlInvalid {
-                    reason: "charge <config> vide refusée".to_owned(),
+                    reason: "empty <config> payload rejected".to_owned(),
                 }),
             });
         }
@@ -1160,21 +1160,21 @@ impl ClientNetconf {
             return Err(operation_denied_error(
                 &self.device_name,
                 "commit",
-                "le délai de confirmation doit être d'au moins une seconde",
+                "the confirmation timeout must be at least one second",
             ));
         }
         if persist.is_some_and(str::is_empty) {
             return Err(operation_denied_error(
                 &self.device_name,
                 "commit",
-                "le jeton persist ne peut pas être vide",
+                "the persist token cannot be empty",
             ));
         }
         if persist.is_some() && !self.capabilities.announcement(CAP_CONFIRMED_COMMIT) {
             return Err(operation_denied_error(
                 &self.device_name,
                 "commit",
-                "persist exige la capacité confirmed-commit:1.1",
+                "persist requires the confirmed-commit:1.1 capability",
             ));
         }
 
@@ -1215,14 +1215,14 @@ impl ClientNetconf {
             return Err(operation_denied_error(
                 &self.device_name,
                 "commit",
-                "le jeton persist-id ne peut pas être vide",
+                "the persist-id token cannot be empty",
             ));
         }
         if persist_id.is_some() && !self.capabilities.announcement(CAP_CONFIRMED_COMMIT) {
             return Err(operation_denied_error(
                 &self.device_name,
                 "commit",
-                "persist-id exige la capacité confirmed-commit:1.1",
+                "persist-id requires the confirmed-commit:1.1 capability",
             ));
         }
 
@@ -1258,7 +1258,7 @@ impl ClientNetconf {
             return Err(operation_denied_error(
                 &self.device_name,
                 "cancel-commit",
-                "le jeton persist-id ne peut pas être vide",
+                "the persist-id token cannot be empty",
             ));
         }
         let body = match persist_id {
@@ -1300,14 +1300,14 @@ impl ClientNetconf {
             return Err(operation_denied_error(
                 &self.device_name,
                 "commit",
-                "le délai de confirmation doit être d'au moins une seconde",
+                "the confirmation timeout must be at least one second",
             ));
         }
         if persist_id.is_empty() || new_token.is_some_and(str::is_empty) {
             return Err(operation_denied_error(
                 &self.device_name,
                 "commit",
-                "les jetons persist-id et persist éventuel ne peuvent pas être vides",
+                "the persist-id and optional persist tokens cannot be empty",
             ));
         }
 
@@ -1400,7 +1400,7 @@ impl ClientNetconf {
                 device: self.device_name.clone(),
                 operation: "copy-config".to_owned(),
                 source: Box::new(ConnectionError::DeniedOperation {
-                    reason: "source et cible de copy-config identiques".to_owned(),
+                    reason: "copy-config source and target identical".to_owned(),
                 }),
             });
         }
@@ -1429,7 +1429,7 @@ impl ClientNetconf {
                 device: self.device_name.clone(),
                 operation: "delete-config".to_owned(),
                 source: Box::new(ConnectionError::DeniedOperation {
-                    reason: "suppression interdite pour le datastore running".to_owned(),
+                    reason: "deletion forbidden for running datastore".to_owned(),
                 }),
             });
         }
@@ -1545,7 +1545,7 @@ fn parse_rpc_response(
     device_name: &str,
 ) -> Result<RpcResponseAnalysis, ConnectionError> {
     let text = std::str::from_utf8(xml).map_err(|e| ConnectionError::XmlInvalid {
-        reason: format!("UTF-8 invalide dans la réponse : {e}"),
+        reason: format!("Invalid UTF-8 in response: {e}"),
     })?;
 
     if text.contains("<!DOCTYPE") {
@@ -1583,7 +1583,7 @@ fn parse_rpc_response(
             Ok(Event::Eof) => break,
             Err(e) => {
                 return Err(ConnectionError::XmlInvalid {
-                    reason: format!("erreur XML : {e}"),
+                    reason: format!("XML error: {e}"),
                 });
             }
             _ => {}
@@ -1629,7 +1629,7 @@ fn parse_rpc_response(
 /// Parses the `<rpc-error>` elements of a `<rpc-reply>`.
 fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
     let text = std::str::from_utf8(xml).map_err(|e| ConnectionError::XmlInvalid {
-        reason: format!("UTF-8 invalide : {e}"),
+        reason: format!("Invalid UTF-8: {e}"),
     })?;
 
     let mut reader = Reader::from_str(text);
@@ -1743,7 +1743,7 @@ fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
                 if in_rpc_error {
                     let dec = quick_xml::escape::unescape(e.as_ref()).map_err(|err| {
                         ConnectionError::XmlInvalid {
-                            reason: format!("entité XML invalide : {err}"),
+                            reason: format!("invalid XML entity: {err}"),
                         }
                     })?;
                     ongoing_text.push_str(&dec);
@@ -1754,7 +1754,7 @@ fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
                     let ref_str = format!("&{};", r.as_ref());
                     let s = quick_xml::escape::unescape(&ref_str).map_err(|err| {
                         ConnectionError::XmlInvalid {
-                            reason: format!("entité XML invalide : {err}"),
+                            reason: format!("invalid XML entity: {err}"),
                         }
                     })?;
                     ongoing_text.push_str(&s);
@@ -1830,7 +1830,7 @@ fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
             Ok(Event::Eof) => break,
             Err(e) => {
                 return Err(ConnectionError::XmlInvalid {
-                    reason: format!("erreur XML : {e}"),
+                    reason: format!("XML error: {e}"),
                 });
             }
             _ => {}
@@ -1847,7 +1847,7 @@ fn verify_response_ok(response: &[u8], device_name: &str, op: &str) -> Result<()
         device: device_name.to_owned(),
         operation: op.to_owned(),
         source: Box::new(ConnectionError::XmlInvalid {
-            reason: format!("UTF-8 invalide : {e}"),
+            reason: format!("Invalid UTF-8: {e}"),
         }),
     })?;
 
@@ -1884,7 +1884,7 @@ fn verify_response_ok(response: &[u8], device_name: &str, op: &str) -> Result<()
                     device: device_name.to_owned(),
                     operation: op.to_owned(),
                     source: Box::new(ConnectionError::XmlInvalid {
-                        reason: format!("erreur XML : {e}"),
+                        reason: format!("XML error: {e}"),
                     }),
                 });
             }
@@ -1900,7 +1900,7 @@ fn verify_response_ok(response: &[u8], device_name: &str, op: &str) -> Result<()
             device: device_name.to_owned(),
             operation: op.to_owned(),
             source: Box::new(ConnectionError::XmlInvalid {
-                reason: "élément <ok/> manquant dans la réponse".to_owned(),
+                reason: "element <ok/> missing from reply".to_owned(),
             }),
         })
     }
@@ -1913,7 +1913,7 @@ fn extract_rpc_reply_body(
     op: &str,
 ) -> Result<Vec<u8>, ConnectionError> {
     let text = std::str::from_utf8(response).map_err(|e| ConnectionError::XmlInvalid {
-        reason: format!("UTF-8 invalide : {e}"),
+        reason: format!("Invalid UTF-8: {e}"),
     })?;
 
     let p_open = text.find("<rpc-reply");
@@ -1932,7 +1932,7 @@ fn extract_rpc_reply_body(
         device: device_name.to_owned(),
         operation: op.to_owned(),
         source: Box::new(ConnectionError::XmlInvalid {
-            reason: "enveloppe <rpc-reply> introuvable".to_owned(),
+            reason: "<rpc-reply> envelope not found".to_owned(),
         }),
     })
 }
@@ -1944,7 +1944,7 @@ fn extract_schema_text(
     op: &str,
 ) -> Result<String, ConnectionError> {
     let text = std::str::from_utf8(response).map_err(|e| ConnectionError::XmlInvalid {
-        reason: format!("UTF-8 invalide : {e}"),
+        reason: format!("Invalid UTF-8: {e}"),
     })?;
 
     let mut reader = Reader::from_str(text);
@@ -1964,7 +1964,7 @@ fn extract_schema_text(
             Ok(Event::Text(ref e)) if in_data => {
                 let dec = quick_xml::escape::unescape(e.as_ref()).map_err(|err| {
                     ConnectionError::XmlInvalid {
-                        reason: format!("entité XML invalide : {err}"),
+                        reason: format!("invalid XML entity: {err}"),
                     }
                 })?;
                 content.push_str(&dec);
@@ -1973,7 +1973,7 @@ fn extract_schema_text(
                 let ref_str = format!("&{};", r.as_ref());
                 let s = quick_xml::escape::unescape(&ref_str).map_err(|err| {
                     ConnectionError::XmlInvalid {
-                        reason: format!("entité XML invalide : {err}"),
+                        reason: format!("invalid XML entity: {err}"),
                     }
                 })?;
                 content.push_str(&s);
@@ -1990,7 +1990,7 @@ fn extract_schema_text(
                     device: device_name.to_owned(),
                     operation: op.to_owned(),
                     source: Box::new(ConnectionError::XmlInvalid {
-                        reason: format!("erreur XML : {e}"),
+                        reason: format!("XML error: {e}"),
                     }),
                 });
             }
@@ -2004,7 +2004,7 @@ fn extract_schema_text(
             device: device_name.to_owned(),
             operation: op.to_owned(),
             source: Box::new(ConnectionError::XmlInvalid {
-                reason: "élément <data> absent de la réponse get-schema".to_owned(),
+                reason: "element <data> missing from get-schema reply".to_owned(),
             }),
         });
     }
@@ -2019,7 +2019,7 @@ fn extract_data_with_namespaces(
     op: &str,
 ) -> Result<Vec<u8>, ConnectionError> {
     let text = std::str::from_utf8(response).map_err(|e| ConnectionError::XmlInvalid {
-        reason: format!("UTF-8 invalide : {e}"),
+        reason: format!("Invalid UTF-8: {e}"),
     })?;
 
     let mut reader = Reader::from_str(text);
@@ -2106,7 +2106,7 @@ fn extract_data_with_namespaces(
                     device: device_name.to_owned(),
                     operation: op.to_owned(),
                     source: Box::new(ConnectionError::XmlInvalid {
-                        reason: format!("erreur XML : {e}"),
+                        reason: format!("XML error: {e}"),
                     }),
                 });
             }
@@ -2120,7 +2120,7 @@ fn extract_data_with_namespaces(
             device: device_name.to_owned(),
             operation: op.to_owned(),
             source: Box::new(ConnectionError::XmlInvalid {
-                reason: "élément <data> absent de la réponse".to_owned(),
+                reason: "element <data> missing from reply".to_owned(),
             }),
         });
     }
@@ -2176,7 +2176,7 @@ fn inject_namespaces(
             Ok(Event::Eof) => break,
             Err(e) => {
                 return Err(ConnectionError::XmlInvalid {
-                    reason: format!("erreur XML dans le fragment data : {e}"),
+                    reason: format!("XML error in data fragment: {e}"),
                 });
             }
             _ => {}
@@ -2584,7 +2584,7 @@ mod tests {
             "</rpc-reply>"
         );
 
-        let errs_min = extract_rpc_errors(minimal.as_bytes()).expect("analyse minimale");
+        let errs_min = extract_rpc_errors(minimal.as_bytes()).expect("minimal parsing");
         assert_eq!(errs_min.len(), 1);
         assert_eq!(errs_min[0].error_type, RpcErrorType::Transport);
         assert_eq!(errs_min[0].label, RpcLabel::InUse);
@@ -2602,7 +2602,7 @@ mod tests {
             "<error-severity>error</error-severity>",
             "<error-app-tag>mon-app-tag</error-app-tag>",
             "<error-path>/interfaces/interface[name='eth0']</error-path>",
-            "<error-message>valeur hors limites</error-message>",
+            "<error-message>value out of range</error-message>",
             "<error-info>",
             "<bad-element>mtu</bad-element>",
             "<details><min>64</min><max>9000</max></details>",
@@ -2611,7 +2611,7 @@ mod tests {
             "</rpc-reply>"
         );
 
-        let errs_comp = extract_rpc_errors(complete.as_bytes()).expect("analyse complete");
+        let errs_comp = extract_rpc_errors(complete.as_bytes()).expect("complete analysis");
         assert_eq!(errs_comp.len(), 1);
         let e = &errs_comp[0];
         assert_eq!(e.error_type, RpcErrorType::Application);
@@ -2622,7 +2622,7 @@ mod tests {
             e.path.as_deref(),
             Some("/interfaces/interface[name='eth0']")
         );
-        assert_eq!(e.message.as_deref(), Some("valeur hors limites"));
+        assert_eq!(e.message.as_deref(), Some("value out of bounds"));
         assert_eq!(e.info.len(), 2);
         assert_eq!(e.info_text("bad-element"), Some("mtu"));
         assert_eq!(e.info_text("details"), Some("<min>64</min><max>9000</max>"));
@@ -2641,7 +2641,7 @@ mod tests {
             "</hello>"
         );
 
-        let caps = Capabilities::from_hello_xml(hello.as_bytes()).expect("hello valide");
+        let caps = Capabilities::from_hello_xml(hello.as_bytes()).expect("valid hello");
         assert!(caps.base_1_0);
         assert_eq!(caps.announced_modules.len(), 1);
         let uri = &caps.announced_modules[0];
@@ -2652,7 +2652,7 @@ mod tests {
         assert!(uri.contains("deviations=ex-conf-dev"));
         assert!(
             !uri.contains("&amp;"),
-            "les entités &amp; doivent être décodées en &"
+            "the &amp; entities must be decoded into &"
         );
     }
 
@@ -2670,7 +2670,7 @@ mod tests {
             CAP_MONITORING.to_owned(),
             "urn:ietf:params:netconf:capability:yang-library:1.1?revision=2019-01-04&content-id=id1".to_owned(),
         ];
-        let c = Capabilities::from_uris(&uris).expect("uris valides");
+        let c = Capabilities::from_uris(&uris).expect("valid uris");
         assert!(c.base_1_0);
         assert!(c.base_1_1);
         assert!(c.candidate);
@@ -2928,10 +2928,10 @@ mod tests {
 
         // <rpc-error> inside <data> must not count as an RPC error
         let bogus_err = b"<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><data><system><rpc-error><error-message>fake</error-message></rpc-error></system></data></rpc-reply>";
-        let errs = extract_rpc_errors(bogus_err).expect("analyse valide");
+        let errs = extract_rpc_errors(bogus_err).expect("valid parse");
         assert!(
             errs.is_empty(),
-            "un <rpc-error> imbriqué dans <data> ne doit pas compter"
+            "a nested <rpc-error> inside <data> must not count"
         );
     }
 

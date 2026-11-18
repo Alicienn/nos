@@ -119,7 +119,7 @@ impl MasterKey {
         let file = std::env::var(MASTER_KEY_FILE_VARIABLE).ok();
         match (variable, file) {
             (Some(_), Some(_)) => Err(DeviceError::InvalidMasterKey {
-                reason: "deux sources configurées".to_owned(),
+                reason: "two sources configured".to_owned(),
             }),
             (Some(value), None) => Self::from_base64(&value),
             (None, Some(path)) => {
@@ -128,17 +128,17 @@ impl MasterKey {
                     use std::os::unix::fs::PermissionsExt;
                     let meta =
                         std::fs::metadata(&path).map_err(|_| DeviceError::InvalidMasterKey {
-                            reason: "fichier illisible".to_owned(),
+                            reason: "unreadable file".to_owned(),
                         })?;
                     if meta.permissions().mode() & 0o077 != 0 {
                         return Err(DeviceError::InvalidMasterKey {
-                            reason: "fichier lisible par le groupe ou les autres".to_owned(),
+                            reason: "file readable by group or others".to_owned(),
                         });
                     }
                 }
                 let content =
                     std::fs::read_to_string(&path).map_err(|_| DeviceError::InvalidMasterKey {
-                        reason: "fichier illisible".to_owned(),
+                        reason: "unreadable file".to_owned(),
                     })?;
                 Self::from_base64(content.trim())
             }
@@ -162,7 +162,7 @@ impl MasterKey {
     /// ```
     pub fn from_base64(text: &str) -> Result<MasterKey, DeviceError> {
         let invalid = || DeviceError::InvalidMasterKey {
-            reason: "base 64 standard invalide ou longueur différente de 32 octets".to_owned(),
+            reason: "invalid standard base64 or length other than 32 bytes".to_owned(),
         };
         let raw = text.strip_suffix('=').unwrap_or(text);
         if raw.len() != 43
@@ -219,7 +219,7 @@ pub struct EncryptedCredentials {
 
 impl fmt::Debug for EncryptedCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "IdentifiantsChiffres({} octets)", self.bytes.len())
+        write!(f, "IdentifiantsChiffres({} bytes)", self.bytes.len())
     }
 }
 
@@ -319,7 +319,7 @@ pub fn encrypt(
         return Err(DeviceError::InvalidModification {
             device: device.clone(),
             field: "identifiants".to_owned(),
-            reason: "valeurs vides ou dépassant 1 024 octets".to_owned(),
+            reason: "empty values or values exceeding 1,024 bytes".to_owned(),
         });
     }
     let mut plain = Vec::new();
@@ -331,11 +331,11 @@ pub fn encrypt(
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut nonce))
         .map_err(|_| DeviceError::InvalidMasterKey {
-            reason: "générateur aléatoire indisponible".to_owned(),
+            reason: "random generator unavailable".to_owned(),
         })?;
     let cipher =
         Aes256Gcm::new_from_slice(&key._bytes).map_err(|_| DeviceError::InvalidMasterKey {
-            reason: "clé AES invalide".to_owned(),
+            reason: "invalid AES key".to_owned(),
         })?;
     let aad = [
         b"nos-identifiants-v1\0".as_slice(),
@@ -344,7 +344,7 @@ pub fn encrypt(
     .concat();
     let nonce_array =
         Nonce::try_from(nonce.as_slice()).map_err(|_| DeviceError::InvalidMasterKey {
-            reason: "nonce invalide".to_owned(),
+            reason: "invalid nonce".to_owned(),
         })?;
     let digit = cipher
         .encrypt(
@@ -355,7 +355,7 @@ pub fn encrypt(
             },
         )
         .map_err(|_| DeviceError::InvalidMasterKey {
-            reason: "chiffrement impossible".to_owned(),
+            reason: "encryption impossible".to_owned(),
         })?;
     let mut outcome = nonce.to_vec();
     outcome.extend_from_slice(&digit);
@@ -434,12 +434,11 @@ mod tests {
     #[test]
     fn round_trip_and_authentication_per_device() {
         let key = MasterKey::from_bytes([0x5A; KEY_SIZE]);
-        let id = DeviceId::new("routeur-1").unwrap_or_else(|e| panic!("id valide: {e}"));
-        let other = DeviceId::new("routeur-2").unwrap_or_else(|e| panic!("id valide: {e}"));
+        let id = DeviceId::new("routeur-1").unwrap_or_else(|e| panic!("valid id: {e}"));
+        let other = DeviceId::new("routeur-2").unwrap_or_else(|e| panic!("valid id: {e}"));
         let digit = encrypt("admin", "mot-de-passe", &key, &id)
-            .unwrap_or_else(|e| panic!("chiffrement valide: {e}"));
-        let plain =
-            decrypt(&digit, &key, &id).unwrap_or_else(|e| panic!("déchiffrement valide: {e}"));
+            .unwrap_or_else(|e| panic!("valid encryption: {e}"));
+        let plain = decrypt(&digit, &key, &id).unwrap_or_else(|e| panic!("decryption valid: {e}"));
         assert_eq!(plain.user(), "admin");
         assert!(decrypt(&digit, &key, &other).is_err());
     }
@@ -463,9 +462,9 @@ mod tests {
     #[test]
     fn decryption_refuses_empty_fields_and_authenticated_trailing_bytes() {
         let key = MasterKey::from_bytes([0x37; KEY_SIZE]);
-        let id = DeviceId::new("routeur-format").expect("id valide");
+        let id = DeviceId::new("routeur-format").expect("valid id");
         let encrypt_plain = |plain: &[u8]| {
-            let cipher = Aes256Gcm::new_from_slice(&key._bytes).expect("clé AES valide");
+            let cipher = Aes256Gcm::new_from_slice(&key._bytes).expect("valid AES key");
             let nonce = [0x19; NONCE_SIZE];
             let aad = [b"nos-identifiants-v1\0".as_slice(), id.as_str().as_bytes()].concat();
             let digit = cipher
@@ -476,7 +475,7 @@ mod tests {
                         aad: &aad,
                     },
                 )
-                .expect("chiffrement réussi");
+                .expect("encryption succeeded");
             let mut bytes = nonce.to_vec();
             bytes.extend_from_slice(&digit);
             EncryptedCredentials::from_bytes(bytes)
@@ -501,7 +500,7 @@ mod tests {
     fn decryption_refuses_exact_nonce_and_label_length() {
         let digits = EncryptedCredentials::from_bytes(vec![0; NONCE_SIZE + 16]);
         let key = MasterKey::from_bytes([0x61; KEY_SIZE]);
-        let id = DeviceId::new("routeur-limite").expect("id valide");
+        let id = DeviceId::new("routeur-limite").expect("valid id");
 
         assert!(decrypt(&digits, &key, &id).is_err());
     }

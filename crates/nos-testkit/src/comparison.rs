@@ -150,19 +150,13 @@ impl ComparisonRules {
         let mut ignore = Vec::with_capacity(raw_values.ignore.len());
         for rule in raw_values.ignore {
             if let Err(e) = Selector::parse(&rule.path) {
-                return Err(error(format!("chemin « {} » invalide : {e}", rule.path)));
+                return Err(error(format!("invalid path '{}': {e}", rule.path)));
             }
             if rule.reason.trim().is_empty() {
-                return Err(error(format!(
-                    "la règle « {} » n'a pas de raison",
-                    rule.path
-                )));
+                return Err(error(format!("the rule '{}' has no reason", rule.path)));
             }
             if rule.decision.trim().is_empty() {
-                return Err(error(format!(
-                    "la règle « {} » n'a pas de décision",
-                    rule.path
-                )));
+                return Err(error(format!("the rule '{}' has no decision", rule.path)));
             }
             ignore.push(IgnoreRule {
                 path: rule.path,
@@ -172,7 +166,7 @@ impl ComparisonRules {
         }
         for path in &raw_values.ordered_lists {
             if let Err(e) = Selector::parse(path) {
-                return Err(error(format!("liste ordonnée « {path} » invalide : {e}")));
+                return Err(error(format!("ordered list '{path}' invalid: {e}")));
             }
         }
         Ok(ComparisonRules {
@@ -936,7 +930,7 @@ fn file_of(
     if !on {
         return Err(ComparisonError::Write {
             path: sub,
-            reason: format!("nom d'équipement refusé : {device:?}"),
+            reason: format!("device name rejected: {device:?}"),
         });
     }
     create_folder(&sub)?;
@@ -965,7 +959,7 @@ impl Capture {
         if !folder.is_dir() {
             return Err(ComparisonError::Read {
                 path: folder.to_path_buf(),
-                reason: "dossier introuvable ou illisible".to_string(),
+                reason: "folder not found or unreadable".to_string(),
             });
         }
         let mut capture = Capture::default();
@@ -1210,14 +1204,14 @@ fn side_name(side: Side) -> &'static str {
 
 fn line(difference: &Difference) -> String {
     let detail = match &difference.nature {
-        Nature::AbsentInA => "présent dans b seulement".to_string(),
-        Nature::AbsentInB => "présent dans a seulement".to_string(),
+        Nature::AbsentInA => "present in b only".to_string(),
+        Nature::AbsentInB => "present in a only".to_string(),
         Nature::DifferentValue { a, b } => {
-            format!("valeur différente : a = « {a} », b = « {b} »")
+            format!("different value: a = '{a}', b = '{b}'")
         }
-        Nature::DifferentOrder => "ordre différent".to_string(),
+        Nature::DifferentOrder => "different order".to_string(),
         Nature::MessageTooLarge { side, index } => {
-            format!("message en trop côté {} (index {index})", side_name(*side))
+            format!("extra message on {} side (index {index})", side_name(*side))
         }
     };
     format!(
@@ -1287,22 +1281,22 @@ impl ComparisonReport {
     /// ```
     pub fn text(&self) -> String {
         let aspects: Vec<&str> = self.aspects.iter().map(|a| aspect_name(*a)).collect();
-        let mut output = format!("Aspects comparés : {}\n", aspects.join(", "));
+        let mut output = format!("Compared aspects: {}\n", aspects.join(", "));
         if self.differences.is_empty() {
-            output.push_str("Aucune différence.\n");
+            output.push_str("No differences.\n");
         } else {
-            output.push_str(&format!("Différences ({}) :\n", self.differences.len()));
+            output.push_str(&format!("Differences ({}):\n", self.differences.len()));
             for difference in &self.differences {
                 output.push_str(&format!("  {}\n", line(difference)));
             }
         }
         if !self.ignored_entries.is_empty() {
             output.push_str(&format!(
-                "Différences ignorées ({}) :\n",
+                "Ignored differences ({}):\n",
                 self.ignored_entries.len()
             ));
             for (difference, reason) in &self.ignored_entries {
-                output.push_str(&format!("  {} -- raison : {reason}\n", line(difference)));
+                output.push_str(&format!("  {} -- reason : {reason}\n", line(difference)));
             }
         }
         output
@@ -1357,7 +1351,7 @@ impl ComparisonReport {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ComparisonError {
     /// A file or a folder could not be read.
-    #[error("lecture de {path:?} impossible : {reason}")]
+    #[error("reading {path:?} failed: {reason}")]
     Read {
         /// The path concerned.
         path: PathBuf,
@@ -1365,7 +1359,7 @@ pub enum ComparisonError {
         reason: String,
     },
     /// A file or a folder could not be written.
-    #[error("écriture de {path:?} impossible : {reason}")]
+    #[error("cannot write {path:?}: {reason}")]
     Write {
         /// The path concerned.
         path: PathBuf,
@@ -1373,7 +1367,7 @@ pub enum ComparisonError {
         reason: String,
     },
     /// An XML file is invalid.
-    #[error("XML invalide dans {path:?} : {error}")]
+    #[error("Invalid XML in {path:?}: {error}")]
     Xml {
         /// The file concerned.
         path: PathBuf,
@@ -1381,13 +1375,13 @@ pub enum ComparisonError {
         error: XmlError,
     },
     /// The rules are invalid.
-    #[error("règles de comparaison invalides : {message}")]
+    #[error("invalid comparison rules: {message}")]
     Rules {
         /// Description of the problem.
         message: String,
     },
     /// An exchange log is invalid.
-    #[error("journal invalide dans {path:?} : {message}")]
+    #[error("invalid journal in {path:?}: {message}")]
     Log {
         /// The file concerned.
         path: PathBuf,
@@ -1502,7 +1496,7 @@ mod tests {
         let solely = ComparisonRules::from_yaml("ignored_operations: [get]\n").unwrap();
         assert_eq!(solely.ignored_attributes, vec!["message-id".to_string()]);
         for invalid in [
-            "inconnue: 1\n",
+            "unknown: 1\n",
             "ignore:\n  - {path: horloge, reason: r, decision: d}\n",
             "ordered_lists: [\"sans-barre\"]\n",
             "ignore:\n  - {path: /a, reason: \"  \", decision: d}\n",
@@ -1664,7 +1658,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("config").join("faux.xml")).unwrap();
         std::fs::write(folder.join("config").join("sim-1.xml"), "<data/>").unwrap();
-        std::fs::write(folder.join("config").join("notes.txt"), "pas du xml").unwrap();
+        std::fs::write(folder.join("config").join("notes.txt"), "not xml").unwrap();
         let capture = Capture::do_load(&folder).unwrap();
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(
@@ -1695,7 +1689,7 @@ mod tests {
         let rules = ComparisonRules::default();
         let aspects = [Aspect::Exchanges];
         let a = exchanges(vec![msg(Direction::Received, "<rpc><lock/></rpc>")]);
-        let b = exchanges(vec![msg(Direction::Received, "pas du xml <")]);
+        let b = exchanges(vec![msg(Direction::Received, "not xml <")]);
         let r = compare_captures(&a, &b, &rules, &aspects);
         assert_eq!(r.differences.len(), 1, "{:?}", r.differences);
         assert_eq!(r.differences[0].path, "#1");
@@ -1793,14 +1787,14 @@ mod tests {
         };
         assert_eq!(
             report.text(),
-            "Aspects comparés : echanges\nDifférences (2) :\n  [echanges] sim-1 #2 : message en trop côté b (index 1)\n  [echanges] sim-1 /x : ordre différent\n"
+            "Compared aspects: echanges\nDifferences (2):\n  [echanges] sim-1 #2: extra message on side b (index 1)\n  [echanges] sim-1 /x: different order\n"
         );
         let empty = ComparisonReport {
             aspects: Vec::new(),
             differences: Vec::new(),
             ignored_entries: Vec::new(),
         };
-        assert_eq!(empty.text(), "Aspects comparés : \nAucune différence.\n");
+        assert_eq!(empty.text(), "Compared aspects: \nNo differences.\n");
         assert!(empty.to_yaml().contains("identique: true"));
     }
 

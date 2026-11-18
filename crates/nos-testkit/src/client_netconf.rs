@@ -461,7 +461,7 @@ impl SessionNetconf {
         let _ = self.channel.close().await;
         let _ = self
             .handle
-            .disconnect(Disconnect::ByApplication, "fin de session", "fr")
+            .disconnect(Disconnect::ByApplication, "end of session", "fr")
             .await;
         outcome
     }
@@ -486,7 +486,7 @@ impl SessionNetconf {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ClientError {
     /// The TCP or SSH connection failed.
-    #[error("connexion à {host}:{port} impossible : {reason}")]
+    #[error("connection to {host}:{port} impossible: {reason}")]
     Connection {
         /// Target host.
         host: String,
@@ -496,13 +496,13 @@ pub enum ClientError {
         reason: String,
     },
     /// Authentication is denied.
-    #[error("authentification refusée pour l'utilisateur {user}")]
+    #[error("authentication refused for user {user}")]
     Authentication {
         /// User name.
         user: String,
     },
     /// The server host key does not match the expected fingerprint.
-    #[error("clé d'hôte refusée : attendue {expected_value}, reçue {received_entry}")]
+    #[error("host key rejected: expected {expected_value}, received {received_entry}")]
     HostKeyRefused {
         /// Expected fingerprint.
         expected_value: String,
@@ -516,13 +516,13 @@ pub enum ClientError {
         reason: String,
     },
     /// A frame is invalid.
-    #[error("trame invalide : {reason}")]
+    #[error("invalid frame: {reason}")]
     Frame {
         /// Cause.
         reason: String,
     },
     /// The timeout is exceeded.
-    #[error("délai dépassé pendant {operation} ({duration:?})")]
+    #[error("timeout exceeded during {operation} ({duration:?})")]
     Timeout {
         /// What was in progress.
         operation: String,
@@ -530,13 +530,13 @@ pub enum ClientError {
         duration: Duration,
     },
     /// The session was closed by the server.
-    #[error("session fermée")]
+    #[error("session closed")]
     ClosedSession,
     /// A response is not valid XML.
-    #[error("XML invalide : {0}")]
+    #[error("Invalid XML: {0}")]
     Xml(#[from] XmlError),
     /// The `message-id` of the response is not that of the request.
-    #[error("message-id incohérent : attendu {expected}, reçu {received}")]
+    #[error("message-id inconsistent: expected {expected}, received {received}")]
     MessageIdIncoherent {
         /// Identifier sent.
         expected: String,
@@ -623,7 +623,7 @@ impl Decoder {
             .map(|p| p + departure);
         let Some(position) = position else {
             if self.buffer.len() > MESSAGE_SIZE_MAX + END_10.len() {
-                return Err(frame("message trop grand"));
+                return Err(frame("message too large"));
             }
             self.swept = self.buffer.len();
             return Ok(None);
@@ -666,17 +666,17 @@ impl Decoder {
                 }
                 let valid = c.is_ascii_digit() && !(digits == 0 && c == b'0');
                 if !valid || digits >= 10 {
-                    return Err(frame("taille de bloc invalide"));
+                    return Err(frame("invalid block size"));
                 }
                 size = size * 10 + usize::from(c - b'0');
                 digits += 1;
                 cursor += 1;
             }
             if digits == 0 || size > u32::MAX as usize {
-                return Err(frame("taille de bloc invalide"));
+                return Err(frame("invalid block size"));
             }
             if body.len() + size > MESSAGE_SIZE_MAX {
-                return Err(frame("message trop grand"));
+                return Err(frame("message too large"));
             }
             let block_start = cursor + 1;
             let block_end = block_start + size;
@@ -694,7 +694,7 @@ impl Decoder {
         match self.buffer.get(position) {
             None => Ok(None),
             Some(&o) if o == expected => Ok(Some(())),
-            Some(_) => Err(frame("en-tête de bloc invalide")),
+            Some(_) => Err(frame("invalid block header")),
         }
     }
 }
@@ -737,7 +737,7 @@ impl NetconfChannel {
                 Some(ChannelMsg::Data { data }) => self.decoder.add(&data),
                 Some(ChannelMsg::Failure) => {
                     return Err(ClientError::Hello {
-                        reason: "sous-système netconf refusé par le serveur".to_string(),
+                        reason: "netconf subsystem refused by server".to_string(),
                     });
                 }
                 Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
@@ -867,7 +867,7 @@ async fn authenticate(
                 russh::keys::load_secret_key(path, None).map_err(|_| ClientError::Connection {
                     host: parameters.host.clone(),
                     port: parameters.port,
-                    reason: "clé privée illisible".to_string(),
+                    reason: "unreadable private key".to_string(),
                 })?;
             let hash = handle
                 .best_supported_rsa_hash()
@@ -955,7 +955,7 @@ fn read_hello(xml: &str) -> Result<HelloServer, ClientError> {
         reason: e.to_string(),
     })?;
     if hello.name != "hello" || hello.namespace_names.as_deref() != Some(NS_NETCONF_BASE) {
-        return Err(hello_error("le premier message n'est pas un <hello>"));
+        return Err(hello_error("the first message is not a <hello>"));
     }
     let capabilities: Vec<String> = hello
         .child(Some(NS_NETCONF_BASE), "capabilities")
@@ -972,7 +972,7 @@ fn read_hello(xml: &str) -> Result<HelloServer, ClientError> {
         .parse::<u32>()
         .ok()
         .filter(|id| *id > 0)
-        .ok_or_else(|| hello_error("<session-id> invalide"))?;
+        .ok_or_else(|| hello_error("<session-id> invalid"))?;
     Ok(HelloServer {
         session_id,
         capabilities,
@@ -987,7 +987,7 @@ fn choose_version(
     [VersionBase::V1_1, VersionBase::V1_0]
         .into_iter()
         .find(|v| requested_items.contains(v) && capabilities.iter().any(|c| c == v.urn()))
-        .ok_or_else(|| hello_error("aucune version de base commune"))
+        .ok_or_else(|| hello_error("no common base version"))
 }
 
 fn datastore_name(ds: Datastore) -> &'static str {
@@ -1008,7 +1008,7 @@ fn read_response(raw: &str) -> Result<RpcResponse, ClientError> {
     let root = NodeXml::parse(raw)?;
     if root.name != "rpc-reply" {
         return Err(ClientError::Frame {
-            reason: format!("<rpc-reply> attendu, <{}> reçu", root.name),
+            reason: format!("<rpc-reply> expected, <{}> received", root.name),
         });
     }
     let message_id = root

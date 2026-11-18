@@ -300,16 +300,16 @@ impl FromStr for PlanFingerprint {
             reason: reason.to_owned(),
         };
         if text.len() != 64 {
-            return Err(invalid("64 chiffres hexadécimaux sont attendus"));
+            return Err(invalid("64 hexadecimal digits are expected"));
         }
         let mut bytes = [0u8; 32];
         for (i, pair) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let high = (pair[0] as char)
                 .to_digit(16)
-                .ok_or_else(|| invalid("caractère non hexadécimal"))?;
+                .ok_or_else(|| invalid("non-hexadecimal character"))?;
             let low = (pair[1] as char)
                 .to_digit(16)
-                .ok_or_else(|| invalid("caractère non hexadécimal"))?;
+                .ok_or_else(|| invalid("non-hexadecimal character"))?;
             bytes[i] = ((high << 4) | low) as u8;
         }
         Ok(PlanFingerprint(bytes))
@@ -432,7 +432,7 @@ impl Plan {
     /// ```
     pub fn summary(&self) -> String {
         if self.difference.is_empty() {
-            return "aucun changement\n".to_owned();
+            return "no change\n".to_owned();
         }
         let mut changes: Vec<_> = self.difference.changes().iter().collect();
         changes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -505,7 +505,7 @@ impl Plan {
                 .join(", ")
         };
         let mut text = format!(
-            "équipement : {}\nversion de base : {}\nempreinte : {}\nétapes : {}\n\nchangements :\n{}",
+            "device: {}\nbase version: {}\nfingerprint: {}\nsteps: {}\n\nchanges:\n{}",
             self.device,
             self.version_base,
             self.fingerprint,
@@ -514,7 +514,7 @@ impl Plan {
         );
         if !self.load.is_empty() {
             text.push('\n');
-            text.push_str("natif :\n");
+            text.push_str("native:\n");
             // The codec always produces valid UTF-8.
             text.push_str(&String::from_utf8_lossy(&self.load));
             text.push('\n');
@@ -586,13 +586,13 @@ pub fn compute_plan(
     if settings.target != IdDatastore::Candidate && settings.target != IdDatastore::Running {
         return Err(profile_incompatible(
             device,
-            format!("cible {} interdite en J1", settings.target.name()),
+            format!("target {} forbidden in J1", settings.target.name()),
         ));
     }
     if settings.target == IdDatastore::Candidate && !settings.acquire_lock {
         return Err(profile_incompatible(
             device,
-            "candidate exige un verrou en J1".to_owned(),
+            "candidate requires a lock in J1".to_owned(),
         ));
     }
     let mode = settings.defaults_mode;
@@ -797,8 +797,8 @@ fn position_text(position: &Position) -> String {
     match position {
         Position::First => "premier".to_owned(),
         Position::Last => "dernier".to_owned(),
-        Position::Before(predicate) => format!("avant {}", predicate_path(predicate)),
-        Position::After(predicate) => format!("apres {}", predicate_path(predicate)),
+        Position::Before(predicate) => format!("before {}", predicate_path(predicate)),
+        Position::After(predicate) => format!("after {}", predicate_path(predicate)),
     }
 }
 
@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn fingerprint_accepts_uppercase_and_refuses_invalid_formats() {
         let text = "AB".repeat(32);
-        let fingerprint: PlanFingerprint = text.parse().expect("empreinte hexadécimale valide");
+        let fingerprint: PlanFingerprint = text.parse().expect("valid hexadecimal fingerprint");
         assert_eq!(fingerprint.to_string(), "ab".repeat(32));
         assert!(matches!(
             "abc".parse::<PlanFingerprint>(),
@@ -839,7 +839,7 @@ mod tests {
         use nos_data::path::Predicate;
 
         let prior = Position::Before(Predicate::Keys(vec![("id".to_owned(), "a'b".to_owned())]));
-        assert_eq!(position_text(&prior), "avant [id=\"a'b\"]");
+        assert_eq!(position_text(&prior), "before [id=\"a'b\"]");
         assert_eq!(position_text(&Position::First), "premier");
         assert_eq!(position_text(&Position::Last), "dernier");
     }
@@ -857,9 +857,9 @@ mod tests {
         }"#;
         let schema = ContextBuilder::new()
             .add_module_text(yang, FormatSource::Yang)
-            .expect("module YANG valide")
+            .expect("valid YANG module")
             .compile()
-            .expect("schéma YANG valide");
+            .expect("valid YANG schema");
         let schema = Arc::new(schema);
         let schema = Arc::clone(&schema);
         let mut base = DataTree::new(Arc::clone(&schema));
@@ -868,9 +868,8 @@ mod tests {
                 let path = nos_data::path::DataPath::parse(&format!(
                     "/quote-key:entree[k1=\"{k1}\"][k2='{k2}']/{leaf}"
                 ))
-                .expect("chemin de base valide");
-                base.define_text(&path, content)
-                    .expect("valeur de base valide");
+                .expect("valid base path");
+                base.define_text(&path, content).expect("valid base value");
             }
         }
         let mut target = DataTree::new(Arc::clone(&schema));
@@ -879,10 +878,10 @@ mod tests {
                 let path = nos_data::path::DataPath::parse(&format!(
                     "/quote-key:entree[k1=\"{k1}\"][k2='{k2}']/{leaf}"
                 ))
-                .expect("chemin de cible valide");
+                .expect("valid target path");
                 target
                     .define_text(&path, content)
-                    .expect("valeur de cible valide");
+                    .expect("valid target value");
             }
         }
         let settings = EffectiveSettings {
@@ -899,10 +898,10 @@ mod tests {
             tree: base,
             version: CommitNumber(1),
         };
-        let id = DeviceId::new("quote").expect("identifiant valide");
+        let id = DeviceId::new("quote").expect("valid identifier");
         let plan = compute_plan(&id, &stored, &target, &settings)
-            .expect("le plan encode les clés contenant une apostrophe");
-        let xml = std::str::from_utf8(&plan.load).expect("XML UTF-8 valide");
+            .expect("the plan encodes keys containing an apostrophe");
+        let xml = std::str::from_utf8(&plan.load).expect("Valid XML UTF-8");
         assert!(
             xml.contains("yang:key=\"[k1=&quot;a'b&quot;][k2='second']\""),
             "{xml}"
@@ -918,9 +917,9 @@ mod tests {
                     "module affichage { yang-version 1.1; namespace \"urn:test:affichage\"; prefix a; leaf nom { type string; } }",
                     FormatSource::Yang,
                 )
-                .expect("module YANG valide")
+                .expect("valid YANG module")
                 .compile()
-                .expect("schéma YANG valide"),
+                .expect("valid YANG schema"),
         );
         let desired = DataTree::new(Arc::clone(&schema));
         let edition = Edition::new_value(Arc::clone(&schema));
@@ -986,20 +985,20 @@ mod tests {
                 "id".to_owned(),
                 "7".to_owned(),
             )]))),
-            "apres [id='7']"
+            "after [id='7']"
         );
         let schema = ContextBuilder::new()
             .add_module_text(
                 "module presence { yang-version 1.1; namespace \"urn:test:presence\"; prefix p; container marque { presence \"active\"; } }",
                 FormatSource::Yang,
             )
-            .expect("module YANG valide")
+            .expect("valid YANG module")
             .compile()
-            .expect("schéma YANG valide");
+            .expect("valid YANG schema");
         let mut tree = DataTree::new(Arc::new(schema));
-        let path = nos_data::path::DataPath::parse("/presence:marque")
-            .expect("chemin de conteneur valide");
-        tree.create(&path).expect("conteneur presence créé");
+        let path =
+            nos_data::path::DataPath::parse("/presence:marque").expect("valid container path");
+        tree.create(&path).expect("presence container created");
         let mut summary = String::new();
         write_sub_tree_summary(&mut summary, tree.roots()[0], "+");
         assert_eq!(summary, "+ /presence:marque\n");
@@ -1017,15 +1016,14 @@ mod tests {
                     "module resume-suppression { yang-version 1.1; namespace \"urn:test:resume-suppression\"; prefix rs; leaf nom { type string; } }",
                     FormatSource::Yang,
                 )
-                .expect("module YANG valide")
+                .expect("valid YANG module")
                 .compile()
-                .expect("schéma YANG valide"),
+                .expect("valid YANG schema"),
         );
-        let path = nos_data::path::DataPath::parse("/resume-suppression:nom")
-            .expect("chemin de feuille valide");
+        let path =
+            nos_data::path::DataPath::parse("/resume-suppression:nom").expect("valid leaf path");
         let mut base = DataTree::new(Arc::clone(&schema));
-        base.define_text(&path, "ancien")
-            .expect("valeur de base valide");
+        base.define_text(&path, "ancien").expect("valid base value");
         let desired = DataTree::new(Arc::clone(&schema));
         let settings = EffectiveSettings {
             target: IdDatastore::Running,
@@ -1042,13 +1040,13 @@ mod tests {
             version: CommitNumber(2),
         };
         let plan = compute_plan(
-            &DeviceId::new("resume").expect("identifiant valide"),
+            &DeviceId::new("resume").expect("valid identifier"),
             &stored,
             &desired,
             &settings,
         )
-        .expect("calcul du plan valide");
-        assert_eq!(plan.summary(), "- /resume-suppression:nom = ancien\n");
+        .expect("valid plan computation");
+        assert_eq!(plan.summary(), "- /resume-suppression:nom = old\n");
     }
 
     // exigence: BRIEF-SIG-1
@@ -1060,9 +1058,9 @@ mod tests {
                     "module schema-a { yang-version 1.1; namespace \"urn:test:schema-a\"; prefix a; leaf valeur { type string; } }",
                     FormatSource::Yang,
                 )
-                .expect("module YANG A valide")
+                .expect("valid YANG module A")
                 .compile()
-                .expect("schéma A valide"),
+                .expect("schema A valid"),
         );
         let schema_b = Arc::new(
             ContextBuilder::new()
@@ -1070,9 +1068,9 @@ mod tests {
                     "module schema-b { yang-version 1.1; namespace \"urn:test:schema-b\"; prefix b; leaf valeur { type string; } }",
                     FormatSource::Yang,
                 )
-                .expect("module YANG B valide")
+                .expect("valid YANG module B")
                 .compile()
-                .expect("schéma B valide"),
+                .expect("schema B valid"),
         );
         let base_a = DataTree::new(Arc::clone(&schema_a));
         let desired_a = DataTree::new(Arc::clone(&schema_a));
@@ -1086,7 +1084,7 @@ mod tests {
             defaults_mode: DefaultMode::Reduce,
             read_filters: Vec::new(),
         };
-        let id = DeviceId::new("schema").expect("identifiant valide");
+        let id = DeviceId::new("schema").expect("valid identifier");
         let base_stored = ConfigStored {
             fingerprint_schema: schema_a.fingerprint(),
             tree: base_a.clone(),
@@ -1122,9 +1120,9 @@ mod tests {
                     "module resume-ordre { yang-version 1.1; namespace \"urn:test:resume-ordre\"; prefix ro; list regle { key id; ordered-by user; leaf id { type uint32; } leaf action { type string; } } }",
                     FormatSource::Yang,
                 )
-                .expect("module YANG valide")
+                .expect("valid YANG module")
                 .compile()
-                .expect("schéma YANG valide"),
+                .expect("valid YANG schema"),
         );
         let mut base = DataTree::new(Arc::clone(&schema));
         let mut desired = DataTree::new(Arc::clone(&schema));
@@ -1134,16 +1132,16 @@ mod tests {
                     let path = nos_data::path::DataPath::parse(&format!(
                         "/resume-ordre:regle[id='{id}']/{leaf}"
                     ))
-                    .expect("chemin de donnée valide");
-                    tree.define_text(&path, &value).expect("valeur valide");
+                    .expect("valid data path");
+                    tree.define_text(&path, &value).expect("valid value");
                 }
             }
         }
         let entry = nos_data::path::DataPath::parse("/resume-ordre:regle[id='3']")
-            .expect("chemin de liste valide");
+            .expect("valid list path");
         desired
             .place(&entry, Position::First)
-            .expect("déplacement en tête valide");
+            .expect("valid move to head");
         let settings = EffectiveSettings {
             target: IdDatastore::Running,
             acquire_lock: false,
@@ -1159,12 +1157,12 @@ mod tests {
             version: CommitNumber(3),
         };
         let plan = compute_plan(
-            &DeviceId::new("ordre").expect("identifiant valide"),
+            &DeviceId::new("ordre").expect("valid identifier"),
             &stored,
             &desired,
             &settings,
         )
-        .expect("calcul du plan valide");
+        .expect("valid plan computation");
         assert!(plan.summary().contains("> /resume-ordre:regle[id='3'] :"));
     }
 }

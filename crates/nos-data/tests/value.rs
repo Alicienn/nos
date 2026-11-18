@@ -83,7 +83,7 @@ fn ctx() -> Arc<YangContext> {
             "module t-donnees",
         );
         let b = succeeded(b.add_module_text(T_AUG, FormatSource::Yang), "module t-aug");
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -109,11 +109,11 @@ fn refused(path: &str, text: &str) {
             label_app,
             ..
         }) => {
-            assert_eq!(c.to_string(), path, "chemin d'erreur pour {text:?}");
+            assert_eq!(c.to_string(), path, "error path for {text:?}");
             assert_eq!(value, text);
             assert_eq!(label_app, None);
         }
-        other => panic!("« {text} » devait être refusé par ValeurInvalide, obtenu {other:?}"),
+        other => panic!("'{text}' should have been rejected by ValeurInvalide, got {other:?}"),
     }
 }
 
@@ -179,8 +179,8 @@ fn v01_integers_bounds() {
         ),
     ];
     for (path, min, max, sub, on, v_min, v_max) in case {
-        assert_eq!(accepted(path, min), v_min, "{path} borne min");
-        assert_eq!(accepted(path, max), v_max, "{path} borne max");
+        assert_eq!(accepted(path, min), v_min, "{path} min bound");
+        assert_eq!(accepted(path, max), v_max, "{path} max bound");
         assert_eq!(v_min.canonical_form(), min);
         assert_eq!(v_max.canonical_form(), max);
         refused(path, sub);
@@ -294,7 +294,7 @@ fn v06_enumeration() {
 #[test]
 fn v07_bits() {
     let flags = "/t-donnees:racine/interface/drapeaux";
-    let v = accepted(flags, "c a");
+    let v = accepted(flags, "c has");
     assert_eq!(v, DataValue::Bits(chains(&["a", "c"])));
     assert_eq!(v.canonical_form(), "a c");
     let v = accepted(flags, "  b   a ");
@@ -405,12 +405,12 @@ fn v13_instance_identifier() {
     assert_eq!(v.canonical_form(), text);
     match &v {
         DataValue::InstanceIdentifier(c) => assert_eq!(c.to_string(), text),
-        other => panic!("variante inattendue : {other:?}"),
+        other => panic!("unexpected variant: {other:?}"),
     }
     // Missing list key: refusal (by M1 or by the path resolution).
     match read(target, "/t-donnees:racine/interface") {
         Err(DataError::InvalidValue { .. } | DataError::MissingKeys { .. }) => {}
-        other => panic!("une clé manquante devait être refusée, obtenu {other:?}"),
+        other => panic!("a missing key should have been refused, got {other:?}"),
     }
 }
 
@@ -449,7 +449,7 @@ fn v14_equality_and_order() {
     ] {
         match denied.conforms_to(mtu) {
             Err(DataError::InvalidValue { .. }) => {}
-            other => panic!("{denied:?} devait être refusée pour mtu, obtenu {other:?}"),
+            other => panic!("{denied:?} should have been refused for mtu, got {other:?}"),
         }
     }
     let weight = node(&c, WEIGHT);

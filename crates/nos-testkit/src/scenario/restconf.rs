@@ -43,7 +43,7 @@ impl ServerCertVerifier for FingerprintVerifier {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::General(
-                "empreinte de certificat incorrecte".into(),
+                "incorrect certificate fingerprint".into(),
             ))
         }
     }
@@ -54,7 +54,7 @@ impl ServerCertVerifier for FingerprintVerifier {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         let provider = rustls::crypto::CryptoProvider::get_default()
-            .ok_or_else(|| rustls::Error::General("fournisseur cryptographique absent".into()))?;
+            .ok_or_else(|| rustls::Error::General("cryptographic provider missing".into()))?;
         rustls::crypto::verify_tls12_signature(
             msg,
             cert,
@@ -69,7 +69,7 @@ impl ServerCertVerifier for FingerprintVerifier {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         let provider = rustls::crypto::CryptoProvider::get_default()
-            .ok_or_else(|| rustls::Error::General("fournisseur cryptographique absent".into()))?;
+            .ok_or_else(|| rustls::Error::General("cryptographic provider missing".into()))?;
         rustls::crypto::verify_tls13_signature(
             msg,
             cert,
@@ -138,16 +138,16 @@ fn connector(
         let file = engine.read_from_scenario(&path, step)?;
         let mut added_items = 0usize;
         for cert in CertificateDer::pem_slice_iter(file.as_bytes()) {
-            let cert = cert.map_err(|e| execution(step, format!("autorité TLS invalide : {e}")))?;
+            let cert = cert.map_err(|e| execution(step, format!("invalid TLS authority: {e}")))?;
             roots
                 .add(cert)
-                .map_err(|e| execution(step, format!("autorité TLS invalide : {e}")))?;
+                .map_err(|e| execution(step, format!("invalid TLS authority: {e}")))?;
             added_items += 1;
         }
         if added_items == 0 {
             return Err(execution(
                 step,
-                "le fichier d'autorité TLS ne contient aucun certificat",
+                "the TLS authority file contains no certificate",
             ));
         }
     }
@@ -155,7 +155,7 @@ fn connector(
         if target.authority.is_some() {
             return Err(execution(
                 step,
-                "autorité TLS et empreinte ne peuvent pas être combinées",
+                "TLS authority and fingerprint cannot be combined",
             ));
         }
         let pin = engine.resolve(pin, step)?;
@@ -183,10 +183,7 @@ pub(super) async fn request(
     body: &[u8],
 ) -> Result<HttpResponse, Failure> {
     if !request_without_injection(method, path, &headers) {
-        return Err(execution(
-            step,
-            "injection CR/LF interdite dans la requête HTTP",
-        ));
+        return Err(execution(step, "CR/LF injection forbidden in HTTP request"));
     }
     duplicate_special_headers(&mut headers);
     if let Some((_, v)) = headers
@@ -196,7 +193,7 @@ pub(super) async fn request(
     {
         return Err(execution(
             step,
-            "Content-Length fourni ne correspond pas au corps",
+            "Provided Content-Length does not match the body",
         ));
     }
     let timeout = match step.timeout_s.as_ref() {
@@ -204,7 +201,7 @@ pub(super) async fn request(
         None => Duration::from_secs(http_default_timeout()),
     };
     if tokio::time::Instant::now().checked_add(timeout).is_none() {
-        return Err(execution(step, "délai HTTP trop grand pour l'horloge"));
+        return Err(execution(step, "HTTP timeout too large for the clock"));
     }
     tokio::time::timeout(
         timeout,
@@ -214,7 +211,7 @@ pub(super) async fn request(
     .map_err(|_| {
         execution(
             step,
-            format!("délai de requête HTTP de {} s dépassé", timeout.as_secs()),
+            format!("HTTP request timeout of {} s exceeded", timeout.as_secs()),
         )
     })?
 }
@@ -234,16 +231,16 @@ async fn internal_request(
     let target_name = step
         .target
         .as_deref()
-        .ok_or_else(|| execution(step, "cible HTTP absente"))?;
+        .ok_or_else(|| execution(step, "HTTP target missing"))?;
     let target = match engine.scenario.targets.get(target_name) {
         Some(Target::Http(c)) => c,
         Some(_) => {
             return Err(execution(
                 step,
-                format!("cible « {target_name} » : une cible HTTP est requise"),
+                format!("target '{target_name}': an HTTP target is required"),
             ));
         }
-        None => return Err(execution(step, format!("cible « {target_name} » inconnue"))),
+        None => return Err(execution(step, format!("unknown target '{target_name}'"))),
     };
     let host = engine.resolve(&target.host, step)?;
     let port = engine.count_u16(&target.port, step)?;
@@ -261,14 +258,11 @@ async fn internal_request(
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|_| execution(step, "délai de connexion HTTPS dépassé"))?
-    .map_err(|e| execution(step, format!("connexion TLS impossible : {e}")))?;
+    .map_err(|_| execution(step, "HTTPS connection timeout exceeded"))?
+    .map_err(|e| execution(step, format!("TLS connection impossible: {e}")))?;
     add_automatic_headers(&mut headers, &host, port, &user, &password, body.len());
     if !request_without_injection(method, path, &headers) {
-        return Err(execution(
-            step,
-            "injection CR/LF interdite dans la requête HTTP",
-        ));
+        return Err(execution(step, "CR/LF injection forbidden in HTTP request"));
     }
     let mut request = format!("{method} {path} HTTP/1.1\r\n");
     for (k, v) in headers {
@@ -278,28 +272,28 @@ async fn internal_request(
     stream
         .write_all(request.as_bytes())
         .await
-        .map_err(|e| execution(step, format!("envoi HTTP impossible : {e}")))?;
+        .map_err(|e| execution(step, format!("HTTP send failed: {e}")))?;
     stream
         .write_all(body)
         .await
-        .map_err(|e| execution(step, format!("envoi du corps HTTP impossible : {e}")))?;
+        .map_err(|e| execution(step, format!("cannot send HTTP body: {e}")))?;
     let mut raw = Vec::new();
     let mut block = [0u8; 8192];
     loop {
         let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut block))
             .await
-            .map_err(|_| execution(step, "délai de réponse HTTPS dépassé"))?
-            .map_err(|e| execution(step, format!("lecture HTTP impossible : {e}")))?;
+            .map_err(|_| execution(step, "HTTPS response timeout exceeded"))?
+            .map_err(|e| execution(step, format!("HTTP read failed: {e}")))?;
         if n == 0 {
             break;
         }
         if raw.len().saturating_add(n) > MAX_RESPONSE {
-            return Err(execution(step, "réponse HTTP au-delà de 4 Mio"));
+            return Err(execution(step, "HTTP response over 4 MiB"));
         }
         raw.extend_from_slice(&block[..n]);
     }
     parse_response_method(&raw, method)
-        .ok_or_else(|| execution(step, "réponse HTTP/1.1 mal formée ou sans statut"))
+        .ok_or_else(|| execution(step, "malformed HTTP/1.1 response or without status"))
 }
 
 fn request_without_injection(method: &str, path: &str, headers: &[(String, String)]) -> bool {
@@ -471,11 +465,11 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
         body,
     } = &step.action
     else {
-        return Err(execution(step, "action RESTCONF incohérente"));
+        return Err(execution(step, "inconsistent RESTCONF action"));
     };
     let mut uri = engine.resolve(path, step)?;
     if !uri.starts_with('/') {
-        return Err(execution(step, "chemin RESTCONF doit commencer par /"));
+        return Err(execution(step, "RESTCONF path must start with /"));
     }
     if !parameters.is_empty() {
         uri.push(if uri.contains('?') { '&' } else { '?' });
@@ -494,7 +488,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
                 headers.push(("Content-Type".into(), "application/yang-data+json".into()));
             }
             serde_json::to_vec(&resolve_json(v, engine, step)?)
-                .map_err(|e| execution(step, format!("corps JSON invalide : {e}")))?
+                .map_err(|e| execution(step, format!("invalid JSON body: {e}")))?
         }
         Some(HttpBody::Xml(s)) => {
             if !headers
@@ -516,10 +510,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
     {
-        return Err(execution(
-            step,
-            "Content-Type obligatoire pour un corps RESTCONF",
-        ));
+        return Err(execution(step, "Content-Type required for a RESTCONF body"));
     }
     let rep = request(engine, step, &uri, method, headers, &body).await?;
     verify(engine, step, &rep)?;
@@ -540,7 +531,7 @@ pub(super) async fn execute_parallel(
     branches: &[Branch],
 ) -> Result<(), Failure> {
     if repetitions == 0 || repetitions > 1000 || branches.is_empty() || branches.len() > 16 {
-        return Err(execution(step, "limites de l'étape parallele invalides"));
+        return Err(execution(step, "invalid parallel step limits"));
     }
     let engine_ref: &Engine<'_> = engine;
     for repetition in 1..=repetitions {
@@ -560,16 +551,13 @@ pub(super) async fn execute_parallel(
                 } = &branch_step.action
                 else {
                     return Err(waiting(format!(
-                        "branche {} : action parallèle non prise en charge",
+                        "branch {}: parallel action not supported",
                         index + 1
                     )));
                 };
                 let mut uri = engine_ref.resolve(path, &branch_step)?;
                 if !uri.starts_with('/') {
-                    return Err(waiting(format!(
-                        "branche {} : chemin HTTP invalide",
-                        index + 1
-                    )));
+                    return Err(waiting(format!("branch {}: invalid HTTP path", index + 1)));
                 }
                 if !parameters.is_empty() {
                     uri.push(if uri.contains('?') { '&' } else { '?' });
@@ -593,7 +581,7 @@ pub(super) async fn execute_parallel(
                                 .push(("Content-Type".into(), "application/yang-data+json".into()));
                         }
                         serde_json::to_vec(&resolve_json(v, engine_ref, &branch_step)?)
-                            .map_err(|_| waiting("corps JSON de branche invalide"))?
+                            .map_err(|_| waiting("invalid branch JSON body"))?
                     }
                     Some(HttpBody::Xml(v)) => {
                         if !headers
@@ -631,7 +619,7 @@ fn prepare_branch_step(
 ) -> Step {
     Step {
         name: format!(
-            "{} branche {number_value} répétition {repetition}",
+            "{} branch {number_value} repetition {repetition}",
             step.name
         ),
         target: Some(branch.target.clone()),
@@ -648,7 +636,7 @@ fn prepare_branch_step(
 fn failure_branch(failure: Failure, branch: usize, repetition: u32) -> Failure {
     match failure {
         Failure::Waiting(reason) => waiting(format!(
-            "branche {branch}, repetition {repetition} (répétition) : {reason}"
+            "branch {branch}, repetition {repetition} (repeat): {reason}"
         )),
         fatal @ Failure::Fatal(_) => fatal,
     }
@@ -676,7 +664,7 @@ async fn join_all(jobs: Vec<Work<'_>>) -> Vec<Result<(), Failure>> {
     .await;
     results
         .into_iter()
-        .map(|r| r.unwrap_or_else(|| Err(waiting("branche parallèle non terminée"))))
+        .map(|r| r.unwrap_or_else(|| Err(waiting("unfinished parallel branch"))))
         .collect()
 }
 
@@ -706,7 +694,7 @@ fn json_contains(observe: &serde_json::Value, expected: &serde_json::Value) -> b
 
 pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Result<(), Failure> {
     if !status_valid(step.expected.as_ref(), rep.status) {
-        return Err(waiting(format!("statut HTTP en échec : {}", rep.status)));
+        return Err(waiting(format!("HTTP status failed: {}", rep.status)));
     }
     let Some(a) = &step.expected else {
         return Ok(());
@@ -715,13 +703,13 @@ pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Re
         && rep.status != s
     {
         return Err(waiting(format!(
-            "attendu statut HTTP {s}, obtenu {}",
+            "expected HTTP status {s}, got {}",
             rep.status
         )));
     }
     if !a.status_among.is_empty() && !a.status_among.contains(&rep.status) {
         return Err(waiting(format!(
-            "statut HTTP {} absent de statut_parmi",
+            "HTTP status {} missing from statut_parmi",
             rep.status
         )));
     }
@@ -731,43 +719,41 @@ pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Re
             .iter()
             .any(|(n, x)| n.eq_ignore_ascii_case(k) && x.contains(v))
         {
-            return Err(waiting(format!("en-tête HTTP {k} absent ou différent")));
+            return Err(waiting(format!("HTTP header {k} missing or different")));
         }
     }
     if step_method(step).is_some_and(|m| m.eq_ignore_ascii_case("HEAD")) || rep.status == 304 {
         return Ok(());
     }
     if a.empty_body && !rep.body.is_empty() {
-        return Err(waiting(
-            "corps HTTP non vide alors que corps_vide est attendu",
-        ));
+        return Err(waiting("HTTP body not empty while corps_vide is expected"));
     }
     if let Some(exp) = &a.json_body_contains {
         let observation: serde_json::Value =
-            serde_json::from_slice(&rep.body).map_err(|_| waiting("corps HTTP non JSON"))?;
+            serde_json::from_slice(&rep.body).map_err(|_| waiting("non-JSON HTTP body"))?;
         if !json_contains(&observation, exp) {
-            return Err(waiting("corps JSON ne contient pas la structure attendue"));
+            return Err(waiting("JSON body does not contain the expected structure"));
         }
     }
     if let Some(path) = &a.json_body_equal {
         let (txt, _) = engine.read_file(path, step)?;
         let exp: serde_json::Value = serde_json::from_str(&txt)
-            .map_err(|e| execution(step, format!("fichier JSON attendu invalide : {e}")))?;
+            .map_err(|e| execution(step, format!("invalid expected JSON file: {e}")))?;
         let observation: serde_json::Value =
-            serde_json::from_slice(&rep.body).map_err(|_| waiting("corps HTTP non JSON"))?;
+            serde_json::from_slice(&rep.body).map_err(|_| waiting("non-JSON HTTP body"))?;
         if observation != exp {
-            return Err(waiting("corps JSON différent du file attendu"));
+            return Err(waiting("JSON body differs from the expected file"));
         }
     }
     if let Some(source) = &a.equal_xml {
         let (expected, _) = engine.load_xml(source, step)?;
         let observed = String::from_utf8_lossy(&rep.body);
         let x = crate::sim_store::NodeXml::parse(&expected)
-            .map_err(|e| execution(step, format!("XML attendu invalide : {e}")))?;
+            .map_err(|e| execution(step, format!("Invalid expected XML: {e}")))?;
         let y = crate::sim_store::NodeXml::parse(&observed)
-            .map_err(|e| waiting(format!("corps HTTP non XML : {e}")))?;
+            .map_err(|e| waiting(format!("non-XML HTTP body: {e}")))?;
         if x.serialize() != y.serialize() {
-            return Err(waiting("corps XML différent de l'attendu"));
+            return Err(waiting("XML body differs from expected"));
         }
     }
     Ok(())
@@ -909,7 +895,7 @@ mod tests {
         ));
         let waiting = super::failure_branch(Failure::Waiting("échec".into()), 2, 3);
         assert!(
-            matches!(waiting, Failure::Waiting(ref reason) if reason.contains("branche 2, repetition 3"))
+            matches!(waiting, Failure::Waiting(ref reason) if reason.contains("branch 2, repetition 3"))
         );
     }
     // exigence: BRIEF-TEST-4
@@ -950,7 +936,7 @@ mod tests {
         let scenario = super::super::Scenario::parse(
             "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
-        ).expect("scénario de test valide");
+        ).expect("valid test scenario");
         let options = super::super::OptionsExecution {
             folder_captures: std::path::PathBuf::from("target/captures"),
             environment: std::collections::BTreeMap::from([("ID".into(), "node 7".into())]),
@@ -962,11 +948,11 @@ mod tests {
         params.insert("key".into(), "${ID}".into());
         assert_eq!(
             super::resolve_parameters(&params, &engine, step)
-                .unwrap_or_else(|_| panic!("paramètres résolus")),
+                .unwrap_or_else(|_| panic!("resolved parameters")),
             ["key=node%207"]
         );
         let json = super::resolve_json(&serde_json::json!({"${ID}":"${ID}"}), &engine, step)
-            .unwrap_or_else(|_| panic!("corps résolu"));
+            .unwrap_or_else(|_| panic!("resolved body"));
         assert_eq!(json, serde_json::json!({"node 7":"node 7"}));
     }
     // exigence: BRIEF-TEST-7
@@ -1059,7 +1045,7 @@ mod tests {
         let engine_scenario = super::super::Scenario::parse(
             "version: 1\nname: t\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: wait, wait: {seconds: 1}}]\n",
             std::path::Path::new(".")
-        ).unwrap_or_else(|e| panic!("scénario de test valide: {e}"));
+        ).unwrap_or_else(|e| panic!("valid test scenario: {e}"));
         let options = super::super::OptionsExecution {
             folder_captures: std::path::PathBuf::from("target/captures"),
             environment: Default::default(),
@@ -1180,7 +1166,7 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(super::json_contains(&observe, &expected));
         println!(
-            "comparaison 2 097 151 scalaires (~4 Mio JSON par tableau): {:?}",
+            "comparison of 2 097 151 scalars (~4 MiB JSON per array): {:?}",
             start.elapsed()
         );
     }

@@ -96,7 +96,7 @@ struct Folder(PathBuf);
 impl Folder {
     fn new() -> Folder {
         let path = std::env::temp_dir().join(random("nos-wp215t-inv-"));
-        ok(std::fs::create_dir_all(&path), "création du dossier");
+        ok(std::fs::create_dir_all(&path), "folder creation");
         Folder(path)
     }
 
@@ -116,7 +116,7 @@ fn profiles() -> Vec<String> {
 }
 
 fn id(name: &str) -> DeviceId {
-    ok(device_name(name), "nom d'équipement")
+    ok(device_name(name), "device name")
 }
 
 fn timestamp(n: u64) -> Timestamp {
@@ -136,7 +136,7 @@ fn device(name: &str) -> Device {
             },
             FINGERPRINT,
         ),
-        "construction de l'équipement",
+        "device construction",
     )
 }
 
@@ -157,7 +157,7 @@ fn read(inventory: &Inventory<'_>, name: &str) -> Device {
 }
 
 fn record(store: &Store, name: &str) -> Vec<u8> {
-    present(ok(store.read_record(&id(name)), "lire la fiche"), name)
+    present(ok(store.read_record(&id(name)), "read the record"), name)
 }
 
 fn schema() -> Arc<YangContext> {
@@ -165,7 +165,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 /// Writes a node config for `eq` directly into the store; returns the commit number.
@@ -173,7 +173,7 @@ fn write_config(store: &Store, schema: &Arc<YangContext>, eq: &DeviceId) -> Comm
     let empty = DataTree::new(Arc::clone(schema));
     let mut full = DataTree::new(Arc::clone(schema));
     let path = ok(DataPath::parse("/nos-wp215t:conf/nom"), "chemin");
-    ok(full.define_text(&path, "a"), "définir le nom");
+    ok(full.define_text(&path, "a"), "set the name");
     let difference = ok(diff(&empty, &full), "différence");
     ok(
         store.validate_commit(NewCommit {
@@ -261,9 +261,9 @@ fn inv_duplicate_name() {
     second.host = "192.0.2.99".to_owned();
     match inventory.add(second, &profiles(), "alice", timestamp(2)) {
         Err(DeviceError::Duplicate { id: duplicate }) => assert_eq!(duplicate.as_str(), "r1"),
-        other => panic!("Doublon attendue, reçu {other:?}"),
+        other => panic!("Expected Doublon, got {other:?}"),
     }
-    assert_eq!(read(&inventory, "r1"), first, "le premier est inchangé");
+    assert_eq!(read(&inventory, "r1"), first, "the first is unchanged");
     assert_eq!(ok(store.last_commit(), "dernier"), last);
 }
 
@@ -280,9 +280,13 @@ fn inv_unknown_profile() {
             known_items,
         }) => {
             assert_eq!(profile, "inexistant");
-            assert_eq!(known_items, profiles(), "l'erreur liste les profils connus");
+            assert_eq!(
+                known_items,
+                profiles(),
+                "the error lists the known profiles"
+            );
         }
-        other => panic!("ProfilInconnu attendue, reçu {other:?}"),
+        other => panic!("Expected ProfilInconnu, got {other:?}"),
     }
     assert!(ok(inventory.list_entries(), "lister").is_empty());
     assert_eq!(ok(store.last_commit(), "dernier"), None);
@@ -295,7 +299,7 @@ fn inv_unknown_profile() {
             "alice",
             timestamp(2),
         ),
-        "ajout correct",
+        "correct addition",
     );
     assert_eq!(ok(inventory.list_entries(), "lister").len(), 1);
 }
@@ -330,11 +334,7 @@ fn inv_modify_address_history() {
         ),
         "modifier",
     );
-    assert_eq!(
-        number_value,
-        Some(CommitNumber(3)),
-        "un seul commit de plus"
-    );
+    assert_eq!(number_value, Some(CommitNumber(3)), "one more commit only");
     assert_eq!(ok(store.last_commit(), "dernier"), Some(CommitNumber(3)));
     let reread = read(&inventory, "r1");
     assert_eq!(reread.host, "192.0.2.99");
@@ -348,17 +348,13 @@ fn inv_modify_address_history() {
         ..LogFilter::default()
     };
     let log = ok(store.log(&filter), "journal");
-    assert_eq!(log.len(), 2, "ajout puis modification de r1");
-    assert_eq!(
-        log[0].number_value,
-        CommitNumber(3),
-        "le plus récent d'abord"
-    );
-    assert_eq!(log[0].message, "inventaire : modification de r1");
+    assert_eq!(log.len(), 2, "addition then modification of r1");
+    assert_eq!(log[0].number_value, CommitNumber(3), "most recent first");
+    assert_eq!(log[0].message, "inventory: modifying r1");
     assert_eq!(log[0].author, "alice");
     assert_eq!(log[0].timestamp, timestamp(10));
     assert_eq!(log[0].devices, vec![id("r1")]);
-    assert_eq!(log[1].message, "inventaire : ajout de r1");
+    assert_eq!(log[1].message, "inventory: adding r1");
 }
 
 // exigence: BRIEF-SIG-3
@@ -405,10 +401,10 @@ fn inv_modify_unknown_device() {
             Err(DeviceError::UnknownDevice { id: unknown }) => {
                 assert_eq!(unknown.as_str(), "r9");
             }
-            other => panic!("EquipementInconnu attendue, reçu {other:?}"),
+            other => panic!("Expected EquipementInconnu, got {other:?}"),
         }
     }
-    assert_eq!(ok(store.last_commit(), "dernier"), prior, "rien d'écrit");
+    assert_eq!(ok(store.last_commit(), "dernier"), prior, "nothing written");
     assert!(ok(inventory.obtain(&id("r9")), "obtenir").is_none());
 }
 
@@ -426,13 +422,13 @@ fn inv_modify_invalid_field_writes_nothing() {
 
     let case: Vec<(&str, &str, DeviceModification)> = vec![
         ("port", "port 0", modify_port(0)),
-        ("hote", "hôte vide", modify_host("")),
-        ("hote", "hôte avec espace", modify_host("a b")),
-        ("hote", "hôte avec /", modify_host("a/b")),
-        ("hote", "hôte de 256 octets", modify_host(&"h".repeat(256))),
+        ("hote", "empty host", modify_host("")),
+        ("hote", "host with space", modify_host("a b")),
+        ("hote", "host with /", modify_host("a/b")),
+        ("hote", "256-byte host", modify_host(&"h".repeat(256))),
         (
             "empreinte_hote",
-            "empreinte vide",
+            "empty fingerprint",
             DeviceModification {
                 fingerprint_host: Some(String::new()),
                 ..DeviceModification::default()
@@ -440,7 +436,7 @@ fn inv_modify_invalid_field_writes_nothing() {
         ),
         (
             "identifiants",
-            "nom de variable vide",
+            "empty variable name",
             DeviceModification {
                 identifiers: Some(CredentialsSource::Environment {
                     user: String::new(),
@@ -451,7 +447,7 @@ fn inv_modify_invalid_field_writes_nothing() {
         ),
         (
             "identifiants",
-            "chiffré vide",
+            "empty ciphertext",
             DeviceModification {
                 identifiers: Some(CredentialsSource::Digits(EncryptedCredentials::from_bytes(
                     Vec::new(),
@@ -466,17 +462,17 @@ fn inv_modify_invalid_field_writes_nothing() {
                 assert_eq!(device, id("r1"), "{name}");
                 assert_eq!(field, champ_attendu, "{name}");
             }
-            other => panic!("{name} : ModificationInvalide attendue, reçu {other:?}"),
+            other => panic!("{name} : ModificationInvalide expected, got {other:?}"),
         }
         assert_eq!(
             ok(store.last_commit(), "dernier"),
             prior,
-            "{name} : rien d'écrit"
+            "{name} : nothing written"
         );
         assert_eq!(
             record(&store, "r1"),
             record_before,
-            "{name} : fiche intacte"
+            "{name} : record intact"
         );
     }
     // an invalid field takes precedence over an unknown profile (order of the contract's checks)
@@ -528,7 +524,7 @@ fn inv_modify_unknown_profile() {
             assert_eq!(profile, "inexistant");
             assert_eq!(known_items, profiles());
         }
-        other => panic!("ProfilInconnu attendue, reçu {other:?}"),
+        other => panic!("Expected ProfilInconnu, got {other:?}"),
     }
     assert_eq!(ok(store.last_commit(), "dernier"), prior);
     assert_eq!(record(&store, "r1"), record_before);
@@ -540,7 +536,7 @@ fn inv_modify_unknown_profile() {
     assert!(
         ok(
             inventory.modify(&id("r1"), m, &profiles(), "alice", timestamp(3)),
-            "profil connu"
+            "known profile"
         )
         .is_some()
     );
@@ -576,14 +572,14 @@ fn inv_modify_without_change_no_commit() {
     ] {
         let outcome = ok(
             inventory.modify(&id("r1"), m, &profiles(), "alice", timestamp(2)),
-            "modifier sans effet",
+            "modify has no effect",
         );
         assert_eq!(outcome, None);
-        assert_eq!(ok(store.last_commit(), "dernier"), last, "aucun commit");
+        assert_eq!(ok(store.last_commit(), "dernier"), last, "no commit");
         assert_eq!(
             record(&store, "r1"),
             record_before,
-            "fiche identique octet pour octet"
+            "record identical byte for byte"
         );
     }
 }
@@ -622,7 +618,7 @@ fn inv_modify_keeps_capabilities_and_credentials() {
     let after_credentials = read(&inventory, "r1");
     assert_eq!(
         after_credentials.capabilities, capabilities,
-        "capacités conservées"
+        "capabilities kept"
     );
     assert_eq!(
         after_credentials.identifiers,
@@ -648,10 +644,10 @@ fn inv_modify_keeps_capabilities_and_credentials() {
             assert_eq!(
                 reread_all.bytes(),
                 c.bytes(),
-                "chiffré identique (pas rechiffré)"
+                "identical ciphertext (not re-encrypted)"
             );
         }
-        other => panic!("identifiants chiffrés attendus, reçu {other}"),
+        other => panic!("encrypted credentials expected, received {other}"),
     }
     // and conversely, replacing the credentials keeps the capabilities and the port
     let m = DeviceModification {
@@ -693,7 +689,7 @@ fn inv_remove_readable_config_in_past_versions() {
     let version = write_config(&store, &schema, &r1);
     let prior = present(
         ok(store.read_config(&r1, &schema), "config"),
-        "config avant",
+        "config before",
     );
     assert_eq!(prior.version, version);
 
@@ -702,8 +698,8 @@ fn inv_remove_readable_config_in_past_versions() {
     assert!(ok(store.read_config(&r1, &schema), "config").is_none());
     assert!(ok(inventory.obtain(&r1), "obtenir").is_none());
     let past = present(
-        ok(store.read_version(&r1, version, &schema), "version passée"),
-        "version d'avant le retrait",
+        ok(store.read_version(&r1, version, &schema), "version passed"),
+        "version from before the removal",
     );
     assert_eq!(past.size(), prior.tree.size());
     assert!(past.size() > 0);
@@ -757,7 +753,7 @@ fn inv_identical_reopening() {
     assert_eq!(after, prior.0);
     assert_eq!(after.len(), 2);
     assert!(matches!(after[0].identifiers, CredentialsSource::Digits(_)));
-    assert_eq!(record(&store, "r1"), prior.1, "chiffré identique");
+    assert_eq!(record(&store, "r1"), prior.1, "identical ciphertext");
     assert_eq!(ok(store.last_commit(), "dernier"), prior.2);
 }
 
@@ -785,7 +781,7 @@ fn inv_thousand_devices() {
     let list = ok(inventory.list_entries(), "lister");
     assert_eq!(list.len(), 1000);
     for (i, e) in list.iter().enumerate() {
-        assert_eq!(e.id.as_str(), format!("r{i:04}"), "ordre trié");
+        assert_eq!(e.id.as_str(), format!("r{i:04}"), "sorted order");
     }
     let start = Instant::now();
     for i in 0..1000 {
@@ -794,7 +790,7 @@ fn inv_thousand_devices() {
     }
     assert!(
         start.elapsed() < Duration::from_secs(5),
-        "1 000 lectures en {:?}",
+        "1 000 reads in {:?}",
         start.elapsed()
     );
 }
@@ -840,12 +836,12 @@ fn inv_concurrent_modifications_without_loss() {
             });
             (ta.join(), tb.join())
         });
-        let a = ok(ok(a, "fil A"), "modification de l'hôte");
-        let b = ok(ok(b, "fil B"), "modification du port");
-        assert!(a.is_some() && b.is_some(), "tour {k} : deux commits");
+        let a = ok(ok(a, "thread A"), "host modification");
+        let b = ok(ok(b, "thread B"), "port modification");
+        assert!(a.is_some() && b.is_some(), "turn {k}: two commits");
         let reread = read(&inventory, "r1");
-        assert_eq!(reread.host, host, "tour {k} : hôte perdu");
-        assert_eq!(reread.port, port, "tour {k} : port perdu");
+        assert_eq!(reread.host, host, "turn {k}: host lost");
+        assert_eq!(reread.port, port, "turn {k}: port lost");
     }
     // 1 addition + 2 modifications per round
     assert_eq!(
@@ -879,11 +875,11 @@ fn inv_record_encrypted_round_trip() {
     let e = device_encrypted("r1", c.clone()).with_capabilities(vec!["urn:a".to_owned()]);
     let bytes = encode_record(&e);
     assert_eq!(ok(decode_record(&e.id, &bytes), "décoder"), e);
-    assert_eq!(encode_record(&e), bytes, "encodage déterministe");
+    assert_eq!(encode_record(&e), bytes, "deterministic encoding");
     for secret in [&user, &password] {
         assert!(
             !bytes.windows(secret.len()).any(|f| f == secret.as_bytes()),
-            "secret en clair dans la fiche"
+            "plaintext secret in the record"
         );
     }
     // format: magic, version 1, name, host, port, profile, tag 2, u32 LE length, ciphertext, fingerprint,
@@ -942,11 +938,11 @@ fn inv_record_unknown_tag_refused() {
     };
     assert!(
         decode_record(&r1, &bytes).is_ok(),
-        "la fiche de départ est valide"
+        "the starting record is valid"
     );
 
     let tag = tag_position(&e);
-    assert_eq!(bytes[tag], 2, "tag des identifiants chiffrés");
+    assert_eq!(bytes[tag], 2, "encrypted credentials tag");
     for other in [0u8, 3, 9, 255] {
         let mut m = bytes.clone();
         m[tag] = other;
@@ -954,16 +950,16 @@ fn inv_record_unknown_tag_refused() {
     }
     // truncated at each length (in the middle of the ciphertext too)
     for cut in 0..bytes.len() {
-        assert!(refused(&bytes[..cut]), "tronquée à {cut} octets");
+        assert!(refused(&bytes[..cut]), "truncated to {cut} bytes");
     }
     // extra bytes
     let mut too_much = bytes.clone();
     too_much.push(0);
-    assert!(refused(&too_much), "octet en trop");
+    assert!(refused(&too_much), "extra byte");
     // announced ciphertext length excessive
     let mut huge = bytes.clone();
     huge[tag + 1..tag + 5].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(refused(&huge), "longueur démesurée");
+    assert!(refused(&huge), "excessive length");
     // announced length smaller than the ciphertext: the remaining bytes no longer form a record
     let mut short_entry = bytes.clone();
     let is_true = u32::from_le_bytes([
@@ -973,7 +969,7 @@ fn inv_record_unknown_tag_refused() {
         bytes[tag + 4],
     ]);
     short_entry[tag + 1..tag + 5].copy_from_slice(&(is_true - 1).to_le_bytes());
-    assert!(refused(&short_entry), "longueur trop courte");
+    assert!(refused(&short_entry), "length too short");
 }
 
 // exigence: BRIEF-SEC-2
@@ -986,24 +982,24 @@ fn inv_target_ssh_encrypted_without_key() {
 
     match Inventory::ssh_target(&e) {
         Err(DeviceError::AbsentMasterKey { device, .. }) => {
-            assert_eq!(device, Some(id("r1")), "nomme l'équipement");
+            assert_eq!(device, Some(id("r1")), "names the device");
         }
-        other => panic!("CleMaitresseAbsente attendue, reçu {other:?}"),
+        other => panic!("CleMaitresseAbsente expected, received {other:?}"),
     }
-    let target = ok(Inventory::ssh_target_with(&e, &key), "cible avec la clé");
+    let target = ok(Inventory::ssh_target_with(&e, &key), "target with the key");
     assert_eq!(target.host, "192.0.2.10");
     assert_eq!(target.port, 2022);
     assert_eq!(target.user, user);
     match &target.authentication {
         Authentication::Password(secret) => assert_eq!(secret.expose(), password),
-        other => panic!("mot de passe attendu, reçu {other:?}"),
+        other => panic!("expected password, received {other:?}"),
     }
     match &target.verification {
         HostVerification::Fingerprint(f) => assert_eq!(f, FINGERPRINT),
-        other => panic!("empreinte attendue, reçu {other:?}"),
+        other => panic!("expected fingerprint, got {other:?}"),
     }
     let debug = format!("{target:?}");
-    assert!(!debug.contains(&password), "Debug de la cible : {debug}");
+    assert!(!debug.contains(&password), "Target debug: {debug}");
     // another key does not decrypt
     assert!(matches!(
         Inventory::ssh_target_with(&e, &self::key()),

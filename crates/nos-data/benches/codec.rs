@@ -32,7 +32,7 @@ fn tree() -> DataTree {
     let mut a = DataTree::new(schema);
     for i in 0..25_000u32 {
         let c = DataPath::parse(&format!("/b-codec:racine/item[id='{i}']/valeur"))
-            .unwrap_or_else(|e| panic!("chemin invalide: {e}"));
+            .unwrap_or_else(|e| panic!("invalid path: {e}"));
         a.define_leaf(&c, DataValue::Chain(format!("configuration-interface-{i}")))
             .unwrap_or_else(|e| panic!("invalid insert: {e}"));
     }

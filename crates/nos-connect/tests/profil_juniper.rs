@@ -82,7 +82,7 @@ fn error_of<T: std::fmt::Debug>(
     context: &str,
 ) -> ConnectionError {
     match outcome {
-        Ok(v) => panic!("{context} : succès inattendu ({v:?})"),
+        Ok(v) => panic!("{context}: unexpected success ({v:?})"),
         Err(e) => e,
     }
 }
@@ -105,7 +105,7 @@ struct Temporary {
 impl Temporary {
     fn new() -> Temporary {
         let path = std::env::temp_dir().join(format!("nos-wp512t-{}", random()));
-        ok(fs::create_dir_all(&path), "création du dossier temporaire");
+        ok(fs::create_dir_all(&path), "temporary folder creation");
         Temporary { path }
     }
 }
@@ -137,7 +137,7 @@ fn files_under(folder: &Path) -> Vec<PathBuf> {
 fn repository_profile() -> DeviceProfile {
     ok(
         DeviceProfile::do_load(&root_repository().join("profils/juniper-junos")),
-        "profil juniper-junos du dépôt",
+        "repository juniper-junos profile",
     )
 }
 
@@ -175,11 +175,11 @@ fn yaml_standard() -> String {
 }
 
 fn profile_inline(text: &str) -> DeviceProfile {
-    ok(DeviceProfile::from_yaml(text), "profil inventee")
+    ok(DeviceProfile::from_yaml(text), "invented profile")
 }
 
 fn invalid(text: &str) -> ConnectionError {
-    error_of(DeviceProfile::from_yaml(text), "profil à refuser")
+    error_of(DeviceProfile::from_yaml(text), "profile to reject")
 }
 
 /// True if the error is a `InvalidProfile` and `word` appears in the field or the reason.
@@ -221,11 +221,11 @@ impl Bench {
         let mut config = ConfigSimulator::new_value("sim-wp512t", auth);
         config.config_initial = Some(Arc::new(ok(
             NodeXml::parse(INITIAL_CONFIG),
-            "configuration initiale",
+            "initial configuration",
         )));
         config.manual_clock = true;
         setting(&mut config);
-        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
+        let sim = ok(Simulator::start(config).await, "simulator start");
         Bench {
             sim,
             user,
@@ -258,7 +258,7 @@ impl Bench {
         let connector = NetconfConnector::per_profile(profile.clone());
         ok(
             connector.open(&self.target(), None).await,
-            "ouverture de la session",
+            "opening the session",
         )
     }
 }
@@ -321,7 +321,7 @@ async fn apply(
 ) -> Result<(), ConnectionError> {
     let settings = match session.settings() {
         Some(r) => r.clone(),
-        None => panic!("la session n'a pas de réglages de profil"),
+        None => panic!("the session has no profile settings"),
     };
     let options = OptionsEdition {
         default_operation: Some(settings.default_operation),
@@ -377,41 +377,41 @@ fn p01_loading_juniper_profile_valid() {
     assert_eq!(p.brand, "juniper");
     assert_eq!(p.support_level, SupportLevel::Simulator);
     assert_eq!(p.target_datastore, IdDatastore::Candidate);
-    assert!(!p.recognition.is_empty(), "aucun motif de reconnaissance");
-    assert!(!p.read_filters.is_empty(), "aucune racine de lecture");
+    assert!(!p.recognition.is_empty(), "no recognition pattern");
+    assert!(!p.read_filters.is_empty(), "no read root");
     assert_eq!(p.modules.source, ModelSource::GetSchema);
-    assert!(!p.modules.departure.is_empty(), "aucun module de départ");
+    assert!(!p.modules.departure.is_empty(), "no starting module");
     // Transport NETCONF sur SSH, port 830.
     match p.transport_principal() {
         ProfileTransport::Netconf(n) => assert_eq!(n.port, 830),
-        other => panic!("transport NETCONF attendu, obtenu {other:?}"),
+        other => panic!("NETCONF transport expected, got {other:?}"),
     }
     assert_eq!(p.transport_principal().name(), "netconf");
     assert_eq!(p.transports_by_priority().len(), 1);
     // Strategy: candidate with confirmed commit, confirmation on the same session (no persist).
-    let strategy = ok(p.effective_write_strategy(), "stratégie d'écriture");
+    let strategy = ok(p.effective_write_strategy(), "write strategy");
     match strategy {
         WriteStrategy::CandidateCommit {
             confirmed_commit: Some(cc),
         } => {
             assert!(
                 !cc.persist,
-                "la confirmation doit rester sur la même session"
+                "the confirmation must stay in the same session"
             );
             assert!(
                 (1..=3600).contains(&cc.timeout.as_secs()),
-                "délai hors plage : {:?}",
+                "timeout out of range: {:?}",
                 cc.timeout
             );
         }
-        other => panic!("candidate-commit avec commit confirmé attendu, obtenu {other:?}"),
+        other => panic!("candidate-commit with confirmed commit expected, got {other:?}"),
     }
-    ok(p.validate_structure(), "structure du profil du dépôt");
+    ok(p.validate_structure(), "repository profile structure");
     // Conformance kit: fragments, already canonicalized by `do_load`.
     let kit = p.extensions.conformance_kit.as_ref();
     assert!(
         kit.is_some_and(|k| !k.fragments.is_empty()),
-        "le profil doit déclarer des fragments de conformité"
+        "the profile must declare conformity fragments"
     );
 }
 
@@ -420,20 +420,20 @@ fn p01_loading_juniper_profile_valid() {
 fn p02_compatibility_profile_sros_j1() {
     let p = ok(
         DeviceProfile::do_load(&root_repository().join("profils/nokia-sros")),
-        "profil nokia-sros (format J1)",
+        "nokia-sros profile (J1 format)",
     );
     assert_eq!(p.name, "nokia-sros");
     assert_eq!(p.target_datastore, IdDatastore::Candidate);
     assert_eq!(p.support_level, SupportLevel::Simulator);
     // A J1 profile receives exactly the default extensions, with no change and no warning.
     assert_eq!(p.extensions, ProfileExtensions::by_default_j1());
-    ok(p.validate_structure(), "structure du profil J1");
+    ok(p.validate_structure(), "J1 profile structure");
     match p.transport_principal() {
         ProfileTransport::Netconf(n) => assert_eq!(n.port, 830),
-        other => panic!("transport NETCONF attendu, obtenu {other:?}"),
+        other => panic!("NETCONF transport expected, got {other:?}"),
     }
     assert_eq!(
-        ok(p.effective_write_strategy(), "stratégie déduite"),
+        ok(p.effective_write_strategy(), "inferred strategy"),
         WriteStrategy::CandidateCommit {
             confirmed_commit: None
         }
@@ -475,7 +475,7 @@ fn p03_error_mandatory_field_missing() {
     let without_transport = profile_inline(&yaml("", MODULES, SIMPLE_STRATEGY, QUIRKS, ""));
     match without_transport.transport_principal() {
         ProfileTransport::Netconf(n) => assert_eq!(n.port, 830),
-        other => panic!("NETCONF 830 attendu par défaut, obtenu {other:?}"),
+        other => panic!("Expected NETCONF 830 by default, got {other:?}"),
     }
 }
 
@@ -563,7 +563,7 @@ fn p04_detection_unknown_field() {
         let e = invalid(&text);
         assert!(
             profile_invalid_citing(&e, "champ_inconnu_"),
-            "section {section} : l'erreur ne nomme pas le champ inconnu : {e}"
+            "section {section}: the error does not name the unknown field: {e}"
         );
     }
 }
@@ -574,13 +574,13 @@ fn p05_absence_models_yang_in_repository() {
     let folder = root_repository().join("profils/juniper-junos");
     assert!(
         folder.join("profil.yaml").is_file(),
-        "profil du dépôt absent : {}",
+        "repository profile missing: {}",
         folder.display()
     );
     let files = files_under(&folder);
     assert!(
         files.len() >= 2,
-        "profil et documentation attendus : {files:?}"
+        "expected profile and documentation: {files:?}"
     );
     // No model file, whatever its name.
     let yang: Vec<&PathBuf> = files
@@ -590,7 +590,7 @@ fn p05_absence_models_yang_in_repository() {
                 .is_some_and(|e| e.eq_ignore_ascii_case("yang") || e.eq_ignore_ascii_case("yin"))
         })
         .collect();
-    assert!(yang.is_empty(), "modèle YANG dans le dépôt : {yang:?}");
+    assert!(yang.is_empty(), "YANG model in the repository: {yang:?}");
     // Nor a module text under another name: a YANG module carries `yang-version` or `namespace` and `prefix`.
     let resembles_module: Vec<&PathBuf> = files
         .iter()
@@ -602,12 +602,12 @@ fn p05_absence_models_yang_in_repository() {
         .collect();
     assert!(
         resembles_module.is_empty(),
-        "texte de module YANG dans : {resembles_module:?}"
+        "YANG module text in: {resembles_module:?}"
     );
     // The documentation of the tested version exists (LISEZMOI.md, WP512 deliverable).
     assert!(
         folder.join("LISEZMOI.md").is_file(),
-        "LISEZMOI.md absent du profil juniper-junos"
+        "LISEZMOI.md missing from profile juniper-junos"
     );
 }
 
@@ -630,15 +630,18 @@ async fn p06_sequence_candidate_simulator() {
     let mut session = bench.open(&profile).await;
     let settings = match session.settings() {
         Some(r) => r.clone(),
-        None => panic!("la session n'a pas de réglages de profil"),
+        None => panic!("the session has no profile settings"),
     };
     assert_eq!(settings.target, IdDatastore::Candidate);
     assert!(settings.acquire_lock);
-    assert!(!settings.validate, "le simulateur n'annonce pas :validate");
+    assert!(
+        !settings.validate,
+        "the simulator does not advertise :validate"
+    );
 
     ok(
         apply(&mut session, &strategy, LOAD.as_bytes(), false).await,
-        "écriture par la stratégie du profil",
+        "write by profile strategy",
     );
 
     // Exact sequence: lock, edit, commit, unlock.
@@ -678,7 +681,7 @@ async fn p07_failure_commit_simulator_rollback() {
             trigger: Trigger::Operation("commit".to_owned()),
             effect: Effect::RpcError {
                 tag: TagError::OperationFailed,
-                message: "commit refusé par l'équipement simulé".to_owned(),
+                message: "commit refused by the simulated device".to_owned(),
             },
             repetition: Repetition::Once,
         });
@@ -688,7 +691,7 @@ async fn p07_failure_commit_simulator_rollback() {
 
     let e = error_of(
         apply(&mut session, &strategy, LOAD.as_bytes(), false).await,
-        "le commit simulé doit échouer",
+        "the simulated commit must fail",
     );
     assert!(
         matches!(
@@ -711,7 +714,7 @@ async fn p07_failure_commit_simulator_rollback() {
     assert!(session.is_usable());
     ok(
         apply(&mut session, &strategy, LOAD.as_bytes(), false).await,
-        "second essai (la panne était unique)",
+        "second attempt (the failure was unique)",
     );
     assert!(running_contains(&bench.sim, "pe-junos"));
 }
@@ -725,12 +728,9 @@ async fn p08_sequence_confirmed_commit_simulator() {
         WriteStrategy::CandidateCommit {
             confirmed_commit: Some(cc),
         } => (cc.timeout, cc.persist),
-        other => panic!("candidate-commit avec commit confirmé attendu, obtenu {other:?}"),
+        other => panic!("candidate-commit with confirmed commit expected, got {other:?}"),
     };
-    assert!(
-        !persist,
-        "confirmation sur la même session : pas de persist"
-    );
+    assert!(!persist, "confirmation on the same session: no persist");
     let seconds = timeout.as_secs();
 
     // Case 1: the confirmed commit is confirmed on the same session.
@@ -738,7 +738,7 @@ async fn p08_sequence_confirmed_commit_simulator() {
     let mut session = bench.open(&profile).await;
     ok(
         apply(&mut session, &strategy, LOAD.as_bytes(), true).await,
-        "commit confirmé puis confirmation",
+        "confirmed commit then confirmation",
     );
     let received_list = received_contents(&bench.sim);
     assert_eq!(
@@ -752,23 +752,20 @@ async fn p08_sequence_confirmed_commit_simulator() {
     assert!(!received_list[2].contains("<persist"));
     assert_eq!(
         received_list[3], "<commit/>",
-        "confirmation sans persist-id"
+        "confirmation without persist-id"
     );
     assert!(!received_list[3].contains("persist-id"));
     assert!(bench.sim.confirmation_pending().is_none(), "confirmé");
-    assert_eq!(bench.sim.sessions_open(), 1, "une seule session a servi");
+    assert_eq!(bench.sim.sessions_open(), 1, "a single session served");
     bench.sim.advance(timeout + Duration::from_secs(60));
-    assert!(
-        running_contains(&bench.sim, "pe-junos"),
-        "confirmé : définitif"
-    );
+    assert!(running_contains(&bench.sim, "pe-junos"), "confirmed: final");
 
     // Case 2: without confirmation, the timeout returns running to its prior state.
     let bench = Bench::candidate().await;
     let mut session = bench.open(&profile).await;
     ok(
         apply(&mut session, &strategy, LOAD.as_bytes(), false).await,
-        "commit confirmé sans confirmation",
+        "confirmed commit without confirmation",
     );
     assert_eq!(
         operations(&bench.sim),
@@ -780,9 +777,15 @@ async fn p08_sequence_confirmed_commit_simulator() {
     bench
         .sim
         .advance(timeout.saturating_sub(Duration::from_secs(1)));
-    assert!(running_contains(&bench.sim, "pe-junos"), "avant l'échéance");
+    assert!(
+        running_contains(&bench.sim, "pe-junos"),
+        "before the deadline"
+    );
     bench.sim.advance(Duration::from_secs(2));
-    assert!(running_contains(&bench.sim, "pe-test"), "après l'échéance");
+    assert!(
+        running_contains(&bench.sim, "pe-test"),
+        "after the deadline"
+    );
     assert!(!running_contains(&bench.sim, "pe-junos"));
     assert!(bench.sim.confirmation_pending().is_none());
 }
@@ -830,7 +833,7 @@ fn edition_mtu(context: &Arc<YangContext>, kind: OperationKind) -> Edition {
     let mut e = Edition::new_value(Arc::clone(context));
     ok(
         e.add(&path(MTU), Some(kind), Some(DataValue::Uint16(1500)), None),
-        "édition de mtu",
+        "mtu edit",
     );
     e
 }
@@ -839,7 +842,7 @@ fn edition_mtu(context: &Arc<YangContext>, kind: OperationKind) -> Edition {
 fn retained_mode(profile: &DeviceProfile, capabilities: &Capabilities) -> DefaultMode {
     ok(
         profile.effective_settings(capabilities),
-        "réglages effectifs",
+        "effective settings",
     )
     .defaults_mode
 }
@@ -852,7 +855,7 @@ fn capabilities_defaults(base: &str, also: &str) -> Capabilities {
             "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode={base}&also-supported={also}"
         ),
     ];
-    ok(Capabilities::from_uris(&uris), "capacités de l'équipement")
+    ok(Capabilities::from_uris(&uris), "device capabilities")
 }
 
 // exigence: RFC6243-2.1.3-MUST-1, RFC6243-2.1.3-MUST-2, RFC6243-2.1.3-MUST-3, RFC6243-2.1.3-MUST-4, RFC6243-2.2.3-MUST-1, RFC6243-2.3.1-MUST-1, BRIEF-PROD-3
@@ -863,7 +866,7 @@ fn p09_quirks_junos_decoded() {
     let names = &repository.extensions.quirks.namespaces;
     assert!(
         !names.is_empty(),
-        "le profil Junos doit déclarer ses espaces de noms"
+        "the Junos profile must declare its namespaces"
     );
     assert!(
         names.iter().all(|(m, u)| !m.is_empty() && !u.is_empty()),
@@ -899,7 +902,7 @@ fn p09_quirks_junos_decoded() {
     let view = view_recovery(&without_mtu, mode);
     assert!(
         view.obtain(&path(MTU)).is_some(),
-        "le défaut doit être rapporté"
+        "the defect must be reported"
     );
     //   MUST-2: `create` of a node that carries its default fails (data-exists).
     let mut with_mtu = tree_defaults(&context, Some("1500"));
@@ -951,16 +954,16 @@ fn p09_quirks_junos_decoded() {
     let view = view_recovery(&tree_defaults(&context, Some("1500")), mode);
     assert!(
         view.obtain(&path(MTU)).is_none(),
-        "défaut non rapporté en trim"
+        "default not reported on trim"
     );
     assert!(
         view.obtain(&path(NAME)).is_some(),
-        "valeur non défaut rapportée"
+        "non-default value reported"
     );
     let view = view_recovery(&tree_defaults(&context, Some("9000")), mode);
     assert!(
         view.obtain(&path(MTU)).is_some(),
-        "valeur non défaut rapportée"
+        "non-default value reported"
     );
 
     // explicit (§2.3.1): without a profile override, the device's base mode applies;
@@ -971,12 +974,12 @@ fn p09_quirks_junos_decoded() {
     let placed = view_recovery(&tree_defaults(&context, Some("1500")), mode);
     assert!(
         placed.obtain(&path(MTU)).is_some_and(|v| !v.is_default()),
-        "valeur posée par le client, rapportée telle quelle"
+        "value set by the client, reported as is"
     );
     let not_set = view_recovery(&tree_defaults(&context, None), mode);
     assert!(
         not_set.obtain(&path(MTU)).is_none(),
-        "défaut du serveur non rapporté"
+        "server default not reported"
     );
     // The same profile follows a device whose base mode is trim.
     let caps_trim = capabilities_defaults("trim", "report-all");
@@ -1033,7 +1036,7 @@ fn p11_incoherent_strategy_refused() {
         ));
         assert!(
             profile_invalid_citing(&e, "delai_s"),
-            "délai {timeout} : {e}"
+            "timeout {timeout}: {e}"
         );
     }
     for timeout in ["1", "3600"] {
@@ -1053,7 +1056,7 @@ fn p11_incoherent_strategy_refused() {
                 Ok(WriteStrategy::CandidateCommit { confirmed_commit: Some(cc) })
                     if cc.timeout.as_secs() == expected
             ),
-            "délai {timeout}"
+            "timeout {timeout}"
         );
     }
     // `confirmed_commit` with `running-direct`: refusal (running has no commit).
@@ -1103,7 +1106,7 @@ fn p12_transports_declared_and_order() {
     assert_eq!(list.transports_by_priority().len(), 1);
     match list.transport_principal() {
         ProfileTransport::Netconf(n) => assert_eq!(n.port, 2022),
-        other => panic!("NETCONF attendu, obtenu {other:?}"),
+        other => panic!("Expected NETCONF, got {other:?}"),
     }
     // A NETCONF port is 830 when not given.
     let without_port = profile_inline(&yaml(
@@ -1137,7 +1140,7 @@ fn p13_no_secret_in_profile() {
         let text = format!("{e}");
         assert!(
             !text.contains("valeur-d-essai"),
-            "la valeur d'un secret ne doit pas figurer dans l'erreur : {text}"
+            "a secret value must not appear in the error: {text}"
         );
     }
 }
@@ -1181,13 +1184,13 @@ fn p14_kit_fragments_under_profile_folder() {
     // Fragment present: accepted, and kept in order.
     ok(
         fs::create_dir_all(temp.path.join("fragments")),
-        "dossier fragments",
+        "fragments folder",
     );
     ok(
         fs::write(temp.path.join("fragments/interface.yaml"), "a: 1\n"),
         "fragment",
     );
-    let load = ok(DeviceProfile::do_load(&temp.path), "profil avec fragment");
+    let load = ok(DeviceProfile::do_load(&temp.path), "profile with fragment");
     assert_eq!(
         load.extensions
             .conformance_kit
@@ -1204,10 +1207,10 @@ fn p15_registry_mentions_juniper() {
     let text = ok(fs::read_to_string(&registry), "profils/registre.yaml");
     assert!(
         text.contains("juniper-junos"),
-        "le registre ne mentionne pas juniper-junos"
+        "the registry does not mention juniper-junos"
     );
     assert!(
         text.contains("nokia-sros"),
-        "l'entrée de J1 ne doit pas disparaître du registre"
+        "J1's entry must not disappear from the registry"
     );
 }

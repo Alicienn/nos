@@ -142,13 +142,13 @@ impl Sandbox {
         config: DataTree,
     ) -> Result<(), ServiceError> {
         let reason = if id.is_empty() {
-            Some("l'identifiant est vide")
+            Some("the identifier is empty")
         } else if self.devices.devices.contains_key(id) {
-            Some("l'identifiant est déjà utilisé")
+            Some("the identifier is already in use")
         } else if profile.is_empty() {
-            Some("le profil est vide")
+            Some("the profile is empty")
         } else if !Arc::ptr_eq(config.schema(), &schema) {
-            Some("la configuration n'utilise pas le schéma fourni")
+            Some("the configuration does not use the provided schema")
         } else {
             None
         };
@@ -226,9 +226,9 @@ impl Sandbox {
                 return Err(ServiceError::InstanceUnknown { instance });
             }
             return Err(ServiceError::InvalidDevice {
-                device: "vue de données de service".to_owned(),
+                device: "service data view".to_owned(),
                 reason:
-                    "charger_donnees ou fournir un schéma avec avec_schema_donnees avant executer"
+                    "charger_donnees or provide a schema with avec_schema_donnees before executer"
                         .to_owned(),
             });
         };
@@ -294,9 +294,9 @@ mod tests {
         Arc::new(
             ContextBuilder::new()
                 .add_module_text(&source, FormatSource::Yang)
-                .expect("module de test valide")
+                .expect("valid test module")
                 .compile()
-                .expect("contexte de test compilable"),
+                .expect("compilable test context"),
         )
     }
 
@@ -324,7 +324,7 @@ mod tests {
 
         sandbox
             .add_device("r1", "profil", Arc::clone(&schema), config.clone())
-            .expect("premier ajout valide");
+            .expect("first valid addition");
         assert!(matches!(
             sandbox.add_device("r1", "profil", schema, config),
             Err(ServiceError::InvalidDevice { .. })
@@ -345,7 +345,7 @@ mod tests {
             Arc::new(ServicePointRegistry::new()),
             compile_schema("urn:nos:test:bac-test"),
         );
-        let path = DataPath::parse("/bac-test:valeur").expect("chemin de test valide");
+        let path = DataPath::parse("/bac-test:valeur").expect("valid test path");
         let operation = OperationService::Create {
             instance: IdInstance::from_path(&path),
             point: "p".to_owned(),
@@ -360,9 +360,7 @@ mod tests {
             sandbox.execute(&[operation.clone(), operation]),
             Err(ServiceError::OperationsConflict { .. })
         ));
-        let outcome = sandbox
-            .execute(&[])
-            .expect("un no-op ne requiert pas de données");
+        let outcome = sandbox.execute(&[]).expect("a no-op does not require data");
         assert!(outcome.plan.is_empty());
     }
 
@@ -391,7 +389,7 @@ mod tests {
                 if context.limits() == self.0 {
                     Err(ServiceError::CallbackFailed {
                         point: "p".to_owned(),
-                        reason: "limites transmises".to_owned(),
+                        reason: "limits passed".to_owned(),
                     })
                 } else {
                     Ok(Effects::new(Vec::new()))
@@ -404,11 +402,11 @@ mod tests {
         let schema = Arc::new(
             ContextBuilder::new()
                 .add_module_text(source_ncs, FormatSource::Yang)
-                .expect("extension de test valide")
+                .expect("valid test extension")
                 .add_module_text(source_service, FormatSource::Yang)
-                .expect("module service valide")
+                .expect("valid service module")
                 .compile()
-                .expect("schéma service compilable"),
+                .expect("compilable service schema"),
         );
         let limits = TemplateLimits {
             depth: 2,
@@ -421,15 +419,14 @@ mod tests {
                 "p",
                 Implementation::Callback(Arc::new(VerifyLimits(limits))),
             )
-            .expect("rappel enregistré");
+            .expect("callback registered");
         let mut data = DataTree::new(Arc::clone(&schema));
-        let path =
-            DataPath::parse("/bac-svc:service[name='s1']").expect("chemin d'instance valide");
+        let path = DataPath::parse("/bac-svc:service[name='s1']").expect("valid instance path");
         data.define_text(
-            &DataPath::parse("/bac-svc:service[name='s1']/name").expect("chemin de clé valide"),
+            &DataPath::parse("/bac-svc:service[name='s1']/name").expect("valid key path"),
             "s1",
         )
-        .expect("instance créée");
+        .expect("instance created");
         let mut sandbox = Sandbox::with_data_schema(registry, schema).with_limits(limits);
         sandbox.load_data(data);
         let operation = OperationService::Create {
@@ -439,7 +436,7 @@ mod tests {
 
         assert!(matches!(
             sandbox.execute(&[operation]),
-            Err(ServiceError::CallbackFailed { reason, .. }) if reason == "limites transmises"
+            Err(ServiceError::CallbackFailed { reason, .. }) if reason == "limits passed"
         ));
     }
 }

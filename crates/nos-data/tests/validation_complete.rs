@@ -104,7 +104,7 @@ fn build(modules: &[&str]) -> Arc<YangContext> {
     for m in modules {
         b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
     }
-    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+    Arc::new(succeeded(b.compile(), "test schema compilation"))
 }
 
 fn ctx() -> Arc<YangContext> {
@@ -189,7 +189,7 @@ fn complete(a: &DataTree) -> Result<(), ValidationReport> {
 fn report_of<T>(r: Result<T, ValidationReport>, what: &str) -> ValidationReport {
     match r {
         Err(r) => r,
-        Ok(_) => panic!("{what} : validation acceptée à tort"),
+        Ok(_) => panic!("{what}: validation wrongly accepted"),
     }
 }
 
@@ -255,12 +255,12 @@ fn vc_must_false_message_and_model_app_tag() {
     let e = &r.errors[0];
     assert_eq!(e.netconf_label(), "operation-failed");
     assert_eq!(e.final_application_label(), Some("mtu-min"));
-    assert_eq!(e.message, "mtu trop petit");
+    assert_eq!(e.message, "mtu too small");
     assert_eq!(
         e.kind,
         ValidationKind::MustViolation {
             expression: "not(mtu) or mtu >= 576".to_owned(),
-            model_message: Some("mtu trop petit".to_owned()),
+            model_message: Some("mtu too small".to_owned()),
             app_model_label: Some("mtu-min".to_owned()),
         }
     );
@@ -275,7 +275,7 @@ fn vc_must_on_list_context_by_entry() {
     let mut a = base();
     add_entry(&mut a, "eth1", None, None);
     txt(&mut a, &format!("{}/mtu", i("eth1")), "100");
-    let r = report_of(complete(&a), "eth1 viole");
+    let r = report_of(complete(&a), "eth1 violates");
     assert_eq!(summary(&r), expected(&[(&i("eth1"), "must")]));
 }
 
@@ -298,10 +298,10 @@ fn vc_must_read_elsewhere_in_tree() {
 
     // The other branch changes: the `must` of `limit` reads `/conf/cap`.
     txt(&mut a, "/ex-vc:conf/plafond", "10");
-    let r = report_of(complete(&a), "plafond 10");
+    let r = report_of(complete(&a), "limit 10");
     let path = format!("{}/limite", i("eth0"));
     assert_eq!(summary(&r), expected(&[(&path, "must")]));
-    assert_eq!(r.errors[0].message, "limite au-dessus du plafond");
+    assert_eq!(r.errors[0].message, "limit above the ceiling");
 }
 
 // exigence: RFC7950-7.5.3-MUST-1, RFC7950-15.4-MUST-1
@@ -315,7 +315,7 @@ fn vc_must_container_without_presence_absent() {
     // Present (it has a child): the `must` is evaluated; without message nor model tag.
     let mut b = base();
     txt(&mut b, "/ex-vc:conf/verif/v", "x");
-    let r = report_of(complete(&b), "verif présent");
+    let r = report_of(complete(&b), "check present");
     assert_eq!(summary(&r), expected(&[("/ex-vc:conf/verif", "must")]));
     let e = &r.errors[0];
     assert!(!e.message.is_empty());
@@ -341,7 +341,7 @@ fn vc_when_false_node_present() {
     let mut a = base();
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
-    let r = report_of(complete(&a), "debit sous when faux");
+    let r = report_of(complete(&a), "rate under false when");
     let path = format!("{}/debit", i("eth0"));
     assert_eq!(summary(&r), expected(&[(&path, "when")]));
     assert_eq!(
@@ -382,7 +382,7 @@ fn vc_when_dependency_order() {
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/opt/x", i("eth0")), "v");
-    let r1 = report_of(complete(&a), "ordre 1");
+    let r1 = report_of(complete(&a), "order 1");
     assert_eq!(summary(&r1), expected_report);
 
     // Reverse insertion order: `opt`, then `throughput`, then `mtu`.
@@ -392,7 +392,7 @@ fn vc_when_dependency_order() {
     txt(&mut b, &format!("{}/mtu", i("eth0")), "900");
     txt(&mut b, &format!("{}/a1", i("eth0")), "x");
     created(&mut b, &vlan(1));
-    let r2 = report_of(complete(&b), "ordre 2");
+    let r2 = report_of(complete(&b), "order 2");
     assert_eq!(r1, r2);
 }
 
@@ -407,7 +407,7 @@ fn vc_when_parent_context_and_dummy() {
     txt(&mut a, &format!("{}/tcp1", i("eth0")), "80");
     txt(&mut a, &format!("{}/tcp2", i("eth0")), "81");
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
-    let r = report_of(complete(&a), "when faux sur case et sur nœud");
+    let r = report_of(complete(&a), "when false on case and on node");
     assert_eq!(
         summary(&r),
         expected(&[
@@ -432,7 +432,7 @@ fn vc_when_circular_dependency_invalid_model() {
 
     let start = Instant::now();
     let r = report_of(validate_complete(&a, &options()), "cycle de when");
-    assert!(start.elapsed() < Duration::from_secs(1), "pas de boucle");
+    assert!(start.elapsed() < Duration::from_secs(1), "no loop");
     assert_eq!(
         summary(&r),
         expected(&[
@@ -445,9 +445,9 @@ fn vc_when_circular_dependency_invalid_model() {
     let prior = a.clone();
     let start = Instant::now();
     let s = report_of(apply_deletions(&mut a, &options()), "suppressions");
-    assert!(start.elapsed() < Duration::from_secs(1), "pas de boucle");
+    assert!(start.elapsed() < Duration::from_secs(1), "no loop");
     assert!(s.errors.iter().all(|e| kind_name(&e.kind) == "expression"));
-    assert!(a == prior, "arbre inchangé après une erreur");
+    assert!(a == prior, "tree unchanged after an error");
 }
 
 // exigence: RFC7950-8.1-MUST-10
@@ -466,7 +466,7 @@ fn vc_when_true_mandatory_missing() {
     let mut a = base();
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/opt/y", i("eth0")), "v");
-    let r = report_of(complete(&a), "x manquant");
+    let r = report_of(complete(&a), "missing x");
     assert_eq!(
         summary(&r),
         expected(&[(&format!("{}/opt", i("eth0")), "obligatoire")])
@@ -490,7 +490,7 @@ fn vc_deletions_when() {
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
     let throughput = format!("{}/debit", i("eth0"));
-    assert!(complete(&a).is_err(), "when faux avant les suppressions");
+    assert!(complete(&a).is_err(), "when false before the deletions");
 
     let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
     assert_eq!(removed_entries, vec![cur_path(&throughput)]);
@@ -548,7 +548,7 @@ fn vc_deletions_choice_other_case() {
     let b1 = format!("{}/b1", i("eth0"));
     assert!(a.obtain(&cur_path(&a1)).is_some());
     txt(&mut a, &b1, "y");
-    assert!(a.obtain(&cur_path(&a1)).is_none(), "ancien cas retiré");
+    assert!(a.obtain(&cur_path(&a1)).is_none(), "old case removed");
     assert!(a.obtain(&cur_path(&b1)).is_some());
 
     // The edited tree is valid; the removals have nothing to remove and change nothing.
@@ -567,7 +567,7 @@ fn vc_deletions_when_on_case() {
     txt(&mut a, &format!("{}/tcp1", i("eth0")), "80");
     txt(&mut a, &format!("{}/tcp2", i("eth0")), "81");
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
-    let r = report_of(complete(&a), "case sous when faux");
+    let r = report_of(complete(&a), "case under when false");
     assert_eq!(
         summary(&r),
         expected(&[
@@ -593,12 +593,12 @@ fn vc_deletions_idempotent() {
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
     txt(&mut a, &format!("{}/opt/x", i("eth0")), "v");
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
-    let first_one = succeeded(apply_deletions(&mut a, &options()), "premier appel");
+    let first_one = succeeded(apply_deletions(&mut a, &options()), "first call");
     assert!(!first_one.is_empty());
     let after = a.clone();
-    let second = succeeded(apply_deletions(&mut a, &options()), "second appel");
+    let second = succeeded(apply_deletions(&mut a, &options()), "second call");
     assert_eq!(second, Vec::<DataPath>::new());
-    assert!(a == after, "arbre identique");
+    assert!(a == after, "identical tree");
 }
 
 // exigence: RFC7950-8.1-MUST-10
@@ -614,9 +614,9 @@ fn vc_deletions_deactivated() {
     };
     let removed_entries = succeeded(apply_deletions(&mut a, &without), "désactivées");
     assert_eq!(removed_entries, Vec::<DataPath>::new());
-    assert!(a == prior, "rien n'est retiré");
+    assert!(a == prior, "nothing is removed");
     // The false `when` remains a validation error.
-    let r = report_of(validate_complete(&a, &without), "when faux");
+    let r = report_of(validate_complete(&a, &without), "when false");
     assert_eq!(
         summary(&r),
         expected(&[(&format!("{}/debit", i("eth0")), "when")])
@@ -632,7 +632,7 @@ fn vc_deletions_deactivated() {
 fn vc_mandatory_choice_without_case() {
     let mut a = base();
     txt(&mut a, &format!("{}/mtu", i("eth1")), "1500");
-    let r = report_of(complete(&a), "eth1 sans cas");
+    let r = report_of(complete(&a), "eth1 without case");
     assert_eq!(summary(&r), expected(&[(&i("eth1"), "choix")]));
     let e = &r.errors[0];
     assert_eq!(
@@ -658,7 +658,7 @@ fn vc_leafref_existing_value() {
 fn vc_leafref_absent_required_instance() {
     let mut a = base();
     txt(&mut a, &format!("{}/ref", i("eth0")), "zz");
-    let r = report_of(complete(&a), "ref sans cible");
+    let r = report_of(complete(&a), "ref without target");
     let path = format!("{}/ref", i("eth0"));
     assert_eq!(summary(&r), expected(&[(&path, "instance")]));
     let e = &r.errors[0];
@@ -735,7 +735,7 @@ fn vc_unique_violated_cites_both_entries() {
     let mut a = base();
     add_entry(&mut a, "eth1", Some("S1"), Some("paris"));
     add_entry(&mut a, "eth2", Some("S1"), Some("paris"));
-    let r = report_of(complete(&a), "unique violé");
+    let r = report_of(complete(&a), "unique violated");
     assert_eq!(summary(&r), expected(&[(&i("eth2"), "unique")]));
     let e = &r.errors[0];
     assert_eq!(
@@ -751,7 +751,7 @@ fn vc_unique_violated_cites_both_entries() {
     assert_eq!(
         e.message,
         format!(
-            "unicité violée : les entrées {} et {} ont les mêmes valeurs pour serial, site",
+            "uniqueness violated: entries {} and {} have the same values for serial, site",
             cur_path(&i("eth1")),
             cur_path(&i("eth2"))
         )
@@ -767,7 +767,7 @@ fn vc_unique_three_entries_two_errors() {
     add_entry(&mut a, "eth1", Some("S1"), Some("paris"));
     add_entry(&mut a, "eth2", Some("S1"), Some("paris"));
     add_entry(&mut a, "eth3", Some("S1"), Some("paris"));
-    let r = report_of(complete(&a), "trois entrées égales");
+    let r = report_of(complete(&a), "three equal entries");
     assert_eq!(
         summary(&r),
         expected(&[(&i("eth2"), "unique"), (&i("eth3"), "unique")])
@@ -797,7 +797,7 @@ fn vc_unique_default_leaf_count() {
     let mut a = base();
     txt(&mut a, &format!("{}/serial", machine("m1")), "S1");
     txt(&mut a, &format!("{}/serial", machine("m2")), "S1");
-    let r = report_of(complete(&a), "défauts égaux");
+    let r = report_of(complete(&a), "equal defaults");
     assert_eq!(summary(&r), expected(&[(&machine("m2"), "unique")]));
     assert!(matches!(
         &r.errors[0].kind,
@@ -820,7 +820,7 @@ fn vc_min_elements() {
     let mut a = DataTree::new(ctx());
     txt(&mut a, &format!("{}/mtu", i("eth0")), "1500");
     txt(&mut a, &format!("{}/a1", i("eth0")), "x");
-    let r = report_of(complete(&a), "aucun vlan");
+    let r = report_of(complete(&a), "no vlan");
     assert_eq!(summary(&r), expected(&[("/ex-vc:conf", "trop-peu")]));
     let e = &r.errors[0];
     assert_eq!(
@@ -840,7 +840,7 @@ fn vc_min_elements() {
 fn vc_min_elements_absent_container() {
     // Empty tree: `conf` (without `presence`) is absent, but the check still traverses.
     let a = DataTree::new(ctx());
-    let r = report_of(complete(&a), "arbre vide");
+    let r = report_of(complete(&a), "empty tree");
     assert_eq!(summary(&r), expected(&[("/ex-vc:conf", "trop-peu")]));
 }
 
@@ -850,9 +850,9 @@ fn vc_max_elements() {
     let mut a = base();
     created(&mut a, &vlan(2));
     created(&mut a, &vlan(3));
-    assert_eq!(complete(&a), Ok(()), "trois vlan : à la limite");
+    assert_eq!(complete(&a), Ok(()), "three vlan: at the limit");
     created(&mut a, &vlan(4));
-    let r = report_of(complete(&a), "quatre vlan");
+    let r = report_of(complete(&a), "four vlans");
     assert_eq!(summary(&r), expected(&[("/ex-vc:conf", "trop")]));
     let e = &r.errors[0];
     assert_eq!(
@@ -888,11 +888,11 @@ fn vc_all_violations_sorted() {
     created(&mut a, &vlan(3));
     created(&mut a, &vlan(4));
 
-    let r = report_of(complete(&a), "cinq violations");
+    let r = report_of(complete(&a), "five violations");
     assert_eq!(r.errors.len(), 5, "{r:?}");
     assert!(
         sorted_and_without_duplicate(&r),
-        "trié et sans doublon : {r:?}"
+        "sorted and without duplicates: {r:?}"
     );
     let mut sorted_entries = r.errors.clone();
     sorted_entries.sort();
@@ -918,7 +918,7 @@ fn vc_all_violations_sorted() {
 fn vc_xpath_error_in_model() {
     let mut a = DataTree::new(ctx_function());
     txt(&mut a, "/ex-vc-fonction:c/x", "v");
-    let r = report_of(validate_complete(&a, &options()), "count d un non-ensemble");
+    let r = report_of(validate_complete(&a, &options()), "count of a non-set");
     assert_eq!(
         summary(&r),
         expected(&[("/ex-vc-fonction:c/x", "expression")])
@@ -935,7 +935,7 @@ fn vc_xpath_limit_in_model() {
     let mut a = base();
     txt(&mut a, "/ex-vc:conf/plafond", "100");
     txt(&mut a, &format!("{}/limite", i("eth0")), "50");
-    assert_eq!(complete(&a), Ok(()), "limites par défaut : valide");
+    assert_eq!(complete(&a), Ok(()), "default limits: valid");
 
     let tight = OptionsValidationComplete {
         limits: XPathLimits {
@@ -944,7 +944,7 @@ fn vc_xpath_limit_in_model() {
         },
         ..OptionsValidationComplete::default()
     };
-    let r = report_of(validate_complete(&a, &tight), "limite dépassée");
+    let r = report_of(validate_complete(&a, &tight), "limit exceeded");
     let path = format!("{}/limite", i("eth0"));
     let e = error_in(&r, &path);
     assert!(
@@ -1088,11 +1088,11 @@ fn vc_scope_ignore_config_false() {
     txt(&mut a, "/ex-vc:conf/etat/compteur", "50");
 
     // Config scope: node `config false` is reported by J1 and undergoes no other check.
-    let r = report_of(validate_complete(&a, &options()), "portée Config");
+    let r = report_of(validate_complete(&a, &options()), "Config scope");
     assert_eq!(summary(&r), expected(&[("/ex-vc:conf/etat", "non-config")]));
 
     // All scope: no report, and the node's `must` is evaluated.
-    let t = report_of(validate_complete(&a, &options_all()), "portée Tout");
+    let t = report_of(validate_complete(&a, &options_all()), "All scope");
     assert_eq!(summary(&t), expected(&[("/ex-vc:conf/etat", "must")]));
 
     // Conforming value: valid in All scope.
@@ -1120,7 +1120,7 @@ fn vc_regression_validate_j1() {
         expected(&[(&i("eth0"), "must"), (&i("eth3"), "choix")])
     );
     for e in &j1.errors {
-        assert!(j2.errors.contains(e), "J1 inclus : {e:?}");
+        assert!(j2.errors.contains(e), "J1 included: {e:?}");
     }
 }
 
@@ -1130,7 +1130,7 @@ fn vc_schema_different() {
     let a = base();
     let other = ctx_cycle();
     let d = Difference::empty(Arc::clone(&other));
-    let r = report_of(validate_modifications(&a, &d, &options()), "autre schéma");
+    let r = report_of(validate_modifications(&a, &d, &options()), "other schema");
     assert_eq!(r.errors.len(), 1);
     assert_eq!(
         r.errors[0].kind,
@@ -1157,7 +1157,7 @@ fn vc_partial_deletion_of_leafref_target() {
     let mut a = base();
     add_entry(&mut a, "eth1", None, None);
     txt(&mut a, &format!("{}/ref", i("eth1")), "eth0");
-    assert_eq!(complete(&a), Ok(()), "arbre précédent valide");
+    assert_eq!(complete(&a), Ok(()), "valid previous tree");
 
     let mut b = a.clone();
     removes(&mut b, &i("eth0"));
@@ -1165,11 +1165,11 @@ fn vc_partial_deletion_of_leafref_target() {
     let ref_eth1 = format!("{}/ref", i("eth1"));
     assert!(
         !d.touched_paths().contains(&cur_path(&ref_eth1)),
-        "la feuille `ref` n'est pas dans la différence"
+        "the `ref` leaf is not in the diff"
     );
 
     let partial_value = validate_modifications(&b, &d, &options());
-    let r = report_of(partial_value.clone(), "cible supprimée");
+    let r = report_of(partial_value.clone(), "target deleted");
     assert_eq!(summary(&r), expected(&[(&ref_eth1, "instance")]));
     assert_eq!(partial_value, complete(&b));
 }
@@ -1180,7 +1180,7 @@ fn vc_partial_modification_read_by_must() {
     let mut a = base();
     txt(&mut a, "/ex-vc:conf/plafond", "100");
     txt(&mut a, &format!("{}/limite", i("eth0")), "50");
-    assert_eq!(complete(&a), Ok(()), "arbre précédent valide");
+    assert_eq!(complete(&a), Ok(()), "valid previous tree");
 
     let mut b = a.clone();
     txt(&mut b, "/ex-vc:conf/plafond", "10");
@@ -1189,7 +1189,7 @@ fn vc_partial_modification_read_by_must() {
     assert!(!d.touched_paths().contains(&cur_path(&limit)));
 
     let partial_value = validate_modifications(&b, &d, &options());
-    let r = report_of(partial_value.clone(), "plafond abaissé");
+    let r = report_of(partial_value.clone(), "lowered limit");
     assert_eq!(summary(&r), expected(&[(&limit, "must")]));
     assert_eq!(partial_value, complete(&b));
 }
@@ -1199,7 +1199,7 @@ fn vc_partial_modification_read_by_must() {
 fn vc_partial_when_condition_change() {
     let mut a = base();
     txt(&mut a, &format!("{}/debit", i("eth0")), "100");
-    assert_eq!(complete(&a), Ok(()), "arbre précédent valide");
+    assert_eq!(complete(&a), Ok(()), "valid previous tree");
 
     let mut b = a.clone();
     txt(&mut b, &format!("{}/mtu", i("eth0")), "900");
@@ -1208,7 +1208,7 @@ fn vc_partial_when_condition_change() {
     assert!(!d.touched_paths().contains(&cur_path(&throughput)));
 
     let partial_value = validate_modifications(&b, &d, &options());
-    let r = report_of(partial_value.clone(), "mtu abaissé");
+    let r = report_of(partial_value.clone(), "mtu lowered");
     assert_eq!(summary(&r), expected(&[(&throughput, "when")]));
     assert_eq!(partial_value, complete(&b));
 }
@@ -1223,13 +1223,13 @@ fn vc_partial_documented_precondition() {
     let mut a = base();
     add_entry(&mut a, "eth9", None, None);
     txt(&mut a, &format!("{}/mtu", i("eth9")), "100");
-    assert!(complete(&a).is_err(), "arbre précédent invalide");
+    assert!(complete(&a).is_err(), "invalid previous tree");
 
     let mut b = a.clone();
     created(&mut b, "/ex-vc:conf/tag[.='t']");
     let _x = difference(&a, &b);
 
-    let r = report_of(complete(&b), "arbre complet");
+    let r = report_of(complete(&b), "complete tree");
     assert_eq!(summary(&r), expected(&[(&i("eth9"), "must")]));
 }
 
@@ -1255,10 +1255,7 @@ fn vc_partial_different_schema() {
     let mut a = base();
     add_entry(&mut a, "eth9", None, None);
     txt(&mut a, &format!("{}/mtu", i("eth9")), "100");
-    assert!(
-        complete(&a).is_err(),
-        "l'arbre porte une violation de données"
-    );
+    assert!(complete(&a).is_err(), "the tree carries a data violation");
 
     // Real (non-empty) difference made on a schema other than the tree's.
     let other = ctx_cycle();
@@ -1266,11 +1263,11 @@ fn vc_partial_different_schema() {
     let mut filled = DataTree::new(Arc::clone(&other));
     txt(&mut filled, "/ex-vc-cycle:c/a", "x");
     let d = difference(&empty, &filled);
-    assert!(!d.touched_paths().is_empty(), "différence non vide");
+    assert!(!d.touched_paths().is_empty(), "non-empty difference");
 
     // The result is a single `SchemaDifferent` error at the root, without panic, and is not confused with any data violation
     // (the violation of `eth9` is not reported).
-    let r = report_of(validate_modifications(&a, &d, &options()), "autre schéma");
+    let r = report_of(validate_modifications(&a, &d, &options()), "other schema");
     assert_eq!(r.errors.len(), 1);
     assert_eq!(
         r.errors[0].kind,
@@ -1284,6 +1281,6 @@ fn vc_partial_different_schema() {
         r.errors
             .iter()
             .all(|e| !matches!(e.kind, ValidationKind::MustViolation { .. })),
-        "aucune violation de données dans le rapport"
+        "no data violation in the report"
     );
 }

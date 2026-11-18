@@ -214,7 +214,7 @@ pub fn build_filter(
     if settings.read_filters.is_empty() {
         return Err(DeviceError::IncompatibleProfile {
             device: device.clone(),
-            reason: "la liste des filtres de lecture du profil est vide".to_owned(),
+            reason: "the profile's read filter list is empty".to_owned(),
         });
     }
 
@@ -420,7 +420,7 @@ pub async fn sync_on_session<S: DeviceSession>(
             if s != arg {
                 tracing::warn!(
                     device = %eq.id,
-                    "les réglages effectifs de la session diffèrent de l'argument"
+                    "the effective session settings differ from the argument"
                 );
             }
             s.clone()
@@ -430,7 +430,7 @@ pub async fn sync_on_session<S: DeviceSession>(
         (None, None) => {
             return Err(DeviceError::IncompatibleProfile {
                 device: eq.id.clone(),
-                reason: "aucun réglage disponible pour cet équipement".to_owned(),
+                reason: "no setting available for this device".to_owned(),
             });
         }
     };
@@ -509,7 +509,7 @@ pub async fn sync_on_session<S: DeviceSession>(
         })?;
 
         let message = format!(
-            "sync-from {} : {} créé(s), {} supprimé(s), {} modifié(s), {} déplacé(s)",
+            "sync-from {}: {} created, {} deleted, {} modified, {} moved",
             eq.id, summary.created_items, summary.deleted_items, summary.modifies, summary.moved
         );
         let number = tx
@@ -531,7 +531,7 @@ pub async fn sync_on_session<S: DeviceSession>(
             source: e,
         })?;
 
-        let message = format!("inventaire : capacités de {}", eq.id);
+        let message = format!("inventory: capabilities of {}", eq.id);
         let number = tx
             .validate(author.to_owned(), message, timestamp)
             .map_err(|e| DeviceError::Storage {
@@ -611,7 +611,7 @@ pub async fn sync_from<C: Connector>(
         tracing::warn!(
             device = %eq.id,
             error = %e,
-            "échec de la fermeture de session NETCONF"
+            "NETCONF session close failure"
         );
     }
 
@@ -621,7 +621,7 @@ pub async fn sync_from<C: Connector>(
             version = ?report.version,
             size = report.size,
             duration_ms = report.duration.as_millis() as u64,
-            "sync-from terminé"
+            "sync-from finished"
         );
     }
 
@@ -688,7 +688,7 @@ mod tests {
                     b"<racine1 xmlns=\"urn:test:1\"/><racine2 xmlns=\"urn:test:2\"/>"
                 );
             }
-            _ => panic!("SousArbre attendu"),
+            _ => panic!("SousArbre expected"),
         }
 
         let empty_settings = EffectiveSettings {
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(
             store.last_commit().unwrap(),
             Some(CommitNumber(1)),
-            "aucun commit n'a été ajouté au journal"
+            "no commit was added to the journal"
         );
     }
 

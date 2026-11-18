@@ -61,7 +61,7 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(EXAMPLE_ST, FormatSource::Yang),
             "module de test",
         );
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -92,7 +92,7 @@ fn cfg(interfaces: &[(&str, &str, &str)]) -> DataTree {
     let mut a = DataTree::new(ctx());
     for (name, description, mtu) in interfaces {
         let entry = format!("/ex-st:conf/interface[name='{name}']");
-        succeeded(a.create(&cur_path(&entry)), "créer l'interface");
+        succeeded(a.create(&cur_path(&entry)), "create the interface");
         if !description.is_empty() {
             succeeded(
                 a.define_text(&cur_path(&leaf(name, "description")), description),
@@ -125,7 +125,7 @@ impl Folder {
             "nos-store-wp212t-temps-{}-{number_value}-{name}",
             std::process::id()
         ));
-        succeeded(std::fs::create_dir_all(&path), "création du dossier");
+        succeeded(std::fs::create_dir_all(&path), "folder creation");
         Folder(path)
     }
 
@@ -160,7 +160,7 @@ struct Bench {
 impl Bench {
     fn in_memory() -> Bench {
         Bench {
-            store: succeeded(Store::in_memory(), "magasin en mémoire"),
+            store: succeeded(Store::in_memory(), "in-memory store"),
             folder: None,
             state: RefCell::new(State::default()),
         }
@@ -183,11 +183,11 @@ impl Bench {
     fn reopen(&mut self) {
         let path = match &self.folder {
             Some(d) => d.base(),
-            None => panic!("magasin en mémoire : pas de fichier"),
+            None => panic!("in-memory store: no file"),
         };
         let _old = std::mem::replace(
             &mut self.store,
-            succeeded(Store::in_memory(), "magasin de remplacement"),
+            succeeded(Store::in_memory(), "replacement store"),
         );
         drop(_old);
         self.store = succeeded(Store::open(&path, StoreOptions::default()), "réouverture");
@@ -213,7 +213,7 @@ impl Bench {
             "valider_commit",
         );
         if number_value != n(expected) {
-            panic!("numéro rendu {number_value}, attendu {expected}");
+            panic!("returned number {number_value}, expected {expected}");
         }
         let mut sorted_entries: Vec<DeviceId> = devices.iter().map(|e| id(e)).collect();
         sorted_entries.sort();
@@ -245,7 +245,7 @@ impl Bench {
                 if !state.records.contains(*e) {
                     changes.push(DeviceChange::Record {
                         device: id(e),
-                        record: Some(format!("fiche {e}").into_bytes()),
+                        record: Some(format!("record {e}").into_bytes()),
                     });
                     state.records.insert((*e).to_owned());
                 }
@@ -269,7 +269,7 @@ impl Bench {
     fn only_record(&self, author: &str, message: &str, timestamp: u64, e: &str) -> u64 {
         let changes = vec![DeviceChange::Record {
             device: id(e),
-            record: Some(format!("fiche {e} remplacée").into_bytes()),
+            record: Some(format!("record {e} replaced").into_bytes()),
         }];
         self.state.borrow_mut().records.insert(e.to_owned());
         self.record(author, message, timestamp, changes, &[e])
@@ -334,7 +334,7 @@ impl Bench {
     fn summary(&self, number_value: u64) -> CommitSummary {
         match self.state.borrow().summaries.get(number_value as usize - 1) {
             Some(r) => r.clone(),
-            None => panic!("commit {number_value} jamais écrit"),
+            None => panic!("commit {number_value} never written"),
         }
     }
 
@@ -655,14 +655,14 @@ fn time_versions_between_device_filter() {
     bench.write("alice", "r2", 200, &[("r2", cfg(&[("eth0", "a", "")]))]);
     bench.write(
         "alice",
-        "les deux",
+        "both",
         300,
         &[
             ("r1", cfg(&[("eth0", "b", "")])),
             ("r2", cfg(&[("eth0", "b", "")])),
         ],
     );
-    bench.only_record("alice", "fiche r1", 400, "r1");
+    bench.only_record("alice", "record r1", 400, "r1");
     on_both(&bench, |s| {
         let purpose = |e: &str| TimeFilter {
             device: Some(id(e)),
@@ -1218,8 +1218,7 @@ fn time_history_path_errors() {
 // exigence: NSO-TXN-ROLLBACK-08, NSO-TXN-ROLLBACK-03
 #[test]
 fn time_metadata_reread_identical() {
-    let message =
-        "mise en service\ndeuxième ligne\n\n  avec des espaces \ntransaction 00000000000000aa";
+    let message = "commissioning\nsecond line\n\n  with spaces \ntransaction 00000000000000aa";
     let mut bench = Bench::file("meta");
     bench.write(
         "alice",
@@ -1361,15 +1360,15 @@ fn time_no_write() {
 fn time_visible_markers() {
     let bench = Bench::in_memory();
     bench.write("alice", "réel", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
-    bench.blank("systeme", "marqueur un", 200);
-    bench.blank("systeme", "marqueur deux", 300);
+    bench.blank("systeme", "marker one", 200);
+    bench.blank("systeme", "marker two", 300);
     bench.write("bob", "réel", 400, &[("r1", cfg(&[("eth0", "b", "")]))]);
     on_both(&bench, |s| {
         // Markers are returned and counted: hiding them is the CLI's job.
         let l = succeeded(s.versions_between(&everything()), "versions_entre");
         assert_eq!(number_list(&l), vec![4, 3, 2, 1]);
         assert!(l[1].devices.is_empty() && l[2].devices.is_empty());
-        assert_eq!(l[1].message, "marqueur deux");
+        assert_eq!(l[1].message, "marker two");
         assert_eq!(va(s, 250), Some(2));
         assert_eq!(va(s, 300), Some(3));
         assert_eq!(
@@ -1399,7 +1398,12 @@ fn time_fingerprint_schema_version() {
     let bench = Bench::in_memory();
     bench.write("alice", "r2", 100, &[("r2", cfg(&[("eth0", "a", "")]))]);
     bench.write("alice", "r1", 200, &[("r1", cfg(&[("eth0", "a", "")]))]);
-    bench.write("alice", "r2 bis", 300, &[("r2", cfg(&[("eth0", "b", "")]))]);
+    bench.write(
+        "alice",
+        "r2 again",
+        300,
+        &[("r2", cfg(&[("eth0", "b", "")]))],
+    );
     on_both(&bench, |s| {
         let fingerprint = ctx().fingerprint();
         let schema =

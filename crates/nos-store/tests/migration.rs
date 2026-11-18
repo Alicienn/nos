@@ -49,7 +49,7 @@ impl TestGateway {
 impl GatewayWrite for TestGateway {
     fn propose(&self, writing: ReplicatedWrite) -> Result<CommitNumber, StorageError> {
         let mut proposals = self.proposals.lock().map_err(|_| StorageError::Engine {
-            message: "verrou de passerelle empoisonné".to_owned(),
+            message: "gateway lock poisoned".to_owned(),
         })?;
         proposals.push(writing.clone());
         if self.conflict.swap(false, Ordering::SeqCst)
@@ -67,7 +67,7 @@ impl GatewayWrite for TestGateway {
         }
         if self.fail.load(Ordering::SeqCst) {
             return Err(StorageError::InsufficientSpace {
-                message: "panne injectée par le test".to_owned(),
+                message: "failure injected by the test".to_owned(),
             });
         }
         let number_value = CommitNumber(self.next_commit.load(Ordering::SeqCst));
@@ -106,7 +106,7 @@ fn module_v2(variant: char) -> String {
         _ => "1500",
     };
     let speed_type = if variant == 'D' { "int16" } else { "int8" };
-    let extra_enum = if variant == 'D' { "enum rapide;" } else { "" };
+    let extra_enum = if variant == 'D' { "fast enum;" } else { "" };
     let addition = if variant == 'A' {
         "leaf qos { type string; default \"be\"; }"
     } else if variant == 'B' {
@@ -279,7 +279,7 @@ fn finish(m: &Migration) -> Outcome<()> {
         match m.execute_batch()? {
             MigrationState::Terminated => return Ok(()),
             MigrationState::InProgress { .. } => {}
-            other => return Err(format!("état inattendu: {other:?}").into()),
+            other => return Err(format!("unexpected state: {other:?}").into()),
         }
     }
 }
@@ -301,7 +301,7 @@ fn mig_add_leaf_with_compatible_default() -> Outcome<()> {
     finish(&m)?;
     let config = store
         .read_config(&ids[0], &b)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     assert_eq!(
         leaf_text(&config.tree, "/ex-mig:conf/interface[name='if0']/qos").as_deref(),
         Some("be")
@@ -356,7 +356,7 @@ fn mig_deletion_removes_and_lists_data() -> Outcome<()> {
     finish(&m)?;
     let config = store
         .read_config(&ids[0], &b)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     assert!(leaf_text(&config.tree, "/ex-mig:conf/interface[name='if0']/desc").is_none());
     assert!(leaf_text(&config.tree, "/ex-mig:conf/interface[name='if0']/ancien/x").is_none());
     Ok(())
@@ -374,7 +374,7 @@ fn mig_type_widening_without_loss() -> Outcome<()> {
     finish(&m)?;
     let config = store
         .read_config(&ids[0], &b)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     assert_eq!(
         leaf_text(&config.tree, "/ex-mig:conf/interface[name='if0']/vitesse").as_deref(),
         Some("100")
@@ -420,7 +420,7 @@ fn mig_rename_declared_moves_data() -> Outcome<()> {
     finish(&m)?;
     let config = store
         .read_config(&ids[0], &b)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     assert_eq!(
         leaf_text(
             &config.tree,
@@ -468,10 +468,10 @@ fn mig_default_old_becomes_new_default() -> Outcome<()> {
     finish(&m)?;
     let converted_entry = store
         .read_config(&ids[0], &b)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     let explicit = store
         .read_config(&ids[1], &b)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     assert_eq!(
         leaf_text(
             &converted_entry.tree,
@@ -487,10 +487,10 @@ fn mig_default_old_becomes_new_default() -> Outcome<()> {
     finish(&m)?;
     let converted_entry = store
         .read_config(&ids[0], &b)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     let explicit = store
         .read_config(&ids[1], &b)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     assert_eq!(
         leaf_text(
             &converted_entry.tree,
@@ -621,18 +621,18 @@ fn mig_concurrent_write_base_conflict_replayed() -> Outcome<()> {
     gateway
         .proposals
         .lock()
-        .map_err(|_| "verrou de propositions empoisonné")?
+        .map_err(|_| "proposals lock poisoned")?
         .clear();
     gateway.conflict.store(true, Ordering::SeqCst);
     assert_eq!(m.execute_batch()?, MigrationState::Terminated);
     let proposals = gateway
         .proposals
         .lock()
-        .map_err(|_| "verrou de propositions empoisonné")?;
+        .map_err(|_| "proposals lock poisoned")?;
     assert_eq!(proposals.len(), 2);
     let config = m
         .read_config_during(&ids[0])?
-        .ok_or("configuration migrée absente")?;
+        .ok_or("migrated configuration missing")?;
     assert_eq!(
         leaf_text(&config, "/ex-mig:conf/interface[name='if0']/desc").as_deref(),
         Some("port-0-0")
@@ -689,7 +689,7 @@ fn mig_cancel_reconverts_migrated_devices() -> Outcome<()> {
     let ids = devices(&store, &a, 60, 1500, 100)?;
     let original = store
         .read_config(&ids[0], &a)?
-        .ok_or("configuration ancienne absente")?
+        .ok_or("old configuration missing")?
         .tree;
     let m = migration(Arc::clone(&store), a.clone(), b, ids.clone(), vec![])?;
     m.launch(OptionsMigration::default())?;
@@ -698,7 +698,7 @@ fn mig_cancel_reconverts_migrated_devices() -> Outcome<()> {
     assert_eq!(m.state()?, MigrationState::WasCancelled);
     let reconverted = store
         .read_config(&ids[0], &a)?
-        .ok_or("configuration reconvertie absente")?;
+        .ok_or("reconverted configuration missing")?;
     assert_eq!(reconverted.tree, original);
     Ok(())
 }
@@ -714,7 +714,7 @@ fn mig_cancel_impossible_values_too_large() -> Outcome<()> {
     finish(&m)?;
     let present = store
         .read_config(&ids[0], &b)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     let mut too_wide = present.tree.clone();
     too_wide.define_text(&path("/ex-mig:conf/interface[name='if0']/vitesse")?, "300")?;
     store.validate_commit(commit(
@@ -834,13 +834,13 @@ fn mig_replica_mode_each_batch_passes_through_gateway() -> Outcome<()> {
     gateway
         .proposals
         .lock()
-        .map_err(|_| "verrou de propositions empoisonné")?
+        .map_err(|_| "proposals lock poisoned")?
         .clear();
     let _ = m.execute_batch()?;
     let proposals = gateway
         .proposals
         .lock()
-        .map_err(|_| "verrou de propositions empoisonné")?;
+        .map_err(|_| "proposals lock poisoned")?;
     assert_eq!(m.report().affected_devices, 1);
     assert_eq!(proposals.len(), 1);
     assert!(!proposals[0].commit.changes.is_empty());
@@ -880,10 +880,10 @@ fn mig_same_bytes_on_two_stores() -> Outcome<()> {
     );
     let config_g = left
         .read_config(&ids_g[0], &b_g)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     let config = right
         .read_config(&ids[0], &b_dest)?
-        .ok_or("configuration absente")?;
+        .ok_or("configuration missing")?;
     assert_eq!(config_g.tree, config.tree);
     Ok(())
 }
@@ -955,7 +955,7 @@ fn mig_reads_and_writes_during_migration_no_outage() -> Outcome<()> {
             for (offset, device) in ids[398..400].iter().enumerate() {
                 let present = store
                     .read_config(device, &a)?
-                    .ok_or("configuration ancienne absente")?;
+                    .ok_or("old configuration missing")?;
                 let mut altered = present.tree.clone();
                 altered.define_text(
                     &path("/ex-mig:conf/interface[name='if0']/desc")?,
@@ -984,7 +984,7 @@ fn mig_reads_and_writes_during_migration_no_outage() -> Outcome<()> {
     for (offset, device) in ids[398..400].iter().enumerate() {
         let config = m
             .read_config_during(device)?
-            .ok_or("configuration migrée absente")?;
+            .ok_or("migrated configuration missing")?;
         assert_eq!(
             leaf_text(&config, "/ex-mig:conf/interface[name='if0']/desc").as_deref(),
             Some(if offset == 0 {

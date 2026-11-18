@@ -72,7 +72,7 @@ fn compile(text: &str) -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(text, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+    Arc::new(succeeded(b.compile(), "test schema compilation"))
 }
 
 fn ctx() -> Arc<YangContext> {
@@ -111,7 +111,7 @@ fn tree_of(m: &Model) -> DataTree {
     let mut a = DataTree::new(ctx());
     for (name, descr) in m {
         let path = cur_path(&format!("{R}/interface[nom='{name}']/description"));
-        succeeded(a.define_text(&path, descr), "définir la description");
+        succeeded(a.define_text(&path, descr), "set the description");
     }
     a
 }
@@ -131,7 +131,7 @@ impl Folder {
             "nos-store-wp117t-{}-{number_value}-{name}",
             std::process::id()
         ));
-        succeeded(std::fs::create_dir_all(&path), "création du dossier");
+        succeeded(std::fs::create_dir_all(&path), "folder creation");
         Folder(path)
     }
 
@@ -198,7 +198,7 @@ struct Bench {
 impl Bench {
     fn in_memory() -> Bench {
         Bench {
-            store: succeeded(Store::in_memory(), "magasin en mémoire"),
+            store: succeeded(Store::in_memory(), "in-memory store"),
             folder: None,
             options: StoreOptions::default(),
             state: State::default(),
@@ -227,7 +227,7 @@ impl Bench {
     fn path(&self) -> PathBuf {
         match &self.folder {
             Some(d) => d.base(),
-            None => panic!("magasin en mémoire : pas de fichier"),
+            None => panic!("in-memory store: no file"),
         }
     }
 
@@ -242,7 +242,7 @@ impl Bench {
     fn close(&mut self) {
         let _old = std::mem::replace(
             &mut self.store,
-            succeeded(Store::in_memory(), "magasin de remplacement"),
+            succeeded(Store::in_memory(), "replacement store"),
         );
     }
 
@@ -261,7 +261,7 @@ impl Bench {
                     if !state.records.contains(e) {
                         changes.push(DeviceChange::Record {
                             device: id(e),
-                            record: Some(format!("fiche {e}").into_bytes()),
+                            record: Some(format!("record {e}").into_bytes()),
                         });
                         state.records.insert(e.clone());
                     }
@@ -281,7 +281,7 @@ impl Bench {
                     changes.push(DeviceChange::Record {
                         device: id(e),
                         record: Some(
-                            format!("fiche {e} remplacée au commit {number_value}").into_bytes(),
+                            format!("record {e} replaced at commit {number_value}").into_bytes(),
                         ),
                     });
                     state.records.insert(e.clone());
@@ -302,11 +302,11 @@ impl Bench {
                     });
                     changes.push(DeviceChange::Record {
                         device: id(e),
-                        record: Some(format!("fiche {e} recréée").into_bytes()),
+                        record: Some(format!("record {e} recreated").into_bytes()),
                     });
                     let difference = succeeded(
                         diff(&tree_of(&Model::new()), &tree_of(m)),
-                        "différence depuis l'arbre vide",
+                        "difference from the empty tree",
                     );
                     changes.push(DeviceChange::Config {
                         device: id(e),
@@ -368,7 +368,7 @@ impl Bench {
             )),
             "valider_commit",
         );
-        assert_eq!(number_value, expected, "numéro rendu par valider_commit");
+        assert_eq!(number_value, expected, "number returned by valider_commit");
         let mut notes = Vec::new();
         for op in &ops {
             match op {
@@ -423,12 +423,12 @@ impl Bench {
                     "read_version",
                 );
                 if lu != expected {
-                    drifts.push(format!("{e} à la version {i}"));
+                    drifts.push(format!("{e} at version {i}"));
                 }
                 let read_view =
                     succeeded(view.read_version(&id(&e), n(i), &schema), "read_version");
                 if read_view != expected {
-                    drifts.push(format!("{e} à la version {i} (instantané)"));
+                    drifts.push(format!("{e} at version {i} (snapshot)"));
                 }
             }
         }
@@ -466,7 +466,7 @@ impl SchemasProvider for WithoutSchema {
 #[test]
 fn history_empty() {
     let b = Bench::in_memory();
-    assert!(b.log().is_empty(), "journal d'une base neuve");
+    assert!(b.log().is_empty(), "journal of a new database");
     assert_eq!(succeeded(b.store.last_commit(), "dernier_commit"), None);
     assert_eq!(
         succeeded(b.store.detail_commit(n(1), &ctx()), "detail_commit"),
@@ -477,7 +477,7 @@ fn history_empty() {
         Err(StorageError::UnknownCommit { number_value }) if number_value == n(1)
     ));
     let view = succeeded(b.store.reading(), "lecture");
-    assert!(succeeded(view.log(&LogFilter::default()), "journal de l'instantané").is_empty());
+    assert!(succeeded(view.log(&LogFilter::default()), "snapshot journal").is_empty());
 }
 
 // exigence: BRIEF-SIG-3
@@ -550,13 +550,13 @@ fn history_author_and_message() {
         assert_eq!(
             summary.message.as_bytes(),
             messages[i].as_bytes(),
-            "message du commit {}",
+            "commit message {}",
             i + 1
         );
         assert_eq!(
             summary.author.as_bytes(),
             authors[i].as_bytes(),
-            "auteur du commit {}",
+            "author of commit {}",
             i + 1
         );
     }
@@ -580,7 +580,7 @@ fn history_timestamp() {
     // that of the numbers.
     b.commit(
         "alice",
-        "horloge arrière",
+        "clock behind",
         1_600_000_000_000,
         vec![written("r1", model(&[("e0", "v3")]))],
     );
@@ -599,7 +599,7 @@ fn history_timestamp() {
     let detail = succeeded(b.store.detail_commit(n(3), &ctx()), "detail_commit");
     match detail {
         Some(d) => assert_eq!(d.summary.timestamp, Timestamp(1_700_086_400_999)),
-        None => panic!("le commit 3 existe"),
+        None => panic!("commit 3 exists"),
     }
 }
 
@@ -645,7 +645,7 @@ fn history_read_version_before_creation() {
                 "read_version"
             ),
             None,
-            "r2 n'existe pas encore à la version {v}"
+            "r2 does not exist yet at version {v}"
         );
     }
     assert_eq!(
@@ -681,12 +681,12 @@ fn history_unknown_version() {
                     assert_eq!(number_value, n(unknown_entry));
                     assert!(
                         error.to_string().contains(&unknown_entry.to_string()),
-                        "le message d'erreur contient le numéro"
+                        "the error message contains the number"
                     );
                 }
                 other => {
                     panic!(
-                        "version {unknown_entry} de {e} : CommitInconnu attendue, reçu {other:?}"
+                        "version {unknown_entry} of {e}: expected CommitInconnu, received {other:?}"
                     )
                 }
             }
@@ -708,13 +708,13 @@ fn history_persistence() {
     let mut b = Bench::file("persistance", 16);
     b.commit(
         "alice",
-        "premier\nsur deux lignes",
+        "first\non two lines",
         1_700_000_000_000,
         vec![written("r1", model(&[("e0", "A"), ("e1", "A1")]))],
     );
     b.commit(
         "bob",
-        "second, accentué : é",
+        "second, accented: é",
         1_700_000_060_000,
         vec![
             written("r1", model(&[("e0", "B")])),
@@ -724,7 +724,7 @@ fn history_persistence() {
     let prior = b.log();
     assert_eq!(prior.len(), 2);
     b.reopen();
-    assert_eq!(b.log(), prior, "le journal relu après réouverture");
+    assert_eq!(b.log(), prior, "the log read back after reopening");
     assert_eq!(
         succeeded(b.store.last_commit(), "dernier_commit"),
         Some(n(2))
@@ -757,16 +757,14 @@ fn history_consistent_with_state() {
             let has_version =
                 succeeded(b.store.read_version(&id(e), last, &schema), "read_version");
             match (&current_entry, &has_version) {
-                (Some(c), Some(v)) => assert!(c.tree == *v, "{e} : courante et version {last}"),
+                (Some(c), Some(v)) => assert!(c.tree == *v, "{e} : current and version {last}"),
                 (None, None) => {}
                 _ => {
-                    panic!(
-                        "{e} : courante {current_entry:?}, à la version {last} : {has_version:?}"
-                    )
+                    panic!("{e} : current {current_entry:?}, at version {last}: {has_version:?}")
                 }
             }
             if let (Some(c), Some(v)) = (&current_entry, b.state.versions.get(e)) {
-                assert_eq!(c.version, n(*v), "version de la config courante de {e}");
+                assert_eq!(c.version, n(*v), "current config version of {e}");
             }
         }
     }
@@ -812,7 +810,7 @@ fn history_empty_author_refused() {
     // Fresh base: no commit recorded after the refusal.
     let ops = vec![written("r1", model(&[("e0", "A")]))];
     assert!(matches!(
-        b.attempt("", "sans auteur", 1_700_000_000_000, &ops),
+        b.attempt("", "without author", 1_700_000_000_000, &ops),
         Err(StorageError::InvalidIdentifier { .. })
     ));
     assert!(b.log().is_empty());
@@ -828,7 +826,7 @@ fn history_empty_author_refused() {
         written("r2", model(&[("e9", "Z")])),
     ];
     assert!(matches!(
-        b.attempt("", "toujours sans auteur", 1_700_000_000_500, &ops2),
+        b.attempt("", "still without author", 1_700_000_000_500, &ops2),
         Err(StorageError::InvalidIdentifier { .. })
     ));
     assert_eq!(b.log(), log_before);
@@ -856,12 +854,12 @@ fn history_commit_without_change() {
     let a = model(&[("e0", "A"), ("e1", "A1")]);
     b.simple(vec![written("r1", a.clone())]);
     // Commit with no changes at all: recorded, next number, no device touched.
-    let number_value = b.commit("alice", "à vide", 1_700_000_001_000, vec![]);
+    let number_value = b.commit("alice", "empty", 1_700_000_001_000, vec![]);
     assert_eq!(number_value, n(2));
     let j = b.log();
     assert_eq!(number_list(&j), vec![2, 1]);
     assert!(j[0].devices.is_empty());
-    assert_eq!(j[0].message, "à vide");
+    assert_eq!(j[0].message, "empty");
     // Config identical to the previous one (empty diff): accepted, counts as a write.
     let number_value = b.simple(vec![written("r1", a.clone())]);
     assert_eq!(number_value, n(3));
@@ -871,10 +869,10 @@ fn history_commit_without_change() {
     let current_entry = succeeded(b.store.read_config(&id("r1"), &schema), "lire_config");
     match current_entry {
         Some(c) => {
-            assert!(c.tree == tree_of(&a), "la config relue est inchangée");
-            assert_eq!(c.version, n(3), "la version avance au numéro du commit");
+            assert!(c.tree == tree_of(&a), "the re-read config is unchanged");
+            assert_eq!(c.version, n(3), "the version advances to the commit number");
         }
-        None => panic!("r1 a une config"),
+        None => panic!("r1 has a config"),
     }
     b.verify_all_versions();
 }
@@ -921,9 +919,9 @@ fn history_log_filters() {
     ];
     for (f, expected) in case {
         let by_store = succeeded(b.store.log(&f), "journal");
-        assert_eq!(number_list(&by_store), expected, "filtre {f:?}");
-        let by_view = succeeded(view.log(&f), "journal de l'instantané");
-        assert_eq!(by_view, by_store, "instantané et magasin, filtre {f:?}");
+        assert_eq!(number_list(&by_store), expected, "filter {f:?}");
+        let by_view = succeeded(view.log(&f), "snapshot journal");
+        assert_eq!(by_view, by_store, "snapshot and store, filter {f:?}");
     }
     let everything = b.log();
     assert_eq!(everything[1].devices, vec![id("r1"), id("r2")]);
@@ -946,7 +944,7 @@ fn history_commit_detail() {
     // Three changes in one diff (modified, deleted, created), plus a new device.
     b.commit(
         "bob",
-        "évolution\nde plusieurs choses",
+        "evolution\nof several things",
         1_700_000_060_000,
         vec![
             written("r1", model(&[("e0", "B"), ("e3", "A3"), ("e4", "B4")])),
@@ -964,9 +962,9 @@ fn history_commit_detail() {
     for i in 1..=3usize {
         let detail = match succeeded(b.store.detail_commit(n(i as u64), &schema), "detail_commit") {
             Some(d) => d,
-            None => panic!("le commit {i} existe"),
+            None => panic!("commit {i} exists"),
         };
-        assert_eq!(detail.summary, log[3 - i], "résumé du commit {i}");
+        assert_eq!(detail.summary, log[3 - i], "commit {i} summary");
         let sent_all = &b.sent_all[i - 1];
         assert_eq!(detail.changes.len(), sent_all.len(), "commit {i}");
         for (lu, sent) in detail.changes.iter().zip(sent_all.iter()) {
@@ -987,10 +985,7 @@ fn history_commit_detail() {
                     assert_eq!(device, e0);
                     assert_eq!(base, b0);
                     assert_eq!(*fingerprint_schema, schema.fingerprint());
-                    assert!(
-                        difference == d0,
-                        "différence égale (ensemble) au commit {i}"
-                    );
+                    assert!(difference == d0, "difference equal (set) at commit {i}");
                     // The order of the changes is written as is (contract M5).
                     assert_eq!(difference.changes(), d0.changes());
                     assert!(!d0.is_empty());
@@ -1005,7 +1000,7 @@ fn history_commit_detail() {
                     assert_eq!(device, e0);
                     assert_eq!(record, f0);
                 }
-                (lu, sent) => panic!("commit {i} : lu {lu:?}, envoyé {sent:?}"),
+                (lu, sent) => panic!("commit {i}: read {lu:?}, sent {sent:?}"),
             }
         }
     }
@@ -1140,7 +1135,7 @@ fn history_snapshot_frozen() {
     );
     let detail = match succeeded(view.detail_commit(n(1), &schema), "detail_commit") {
         Some(d) => d,
-        None => panic!("le commit 1 existe"),
+        None => panic!("commit 1 exists"),
     };
     assert_eq!(detail.summary.number_value, n(1));
     // The store, however, sees commit 3.
@@ -1167,7 +1162,7 @@ fn history_read_version_check_order() {
                     b.store.read_version(&id(e), n(unknown), &other),
                     Err(StorageError::UnknownCommit { number_value }) if number_value == n(unknown)
                 ),
-                "{e} à la version {unknown}"
+                "{e} at version {unknown}"
             );
         }
     }
@@ -1176,7 +1171,7 @@ fn history_read_version_check_order() {
         assert_eq!(
             succeeded(b.store.read_version(&id(e), n(v), &other), "read_version"),
             None,
-            "{e} à la version {v} avec un autre schéma"
+            "{e} at version {v} with another schema"
         );
     }
     // (3) A config exists but was written with another fingerprint: `SchemaIncompatible`.
@@ -1191,7 +1186,7 @@ fn history_read_version_check_order() {
                 assert_eq!(stored, correct.fingerprint());
                 assert_eq!(requested, other.fingerprint());
             }
-            autre_resultat => panic!("{e} à la version {v} : {autre_resultat:?}"),
+            autre_resultat => panic!("{e} at version {v}: {autre_resultat:?}"),
         }
     }
     // Same order on the snapshot.
@@ -1267,7 +1262,7 @@ fn scenario_interval(interval: u32) -> (u64, Vec<String>) {
 #[test]
 fn history_snapshots_interval_1() {
     let (commits, drifts) = scenario_interval(1);
-    assert!(commits >= 6u64, "au moins deux intervalles franchis");
+    assert!(commits >= 6u64, "at least two intervals crossed");
     assert_eq!(drifts, Vec::<String>::new());
 }
 
@@ -1275,7 +1270,7 @@ fn history_snapshots_interval_1() {
 #[test]
 fn history_snapshots_interval_0_equals_1() {
     let (commits, drifts) = scenario_interval(0);
-    assert!(commits >= 6u64, "au moins deux intervalles franchis");
+    assert!(commits >= 6u64, "at least two intervals crossed");
     assert_eq!(drifts, Vec::<String>::new());
 }
 
@@ -1283,7 +1278,7 @@ fn history_snapshots_interval_0_equals_1() {
 #[test]
 fn history_snapshots_interval_16() {
     let (commits, drifts) = scenario_interval(16);
-    assert!(commits >= 96u64, "au moins deux intervalles franchis");
+    assert!(commits >= 96u64, "at least two intervals crossed");
     assert_eq!(drifts, Vec::<String>::new());
 }
 
@@ -1291,7 +1286,7 @@ fn history_snapshots_interval_16() {
 #[test]
 fn history_snapshots_interval_17() {
     let (commits, drifts) = scenario_interval(17);
-    assert!(commits >= 102u64, "au moins deux intervalles franchis");
+    assert!(commits >= 102u64, "at least two intervals crossed");
     assert_eq!(drifts, Vec::<String>::new());
 }
 

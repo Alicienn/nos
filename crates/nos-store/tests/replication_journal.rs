@@ -42,7 +42,7 @@ fn schemas() -> Arc<dyn SchemasProvider> {
 fn commit(changes: Vec<DeviceChange>) -> NewCommit {
     NewCommit {
         author: "testeur".into(),
-        message: "changement de test".into(),
+        message: "test change".into(),
         timestamp: Timestamp(123),
         changes,
     }

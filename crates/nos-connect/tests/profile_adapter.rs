@@ -42,20 +42,20 @@ fn good_yaml() -> String {
 fn loaded(yaml: &str, context: &str) -> DeviceProfile {
     match DeviceProfile::from_yaml(yaml) {
         Ok(p) => p,
-        Err(e) => panic!("{context} : refus inattendu : {e}"),
+        Err(e) => panic!("{context}: unexpected refusal: {e}"),
     }
 }
 
 fn refusal(yaml: &str, context: &str) -> ConnectionError {
     match DeviceProfile::from_yaml(yaml) {
-        Ok(p) => panic!("{context} : succès inattendu ({p:?})"),
+        Ok(p) => panic!("{context}: unexpected success ({p:?})"),
         Err(e) => e,
     }
 }
 
 /// Positive control of the baseline, then the refusal of `bad`. Returns the refusal.
 fn control_then_refusal(bad: &str, context: &str) -> ConnectionError {
-    loaded(&good_yaml(), "contrôle positif");
+    loaded(&good_yaml(), "positive control");
     refusal(bad, context)
 }
 
@@ -84,7 +84,7 @@ fn nested_mapping(depth: usize) -> String {
 fn assert_invalid_profile(error: &ConnectionError, label: &str) {
     assert!(
         matches!(error, ConnectionError::InvalidProfile { .. }),
-        "mauvaise erreur pour {label} : {error:?}"
+        "wrong error for {label}: {error:?}"
     );
 }
 
@@ -95,21 +95,18 @@ fn assert_invalid_profile(error: &ConnectionError, label: &str) {
 #[test]
 fn prf_parses_the_adapter_transport_with_settings() {
     // exigence: NSO-DEVICE-NEDID-01
-    let profile = loaded(&good_yaml(), "profil adaptateur");
+    let profile = loaded(&good_yaml(), "adapter profile");
     assert_eq!(profile.extensions.transports.len(), 1);
     let transport = profile.transport_principal();
     assert_eq!(transport.name(), "adapter");
     let text = debug_of(transport);
-    assert!(text.contains("example-adapter"), "paquet absent : {text}");
+    assert!(text.contains("example-adapter"), "missing package: {text}");
     assert!(text.contains("161"), "port absent : {text}");
     assert!(
         text.contains("DEVICE_R1_COMMUNITY"),
-        "référence absente : {text}"
+        "missing reference: {text}"
     );
-    assert!(
-        text.contains("community"),
-        "clé de référence absente : {text}"
-    );
+    assert!(text.contains("community"), "reference key missing: {text}");
 }
 
 #[test]
@@ -119,7 +116,7 @@ fn prf_settings_are_kept_as_json_values() {
         "{ version: v2c, timeout_s: 5, oids: [1, 2], nested: { enabled: true, ratio: 0.5 } }";
     let profile = loaded(
         &yaml_with(&transport_with_settings(settings), ADAPTER_MODULES),
-        "réglages variés",
+        "miscellaneous settings",
     );
     assert_eq!(profile.transport_principal().name(), "adapter");
     let text = debug_of(profile.transport_principal());
@@ -136,7 +133,7 @@ fn prf_settings_are_kept_as_json_values() {
     ] {
         assert!(
             text.contains(expected),
-            "valeur JSON {expected} absente : {text}"
+            "JSON value {expected} missing: {text}"
         );
     }
 }
@@ -148,11 +145,11 @@ fn prf_refuses_unknown_keys_in_the_adapter_transport() {
         &format!("{GOOD_TRANSPORT}  unexpected_key_zz: 1\n"),
         ADAPTER_MODULES,
     );
-    let error = control_then_refusal(&bad, "clé inconnue");
-    assert_invalid_profile(&error, "clé inconnue");
+    let error = control_then_refusal(&bad, "unknown key");
+    assert_invalid_profile(&error, "unknown key");
     assert!(
         text_of(&error).contains("unexpected_key_zz"),
-        "la clé inconnue n'est pas nommée : {error}"
+        "the unknown key is not named: {error}"
     );
 }
 
@@ -167,11 +164,11 @@ fn prf_package_name_must_be_valid() {
             ADAPTER_MODULES,
         )
     };
-    loaded(&with_package(&max_name), "nom de 64 caractères");
-    loaded(&with_package("snmp-v2_x"), "nom ordinaire");
+    loaded(&with_package(&max_name), "64-character name");
+    loaded(&with_package("snmp-v2_x"), "regular name");
     for bad in ["", "a/b", "../x", long_name.as_str()] {
-        let error = refusal(&with_package(bad), &format!("paquet {bad:?}"));
-        assert_invalid_profile(&error, &format!("paquet {bad:?}"));
+        let error = refusal(&with_package(bad), &format!("package {bad:?}"));
+        assert_invalid_profile(&error, &format!("package {bad:?}"));
     }
 }
 
@@ -180,14 +177,14 @@ fn prf_refuses_settings_above_the_size_and_depth_limits() {
     // exigence: BRIEF-SEC-1
     let build = |settings: &str| yaml_with(&transport_with_settings(settings), ADAPTER_MODULES);
     // Controls: well under the limits.
-    loaded(&build("{ blob: \"small\" }"), "petits réglages");
-    loaded(&build(&nested_mapping(10)), "profondeur 10");
+    loaded(&build("{ blob: \"small\" }"), "minor settings");
+    loaded(&build(&nested_mapping(10)), "depth 10");
     // Above 64 KiB.
     let big = format!("{{ blob: \"{}\" }}", "x".repeat(70_000));
-    let error = refusal(&build(&big), "réglages de plus de 64 Kio");
+    let error = refusal(&build(&big), "settings over 64 KiB");
     assert_invalid_profile(&error, "taille");
     // Deeper than 16 levels.
-    let error = refusal(&build(&nested_mapping(20)), "réglages de profondeur 20");
+    let error = refusal(&build(&nested_mapping(20)), "depth 20 settings");
     assert_invalid_profile(&error, "profondeur");
 }
 
@@ -204,7 +201,7 @@ fn prf_credential_refs_hold_variable_names_only() {
     };
     loaded(
         &with_refs("{ username: DEVICE_R1_USER, password: _DEVICE_R1_PASS2 }"),
-        "noms de variables valides",
+        "valid variable names",
     );
     for raw in [
         "Tr0ub4dor secret value",
@@ -213,15 +210,12 @@ fn prf_credential_refs_hold_variable_names_only() {
         "a=b_zz9",
         "",
     ] {
-        let label = format!("référence {raw:?}");
+        let label = format!("reference {raw:?}");
         let error = refusal(&with_refs(&format!("{{ community: \"{raw}\" }}")), &label);
         assert_invalid_profile(&error, &label);
         let text = text_of(&error);
         if !raw.is_empty() {
-            assert!(
-                !text.contains(raw),
-                "la valeur {raw:?} est répétée : {text}"
-            );
+            assert!(!text.contains(raw), "the value {raw:?} is repeated: {text}");
         }
     }
 }
@@ -232,22 +226,22 @@ fn prf_secret_looking_settings_keys_are_refused() {
     let build = |settings: &str| yaml_with(&transport_with_settings(settings), ADAPTER_MODULES);
     loaded(
         &build("{ version: v2c, timeout_s: 5 }"),
-        "réglages sans secret",
+        "settings without secret",
     );
     for key in ["password", "community", "secret", "token", "private_key"] {
         let error = refusal(
             &build(&format!("{{ {key}: not-a-real-value-zz9 }}")),
-            &format!("clé de réglages {key}"),
+            &format!("settings key {key}"),
         );
         assert_invalid_profile(&error, key);
         let text = text_of(&error);
         assert!(
             text.contains("credential_refs"),
-            "pas de renvoi à credential_refs pour {key} : {text}"
+            "no reference to credential_refs for {key}: {text}"
         );
         assert!(
             !text.contains("not-a-real-value-zz9"),
-            "valeur répétée pour {key} : {text}"
+            "value repeated for {key}: {text}"
         );
     }
 }
@@ -265,10 +259,10 @@ fn prf_adapter_profile_does_not_need_the_netconf_fields() {
     ] {
         assert!(
             !yaml.contains(forbidden_key),
-            "le profil de base contient {forbidden_key}"
+            "the base profile contains {forbidden_key}"
         );
     }
-    let profile = loaded(&yaml, "profil adaptateur minimal");
+    let profile = loaded(&yaml, "minimal adapter profile");
     assert_eq!(profile.transport_principal().name(), "adapter");
     assert!(profile.recognition.is_empty());
     assert!(profile.read_filters.is_empty());
@@ -278,7 +272,7 @@ fn prf_adapter_profile_does_not_need_the_netconf_fields() {
 #[test]
 fn prf_adapter_profile_refuses_netconf_only_fields() {
     // exigence: NSO-DEVICE-ARBRE-11
-    loaded(&good_yaml(), "contrôle positif");
+    loaded(&good_yaml(), "positive control");
     for (extra, label) in [
         ("target_datastore: candidate\n", "target_datastore"),
         ("acquire_lock: true\n", "acquire_lock"),
@@ -299,14 +293,14 @@ fn prf_adapter_must_be_the_only_transport() {
     let alone = "transports:\n  - type: adapter\n    package: example-adapter\n";
     let profile = loaded(
         &yaml_with(alone, ADAPTER_MODULES),
-        "transports: un seul adaptateur",
+        "transports: a single adapter",
     );
     assert_eq!(profile.transports_by_priority().len(), 1);
     let mixed_after = "transports:\n  - type: adapter\n    package: example-adapter\n  - type: netconf\n    port: 830\n";
     let mixed_before = "transports:\n  - type: netconf\n    port: 830\n  - type: adapter\n    package: example-adapter\n";
     for (block, label) in [
-        (mixed_after, "adaptateur puis netconf"),
-        (mixed_before, "netconf puis adaptateur"),
+        (mixed_after, "adapter then netconf"),
+        (mixed_before, "netconf then adapter"),
     ] {
         let error = refusal(&yaml_with(block, ADAPTER_MODULES), label);
         assert_invalid_profile(&error, label);
@@ -316,13 +310,13 @@ fn prf_adapter_must_be_the_only_transport() {
 #[test]
 fn prf_module_source_adapter_means_models_come_from_the_package() {
     // exigence: NSO-DEVICE-ARBRE-09
-    let accepted = loaded(&good_yaml(), "source adapter avec transport adaptateur");
+    let accepted = loaded(&good_yaml(), "adapter source with adapter transport");
     assert_eq!(debug_of(&accepted.modules.source), "Adapter");
     let netconf = "name: example-netconf\nbrand: example\nmodel: box-n1\nfamily: box\nsupport_level: simulateur\nrecognition: [\"urn:example:conf*\"]\nmodules:\n  source: adapter\n  departure: [example-conf]\ntarget_datastore: running\nread_filters: ['<conf xmlns=\"urn:example:conf\"/>']\n";
     let gnmi = "name: example-gnmi\nbrand: example\nmodel: box-g1\nfamily: box\nsupport_level: simulateur\ntransport:\n  type: gnmi\n  read_paths: [/interfaces]\nmodules:\n  source: adapter\n  departure: [example-conf]\nwrite_strategy:\n  type: set-gnmi\n";
     for (yaml, label) in [
-        (netconf, "source adapter avec NETCONF"),
-        (gnmi, "source adapter avec gNMI"),
+        (netconf, "adapter source with NETCONF"),
+        (gnmi, "adapter source with gNMI"),
     ] {
         let error = refusal(yaml, label);
         assert_invalid_profile(&error, label);
@@ -332,10 +326,10 @@ fn prf_module_source_adapter_means_models_come_from_the_package() {
 #[test]
 fn prf_write_strategy_of_an_adapter_profile_is_the_adapters_own() {
     // exigence: NSO-DEVICE-ARBRE-11
-    let profile = loaded(&good_yaml(), "profil adaptateur");
+    let profile = loaded(&good_yaml(), "adapter profile");
     let strategy = match profile.effective_write_strategy() {
         Ok(s) => s,
-        Err(e) => panic!("stratégie d'écriture : {e}"),
+        Err(e) => panic!("write strategy: {e}"),
     };
     assert_eq!(debug_of(&strategy), "Adapter");
 }
@@ -344,7 +338,7 @@ fn prf_write_strategy_of_an_adapter_profile_is_the_adapters_own() {
 fn prf_existing_netconf_gnmi_and_cli_profiles_load_unchanged() {
     // exigence: BRIEF-PROD-3
     // The loader must accept an adapter profile next to the existing ones.
-    let adapter = loaded(&good_yaml(), "profil adaptateur");
+    let adapter = loaded(&good_yaml(), "adapter profile");
     assert_eq!(adapter.transport_principal().name(), "adapter");
     let profiles = root_repository().join("profils");
     for (folder, transport) in [
@@ -354,27 +348,27 @@ fn prf_existing_netconf_gnmi_and_cli_profiles_load_unchanged() {
     ] {
         let profile = match DeviceProfile::do_load(&profiles.join(folder)) {
             Ok(p) => p,
-            Err(e) => panic!("chargement de {folder} : {e}"),
+            Err(e) => panic!("loading {folder}: {e}"),
         };
         assert_eq!(profile.name, folder);
         assert_eq!(profile.transport_principal().name(), transport, "{folder}");
     }
     let cli = "name: example-cli\nbrand: example\nmodel: box-c1\nfamily: box\nsupport_level: simulateur\nrecognition: [\"urn:example:cli*\"]\nmodules:\n  departure: [example-conf]\ntarget_datastore: running\nread_filters: ['<conf xmlns=\"urn:example:conf\"/>']\ntransport: { type: cli, plugin: example-cli }\nwrite_strategy: { type: running-direct }\n";
-    let cli_profile = loaded(cli, "profil CLI");
+    let cli_profile = loaded(cli, "CLI profile");
     assert_eq!(cli_profile.transport_principal().name(), "cli");
 }
 
 #[test]
 fn prf_registry_accepts_an_adapter_profile_and_does_not_auto_recognize_it() {
     // exigence: NSO-DEVICE-NEDID-04
-    let profile = loaded(&good_yaml(), "profil adaptateur");
+    let profile = loaded(&good_yaml(), "adapter profile");
     let mut registry = ProfileRegistry::new();
     if let Err(e) = registry.add(profile) {
-        panic!("ajout au registre : {e}");
+        panic!("addition to registry: {e}");
     }
     assert_eq!(registry.names(), vec!["example-adapter-device"]);
     let Some(stored) = registry.obtain("example-adapter-device") else {
-        panic!("profil absent du registre");
+        panic!("profile missing from the registry");
     };
     let uris: Vec<String> = [
         "urn:ietf:params:netconf:base:1.0",
@@ -386,32 +380,32 @@ fn prf_registry_accepts_an_adapter_profile_and_does_not_auto_recognize_it() {
     .collect();
     let capabilities = match Capabilities::from_uris(&uris) {
         Ok(c) => c,
-        Err(e) => panic!("capacités : {e}"),
+        Err(e) => panic!("capabilities: {e}"),
     };
     assert!(
         !stored.recognizes(&capabilities),
-        "recognizes() doit rester faux"
+        "recognizes() must remain false"
     );
     let empty = match Capabilities::from_uris(&[]) {
         Ok(c) => c,
-        Err(e) => panic!("capacités vides : {e}"),
+        Err(e) => panic!("empty capabilities: {e}"),
     };
     assert!(
         !stored.recognizes(&empty),
-        "un <hello> vide ne reconnaît pas un adaptateur"
+        "an empty <hello> does not recognize an adapter"
     );
     match registry.recognize(&capabilities) {
         Err(ConnectionError::NoProfileRecognized { tried }) => {
             assert_eq!(tried, vec!["example-adapter-device".to_owned()]);
         }
-        other => panic!("reconnaissance inattendue : {other:?}"),
+        other => panic!("unexpected recognition: {other:?}"),
     }
 }
 
 #[test]
 fn prf_error_text_for_a_bad_profile_never_contains_settings_values() {
     // exigence: BRIEF-SEC-5
-    loaded(&good_yaml(), "contrôle positif");
+    loaded(&good_yaml(), "positive control");
     let marker = "sentinel-value-zz9-do-not-print";
     // Three different refusals, each carrying the marker in `settings`.
     let bad_package = format!(
@@ -424,15 +418,15 @@ fn prf_error_text_for_a_bad_profile_never_contains_settings_values() {
         "transport:\n  type: adapter\n  package: example-adapter\n  settings: {{ host_note: {marker}, password: {marker} }}\n"
     );
     for (transport, label) in [
-        (bad_package, "paquet invalide"),
-        (bad_key, "clé inconnue"),
-        (bad_secret_key, "clé secrète"),
+        (bad_package, "invalid packet"),
+        (bad_key, "unknown key"),
+        (bad_secret_key, "secret key"),
     ] {
         let error = refusal(&yaml_with(&transport, ADAPTER_MODULES), label);
         let text = text_of(&error);
         assert!(
             !text.contains(marker),
-            "{label} : valeur de réglage répétée : {text}"
+            "{label} : repeated setting value: {text}"
         );
     }
 }

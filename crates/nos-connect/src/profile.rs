@@ -159,9 +159,9 @@ impl SupportLevel {
     /// ```
     pub fn label(&self) -> &'static str {
         match self {
-            SupportLevel::Certified => "validé sur matériel",
-            SupportLevel::Simulator => "testé sur simulateur",
-            SupportLevel::Community => "communautaire non vérifié",
+            SupportLevel::Certified => "certified on real equipment",
+            SupportLevel::Simulator => "tested on simulator",
+            SupportLevel::Community => "unverified community",
         }
     }
 }
@@ -818,7 +818,7 @@ impl DeviceProfile {
                     &self.name,
                     None,
                     Some("datastore_cible"),
-                    "datastore non pris en charge par une stratégie NETCONF",
+                    "datastore not supported by a NETCONF strategy",
                 ));
             }
         })
@@ -853,7 +853,7 @@ impl DeviceProfile {
                 &self.name,
                 None,
                 Some("transports"),
-                "la liste de transports ne peut pas être vide",
+                "the transport list cannot be empty",
             ));
         }
         let mut types = std::collections::BTreeSet::new();
@@ -863,7 +863,7 @@ impl DeviceProfile {
                     &self.name,
                     None,
                     Some("transports"),
-                    format!("transport {} déclaré plusieurs fois", transport.name()),
+                    format!("transport {} declared several times", transport.name()),
                 ));
             }
             match transport {
@@ -873,7 +873,7 @@ impl DeviceProfile {
                             &self.name,
                             None,
                             Some("transport.cible"),
-                            "la cible gNMI ne peut contenir d'identifiants, de requête ni de fragment",
+                            "the gNMI target cannot contain credentials, a query or a fragment",
                         ));
                     }
                     if p.read_paths.is_empty() {
@@ -881,7 +881,7 @@ impl DeviceProfile {
                             &self.name,
                             None,
                             Some("transport.chemins_lecture"),
-                            "au moins un chemin gNMI est requis",
+                            "at least one gNMI path is required",
                         ));
                     }
                     for path in &p.read_paths {
@@ -894,7 +894,7 @@ impl DeviceProfile {
                                 &self.name,
                                 None,
                                 Some("transport.chemins_lecture"),
-                                format!("chemin gNMI invalide : {path}"),
+                                format!("invalid gNMI path: {path}"),
                             ));
                         }
                     }
@@ -905,7 +905,7 @@ impl DeviceProfile {
                         &self.name,
                         None,
                         Some("transport.plugin"),
-                        "le nom du plugin ne peut pas être vide",
+                        "the plugin name cannot be empty",
                     ));
                 }
                 _ => {}
@@ -954,7 +954,7 @@ impl DeviceProfile {
                         &self.name,
                         None,
                         Some("strategie_ecriture"),
-                        "candidate-commit exige un transport NETCONF et datastore_cible: candidate",
+                        "candidate-commit requires a NETCONF transport and datastore_cible: candidate",
                     ));
                 }
                 if let Some(c) = confirmed_commit
@@ -964,7 +964,7 @@ impl DeviceProfile {
                         &self.name,
                         None,
                         Some("strategie_ecriture.commit_confirme.delai_s"),
-                        "le délai doit être compris entre 1 et 3600 secondes",
+                        "the timeout must be between 1 and 3600 seconds",
                     ));
                 }
             }
@@ -975,7 +975,7 @@ impl DeviceProfile {
                     &self.name,
                     None,
                     Some("strategie_ecriture"),
-                    "running-direct exige un transport NETCONF et datastore_cible: running",
+                    "running-direct requires a NETCONF transport and datastore_cible: running",
                 ));
             }
             WriteStrategy::Adapter if !has_adapter => {
@@ -991,7 +991,7 @@ impl DeviceProfile {
                     &self.name,
                     None,
                     Some("strategie_ecriture"),
-                    "set-gnmi exige un transport gNMI",
+                    "set-gnmi requires a gNMI transport",
                 ));
             }
             _ => {}
@@ -1001,7 +1001,7 @@ impl DeviceProfile {
                 &self.name,
                 None,
                 Some("modules.source"),
-                "capacites-gnmi exige un transport gNMI",
+                "capacites-gnmi requires a gNMI transport",
             ));
         }
         if self.modules.source == ModelSource::GitRepository {
@@ -1010,7 +1010,7 @@ impl DeviceProfile {
                     &self.name,
                     None,
                     Some("modules.depot_git"),
-                    "configuration depot_git absente",
+                    "depot_git configuration missing",
                 )
             })?;
             if !d.url.starts_with("https://")
@@ -1027,7 +1027,7 @@ impl DeviceProfile {
                     &self.name,
                     None,
                     Some("modules.depot_git"),
-                    "URL HTTPS, révision hexadécimale complète et chemins relatifs valides requis",
+                    "HTTPS URL, full hexadecimal revision and valid relative paths required",
                 ));
             }
         } else if self.extensions.model_repository.is_some() {
@@ -1035,7 +1035,7 @@ impl DeviceProfile {
                 &self.name,
                 None,
                 Some("modules.depot_git"),
-                "depot_git n'est permis qu'avec modules.source: depot-git",
+                "depot_git is only allowed with modules.source: depot-git",
             ));
         }
         for path in self
@@ -1049,7 +1049,7 @@ impl DeviceProfile {
                     &self.name,
                     None,
                     Some("kit_conformite.fragments"),
-                    format!("chemin de fragment invalide : {path}"),
+                    format!("invalid fragment path: {path}"),
                 ));
             }
         }
@@ -1059,7 +1059,7 @@ impl DeviceProfile {
                     &self.name,
                     None,
                     Some("openconfig.modules"),
-                    "les noms de modules ne peuvent pas être vides",
+                    "module names cannot be empty",
                 ));
             }
             for d in &o.deviations {
@@ -1070,7 +1070,7 @@ impl DeviceProfile {
                         &self.name,
                         None,
                         Some("openconfig.deviations.action.valeur"),
-                        "la valeur fixe contient une forme de secret interdite",
+                        "the fixed value contains a forbidden form of secret",
                     ));
                 }
                 if d.path.is_empty() || d.explanation.trim().is_empty() {
@@ -1078,7 +1078,7 @@ impl DeviceProfile {
                         &self.name,
                         None,
                         Some("openconfig.deviations"),
-                        "chemin et explication non vides requis",
+                        "non-empty path and explanation required",
                     ));
                 }
                 if let ActionDeviation::Restrict { min, max } = d.action
@@ -1088,7 +1088,7 @@ impl DeviceProfile {
                         &self.name,
                         None,
                         Some("openconfig.deviations.action"),
-                        "min doit être inférieur ou égal à max",
+                        "min must be less than or equal to max",
                     ));
                 }
             }
@@ -1138,7 +1138,7 @@ impl DeviceProfile {
                 &self.name,
                 None,
                 Some("strategie_ecriture"),
-                "le transport gNMI exige la stratégie set-gnmi",
+                "the gNMI transport requires the set-gnmi strategy",
             ));
         }
         capabilities.require_encoding(&self.name, p.encoding)?;
@@ -1231,7 +1231,7 @@ impl DeviceProfile {
                 "(texte)",
                 None,
                 Some("fichier"),
-                "taille maximale dépassée : 1 Mio",
+                "maximum size exceeded: 1 MiB",
             ));
         }
         if let Err(error) = yaml_measure_limits(yaml) {
@@ -1241,7 +1241,7 @@ impl DeviceProfile {
                     "(texte)",
                     None,
                     Some("fichier"),
-                    "le contenu YAML développé dépasse les limites de nœuds ou de chaînes",
+                    "the expanded YAML content exceeds the node or string limits",
                 ));
             }
             let line = error.location().map(|l| l.line() as u32);
@@ -1257,7 +1257,7 @@ impl DeviceProfile {
                         "(texte)",
                         None,
                         Some("fichier"),
-                        "le contenu YAML développé dépasse les limites de nœuds ou de chaînes",
+                        "the expanded YAML content exceeds the node or string limits",
                     );
                 }
                 let line = e.location().map(|l| l.line() as u32);
@@ -1278,7 +1278,7 @@ impl DeviceProfile {
                 None,
                 Some("nom"),
                 format!(
-                    "identifiant « {name} » invalide (lettres minuscules, chiffres, `-`, `_`, 1 à 64 caractères)"
+                    "invalid identifier '{name}' (lowercase letters, digits, `-`, `_`, 1 to 64 characters)"
                 ),
             ));
         }
@@ -1291,7 +1291,7 @@ impl DeviceProfile {
                     "(texte)",
                     None,
                     Some(field),
-                    format!("le champ {field} ne peut pas être vide"),
+                    format!("the field {field} cannot be empty"),
                 ));
             }
         }
@@ -1305,7 +1305,7 @@ impl DeviceProfile {
                     None,
                     Some("niveau_support"),
                     format!(
-                        "valeur « {v} » invalide ; valeurs permises : certifie, simulateur, communautaire"
+                        "invalid value '{v}'; allowed values: certifie, simulateur, communautaire"
                     ),
                 ));
             }
@@ -1316,7 +1316,7 @@ impl DeviceProfile {
                 "(texte)",
                 None,
                 Some("reconnaissance"),
-                "la liste doit contenir au moins un motif non vide",
+                "the list must contain at least one non-empty pattern",
             ));
         }
         let modules_yaml = raw.modules.unwrap_or_default();
@@ -1333,7 +1333,7 @@ impl DeviceProfile {
                         None,
                         Some("modules.source"),
                         format!(
-                            "valeur « {v} » invalide ; valeurs permises : get-schema, depot-git, capacites-gnmi, adapter"
+                            "invalid value '{v}'; allowed values: get-schema, depot-git, capacites-gnmi, adapter"
                         ),
                     ));
                 }
@@ -1353,7 +1353,7 @@ impl DeviceProfile {
                 "(texte)",
                 None,
                 Some("modules.depart"),
-                "la liste doit contenir au moins un nom de module non vide",
+                "the list must contain at least one non-empty module name",
             ));
         }
         let datastore_raw = raw.target_datastore.clone();
@@ -1374,7 +1374,7 @@ impl DeviceProfile {
                     "(texte)",
                     None,
                     Some("datastore_cible"),
-                    format!("valeur « {v} » invalide ; valeurs permises : running, candidate"),
+                    format!("invalid value '{v}'; allowed values: running, candidate"),
                 ));
             }
         };
@@ -1386,7 +1386,7 @@ impl DeviceProfile {
                     "(texte)",
                     None,
                     Some("suppression"),
-                    format!("valeur « {v} » invalide ; valeurs permises : delete, remove"),
+                    format!("invalid value '{v}'; allowed values: delete, remove"),
                 ));
             }
         };
@@ -1399,13 +1399,13 @@ impl DeviceProfile {
                     "(texte)",
                     None,
                     Some("operation_par_defaut"),
-                    format!("valeur « {v} » invalide ; valeurs permises : merge, replace, none"),
+                    format!("invalid value '{v}'; allowed values: merge, replace, none"),
                 ));
             }
         };
         let defaults_mode = match raw.defaults_mode.as_deref() {
             None => None,
-            Some(v) => DefaultMode::from_parameter(v).map(Some).ok_or_else(|| invalid("(texte)", None, Some("mode_defauts"), format!("valeur « {v} » invalide ; valeurs permises : report-all, trim, explicit, report-all-tagged")))?,
+            Some(v) => DefaultMode::from_parameter(v).map(Some).ok_or_else(|| invalid("(texte)", None, Some("mode_defauts"), format!("invalid value '{v}'; allowed values: report-all, trim, explicit, report-all-tagged")))?,
         };
         let read_filters = raw.read_filters.clone().unwrap_or_default();
         if read_filters.is_empty()
@@ -1423,7 +1423,7 @@ impl DeviceProfile {
                 "(texte)",
                 None,
                 Some("filtres_lecture"),
-                "la liste doit contenir au moins un filtre XML",
+                "the list must contain at least one XML filter",
             ));
         }
         for (index, filter) in read_filters.iter().enumerate() {
@@ -1432,7 +1432,7 @@ impl DeviceProfile {
                     "(texte)",
                     None,
                     Some("filtres_lecture"),
-                    format!("filtre {} invalide : {reason}", index + 1),
+                    format!("invalid filter {}: {reason}", index + 1),
                 )
             })?;
         }
@@ -1448,7 +1448,7 @@ impl DeviceProfile {
                     "(texte)",
                     None,
                     Some(field),
-                    format!("durée {value} invalide ; valeurs permises : 1 à 3600 secondes"),
+                    format!("invalid duration {value}; allowed values: 1 to 3600 seconds"),
                 ));
             }
         }
@@ -1459,7 +1459,7 @@ impl DeviceProfile {
                     "(texte)",
                     None,
                     Some("transport"),
-                    "transport et transports ne peuvent pas être déclarés ensemble",
+                    "transport and transports cannot be declared together",
                 ));
             }
             (Some(t), None) => vec![t],
@@ -1505,7 +1505,7 @@ impl DeviceProfile {
                                 "(texte)",
                                 None,
                                 Some("transport.encodage"),
-                                format!("encodage non pris en charge : {v}"),
+                                format!("unsupported encoding: {v}"),
                             ));
                         }
                     };
@@ -1567,7 +1567,7 @@ impl DeviceProfile {
                         "(texte)",
                         None,
                         Some("strategie_ecriture.type"),
-                        format!("stratégie invalide ou commit_confirme interdit : {v}"),
+                        format!("invalid strategy or commit_confirme forbidden: {v}"),
                     )),
                 }
             })
@@ -1623,7 +1623,7 @@ impl DeviceProfile {
                 "(texte)",
                 None,
                 Some("reconnaissance"),
-                "NETCONF exige au moins un motif",
+                "NETCONF requires at least one pattern",
             ));
         }
         if netconf && profile.read_filters.is_empty() {
@@ -1631,7 +1631,7 @@ impl DeviceProfile {
                 "(texte)",
                 None,
                 Some("filtres_lecture"),
-                "NETCONF exige au moins un filtre XML",
+                "NETCONF requires at least one XML filter",
             ));
         }
         if netconf && datastore_raw.is_none() && profile.extensions.write_strategy.is_none() {
@@ -1639,7 +1639,7 @@ impl DeviceProfile {
                 "(texte)",
                 None,
                 Some("datastore_cible"),
-                "champ obligatoire absent : datastore_cible",
+                "required field missing: datastore_cible",
             ));
         }
         if matches!(profile.effective_write_strategy()?, WriteStrategy::SetGnmi)
@@ -1649,7 +1649,7 @@ impl DeviceProfile {
                 "(texte)",
                 None,
                 Some("datastore_cible"),
-                "set-gnmi refuse un datastore_cible explicite",
+                "set-gnmi refuses an explicit datastore_cible",
             ));
         }
         Ok(profile)
@@ -1686,7 +1686,7 @@ impl DeviceProfile {
                 file.display().to_string(),
                 None,
                 Some("fichier"),
-                "taille maximale dépassée : 1 Mio",
+                "maximum size exceeded: 1 MiB",
             ));
         }
         let content = String::from_utf8(content).map_err(|e| {
@@ -1694,7 +1694,7 @@ impl DeviceProfile {
                 file.display().to_string(),
                 None,
                 Some("fichier"),
-                format!("le profil n'est pas un texte UTF-8 valide : {e}"),
+                format!("the profile is not valid UTF-8 text: {e}"),
             )
         })?;
         let mut profile = Self::from_yaml(&content).map_err(|e| match e {
@@ -1713,7 +1713,7 @@ impl DeviceProfile {
             })?;
             let root = canonical_file.parent().ok_or_else(|| ConnectionError::Io {
                 path: file.clone(),
-                message: "le profil canonique n'a pas de dossier parent".to_owned(),
+                message: "the canonical profile has no parent directory".to_owned(),
             })?;
             for fragment in &mut kit.fragments {
                 let target = root.join(&*fragment);
@@ -1730,7 +1730,7 @@ impl DeviceProfile {
                         file.display().to_string(),
                         None,
                         Some("kit_conformite.fragments"),
-                        format!("fragment illisible : {e}"),
+                        format!("unreadable fragment: {e}"),
                     )
                 })?;
                 if !canonical_form.starts_with(root) || !meta.is_file() {
@@ -1739,7 +1739,7 @@ impl DeviceProfile {
                         None,
                         Some("kit_conformite.fragments"),
                         format!(
-                            "le fragment sort du profil ou n'est pas un fichier ordinaire : {fragment}"
+                            "the fragment is outside the profile or is not a regular file: {fragment}"
                         ),
                     ));
                 }
@@ -1750,7 +1750,7 @@ impl DeviceProfile {
                             file.display().to_string(),
                             None,
                             Some("kit_conformite.fragments"),
-                            "chemin canonique hors du profil",
+                            "canonical path outside the profile",
                         )
                     })?
                     .to_string_lossy()
@@ -1820,12 +1820,12 @@ impl DeviceProfile {
         {
             return Err(ConnectionError::IncompatibleProfile {
                 profile: self.name.clone(),
-                reason: "le commit confirmé est requis, mais la capacité :confirmed-commit est absente du <hello>".to_owned(),
+                reason: "the confirmed commit is required, but the :confirmed-commit capability is missing from the <hello>".to_owned(),
             });
         }
         let target = match self.target_datastore {
-            IdDatastore::Candidate if !capabilities.candidate => return Err(ConnectionError::IncompatibleProfile { profile: self.name.clone(), reason: "la cible candidate est configurée, mais la capacité :candidate est absente du <hello>".to_owned() }),
-            IdDatastore::Running if !capabilities.writable_running => return Err(ConnectionError::IncompatibleProfile { profile: self.name.clone(), reason: "la cible running est configurée, mais la capacité :writable-running est absente du <hello>".to_owned() }),
+            IdDatastore::Candidate if !capabilities.candidate => return Err(ConnectionError::IncompatibleProfile { profile: self.name.clone(), reason: "the candidate target is configured, but the :candidate capability is missing from the <hello>".to_owned() }),
+            IdDatastore::Running if !capabilities.writable_running => return Err(ConnectionError::IncompatibleProfile { profile: self.name.clone(), reason: "the running target is configured, but the :writable-running capability is missing from the <hello>".to_owned() }),
             c => c,
         };
         Ok(EffectiveSettings {
@@ -1878,7 +1878,7 @@ impl DeviceProfile {
                 return Err(ConnectionError::IncompatibleProfile {
                     profile: self.name.clone(),
                     reason: format!(
-                        "aucun module implémenté ne correspond au motif de départ « {pattern} »"
+                        "no implemented module matches the starting pattern '{pattern}'"
                     ),
                 });
             }
@@ -1915,7 +1915,7 @@ impl DeviceProfile {
                     return Err(ConnectionError::IncompatibleProfile {
                         profile: self.name.clone(),
                         reason: format!(
-                            "le module de déviation « {deviation} » requis par « {} » est exclu",
+                            "the deviation module '{deviation}' required by '{}' is excluded",
                             e.name
                         ),
                     });
@@ -1926,7 +1926,7 @@ impl DeviceProfile {
         if with_deviations.is_empty() {
             return Err(ConnectionError::IncompatibleProfile {
                 profile: self.name.clone(),
-                reason: "aucun module ne reste après sélection".to_owned(),
+                reason: "no module remains after selection".to_owned(),
             });
         }
         set.retain(|e| {
@@ -2180,7 +2180,7 @@ fn convert_quirks(yaml: Option<YamlQuirks>) -> Result<Quirks, ConnectionError> {
                     "(texte)",
                     None,
                     Some("particularites.ordre_listes.ordre"),
-                    format!("valeur invalide : {v}"),
+                    format!("invalid value: {v}"),
                 ));
             }
         };
@@ -2201,7 +2201,7 @@ fn convert_quirks(yaml: Option<YamlQuirks>) -> Result<Quirks, ConnectionError> {
                     "(texte)",
                     None,
                     Some("particularites.operations_non_supportees"),
-                    format!("opération inconnue : {v}"),
+                    format!("unknown operation: {v}"),
                 ));
             }
         });
@@ -2215,7 +2215,7 @@ fn convert_quirks(yaml: Option<YamlQuirks>) -> Result<Quirks, ConnectionError> {
             "(texte)",
             None,
             Some("particularites.espaces_de_noms"),
-            "module et espace de noms doivent être non vides",
+            "module and namespace must not be empty",
         ));
     }
     Ok(Quirks {
@@ -2237,7 +2237,7 @@ fn convert_openconfig(
                 "(texte)",
                 None,
                 Some("openconfig.deviations.fonction"),
-                format!("fonction inconnue : {}", d.function),
+                format!("unknown function: {}", d.function),
             )
         })?;
         let action = match d.action {
@@ -2381,7 +2381,7 @@ fn required<T>(value: Option<T>, field: &str) -> Result<T, ConnectionError> {
             "(texte)",
             None,
             Some(field),
-            format!("champ obligatoire absent : {field}"),
+            format!("required field missing: {field}"),
         )
     })
 }
@@ -2415,7 +2415,7 @@ fn yaml_bounded_message(message: String) -> String {
     let mut characters = message.chars();
     let path_prefix: String = characters.by_ref().take(MAX_CHARACTERS).collect();
     if characters.next().is_some() {
-        format!("{path_prefix}… [message tronqué]")
+        format!("{path_prefix}… [message truncated]")
     } else {
         path_prefix
     }
@@ -2427,7 +2427,7 @@ const YAML_NODES_MAX: usize = 1_000_000;
 const YAML_DEPTH_MAX: usize = 256;
 const YAML_BYTES_STRINGS_MAX: usize = 1024 * 1024;
 const YAML_SCALAR_COST_TYPE: usize = 1024;
-const YAML_LIMIT_EXCEEDED: &str = "limite de contenu YAML développé dépassée";
+const YAML_LIMIT_EXCEEDED: &str = "expanded YAML content limit exceeded";
 
 thread_local! {
     static YAML_OCTETS_CHAINES_CHARGEES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2485,7 +2485,7 @@ impl<'de> Deserialize<'de> for YamlTextBound {
             type Value = YamlTextBound;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("un scalaire YAML converti en texte")
+                formatter.write_str("a YAML scalar converted to text")
             }
 
             fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
@@ -2615,7 +2615,7 @@ impl<'de> serde::de::Visitor<'de> for YamlVisitor<'_> {
     type Value = ();
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("une valeur YAML")
+        formatter.write_str("a YAML value")
     }
 
     fn visit_str<E>(self, value: &str) -> Result<(), E>
@@ -2730,7 +2730,7 @@ impl<'de> serde::de::Visitor<'de> for YamlVisitor<'_> {
                         &self,
                         formatter: &mut std::fmt::Formatter<'_>,
                     ) -> std::fmt::Result {
-                        formatter.write_str("une balise YAML")
+                        formatter.write_str("a YAML tag")
                     }
 
                     fn visit_str<E>(self, value: &str) -> Result<(), E>
@@ -2822,14 +2822,14 @@ fn validate_filter(xml: &str) -> Result<(), String> {
                 }
             }
             Ok(quick_xml::events::Event::End(_)) => depth = depth.saturating_sub(1),
-            Ok(quick_xml::events::Event::DocType(_)) => return Err("DOCTYPE interdit".to_owned()),
+            Ok(quick_xml::events::Event::DocType(_)) => return Err("DOCTYPE forbidden".to_owned()),
             Ok(quick_xml::events::Event::Eof) => break,
             Ok(_) => {}
-            Err(e) => return Err(format!("XML mal formé : {e}")),
+            Err(e) => return Err(format!("Malformed XML: {e}")),
         }
     }
     if roots != 1 || depth != 0 {
-        return Err("un seul élément racine complet est requis".to_owned());
+        return Err("a single complete root element is required".to_owned());
     }
     Ok(())
 }
@@ -2877,7 +2877,7 @@ impl ProfileRegistry {
                 profile.name,
                 None,
                 Some("nom"),
-                "un profil de ce nom existe déjà",
+                "a profile with this name already exists",
             ));
         }
         self.profiles.push(profile);
@@ -2922,7 +2922,7 @@ impl ProfileRegistry {
                     None,
                     Some("nom"),
                     format!(
-                        "le dossier doit porter le nom du profil « {} »",
+                        "the directory must bear the profile name '{}'",
                         profile.name
                     ),
                 ));
@@ -2999,10 +2999,10 @@ mod tests {
     #[test]
     fn capability_defaults_read_base_mode_and_accepted_modes() {
         let uri = "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode=trim&also-supported=explicit,report-all".to_owned();
-        let capabilities = Capabilities::from_uris(&[uri]).expect("URI de capacité valide");
+        let capabilities = Capabilities::from_uris(&[uri]).expect("Valid capability URI");
         let defaults = capabilities
             .with_defaults
-            .expect("capacité with-defaults lue");
+            .expect("with-defaults capability read");
         assert_eq!(defaults.base, DefaultMode::Reduce);
         assert!(defaults.also.contains(&DefaultMode::Explicit));
         assert!(defaults.also.contains(&DefaultMode::ReportAll));
@@ -3032,14 +3032,14 @@ mod tests {
     // exigence: NSO-DEVICE-DEFAUTS-06
     #[test]
     fn mode_defaults_imprecise_takes_hello_capability() {
-        let profile = DeviceProfile::from_yaml(&yaml("")).expect("profil valide");
+        let profile = DeviceProfile::from_yaml(&yaml("")).expect("valid profile");
         let capabilities = Capabilities::from_uris(&[
             CAP_CANDIDATE.to_owned(),
             "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode=trim&also-supported=explicit".to_owned(),
-        ]).expect("capacités valides");
+        ]).expect("valid capabilities");
         let settings = profile
             .effective_settings(&capabilities)
-            .expect("réglages compatibles");
+            .expect("compatible settings");
         assert_eq!(settings.defaults_mode, DefaultMode::Reduce);
     }
 
@@ -3048,7 +3048,7 @@ mod tests {
     fn schema_yaml_rejects_unknown_fields_and_invalid_values() {
         let case = [
             (
-                yaml("").replace("family: x", "family: x\ncouleur: bleu"),
+                yaml("").replace("family: x", "family: x\ncolor: blue"),
                 "couleur",
             ),
             (
@@ -3083,7 +3083,7 @@ mod tests {
             let outcome = DeviceProfile::from_yaml(&text);
             assert!(
                 outcome.is_err(),
-                "le profil invalide {champ_attendu} a été accepté"
+                "the invalid profile {champ_attendu} was accepted"
             );
             assert!(
                 outcome
@@ -3150,14 +3150,14 @@ mod tests {
                 "read_filters: ['<x/>']",
                 "features:\n  x-conf: [ipv6]\nread_filters: ['<x/>']",
             );
-        let profile = DeviceProfile::from_yaml(&text).expect("profil de sélection valide");
+        let profile = DeviceProfile::from_yaml(&text).expect("valid selection profile");
         let entries = vec![
             ModuleEntry::new_value("x-conf", None, Conformance::Implemented),
             ModuleEntry::new_value("x-extra", None, Conformance::Implemented),
             ModuleEntry::new_value("x-types", None, Conformance::ImportOnly),
         ];
-        let mut set = ModuleSet::from_entries(entries).expect("jeu valide");
-        profile.apply_selection(&mut set).expect("sélection valide");
+        let mut set = ModuleSet::from_entries(entries).expect("valid set");
+        profile.apply_selection(&mut set).expect("valid selection");
         assert_eq!(set.entries().len(), 1);
         assert_eq!(set.entries()[0].name, "x-conf");
         assert_eq!(set.entries()[0].features, vec!["ipv6"]);
@@ -3167,13 +3167,13 @@ mod tests {
     #[test]
     fn selection_incompatible_does_not_modify_set() {
         let text = yaml("").replace("departure: [x]", "departure: [absent]");
-        let profile = DeviceProfile::from_yaml(&text).expect("profil valide");
+        let profile = DeviceProfile::from_yaml(&text).expect("valid profile");
         let mut set = ModuleSet::from_entries(vec![ModuleEntry::new_value(
             "x-conf",
             None,
             Conformance::Implemented,
         )])
-        .expect("jeu valide");
+        .expect("valid set");
         let prior = set.clone();
         assert!(profile.apply_selection(&mut set).is_err());
         assert_eq!(set.entries(), prior.entries());
@@ -3190,16 +3190,16 @@ mod tests {
     #[test]
     fn profile_file_greater_than_one_mib_refused() {
         let folder = std::env::temp_dir().join(format!("profil-trop-grand-{}", std::process::id()));
-        fs::create_dir_all(&folder).expect("création du dossier temporaire");
+        fs::create_dir_all(&folder).expect("temporary folder creation");
         let path = folder.join("profil.yaml");
-        fs::write(&path, vec![b' '; 1024 * 1024 + 1]).expect("écriture du profil temporaire");
+        fs::write(&path, vec![b' '; 1024 * 1024 + 1]).expect("temporary profile write");
         let outcome = DeviceProfile::do_load(&path);
         assert!(
             outcome
                 .as_ref()
-                .is_err_and(|e| e.to_string().contains("1 Mio"))
+                .is_err_and(|e| e.to_string().contains("1 MiB"))
         );
-        fs::remove_dir_all(folder).expect("suppression du dossier temporaire");
+        fs::remove_dir_all(folder).expect("deletion of temporary folder");
     }
 
     // exigence: BRIEF-PROD-3
@@ -3224,7 +3224,7 @@ mod tests {
     #[test]
     fn profile_gnmi_resolves_capacities_and_read_paths() {
         let text = "name: profil-gnmi\nbrand: exemple\nmodel: routeur\nfamily: exemple\nsupport_level: communautaire\ntransport:\n  type: gnmi\n  read_paths: [/interfaces]\n  recognition: [openconfig-interfaces]\n  required_models: [openconfig-interfaces]\nmodules:\n  source: capacites-gnmi\n  departure: [openconfig-interfaces]\nwrite_strategy:\n  type: set-gnmi\n";
-        let profile = DeviceProfile::from_yaml(text).expect("profil gNMI valide");
+        let profile = DeviceProfile::from_yaml(text).expect("valid gNMI profile");
         let capabilities = GnmiCapabilities {
             version_gnmi: "0.10.0".to_owned(),
             encodings: vec![GnmiEncoding::JsonIetf],
@@ -3242,7 +3242,7 @@ mod tests {
         ));
         assert!(matches!(
             DeviceProfile::from_yaml(&yaml(""))
-                .expect("profil NETCONF")
+                .expect("NETCONF profile")
                 .gnmi_settings(&capabilities),
             Err(ConnectionError::UnsupportedTransport { .. })
         ));
@@ -3255,7 +3255,7 @@ mod tests {
             "modules:\n  departure: [x]",
             "modules:\n  source: depot-git\n  departure: [x]\n  git_repository: { url: 'http://exemple.test/modeles', revision: branche, search_paths: ['/tmp'] }",
         );
-        let error = DeviceProfile::from_yaml(&profile).expect_err("dépôt non figé refusé");
+        let error = DeviceProfile::from_yaml(&profile).expect_err("non-frozen submit rejected");
         assert!(error.to_string().contains("depot_git"));
     }
 
@@ -3264,7 +3264,7 @@ mod tests {
     fn extensions_j5_validate_strategies_sources_and_deviations() {
         let running = yaml("write_strategy:\n  type: running-direct")
             .replace("target_datastore: candidate", "");
-        let running = DeviceProfile::from_yaml(&running).expect("running-direct infère running");
+        let running = DeviceProfile::from_yaml(&running).expect("running-direct infers running");
         assert_eq!(running.target_datastore, IdDatastore::Running);
         assert_eq!(running.transport_principal().name(), "netconf");
         assert_eq!(
@@ -3276,7 +3276,7 @@ mod tests {
             "modules:\n  departure: [x]",
             &format!("modules:\n  source: depot-git\n  departure: [x]\n  git_repository: {{ url: 'https://example.test/yang.git', revision: {}, search_paths: [yang, extra] }}", "a".repeat(40)),
         );
-        let repository = DeviceProfile::from_yaml(&repository).expect("dépôt figé valide");
+        let repository = DeviceProfile::from_yaml(&repository).expect("frozen submit valid");
         assert_eq!(
             repository
                 .extensions
@@ -3290,7 +3290,7 @@ mod tests {
             "{}\nquirks:\n  namespaces: {{ exemple: urn:exemple }}\n  list_order: [{{ path: '/interfaces/*', order: utilisateur }}]\n  unsupported_operations: [remplacement, creation, retrait, insertion]\n  sensitive_patterns: ['/system/*']\nopenconfig:\n  modules: [openconfig-interfaces]\n  deviations:\n    - {{ function: interfaces, path: /interfaces/interface, action: {{ type: ignore }}, explanation: test }}\n    - {{ function: bgp, path: /bgp, action: {{ type: relocate, to: /native/bgp }}, explanation: test }}\n    - {{ function: vlan, path: /vlans, action: {{ type: fix, value: '1' }}, explanation: test }}\n    - {{ function: routage-statique, path: /routes, action: {{ type: restrict, min: 1, max: 10 }}, explanation: test }}",
             yaml("")
         );
-        let rich = DeviceProfile::from_yaml(&rich).expect("particularités et déviations valides");
+        let rich = DeviceProfile::from_yaml(&rich).expect("valid particularities and deviations");
         let p = &rich.extensions.quirks;
         assert_eq!(p.list_order[0].order, ListOrder::User);
         assert_eq!(p.unsupported_operations.len(), 4);
@@ -3308,7 +3308,7 @@ mod tests {
         assert!(without_transport.validate_structure().is_err());
         for addition in [
             "quirks:\n  list_order: [{ path: /x, order: autre }]",
-            "quirks:\n  unsupported_operations: [autre]",
+            "quirks:\n  unsupported_operations: [other]",
             "quirks:\n  namespaces: { '': urn:x }",
             "openconfig:\n  modules: ['']",
             "openconfig:\n  deviations: [{ function: autre, path: /x, action: { type: ignorer }, explanation: test }]",
@@ -3326,7 +3326,7 @@ mod tests {
     #[test]
     fn gnmi_registry_handles_success_absence_and_ambiguity() {
         let text = "name: profil-gnmi\nbrand: exemple\nmodel: routeur\nfamily: exemple\nsupport_level: communautaire\ntransport: { type: gnmi, read_paths: [/interfaces], recognition: [openconfig-*] }\nmodules: { source: capacites-gnmi, departure: [openconfig-interfaces] }\nwrite_strategy: { type: set-gnmi }\n";
-        let profile = DeviceProfile::from_yaml(text).expect("profil gNMI valide");
+        let profile = DeviceProfile::from_yaml(text).expect("valid gNMI profile");
         let caps = GnmiCapabilities {
             version_gnmi: "0.10.0".into(),
             encodings: vec![GnmiEncoding::JsonIetf],
@@ -3337,7 +3337,7 @@ mod tests {
             }],
         };
         let mut registry = ProfileRegistry::new();
-        registry.add(profile.clone()).expect("ajout du profil");
+        registry.add(profile.clone()).expect("adding profile");
         assert_eq!(registry.names(), vec!["profil-gnmi"]);
         assert!(registry.obtain("profil-gnmi").is_some());
         assert_eq!(
@@ -3349,13 +3349,13 @@ mod tests {
                 .recognize_gnmi(&GnmiCapabilities::default())
                 .is_err()
         );
-        registry.add(profile).expect_err("doublon refusé");
+        registry.add(profile).expect_err("duplicate refused");
         registry
             .add(
                 DeviceProfile::from_yaml(&text.replace("profil-gnmi", "second-gnmi"))
-                    .expect("second profil"),
+                    .expect("second profile"),
             )
-            .expect("second ajout");
+            .expect("second addition");
         assert!(registry.recognize_gnmi(&caps).is_err());
     }
 
@@ -3365,13 +3365,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("registre-profils-{}", std::process::id()));
         let folder = root.join("test");
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&folder).expect("création du dossier");
-        fs::write(folder.join("profil.yaml"), yaml("")).expect("écriture du profil");
-        fs::write(root.join("note.txt"), "entrée ignorée").expect("écriture de l'entrée annexe");
-        let registry = ProfileRegistry::from_directory(&root).expect("chargement du registre");
+        fs::create_dir_all(&folder).expect("folder creation");
+        fs::write(folder.join("profil.yaml"), yaml("")).expect("profile write");
+        fs::write(root.join("note.txt"), "entry ignored").expect("annex entry write");
+        let registry = ProfileRegistry::from_directory(&root).expect("loading the registry");
         assert_eq!(registry.names(), vec!["test"]);
         assert!(registry.obtain("test").is_some());
-        fs::remove_dir_all(root).expect("suppression du dossier temporaire");
+        fs::remove_dir_all(root).expect("deletion of temporary folder");
     }
 
     // exigence: BRIEF-TEST-7
@@ -3397,10 +3397,10 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(
             outcome.is_ok(),
-            "le profil J5 de taille maximale doit être accepté : {outcome:?}"
+            "the J5 maximum-size profile must be accepted: {outcome:?}"
         );
         eprintln!(
-            "WP512 mesure + désérialisation YAML J5 de 1 Mio (release, en mémoire) : {elapsed:?}"
+            "WP512 measure + YAML J5 deserialization of 1 MiB (release, in memory): {elapsed:?}"
         );
     }
 
@@ -3408,12 +3408,10 @@ mod tests {
     fn from_yaml_refuses_entry_greater_than_one_mib() {
         let text = "!".repeat(1024 * 1024 + 1);
         let error = DeviceProfile::from_yaml(&text)
-            .expect_err("le plafond de taille est appliqué avant l’analyse YAML");
+            .expect_err("the size limit is applied before the YAML parsing");
         assert!(
-            error
-                .to_string()
-                .contains("taille maximale dépassée : 1 Mio"),
-            "le refus doit provenir du plafond d’entrée : {error}"
+            error.to_string().contains("maximum size exceeded: 1 MiB"),
+            "the refusal must come from the input limit: {error}"
         );
     }
 
@@ -3441,9 +3439,9 @@ mod tests {
         }
 
         let variants = [
-            ("ancre sur la ligne suivante", "brand: &charge\n  @nombre@"),
+            ("anchor on the next line", "brand: &charge\n  @nombre@"),
             (
-                "apostrophe avant l’ancre sur la ligne suivante",
+                "apostrophe before the anchor on the next line",
                 "brand: l'interface\nmodel: &charge\n  @nombre@",
             ),
         ];
@@ -3457,10 +3455,12 @@ mod tests {
             } else {
                 "refusé"
             };
-            eprintln!("WP512 pire cas alias YAML ({name}, release, 1 Mio) : {status}, {elapsed:?}");
+            eprintln!(
+                "WP512 worst-case YAML alias ({name}, release, 1 MiB): {status}, {elapsed:?}"
+            );
             assert!(
                 elapsed < Duration::from_secs(10),
-                "depuis_yaml a dépassé 10 s pour {name} : {elapsed:?}; résultat : {outcome:?}"
+                "depuis_yaml exceeded 10 s for {name}: {elapsed:?}; result: {outcome:?}"
             );
         }
     }
@@ -3487,10 +3487,10 @@ mod tests {
                 text.push_str("*charge");
             }
             text.push_str("]\nb: z'w\n");
-            let error = DeviceProfile::from_yaml(&text).expect_err("expansion YAML bornée");
+            let error = DeviceProfile::from_yaml(&text).expect_err("YAML expansion bounded");
             assert!(
-                error.to_string().contains("limites de nœuds ou de chaînes"),
-                "refus par plafond avant désérialisation du profil : {error}"
+                error.to_string().contains("node or string limits"),
+                "refusal due to cap before profile deserialization: {error}"
             );
             assert!(!error.to_string().contains(&huge[..32]));
         }
@@ -3514,34 +3514,31 @@ mod tests {
 
         let case = [
             (
-                "long nombre décimal",
+                "long decimal number",
                 profile_with_alias(&format!("0.{}1", "0".repeat(500_000)), 8),
             ),
             ("nombre", profile_with_alias(&"9".repeat(300), 5_000)),
             ("booléen", profile_with_alias("true", 1_100)),
             ("null", profile_with_alias("null", 1_100)),
+            ("numeric tag", profile_with_alias("!x 0.0000000001", 1_100)),
             (
-                "balise numérique",
-                profile_with_alias("!x 0.0000000001", 1_100),
-            ),
-            (
-                "chaîne longue",
+                "long string",
                 profile_with_alias(&format!("!!str {}", "s".repeat(1_200)), 1_000),
             ),
         ];
 
         for (name, text) in case {
             let error = DeviceProfile::from_yaml(&text)
-                .expect_err("le texte développé des alias doit respecter le plafond");
+                .expect_err("the expanded alias text must respect the limit");
             assert!(
-                error.to_string().contains("limites de nœuds ou de chaînes"),
-                "le refus de {name} doit provenir de la limite du contenu développé : {error}"
+                error.to_string().contains("node or string limits"),
+                "the refusal of {name} must come from the expanded content limit: {error}"
             );
         }
 
         assert!(
             DeviceProfile::from_yaml(&yaml("")).is_ok(),
-            "un profil valide reste accepté"
+            "a valid profile remains accepted"
         );
     }
 
@@ -3559,10 +3556,10 @@ valeurs_inconnues: [{values}]
             );
             assert!(text.len() <= 1024 * 1024);
             let error = DeviceProfile::from_yaml(&text)
-                .expect_err("le forfait des scalaires doit s'appliquer au premier parcours");
+                .expect_err("the scalar budget must apply to the first traversal");
             assert!(
-                error.to_string().contains("limites de nœuds ou de chaînes"),
-                "le forfait de {name} doit arrêter la mesure : {error}"
+                error.to_string().contains("node or string limits"),
+                "the budget of {name} must stop the measurement: {error}"
             );
         }
     }
@@ -3576,10 +3573,10 @@ valeurs_inconnues: [{values}]
         let text = format!("{}\nvaleurs_inconnues: {tag} [{values}]\n", yaml(""));
         assert!(text.len() <= 1024 * 1024);
         let error = DeviceProfile::from_yaml(&text)
-            .expect_err("le coût du tag doit se cumuler aux scalaires mesurés");
+            .expect_err("the tag cost must add up to the measured scalars");
         assert!(
-            error.to_string().contains("limites de nœuds ou de chaînes"),
-            "le tag doit être compté pendant la mesure : {error}"
+            error.to_string().contains("node or string limits"),
+            "the tag must be counted during measurement: {error}"
         );
     }
 
@@ -3597,10 +3594,10 @@ valeurs_inconnues: [{values}]
         );
 
         let error = DeviceProfile::from_yaml(&text)
-            .expect_err("les clés aliasées sont comptées dans le budget développé");
+            .expect_err("aliased keys are counted in the expanded budget");
         assert!(
-            error.to_string().contains("limites de nœuds ou de chaînes"),
-            "le refus doit venir du budget de mesure : {error}"
+            error.to_string().contains("node or string limits"),
+            "the refusal must come from the measurement budget: {error}"
         );
     }
 
@@ -3609,11 +3606,11 @@ valeurs_inconnues: [{values}]
     fn loading_accepts_quotes_and_yaml_block_scalars() {
         let text = yaml("")
             .replace("brand: x", "brand: l'interface")
-            .replace("model: x", "model: |\n  routeur l'interface\n  Junos");
+            .replace("model: x", "model: |\n  router the interface\n  Junos");
         let profile = DeviceProfile::from_yaml(&text)
-            .expect("les apostrophes et scalaires bloc sont des valeurs YAML valides");
+            .expect("apostrophes and block scalars are valid YAML values");
         assert_eq!(profile.brand, "l'interface");
-        assert!(profile.model.contains("routeur l'interface"));
+        assert!(profile.model.contains("router the interface"));
     }
 
     #[test]
@@ -3622,22 +3619,21 @@ valeurs_inconnues: [{values}]
             "{}\nmodules: [}}",
             yaml("").lines().take(6).collect::<Vec<_>>().join("\n")
         );
-        let error = DeviceProfile::from_yaml(&text).expect_err("syntaxe YAML invalide");
+        let error = DeviceProfile::from_yaml(&text).expect_err("invalid YAML syntax");
         assert!(
             matches!(error, ConnectionError::InvalidProfile { line: Some(7), .. }),
-            "l'erreur doit conserver la ligne donnée par yaml_serde : {error}"
+            "the error must keep the line given by yaml_serde: {error}"
         );
     }
 
     #[test]
     fn yaml_error_does_not_return_integer_scalar() {
         let text = format!("{}\n{}: x\n", yaml(""), "x".repeat(500_000));
-        let error =
-            DeviceProfile::from_yaml(&text).expect_err("un champ YAML inconnu est invalide");
+        let error = DeviceProfile::from_yaml(&text).expect_err("an unknown YAML field is invalid");
         let message = error.to_string();
         assert!(
             message.len() < 1024,
-            "message trop long : {} octets",
+            "message too long: {} bytes",
             message.len()
         );
         assert!(!message.contains(&"x".repeat(1024)));
@@ -3662,19 +3658,19 @@ valeurs_inconnues: [{values}]
 
         for (name, text) in [("séquence", sequence), ("mapping", mapping)] {
             let error = DeviceProfile::from_yaml(&text)
-                .expect_err("le contenu développé d'une balise doit respecter les plafonds");
+                .expect_err("the expanded content of a tag must respect the limits");
             assert!(
                 matches!(&error, ConnectionError::InvalidProfile { .. }),
-                "le refus du {name} balisé doit être ProfilInvalide"
+                "the refusal of the tagged {name} must be ProfilInvalide"
             );
             assert!(
-                error.to_string().contains("parcours du contenu YAML")
-                    || error.to_string().contains("limites de nœuds ou de chaînes"),
-                "le {name} balisé doit être refusé pendant la mesure : {error}"
+                error.to_string().contains("walk of the YAML content")
+                    || error.to_string().contains("node or string limits"),
+                "the tagged {name} must be rejected during measurement: {error}"
             );
         }
 
-        let mut bomb = yaml("").replace("name: test", "name: !x exemple");
+        let mut bomb = yaml("").replace("name: test", "name: !x example");
         bomb = bomb.replace(
             "brand: x",
             &format!("brand: &charge '{}'", "s".repeat(500_000)),
@@ -3689,20 +3685,20 @@ valeurs_inconnues: [{values}]
         aliases.push_str("]\n");
         bomb = bomb.replace("read_filters: ['<x/>']", &aliases);
         let error = DeviceProfile::from_yaml(&bomb)
-            .expect_err("la bombe d'alias sous une balise doit être refusée");
+            .expect_err("the alias bomb under a tag must be refused");
         assert!(
             matches!(&error, ConnectionError::InvalidProfile { .. }),
-            "le refus de la bombe balisée doit être ProfilInvalide"
+            "the refusal of the tagged bomb must be ProfilInvalide"
         );
         assert!(
-            error.to_string().contains("parcours du contenu YAML")
-                || error.to_string().contains("limites de nœuds ou de chaînes"),
-            "la mesure doit refuser la bombe avant sa désérialisation complète : {error}"
+            error.to_string().contains("walk of the YAML content")
+                || error.to_string().contains("node or string limits"),
+            "the measurement must refuse the bomb before its full deserialization: {error}"
         );
 
         assert!(
             DeviceProfile::from_yaml(&yaml("")).is_ok(),
-            "un profil légitime sans balise reste accepté"
+            "a legitimate profile without a tag remains accepted"
         );
     }
 
@@ -3719,7 +3715,7 @@ valeurs_inconnues: [{values}]
                 "modules:\n  departure: [x]",
                 &format!("modules:\n  source: depot-git\n  departure: [x]\n  git_repository: {{ url: '{url}', revision: {revision}, search_paths: [yang] }}"),
             );
-            let error = DeviceProfile::from_yaml(&text).expect_err("URL sensible refusée");
+            let error = DeviceProfile::from_yaml(&text).expect_err("Sensitive URL rejected");
             assert!(error.to_string().contains("depot_git"));
             assert!(!error.to_string().contains("ghp_secret"));
         }
@@ -3737,7 +3733,8 @@ valeurs_inconnues: [{values}]
                 "modules: { source: capacites-gnmi, departure: [x] }",
             )
             .replace("target_datastore: candidate\n", "");
-            let error = DeviceProfile::from_yaml(&gnmi).expect_err("cible gNMI sensible refusée");
+            let error =
+                DeviceProfile::from_yaml(&gnmi).expect_err("sensitive gNMI target rejected");
             assert!(error.to_string().contains("transport.cible"));
         }
         for value in ["keepalive-key", "token-bucket"] {
@@ -3746,7 +3743,7 @@ valeurs_inconnues: [{values}]
             ));
             assert!(
                 DeviceProfile::from_yaml(&benign).is_ok(),
-                "une valeur bénigne contenant {value} est acceptée"
+                "a benign value containing {value} is accepted"
             );
         }
         let value = "token abc123";
@@ -3754,10 +3751,10 @@ valeurs_inconnues: [{values}]
             let text = yaml(&format!(
                 "openconfig:\n  deviations: [{{ function: vlan, path: /vlans, action: {{ type: fix, value: '{value}' }}, explanation: test }}]"
             ));
-            let error = DeviceProfile::from_yaml(&text).expect_err("valeur sensible refusée");
+            let error = DeviceProfile::from_yaml(&text).expect_err("sensitive value refused");
             assert!(
                 matches!(error, ConnectionError::InvalidProfile { field: Some(ref field), .. } if field == "openconfig.deviations.action.valeur"),
-                "l'erreur désigne le champ de valeur fixe : {error}"
+                "the error names the fixed value field: {error}"
             );
         }
         for value in [
@@ -3771,10 +3768,10 @@ valeurs_inconnues: [{values}]
                 "openconfig:\n  deviations: [{{ function: vlan, path: /vlans, action: {{ type: fix, value: '{value}' }}, explanation: test }}]"
             ));
             let error = DeviceProfile::from_yaml(&text)
-                .expect_err("valeur contenant un mot secret refusée");
+                .expect_err("value containing a secret word refused");
             assert!(
                 matches!(&error, ConnectionError::InvalidProfile { field: Some(field), .. } if field == "openconfig.deviations.action.valeur"),
-                "l'erreur doit nommer le champ de valeur sensible ({value}) : {error}"
+                "the error must name the sensitive value field ({value}): {error}"
             );
         }
     }
@@ -3793,25 +3790,25 @@ valeurs_inconnues: [{values}]
         }
 
         static CWD_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = CWD_LOCK.lock().expect("verrou du cwd");
+        let _guard = CWD_LOCK.lock().expect("cwd lock");
         let base = std::env::temp_dir().join(format!("wp512-chemins-{}", std::process::id()));
         let target = base.join("cible");
         let link = base.join("lien");
         let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(target.join("fragments")).expect("création du dossier cible");
-        fs::create_dir_all(&link).expect("création du dossier lien");
+        fs::create_dir_all(target.join("fragments")).expect("target folder creation");
+        fs::create_dir_all(&link).expect("link folder creation");
         fs::write(target.join("fragments/interface.yaml"), "interface: {}").expect("fragment");
         let content = yaml("conformance_kit:\n  fragments: [fragments/interface.yaml]");
-        fs::write(target.join("profil.yaml"), &content).expect("profil cible");
+        fs::write(target.join("profil.yaml"), &content).expect("target profile");
         #[cfg(unix)]
         std::os::unix::fs::symlink(target.join("profil.yaml"), link.join("profil.yaml"))
-            .expect("lien symbolique");
+            .expect("symbolic link");
 
-        let old_cwd = std::env::current_dir().expect("cwd actuel");
-        std::env::set_current_dir(&target).expect("changement de cwd");
+        let old_cwd = std::env::current_dir().expect("current cwd");
+        std::env::set_current_dir(&target).expect("cwd change");
         let _restoration = CwdRestoration(old_cwd);
-        let relative = DeviceProfile::do_load(Path::new("profil.yaml"))
-            .expect("kit relatif chargé depuis le cwd");
+        let relative =
+            DeviceProfile::do_load(Path::new("profil.yaml")).expect("relative kit loaded from cwd");
         assert_eq!(
             relative.extensions.conformance_kit.unwrap().fragments,
             ["fragments/interface.yaml"]
@@ -3819,7 +3816,7 @@ valeurs_inconnues: [{values}]
         #[cfg(unix)]
         {
             let via_link = DeviceProfile::do_load(&link.join("profil.yaml"))
-                .expect("racine dérivée de la cible canonique");
+                .expect("root derived from the canonical target");
             assert_eq!(
                 via_link.extensions.conformance_kit.unwrap().fragments,
                 ["fragments/interface.yaml"]
@@ -3834,12 +3831,12 @@ valeurs_inconnues: [{values}]
         let text = yaml(
             "write_strategy:\n  type: candidate-commit\n  confirmed_commit: { timeout_s: 30 }",
         );
-        let profile = DeviceProfile::from_yaml(&text).expect("profil valide");
+        let profile = DeviceProfile::from_yaml(&text).expect("valid profile");
         let capabilities =
-            Capabilities::from_uris(&[CAP_CANDIDATE.to_owned()]).expect("capacité candidate");
+            Capabilities::from_uris(&[CAP_CANDIDATE.to_owned()]).expect("candidate capability");
         let error = profile
             .effective_settings(&capabilities)
-            .expect_err("capacité absente");
+            .expect_err("capability missing");
         assert!(matches!(error, ConnectionError::IncompatibleProfile { .. }));
     }
 
@@ -3909,12 +3906,12 @@ valeurs_inconnues: [{values}]
             let error = DeviceProfile::from_yaml(&text).expect_err(addition);
             assert!(
                 matches!(error, ConnectionError::InvalidProfile { field: Some(ref champ_erreur), .. } if champ_erreur == field),
-                "{addition}: champ attendu {field}, erreur: {error}"
+                "{addition}: expected field {field}, error: {error}"
             );
         }
         let error = DeviceProfile::from_yaml(
             &valid_items.replace("modules:\n  departure: [x]", &repository),
         );
-        assert!(error.is_ok(), "dépôt valide accepté");
+        assert!(error.is_ok(), "valid submit accepted");
     }
 }

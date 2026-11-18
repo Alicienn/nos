@@ -142,11 +142,11 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
@@ -154,7 +154,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
             .env(VAR_USER, random("u"))
             .env(VAR_PASSWORD, random("mdp"))
             .output(),
-        "lancement du test enfant",
+        "starting the child test",
     );
     let text = format!(
         "{}\n{}",
@@ -163,7 +163,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{text}"
+        "the child test {test} failed:\n{text}"
     );
     None
 }
@@ -237,7 +237,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 /// Data tree of the roots `conf` of a `<data>` (what the copy contains after `sync-from`).
@@ -253,7 +253,7 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config",
+        "config decoding",
     )
 }
 
@@ -262,7 +262,7 @@ fn failure_error_rpc(operation: &str, repetition: Repetition) -> Failure {
         trigger: Trigger::Operation(operation.to_owned()),
         effect: Effect::RpcError {
             tag: TagError::InvalidValue,
-            message: "refusé pour le test".to_owned(),
+            message: "refused for the test".to_owned(),
         },
         repetition,
     }
@@ -275,7 +275,7 @@ fn rpc_error_invalid_value() -> RpcError {
         severity: RpcSeverity::Error,
         label_app: None,
         path: None,
-        message: Some("refusé pour le test".to_owned()),
+        message: Some("refused for the test".to_owned()),
         info: Vec::new(),
     }
 }
@@ -490,7 +490,7 @@ async fn start_sim(ids: &Credentials, params: &Params, outages: Vec<Failure>) ->
         },
     );
     cfg.config_initial = Some(Arc::new(params.departure.clone()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "lightweight schema");
     cfg.modules = vec![ModuleYang {
         name: "nos-wp124t".to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -501,7 +501,7 @@ async fn start_sim(ids: &Credentials, params: &Params, outages: Vec<Failure>) ->
         cfg.capabilities_additional = vec![URI_VALIDATE.to_owned()];
     }
     cfg.behaviors.outages = outages;
-    ok(Simulator::start(cfg).await, "démarrage du simulateur")
+    ok(Simulator::start(cfg).await, "simulator start")
 }
 
 struct Bench {
@@ -544,7 +544,7 @@ impl Bench {
                 "alice",
                 Timestamp(1_700_000_000_000),
             ),
-            "déclaration de r1",
+            "declaration of r1",
         );
         let bench = Bench {
             sim,
@@ -570,7 +570,7 @@ impl Bench {
 
     fn device(&self) -> Device {
         present(
-            ok(Inventory::on(self.store).obtain(&self.id()), "obtenir r1"),
+            ok(Inventory::on(self.store).obtain(&self.id()), "get r1"),
             "r1",
         )
     }
@@ -593,7 +593,7 @@ impl Bench {
     fn settings(&self) -> EffectiveSettings {
         let capabilities = ok(
             Capabilities::from_uris(&self.sim.capabilities()),
-            "capacités du simulateur",
+            "simulator capabilities",
         );
         ok(self.profile.effective_settings(&capabilities), "réglages")
     }
@@ -602,7 +602,7 @@ impl Bench {
     async fn sync_on(&self, sim: &SimulatorHandle) {
         let mut session = ok(
             self.connector().open(&self.target_of(sim), None).await,
-            "session de synchronisation",
+            "synchronization session",
         );
         ok(
             sync_on_session(
@@ -624,9 +624,9 @@ impl Bench {
         present(
             ok(
                 self.store.read_config(&self.id(), &self.schema),
-                "lire la config",
+                "read the config",
             ),
-            "copie de r1",
+            "copy of r1",
         )
     }
 
@@ -647,7 +647,7 @@ impl Bench {
         let copy = self.copy();
         ok(
             compute_plan(&self.id(), &copy, &self.tree(desired), &self.settings()),
-            "calcul du plan",
+            "plan computation",
         )
     }
 
@@ -837,7 +837,7 @@ fn applied(outcome: Result<ApplicationReport, TxnError>) -> (ApplicationReport, 
     let report = ok(outcome, "application");
     match report.outcome {
         ApplicationResult::Applied(n) => (report, n),
-        ApplicationResult::NothingToDo => panic!("« appliqué » attendu, reçu « rien à faire »"),
+        ApplicationResult::NothingToDo => panic!("'applied' expected, got 'nothing to do'"),
     }
 }
 
@@ -845,7 +845,7 @@ fn applied(outcome: Result<ApplicationReport, TxnError>) -> (ApplicationReport, 
 fn failure(outcome: Result<ApplicationReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
+        Ok(report) => panic!("a failure was expected, received {report:?}"),
     }
 }
 
@@ -883,9 +883,9 @@ async fn tracked_span_transaction() {
     let (capture, _guard) = install_capture();
     let (report, _) = applied(bench.apply(&plan).await);
     let roots = roots(&capture);
-    assert_eq!(roots.len(), 1, "un seul span racine `transaction`");
+    assert_eq!(roots.len(), 1, "a single root `transaction` span");
     let root = &roots[0];
-    assert!(root.parent.is_none(), "c'est la racine");
+    assert!(root.parent.is_none(), "it is the root");
     assert_eq!(
         root.fields.get("transaction_id"),
         Some(&report.id.to_string())
@@ -935,14 +935,14 @@ async fn tracked_steps_in_order() {
         steps
             .iter()
             .all(|s| s.parent.as_deref() == Some("transaction")),
-        "enfants de la racine"
+        "root children"
     );
     // opened and closed in this order
     let closings: Vec<Option<u64>> = steps.iter().map(|s| s.closed).collect();
-    assert!(closings.iter().all(Option::is_some), "toutes fermées");
+    assert!(closings.iter().all(Option::is_some), "all closed");
     assert!(
         closings.windows(2).all(|w| w[0] < w[1]),
-        "fermées dans l'ordre d'ouverture : {closings:?}"
+        "closed in opening order: {closings:?}"
     );
 }
 
@@ -958,7 +958,7 @@ async fn tracked_unique_identifier_and_history() {
     let (r1, n1) = applied(bench.apply(&plan1).await);
     let plan2 = bench.plan_to(&wanted_config_second());
     let (r2, n2) = applied(bench.apply(&plan2).await);
-    assert_ne!(r1.id, r2.id, "deux transactions, deux identifiants");
+    assert_ne!(r1.id, r2.id, "two transactions, two identifiers");
 
     let mut seen_items: Vec<String> = roots(&capture)
         .iter()
@@ -969,17 +969,17 @@ async fn tracked_unique_identifier_and_history() {
     expected_all.sort();
     assert_eq!(
         seen_items, expected_all,
-        "les spans portent les identifiants des rapports"
+        "the spans carry the report identifiers"
     );
 
     let log = ok(bench.store.log(&LogFilter::default()), "journal");
     for (report, number_value) in [(&r1, n1), (&r2, n2)] {
         let commit = present(
             log.iter().find(|c| c.number_value == number_value),
-            "commit final dans l'historique",
+            "final commit in history",
         );
-        let brand = present(parse_message(&commit.message), "marque de transaction");
-        assert_eq!(brand.id, report.id, "l'identifiant du commit final");
+        let brand = present(parse_message(&commit.message), "transaction marker");
+        assert_eq!(brand.id, report.id, "the final commit identifier");
     }
 }
 
@@ -1001,13 +1001,9 @@ async fn tracked_error_event() {
         .into_iter()
         .filter(|evnt| evnt.level == tracing::Level::ERROR)
         .collect();
-    assert_eq!(errors.len(), 1, "un événement ERROR : {errors:?}");
+    assert_eq!(errors.len(), 1, "an ERROR event: {errors:?}");
     let evnt = &errors[0];
-    assert_eq!(
-        evnt.span.as_deref(),
-        Some("envoi"),
-        "dans le span de l'étape"
-    );
+    assert_eq!(evnt.span.as_deref(), Some("envoi"), "in the step's span");
     let field = |name: &str| evnt.fields.get(name).map(String::as_str);
     assert_eq!(field("equipement"), Some("r1"));
     assert_eq!(field("etape"), Some("envoi"));
@@ -1027,16 +1023,16 @@ async fn tracked_duration_per_step() {
     let (report, _) = applied(bench.apply(&plan).await);
     let roots = roots(&capture);
     assert_eq!(roots.len(), 1);
-    let root_duration = present(roots[0].duration, "racine fermée");
+    let root_duration = present(roots[0].duration, "closed root");
     let steps = children(&capture);
     assert!(!steps.is_empty());
     let mut checksum = Duration::ZERO;
     for s in &steps {
-        checksum += present(s.duration, &format!("étape {} fermée", s.name));
+        checksum += present(s.duration, &format!("step {} closed", s.name));
     }
     assert!(
         checksum <= root_duration,
-        "somme des étapes {checksum:?} > racine {root_duration:?}"
+        "sum of steps {checksum:?} > root {root_duration:?}"
     );
     // the report's timeline follows the same steps
     assert!(!report.chronology.steps().is_empty());
@@ -1052,17 +1048,17 @@ async fn tracked_empty_plan() {
     let plan = bench.plan_to(&config_departure());
     assert!(plan.is_empty());
     let (capture, _guard) = install_capture();
-    let report = ok(bench.apply(&plan).await, "application d'un plan vide");
+    let report = ok(bench.apply(&plan).await, "applying an empty plan");
     assert_eq!(report.outcome, ApplicationResult::NothingToDo);
     let roots = roots(&capture);
     assert_eq!(roots.len(), 1);
     assert_eq!(
         roots[0].fields.get("resultat").map(String::as_str),
-        Some("rien à faire")
+        Some("nothing to do")
     );
     assert!(
         children(&capture).iter().all(|s| s.name != "connexion"),
-        "aucune connexion"
+        "no connection"
     );
 }
 
@@ -1092,18 +1088,18 @@ async fn tracked_no_secret() {
     for evnt in capture.events() {
         texts.extend(evnt.fields.into_values());
     }
-    assert!(texts.len() > 10, "la capture a vu quelque chose");
+    assert!(texts.len() > 10, "the capture saw something");
     for text in &texts {
         for secret in &secrets {
             assert!(
                 !text.contains(secret.as_str()),
-                "secret dans le suivi : {text}"
+                "secret in the trace: {text}"
             );
         }
         for config in ["<conf", "backup"] {
             assert!(
                 !text.contains(config),
-                "contenu de configuration dans le suivi : {text}"
+                "configuration content in the trace: {text}"
             );
         }
     }
@@ -1171,7 +1167,7 @@ async fn tracked_parse_message_four_formats() {
     assert!(parse_message("sync-from r1").is_none());
     assert!(parse_message("j1\n\ntransaction pas-un-identifiant").is_none());
     assert!(
-        parse_message("transaction 0000000000000001 : échec (effet inchange)\nsuite").is_none(),
-        "seule la dernière ligne compte"
+        parse_message("transaction 0000000000000001: failure (no effect)\nnext").is_none(),
+        "only the last line counts"
     );
 }

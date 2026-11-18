@@ -290,18 +290,18 @@ impl ModuleSet {
     pub fn from_library_xml(xml: &[u8], datastore: &str) -> Result<ModuleSet, YangError> {
         if xml.len() > XML_MAX_SIZE {
             return Err(invalid(format!(
-                "le document XML dépasse la taille maximale de {XML_MAX_SIZE} octets"
+                "the XML document exceeds the maximum size of {XML_MAX_SIZE} bytes"
             )));
         }
-        let text = std::str::from_utf8(xml)
-            .map_err(|_| invalid("le document XML n'est pas de l'UTF-8"))?;
+        let text =
+            std::str::from_utf8(xml).map_err(|_| invalid("the XML document is not UTF-8"))?;
         let document = Document::parse(text)?;
         let (rfc8525, rfc7895) = document.libraries()?;
         match (rfc8525, rfc7895) {
             (Some(yl), _) => read_rfc8525(&document, yl, datastore),
             (None, Some(ms)) => read_rfc7895(&document, ms),
             (None, None) => Err(invalid(
-                "aucune YANG library (yang-library ou modules-state) dans le document",
+                "no YANG library (yang-library or modules-state) in the document",
             )),
         }
     }
@@ -409,7 +409,7 @@ impl ModuleSet {
         let entry = &mut self.entries[position];
         if entry.conformance == Conformance::ImportOnly && !list.is_empty() {
             return Err(invalid(format!(
-                "le module {name} n'est qu'importé : il ne peut pas avoir de fonctionnalité (RFC 8525 §3)"
+                "the module {name} is only imported: it cannot have a feature (RFC 8525 §3)"
             )));
         }
         entry.features = list;
@@ -445,7 +445,7 @@ impl ModuleSet {
             (None, [sole]) => Ok(*sole),
             (None, []) => Err(missing()),
             (None, _) => Err(invalid(format!(
-                "plusieurs révisions du module {name}, aucune n'est implémentée : précisez la révision"
+                "multiple revisions of module {name}, none implemented: specify the revision"
             ))),
         }
     }
@@ -852,7 +852,7 @@ fn validate_identifier(kind: &str, value: &str) -> Result<(), YangError> {
         Ok(())
     } else {
         Err(invalid(format!(
-            "{kind} « {} » : ce n'est pas un identifiant YANG valide",
+            "{kind} '{}': this is not a valid YANG identifier",
             extracted(value)
         )))
     }
@@ -865,7 +865,7 @@ fn normalize_revision(module: &str, revision: Option<String>) -> Result<Option<S
         Some(r) if r.is_empty() => Ok(None),
         Some(r) if revision_valid(&r) => Ok(Some(r)),
         Some(r) => Err(invalid(format!(
-            "module {module} : la révision « {} » n'est pas de la forme AAAA-MM-JJ",
+            "module {module}: revision '{}' is not in the form YYYY-MM-DD",
             extracted(&r)
         ))),
     }
@@ -873,14 +873,14 @@ fn normalize_revision(module: &str, revision: Option<String>) -> Result<Option<S
 
 /// Validates an entry and sorts its lists.
 fn normalize_entry(mut e: ModuleEntry) -> Result<ModuleEntry, YangError> {
-    validate_identifier("nom de module", &e.name)?;
+    validate_identifier("module name", &e.name)?;
     e.revision = normalize_revision(&e.name, e.revision.take())?;
     if e.namespace
         .as_deref()
         .is_some_and(|ns| ns.trim().is_empty())
     {
         return Err(invalid(format!(
-            "module {} : l'espace de noms (namespace) est vide",
+            "module {}: the namespace is empty",
             e.name
         )));
     }
@@ -888,7 +888,7 @@ fn normalize_entry(mut e: ModuleEntry) -> Result<ModuleEntry, YangError> {
         validate_identifier("fonctionnalité", f)?;
     }
     for d in &e.deviations {
-        validate_identifier("module de déviation", d)?;
+        validate_identifier("deviation module", d)?;
     }
     let mut sub_modules = Vec::with_capacity(e.sub_modules.len());
     for (name, revision) in std::mem::take(&mut e.sub_modules) {
@@ -908,7 +908,7 @@ fn merge_two(a: &mut ModuleEntry, b: ModuleEntry) -> Result<(), YangError> {
     match (&a.namespace, &b.namespace) {
         (Some(x), Some(y)) if x != y => {
             return Err(invalid(format!(
-                "module {} : deux espaces de noms (namespace) différents, {} et {}",
+                "module {}: two different namespaces, {} and {}",
                 a.name,
                 extracted(x),
                 extracted(y)
@@ -949,7 +949,7 @@ fn verify_set(entries: &[ModuleEntry]) -> Result<(), YangError> {
             && !(e.features.is_empty() && e.deviations.is_empty())
         {
             return Err(invalid(format!(
-                "module {} : un module importé seulement n'a ni fonctionnalité ni déviation (RFC 8525 §3)",
+                "module {}: an import-only module has no feature or deviation (RFC 8525 §3)",
                 e.name
             )));
         }
@@ -987,7 +987,7 @@ fn verify_set(entries: &[ModuleEntry]) -> Result<(), YangError> {
 fn build_entries(entries: Vec<ModuleEntry>, merge: bool) -> Result<Vec<ModuleEntry>, YangError> {
     if entries.len() > ENTRIES_MAX {
         return Err(invalid(format!(
-            "plus de {ENTRIES_MAX} modules dans la YANG library"
+            "more than {ENTRIES_MAX} modules in the YANG library"
         )));
     }
     let mut entries = entries
@@ -1003,7 +1003,7 @@ fn build_entries(entries: Vec<ModuleEntry>, merge: bool) -> Result<Vec<ModuleEnt
             .find(|p| p[0].name == p[1].name && p[0].revision == p[1].revision)
         {
             return Err(invalid(format!(
-                "le module {} apparaît deux fois à la même révision",
+                "the module {} appears twice at the same revision",
                 d[0].name
             )));
         }
@@ -1024,12 +1024,12 @@ type Parameters<'a> = Vec<(&'a str, &'a str)>;
 fn verify_capabilities(capabilities: &[String]) -> Result<(), YangError> {
     if capabilities.len() > CAPABILITIES_MAX {
         return Err(invalid(format!(
-            "plus de {CAPABILITIES_MAX} capacités dans le hello"
+            "more than {CAPABILITIES_MAX} capabilities in hello"
         )));
     }
     if let Some(c) = capabilities.iter().find(|c| c.len() > CAPABILITY_MAX) {
         return Err(invalid(format!(
-            "capacité de plus de {CAPABILITY_MAX} octets : {}…",
+            "capability longer than {CAPABILITY_MAX} bytes: {}…",
             extracted(c)
         )));
     }
@@ -1060,7 +1060,7 @@ fn parameter_unique<'a>(
     let first_one = values.next();
     if values.next().is_some() {
         return Err(invalid(format!(
-            "le paramètre « {key} » est répété dans une même capacité"
+            "the parameter '{key}' is repeated within the same capability"
         )));
     }
     Ok(first_one)
@@ -1086,7 +1086,7 @@ fn decode_percentage(value: &str) -> Result<String, YangError> {
                 (Some(high), Some(low)) => output.push(high * 16 + low),
                 _ => {
                     return Err(invalid(format!(
-                        "pourcentage mal formé dans « {} »",
+                        "malformed percentage in '{}'",
                         extracted(value)
                     )));
                 }
@@ -1097,12 +1097,8 @@ fn decode_percentage(value: &str) -> Result<String, YangError> {
             i += 1;
         }
     }
-    String::from_utf8(output).map_err(|_| {
-        invalid(format!(
-            "« {} » décodé n'est pas de l'UTF-8",
-            extracted(value)
-        ))
-    })
+    String::from_utf8(output)
+        .map_err(|_| invalid(format!("'{}' decoded is not UTF-8", extracted(value))))
 }
 
 /// Decoded value of an optional parameter.
@@ -1133,7 +1129,7 @@ fn parameter_mandatory(
     match parameter_decode(parameters, key)? {
         Some(value) if !value.is_empty() => Ok(value),
         _ => Err(invalid(format!(
-            "capacité {capability} : le paramètre obligatoire « {key} » est absent ou vide (RFC 7950 §5.6.4)"
+            "capability {capability}: mandatory parameter '{key}' is missing or empty (RFC 7950 §5.6.4)"
         ))),
     }
 }
@@ -1155,13 +1151,13 @@ fn capacity_entry(capability: &str) -> Result<Option<ModuleEntry>, YangError> {
     let name = parameter_decode(&parameters, "module")?.unwrap_or_default();
     if name.is_empty() {
         return Err(invalid(format!(
-            "capacité {} : le paramètre module est vide",
+            "capability {}: module parameter is empty",
             extracted(capability)
         )));
     }
     if base.is_empty() {
         return Err(invalid(format!(
-            "capacité {} : l'espace de noms (namespace) est vide",
+            "capability {}: namespace is empty",
             extracted(capability)
         )));
     }
@@ -1209,12 +1205,12 @@ impl Document {
         loop {
             let event = reader
                 .read_event()
-                .map_err(|e| invalid(format!("XML mal formé : {e}")))?;
+                .map_err(|e| invalid(format!("Malformed XML: {e}")))?;
             match event {
                 Event::Eof => break,
                 Event::DocType(_) => {
                     return Err(invalid(
-                        "déclaration <!DOCTYPE refusée (aucune entité n'est développée)",
+                        "<!DOCTYPE declaration rejected (no entity is expanded)",
                     ));
                 }
                 Event::Start(e) => {
@@ -1242,7 +1238,7 @@ impl Document {
                             Ok(Some(c)) => c,
                             _ => {
                                 return Err(invalid(format!(
-                                    "entité « {} » non définie",
+                                    "entity '{}' not defined",
                                     extracted(other)
                                 )));
                             }
@@ -1255,10 +1251,10 @@ impl Document {
             }
         }
         if !stack.is_empty() {
-            return Err(invalid("document XML tronqué : un élément n'est pas fermé"));
+            return Err(invalid("truncated XML document: an element is not closed"));
         }
         if document.nodes.is_empty() {
-            return Err(invalid("document XML vide : aucun élément"));
+            return Err(invalid("empty XML document: no element"));
         }
         Ok(document)
     }
@@ -1271,22 +1267,22 @@ impl Document {
         root_closed: bool,
     ) -> Result<usize, YangError> {
         if stack.is_empty() && root_closed {
-            return Err(invalid("le document a plusieurs éléments racine"));
+            return Err(invalid("the document has several root elements"));
         }
         if stack.len() >= XML_MAX_DEPTH {
             return Err(invalid(format!(
-                "imbrication de plus de {XML_MAX_DEPTH} niveaux"
+                "nesting of more than {XML_MAX_DEPTH} levels"
             )));
         }
         if self.nodes.len() >= NODES_XML_MAX {
             return Err(invalid(format!(
-                "plus de {NODES_XML_MAX} éléments dans le document"
+                "more than {NODES_XML_MAX} elements in the document"
             )));
         }
         let name: String = e.name().as_ref().to_owned();
         let mut declarations = Vec::new();
         for attribute in e.attributes() {
-            let attribute = attribute.map_err(|x| invalid(format!("XML mal formé : {x}")))?;
+            let attribute = attribute.map_err(|x| invalid(format!("Malformed XML: {x}")))?;
             let key: &str = attribute.key.as_ref();
             let path_prefix = if key == "xmlns" {
                 Some(String::new())
@@ -1296,7 +1292,7 @@ impl Document {
             if let Some(path_prefix) = path_prefix {
                 let value = attribute
                     .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                    .map_err(|x| invalid(format!("XML mal formé : {x}")))?;
+                    .map_err(|x| invalid(format!("Malformed XML: {x}")))?;
                 declarations.push((path_prefix, value.into_owned()));
             }
         }
@@ -1316,7 +1312,7 @@ impl Document {
             None if path_prefix.is_empty() => None,
             None => {
                 return Err(invalid(format!(
-                    "préfixe d'espace de noms (namespace) « {} » non déclaré",
+                    "namespace prefix '{}' undeclared",
                     extracted(path_prefix)
                 )));
             }
@@ -1333,7 +1329,7 @@ impl Document {
         match stack.last() {
             Some(&index) => self.nodes[index].text.push_str(text),
             None if text.trim().is_empty() => {}
-            None => return Err(invalid("du texte se trouve hors de l'élément racine")),
+            None => return Err(invalid("text is outside the root element")),
         }
         Ok(())
     }
@@ -1418,14 +1414,14 @@ impl Document {
                     .iter()
                     .copied()
                     .find(|&c| self.nodes[c].local == "data")
-                    .ok_or_else(|| invalid("l'élément rpc-reply n'a pas d'enfant data"))?;
+                    .ok_or_else(|| invalid("the rpc-reply element has no data child"))?;
                 self.nodes[data].children.clone()
             }
             "data" => root.children.clone(),
             "yang-library" | "modules-state" => vec![0],
             other => {
                 return Err(invalid(format!(
-                    "élément racine « {} » inattendu (rpc-reply, data, yang-library ou modules-state attendu)",
+                    "unexpected root element '{}' (expected rpc-reply, data, yang-library or modules-state)",
                     extracted(other)
                 )));
             }
@@ -1441,7 +1437,7 @@ impl Document {
             };
             if node.space.as_deref() != Some(LIBRARY_SPACE) {
                 return Err(invalid(format!(
-                    "l'élément {} n'est pas dans l'espace de noms (namespace) {LIBRARY_SPACE}",
+                    "the element {} is not in the namespace {LIBRARY_SPACE}",
                     node.local
                 )));
             }
@@ -1462,7 +1458,7 @@ fn read_sub_modules(
         .map(|s| {
             let name = document.value_not_empty(s, "name").ok_or_else(|| {
                 invalid(format!(
-                    "élément « name » absent d'un sous-module du module {module_name}"
+                    "'name' element missing from a submodule of module {module_name}"
                 ))
             })?;
             let revision = document.value_not_empty(s, "revision").map(str::to_owned);
@@ -1475,12 +1471,12 @@ fn read_sub_modules(
 fn name_and_space(document: &Document, module: usize) -> Result<(&str, &str), YangError> {
     let name = document
         .value_not_empty(module, "name")
-        .ok_or_else(|| invalid("élément « name » absent d'un module de la YANG library"))?;
+        .ok_or_else(|| invalid("'name' element missing from a module in the YANG library"))?;
     let space = document
         .value_not_empty(module, "namespace")
         .ok_or_else(|| {
             invalid(format!(
-                "élément « namespace » absent pour le module {}",
+                "'namespace' element missing for module {}",
                 extracted(name)
             ))
         })?;
@@ -1513,13 +1509,13 @@ fn read_module_rfc7895(document: &Document, module: usize) -> Result<ModuleEntry
         Some("import") => Conformance::ImportOnly,
         Some(other) => {
             return Err(invalid(format!(
-                "conformance-type « {} » inconnu pour le module {name}",
+                "unknown conformance-type '{}' for module {name}",
                 extracted(other)
             )));
         }
         None => {
             return Err(invalid(format!(
-                "élément « conformance-type » absent pour le module {name}"
+                "'conformance-type' element missing for module {name}"
             )));
         }
     };
@@ -1532,7 +1528,7 @@ fn read_module_rfc7895(document: &Document, module: usize) -> Result<ModuleEntry
     for d in document.children(module, "deviation") {
         let deviation = document.value_not_empty(d, "name").ok_or_else(|| {
             invalid(format!(
-                "élément « name » absent d'une deviation du module {name}"
+                "'name' element missing from a deviation of module {name}"
             ))
         })?;
         deviations.push(deviation.to_owned());
@@ -1543,7 +1539,7 @@ fn read_module_rfc7895(document: &Document, module: usize) -> Result<ModuleEntry
     } else if !(features.is_empty() && deviations.is_empty()) {
         tracing::warn!(
             module = %name,
-            "module importé seulement : fonctionnalités et déviations annoncées ignorées"
+            "import-only module: announced features and deviations ignored"
         );
     }
     Ok(entry)
@@ -1553,7 +1549,7 @@ fn read_module_rfc7895(document: &Document, module: usize) -> Result<ModuleEntry
 fn read_rfc7895(document: &Document, state: usize) -> Result<ModuleSet, YangError> {
     let identifier = document
         .value_not_empty(state, "module-set-id")
-        .ok_or_else(|| invalid("élément « module-set-id » absent de modules-state"))?
+        .ok_or_else(|| invalid("'module-set-id' element missing from modules-state"))?
         .to_owned();
     let mut entries = Vec::new();
     for module in document.children(state, "module") {
@@ -1599,7 +1595,7 @@ fn read_rfc8525(
         .map(|(m, n)| (m.to_owned(), n.to_owned()))
         .ok_or_else(|| {
             invalid(format!(
-                "datastore « {} » : la forme attendue est module:nom, par exemple ietf-datastores:running",
+                "datastore '{}': the expected form is module:name, for example ietf-datastores:running",
                 extracted(datastore)
             ))
         })?;
@@ -1612,13 +1608,13 @@ fn read_rfc8525(
         })
         .ok_or_else(|| {
             invalid(format!(
-                "le datastore {} n'est pas déclaré dans la YANG library",
+                "the datastore {} is not declared in the YANG library",
                 extracted(datastore)
             ))
         })?;
     let schema_name = document.value_not_empty(declare, "schema").ok_or_else(|| {
         invalid(format!(
-            "élément « schema » absent du datastore {}",
+            "'schema' element missing from datastore {}",
             extracted(datastore)
         ))
     })?;
@@ -1627,7 +1623,7 @@ fn read_rfc8525(
         .find(|&s| document.value(s, "name") == Some(schema_name))
         .ok_or_else(|| {
             invalid(format!(
-                "schéma « {} » inconnu (référencé par le datastore {})",
+                "unknown schema '{}' (referenced by datastore {})",
                 extracted(schema_name),
                 extracted(datastore)
             ))
@@ -1640,7 +1636,7 @@ fn read_rfc8525(
             .find(|&m| document.value(m, "name") == Some(set_name))
             .ok_or_else(|| {
                 invalid(format!(
-                    "module-set « {} » inconnu (référencé par le schéma {})",
+                    "module-set '{}' unknown (referenced by the schema {})",
                     extracted(set_name),
                     extracted(schema_name)
                 ))
@@ -1727,7 +1723,7 @@ impl ModuleDirectory {
         } else {
             Err(YangError::Io {
                 path: self.directory.clone(),
-                message: "ce n'est pas un répertoire".to_owned(),
+                message: "not a directory".to_owned(),
             })
         }
     }
@@ -1757,7 +1753,7 @@ impl ModuleDirectory {
         };
         if usize::try_from(meta.len()).map_or(true, |n| n > MODULE_SIZE_MAX) {
             return Err(syntax(format!(
-                "le fichier dépasse la taille maximale de {MODULE_SIZE_MAX} octets"
+                "the file exceeds the maximum size of {MODULE_SIZE_MAX} bytes"
             )));
         }
         let bytes = match std::fs::read(&path) {
@@ -1766,7 +1762,7 @@ impl ModuleDirectory {
             Err(e) => return Err(io(e)),
         };
         let text = String::from_utf8(bytes)
-            .map_err(|_| syntax("le contenu du fichier n'est pas de l'UTF-8".to_owned()))?;
+            .map_err(|_| syntax("the file content is not UTF-8".to_owned()))?;
         if format == FormatSource::Yin {
             parse_module(&text, format)?;
         }
@@ -1880,7 +1876,7 @@ fn verify_deviations(set: &ModuleSet) -> Result<(), YangError> {
                 .any(|a| a.name == *d && a.conformance == Conformance::Implemented);
             if !present {
                 return Err(invalid(format!(
-                    "le module {} cite la déviation {d}, qui n'est pas un module implémenté du jeu",
+                    "the module {} cites the deviation {d}, which is not an implemented module of the set",
                     e.name
                 )));
             }
@@ -1905,13 +1901,13 @@ fn read_set_entries(
         let analysis = parse_module(&text, format)?;
         if analysis.name != e.name {
             return Err(invalid(format!(
-                "la source a rendu le texte du module {} à la place de {}",
+                "the source returned the text of module {} instead of {}",
                 analysis.name, e.name
             )));
         }
         if e.revision.is_some() && analysis.revision != e.revision {
             return Err(invalid(format!(
-                "la source a rendu le module {} à une autre révision que {}",
+                "the source returned module {} at a revision other than {}",
                 e.name,
                 e.revision.as_deref().unwrap_or_default()
             )));
@@ -2013,13 +2009,13 @@ fn request_dependency(
     let analysis = parse_module(&text, format)?;
     if analysis.name != dependency.name {
         return Err(invalid(format!(
-            "la source a rendu le texte du module {} à la place de {}",
+            "the source returned the text of module {} instead of {}",
             analysis.name, dependency.name
         )));
     }
     if revision.is_some() && analysis.revision != revision {
         return Err(invalid(format!(
-            "la source a rendu le module {} à une autre révision que {}",
+            "the source returned module {} at a revision other than {}",
             dependency.name,
             revision.as_deref().unwrap_or_default()
         )));
@@ -2051,7 +2047,7 @@ fn assemble_builder(supplied: Vec<Provided>) -> Result<ContextBuilder, YangError
         if f.set && !f.used {
             tracing::warn!(
                 module = %f.name,
-                "module importé seulement que personne n'importe : ignoré"
+                "import-only module that nobody imports: ignored"
             );
             continue;
         }
@@ -2417,7 +2413,7 @@ mod tests {
             source
                 .calls()
                 .contains(&("ietf-inet-types".to_owned(), None)),
-            "la source est interrogée avant le repli"
+            "the source is queried before the fallback"
         );
         assert_eq!(builder.texts().len(), 1);
         // A `include` of an internal name is not entitled to fallback.

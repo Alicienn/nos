@@ -87,34 +87,34 @@ pub const NS_YANG_PATCH: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-patch";
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SimulationError {
     /// No session is subscribed to the stream: the event is archived anyway for replay.
-    #[error("aucune session abonnée au flux {flow}")]
+    #[error("no session subscribed to stream {flow}")]
     AbsentSession {
         /// Stream name.
         flow: String,
     },
     /// The simulator is stopped.
-    #[error("canal de notifications fermé")]
+    #[error("notification channel closed")]
     ClosedChannel,
     /// Undeclared stream.
-    #[error("flux inconnu : {flow}")]
+    #[error("unknown stream: {flow}")]
     UnknownFlow {
         /// Stream name.
         flow: String,
     },
     /// Unknown subscription.
-    #[error("abonnement inconnu : {id}")]
+    #[error("unknown subscription: {id}")]
     UnknownSubscription {
         /// `subscription-id`.
         id: u32,
     },
     /// Unusable XML content (empty element, no name).
-    #[error("XML de notification invalide : {reason}")]
+    #[error("Invalid notification XML: {reason}")]
     Xml {
         /// Reason.
         reason: String,
     },
     /// Setting rejected (zero capacity, zero period...).
-    #[error("paramètre invalide : {reason}")]
+    #[error("invalid parameter: {reason}")]
     InvalidParameter {
         /// Reason.
         reason: String,
@@ -226,7 +226,7 @@ impl ConfigSimulatedNotifications {
             || self.replay_per_flow_max_bytes > 16 * 1024 * 1024
             || self.queue_per_session_max_bytes > 16 * 1024 * 1024
         {
-            return Err(invalid("capacité hors des limites J7"));
+            return Err(invalid("capability outside J7 limits"));
         }
         let mut names = std::collections::HashSet::new();
         if self
@@ -234,10 +234,10 @@ impl ConfigSimulatedNotifications {
             .iter()
             .any(|f| f.name.is_empty() || f.name.len() > 256 || !names.insert(f.name.as_str()))
         {
-            return Err(invalid("nom de flux vide, trop long ou dupliqué"));
+            return Err(invalid("stream name empty, too long or duplicated"));
         }
         if !names.contains("NETCONF") {
-            return Err(invalid("le flux NETCONF doit être déclaré"));
+            return Err(invalid("the NETCONF stream must be declared"));
         }
         Ok(())
     }
@@ -481,14 +481,14 @@ impl SimNotifications {
         }
         if notification.content.name.is_empty() {
             return Err(SimulationError::Xml {
-                reason: "élément sans nom".into(),
+                reason: "unnamed element".into(),
             });
         }
         let time = notification.time.unwrap_or(Duration::ZERO);
         let xml = notification_xml(time, notification.content.clone()).serialize();
         if xml.len() > 1024 * 1024 {
             return Err(SimulationError::InvalidParameter {
-                reason: "notification dépasse 1 Mio".into(),
+                reason: "notification exceeds 1 MiB".into(),
             });
         }
         let between = Entry {
@@ -606,7 +606,7 @@ impl SimNotifications {
             Err(_) => {
                 return Some(Err(protocol_error(
                     TagError::OperationFailed,
-                    "verrou du simulateur indisponible",
+                    "simulator lock unavailable",
                 )));
             }
         };
@@ -618,7 +618,7 @@ impl SimNotifications {
                 let _ = interleave;
                 let flow = val("stream").unwrap_or("NETCONF").to_owned();
                 if !e.config.flow.iter().any(|f| f.name == flow) {
-                    return Some(Err(protocol_error(TagError::BadElement, "flux inconnu")));
+                    return Some(Err(protocol_error(TagError::BadElement, "unknown stream")));
                 }
                 if e.subscriptions
                     .values()
@@ -628,7 +628,7 @@ impl SimNotifications {
                 {
                     return Some(Err(protocol_error(
                         TagError::ResourceDenied,
-                        "limite d'abonnements atteinte",
+                        "subscription limit reached",
                     )));
                 }
                 let id = if name == "create-subscription" {
@@ -646,7 +646,7 @@ impl SimNotifications {
                     let Some(cs) = cs else {
                         return Some(Err(protocol_error(
                             TagError::BadElement,
-                            "period doit respecter la période minimale configurée",
+                            "period must respect the configured minimum period",
                         )));
                     };
                     SimulatedSubscriptionKind::Periodic { period_cs: cs }
@@ -661,7 +661,7 @@ impl SimNotifications {
                     let Some(cs) = cs else {
                         return Some(Err(protocol_error(
                             TagError::BadElement,
-                            "dampening-period invalide ou inférieur au minimum configuré",
+                            "dampening-period invalid or below the configured minimum",
                         )));
                     };
                     SimulatedSubscriptionKind::OnChange { damping_cs: cs }
@@ -733,7 +733,7 @@ impl SimNotifications {
                 let Some(id) = id else {
                     return Some(Err(protocol_error(
                         TagError::BadElement,
-                        "subscription-id absent ou invalide",
+                        "subscription-id missing or invalid",
                     )));
                 };
                 let period_min_cs = e.config.period_min_cs;
@@ -741,13 +741,13 @@ impl SimNotifications {
                 let Some(a) = e.subscriptions.get_mut(&id) else {
                     return Some(Err(protocol_error(
                         TagError::DataMissing,
-                        "abonnement inconnu",
+                        "unknown subscription",
                     )));
                 };
                 if a.state.session != session {
                     return Some(Err(protocol_error(
                         TagError::AccessDenied,
-                        "abonnement rattaché à une autre session",
+                        "subscription attached to another session",
                     )));
                 }
                 if let Some(p) = op.children.iter().find(|n| n.name == "periodic") {
@@ -757,7 +757,7 @@ impl SimNotifications {
                     let Some(period_cs) = period else {
                         return Some(Err(protocol_error(
                             TagError::BadElement,
-                            "period doit respecter la période minimale configurée",
+                            "period must respect the configured minimum period",
                         )));
                     };
                     a.state.kind = SimulatedSubscriptionKind::Periodic { period_cs };
@@ -775,7 +775,7 @@ impl SimNotifications {
                     let Some(damping_cs) = damping else {
                         return Some(Err(protocol_error(
                             TagError::BadElement,
-                            "dampening-period invalide ou inférieur au minimum configuré",
+                            "dampening-period invalid or below the configured minimum",
                         )));
                     };
                     a.state.kind = SimulatedSubscriptionKind::OnChange { damping_cs };
@@ -800,7 +800,7 @@ impl SimNotifications {
                 let Some(id) = id else {
                     return Some(Err(protocol_error(
                         TagError::BadElement,
-                        "subscription-id absent ou invalide",
+                        "subscription-id missing or invalid",
                     )));
                 };
                 if let Some(a) = e.subscriptions.remove(&id) {
@@ -819,13 +819,13 @@ impl SimNotifications {
                 } else {
                     Some(Err(protocol_error(
                         TagError::DataMissing,
-                        "abonnement inconnu",
+                        "unknown subscription",
                     )))
                 }
             }
             _ => Some(Err(protocol_error(
                 TagError::OperationNotSupported,
-                "opération non prise en charge",
+                "unsupported operation",
             ))),
         }
     }
@@ -1337,13 +1337,13 @@ mod tests {
         let e = sim
             .state
             .lock()
-            .unwrap_or_else(|_| panic!("verrou indisponible"));
+            .unwrap_or_else(|_| panic!("lock unavailable"));
         let guards = e.history_log.get("NETCONF").map_or(0, VecDeque::len);
         let bytes = e.history_bytes.get("NETCONF").copied().unwrap_or_default();
         assert!(bytes <= 16 * 1024 * 1024);
         assert!(guards > 0 && guards < 18);
         println!(
-            "mesure WP724: 18 notifications de 1 000 000 octets, {guards} conservées ({bytes} octets), {duration:?}"
+            "measure WP724: 18 notifications of 1 000 000 bytes, {guards} kept ({bytes} bytes), {duration:?}"
         );
     }
 }

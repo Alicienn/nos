@@ -74,7 +74,7 @@ fn contextualize(e: RuleError, name: &str) -> RuleError {
 fn def_touch(name: &str, pattern: &str) -> RuleDefinition {
     RuleDefinition {
         name: name.to_owned(),
-        description: "protection de configuration critique".to_owned(),
+        description: "critical configuration protection".to_owned(),
         severity: SeverityLevel::Blocked,
         kind: "toucher".to_owned(),
         pattern: Some(pattern.to_owned()),
@@ -382,15 +382,15 @@ impl PathPattern {
             reason: reason.to_owned(),
         };
         if text.is_empty() || !text.starts_with('/') || text.len() > PATTERN_TEXT_MAX {
-            return Err(invalid("chemin vide, relatif ou trop long"));
+            return Err(invalid("empty, relative or too long path"));
         }
-        let steps = split_path(text).ok_or_else(|| invalid("prédicat mal formé"))?;
+        let steps = split_path(text).ok_or_else(|| invalid("malformed predicate"))?;
         if steps.len() > PATTERN_STEPS_MAX || steps.iter().any(|s| s.is_empty()) {
-            return Err(invalid("nombre d'étapes invalide"));
+            return Err(invalid("invalid step count"));
         }
         for e in &steps {
             if e != "**" && !step_valid(e) {
-                return Err(invalid("étape ou prédicat invalide"));
+                return Err(invalid("invalid step or predicate"));
             }
         }
         Ok(PathPattern {
@@ -585,8 +585,7 @@ impl SecurityRule {
                     device: Some(id.clone()),
                     line_index: None,
                     path: None,
-                    explanation: "ContexteAbsent: interface de management non déterminée"
-                        .to_owned(),
+                    explanation: "ContexteAbsent: management interface not determined".to_owned(),
                 });
                 continue;
             }
@@ -621,7 +620,7 @@ impl SecurityRule {
                                 id,
                                 index_value,
                                 path.to_owned(),
-                                "chemin protégé modifié",
+                                "protected path modified",
                             ));
                         }
                     }
@@ -650,7 +649,7 @@ impl SecurityRule {
                                     id,
                                     index_value,
                                     path.to_owned(),
-                                    "valeur interdite",
+                                    "forbidden value",
                                 ));
                             }
                         }
@@ -664,7 +663,7 @@ impl SecurityRule {
                     if (deleted as u128).saturating_mul(100)
                         > (ctx.base_size as u128).saturating_mul(u128::from(*percentage_max))
                     {
-                        violations.push(violation(id, 0, String::new(), "suppression massive"));
+                        violations.push(violation(id, 0, String::new(), "mass deletion"));
                     }
                 }
                 ConditionRule::FleetWithoutWaves { .. } => {}
@@ -683,7 +682,7 @@ impl SecurityRule {
                 device: None,
                 line_index: None,
                 path: None,
-                explanation: "déploiement de flotte sans vagues".to_owned(),
+                explanation: "fleet deployment without waves".to_owned(),
             });
         }
         violations.sort();
@@ -926,7 +925,7 @@ impl Waiver {
             .unwrap_or_else(|_| self.actor.clone());
         let mut event_item = AuditEvent::new(self.timestamp, actor, EventKind::Waiver);
         event_item.details.push(format!(
-            "Dérogation à {} : {}",
+            "Exception to {}: {}",
             self.rule, self.justification
         ));
         event_item
@@ -961,7 +960,7 @@ impl RuleSet {
             def_touch("aaa-protege", "/**/aaa/**"),
             RuleDefinition {
                 name: "suppression-massive".into(),
-                description: "limite de suppression".into(),
+                description: "deletion limit".into(),
                 severity: SeverityLevel::Blocked,
                 kind: "suppression-massive".into(),
                 pattern: None,
@@ -973,7 +972,7 @@ impl RuleSet {
             },
             RuleDefinition {
                 name: "flotte-sans-vagues".into(),
-                description: "limite de flotte".into(),
+                description: "fleet limit".into(),
                 severity: SeverityLevel::Blocked,
                 kind: "flotte-sans-vagues".into(),
                 pattern: None,
@@ -1011,7 +1010,7 @@ impl RuleSet {
             {
                 return Err(RuleError::InvalidExpression {
                     rule: d.name,
-                    reason: "nom invalide".into(),
+                    reason: "invalid name".into(),
                 });
             }
             if !names.insert(d.name.clone()) {
@@ -1022,7 +1021,7 @@ impl RuleSet {
                     let text = d
                         .pattern
                         .as_deref()
-                        .ok_or_else(|| invalid_rule(&d.name, "motif absent"))?;
+                        .ok_or_else(|| invalid_rule(&d.name, "pattern missing"))?;
                     let pattern =
                         PathPattern::parse(text).map_err(|e| contextualize(e, &d.name))?;
                     let mut ops = Vec::new();
@@ -1031,11 +1030,11 @@ impl RuleSet {
                             "creation" => OperationKind::Creation,
                             "modification" => OperationKind::Modification,
                             "suppression" => OperationKind::Deletion,
-                            _ => return Err(invalid_rule(&d.name, "opération inconnue")),
+                            _ => return Err(invalid_rule(&d.name, "unknown operation")),
                         });
                     }
                     if ops.is_empty() {
-                        return Err(invalid_rule(&d.name, "opérations absentes"));
+                        return Err(invalid_rule(&d.name, "missing operations"));
                     }
                     ConditionRule::Touch {
                         pattern,
@@ -1046,7 +1045,7 @@ impl RuleSet {
                     pattern: PathPattern::parse(
                         d.pattern
                             .as_deref()
-                            .ok_or_else(|| invalid_rule(&d.name, "motif absent"))?,
+                            .ok_or_else(|| invalid_rule(&d.name, "pattern missing"))?,
                     )
                     .map_err(|e| contextualize(e, &d.name))?,
                     values: d.values,
@@ -1054,7 +1053,7 @@ impl RuleSet {
                 "suppression-massive" => {
                     let n = d.threshold.unwrap_or(0);
                     if !(1..=100).contains(&n) {
-                        return Err(invalid_rule(&d.name, "seuil hors limites"));
+                        return Err(invalid_rule(&d.name, "threshold out of bounds"));
                     }
                     ConditionRule::MassDeletion {
                         percentage_max: n as u8,
@@ -1063,13 +1062,13 @@ impl RuleSet {
                 "flotte-sans-vagues" => {
                     let n = d.threshold.unwrap_or(0);
                     if n == 0 || n > usize::MAX as u64 {
-                        return Err(invalid_rule(&d.name, "seuil hors limites"));
+                        return Err(invalid_rule(&d.name, "threshold out of bounds"));
                     }
                     ConditionRule::FleetWithoutWaves {
                         max_devices: n as usize,
                     }
                 }
-                _ => return Err(invalid_rule(&d.name, "genre de règle inconnu")),
+                _ => return Err(invalid_rule(&d.name, "unknown rule kind")),
             };
             rules.push(SecurityRule {
                 name: d.name,
@@ -1204,7 +1203,7 @@ impl RuleSet {
             if d.fingerprint_plan != plan.fingerprint {
                 return Err(RuleError::InvalidWaiver {
                     rule: d.rule.clone(),
-                    reason: "empreinte du plan différente".into(),
+                    reason: "plan fingerprint differs".into(),
                 });
             }
             if d.actor.user == d.author_plan.user {
@@ -1400,7 +1399,7 @@ mod tests {
         let mut definition = def_touch("safe", "/m:system/**");
         assert!(RuleSet::compile(vec![definition.clone()]).is_ok());
 
-        definition.name = "Nom invalide".to_owned();
+        definition.name = "Invalid name".to_owned();
         assert!(matches!(
             RuleSet::compile(vec![definition.clone()]),
             Err(RuleError::InvalidExpression { .. })
@@ -1463,7 +1462,7 @@ mod tests {
                     "aaa-protege",
                     actor,
                     author,
-                    "incident documenté",
+                    "incident documented",
                     PlanFingerprint::from_bytes([7; 32]),
                     Timestamp(1),
                 );
@@ -1617,7 +1616,7 @@ mod tests {
         };
         let definition = RuleDefinition {
             name: "mesure-5000-lignes".to_owned(),
-            description: "mesure du parcours de changements".to_owned(),
+            description: "change traversal measure".to_owned(),
             severity: SeverityLevel::Blocked,
             kind: "toucher".to_owned(),
             pattern: Some("/**".to_owned()),
@@ -1648,7 +1647,7 @@ mod tests {
             assert_eq!(verdicts[0].issue, Issue::Blocked);
             assert_eq!(verdicts[0].violations.len(), 5_000);
         }
-        eprintln!("évaluation de 5 000 modifications : {duration:?}");
+        eprintln!("evaluation of 5 000 changes: {duration:?}");
         assert!(duration < Duration::from_millis(50));
     }
 }

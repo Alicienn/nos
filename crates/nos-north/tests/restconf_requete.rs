@@ -100,11 +100,11 @@ module ex-req {
         let b = ContextBuilder::new()
             .add_module_text(MODEL, FormatSource::Yang)
             .expect("module ex-req");
-        Arc::new(b.compile().expect("compilation du schéma de test"))
+        Arc::new(b.compile().expect("test schema compilation"))
     }
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin de test")
+        DataPath::parse(text).expect("test path")
     }
 
     fn txt(a: &mut DataTree, path: &str, value: &str) {
@@ -183,7 +183,7 @@ module ex-req {
     fn unused<T>() -> FutureCore<'static, T> {
         Box::pin(async {
             Err(NorthError::Usage {
-                message: "non utilisé par ces tests".to_owned(),
+                message: "not used by these tests".to_owned(),
             })
         })
     }
@@ -217,7 +217,7 @@ module ex-req {
         }
 
         fn lock(&self) -> MutexGuard<'_, FakeState> {
-            self.state.lock().expect("verrou du cœur de test")
+            self.state.lock().expect("test core lock")
         }
 
         fn config(&self) -> DataTree {
@@ -412,7 +412,7 @@ module ex-req {
 
     fn auth_denial() -> NorthError {
         NorthError::Usage {
-            message: "authentification non utilisée par ces tests".to_owned(),
+            message: "authentication not used by these tests".to_owned(),
         }
     }
 
@@ -517,12 +517,12 @@ module ex-req {
     }
 
     fn ok(r: &RestconfResponse) {
-        assert_eq!(r.status, 200, "corps : {}", text(r));
+        assert_eq!(r.status, 200, "body: {}", text(r));
     }
 
     fn json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("corps JSON illisible ({e}) : {}", text(r)))
+            .unwrap_or_else(|e| panic!("unreadable JSON body ({e}): {}", text(r)))
     }
 
     /// The object of the container `top` of a response from `GET /restconf/data/example-req:top`.
@@ -531,7 +531,7 @@ module ex-req {
         json(r)
             .get("ex-req:top")
             .cloned()
-            .unwrap_or_else(|| panic!("pas de membre ex-req:top : {}", text(r)))
+            .unwrap_or_else(|| panic!("no ex-req:top member: {}", text(r)))
     }
 
     fn a(v: &Value, key: &str) -> bool {
@@ -564,21 +564,21 @@ module ex-req {
 
     fn get_denial(request: &str) {
         let r = parse_get(request);
-        assert!(is_error_400(&r), "« {request} » doit donner 400 : {r:?}");
+        assert!(is_error_400(&r), "'{request}' must return 400: {r:?}");
     }
 
     fn denial(request: &str, method: HttpMethod, kind: TargetKind) {
         let r = parse(request, method, kind);
         assert!(
             is_error_400(&r),
-            "« {request} » ({method:?}, {kind:?}) doit donner 400 : {r:?}"
+            "'{request}' ({method:?}, {kind:?}) must return 400: {r:?}"
         );
     }
 
     fn accepted_get(request: &str) -> RequestParameters {
         match parse_get(request) {
             Ok(p) => p,
-            Err(e) => panic!("« {request} » doit être accepté : {e:?}"),
+            Err(e) => panic!("'{request}' must be accepted: {e:?}"),
         }
     }
 
@@ -751,7 +751,7 @@ module ex-req {
         for c in &caps {
             assert!(
                 !c.contains("filter") && !c.contains("replay") && !c.contains("start-time"),
-                "capacité annoncée trop tôt : {c}"
+                "capability announced too early: {c}"
             );
         }
         // every announced parameter is accepted; those not announced are refused
@@ -779,7 +779,7 @@ module ex-req {
         for state in ["etat", "compteur", "stats"] {
             assert!(
                 !a(&t, state),
-                "donnée d'état « {state} » avec content=config : {t}"
+                "state data '{state}' with content=config: {t}"
             );
         }
     }
@@ -799,7 +799,7 @@ module ex-req {
         for conf in ["name", "mtu", "descr", "item", "niveau1", "tag", "sys"] {
             assert!(
                 !a(&t, conf),
-                "donnée de config « {conf} » avec content=nonconfig : {t}"
+                "config data '{conf}' with content=nonconfig: {t}"
             );
         }
     }
@@ -816,7 +816,7 @@ module ex-req {
         for name in ["name", "mtu", "item", "etat", "compteur", "stats"] {
             assert!(
                 a(&everything, name),
-                "« {name} » manque avec content=all : {everything}"
+                "'{name}' missing with content=all: {everything}"
             );
         }
     }
@@ -848,7 +848,7 @@ module ex-req {
         for deep in ["a1", "a2", "a3"] {
             assert!(
                 !contains_name(&r1, deep),
-                "« {deep} » avec depth=1 : {}",
+                "'{deep}' with depth=1: {}",
                 text(&r1)
             );
         }
@@ -930,7 +930,7 @@ module ex-req {
         assert_eq!(t["name"], "r1");
         assert_eq!(t["niveau1"]["a1"], "x1");
         for other in ["mtu", "descr", "item", "tag", "etat", "compteur", "stats"] {
-            assert!(!a(&t, other), "« {other} » n'est pas sélectionné : {t}");
+            assert!(!a(&t, other), "'{other}' is not selected: {t}");
         }
         assert!(!a(&t["niveau1"], "niveau2"), "{t}");
     }
@@ -1110,7 +1110,7 @@ module ex-req {
                 p.map(|p| p.insertion),
                 Ok(Some(PositionInsertion::After(_)))
             ),
-            "insert=after avec point doit donner PositionInsertion::Apres"
+            "insert=after with point must yield PositionInsertion::Apres"
         );
         let b = bench();
         let r = b
@@ -1151,7 +1151,7 @@ module ex-req {
             .post("/restconf/data/ex-req:top?insert=before", NEW_ITEM)
             .await;
         assert_eq!(r.status, 400, "{}", text(&r));
-        assert!(b.core.config() == prior, "rien ne doit être écrit");
+        assert!(b.core.config() == prior, "nothing should be written");
     }
 
     #[tokio::test]
@@ -1165,7 +1165,7 @@ module ex-req {
             .await;
         assert_eq!(r.status, 400, "{}", text(&r));
         assert_eq!(label(&r), "invalid-value");
-        assert!(b.core.config() == prior, "rien ne doit être écrit");
+        assert!(b.core.config() == prior, "nothing should be written");
     }
 
     #[tokio::test]
@@ -1180,7 +1180,7 @@ module ex-req {
             )
             .await;
         assert_eq!(r.status, 400, "{}", text(&r));
-        assert!(b.core.config() == prior, "rien ne doit être écrit");
+        assert!(b.core.config() == prior, "nothing should be written");
     }
 
     #[tokio::test]
@@ -1215,7 +1215,7 @@ module ex-req {
             .post("/restconf/data/ex-req:top?insert=milieu", NEW_ITEM)
             .await;
         assert_eq!(r.status, 400, "{}", text(&r));
-        assert!(b.core.config() == prior, "rien ne doit être écrit");
+        assert!(b.core.config() == prior, "nothing should be written");
     }
 
     // ================================================================== with-defaults (§4.8.9, RFC 6243)
@@ -1338,10 +1338,7 @@ module ex-req {
             .await;
         ok(&r);
         let xml = text(&r);
-        assert!(
-            xml.contains(NS_DEFAULT_XML),
-            "espace de noms absent : {xml}"
-        );
+        assert!(xml.contains(NS_DEFAULT_XML), "namespace missing: {xml}");
         let timeout = xml_tags(&xml, "delai");
         assert_eq!(timeout.len(), 1, "{xml}");
         assert!(default_marked_tag(&xml, &timeout[0]), "{xml}");
@@ -1370,14 +1367,14 @@ module ex-req {
         assert!(
             caps.iter()
                 .any(|c| c == "urn:ietf:params:restconf:capability:with-defaults:1.0"),
-            "capacité with-defaults non annoncée : {caps:?}"
+            "with-defaults capability not announced: {caps:?}"
         );
         for mode in ["report-all", "trim", "explicit", "report-all-tagged"] {
             assert!(
                 accepted_get(&format!("with-defaults={mode}"))
                     .with_defaults
                     .is_some(),
-                "mode {mode} refusé alors que le paramètre est annoncé"
+                "mode {mode} rejected although the parameter is announced"
             );
         }
         let b = bench();
@@ -1432,7 +1429,7 @@ module ex-req {
             let r = parse(&request, METHODS[m], KINDS[g]);
             prop_assert!(
                 r.is_ok() || is_error_400(&r),
-                "« {} » : ni Ok ni erreur 400 : {:?}", request, r
+                "'{}': neither Ok nor 400 error: {:?}", request, r
             );
         }
     }
@@ -1444,7 +1441,7 @@ module ex-req {
         let r = parse_get(&deep);
         assert!(
             is_error_400(&r),
-            "10 000 niveaux : erreur bornée attendue, trouvé {:?}",
+            "10 000 levels : bounded error expected, found {:?}",
             r.is_ok()
         );
         // a very long path also stays bounded (never a panic)

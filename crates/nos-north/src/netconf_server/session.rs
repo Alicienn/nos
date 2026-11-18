@@ -227,7 +227,7 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
         xml_error(
             ErrorLabel::MalformedMessage,
-            "le message NETCONF n'est pas en UTF-8 valide",
+            "the NETCONF message is not valid UTF-8",
         )
     })?;
     let mut reader = Reader::from_str(text);
@@ -241,27 +241,27 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
             Ok(Event::DocType(_)) => {
                 return Err(xml_error(
                     ErrorLabel::MalformedMessage,
-                    "les déclarations DOCTYPE ne sont pas admises",
+                    "DOCTYPE declarations are not allowed",
                 ));
             }
             Ok(Event::Start(e)) => {
                 if !attributes_without_duplicate(&e) {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "attribut XML dupliqué ou invalide",
+                        "duplicate or invalid XML attribute",
                     ));
                 }
                 if stack.is_empty() {
                     if root_view || root_closed {
                         return Err(xml_error(
                             ErrorLabel::MalformedMessage,
-                            "le document XML contient plusieurs racines",
+                            "the XML document contains several roots",
                         ));
                     }
                     if e.local_name().as_ref() != expected_root {
                         return Err(xml_error(
                             ErrorLabel::UnknownElement,
-                            "élément racine NETCONF inattendu",
+                            "unexpected NETCONF root element",
                         ));
                     }
                     root_valid_space = root_netconf_namespace(&e);
@@ -270,7 +270,7 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
                 if stack.len() >= 1024 {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "profondeur XML supérieure à la limite",
+                        "XML depth above the limit",
                     ));
                 }
                 stack.push(e.name().as_ref().to_owned());
@@ -279,20 +279,20 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
                 if !attributes_without_duplicate(&e) {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "attribut XML dupliqué ou invalide",
+                        "duplicate or invalid XML attribute",
                     ));
                 }
                 if stack.is_empty() {
                     if root_view || root_closed {
                         return Err(xml_error(
                             ErrorLabel::MalformedMessage,
-                            "le document XML contient plusieurs racines",
+                            "the XML document contains several roots",
                         ));
                     }
                     if e.local_name().as_ref() != expected_root {
                         return Err(xml_error(
                             ErrorLabel::UnknownElement,
-                            "élément racine NETCONF inattendu",
+                            "unexpected NETCONF root element",
                         ));
                     }
                     root_valid_space = root_netconf_namespace(&e);
@@ -304,7 +304,7 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
                 if stack.pop().as_deref() != Some(e.name().as_ref()) {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "balises XML incompatibles",
+                        "incompatible XML tags",
                     ));
                 }
                 if stack.is_empty() {
@@ -315,7 +315,7 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
                 if !e.as_ref().chars().all(char::is_whitespace) {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "texte hors de la racine XML",
+                        "text outside the XML root",
                     ));
                 }
             }
@@ -323,7 +323,7 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
                 if !e.as_ref().chars().all(char::is_whitespace) {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "texte hors de la racine XML",
+                        "text outside the XML root",
                     ));
                 }
             }
@@ -334,7 +334,7 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
                 {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "référence XML hors racine ou entité interdite",
+                        "XML reference outside root or forbidden entity",
                     ));
                 }
             }
@@ -342,7 +342,7 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
             Err(_) => {
                 return Err(xml_error(
                     ErrorLabel::MalformedMessage,
-                    "le message NETCONF contient un XML mal formé",
+                    "the NETCONF message contains malformed XML",
                 ));
             }
             _ => {}
@@ -351,13 +351,13 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
     if !root_view || !root_closed || !stack.is_empty() {
         return Err(xml_error(
             ErrorLabel::MalformedMessage,
-            "le message NETCONF est incomplet",
+            "the NETCONF message is incomplete",
         ));
     }
     if !root_valid_space {
         return Err(xml_error(
             ErrorLabel::UnknownNamespace,
-            "espace de noms NETCONF absent ou incorrect",
+            "NETCONF namespace missing or incorrect",
         ));
     }
     Ok(())
@@ -448,12 +448,8 @@ pub fn build_server_hello(capabilities: &[String], id_session: u32) -> String {
 /// ```
 pub fn parse_hello(bytes: &[u8]) -> Result<Hello, NorthError> {
     parse_document(bytes, "hello")?;
-    let text = std::str::from_utf8(bytes).map_err(|_| {
-        xml_error(
-            ErrorLabel::MalformedMessage,
-            "le hello n'est pas en UTF-8 valide",
-        )
-    })?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| xml_error(ErrorLabel::MalformedMessage, "the hello is not valid UTF-8"))?;
     let mut reader = Reader::from_str(text);
     reader.config_mut().trim_text(true);
     let mut depth = 0usize;
@@ -514,7 +510,7 @@ pub fn parse_hello(bytes: &[u8]) -> Result<Hello, NorthError> {
                 else {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "entité XML interdite",
+                        "XML entity forbidden",
                     ));
                 };
                 if in_capacity {
@@ -542,7 +538,7 @@ pub fn parse_hello(bytes: &[u8]) -> Result<Hello, NorthError> {
             Err(_) => {
                 return Err(xml_error(
                     ErrorLabel::MalformedMessage,
-                    "hello XML mal formé",
+                    "malformed XML hello",
                 ));
             }
             _ => {}
@@ -551,13 +547,13 @@ pub fn parse_hello(bytes: &[u8]) -> Result<Hello, NorthError> {
     if id_session_seen {
         return Err(xml_error(
             ErrorLabel::MalformedMessage,
-            "un hello client ne doit pas contenir session-id",
+            "a client hello must not contain session-id",
         ));
     }
     if depth != 0 {
         return Err(xml_error(
             ErrorLabel::MalformedMessage,
-            "hello XML incomplet",
+            "incomplete XML hello",
         ));
     }
     if !capabilities
@@ -566,7 +562,7 @@ pub fn parse_hello(bytes: &[u8]) -> Result<Hello, NorthError> {
     {
         return Err(xml_error(
             ErrorLabel::MalformedMessage,
-            "le hello n'annonce aucune version de base NETCONF",
+            "the hello announces no NETCONF base version",
         ));
     }
     Ok(Hello {
@@ -684,7 +680,7 @@ impl FrameReader {
         if bytes.len() > bound_buffer.saturating_sub(self.buffer.len()) {
             return Err(xml_error(
                 ErrorLabel::TooBig,
-                "le tampon de trames NETCONF dépasse sa limite",
+                "the NETCONF frame buffer exceeds its limit",
             ));
         }
         self.buffer.extend_from_slice(bytes);
@@ -704,7 +700,7 @@ impl FrameReader {
                     {
                         return Err(xml_error(
                             ErrorLabel::TooBig,
-                            "message NETCONF supérieur à la taille autorisée",
+                            "NETCONF message larger than the allowed size",
                         ));
                     }
                     break;
@@ -713,13 +709,13 @@ impl FrameReader {
                 if end.saturating_sub(compaction) > self.max_size {
                     return Err(xml_error(
                         ErrorLabel::TooBig,
-                        "message NETCONF supérieur à la taille autorisée",
+                        "NETCONF message larger than the allowed size",
                     ));
                 }
                 let Some(message) = self.buffer.get(compaction..end) else {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "positions incohérentes dans le cadrage NETCONF",
+                        "inconsistent positions in NETCONF framing",
                     ));
                 };
                 messages.push(message.to_vec());
@@ -735,7 +731,7 @@ impl FrameReader {
                     if self.buffer.get(end) != Some(&b'\n') {
                         return Err(xml_error(
                             ErrorLabel::MalformedMessage,
-                            "terminaison de morceau NETCONF invalide",
+                            "invalid NETCONF chunk termination",
                         ));
                     }
                     if self
@@ -746,7 +742,7 @@ impl FrameReader {
                     {
                         return Err(xml_error(
                             ErrorLabel::TooBig,
-                            "message NETCONF supérieur à la taille autorisée",
+                            "NETCONF message larger than the allowed size",
                         ));
                     }
                     self.message
@@ -755,7 +751,7 @@ impl FrameReader {
                         if self.message.is_empty() {
                             return Err(xml_error(
                                 ErrorLabel::MalformedMessage,
-                                "un message NETCONF vide n'est pas admis",
+                                "an empty NETCONF message is not allowed",
                             ));
                         }
                         messages.push(std::mem::take(&mut self.message));
@@ -773,7 +769,7 @@ impl FrameReader {
                 if self.buffer.get(self.position..self.position + 2) != Some(b"\n#") {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "en-tête de morceau NETCONF invalide",
+                        "invalid NETCONF chunk header",
                     ));
                 }
                 if self
@@ -784,7 +780,7 @@ impl FrameReader {
                     if self.message.is_empty() {
                         return Err(xml_error(
                             ErrorLabel::MalformedMessage,
-                            "un message NETCONF vide n'est pas admis",
+                            "an empty NETCONF message is not allowed",
                         ));
                     }
                     messages.push(std::mem::take(&mut self.message));
@@ -801,7 +797,7 @@ impl FrameReader {
                     {
                         return Err(xml_error(
                             ErrorLabel::MalformedMessage,
-                            "taille de morceau NETCONF invalide",
+                            "invalid NETCONF chunk size",
                         ));
                     }
                     break;
@@ -812,7 +808,7 @@ impl FrameReader {
                     if self.message.is_empty() {
                         return Err(xml_error(
                             ErrorLabel::MalformedMessage,
-                            "un message NETCONF vide n'est pas admis",
+                            "an empty NETCONF message is not allowed",
                         ));
                     }
                     messages.push(std::mem::take(&mut self.message));
@@ -827,7 +823,7 @@ impl FrameReader {
                 {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "taille de morceau NETCONF invalide",
+                        "invalid NETCONF chunk size",
                     ));
                 }
                 let n = std::str::from_utf8(count)
@@ -837,7 +833,7 @@ impl FrameReader {
                     .ok_or_else(|| {
                         xml_error(
                             ErrorLabel::MalformedMessage,
-                            "taille de morceau NETCONF hors limites",
+                            "NETCONF chunk size out of bounds",
                         )
                     })? as usize;
                 if self
@@ -848,7 +844,7 @@ impl FrameReader {
                 {
                     return Err(xml_error(
                         ErrorLabel::TooBig,
-                        "message NETCONF supérieur à la taille autorisée",
+                        "NETCONF message larger than the allowed size",
                     ));
                 }
                 self.position = n_end + 1;
@@ -1245,12 +1241,12 @@ impl SshAlgorithms {
             };
             if request.is_empty() {
                 return Err(NorthError::Tls {
-                    reason: "liste d'algorithmes SSH vide".to_owned(),
+                    reason: "SSH algorithm list is empty".to_owned(),
                 });
             }
             if request.iter().any(|name| !current.contains(name)) {
                 return Err(NorthError::Tls {
-                    reason: "algorithme SSH non permis".to_owned(),
+                    reason: "SSH algorithm not allowed".to_owned(),
                 });
             }
             Ok(request.to_vec())
@@ -1370,7 +1366,7 @@ impl SshServer {
         {
             tracing::warn!(
                 sessions_restantes = self.tracked.count(),
-                "délai global dépassé pendant le nettoyage des sessions SSH"
+                "global timeout exceeded during SSH session cleanup"
             );
         }
     }
@@ -1635,7 +1631,7 @@ impl SessionSshNetconf {
             NorthError::Protocol { label, message, .. } => (label, message, message_id.clone()),
             _ => (
                 ErrorLabel::MalformedMessage,
-                "message NETCONF invalide".to_owned(),
+                "invalid NETCONF message".to_owned(),
                 message_id.clone(),
             ),
         })?;
@@ -1658,7 +1654,7 @@ impl SessionSshNetconf {
         if found.is_none() {
             return Err((
                 ErrorLabel::MissingAttribute,
-                "l'attribut message-id est absent de rpc".to_owned(),
+                "the message-id attribute is missing from rpc".to_owned(),
                 message_id,
             ));
         }
@@ -1766,7 +1762,7 @@ impl SessionSshNetconf {
                         self.send_error_then_close(
                             channel,
                             ErrorLabel::TooBig,
-                            "réponse NETCONF supérieure à la taille autorisée",
+                            "NETCONF response larger than allowed size",
                             Self::message_id(&message).as_deref(),
                             session,
                         )
@@ -2365,7 +2361,7 @@ impl russh::server::Handler for SessionSshNetconf {
             self.send_error_then_close(
                 channel,
                 ErrorLabel::TooBig,
-                "message NETCONF supérieur à la taille autorisée",
+                "NETCONF message larger than the allowed size",
                 None,
                 session,
             )
@@ -2434,7 +2430,7 @@ impl russh::server::Handler for SessionSshNetconf {
                     self.send_error_then_close(
                         channel,
                         label,
-                        "trame NETCONF invalide ou trop grande",
+                        "invalid or too large NETCONF frame",
                         None,
                         session,
                     )
@@ -2456,7 +2452,7 @@ impl russh::server::Handler for SessionSshNetconf {
                     self.send_error_then_close(
                         channel,
                         label,
-                        "trame NETCONF invalide ou trop grande",
+                        "invalid or too large NETCONF frame",
                         None,
                         session,
                     )
@@ -2475,7 +2471,7 @@ impl russh::server::Handler for SessionSshNetconf {
             self.send_error_then_close(
                 channel,
                 ErrorLabel::TooBig,
-                "file de rpc en attente supérieure à la taille autorisée",
+                "pending rpc queue larger than allowed size",
                 None,
                 session,
             )
@@ -2560,10 +2556,10 @@ pub async fn start_ssh_server(
     let listener = tokio::net::TcpListener::bind(config.address)
         .await
         .map_err(|e| NorthError::Tls {
-            reason: format!("impossible d'écouter sur {} : {e}", config.address),
+            reason: format!("failed to listen on {}: {e}", config.address),
         })?;
     let address = listener.local_addr().map_err(|e| NorthError::Tls {
-        reason: format!("adresse d'écoute SSH indisponible : {e}"),
+        reason: format!("SSH listen address unavailable: {e}"),
     })?;
     // The contract requires one key per algorithm of `host_keys`. The locked test WP419T nevertheless starts the
     // CLI server with only the `ssh-ed25519` key without restricting the list: so we announce only the algorithms
@@ -2573,19 +2569,19 @@ pub async fn start_ssh_server(
     let mut algos_with_key: Vec<&String> = Vec::new();
     for algo in &config.algorithms.host_keys {
         let Some(key) = config.host_keys.iter().find(|c| &c.algorithm == algo) else {
-            tracing::warn!(algorithm = %algo, "clé d'hôte SSH absente : algorithme non annoncé");
+            tracing::warn!(algorithm = %algo, "SSH host key missing: algorithm not announced");
             continue;
         };
         algos_with_key.push(algo);
         let loaded =
             russh::keys::load_secret_key(&key.path, None).map_err(|_| NorthError::Tls {
-                reason: format!("clé d'hôte illisible : {}", key.path.display()),
+                reason: format!("unreadable host key: {}", key.path.display()),
             })?;
         keys.push(loaded);
     }
     if keys.is_empty() {
         return Err(NorthError::Tls {
-            reason: "aucune clé d'hôte SSH configurée".to_owned(),
+            reason: "no SSH host key configured".to_owned(),
         });
     }
     let mode = match sub_system {
@@ -2619,7 +2615,7 @@ pub async fn start_ssh_server(
     };
     if preferred.kex.is_empty() || preferred.key.is_empty() || preferred.cipher.is_empty() {
         return Err(NorthError::Tls {
-            reason: "les algorithmes SSH configurés ne sont pas pris en charge".to_owned(),
+            reason: "the configured SSH algorithms are not supported".to_owned(),
         });
     }
     let ssh_config = Arc::new(russh::server::Config {
@@ -2649,13 +2645,13 @@ pub async fn start_ssh_server(
             let (socket, address) = match listener.accept().await {
                 Ok(connection) => connection,
                 Err(error) => {
-                    tracing::warn!(%error, "échec d'acceptation sur le serveur SSH; nouvelle tentative");
+                    tracing::warn!(%error, "SSH server acceptance failure; retrying");
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
             };
             if let Err(error) = socket.set_nodelay(true) {
-                tracing::warn!(%error, %address, "impossible d'activer TCP_NODELAY; connexion ignorée");
+                tracing::warn!(%error, %address, "cannot enable TCP_NODELAY; connection ignored");
                 continue;
             }
             let acceptance = tokio::time::Instant::now();
@@ -2706,7 +2702,7 @@ pub async fn start_ssh_server(
                         if !*authentication.borrow() {
                             let _ = handle.disconnect(
                                 russh::Disconnect::ByApplication,
-                                "délai de poignée de main dépassé".to_owned(),
+                                "handshake timeout exceeded".to_owned(),
                                 String::new(),
                             ).await;
                         }
@@ -2909,7 +2905,7 @@ mod tests {
             KeypairData::Ed25519(Ed25519Keypair::from_seed(&seed_buffer)),
             "",
         )
-        .unwrap_or_else(|error| panic!("clé SSH de test: {error}"));
+        .unwrap_or_else(|error| panic!("test SSH key: {error}"));
         let path = std::env::temp_dir().join(format!(
             "wp415-{}-{}.key",
             std::process::id(),
@@ -2917,9 +2913,9 @@ mod tests {
         ));
         let pem = key
             .to_openssh(LineEnding::LF)
-            .unwrap_or_else(|error| panic!("encodage de la clé SSH de test: {error}"));
+            .unwrap_or_else(|error| panic!("encoding of test SSH key: {error}"));
         std::fs::write(&path, pem.as_bytes())
-            .unwrap_or_else(|error| panic!("écriture de la clé SSH de test: {error}"));
+            .unwrap_or_else(|error| panic!("test SSH key write: {error}"));
         (path, key)
     }
 
@@ -2943,7 +2939,7 @@ mod tests {
         );
         config.algorithms = super::SshAlgorithms::by_default()
             .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
-            .unwrap_or_else(|error| panic!("algorithmes SSH de test: {error}"));
+            .unwrap_or_else(|error| panic!("test SSH algorithms: {error}"));
         let registry = Arc::new(SessionRegistry::new(&limits));
         let server = super::start_ssh_server(
             &config,
@@ -2953,7 +2949,7 @@ mod tests {
             &limits,
         )
         .await
-        .unwrap_or_else(|error| panic!("démarrage SSH de test: {error}"));
+        .unwrap_or_else(|error| panic!("test SSH start: {error}"));
         (server, registry, path)
     }
 
@@ -2972,7 +2968,7 @@ mod tests {
         );
         config.algorithms = super::SshAlgorithms::by_default()
             .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
-            .unwrap_or_else(|error| panic!("algorithmes SSH de test: {error}"));
+            .unwrap_or_else(|error| panic!("test SSH algorithms: {error}"));
         let registry = Arc::new(SessionRegistry::new(&limits));
         let factory = Arc::new(TestSshCliFactory { lock, freed });
         let server = super::start_ssh_server(
@@ -2983,7 +2979,7 @@ mod tests {
             &limits,
         )
         .await
-        .unwrap_or_else(|error| panic!("démarrage SSH CLI de test: {error}"));
+        .unwrap_or_else(|error| panic!("test CLI SSH start: {error}"));
         (server, registry, path)
     }
 
@@ -2994,15 +2990,15 @@ mod tests {
             russh::client::connect(config, ("127.0.0.1", port), SshClientTest),
         )
         .await
-        .unwrap_or_else(|_| panic!("délai de connexion SSH de test"))
-        .unwrap_or_else(|error| panic!("connexion SSH de test: {error}"));
+        .unwrap_or_else(|_| panic!("test SSH connection timeout"))
+        .unwrap_or_else(|error| panic!("test SSH connection: {error}"));
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(3),
             handle.authenticate_password("alice", "secret"),
         )
         .await
-        .unwrap_or_else(|_| panic!("délai d'authentification SSH de test"))
-        .unwrap_or_else(|error| panic!("authentification SSH de test: {error}"));
+        .unwrap_or_else(|_| panic!("test SSH authentication timeout"))
+        .unwrap_or_else(|error| panic!("test SSH authentication: {error}"));
         assert!(outcome.success());
         handle
     }
@@ -3013,12 +3009,12 @@ mod tests {
             handle.channel_open_session(),
         )
         .await
-        .unwrap_or_else(|_| panic!("délai d'ouverture du canal SSH de test"))
-        .unwrap_or_else(|error| panic!("ouverture du canal SSH de test: {error}"));
+        .unwrap_or_else(|_| panic!("test SSH channel open timeout"))
+        .unwrap_or_else(|error| panic!("opening test SSH channel: {error}"));
         channel
             .request_subsystem(true, "netconf")
             .await
-            .unwrap_or_else(|error| panic!("demande du sous-système de test: {error}"));
+            .unwrap_or_else(|error| panic!("test subsystem request: {error}"));
     }
 
     // exigence: RFC6242-6-MUST-2
@@ -3038,18 +3034,15 @@ mod tests {
             ),
         )
         .await
-        .unwrap_or_else(|_| panic!("délai de négociation SSH de test"))
-        .unwrap_or_else(|error| panic!("négociation SSH de test: {error}"));
+        .unwrap_or_else(|_| panic!("test SSH negotiation timeout"))
+        .unwrap_or_else(|error| panic!("test SSH negotiation: {error}"));
         let handle = connection;
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         while tokio::time::Instant::now() < end && !handle.is_closed() {
             let _ = handle.send_keepalive(false).await;
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
-        assert!(
-            handle.is_closed(),
-            "la poignée de main a résisté aux keepalive"
-        );
+        assert!(handle.is_closed(), "the handshake survived the keepalives");
         assert_eq!(registry.count(), 0);
         server.stop().await;
         let _ = std::fs::remove_file(path);
@@ -3066,25 +3059,25 @@ mod tests {
             handle.channel_open_session(),
         )
         .await
-        .unwrap_or_else(|_| panic!("délai d'ouverture du canal de test"))
-        .unwrap_or_else(|error| panic!("ouverture du canal de test: {error}"));
+        .unwrap_or_else(|_| panic!("test channel open timeout"))
+        .unwrap_or_else(|error| panic!("opening test channel: {error}"));
         channel
             .request_subsystem(true, "netconf")
             .await
-            .unwrap_or_else(|error| panic!("demande du sous-système NETCONF: {error}"));
+            .unwrap_or_else(|error| panic!("NETCONF subsystem request: {error}"));
 
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         while tokio::time::Instant::now() < deadline && registry.count() == 0 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        assert_eq!(registry.count(), 1, "le canal initial ouvre une session");
+        assert_eq!(registry.count(), 1, "the initial channel opens a session");
         channel
             .data_bytes(
                 b"<rpc message-id=\"1\" xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><close-session/></rpc>]]>]]>"
                     .to_vec(),
             )
             .await
-            .unwrap_or_else(|error| panic!("envoi de close-session: {error}"));
+            .unwrap_or_else(|error| panic!("sending close-session: {error}"));
 
         let channel_closed = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while let Some(message) = channel.wait().await {
@@ -3095,21 +3088,21 @@ mod tests {
             false
         })
         .await
-        .unwrap_or_else(|_| panic!("délai de fermeture du canal NETCONF"));
-        assert!(channel_closed, "close-session ferme le canal original");
-        assert_eq!(registry.count(), 0, "close-session retire la session");
+        .unwrap_or_else(|_| panic!("NETCONF channel close timeout"));
+        assert!(channel_closed, "close-session closes the original channel");
+        assert_eq!(registry.count(), 0, "close-session removes the session");
 
         let new_channel = tokio::time::timeout(
             std::time::Duration::from_secs(3),
             handle.channel_open_session(),
         )
         .await
-        .unwrap_or_else(|_| panic!("délai du refus de nouveau canal"));
+        .unwrap_or_else(|_| panic!("new channel refusal timeout"));
         assert!(
             new_channel.is_err(),
-            "la connexion SSH est définitivement fermée"
+            "the SSH connection is permanently closed"
         );
-        assert_eq!(registry.count(), 0, "aucune session fantôme n'est inscrite");
+        assert_eq!(registry.count(), 0, "no ghost session is registered");
         server.stop().await;
         let _ = std::fs::remove_file(path);
     }
@@ -3147,7 +3140,7 @@ mod tests {
         assert_eq!(
             registry.count(),
             1,
-            "la session SSH NETCONF doit être ouverte"
+            "the NETCONF SSH session must be opened"
         );
 
         server.stop().await;
@@ -3167,18 +3160,18 @@ mod tests {
         let (server, _registry, path) = server_ssh_test(limits).await;
         let mut socket = tokio::net::TcpStream::connect(server.local_address())
             .await
-            .unwrap_or_else(|error| panic!("connexion TCP de test: {error}"));
+            .unwrap_or_else(|error| panic!("test TCP connection: {error}"));
         let mut bytes = [0u8; 1];
         let consumed_all = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             tokio::io::AsyncReadExt::read(&mut socket, &mut bytes),
         )
         .await
-        .unwrap_or_else(|_| panic!("la connexion hors limite n'a pas été fermée"))
-        .unwrap_or_else(|error| panic!("lecture du socket de test: {error}"));
+        .unwrap_or_else(|_| panic!("the over-limit connection was not closed"))
+        .unwrap_or_else(|error| panic!("reading the test socket: {error}"));
         assert_eq!(
             consumed_all, 0,
-            "le serveur a émis une bannière SSH sans admission"
+            "the server sent an SSH banner without admission"
         );
         server.stop().await;
         let _ = std::fs::remove_file(path);
@@ -3195,15 +3188,15 @@ mod tests {
         let mut channel = handle
             .channel_open_session()
             .await
-            .unwrap_or_else(|error| panic!("ouverture du canal CLI: {error}"));
+            .unwrap_or_else(|error| panic!("opening CLI channel: {error}"));
         channel
             .request_pty(true, "xterm", 80, 24, 0, 0, &[])
             .await
-            .unwrap_or_else(|error| panic!("demande du terminal CLI: {error}"));
+            .unwrap_or_else(|error| panic!("CLI terminal request: {error}"));
         channel
             .request_shell(true)
             .await
-            .unwrap_or_else(|error| panic!("demande du shell CLI: {error}"));
+            .unwrap_or_else(|error| panic!("CLI shell request: {error}"));
         let confirmation = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 match channel.wait().await {
@@ -3216,14 +3209,14 @@ mod tests {
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("délai de confirmation du shell CLI"));
-        assert!(confirmation, "le serveur n'a pas accepté le shell CLI");
+        .unwrap_or_else(|_| panic!("CLI shell confirmation timeout"));
+        assert!(confirmation, "the server did not accept the CLI shell");
         assert!(lock.load(std::sync::atomic::Ordering::Acquire));
         let session_cli = registry
             .list_entries()
             .into_iter()
             .find(|session| session.identity.listener == Listener::Cli)
-            .unwrap_or_else(|| panic!("session CLI absente du registre"));
+            .unwrap_or_else(|| panic!("CLI session missing from the registry"));
         let administrator = Identity::new_value(
             "bob",
             Method::Password,
@@ -3232,7 +3225,7 @@ mod tests {
         );
         registry
             .request_close(session_cli.id, &administrator)
-            .unwrap_or_else(|error| panic!("demande de fermeture CLI: {error}"));
+            .unwrap_or_else(|error| panic!("CLI close request: {error}"));
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         while tokio::time::Instant::now() < end && registry.count() != 0 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3261,38 +3254,38 @@ mod tests {
             russh::client::connect(configuration, server.local_address(), SshClientTest),
         )
         .await
-        .unwrap_or_else(|_| panic!("délai de connexion avec fenêtre nulle"))
-        .unwrap_or_else(|error| panic!("connexion avec fenêtre nulle: {error}"));
+        .unwrap_or_else(|_| panic!("connection timeout with zero window"))
+        .unwrap_or_else(|error| panic!("connection with zero window: {error}"));
         let auth = handle
             .authenticate_password("alice", "secret")
             .await
-            .unwrap_or_else(|error| panic!("authentification avec fenêtre nulle: {error}"));
+            .unwrap_or_else(|error| panic!("authentication with zero window: {error}"));
         assert!(auth.success());
         let channel = handle
             .channel_open_session()
             .await
-            .unwrap_or_else(|error| panic!("ouverture du canal à fenêtre nulle: {error}"));
+            .unwrap_or_else(|error| panic!("opening zero-window channel: {error}"));
         channel
             .request_subsystem(true, "netconf")
             .await
-            .unwrap_or_else(|error| panic!("sous-système à fenêtre nulle: {error}"));
+            .unwrap_or_else(|error| panic!("subsystem with zero window: {error}"));
         let hello = b"<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>]]>]]>";
         channel
             .data(&hello[..])
             .await
-            .unwrap_or_else(|error| panic!("envoi du hello à fenêtre nulle: {error}"));
+            .unwrap_or_else(|error| panic!("sending hello with zero window: {error}"));
         let rpc_malformed =
             b"<rpc xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><]]>]]>";
         for _ in 0..4096 {
             if let Err(error) = channel.data(&rpc_malformed[..]).await {
-                panic!("le client SSH n'a pas pu émettre le flux borné: {error}");
+                panic!("the SSH client could not send the bounded stream: {error}");
             }
         }
         assert_eq!(registry.count(), 1);
         channel
             .close()
             .await
-            .unwrap_or_else(|error| panic!("fermeture du canal à fenêtre nulle: {error}"));
+            .unwrap_or_else(|error| panic!("zero-window channel close: {error}"));
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         while tokio::time::Instant::now() < end && registry.count() != 0 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3490,7 +3483,7 @@ mod tests {
             let outcome = reader.feed(&flow);
             let duration = start.elapsed();
             assert!(outcome.is_ok_and(|messages| messages.len() == 1 && messages[0] == message));
-            println!("MESURE lecteur NETCONF 16 Mio, passage {passage}: {duration:?}");
+            println!("MEASURE NETCONF reader 16 MiB, pass {passage}: {duration:?}");
         }
     }
 
@@ -3507,7 +3500,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(0))
-            .expect("session disponible");
+            .expect("session available");
         let mut closing = session.closing;
         registry.close(session.info.id);
         assert!(*closing.borrow_and_update());
@@ -3545,7 +3538,7 @@ mod tests {
         let id = "'".repeat(16 * 1024 * 1024);
         let response = super::SessionSshNetconf::error_response(
             ErrorLabel::MalformedMessage,
-            "entrée invalide",
+            "invalid entry",
             Some(&id),
         );
         assert!(response.len() < 4096);
@@ -3570,7 +3563,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(0))
-            .expect("session disponible");
+            .expect("session available");
         registry.close(session.info.id);
         registry.close(session.info.id);
         assert_eq!(registry.count(), 0);
@@ -3590,7 +3583,7 @@ mod tests {
     #[test]
     fn capability_hello_is_unentitled_and_compared_exactly() {
         let hello = br#"<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:a&amp;b</capability><capability>urn:ietf:params:netconf:base:1.0x</capability><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>"#;
-        let analysis = parse_hello(hello).expect("hello valide");
+        let analysis = parse_hello(hello).expect("valid hello");
         assert_eq!(analysis.capabilities[0], "urn:a&b");
         assert_eq!(analysis.capabilities.len(), 3);
         assert!(analysis.announcement("urn:ietf:params:netconf:base:1.0"));
@@ -3670,7 +3663,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(1))
-            .expect("session disponible");
+            .expect("session available");
         let processing = Arc::new(VerifiedCleanup {
             registry: registry.clone(),
             session_absent: std::sync::atomic::AtomicBool::new(false),
@@ -3704,7 +3697,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(2))
-            .expect("session disponible");
+            .expect("session available");
         let processing = Arc::new(SuspendedCleanup {
             start: std::sync::atomic::AtomicBool::new(false),
         });
@@ -3744,7 +3737,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(3))
-            .expect("session disponible");
+            .expect("session available");
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let factory: Arc<dyn super::CliSessionFactory> = Arc::new(TestCliFactory(calls.clone()));
         let processing: Arc<dyn RpcProcessing> = Arc::new(super::CliFactoryCleanup(factory));
@@ -3825,7 +3818,7 @@ mod tests {
             Err((ErrorLabel::MissingAttribute, _, _))
         ));
         let Err((label, _, _)) = super::SessionSshNetconf::validate_rpc(malformed) else {
-            panic!("XML mal formé accepté")
+            panic!("Malformed XML accepted")
         };
         assert_eq!(label, ErrorLabel::MalformedMessage);
         assert!(!must_close_after_error(ErrorLabel::MissingAttribute));

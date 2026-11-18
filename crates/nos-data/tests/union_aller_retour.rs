@@ -53,11 +53,11 @@ module t-union {
 fn context() -> Arc<YangContext> {
     let builder = match ContextBuilder::new().add_module_text(YANG, FormatSource::Yang) {
         Ok(builder) => builder,
-        Err(error) => panic!("module YANG de test invalide : {error}"),
+        Err(error) => panic!("invalid test YANG module: {error}"),
     };
     match builder.compile() {
         Ok(context) => Arc::new(context),
-        Err(error) => panic!("schéma YANG de test invalide : {error}"),
+        Err(error) => panic!("invalid test YANG schema: {error}"),
     }
 }
 
@@ -69,21 +69,21 @@ fn read_json(ctx: &Arc<YangContext>, json: &str) -> DataTree {
         &JsonDecodingOptions::default(),
     ) {
         Ok(tree) => tree,
-        Err(error) => panic!("JSON de test invalide : {error}"),
+        Err(error) => panic!("Invalid test JSON: {error}"),
     }
 }
 
 fn read_xml(ctx: &Arc<YangContext>, xml: &str) -> DataTree {
     match decoder_xml(ctx, xml.as_bytes(), &DecodingOptions::default()) {
         Ok(tree) => tree,
-        Err(error) => panic!("XML de test invalide : {error}"),
+        Err(error) => panic!("Invalid test XML: {error}"),
     }
 }
 
 fn path(text: &str) -> DataPath {
     match DataPath::parse(text) {
         Ok(path) => path,
-        Err(error) => panic!("chemin de test invalide : {error}"),
+        Err(error) => panic!("invalid test path: {error}"),
     }
 }
 
@@ -103,7 +103,7 @@ fn json_string_and_xml_numeric_same_value() {
     let json = read_json(&ctx, r#"{"t-union:racine":{"nombre":"42"}}"#);
     let xml = encoder_xml(&json, &EncodingOptions::default());
     let reread = read_xml(&ctx, &xml);
-    assert!(diff(&json, &reread).expect("diff valide").is_empty());
+    assert!(diff(&json, &reread).expect("valid diff").is_empty());
     assert_eq!(
         json.obtain(&path("/t-union:racine/nombre"))
             .and_then(|view| view.value().cloned()),
@@ -130,7 +130,7 @@ fn key_union_recognizes_same_entry_after_reread_xml() {
     let xml = encoder_xml(&json, &EncodingOptions::default());
     let reread = read_xml(&ctx, &xml);
 
-    assert!(diff(&json, &reread).expect("diff valide").is_empty());
+    assert!(diff(&json, &reread).expect("valid diff").is_empty());
     assert!(
         reread
             .obtain(&path("/t-union:racine/entree[cle='42']"))
@@ -150,8 +150,8 @@ fn branches_enum_identity_leafref_and_nested_union_make_a_round_trip() {
     let json = encoder_json(&reread, &JsonEncodingOptions::default());
     let reread_json = read_json(&ctx, &json);
 
-    assert!(diff(&tree, &reread).expect("diff valide").is_empty());
-    assert!(diff(&reread, &reread_json).expect("diff valide").is_empty());
+    assert!(diff(&tree, &reread).expect("valid diff").is_empty());
+    assert!(diff(&reread, &reread_json).expect("valid diff").is_empty());
 }
 
 #[test]
@@ -174,8 +174,8 @@ fn diff_union_is_asymmetric_per_target_representation() {
     let xml = encoder_xml(&json, &EncodingOptions::default());
     let reread = read_xml(&ctx, &xml);
 
-    assert!(diff(&json, &reread).expect("diff valide").is_empty());
-    let change = diff(&reread, &json).expect("diff vers la chaîne valide");
+    assert!(diff(&json, &reread).expect("valid diff").is_empty());
+    let change = diff(&reread, &json).expect("diff to the valid string");
     assert_eq!(change.changes().len(), 1);
     assert!(matches!(
         &change.changes()[0].kind,
@@ -196,12 +196,8 @@ fn join_system_union_normalizes_keys_and_detects_creation() {
     let xml = encoder_xml(&json, &EncodingOptions::default());
     let reread = read_xml(&ctx, &xml);
 
-    assert!(diff(&json, &reread).expect("diff valide").is_empty());
-    assert!(
-        diff(&reread, &json)
-            .expect("diff inverse valide")
-            .is_empty()
-    );
+    assert!(diff(&json, &reread).expect("valid diff").is_empty());
+    assert!(diff(&reread, &json).expect("valid reverse diff").is_empty());
 
     let with_creation = read_json(
         &ctx,
@@ -209,7 +205,7 @@ fn join_system_union_normalizes_keys_and_detects_creation() {
     );
     assert_eq!(
         diff(&json, &with_creation)
-            .expect("diff de création")
+            .expect("creation diff")
             .changes()
             .len(),
         1
@@ -226,9 +222,9 @@ fn deletion_and_replacement_by_alias_remove_stored_key() {
     let mut tree = json;
     let entry = path("/t-union:racine/entree[cle='42']");
 
-    assert!(tree.delete(&entry).expect("suppression par alias"));
+    assert!(tree.delete(&entry).expect("deletion by alias"));
     assert!(tree.obtain(&entry).is_none());
-    assert!(tree.create(&entry).expect("réinsertion par alias"));
+    assert!(tree.create(&entry).expect("alias reinsertion"));
     assert_eq!(entry_count(&tree, "/t-union:racine", "entree"), Some(1));
 
     let mut replacement = read_json(
@@ -242,7 +238,7 @@ fn deletion_and_replacement_by_alias_remove_stored_key() {
     let sub_tree = source.sub_tree(&entry).expect("sous-arbre source");
     replacement
         .graft(&entry, sub_tree)
-        .expect("remplacement par alias");
+        .expect("replacement by alias");
     assert_eq!(
         entry_count(&replacement, "/t-union:racine", "entree"),
         Some(1)
@@ -262,7 +258,7 @@ fn relocation_user_by_alias_keeps_one_id_and_allows_reinsertion() {
     let entry = path("/t-union:racine/entree-utilisateur[cle='42']");
 
     tree.place(&entry, nos_data::tree::Position::First)
-        .expect("déplacement par alias");
+        .expect("move by alias");
     assert_eq!(
         entry_count(&tree, "/t-union:racine", "entree-utilisateur"),
         Some(2)
@@ -273,12 +269,12 @@ fn relocation_user_by_alias_keeps_one_id_and_allows_reinsertion() {
         Some(Some(entry.clone()))
     );
 
-    assert!(tree.delete(&entry).expect("suppression par alias"));
+    assert!(tree.delete(&entry).expect("deletion by alias"));
     assert_eq!(
         entry_count(&tree, "/t-union:racine", "entree-utilisateur"),
         Some(1)
     );
-    assert!(tree.create(&entry).expect("réinsertion par alias"));
+    assert!(tree.create(&entry).expect("alias reinsertion"));
     assert_eq!(
         entry_count(&tree, "/t-union:racine", "entree-utilisateur"),
         Some(2)
@@ -294,11 +290,7 @@ fn union_nested_uint8_against_string_and_import_by_alias() {
     );
     let xml = encoder_xml(&json, &EncodingOptions::default());
     let reread = read_xml(&ctx, &xml);
-    assert!(
-        diff(&json, &reread)
-            .expect("diff union imbriquée")
-            .is_empty()
-    );
+    assert!(diff(&json, &reread).expect("nested union diff").is_empty());
 
     let mut merge = read_json(
         &ctx,
@@ -310,10 +302,10 @@ fn union_nested_uint8_against_string_and_import_by_alias() {
     );
     let source_entry = source
         .sub_tree(&path("/t-union:racine/entree[cle='42']"))
-        .expect("sous-arbre à importer");
+        .expect("subtree to import");
     merge
         .graft(&path("/t-union:racine/entree[cle='42']"), source_entry)
-        .expect("import par alias");
+        .expect("import by alias");
     assert_eq!(entry_count(&merge, "/t-union:racine", "entree"), Some(1));
 }
 
@@ -328,17 +320,17 @@ fn decode_list_union_fifty_thousand_entries_guards_all_keys() {
         if index > 0 {
             json.push(',');
         }
-        write!(json, r#"{{"cle":"client-{index:05}"}}"#).expect("écriture dans String");
+        write!(json, r#"{{"cle":"client-{index:05}"}}"#).expect("write to String");
     }
     json.push_str("]}}");
     let generation_duration = generation_start.elapsed();
-    eprintln!("JSON construit: {generation_duration:?}");
+    eprintln!("JSON built: {generation_duration:?}");
 
     let decoding_start = Instant::now();
     let tree = read_json(&ctx, &json);
     let decoding_duration = decoding_start.elapsed();
     eprintln!(
-        "JSON {count} clés: génération {generation_duration:?}, décodage {decoding_duration:?}"
+        "JSON {count} keys: generation {generation_duration:?}, decoding {decoding_duration:?}"
     );
     assert_eq!(
         entry_count(&tree, "/t-union:racine", "entree-utilisateur"),

@@ -87,14 +87,14 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
         let mut value = |name: &str| {
             iter.next()
                 .cloned()
-                .ok_or_else(|| format!("{name} attend une valeur"))
+                .ok_or_else(|| format!("{name} expects a value"))
         };
         match option.as_str() {
             "--listen" => {
                 let text = value("--listen")?;
                 a.listen = text
                     .parse()
-                    .map_err(|_| format!("adresse d'écoute invalide : {text}"))?;
+                    .map_err(|_| format!("invalid listen address: {text}"))?;
             }
             "--name" => a.name = value("--name")?,
             "--initial-config" => a.config_initial = Some(value("--initial-config")?.into()),
@@ -112,16 +112,16 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
                 let text = value("--fleet")?;
                 a.fleet = Some(
                     text.parse()
-                        .map_err(|_| format!("nombre d'équipements invalide : {text}"))?,
+                        .map_err(|_| format!("invalid device count: {text}"))?,
                 );
             }
             "--port-base" => {
                 let text = value("--port-base")?;
                 a.port_base = text
                     .parse()
-                    .map_err(|_| format!("port de base invalide : {text}"))?;
+                    .map_err(|_| format!("invalid base port: {text}"))?;
             }
-            other => return Err(format!("option inconnue : {other}")),
+            other => return Err(format!("unknown option: {other}")),
         }
     }
     Ok(a)
@@ -133,7 +133,7 @@ fn versions_base(text: &str) -> Result<Vec<VersionBase>, String> {
         let version = match chunk.trim() {
             "1.0" => VersionBase::V1_0,
             "1.1" => VersionBase::V1_1,
-            other => return Err(format!("version de base inconnue : {other}")),
+            other => return Err(format!("unknown base version: {other}")),
         };
         if !versions.contains(&version) {
             versions.push(version);
@@ -144,14 +144,14 @@ fn versions_base(text: &str) -> Result<Vec<VersionBase>, String> {
 
 fn read(path: &Path) -> Result<String, Failure> {
     std::fs::read_to_string(path)
-        .map_err(|e| Failure::Usage(format!("lecture de {} impossible : {e}", path.display())))
+        .map_err(|e| Failure::Usage(format!("reading {} failed: {e}", path.display())))
 }
 
 fn lire_module(path: &Path) -> Result<ModuleYang, Failure> {
     let text = read(path)?;
     let error = |field: &str| {
         Failure::Usage(format!(
-            "module YANG {} : déclaration {field} absente ou invalide",
+            "YANG module {}: {field} declaration missing or invalid",
             path.display()
         ))
     };
@@ -238,7 +238,7 @@ fn identifiers(a: &Arguments) -> Result<Authentication, Failure> {
             .collect();
         if keys.is_empty() {
             return Err(Failure::Usage(format!(
-                "aucune clé publique dans {}",
+                "no public key in {}",
                 file.display()
             )));
         }
@@ -250,8 +250,7 @@ fn identifiers(a: &Arguments) -> Result<Authentication, Failure> {
     match std::env::var("NOS_SIM_MOT_DE_PASSE") {
         Ok(password) if !password.is_empty() => Ok(Authentication::Password { user, password }),
         _ => Err(Failure::Usage(
-            "aucun identifiant : définir la variable d'environnement NOS_SIM_MOT_DE_PASSE \
-(et NOS_SIM_UTILISATEUR, « admin » par défaut) ou passer --authorized-key <file.pub>"
+            "no credentials: set the environment variable NOS_SIM_MOT_DE_PASSE \n(and NOS_SIM_UTILISATEUR, 'admin' by default) or pass --authorized-key <file.pub>"
                 .to_string(),
         )),
     }
@@ -313,7 +312,7 @@ async fn wait_stop() {
 
 fn write_log(path: &Path, yaml: &str) -> Result<(), Failure> {
     std::fs::write(path, yaml)
-        .map_err(|e| Failure::Execution(format!("écriture de {} impossible : {e}", path.display())))
+        .map_err(|e| Failure::Execution(format!("cannot write {}: {e}", path.display())))
 }
 
 async fn execute(args: Vec<String>) -> Result<(), Failure> {
@@ -335,7 +334,7 @@ async fn execute(args: Vec<String>) -> Result<(), Failure> {
         for (name, address) in fleet.devices() {
             if let Some(sim) = fleet.simulator(&name) {
                 println!(
-                    "nos-sim pret {name} {address} {}",
+                    "nos-sim ready {name} {address} {}",
                     sim.fingerprint_host_key()
                 );
             }
@@ -358,7 +357,7 @@ async fn execute(args: Vec<String>) -> Result<(), Failure> {
         .await
         .map_err(|e| startup_failure(&e))?;
     println!(
-        "nos-sim pret {} {} {}",
+        "nos-sim ready {} {} {}",
         sim.name(),
         sim.address(),
         sim.fingerprint_host_key()
@@ -456,7 +455,7 @@ mod tests {
     #[test]
     fn module_est_repetable() {
         let a = parse_arguments(&args(&["--module", "un.yang", "--module", "deux.yang"]))
-            .expect("les options module sont acceptées");
+            .expect("module options are accepted");
         assert_eq!(
             a.modules,
             vec![PathBuf::from("un.yang"), PathBuf::from("deux.yang")]
@@ -470,21 +469,21 @@ mod tests {
             &path,
             "module demo { namespace \"urn:example:demo\"; prefix d; revision 2026-11-16; }",
         )
-        .expect("module temporaire écrit");
-        let module = lire_module(&path).expect("module valide lu");
+        .expect("temporary module written");
+        let module = lire_module(&path).expect("valid module read");
         assert_eq!(module.name, "demo");
         assert_eq!(module.namespace_names, "urn:example:demo");
         assert_eq!(module.revision, "2026-11-16");
         assert!(module.text.contains("namespace"));
-        std::fs::remove_file(path).expect("module temporaire supprimé");
+        std::fs::remove_file(path).expect("temporary module deleted");
     }
 
     #[test]
     fn module_absent_est_refuse_avec_son_chemin() {
         let path = std::env::temp_dir().join(format!("nos-sim-absent-{}.yang", std::process::id()));
-        let error = lire_module(&path).expect_err("fichier absent refusé");
+        let error = lire_module(&path).expect_err("missing file rejected");
         let Failure::Usage(message) = error else {
-            panic!("erreur d'usage attendue")
+            panic!("expected usage error")
         };
         assert!(message.contains(&path.display().to_string()));
     }
@@ -494,14 +493,14 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("nos-sim-incomplet-{}.yang", std::process::id()));
         std::fs::write(&path, "module demo { namespace urn:demo; }")
-            .expect("module temporaire écrit");
-        let error = lire_module(&path).expect_err("révision absente refusée");
+            .expect("temporary module written");
+        let error = lire_module(&path).expect_err("absent revision refused");
         let Failure::Usage(message) = error else {
-            panic!("erreur d'usage attendue")
+            panic!("expected usage error")
         };
         assert!(message.contains("revision"));
         assert!(message.contains(&path.display().to_string()));
-        std::fs::remove_file(path).expect("module temporaire supprimé");
+        std::fs::remove_file(path).expect("temporary module deleted");
     }
 
     #[test]
@@ -512,10 +511,10 @@ mod tests {
             "namespace urn:demo; revision 2026-11-16;",
             "module demo { revision 2026-11-16; }",
         ] {
-            std::fs::write(&path, source).expect("module temporaire écrit");
-            let error = lire_module(&path).expect_err("déclaration obligatoire refusée");
+            std::fs::write(&path, source).expect("temporary module written");
+            let error = lire_module(&path).expect_err("required declaration rejected");
             let Failure::Usage(message) = error else {
-                panic!("erreur d'usage attendue")
+                panic!("expected usage error")
             };
             assert!(message.contains(&path.display().to_string()));
             assert!(message.contains(if source.starts_with("namespace") {
@@ -524,6 +523,6 @@ mod tests {
                 "namespace"
             }));
         }
-        std::fs::remove_file(path).expect("module temporaire supprimé");
+        std::fs::remove_file(path).expect("temporary module deleted");
     }
 }

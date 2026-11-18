@@ -1388,7 +1388,7 @@ mod tests {
                 reason,
                 line,
             }) => Some((module, extension, reason, line)),
-            Some(other) => panic!("autre erreur : {other:?}"),
+            Some(other) => panic!("other error: {other:?}"),
             None => None,
         }
     }
@@ -1397,7 +1397,7 @@ mod tests {
     #[test]
     fn parse_reads_comments_strings_and_concatenation() {
         let t = "// commentaire\nmodule m { /* bloc\n sur deux lignes */\n  a \"x\" + 'y' + z;\n  b \"l1\\nl2 \\\"q\\\" \\\\\";\n  c { d; }\n}\n";
-        let m = parse(t).expect("texte lisible");
+        let m = parse(t).expect("readable text");
         assert_eq!(m.word, "module");
         assert_eq!(m.argument, Some("m".to_owned()));
         assert_eq!(m.line, 2);
@@ -1430,7 +1430,7 @@ mod tests {
             "",
             too_deep.as_str(),
         ] {
-            assert!(parse(t).is_none(), "devrait être refusé : {t:?}");
+            assert!(parse(t).is_none(), "should be refused: {t:?}");
         }
     }
 
@@ -1472,7 +1472,7 @@ mod tests {
         for (body, ecrite, reason) in faults {
             let m = module_text("m", body);
             let (module, extension, r, line) =
-                error_of(&[("d", DEF), ("m", &m)], &["m"]).expect("une erreur");
+                error_of(&[("d", DEF), ("m", &m)], &["m"]).expect("an error");
             assert_eq!(module, "m", "{body}");
             assert_eq!(extension, ecrite, "{body}");
             assert_eq!(r, reason, "{body}");
@@ -1520,7 +1520,7 @@ mod tests {
         let sub =
             "submodule sub {\n belongs-to par { prefix par; }\n container y { p:avec \"1\"; }\n}\n";
         let (module, extension, reason, line) =
-            error_of(&[("d", DEF), ("par", parent), ("sub", sub)], &["par"]).expect("une erreur");
+            error_of(&[("d", DEF), ("par", parent), ("sub", sub)], &["par"]).expect("an error");
         assert_eq!((module.as_str(), extension.as_str()), ("sub", "p:avec"));
         assert_eq!(reason, ExtensionReason::NotDefined);
         assert_eq!(line, Some(3));
@@ -1529,7 +1529,7 @@ mod tests {
         let sub_ok =
             "submodule sub {\n belongs-to par { prefix par; }\n container y { par:e; }\n}\n";
         let (module, _, reason, _) =
-            error_of(&[("par", parent_ok), ("sub", sub_ok)], &["par"]).expect("une erreur");
+            error_of(&[("par", parent_ok), ("sub", sub_ok)], &["par"]).expect("an error");
         assert_eq!(module, "sub");
         assert_eq!(reason, ExtensionReason::MissingArgument);
         // Two faulty modules: the first by name, whatever the order of the roots.
@@ -1537,7 +1537,7 @@ mod tests {
         let a = module_text("a", "container c { p:avec; }");
         for roots in [["b", "a"], ["a", "b"]] {
             let (module, _, reason, _) =
-                error_of(&[("d", DEF), ("b", &b), ("a", &a)], &roots).expect("une erreur");
+                error_of(&[("d", DEF), ("b", &b), ("a", &a)], &roots).expect("an error");
             assert_eq!(module, "a");
             assert_eq!(reason, ExtensionReason::MissingArgument);
         }
@@ -1748,7 +1748,7 @@ mod tests {
             .add_module_text(DEF, FormatSource::Yang)
             .and_then(|b| b.add_module_text(&m, FormatSource::Yang))
             .and_then(ContextBuilder::compile)
-            .expect("modules valides")
+            .expect("valid modules")
     }
 
     // exigence: BRIEF-TEST-1

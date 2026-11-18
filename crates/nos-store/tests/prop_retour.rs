@@ -49,7 +49,7 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(EXAMPLE_RT, FormatSource::Yang),
             "module de test",
         );
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -73,7 +73,7 @@ fn tree_of(m: &Model) -> DataTree {
     for (name, leaves) in m {
         for (leaf, value) in leaves {
             let path = cur_path(&format!("{ROOT}/interface[name='{name}']/{leaf}"));
-            succeeded(a.define_text(&path, value), "définir une feuille");
+            succeeded(a.define_text(&path, value), "set a leaf");
         }
     }
     a
@@ -81,7 +81,7 @@ fn tree_of(m: &Model) -> DataTree {
 
 fn applied(tree: &DataTree, d: &Difference) -> DataTree {
     let mut copy = tree.clone();
-    succeeded(apply(&mut copy, d), "application de la différence");
+    succeeded(apply(&mut copy, d), "applying the difference");
     copy
 }
 
@@ -127,7 +127,7 @@ struct Scenario {
 impl Scenario {
     fn new() -> Scenario {
         Scenario {
-            store: succeeded(Store::in_memory(), "magasin en mémoire"),
+            store: succeeded(Store::in_memory(), "in-memory store"),
             last: 0,
             versions: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -156,7 +156,7 @@ impl Scenario {
             if !self.models.contains_key(e) {
                 changes.push(DeviceChange::Record {
                     device: id(e),
-                    record: Some(format!("fiche {e}").into_bytes()),
+                    record: Some(format!("record {e}").into_bytes()),
                 });
             }
             let empty = Model::new();
@@ -236,7 +236,7 @@ impl Scenario {
             "read_version",
         ) {
             Some(a) => a,
-            None => panic!("{e} n'a pas de config à la version {k}"),
+            None => panic!("{e} has no config at version {k}"),
         }
     }
 
@@ -412,12 +412,12 @@ proptest! {
                     prop_assert_eq!(device, id(w));
                     prop_assert!(!branches.is_empty());
                 }
-                other => prop_assert!(false, "conflit attendu : {:?}", other),
+                other => prop_assert!(false, "expected conflict: {:?}", other),
             }
         } else {
             let targets = match outcome {
                 Ok(c) => c,
-                Err(e) => return Err(TestCaseError::fail(format!("accepté attendu : {e:?}"))),
+                Err(e) => return Err(TestCaseError::fail(format!("accepted expected: {e:?}"))),
             };
             prop_assert_eq!(targets.len(), p.devices.len());
             for (c, r) in targets.iter().zip(&p.devices) {

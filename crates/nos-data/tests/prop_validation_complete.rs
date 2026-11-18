@@ -72,7 +72,7 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(EXAMPLE_VC, FormatSource::Yang),
             "module de test",
         );
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -402,10 +402,10 @@ proptest! {
     fn prop_violations_triees_sans_doublon(plan in plan_arbitrary()) {
         let a = build(&plan);
         if let Err(r) = validate_complete(&a, &options()) {
-            prop_assert!(!r.errors.is_empty(), "rapport vide en Err");
+            prop_assert!(!r.errors.is_empty(), "empty report as Err");
             prop_assert!(
                 r.errors.windows(2).all(|w| w[0] < w[1]),
-                "rapport non trié ou avec doublon : {:?}",
+                "unsorted or duplicated report: {:?}",
                 r
             );
         }
@@ -420,20 +420,20 @@ proptest! {
         match first_one {
             Ok(removed_entries) => {
                 for c in &removed_entries {
-                    prop_assert!(prior.obtain(c).is_some(), "retiré mais absent avant : {}", c);
-                    prop_assert!(a.obtain(c).is_none(), "rendu mais encore présent : {}", c);
+                    prop_assert!(prior.obtain(c).is_some(), "removed but absent before: {}", c);
+                    prop_assert!(a.obtain(c).is_none(), "rendered but still present: {}", c);
                 }
                 prop_assert!(
                     removed_entries.windows(2).all(|w| w[0] < w[1]),
-                    "chemins non triés ou en double : {:?}",
+                    "paths not sorted or duplicated: {:?}",
                     removed_entries
                 );
                 let after = a.clone();
                 let second = apply_deletions(&mut a, &options());
                 prop_assert_eq!(second, Ok(Vec::new()));
-                prop_assert!(a == after, "second appel : arbre modifié");
+                prop_assert!(a == after, "second call: tree modified");
             }
-            Err(_) => prop_assert!(a == prior, "erreur : l'arbre doit rester inchangé"),
+            Err(_) => prop_assert!(a == prior, "error: the tree must remain unchanged"),
         }
     }
 
@@ -442,11 +442,11 @@ proptest! {
     fn prop_arbre_valide_apres_suppressions(plan in plan_arbitrary()) {
         let mut a = build(&plan);
         let removed_entries = apply_deletions(&mut a, &options());
-        prop_assert!(removed_entries.is_ok(), "le modèle n'a pas de cycle : {:?}", removed_entries);
+        prop_assert!(removed_entries.is_ok(), "the model has no cycle: {:?}", removed_entries);
         if let Err(r) = validate_complete(&a, &options()) {
             prop_assert!(
                 r.errors.iter().all(|e| !matches!(e.kind, ValidationKind::WhenFalse { .. })),
-                "un nœud reste sous un `when` faux : {:?}",
+                "a node remains under a false `when`: {:?}",
                 r
             );
         }
@@ -454,10 +454,10 @@ proptest! {
         for n in 0u8..7 {
             let a1 = a.obtain(&cur_path(&format!("{}/a1", i(n)))).is_some();
             let b1 = a.obtain(&cur_path(&format!("{}/b1", i(n)))).is_some();
-            prop_assert!(!(a1 && b1), "deux cas du choix `mode` dans {}", i(n));
+            prop_assert!(!(a1 && b1), "two cases of the `mode` choice in {}", i(n));
             let tcp = a.obtain(&cur_path(&format!("{}/tcp1", i(n)))).is_some();
             let udp = a.obtain(&cur_path(&format!("{}/udp1", i(n)))).is_some();
-            prop_assert!(!(tcp && udp), "deux cas du choix `transport` dans {}", i(n));
+            prop_assert!(!(tcp && udp), "two cases of the `transport` choice in {}", i(n));
         }
     }
 

@@ -116,7 +116,7 @@ mod tests {
                     password: password.clone(),
                 },
             );
-            let initial = NodeXml::parse(INITIAL_CONFIG).expect("config initiale");
+            let initial = NodeXml::parse(INITIAL_CONFIG).expect("initial config");
             config.config_initial = Some(Arc::new(initial));
             config.schema = schema_conf();
             setting(&mut config);
@@ -147,7 +147,7 @@ mod tests {
         async fn open_with(&self, connector: NetconfConnector) -> ClientNetconf {
             match connector.open(&self.target(), None).await {
                 Ok(client) => client,
-                Err(e) => panic!("ouverture de session impossible : {e}"),
+                Err(e) => panic!("failed to open session: {e}"),
             }
         }
     }
@@ -162,7 +162,7 @@ mod tests {
     fn error<T>(outcome: Result<T, ConnectionError>) -> ConnectionError {
         match outcome {
             Err(e) => e,
-            Ok(_) => panic!("une erreur était attendue"),
+            Ok(_) => panic!("an error was expected"),
         }
     }
 
@@ -196,7 +196,7 @@ mod tests {
             .iter()
             .find(|a| a.name == "message-id")
             .and_then(|a| a.value.parse().ok())
-            .expect("message-id entier")
+            .expect("integer message-id")
     }
 
     fn received_operations(sim: &SimulatorHandle) -> Vec<String> {
@@ -216,7 +216,7 @@ mod tests {
         let text = std::str::from_utf8(bytes).expect("fragment UTF-8");
         let document = format!("<data xmlns=\"{NS_NC}\">{text}</data>");
         NodeXml::parse(&document)
-            .expect("fragment XML bien formé")
+            .expect("well-formed XML fragment")
             .children
     }
 
@@ -234,7 +234,7 @@ mod tests {
     }
 
     fn xml(text: &str) -> NodeXml {
-        NodeXml::parse(text).expect("XML de test bien formé")
+        NodeXml::parse(text).expect("Well-formed test XML")
     }
 
     fn config_of(sim: &SimulatorHandle, ds: Datastore) -> Vec<NodeXml> {
@@ -423,7 +423,7 @@ mod tests {
             response: Duration,
             capabilities_client: &[String],
         ) -> Result<ClientNetconf, ConnectionError> {
-            let flow = self.client.take().expect("flux déjà pris");
+            let flow = self.client.take().expect("stream already taken");
             let timeouts = TransportTimeouts {
                 connection: Duration::from_secs(5),
                 response,
@@ -488,7 +488,7 @@ mod tests {
             .log()
             .into_iter()
             .find(|m| m.direction == Direction::Sent)
-            .expect("hello du serveur dans le journal");
+            .expect("server hello in the log");
         assert!(client.id_session() > 0);
         assert_eq!(client.id_session(), hello_server.session_id);
     }
@@ -503,7 +503,7 @@ mod tests {
             .log()
             .into_iter()
             .find(|m| m.direction == Direction::Received)
-            .expect("hello du client dans le journal");
+            .expect("client hello in the log");
         let hello = xml(&first.xml);
         assert_eq!(hello.name, "hello");
         assert!(hello.child(Some(NS_NC), "session-id").is_none());
@@ -526,13 +526,13 @@ mod tests {
         let client = pair
             .open(Duration::from_secs(5), &caps_1_0())
             .await
-            .expect("session ouverte malgré le <hello> retardé du pair");
+            .expect("session open despite the peer's delayed <hello>");
         assert_eq!(client.id_session(), 3);
         abandon(client);
         let observation = pair.terminate().await;
         assert!(
             observation.hello_before_send.load(Ordering::SeqCst),
-            "le <hello> du client doit partir avant celui du pair"
+            "the client <hello> must be sent before the peer's"
         );
     }
 
@@ -552,7 +552,7 @@ mod tests {
         let observation = pair.terminate().await;
         assert!(
             observation.flow_closed.load(Ordering::SeqCst),
-            "flux non fermé"
+            "stream not closed"
         );
         let seen_items = seen_messages(&observation);
         assert!(
@@ -597,12 +597,12 @@ mod tests {
         assert_eq!(hellos.len(), 1);
         assert!(
             hellos[0].bytes.ends_with(END),
-            "le <hello> reste en fin de message"
+            "the <hello> stays at the end of the message"
         );
         let requests = rpcs_received(&bench.sim);
         assert_eq!(requests.len(), 1);
         let bytes = &requests[0].0.bytes;
-        assert!(bytes.starts_with(b"\n#"), "1.1 retenue : morceaux attendus");
+        assert!(bytes.starts_with(b"\n#"), "1.1 retained : chunks expected");
         assert!(bytes.ends_with(b"\n##\n"));
     }
 
@@ -618,10 +618,7 @@ mod tests {
             .expect("get-config");
         let requests = rpcs_received(&bench.sim);
         assert_eq!(requests.len(), 1);
-        assert!(
-            requests[0].0.bytes.ends_with(END),
-            "fin de message attendue"
-        );
+        assert!(requests[0].0.bytes.ends_with(END), "message end expected");
         assert!(!requests[0].0.bytes.starts_with(b"\n#"));
     }
 
@@ -642,7 +639,7 @@ mod tests {
         let reading = client
             .get_config(IdDatastore::Running, Some(&filter_conf()))
             .await;
-        assert!(reading.is_ok(), "la session doit rester utilisable");
+        assert!(reading.is_ok(), "the session must remain usable");
     }
 
     // ================================================================== message-id
@@ -700,7 +697,7 @@ mod tests {
             .into_iter()
             .filter(|m| m.contains("<rpc"))
             .count();
-        assert_eq!(requests, 1, "la session inutilisable n'envoie plus rien");
+        assert_eq!(requests, 1, "the unusable session no longer sends anything");
     }
 
     // exigence: RFC6241-4.5-MUST-2
@@ -713,7 +710,7 @@ mod tests {
         let a = client
             .get_config(IdDatastore::Running, Some(&first))
             .await
-            .expect("premier get-config");
+            .expect("first get-config");
         let b = client
             .get_config(IdDatastore::Running, Some(&second))
             .await
@@ -749,7 +746,7 @@ mod tests {
             .await
             .expect("get-config");
         let received = canonical_list(&fragment(&bytes));
-        assert_eq!(received.len(), 1, "seul le sous-arbre demandé est rendu");
+        assert_eq!(received.len(), 1, "only the requested subtree is rendered");
         let expected = canonical_list(&[xml(concat!(
             "<conf xmlns=\"urn:example:conf\"><nom>pe-test</nom>",
             "<interface><name>eth0</name><mtu>1500</mtu></interface>",
@@ -757,7 +754,7 @@ mod tests {
         ))]);
         assert_eq!(received, expected);
         let requests = rpcs_received(&bench.sim);
-        let get_config = requests[0].1.children.first().expect("get-config reçu");
+        let get_config = requests[0].1.children.first().expect("get-config received");
         assert_eq!(get_config.name, "get-config");
         let filter = get_config.child(Some(NS_NC), "filter").expect("filter");
         assert!(
@@ -812,7 +809,7 @@ mod tests {
         );
         assert!(
             rpcs_received(&bench.sim).is_empty(),
-            "rien ne doit être envoyé"
+            "nothing should be sent"
         );
         client
             .get_config(IdDatastore::Running, Some(&filter_conf()))
@@ -822,7 +819,11 @@ mod tests {
             .iter()
             .map(|(_, n)| id_message(n))
             .collect();
-        assert_eq!(ids, vec![1], "le refus local ne consomme pas de message-id");
+        assert_eq!(
+            ids,
+            vec![1],
+            "the local refusal does not consume a message-id"
+        );
     }
 
     // exigence: BRIEF-TEST-3
@@ -874,7 +875,7 @@ mod tests {
         let requests = rpcs_received(&bench.sim);
         assert!(
             requests[0].0.xml.contains(load),
-            "config copiée octet pour octet"
+            "config copied byte for byte"
         );
         let edition = requests[0].1.children.first().expect("edit-config");
         assert_eq!(edition.name, "edit-config");
@@ -903,11 +904,11 @@ mod tests {
                 &OptionsEdition::default(),
             )
             .await
-            .expect("edit-config avec opérations");
+            .expect("edit-config with operations");
         let requests = rpcs_received(&bench.sim);
         assert!(
             requests[0].0.xml.contains(load),
-            "config copiée octet pour octet"
+            "config copied byte for byte"
         );
         let conf = requests[0].1.children[0]
             .child(Some(NS_NC), "config")
@@ -955,7 +956,7 @@ mod tests {
             .await;
         assert!(
             on_running.is_ok(),
-            "running est accepté avec :writable-running"
+            "running is accepted with :writable-running"
         );
         let sent_all = rpcs_received(&bench.sim).len();
         assert_eq!(sent_all, 1);
@@ -978,7 +979,7 @@ mod tests {
         assert_eq!(
             rpcs_received(&bench.sim).len(),
             sent_all,
-            "refus local : rien d'envoyé"
+            "local refusal: nothing sent"
         );
     }
 
@@ -998,7 +999,7 @@ mod tests {
         let accepted = client
             .edit_config(IdDatastore::Running, &load_name("pe-retour"), &options)
             .await;
-        assert!(accepted.is_ok(), "annoncé : doit être envoyé");
+        assert!(accepted.is_ok(), "announced: must be sent");
         let requests = rpcs_received(&with.sim);
         let edition = requests[0].1.children.first().expect("edit-config");
         let option = edition
@@ -1023,7 +1024,7 @@ mod tests {
         );
         assert!(
             rpcs_received(&without.sim).is_empty(),
-            "refus local : rien d'envoyé"
+            "local refusal: nothing sent"
         );
     }
 
@@ -1039,7 +1040,7 @@ mod tests {
             "<error-severity>error</error-severity>",
             "<error-app-tag>mtu-hors-limites</error-app-tag>",
             "<error-path>/ex:conf/ex:interface[ex:name='eth0']/ex:mtu</error-path>",
-            "<error-message>mtu hors limites</error-message>",
+            "<error-message>mtu out of range</error-message>",
             "<error-info><bad-element>mtu</bad-element></error-info></rpc-error>"
         );
         let mut pair = pair_standard(
@@ -1070,13 +1071,16 @@ mod tests {
             rpc.path.as_deref(),
             Some("/ex:conf/ex:interface[ex:name='eth0']/ex:mtu")
         );
-        assert_eq!(rpc.message.as_deref(), Some("mtu hors limites"));
+        assert_eq!(rpc.message.as_deref(), Some("mtu out of range"));
         assert_eq!(rpc.info_text("bad-element"), Some("mtu"));
         assert!(
             matches!(e.cause(), ConnectionError::Rpc { device, .. } if device == "pair-test"),
             "{e}"
         );
-        assert!(client.is_usable(), "une rpc-error ne ferme pas la session");
+        assert!(
+            client.is_usable(),
+            "an rpc-error does not close the session"
+        );
     }
 
     // exigence: RFC6241-4.3-MUST-1
@@ -1100,7 +1104,7 @@ mod tests {
             .expect("session");
         let e = error(client.lock(IdDatastore::Running).await);
         let errors = rpc_errors(&e);
-        assert_eq!(errors.len(), 3, "toutes les rpc-error sont gardées : {e}");
+        assert_eq!(errors.len(), 3, "all rpc-errors are kept: {e}");
         let labels: Vec<RpcLabel> = errors.iter().map(|r| r.label.clone()).collect();
         assert_eq!(
             labels,
@@ -1119,7 +1123,7 @@ mod tests {
     async fn rpc_error_warning_only() {
         let body = concat!(
             "<rpc-error><error-type>application</error-type><error-tag>data-exists</error-tag>",
-            "<error-severity>warning</error-severity><error-message>deja present</error-message></rpc-error>",
+            "<error-severity>warning</error-severity><error-message>already present</error-message></rpc-error>",
             "<ok/>"
         );
         let mut pair = pair_standard(
@@ -1131,19 +1135,19 @@ mod tests {
             .await
             .expect("session");
         let outcome = client.lock(IdDatastore::Running).await;
-        assert!(outcome.is_ok(), "un avertissement seul est un succès");
+        assert!(outcome.is_ok(), "a warning alone is a success");
         let warnings = client.last_warnings();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].is_warning());
         assert_eq!(warnings[0].label, RpcLabel::DataExists);
-        assert_eq!(warnings[0].message.as_deref(), Some("deja present"));
+        assert_eq!(warnings[0].message.as_deref(), Some("already present"));
         client
             .unlock(IdDatastore::Running)
             .await
-            .expect("unlock sans avertissement");
+            .expect("unlock without warning");
         assert!(
             client.last_warnings().is_empty(),
-            "les avertissements sont vidés à l'opération suivante"
+            "warnings are cleared on the next operation"
         );
     }
 
@@ -1166,7 +1170,7 @@ mod tests {
         );
         assert!(
             rpcs_received(&bench.sim).is_empty(),
-            "refus local : rien d'envoyé"
+            "local refusal: nothing sent"
         );
         assert!(client.is_usable());
     }
@@ -1183,7 +1187,7 @@ mod tests {
         );
         assert!(
             rpcs_received(&bench.sim).is_empty(),
-            "refus local : rien d'envoyé"
+            "local refusal: nothing sent"
         );
         assert_eq!(
             config_of(&bench.sim, Datastore::Running),
@@ -1225,7 +1229,7 @@ mod tests {
         holder
             .lock(IdDatastore::Candidate)
             .await
-            .expect("lock du détenteur");
+            .expect("holder's lock");
         let e = error(other.lock(IdDatastore::Candidate).await);
         let errors = rpc_errors(&e);
         assert_eq!(errors.len(), 1, "{e}");
@@ -1265,7 +1269,7 @@ mod tests {
         assert_ne!(
             config_of(&bench.sim, Datastore::Running),
             config_of(&bench.sim, Datastore::Candidate),
-            "avant commit, running et candidate diffèrent"
+            "before commit, running and candidate differ"
         );
         client.commit().await.expect("commit");
         let running = config_of(&bench.sim, Datastore::Running);
@@ -1287,7 +1291,7 @@ mod tests {
         holder
             .lock(IdDatastore::Running)
             .await
-            .expect("lock de running par l'autre session");
+            .expect("running lock held by the other session");
         client
             .edit_config(
                 IdDatastore::Candidate,
@@ -1303,7 +1307,7 @@ mod tests {
         assert_eq!(
             config_of(&bench.sim, Datastore::Running),
             canonical_list(&xml(INITIAL_CONFIG).children),
-            "running reste inchangé"
+            "running remains unchanged"
         );
         assert!(client.is_usable());
     }
@@ -1342,7 +1346,7 @@ mod tests {
             .expect("session");
         assert!(client.capabilities().validate);
         let outcome = client.validate(IdDatastore::Candidate).await;
-        assert!(outcome.is_ok(), "<ok/> attendu");
+        assert!(outcome.is_ok(), "<ok/> expected");
         abandon(client);
         let observation = pair.terminate().await;
         let requests: Vec<NodeXml> = seen_messages(&observation)
@@ -1378,7 +1382,7 @@ mod tests {
         );
         assert!(
             rpcs_received(&bench.sim).is_empty(),
-            "refus local : rien d'envoyé"
+            "local refusal: nothing sent"
         );
     }
 
@@ -1395,11 +1399,11 @@ mod tests {
             .expect("get-config");
         assert_eq!(bench.sim.sessions_open(), 1);
         let closing = client.close_session().await;
-        assert!(closing.is_ok(), "<ok/> attendu");
+        assert!(closing.is_ok(), "<ok/> expected");
         assert_eq!(
             wait_sessions(&bench.sim, 0).await,
             0,
-            "session fermée côté serveur"
+            "session closed on the server side"
         );
         assert_eq!(
             received_operations(&bench.sim),
@@ -1415,7 +1419,7 @@ mod tests {
         let mut victim = bench.open().await;
         assert_eq!(bench.sim.sessions_open(), 2);
         let outcome = killer.kill_session(victim.id_session()).await;
-        assert!(outcome.is_ok(), "<ok/> attendu");
+        assert!(outcome.is_ok(), "<ok/> expected");
         assert_eq!(wait_sessions(&bench.sim, 1).await, 1);
         let reading = tokio::time::timeout(
             Duration::from_secs(10),
@@ -1424,7 +1428,7 @@ mod tests {
         .await;
         assert!(
             matches!(reading, Ok(Err(_))),
-            "la session tuée ne répond plus"
+            "the killed session no longer responds"
         );
         assert!(!victim.is_usable());
         assert!(killer.is_usable());
@@ -1455,19 +1459,19 @@ mod tests {
         let closing = client.close_session().await;
         assert!(
             closing.is_ok(),
-            "close_session d'une session inutilisable rend Ok(())"
+            "close_session on an unusable session returns Ok(())"
         );
         let observation = pair.terminate().await;
         let seen_items = seen_messages(&observation);
         let requests = seen_items.iter().filter(|m| m.contains("<rpc")).count();
         assert_eq!(
             requests, 1,
-            "la session inutilisable n'envoie plus rien : {seen_items:?}"
+            "the unusable session no longer sends anything: {seen_items:?}"
         );
         assert!(seen_items.iter().all(|m| !m.contains("close-session")));
         assert!(
             observation.flow_closed.load(Ordering::SeqCst),
-            "transport fermé"
+            "transport closed"
         );
     }
 
@@ -1484,8 +1488,8 @@ mod tests {
             client.get_config(IdDatastore::Running, None),
         )
         .await;
-        assert!(waiting.is_err(), "le pair muet ne répond jamais");
-        assert!(!client.is_usable(), "futur abandonné après l'envoi");
+        assert!(waiting.is_err(), "the silent peer never answers");
+        assert!(!client.is_usable(), "future abandoned after sending");
         let sequence = error(client.get_config(IdDatastore::Running, None).await);
         assert!(
             matches!(sequence.cause(), ConnectionError::ClosedSession),
@@ -1494,14 +1498,14 @@ mod tests {
         let closing = client.close_session().await;
         assert!(
             closing.is_ok(),
-            "close_session d'une session inutilisable rend Ok(())"
+            "close_session on an unusable session returns Ok(())"
         );
         let observation = pair.terminate().await;
         let seen_items = seen_messages(&observation);
         let requests = seen_items.iter().filter(|m| m.contains("<rpc")).count();
         assert_eq!(
             requests, 1,
-            "le pair n'a reçu qu'une requête : {seen_items:?}"
+            "the peer received only one request: {seen_items:?}"
         );
         assert!(seen_items.iter().all(|m| !m.contains("close-session")));
     }
@@ -1545,7 +1549,7 @@ mod tests {
     async fn rpc_unexpected_response_guards_rpc_error() {
         let xml_error = concat!(
             "<rpc-error><error-type>rpc</error-type><error-tag>missing-attribute</error-tag>",
-            "<error-severity>error</error-severity><error-message>message-id illisible</error-message></rpc-error>"
+            "<error-severity>error</error-severity><error-message>message-id unreadable</error-message></rpc-error>"
         );
         // 1. Wrong message-id, with an rpc-error.
         let mut pair = pair_standard(
@@ -1567,9 +1571,9 @@ mod tests {
                 assert_eq!(received.as_deref(), Some("99"));
                 assert_eq!(errors.len(), 1, "{e}");
                 assert_eq!(errors[0].label, RpcLabel::MissingAttribute);
-                assert_eq!(errors[0].message.as_deref(), Some("message-id illisible"));
+                assert_eq!(errors[0].message.as_deref(), Some("unreadable message-id"));
             }
-            other => panic!("ReponseInattendue attendu, reçu {other:?}"),
+            other => panic!("ReponseInattendue expected, received {other:?}"),
         }
         assert!(!client.is_usable());
         abandon(client);
@@ -1596,7 +1600,7 @@ mod tests {
                 assert_eq!(errors.len(), 1, "{e}");
                 assert_eq!(errors[0].label, RpcLabel::MissingAttribute);
             }
-            other => panic!("ReponseInattendue attendu, reçu {other:?}"),
+            other => panic!("ReponseInattendue expected, received {other:?}"),
         }
         assert!(!client.is_usable());
     }

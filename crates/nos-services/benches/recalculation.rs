@@ -126,7 +126,7 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
     Arc::new(
         builder
             .compile()
-            .unwrap_or_else(|error| panic!("schéma invalide : {error}")),
+            .unwrap_or_else(|error| panic!("invalid schema: {error}")),
     )
 }
 

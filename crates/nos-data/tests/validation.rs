@@ -140,7 +140,7 @@ fn build(modules: &[&str]) -> Arc<YangContext> {
     for m in modules {
         b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
     }
-    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+    Arc::new(succeeded(b.compile(), "test schema compilation"))
 }
 
 /// Context V: `t-data` + `t-valid`.
@@ -209,14 +209,14 @@ fn validate_config(a: &DataTree) -> Result<(), ValidationReport> {
 
 fn must_be_valid(a: &DataTree, what: &str) {
     if let Err(r) = validate_config(a) {
-        panic!("{what} : validation refusée à tort : {r:?}");
+        panic!("{what}: validation wrongly rejected: {r:?}");
     }
 }
 
 fn report_of<T>(r: Result<T, ValidationReport>, what: &str) -> ValidationReport {
     match r {
         Err(r) => r,
-        Ok(_) => panic!("{what} : validation acceptée à tort"),
+        Ok(_) => panic!("{what}: validation wrongly accepted"),
     }
 }
 
@@ -284,23 +284,23 @@ fn verify(r: &ValidationReport, expected: Vec<(String, G)>, what: &str) {
             )
         })
         .collect();
-    assert_eq!(obtained, expected, "{what} : erreurs du rapport");
+    assert_eq!(obtained, expected, "{what}: report errors");
 
     for e in &r.errors {
         assert!(
             !e.message.is_empty(),
-            "{what} : message vide ({:?})",
+            "{what}: empty message ({:?})",
             e.path
         );
     }
     for w in r.errors.windows(2) {
         assert!(
             w[0].path <= w[1].path,
-            "{what} : rapport non trié par chemin : {:?} avant {:?}",
+            "{what}: report not sorted by path: {:?} before {:?}",
             w[0].path,
             w[1].path
         );
-        assert!(w[0] < w[1], "{what} : rapport non trié ou doublon : {w:?}");
+        assert!(w[0] < w[1], "{what}: report unsorted or duplicate: {w:?}");
     }
 }
 
@@ -310,7 +310,7 @@ fn verify(r: &ValidationReport, expected: Vec<(String, G)>, what: &str) {
 fn l01_tree_valid() {
     let mut a = tree_v();
     txt(&mut a, "/t-valid:systeme/fuseau", "Europe/Paris");
-    txt(&mut a, &format!("{}/description", i("a")), "lien amont");
+    txt(&mut a, &format!("{}/description", i("a")), "upstream link");
     txt(&mut a, &format!("{}/mtu", i("a")), "1400");
     txt(&mut a, &format!("{}/etat", i("a")), "active");
     txt(&mut a, &format!("{}/surveillance/seuil", i("a")), "7");
@@ -318,11 +318,11 @@ fn l01_tree_valid() {
     txt(&mut a, &format!("{}/commentaire", rule(10)), "autorise");
     txt(&mut a, "/t-valid:services/port-tcp", "830");
     txt(&mut a, "/t-valid:options/a1", "x");
-    must_be_valid(&a, "arbre complet");
+    must_be_valid(&a, "complete tree");
     // The Any scope also accepts a valid tree.
     assert!(
         validate(&a, &OptionsValidation { scope: Scope::All }).is_ok(),
-        "portée Tout"
+        "All scope"
     );
 }
 
@@ -331,23 +331,23 @@ fn l01_tree_valid() {
 #[test]
 fn l02_mandatory_root() {
     let a = tree_empty_v();
-    let r = report_of(validate_config(&a), "arbre vide");
+    let r = report_of(validate_config(&a), "empty tree");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![("/t-valid:systeme".to_owned(), G::Mandatory("contact"))],
-        "arbre vide",
+        "empty tree",
     );
 
     // Same result when the container exists (another leaf present) but not `contact`.
     let mut b = tree_empty_v();
     txt(&mut b, "/t-valid:systeme/fuseau", "UTC");
-    let r = report_of(validate_config(&b), "systeme sans contact");
+    let r = report_of(validate_config(&b), "system without contact");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![("/t-valid:systeme".to_owned(), G::Mandatory("contact"))],
-        "systeme sans contact",
+        "system without contact",
     );
 }
 
@@ -357,16 +357,16 @@ fn l02_mandatory_root() {
 fn l03_mandatory_in_entry() {
     let mut a = tree_v();
     created(&mut a, &rule(10));
-    let r = report_of(validate_config(&a), "règle sans action");
+    let r = report_of(validate_config(&a), "rule without action");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![(rule(10), G::Mandatory("action"))],
-        "règle sans action",
+        "rule without action",
     );
 
     txt(&mut a, &format!("{}/action", rule(10)), "refuser");
-    must_be_valid(&a, "règle avec action");
+    must_be_valid(&a, "rule with action");
 }
 
 // L04
@@ -376,32 +376,32 @@ fn l04_mandatory_under_presence() {
     // `watch` absent: `threshold` is not required.
     let mut a = tree_v();
     created(&mut a, &i("a"));
-    must_be_valid(&a, "surveillance absent");
+    must_be_valid(&a, "monitoring absent");
 
     // `watch` present without `threshold`: error under `watch`.
     let mut b = tree_v();
     created(&mut b, &format!("{}/surveillance", i("a")));
-    let r = report_of(validate_config(&b), "surveillance vide");
+    let r = report_of(validate_config(&b), "empty monitoring");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![(format!("{}/surveillance", i("a")), G::Mandatory("seuil"))],
-        "surveillance vide",
+        "empty monitoring",
     );
 
     // `watch` with another leaf but without `threshold`: same error.
     txt(&mut b, &format!("{}/surveillance/periode", i("a")), "60");
-    let r = report_of(validate_config(&b), "surveillance sans seuil");
+    let r = report_of(validate_config(&b), "monitoring without threshold");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![(format!("{}/surveillance", i("a")), G::Mandatory("seuil"))],
-        "surveillance sans seuil",
+        "monitoring without threshold",
     );
 
     // With `threshold`: valid.
     txt(&mut b, &format!("{}/surveillance/seuil", i("a")), "5");
-    must_be_valid(&b, "surveillance complet");
+    must_be_valid(&b, "monitoring complete");
 }
 
 // L05
@@ -414,27 +414,27 @@ fn l05_mandatory_in_case() {
     // `a2` (case `a`) without `a1`: error under `options`.
     let mut a = tree_v();
     txt(&mut a, "/t-valid:options/a2", "y");
-    let r = report_of(validate_config(&a), "a2 sans a1");
+    let r = report_of(validate_config(&a), "a2 without a1");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![("/t-valid:options".to_owned(), G::Mandatory("a1"))],
-        "a2 sans a1",
+        "a2 without a1",
     );
 
     // `a1` added: valid.
     txt(&mut a, "/t-valid:options/a1", "x");
-    must_be_valid(&a, "cas a complet");
+    must_be_valid(&a, "case a complete");
 
     // `b1` (case `b`): `a1` is not required.
     let mut b = tree_v();
     txt(&mut b, "/t-valid:options/b1", "z");
-    must_be_valid(&b, "cas b");
+    must_be_valid(&b, "case b");
 
     // `a1` alone: valid.
     let mut c = tree_v();
     txt(&mut c, "/t-valid:options/a1", "x");
-    must_be_valid(&c, "a1 seul");
+    must_be_valid(&c, "a1 alone");
 }
 
 // L06
@@ -447,11 +447,11 @@ fn l06_mandatory_choice() {
     // `services` present without any case: mandatory choice error.
     let mut a = tree_v();
     created(&mut a, "/t-valid:services");
-    let r = report_of(validate_config(&a), "services vide");
+    let r = report_of(validate_config(&a), "empty services");
     verify(
         &r,
         vec![("/t-valid:services".to_owned(), G::Choice("transport"))],
-        "services vide",
+        "empty services",
     );
     assert_eq!(r.errors[0].netconf_label(), "data-missing");
     assert_eq!(r.errors[0].application_label(), Some("missing-choice"));
@@ -459,10 +459,10 @@ fn l06_mandatory_choice() {
     // A node of either case is enough.
     let mut b = tree_v();
     txt(&mut b, "/t-valid:services/port-tcp", "830");
-    must_be_valid(&b, "cas tcp");
+    must_be_valid(&b, "tcp case");
     let mut c = tree_v();
     txt(&mut c, "/t-valid:services/port-udp", "514");
-    must_be_valid(&c, "cas udp");
+    must_be_valid(&c, "udp case");
 }
 
 // L07
@@ -479,26 +479,26 @@ fn l07_scope_config() {
                 scope: Scope::Config,
             },
         ),
-        "portée Config",
+        "Config scope",
     );
     verify(
         &r,
         vec![(format!("{}/compteurs", i("a")), G::NotConfig)],
-        "portée Config",
+        "Config scope",
     );
 
     // By default, the scope is Config.
-    let r = report_of(validate_config(&a), "portée par défaut");
+    let r = report_of(validate_config(&a), "default scope");
     verify(
         &r,
         vec![(format!("{}/compteurs", i("a")), G::NotConfig)],
-        "portée par défaut",
+        "default scope",
     );
 
     // Any scope: config false nodes are allowed.
     assert!(
         validate(&a, &OptionsValidation { scope: Scope::All }).is_ok(),
-        "portée Tout"
+        "All scope"
     );
 }
 
@@ -511,7 +511,7 @@ fn l08_all_errors_sorted() {
     created(&mut a, &format!("{}/surveillance", i("a")));
     created(&mut a, "/t-valid:services");
 
-    let r = report_of(validate_config(&a), "quatre défauts");
+    let r = report_of(validate_config(&a), "four defects");
     verify(
         &r,
         vec![
@@ -520,11 +520,11 @@ fn l08_all_errors_sorted() {
             (format!("{}/surveillance", i("a")), G::Mandatory("seuil")),
             ("/t-valid:services".to_owned(), G::Choice("transport")),
         ],
-        "quatre défauts",
+        "four defects",
     );
 
     // Determinism: same inputs, same report.
-    let r2 = report_of(validate_config(&a), "quatre défauts, deuxième appel");
+    let r2 = report_of(validate_config(&a), "four defects, second call");
     assert_eq!(r, r2);
 }
 
@@ -535,12 +535,12 @@ fn l09_report_in_error_data() {
     // Two errors with different labels: the first one in the report gives the label.
     let mut a = tree_empty_v();
     created(&mut a, "/t-valid:services");
-    let r = report_of(validate_config(&a), "deux défauts");
+    let r = report_of(validate_config(&a), "two defaults");
     assert_eq!(r.errors.len(), 2);
     assert_ne!(
         r.errors[0].netconf_label(),
         r.errors[1].netconf_label(),
-        "le test suppose deux étiquettes différentes"
+        "the test assumes two different labels"
     );
     let first_tag = r.errors[0].netconf_label();
     let first_app = r.errors[0].application_label();
@@ -556,13 +556,13 @@ fn l09_report_in_error_data() {
 fn l10_revalidate_same_schema() {
     let mut a = tree_v();
     let p = i("a");
-    txt(&mut a, &format!("{p}/description"), "lien amont");
+    txt(&mut a, &format!("{p}/description"), "upstream link");
     txt(&mut a, &format!("{p}/mtu"), "9000");
     txt(&mut a, &format!("{p}/etat"), "inactive");
     txt(&mut a, &format!("{p}/genre"), "t-donnees:ethernet");
     txt(&mut a, &format!("{p}/vitesse"), "auto");
     txt(&mut a, &format!("{p}/poids"), "1.50");
-    txt(&mut a, &format!("{p}/drapeaux"), "c a");
+    txt(&mut a, &format!("{p}/drapeaux"), "c has");
     created(&mut a, &format!("{p}/boucle-locale"));
     txt(&mut a, &format!("{p}/cle-publique"), "AAEC");
     created(&mut a, &format!("{p}/groupes[.='g2']"));
@@ -573,14 +573,14 @@ fn l10_revalidate_same_schema() {
     txt(&mut a, &format!("{}/action", rule(10)), "accepter");
     txt(&mut a, "/t-valid:services/port-udp", "514");
     txt(&mut a, "/t-valid:options/b1", "z");
-    must_be_valid(&a, "arbre de départ");
+    must_be_valid(&a, "starting tree");
 
     let target = Arc::clone(a.schema());
     let a2 = match revalidate_in(&a, &target) {
         Ok(a2) => a2,
-        Err(r) => panic!("revalidation dans le même schéma refusée : {r:?}"),
+        Err(r) => panic!("revalidation in the same schema refused: {r:?}"),
     };
-    assert!(a2 == a, "l'arbre revalidé doit être égal à l'original");
+    assert!(a2 == a, "the revalidated tree must equal the original");
     assert_eq!(a2.size(), a.size());
 }
 
@@ -596,16 +596,16 @@ fn l10b_revalidate_ignores_marks() {
             &cur_path(&format!("{}/mtu", i("a"))),
             DataValue::Uint16(1500),
         ),
-        "défaut marqué",
+        "marked default",
     );
     assert!(a.size() > original.size());
 
     let target = Arc::clone(a.schema());
     let a2 = match revalidate_in(&a, &target) {
         Ok(a2) => a2,
-        Err(r) => panic!("revalidation refusée : {r:?}"),
+        Err(r) => panic!("revalidation refused: {r:?}"),
     };
-    assert!(a2 == original, "le nœud marqué doit disparaître");
+    assert!(a2 == original, "the marked node must disappear");
     assert!(a2.obtain(&cur_path(&format!("{}/mtu", i("a")))).is_none());
 }
 
@@ -614,7 +614,7 @@ fn tree_r1_compatible() -> DataTree {
     let mut a = tree_r1();
     txt(&mut a, &format!("{}/mtu", i("a")), "1400");
     txt(&mut a, &format!("{}/etat", i("a")), "active");
-    txt(&mut a, &format!("{}/description", i("a")), "lien amont");
+    txt(&mut a, &format!("{}/description", i("a")), "upstream link");
     a
 }
 
@@ -630,12 +630,12 @@ fn revalidate_to_r2(a: &DataTree, what: &str) -> ValidationReport {
 fn l11_revalidate_restricted_range() {
     let mut a = tree_r1_compatible();
     txt(&mut a, &format!("{}/mtu", i("a")), "9000");
-    let r = revalidate_to_r2(&a, "mtu hors plage");
+    let r = revalidate_to_r2(&a, "mtu out of range");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![(format!("{}/mtu", i("a")), G::DataValue("9000"))],
-        "mtu hors plage",
+        "mtu out of range",
     );
 }
 
@@ -645,12 +645,12 @@ fn l11_revalidate_restricted_range() {
 fn l12_revalidate_removed_node() {
     let mut a = tree_r1_compatible();
     txt(&mut a, &format!("{}/poids", i("a")), "1.50");
-    let r = revalidate_to_r2(&a, "poids retiré");
+    let r = revalidate_to_r2(&a, "weight removed");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![(format!("{}/poids", i("a")), G::Unknown)],
-        "poids retiré",
+        "weight removed",
     );
 }
 
@@ -660,12 +660,12 @@ fn l12_revalidate_removed_node() {
 fn l13_revalidate_removed_enum() {
     let mut a = tree_r1_compatible();
     txt(&mut a, &format!("{}/etat", i("a")), "inactive");
-    let r = revalidate_to_r2(&a, "énumération retirée");
+    let r = revalidate_to_r2(&a, "enumeration removed");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![(format!("{}/etat", i("a")), G::DataValue("inactive"))],
-        "énumération retirée",
+        "enumeration removed",
     );
 }
 
@@ -677,12 +677,12 @@ const NEIGHBOR: &str = "/t-donnees:racine/voisin[adresse='10.0.0.1'][vrf='rouge'
 fn l14_revalidate_added_key() {
     let mut a = tree_r1_compatible();
     created(&mut a, NEIGHBOR);
-    let r = revalidate_to_r2(&a, "clé ajoutée");
+    let r = revalidate_to_r2(&a, "key added");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![(NEIGHBOR.to_owned(), G::Key("instance"))],
-        "clé ajoutée",
+        "key added",
     );
 }
 
@@ -692,21 +692,21 @@ fn l14_revalidate_added_key() {
 fn l15_revalidate_mandatory_new() {
     // Error-free reconstruction: the checks of `validate` run in the new schema.
     let a = tree_r1_compatible();
-    let r = report_of(revalidate_in(&a, &ctx_r2()), "proprietaire absent");
+    let r = report_of(revalidate_in(&a, &ctx_r2()), "owner missing");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![("/t-donnees:racine".to_owned(), G::Mandatory("proprietaire"))],
-        "proprietaire absent",
+        "owner missing",
     );
 
     // An empty tree gives the same error: `root` is a presence-less container.
-    let r = report_of(revalidate_in(&tree_r1(), &ctx_r2()), "arbre vide");
+    let r = report_of(revalidate_in(&tree_r1(), &ctx_r2()), "empty tree");
     assert_eq!(r.errors.len(), 1);
     verify(
         &r,
         vec![("/t-donnees:racine".to_owned(), G::Mandatory("proprietaire"))],
-        "arbre vide",
+        "empty tree",
     );
 }
 
@@ -720,7 +720,7 @@ fn l16_revalidate_all_errors() {
     txt(&mut a, &format!("{}/etat", i("a")), "inactive");
     created(&mut a, NEIGHBOR);
 
-    let r = revalidate_to_r2(&a, "quatre erreurs de reconstruction");
+    let r = revalidate_to_r2(&a, "four reconstruction errors");
     assert_eq!(r.errors.len(), 4);
     verify(
         &r,
@@ -730,7 +730,7 @@ fn l16_revalidate_all_errors() {
             (format!("{}/etat", i("a")), G::DataValue("inactive")),
             (NEIGHBOR.to_owned(), G::Key("instance")),
         ],
-        "quatre erreurs de reconstruction",
+        "four reconstruction errors",
     );
 }
 
@@ -742,11 +742,11 @@ fn l19_revalidate_to_compatible_schema() {
     let target = ctx_r2_optional();
     assert!(
         a.fingerprint_schema() != target.fingerprint(),
-        "les deux révisions doivent avoir des empreintes différentes"
+        "both revisions must have different fingerprints"
     );
     let a2 = match revalidate_in(&a, &target) {
         Ok(a2) => a2,
-        Err(r) => panic!("revalidation refusée : {r:?}"),
+        Err(r) => panic!("revalidation refused: {r:?}"),
     };
     assert!(a2.fingerprint_schema() == target.fingerprint());
     assert_eq!(a2.size(), a.size());
@@ -764,11 +764,11 @@ fn l19b_revalidate_ignores_old_model_defaults() {
     let mut a = tree_r1_compatible();
     succeeded(
         a.define_default(&cur_path(&format!("{}/vlan", i("a"))), DataValue::Uint16(1)),
-        "défaut marqué",
+        "marked default",
     );
     let a2 = match revalidate_in(&a, &ctx_r2_optional()) {
         Ok(a2) => a2,
-        Err(r) => panic!("revalidation refusée : {r:?}"),
+        Err(r) => panic!("revalidation refused: {r:?}"),
     };
     assert!(a2.obtain(&cur_path(&format!("{}/vlan", i("a")))).is_none());
     assert_eq!(a2.size() + 1, a.size());

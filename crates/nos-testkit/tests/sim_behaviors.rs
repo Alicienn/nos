@@ -168,7 +168,7 @@ fn field<'a>(node: &'a NodeXml, name: &str) -> Option<&'a str> {
 fn verify_error(response: &NodeXml, tag: &str, message: &str, identifier: &str) -> Res<()> {
     assert_eq!(response.name, "rpc-reply");
     assert_eq!(identifier_message(response), Some(identifier));
-    let e = error(response).ok_or("<rpc-error> attendue")?;
+    let e = error(response).ok_or("<rpc-error> expected")?;
     assert_eq!(field(e, "error-type"), Some("protocol"));
     assert_eq!(field(e, "error-tag"), Some(tag));
     assert_eq!(field(e, "error-severity"), Some("error"));
@@ -223,7 +223,7 @@ impl Ssh {
             .authenticate_password(id.user.clone(), id.password.clone())
             .await?;
         if !auth.success() {
-            return Err("authentification refusée".into());
+            return Err("authentication refused".into());
         }
         let channel = handle.channel_open_session().await?;
         channel.request_subsystem(true, "netconf").await?;
@@ -240,7 +240,7 @@ impl Ssh {
             .await
         {
             Ok(outcome) => outcome,
-            Err(_) => Err("délai de connexion SSH dépassé".into()),
+            Err(_) => Err("SSH connection timeout exceeded".into()),
         }
     }
 
@@ -278,7 +278,7 @@ impl Ssh {
     async fn hello(&mut self) -> Res<String> {
         let server = wait(
             self.read(Duration::from_secs(10)).await,
-            "<hello> du serveur",
+            "<hello> from the server",
         )?;
         self.send(HELLO_CLIENT).await?;
         Ok(server)
@@ -317,8 +317,8 @@ impl Ssh {
 fn wait(reading: Read, context: &str) -> Res<String> {
     match reading {
         Read::Message(m) => Ok(m),
-        Read::Closed => Err(format!("canal fermé : {context}").into()),
-        Read::Silence => Err(format!("aucune réponse : {context}").into()),
+        Read::Closed => Err(format!("channel closed: {context}").into()),
+        Read::Silence => Err(format!("no response: {context}").into()),
     }
 }
 
@@ -327,7 +327,7 @@ fn capabilities_of_hello(hello: &str) -> Res<Vec<String>> {
     assert_eq!(node.name, "hello");
     let capabilities = node
         .child(Some(NS_NETCONF_BASE), "capabilities")
-        .ok_or("<capabilities> attendu")?;
+        .ok_or("<capabilities> expected")?;
     Ok(capabilities
         .named_children(Some(NS_NETCONF_BASE), "capability")
         .iter()
@@ -421,7 +421,7 @@ fn yaml_complete() -> Res<()> {
                 Trigger::Operation("commit".into()),
                 Effect::RpcError {
                     tag: TagError::OperationFailed,
-                    message: "échec simulé".into(),
+                    message: "simulated failure".into(),
                 },
                 Repetition::Always,
             ),
@@ -577,13 +577,13 @@ fn yaml_invalid() {
     // malformed YAML: variant `Yaml`
     for text in [
         "graine: [1, 2\n",
-        "latence: {fixe_ms: 20\n",
+        "latency: {fixe_ms: 20\n",
         "pannes: [\n  - {declencheur: toujours\n",
     ] {
         let r = Behaviors::from_yaml(text);
         assert!(
             matches!(r, Err(BehaviorsError::Yaml { .. })),
-            "YAML mal formé accepté ou mal classé : {text:?} -> {r:?}"
+            "Malformed YAML accepted or misclassified: {text:?} -> {r:?}"
         );
     }
 
@@ -618,9 +618,9 @@ fn yaml_invalid() {
         match Behaviors::from_yaml(text) {
             Err(BehaviorsError::DataValue { field, .. }) => assert!(
                 fragment.split('|').any(|f| field.contains(f)),
-                "le champ « {field} » devrait nommer « {fragment} » ({text:?})"
+                "the field '{field}' should name '{fragment}' ({text:?})"
             ),
-            other => panic!("Valeur attendue pour {text:?}, obtenu {other:?}"),
+            other => panic!("Value expected for {text:?}, got {other:?}"),
         }
     }
 }
@@ -644,7 +644,7 @@ proptest! {
         let mut w = Random::new(seed);
         for _ in 0..100 {
             let v = z.between(min, max);
-            prop_assert!((min..=max).contains(&v), "{} hors de [{}, {}]", v, min, max);
+            prop_assert!((min..=max).contains(&v), "{} outside [{}, {}]", v, min, max);
             prop_assert_eq!(v, w.between(min, max));
         }
 
@@ -714,13 +714,13 @@ fn latency_jitter() {
     for d in &durations {
         assert!(
             *d >= ms(10) && *d <= ms(40),
-            "latence {d:?} hors de [10 ms, 40 ms]"
+            "latency {d:?} outside [10 ms, 40 ms]"
         );
     }
     let distinct: HashSet<&Duration> = durations.iter().collect();
     assert!(
         distinct.len() >= 100,
-        "gigue trop peu variée : {}",
+        "jitter not varied enough: {}",
         distinct.len()
     );
     // The jitter covers the interval, not limited to one side.
@@ -1003,7 +1003,7 @@ proptest! {
         prop_assert_eq!(config.namespace_names.as_deref(), Some(NS_NETCONF_BASE));
         assert!(
             (target..=target + 9).contains(&lines),
-            "{lines} lignes pour une cible de {target}"
+            "{lines} lines for a target of {target}"
         );
     }
 }
@@ -1069,15 +1069,15 @@ fn generator_schema() -> Res<()> {
         .lists
         .iter()
         .min_by_key(|d| d.path.segments.len())
-        .ok_or("le schéma généré ne décrit aucune liste")?;
+        .ok_or("the generated schema describes no list")?;
     let segments = &definition.path.segments;
     let keys = &definition.keys;
-    assert!(!keys.is_empty(), "une liste du schéma doit avoir une clé");
+    assert!(!keys.is_empty(), "a schema list must have a key");
 
     let prior = nodes_on_path(&config, segments);
     let entry = prior
         .first()
-        .ok_or("la configuration générée ne contient aucune entrée de cette liste")?;
+        .ok_or("the generated configuration contains no entry from this list")?;
     let entry_count = prior.len();
     let lines_before = config.serialize_indented().lines().count();
 
@@ -1097,7 +1097,7 @@ fn generator_schema() -> Res<()> {
             .children
             .iter()
             .find(|e| &e.name == key)
-            .ok_or("clé absente de l'entrée générée")?;
+            .ok_or("key missing from the generated entry")?;
         modified = modified.with_child(key_node.clone());
     }
     modified = modified.with_child(
@@ -1125,7 +1125,7 @@ fn generator_schema() -> Res<()> {
     assert_eq!(
         entries.len(),
         entry_count,
-        "le merge d'une entrée existante ne doit pas la dupliquer"
+        "merging an existing entry must not duplicate it"
     );
     let same_keys: Vec<&&NodeXml> = entries
         .iter()
@@ -1134,7 +1134,7 @@ fn generator_schema() -> Res<()> {
                 .all(|k| child_text(e, k).is_some() && child_text(e, k) == child_text(entry, k))
         })
         .collect();
-    assert_eq!(same_keys.len(), 1, "une seule entrée par jeu de clés");
+    assert_eq!(same_keys.len(), 1, "a single entry per key set");
     assert_eq!(
         child_text(same_keys[0], &nom_feuille),
         Some(new_value.as_str())
@@ -1166,14 +1166,14 @@ async fn effect_real_latency() -> Res<()> {
     let response = parse(&wait(reading, "get-config")?)?;
     assert!(
         elapsed >= ms(200),
-        "réponse en {elapsed:?}, avant les 200 ms demandées"
+        "response in {elapsed:?}, before the requested 200 ms"
     );
     assert!(
         elapsed < ms(700),
-        "réponse en {elapsed:?}, bien après les 200 ms demandées"
+        "response in {elapsed:?}, well after the requested 200 ms"
     );
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
-    let data = data(&response).ok_or("<data> attendu")?;
+    let data = data(&response).ok_or("<data> expected")?;
     assert_eq!(system_name(data).as_deref(), Some("initial"));
     sim.stop().await;
     Ok(())
@@ -1200,7 +1200,7 @@ async fn effect_silent() -> Res<()> {
         let (_, reading) = ssh.rpc(GET_CONFIG, Duration::from_secs(1)).await?;
         assert!(
             matches!(reading, Read::Silence),
-            "équipement muet : aucune réponse ni fermeture attendue, obtenu {reading:?}"
+            "silent device: no reply or close expected, got {reading:?}"
         );
     }
     assert_eq!(sim.sessions_open(), 1);
@@ -1226,7 +1226,7 @@ async fn effect_counter_by_simulator() -> Res<()> {
     // session is already the second of the simulator.
     let mut second = Ssh::open(sim.address(), &id).await?;
     let (_, reading) = second.rpc(GET_CONFIG, Duration::from_secs(1)).await?;
-    assert!(matches!(reading, Read::Silence), "obtenu {reading:?}");
+    assert!(matches!(reading, Read::Silence), "obtained {reading:?}");
     sim.stop().await;
     Ok(())
 }
@@ -1251,14 +1251,14 @@ async fn effect_outage() -> Res<()> {
         .await?;
     assert!(
         matches!(reading, Read::Closed),
-        "le canal doit se fermer sans réponse, obtenu {reading:?}"
+        "the channel must close without a response, got {reading:?}"
     );
     assert_eq!(
         system_name(&sim.config(Datastore::Running)).as_deref(),
         Some("initial"),
-        "la config ne doit pas être modifiée"
+        "the config must not be modified"
     );
-    assert!(wait_sessions(&sim, 0).await, "la session doit être fermée");
+    assert!(wait_sessions(&sim, 0).await, "the session must be closed");
     sim.stop().await;
     Ok(())
 }
@@ -1270,7 +1270,7 @@ async fn effect_error_rpc() -> Res<()> {
         Trigger::Operation("commit".into()),
         Effect::RpcError {
             tag: TagError::OperationFailed,
-            message: "échec de commit simulé".into(),
+            message: "simulated commit failure".into(),
         },
         Repetition::Always,
     )]);
@@ -1280,17 +1280,14 @@ async fn effect_error_rpc() -> Res<()> {
     let (_, response) = ssh
         .rpc_response(&edit_config("candidate", "candidat"))
         .await?;
-    assert!(
-        is_ok(&response),
-        "edit-config sur candidate : <ok/> attendu"
-    );
+    assert!(is_ok(&response), "edit-config on candidate: <ok/> expected");
 
     for _ in 0..2 {
         let (identifier, response) = ssh.rpc_response("<commit/>").await?;
         verify_error(
             &response,
             "operation-failed",
-            "échec de commit simulé",
+            "simulated commit failure",
             &identifier,
         )?;
     }
@@ -1327,11 +1324,11 @@ async fn effect_timeout() -> Res<()> {
     let response = parse(&wait(reading, "get-config")?)?;
     assert!(
         elapsed >= ms(300),
-        "réponse en {elapsed:?}, avant les 300 ms du délai"
+        "response in {elapsed:?}, before the 300 ms timeout"
     );
     assert!(
         elapsed < ms(800),
-        "réponse en {elapsed:?}, bien après les 300 ms du délai"
+        "response in {elapsed:?}, well after the 300 ms timeout"
     );
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
     assert!(data(&response).is_some());
@@ -1342,7 +1339,7 @@ async fn effect_timeout() -> Res<()> {
     assert!(is_ok(&response));
     assert!(
         start.elapsed() < ms(300),
-        "edit-config retardé : {:?}",
+        "edit-config delayed: {:?}",
         start.elapsed()
     );
     sim.stop().await;
@@ -1360,12 +1357,9 @@ async fn effect_connection_denial() -> Res<()> {
     let (sim, id) = start(behaviors).await?;
     for attempt in 1..=2 {
         let r = Ssh::open(sim.address(), &id).await;
-        assert!(r.is_err(), "la connexion {attempt} aurait dû être refusée");
+        assert!(r.is_err(), "connection {attempt} should have been refused");
     }
-    assert!(
-        wait_sessions(&sim, 0).await,
-        "aucune session ne doit rester ouverte"
-    );
+    assert!(wait_sessions(&sim, 0).await, "no session must remain open");
     sim.stop().await;
 
     // Control: the same scenario without fault succeeds (the identifiers are correct).
@@ -1390,15 +1384,15 @@ async fn effect_close_after_response() -> Res<()> {
 
     let (identifier, response) = ssh.rpc_response(GET_CONFIG).await?;
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
-    let data = data(&response).ok_or("<data> attendu avant la fermeture")?;
+    let data = data(&response).ok_or("<data> expected before the closing tag")?;
     assert_eq!(system_name(data).as_deref(), Some("initial"));
 
     let sequence = ssh.read(Duration::from_secs(5)).await;
     assert!(
         matches!(sequence, Read::Closed),
-        "le canal doit se fermer après la réponse, obtenu {sequence:?}"
+        "the channel must close after the response, got {sequence:?}"
     );
-    assert!(wait_sessions(&sim, 0).await, "la session doit être fermée");
+    assert!(wait_sessions(&sim, 0).await, "the session must be closed");
     sim.stop().await;
     Ok(())
 }
@@ -1422,16 +1416,16 @@ async fn quirk_prefix() -> Res<()> {
         let identifier = ssh.send_rpc(&body).await?;
         let text = wait(ssh.read(Duration::from_secs(10)).await, &body)?;
         let start = text.trim_start();
-        assert!(start.starts_with("<nc:rpc-reply"), "réponse : {text}");
+        assert!(start.starts_with("<nc:rpc-reply"), "response: {text}");
         assert!(
             text.contains("xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\""),
-            "réponse : {text}"
+            "response: {text}"
         );
         assert!(
             text.trim_end().ends_with("</nc:rpc-reply>"),
-            "réponse : {text}"
+            "response: {text}"
         );
-        assert!(!text.contains("<rpc-reply"), "réponse : {text}");
+        assert!(!text.contains("<rpc-reply"), "response: {text}");
 
         // It stays valid: the prefix is resolved in the base namespace.
         let response = parse(&text)?;
@@ -1471,7 +1465,10 @@ async fn quirk_attributes() -> Res<()> {
         let present = response.attributes.iter().any(|a| {
             a.namespace_names.as_deref() == Some("urn:x") && a.name == "y" && a.value == "1"
         });
-        assert!(present, "attribut x:y=\"1\" absent de la réponse à {body}");
+        assert!(
+            present,
+            "attribute x:y=\"1\" missing from the response to {body}"
+        );
     }
     sim.stop().await;
     Ok(())
@@ -1522,7 +1519,7 @@ async fn injection_error_chosen_operation() -> Res<()> {
         .rpc_response(&edit_config("candidate", "injecte"))
         .await?;
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
-    assert!(is_ok(&response), "edit-config doit réussir");
+    assert!(is_ok(&response), "edit-config must succeed");
 
     // First `commit`: injected error, `running` unchanged.
     let (identifier, response) = ssh.rpc_response("<commit/>").await?;
@@ -1535,7 +1532,7 @@ async fn injection_error_chosen_operation() -> Res<()> {
     // Second `commit`: normal, the change arrives in `running`.
     let (identifier, response) = ssh.rpc_response("<commit/>").await?;
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
-    assert!(is_ok(&response), "le second commit doit réussir");
+    assert!(is_ok(&response), "the second commit must succeed");
     assert_eq!(
         system_name(&sim.config(Datastore::Running)).as_deref(),
         Some("injecte")

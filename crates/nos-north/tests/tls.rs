@@ -225,7 +225,7 @@ mod tests {
             Some(cn) => params.distinguished_name.push(DnType::CommonName, cn),
             None => params
                 .distinguished_name
-                .push(DnType::OrganizationName, "Essai sans nom commun"),
+                .push(DnType::OrganizationName, "Test without common name"),
         }
         params.subject_alt_names = without;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -266,7 +266,7 @@ mod tests {
 
     fn env_server() -> Env {
         let folder = Folder::new();
-        let ca = new_authority("Autorite des essais");
+        let ca = new_authority("Test authority");
         let server = leaf(
             &ca,
             Some("localhost"),
@@ -288,7 +288,7 @@ mod tests {
     /// Server that accepts client certificates signed by an authority specific to this test.
     fn env_with_clients(rules: Vec<CertificateNameRule>, require: bool) -> Env {
         let mut env = env_server();
-        let ca_clients = new_authority("Autorite des clients");
+        let ca_clients = new_authority("Client authority");
         let path = env
             ._folder
             .write("clients.pem", ca_clients.cert.pem().as_bytes(), 0o644);
@@ -567,7 +567,7 @@ mod tests {
                     None => (
                         401,
                         "WWW-Authenticate: Basic realm=\"nos\"\r\n",
-                        "authentification requise".to_owned(),
+                        "authentication required".to_owned(),
                     ),
                 }
             }
@@ -649,7 +649,7 @@ mod tests {
             })
         })
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "délai dépassé"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timeout exceeded"))?
     }
 
     fn get(authorization: Option<&[u8]>) -> Vec<u8> {
@@ -774,19 +774,16 @@ mod tests {
                 }
             })
             .await;
-            assert!(reading.is_ok(), "{name} : pas de réponse dans les 10 s");
+            assert!(reading.is_ok(), "{name} : no response within 10 s");
             assert!(
                 received.len() >= 7,
-                "{name} : alerte attendue, reçu {received:?}"
+                "{name} : alert expected, got {received:?}"
             );
-            assert_eq!(
-                received[0], 0x15,
-                "{name} : un enregistrement d'alerte est attendu"
-            );
-            assert_eq!(received[5], 2, "{name} : l'alerte doit être fatale");
+            assert_eq!(received[0], 0x15, "{name} : an alert record is expected");
+            assert_eq!(received[5], 2, "{name} : the alert must be fatal");
             assert_eq!(
                 received[6], 70,
-                "{name} : alerte protocol_version (70) attendue"
+                "{name} : protocol_version alert (70) expected"
             );
         }
     }
@@ -814,11 +811,11 @@ mod tests {
         .await;
         assert!(
             reading.is_ok(),
-            "la connexion doit être fermée par le serveur"
+            "the connection must be closed by the server"
         );
         assert!(
             !received.starts_with(b"HTTP/"),
-            "aucune réponse HTTP en clair : {received:?}"
+            "no plaintext HTTP response: {received:?}"
         );
         assert!(find(&received, b"200").is_none() || !received.starts_with(b"HTTP"));
         assert!(find(&received, b"metriques").is_none());
@@ -882,10 +879,10 @@ mod tests {
         let present = response
             .certificates_server
             .first()
-            .expect("le serveur présente un certificat");
+            .expect("the server presents a certificate");
         assert!(
             *present == env.cert_server_der,
-            "le certificat présenté doit être celui de la config"
+            "the presented certificate must be the one from the config"
         );
         let (_, analysis) = x509_parser::parse_x509_certificate(present).unwrap();
         assert_eq!(analysis.version(), x509_parser::x509::X509Version::V3);
@@ -895,7 +892,7 @@ mod tests {
     #[test]
     fn tls_certificate_expired_refused() {
         let folder = Folder::new();
-        let ca = new_authority("Autorite des essais");
+        let ca = new_authority("Test authority");
         let expire = leaf(
             &ca,
             Some("localhost"),
@@ -909,9 +906,9 @@ mod tests {
         match config_server(&config).err() {
             Some(NorthError::Tls { reason }) => assert!(
                 reason.to_lowercase().contains("expir"),
-                "le message doit dire « expiré » : {reason}"
+                "the message must say 'expired': {reason}"
             ),
-            other => panic!("ErreurNord::Tls attendue, reçu {other:?}"),
+            other => panic!("Expected ErreurNord::Tls, got {other:?}"),
         }
     }
 
@@ -919,7 +916,7 @@ mod tests {
     #[test]
     fn tls_private_key_mismatched() {
         let folder = Folder::new();
-        let ca = new_authority("Autorite des essais");
+        let ca = new_authority("Test authority");
         let server = leaf(
             &ca,
             Some("localhost"),
@@ -962,7 +959,7 @@ mod tests {
         let challenge = response.header("www-authenticate");
         assert!(
             challenge.is_some(),
-            "WWW-Authenticate est exigé avec un 401"
+            "WWW-Authenticate is required with a 401"
         );
         assert!(
             challenge
@@ -1032,7 +1029,7 @@ mod tests {
         let e2 = auth.verify_password("inconnu", &password, LOCAL, Listener::Restconf);
         match (e1, e2) {
             (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
-            _ => panic!("les deux vérifications doivent échouer"),
+            _ => panic!("both checks must fail"),
         }
         assert!(server.identities().is_empty());
     }
@@ -1054,7 +1051,7 @@ mod tests {
             let response = exchange(server.address, client.clone(), &get(Some(value.as_bytes())))
                 .await
                 .unwrap();
-            assert_eq!(response.status(), Some(401), "schéma refusé : {value:.12}");
+            assert_eq!(response.status(), Some(401), "schema refused: {value:.12}");
             assert!(response.header("www-authenticate").is_some());
         }
         assert!(server.identities().is_empty());
@@ -1079,11 +1076,7 @@ mod tests {
             let response = exchange(server.address, client.clone(), &get(Some(value.as_bytes())))
                 .await
                 .unwrap();
-            assert_eq!(
-                response.status(),
-                Some(401),
-                "en-tête mal formé : {value:?}"
-            );
+            assert_eq!(response.status(), Some(401), "malformed header: {value:?}");
         }
         // No crash: a correct request then succeeds.
         let response = exchange(
@@ -1149,7 +1142,7 @@ mod tests {
     async fn auth_certificate_authority_unknown() {
         for require in [false, true] {
             let env = env_with_clients(vec![CertificateNameRule::CommonName], require);
-            let unknown_entry = new_authority("Autorite inconnue du serveur");
+            let unknown_entry = new_authority("Authority unknown to the server");
             let intruder = leaf(&unknown_entry, Some("alice"), vec![], true, None);
             let server = serve(
                 &env,
@@ -1160,7 +1153,7 @@ mod tests {
             let outcome = exchange(server.address, client, &get(None)).await;
             assert!(
                 denied(&outcome),
-                "certificat d'une autorité inconnue accepté"
+                "certificate from an unknown authority accepted"
             );
             assert!(server.identities().is_empty());
         }
@@ -1218,7 +1211,7 @@ mod tests {
         .await;
         assert!(
             denied(&outcome),
-            "un client sans certificat doit être refusé"
+            "a client without certificate must be refused"
         );
         assert!(server.identities().is_empty());
 
@@ -1232,7 +1225,7 @@ mod tests {
 
     /// Test certificate: CN, SAN in the order given.
     fn certificate_for_names(cn: Option<&str>, without: Vec<SanType>) -> Vec<u8> {
-        let ca = new_authority("Autorite des noms");
+        let ca = new_authority("Names authority");
         leaf(&ca, cn, without, true, None).der
     }
 
@@ -1425,14 +1418,14 @@ mod tests {
             Identity::new_value("alice", Method::Password, LOCAL, Listener::Restconf);
         assert!(
             identities[0] == expected_password,
-            "identité reçue : {:?}",
+            "identity received: {:?}",
             identities[0]
         );
         let expected_cert =
             Identity::new_value("bob", Method::Certificate, LOCAL, Listener::Restconf);
         assert!(
             identities[1] == expected_cert,
-            "identité reçue : {:?}",
+            "identity received: {:?}",
             identities[1]
         );
         // RESTCONF has no session.
@@ -1457,7 +1450,7 @@ mod tests {
         assert!(display.contains("ConfigTls"), "type absent : {display}");
         assert!(
             !display.contains(&brand),
-            "le chemin de la clé privée ne doit pas apparaître : {display}"
+            "the private key path must not appear: {display}"
         );
         assert!(!display.contains("serveur.cle"));
         assert!(!display.to_lowercase().contains("begin private key"));
@@ -1472,7 +1465,7 @@ mod tests {
         for interdit in ["passwd", "mot_de_passe", "secret", "token", "jeton"] {
             assert!(
                 !display.to_lowercase().contains(interdit),
-                "champ suspect « {interdit} » dans {display}"
+                "suspicious field '{interdit}' in {display}"
             );
         }
         let other = Identity::new_value("alice", Method::Password, LOCAL, Listener::Restconf)
@@ -1558,9 +1551,9 @@ mod tests {
             let response = bench
                 .rt
                 .block_on(exchange(bench.address, bench.client.clone(), &get(Some(&value))));
-            let response = response.map_err(|e| TestCaseError::fail(format!("échange : {e}")))?;
+            let response = response.map_err(|e| TestCaseError::fail(format!("exchange: {e}")))?;
             let status = response.status();
-            prop_assert!(status == Some(401) || status == Some(400), "statut {status:?}");
+            prop_assert!(status == Some(401) || status == Some(400), "status {status:?}");
         }
 
         // exigence: BRIEF-TEST-7
@@ -1597,9 +1590,9 @@ mod tests {
         let status = response.status();
         assert!(
             status == Some(400) || status == Some(401),
-            "statut {status:?}"
+            "status {status:?}"
         );
-        assert!(response.bytes.len() < 4096, "réponse bornée");
+        assert!(response.bytes.len() < 4096, "bounded response");
         // Same thing for a 1 MiB password.
         let long_password = "b".repeat(mib);
         let response = exchange(
@@ -1612,9 +1605,12 @@ mod tests {
         let status = response.status();
         assert!(
             status == Some(400) || status == Some(401),
-            "statut {status:?}"
+            "status {status:?}"
         );
-        assert!(start.elapsed() < Duration::from_secs(25), "refus trop lent");
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "refusal too slow"
+        );
         assert!(server.identities().is_empty());
         // The server still responds afterwards.
         let ok = exchange(server.address, client, &get(Some(&basic("alice", "x"))))
@@ -1646,10 +1642,10 @@ mod tests {
             }
         })
         .await;
-        assert!(reading.is_ok(), "connexion en clair non fermée");
+        assert!(reading.is_ok(), "plaintext connection not closed");
         assert!(
             !received.starts_with(b"HTTP/"),
-            "réponse HTTP en clair : {received:?}"
+            "plaintext HTTP response: {received:?}"
         );
         assert!(find(&received, b"metriques").is_none());
 

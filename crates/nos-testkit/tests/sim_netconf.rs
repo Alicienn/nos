@@ -173,7 +173,7 @@ mod help {
         /// Sends a message as is.
         pub fn raw(&self, session: u32, message: &str) -> (NodeXml, ProcessorResponse) {
             let r = self.proc.process(session, message);
-            let xml = r.xml.clone().expect("une réponse est attendue");
+            let xml = r.xml.clone().expect("a response is expected");
             (NodeXml::parse(&xml).unwrap(), r)
         }
 
@@ -203,15 +203,15 @@ mod help {
     pub fn verify_ok(response: &NodeXml) {
         assert_eq!(response.name, "rpc-reply");
         assert_eq!(response.namespace_names.as_deref(), Some(BASE));
-        assert!(errors(response).is_empty(), "aucune erreur attendue");
-        assert!(response.child(Some(BASE), "ok").is_some(), "<ok/> attendu");
+        assert!(errors(response).is_empty(), "no expected error");
+        assert!(response.child(Some(BASE), "ok").is_some(), "<ok/> expected");
     }
 
     /// Response made of a single `<rpc-error>` with this tag, without `<ok/>` or `<data>`.
     pub fn verify_error(response: &NodeXml, tag: TagError) -> RpcError {
         assert_eq!(response.name, "rpc-reply");
         let mut list = errors(response);
-        assert_eq!(list.len(), 1, "une seule rpc-error attendue");
+        assert_eq!(list.len(), 1, "a single rpc-error expected");
         assert!(response.child(Some(BASE), "ok").is_none());
         assert!(response.child(Some(BASE), "data").is_none());
         let error = list.remove(0);
@@ -229,8 +229,8 @@ mod help {
     }
 
     pub fn data_of(response: &NodeXml) -> &NodeXml {
-        assert!(errors(response).is_empty(), "aucune erreur attendue");
-        response.child(Some(BASE), "data").expect("<data> attendu")
+        assert!(errors(response).is_empty(), "no expected error");
+        response.child(Some(BASE), "data").expect("<data> expected")
     }
 
     pub fn attribute(n: &NodeXml, name: &str) -> Option<String> {
@@ -338,13 +338,13 @@ mod help {
                     assert_eq!(
                         &buffer[position..position + 2],
                         b"\n#",
-                        "trame 1.1 invalide reçue du serveur"
+                        "invalid 1.1 frame received from server"
                     );
                     if buffer[position + 2] == b'#' {
                         if buffer.len() < position + 4 {
                             return None;
                         }
-                        assert_eq!(buffer[position + 3], b'\n', "fin de trame invalide");
+                        assert_eq!(buffer[position + 3], b'\n', "invalid frame end");
                         buffer.drain(..position + 4);
                         return Some(String::from_utf8(message).expect("UTF-8"));
                     }
@@ -353,7 +353,7 @@ mod help {
                         std::str::from_utf8(&buffer[position + 2..position + 2 + end])
                             .expect("ASCII")
                             .parse()
-                            .expect("taille de bloc numérique");
+                            .expect("numeric block size");
                     let start = position + 2 + end + 1;
                     if buffer.len() < start + size {
                         return None;
@@ -398,7 +398,7 @@ mod help {
                 .lock()
                 .unwrap()
                 .clone()
-                .expect("clé d'hôte vue")
+                .expect("host key seen")
         }
     }
 
@@ -413,7 +413,7 @@ mod help {
             client::connect(Arc::new(client::Config::default()), address, observer),
         )
         .await
-        .expect("délai de connexion")
+        .expect("connection timeout")
         .unwrap();
         Connection {
             handle,
@@ -433,7 +433,7 @@ mod help {
             .authenticate_password(user, password)
             .await
             .unwrap();
-        assert!(outcome.success(), "authentification attendue");
+        assert!(outcome.success(), "authentication expected");
         connection
     }
 
@@ -463,11 +463,8 @@ mod help {
                 confirmed: false,
             };
             while !flow.confirmed {
-                assert!(
-                    !flow.closed,
-                    "canal fermé avant la confirmation du sous-système"
-                );
-                assert!(flow.wait().await, "délai : sous-système non confirmé");
+                assert!(!flow.closed, "channel closed before subsystem confirmation");
+                assert!(flow.wait().await, "timeout: subsystem not confirmed");
             }
             flow
         }
@@ -488,7 +485,7 @@ mod help {
                     self.confirmed = true;
                     true
                 }
-                Ok(Some(ChannelMsg::Failure)) => panic!("sous-système netconf refusé"),
+                Ok(Some(ChannelMsg::Failure)) => panic!("netconf subsystem refused"),
                 Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) => {
                     self.closed = true;
                     true
@@ -542,16 +539,16 @@ mod help {
         let mut flow = Flow::open(&handle).await;
         let hello = match flow.read(VersionBase::V1_0).await {
             Read::Message(m) => m,
-            other => panic!("hello du serveur absent : {other:?}"),
+            other => panic!("server hello missing: {other:?}"),
         };
         // Guards on the raw text, before any parsing.
         assert!(
             hello.contains("urn:ietf:params:netconf:base:1.0"),
-            "base:1.0 attendu dans le hello : {hello}"
+            "base:1.0 expected in hello: {hello}"
         );
         assert!(
             hello.contains("<session-id>"),
-            "session-id attendu dans le hello : {hello}"
+            "session-id expected in the hello: {hello}"
         );
         let tree = NodeXml::parse(&hello).unwrap();
         assert_eq!(tree.name, "hello");
@@ -560,12 +557,12 @@ mod help {
             .and_then(|n| n.text.clone())
             .expect("session-id")
             .parse()
-            .expect("session-id numérique");
+            .expect("numeric session-id");
         let caps = capabilities(&tree);
         let hello_client = hello_xml(caps_client, None);
         assert!(
             flow.send(&encoder(VersionBase::V1_0, &hello_client)).await,
-            "envoi du hello"
+            "sending hello"
         );
         let version = if caps.iter().any(|c| c == CAP_11) && caps_client.contains(&CAP_11) {
             VersionBase::V1_1
@@ -596,7 +593,7 @@ mod help {
             assert!(self.flow.send(&encoder(self.version, &message)).await);
             let response = match self.flow.read(self.version).await {
                 Read::Message(m) => m,
-                other => panic!("réponse attendue, obtenu {other:?}"),
+                other => panic!("expected response, got {other:?}"),
             };
             (id, response)
         }
@@ -615,7 +612,7 @@ mod help {
             let _ = self.flow.channel.close().await;
             let _ = self
                 .handle
-                .disconnect(russh::Disconnect::ByApplication, "fin du test", "fr")
+                .disconnect(russh::Disconnect::ByApplication, "end of test", "fr")
                 .await;
         }
     }
@@ -626,7 +623,7 @@ mod help {
         while sim.sessions_open() != n {
             assert!(
                 tokio::time::Instant::now() < limit,
-                "sessions_open() = {} au lieu de {n}",
+                "sessions_open() = {} instead of {n}",
                 sim.sessions_open()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -644,7 +641,7 @@ mod help {
             if condition(&log) {
                 return log;
             }
-            assert!(tokio::time::Instant::now() < limit, "journal incomplet");
+            assert!(tokio::time::Instant::now() < limit, "journal incomplete");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -739,7 +736,7 @@ fn frame_10_split() {
         if i + 1 < flow.len() {
             assert!(
                 messages.is_empty(),
-                "message complet trop tôt à l'octet {i}"
+                "message complete too early at byte {i}"
             );
         } else {
             assert_eq!(messages, vec![message.to_string()]);
@@ -759,7 +756,7 @@ fn frame_11_split() {
         if i + 1 < flow.len() {
             assert!(
                 messages.is_empty(),
-                "message complet trop tôt à l'octet {i}"
+                "message complete too early at byte {i}"
             );
         } else {
             assert_eq!(messages, vec![message.to_string()]);
@@ -834,7 +831,7 @@ fn frame_11_invalid_header() {
         assert_eq!(
             decoder.push(header),
             Err(FrameError::InvalidBlockSize),
-            "en-tête {header:?}"
+            "header {header:?}"
         );
     }
     // Size beyond 4294967295: invalid header or size.
@@ -845,7 +842,7 @@ fn frame_11_invalid_header() {
             outcome,
             Err(FrameError::InvalidHeader | FrameError::InvalidBlockSize)
         ),
-        "obtenu {outcome:?}"
+        "obtained {outcome:?}"
     );
     // Does not start with \n#: EnTeteInvalide.
     let mut decoder = FrameDecoder::new(VersionBase::V1_1, 1 << 20);
@@ -928,7 +925,7 @@ fn frame_utf8_invalid() {
 
 fn random_message() -> impl Strategy<Value = String> {
     // 1 to 3,000 characters (up to 9,000 bytes), without the 1.0 end marker.
-    "[ -~éà€\n]{1,3000}".prop_filter("pas de marque de fin", |s| {
+    "[ -~éà€\n]{1,3000}".prop_filter("no end marker", |s| {
         !s.contains("]]>]]>") && !s.ends_with("]]>")
     })
 }
@@ -991,7 +988,7 @@ fn log_yaml_round_trip() {
     let yaml = log_to_yaml(&log);
     assert!(yaml.contains("recu"));
     assert!(yaml.contains("envoye"));
-    assert!(yaml.contains("00ff0a23"), "octets en hexadécimal minuscule");
+    assert!(yaml.contains("00ff0a23"), "lowercase hexadecimal bytes");
     assert_eq!(log_from_yaml(&yaml), Ok(log));
     assert_eq!(log_from_yaml(&log_to_yaml(&[])), Ok(Vec::new()));
 }
@@ -1021,7 +1018,7 @@ fn log_yaml_read_and_errors() {
     ] {
         assert!(
             matches!(log_from_yaml(bad), Err(LogError::Yaml { .. })),
-            "devrait être refusé : {bad}"
+            "should be refused: {bad}"
         );
     }
 }
@@ -1041,7 +1038,7 @@ fn hello_server_session_id() {
         b.proc
             .hello_server(7)
             .contains("<session-id>7</session-id>"),
-        "le session-id est écrit en clair"
+        "the session-id is written in plaintext"
     );
     assert_eq!(text_of(&hello, "session-id"), "7");
     let mut caps = capabilities(&hello);
@@ -1233,7 +1230,7 @@ fn rpc_without_message_id() {
             .info
             .iter()
             .any(|n| n.name == "bad-attribute" && n.text.as_deref() == Some("message-id")),
-        "error-info doit porter bad-attribute = message-id"
+        "error-info must carry bad-attribute = message-id"
     );
     assert!(response.child(Some(BASE), "ok").is_none());
     assert!(response.child(Some(BASE), "data").is_none());
@@ -1244,18 +1241,13 @@ fn rpc_without_message_id() {
 #[test]
 fn rpc_unreadable() {
     let b = bench(&config_with(|_| {}));
-    for letter_case in [
-        "<rpc message-id=\"1\"",
-        "<rpc><get></rpc>",
-        "pas du xml",
-        "",
-    ] {
+    for letter_case in ["<rpc message-id=\"1\"", "<rpc><get></rpc>", "not xml", ""] {
         let (response, brute) = b.raw(1, letter_case);
         let error = verify_error(&response, TagError::MalformedMessage);
         assert_eq!(
             error.error_type,
             ErrorType::Rpc,
-            "annexe A : malformed-message"
+            "annex A: malformed-message"
         );
         assert!(!brute.close);
     }
@@ -1285,9 +1277,9 @@ fn rpc_unreadable_base_10_only() {
     // Contract §16.4: in base 1.0 only, no malformed-message; the session is closed
     // without rpc-error.
     let b = bench(&config_with(|c| c.versions_base = vec![VersionBase::V1_0]));
-    for letter_case in ["<rpc message-id=\"1\"", "pas du xml"] {
+    for letter_case in ["<rpc message-id=\"1\"", "not xml"] {
         let r = b.proc.process(1, letter_case);
-        assert_eq!(r.xml, None, "aucune rpc-error pour {letter_case:?}");
+        assert_eq!(r.xml, None, "no rpc-error for {letter_case:?}");
         assert!(r.close);
         assert_eq!(r.kill_session, None);
     }
@@ -1324,7 +1316,7 @@ fn get_config_running() {
     let b = bench(&config_with(|_| {}));
     let response = b.response(GET_CONFIG_RUNNING);
     assert_eq!(response.name, "rpc-reply");
-    assert_eq!(response.children.len(), 1, "seul <data> dans la réponse");
+    assert_eq!(response.children.len(), 1, "only <data> in the response");
     let data = data_of(&response);
     assert_eq!(data.children, config_initial().children);
 }
@@ -1406,7 +1398,7 @@ fn edit_config_options() {
 <interfaces xmlns=\"urn:nosopensource:test:if\"><interface><name>e1</name><mtu>1</mtu></interface></interfaces>\
 </config></edit-config>";
     verify_ok(&b.response(existing));
-    assert_eq!(b.running(), prior, "default-operation none ne modifie rien");
+    assert_eq!(b.running(), prior, "default-operation none changes nothing");
     assert_eq!(leaf_of(&b.running(), "e1", "mtu").as_deref(), Some("1500"));
     // ... and a missing location gives data-missing (application type).
     let none_one = EDIT_E3.replace(
@@ -1419,7 +1411,7 @@ fn edit_config_options() {
     assert_eq!(list[0].tag, TagError::DataMissing);
     assert_eq!(list[0].error_type, ErrorType::Application);
     assert!(response.child(Some(BASE), "ok").is_none());
-    assert_eq!(b.running(), prior, "rien n'est créé");
+    assert_eq!(b.running(), prior, "nothing is created");
 
     // continue-on-error: the error of the first entry does not prevent the second.
     let continuing = "<edit-config><target><running/></target>\
@@ -1551,7 +1543,7 @@ fn capabilities_announced() {
         ] {
             assert!(
                 !caps.iter().any(|c| c.contains(interdite)),
-                "capacité non prévue annoncée : {interdite}"
+                "unexpected capability announced: {interdite}"
             );
         }
         assert_eq!(
@@ -1579,7 +1571,7 @@ fn capability_supervision_per_module() {
     assert_eq!(
         supervision.len(),
         1,
-        "ietf-netconf-monitoring annoncé une fois"
+        "ietf-netconf-monitoring announced once"
     );
 }
 
@@ -1666,7 +1658,7 @@ fn commit_refused_if_lock() {
     verify_ok(&b.rpc(2, "2", "<lock><target><running/></target></lock>").0);
     let (response, _) = b.rpc(1, "3", "<commit/>");
     verify_error(&response, TagError::InUse);
-    assert_eq!(b.running(), config_initial(), "running reste inchangé");
+    assert_eq!(b.running(), config_initial(), "running remains unchanged");
 }
 
 // exigence: RFC6241-8.3.4.1-MUST-3
@@ -1944,7 +1936,7 @@ fn modules_state_7895() {
         .expect("modules-state");
     assert!(
         !text_of(state, "module-set-id").is_empty(),
-        "module-set-id présent et non vide"
+        "module-set-id present and not empty"
     );
     let mut modules = state.named_children(Some(NS_YL), "module");
     assert_eq!(modules.len(), 2);
@@ -1990,7 +1982,7 @@ async fn ssh_hello_and_get_config() {
     let sim = start(config).await;
     assert_eq!(sim.name(), "sim-test");
     assert_eq!(sim.address().ip().to_string(), "127.0.0.1");
-    assert_ne!(sim.address().port(), 0, "le port réel est rendu");
+    assert_ne!(sim.address().port(), 0, "the actual port is returned");
     let connection = connection_password(sim.address(), &user, &password).await;
     // The client reads the server's <hello> (terminated by ]]>]]>) before sending its own:
     // the server does not wait for the client's one.
@@ -2117,7 +2109,7 @@ async fn ssh_fingerprint() {
     let sim = start(config).await;
     let fingerprint = sim.fingerprint_host_key();
     assert!(fingerprint.starts_with("SHA256:"));
-    assert!(!fingerprint.contains('='), "base64 sans remplissage");
+    assert!(!fingerprint.contains('='), "base64 without padding");
     assert_eq!(fingerprint, sim.fingerprint_host_key());
     let connection = connect(sim.address()).await;
     assert_eq!(connection.fingerprint_view(), fingerprint);
@@ -2211,7 +2203,7 @@ async fn ssh_frame_invalid_closed() {
     assert!(session.flow.send(b"\n#xyz\n").await);
     assert!(
         session.flow.wait_close().await,
-        "le simulateur doit fermer le canal"
+        "the simulator must close the channel"
     );
     wait_sessions(&sim, 0).await;
     sim.stop().await;
@@ -2233,14 +2225,14 @@ async fn ssh_close_session_closed() {
     assert!(session.flow.send(&bytes).await);
     let first = match session.flow.read(version).await {
         Read::Message(m) => NodeXml::parse(&m).unwrap(),
-        other => panic!("réponse à close-session attendue : {other:?}"),
+        other => panic!("expected response to close-session: {other:?}"),
     };
     verify_ok(&first);
     assert_eq!(attribute(&first, "message-id").as_deref(), Some("1"));
     // Then the channel is closed, with no response to the second rpc.
     match session.flow.read(version).await {
         Read::Closed => {}
-        other => panic!("canal fermé attendu, obtenu {other:?}"),
+        other => panic!("closed channel expected, got {other:?}"),
     }
     wait_sessions(&sim, 0).await;
     let log = sim.log();
@@ -2248,7 +2240,7 @@ async fn ssh_close_session_closed() {
         !log.iter().any(|m| m.direction == Direction::Sent
             && m.session_id == session.id
             && attribute(&NodeXml::parse(&m.xml).unwrap(), "message-id").as_deref() == Some("2")),
-        "le rpc suivant close-session ne doit pas recevoir de réponse"
+        "the next close-session rpc must not receive a reply"
     );
     sim.stop().await;
 }
@@ -2287,7 +2279,7 @@ async fn ssh_kill_session() {
     verify_ok(&second.rpc(&kill).await);
     assert!(
         first_one.flow.wait_close().await,
-        "la session tuée doit être fermée"
+        "the killed session must be closed"
     );
     // Its locks are released: the lock of the second succeeds (with short retries
     // while the simulator finishes the cleanup).
@@ -2298,7 +2290,7 @@ async fn ssh_kill_session() {
             verify_ok(&response);
             break;
         }
-        assert!(tokio::time::Instant::now() < limit, "verrou jamais libéré");
+        assert!(tokio::time::Instant::now() < limit, "lock never released");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     wait_sessions(&sim, 1).await;
@@ -2320,10 +2312,10 @@ async fn ssh_session_ids_distinct() {
         sessions.push(session);
     }
     let mut ids: Vec<u32> = sessions.iter().map(|s| s.id).collect();
-    assert!(ids.iter().all(|id| *id > 0), "identifiants non nuls");
+    assert!(ids.iter().all(|id| *id > 0), "non-zero identifiers");
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 3, "trois identifiants différents");
+    assert_eq!(ids.len(), 3, "three different identifiers");
     assert_eq!(sim.sessions_open(), 3);
     // A session that closes drops out of the count.
     let latest = sessions.pop().unwrap();
@@ -2354,10 +2346,7 @@ async fn ssh_hello_client_session_id() {
     ));
     let hello = hello_xml(&[CAP_10, CAP_11], Some("5"));
     assert!(flow.send(&encoder(VersionBase::V1_0, &hello)).await);
-    assert!(
-        flow.wait_close().await,
-        "le serveur doit terminer la session"
-    );
+    assert!(flow.wait_close().await, "the server must end the session");
     wait_sessions(&sim, 0).await;
     sim.stop().await;
 }
@@ -2377,7 +2366,7 @@ async fn ssh_hello_without_common_version() {
     assert!(flow.send(&encoder(VersionBase::V1_0, &hello)).await);
     assert!(
         flow.wait_close().await,
-        "le serveur ne continue pas sans version commune"
+        "the server does not continue without a common version"
     );
     wait_sessions(&sim, 0).await;
     sim.stop().await;
@@ -2432,7 +2421,7 @@ async fn ssh_message_too_large_closed() {
         assert!(session.flow.send(&encoder(version, &big)).await);
         assert!(
             session.flow.wait_close().await,
-            "le simulateur doit fermer la session (1.1 : {in_11})"
+            "the simulator must close the session (1.1: {in_11})"
         );
         wait_sessions(&sim, 0).await;
         sim.stop().await;
@@ -2460,12 +2449,9 @@ async fn ssh_base_10_message_unreadable_closed() {
     );
     assert!(
         session.flow.wait_close().await,
-        "la session doit être fermée"
+        "the session must be closed"
     );
-    assert!(
-        session.flow.buffer.is_empty(),
-        "aucune rpc-error ne doit être envoyée"
-    );
+    assert!(session.flow.buffer.is_empty(), "no rpc-error must be sent");
     wait_sessions(&sim, 0).await;
     sim.stop().await;
 }
@@ -2491,11 +2477,11 @@ async fn log_messages() {
     let received = log
         .iter()
         .find(|m| m.direction == Direction::Received && m.xml.contains("get-config"))
-        .expect("le rpc reçu est journalisé");
+        .expect("the received rpc is logged");
     let sent = log
         .iter()
         .find(|m| m.direction == Direction::Sent && m.xml.contains("rpc-reply"))
-        .expect("la réponse envoyée est journalisée");
+        .expect("the sent response is logged");
     assert_eq!(received.session_id, id);
     assert_eq!(sent.session_id, id);
     let tree_received = NodeXml::parse(&received.xml).unwrap();
@@ -2553,7 +2539,7 @@ async fn log_bytes_received() {
     assert!(session.flow.send(&frame).await);
     let response = match session.flow.read(VersionBase::V1_1).await {
         Read::Message(m) => m,
-        other => panic!("réponse attendue : {other:?}"),
+        other => panic!("expected response: {other:?}"),
     };
     let log = wait_log(&sim, |j| {
         j.iter()
@@ -2563,12 +2549,12 @@ async fn log_bytes_received() {
     let received = log
         .iter()
         .find(|m| m.direction == Direction::Received && m.xml == message)
-        .expect("message reçu journalisé tel quel");
-    assert_eq!(received.bytes, frame, "octets reçus, trames comprises");
+        .expect("received message logged as is");
+    assert_eq!(received.bytes, frame, "bytes received, frames included");
     let sent = log
         .iter()
         .find(|m| m.direction == Direction::Sent && m.xml == response)
-        .expect("réponse journalisée");
+        .expect("response logged");
     let mut buffer = sent.bytes.clone();
     assert!(sent.bytes.starts_with(b"\n#"));
     assert!(sent.bytes.ends_with(b"\n##\n"));
@@ -2599,7 +2585,7 @@ async fn log_bytes_received_10() {
     );
     let response = match session.flow.read(VersionBase::V1_0).await {
         Read::Message(m) => m,
-        other => panic!("réponse attendue : {other:?}"),
+        other => panic!("expected response: {other:?}"),
     };
     let log = wait_log(&sim, |j| {
         j.iter()
@@ -2609,12 +2595,12 @@ async fn log_bytes_received_10() {
     let received = log
         .iter()
         .find(|m| m.direction == Direction::Received && m.xml == message)
-        .expect("message reçu journalisé");
+        .expect("received message logged");
     assert_eq!(received.bytes, format!("{message}]]>]]>").into_bytes());
     let sent = log
         .iter()
         .find(|m| m.direction == Direction::Sent && m.xml == response)
-        .expect("réponse journalisée");
+        .expect("response logged");
     assert_eq!(sent.bytes, format!("{response}]]>]]>").into_bytes());
     session.disconnect().await;
     sim.stop().await;
@@ -2694,12 +2680,12 @@ async fn stop_close_listen_and_sessions() {
     while tokio::time::Instant::now() < limit {
         let attempt = tokio::time::timeout(TIMEOUT, tokio::net::TcpStream::connect(address))
             .await
-            .expect("délai de connexion");
+            .expect("connection timeout");
         if attempt.is_err() {
             refused = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(refused, "le port doit être fermé");
+    assert!(refused, "the port must be closed");
 }

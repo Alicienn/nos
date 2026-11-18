@@ -809,10 +809,10 @@ impl TopWiring {
             .clone()
             .context("lsa.map is required with the top role")?;
         let map = LowerNodeMap::from_yaml(&read_map_text(&map_path)?)
-            .with_context(|| format!("lsa.map : carte {} invalide", map_path.display()))?;
+            .with_context(|| format!("lsa.map: map {} invalid", map_path.display()))?;
         let inventory = targets
             .devices()
-            .map_err(|reason| anyhow::anyhow!("lsa : inventaire illisible : {reason}"))?;
+            .map_err(|reason| anyhow::anyhow!("lsa: inventory unreadable: {reason}"))?;
         check_startup(&map, &inventory, top_cluster)?;
         for entry in map.nodes() {
             if entry.inventory_device.as_str() != entry.id.as_str() {
@@ -918,7 +918,7 @@ impl TopWiring {
     pub fn reload(&self) -> Result<usize> {
         let text = read_map_text(&self.map_path)?;
         let candidate = LowerNodeMap::from_yaml(&text)
-            .with_context(|| format!("lsa.map : carte {} invalide", self.map_path.display()))?;
+            .with_context(|| format!("lsa.map: map {} invalid", self.map_path.display()))?;
         if let Some(name) = &self.top_cluster {
             check_cluster_names(name, &candidate)?;
         }

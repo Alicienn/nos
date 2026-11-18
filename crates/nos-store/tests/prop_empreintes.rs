@@ -48,7 +48,7 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(EXAMPLE_ST, FormatSource::Yang),
             "module de test",
         );
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -217,8 +217,8 @@ proptest! {
         prop_assert_eq!(paths(&a), paths(&b));
         for path in paths(&a) {
             let ea = fingerprint_tree(&a, &path);
-            prop_assert!(ea.is_some(), "pas d'empreinte à {}", path);
-            prop_assert_eq!(ea, fingerprint_tree(&b, &path), "à {}", path);
+            prop_assert!(ea.is_some(), "no fingerprint at {}", path);
+            prop_assert_eq!(ea, fingerprint_tree(&b, &path), "to {}", path);
         }
         prop_assert_eq!(root(&a), root(&b));
     }
@@ -259,7 +259,7 @@ proptest! {
             branches_different(&a, &b, &DataPath::root()),
             "branches_different",
         );
-        prop_assert!(lu.windows(2).all(|w| w[0] < w[1]), "pas trié : {:?}", lu);
+        prop_assert!(lu.windows(2).all(|w| w[0] < w[1]), "not sorted: {:?}", lu);
         prop_assert_eq!(lu, expected);
     }
 
@@ -298,16 +298,16 @@ proptest! {
         for path in paths(&a) {
             let ea = fingerprint_tree(&a, &path);
             let eb = fingerprint_tree(&b, &path);
-            prop_assert!(ea.is_some() && eb.is_some(), "absente à {}", path);
+            prop_assert!(ea.is_some() && eb.is_some(), "absent at {}", path);
             if path.is_prefix_of(&modified) {
                 // The modified node, its ancestors and the root change.
-                prop_assert_ne!(ea, eb, "{} aurait dû changer", path);
+                prop_assert_ne!(ea, eb, "{} should have changed", path);
             } else if modified.is_prefix_of(&path) {
                 // Descendants of the modified node: a leaf has none.
-                prop_assert!(false, "descendant inattendu {}", path);
+                prop_assert!(false, "unexpected descendant {}", path);
             } else {
                 // Any other branch: unchanged.
-                prop_assert_eq!(ea, eb, "{} n'aurait pas dû changer", path);
+                prop_assert_eq!(ea, eb, "{} should not have changed", path);
             }
         }
     }

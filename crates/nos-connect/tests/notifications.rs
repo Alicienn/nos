@@ -29,8 +29,8 @@ async fn read_message(pair: &mut (impl tokio::io::AsyncRead + Unpin)) -> Vec<u8>
     loop {
         tokio::time::timeout(Duration::from_secs(15), pair.read_exact(&mut byte))
             .await
-            .unwrap_or_else(|e| panic!("lecture du pair bornée : {e:?}"))
-            .unwrap_or_else(|e| panic!("le client écrit une trame complète : {e:?}"));
+            .unwrap_or_else(|e| panic!("bounded read of the peer: {e:?}"))
+            .unwrap_or_else(|e| panic!("the client writes a complete frame: {e:?}"));
         message.push(byte[0]);
         if message.ends_with(FRAME) {
             message.truncate(message.len() - FRAME.len());
@@ -46,8 +46,8 @@ async fn write_message(pair: &mut (impl tokio::io::AsyncWrite + Unpin), xml: &[u
         pair.write_all(FRAME).await
     })
     .await
-    .unwrap_or_else(|e| panic!("écriture du pair bornée : {e:?}"))
-    .unwrap_or_else(|e| panic!("le pair écrit une trame complète : {e:?}"));
+    .unwrap_or_else(|e| panic!("bounded peer write: {e:?}"))
+    .unwrap_or_else(|e| panic!("the peer writes a complete frame: {e:?}"));
 }
 
 // exigence: RFC5277-3.2.3-MUST-1
@@ -100,7 +100,7 @@ impl SessionOpener for TestOpener {
                 .map(|flow| TransportNetconf::on_flow(flow, TransportTimeouts::default()))
                 .ok_or_else(|| ConnectionError::Network {
                     host: "sim-routeur".to_owned(),
-                    message: "aucun transport de test restant".to_owned(),
+                    message: "no test transport remaining".to_owned(),
                 })
         }
     }
@@ -111,7 +111,7 @@ impl SessionOpener for TestOpener {
 async fn test_notification_detection_capability() {
     let capabilities =
         Capabilities::from_uris(&[CAP_NOTIFICATION.to_owned(), CAP_INTERLEAVE.to_owned()])
-            .expect("URI de capacités valides");
+            .expect("Valid capability URIs");
     let detected_all =
         nos_connect::notifications::NotificationCapabilities::from_capabilities(&capabilities);
     assert!(detected_all.notification && detected_all.interleave);
@@ -140,8 +140,8 @@ async fn test_notification_detection_capability() {
     );
     tokio::time::timeout(Duration::from_secs(15), pair_script)
         .await
-        .expect("script pair borné")
-        .expect("tâche pair réussie");
+        .expect("bounded even script")
+        .expect("peer task succeeded");
 }
 
 // exigence: RFC5277-3.2.3-MUST-1, NSO-OPS-NOTIF-01
@@ -149,7 +149,7 @@ async fn test_notification_detection_capability() {
 fn test_notification_create_subscription_default() {
     let request = SubscriptionRequest5277::default_value();
     assert!(request.verify().is_ok());
-    let xml = request.to_xml().expect("demande par défaut encodable");
+    let xml = request.to_xml().expect("default request encodable");
     let xml = String::from_utf8(xml).expect("XML UTF-8");
     assert!(!xml.contains("<stream>"));
     assert_eq!(NETCONF_FLOW, "NETCONF");
@@ -172,9 +172,9 @@ async fn test_notification_flow_discovery() {
         NotificationLimits::by_default(),
     )
     .await
-    .expect("session de notification établie");
+    .expect("notification session established");
     let mut session = session;
-    let flow = session.flows_available().await.expect("liste des flux lue");
+    let flow = session.flows_available().await.expect("stream list read");
     assert!(flow.iter().any(|f| f.name == NETCONF_FLOW));
     assert!(flow.iter().any(|f| f.name == "alarme-simulee"));
     assert!(
@@ -195,7 +195,7 @@ async fn test_notification_subtree_xpath_filters() {
     };
     let flow = NotificationsFlow::new(limits);
     flow.declare_flow(NETCONF_FLOW, false)
-        .expect("flux déclaré");
+        .expect("stream declared");
     let request = SubscriptionRequest5277 {
         filter: Some(Filter::Subtree(
             b"<lien xmlns=\"urn:exemple:reseau\"><etat>down</etat></lien>".to_vec(),
@@ -204,23 +204,23 @@ async fn test_notification_subtree_xpath_filters() {
     };
     let id = flow
         .subscribe(request, SessionId(1))
-        .expect("abonnement filtré");
+        .expect("filtered subscription");
     let mut out_of_filter = notification("lien", 1);
     out_of_filter.content = b"<lien xmlns=\"urn:exemple:reseau\"><etat>up</etat></lien>".to_vec();
     assert_eq!(
         flow.publish(out_of_filter)
-            .expect("publication hors filtre"),
+            .expect("publication outside filter"),
         0
     );
     let mut in_filter = notification("lien", 2);
     in_filter.content = b"<lien xmlns=\"urn:exemple:reseau\"><etat>down</etat></lien>".to_vec();
-    assert_eq!(flow.publish(in_filter).expect("publication dans filtre"), 1);
+    assert_eq!(flow.publish(in_filter).expect("publication in filter"), 1);
     let xpath = SubscriptionRequest5277 {
         filter: Some(Filter::XPath("/lien[etat='down']".to_owned())),
         ..SubscriptionRequest5277::default_value()
     };
     assert!(
-        String::from_utf8(xpath.to_xml().expect("filtre XPath encodable"))
+        String::from_utf8(xpath.to_xml().expect("encodable XPath filter"))
             .is_ok_and(|xml| xml.contains("type=\"xpath\""))
     );
     assert!(matches!(
@@ -242,7 +242,7 @@ fn test_notification_analysis_event_time() {
         &xml,
         &NotificationLimits::by_default(),
     );
-    let event = analysis.expect("notification XML valide");
+    let event = analysis.expect("valid XML notification");
     assert_eq!(event.name, "lien");
     assert_eq!(
         event.event_time.to_string(),
@@ -255,21 +255,21 @@ fn test_notification_analysis_event_time() {
 async fn test_notification_replay_with_complete_replay() {
     let flow = NotificationsFlow::new(NotificationLimits::by_default());
     flow.declare_flow(NETCONF_FLOW, true)
-        .expect("flux avec rejeu déclaré");
+        .expect("stream with declared replay");
     flow.publish(notification("evenement-a", 10))
-        .expect("première publication");
+        .expect("first publication");
     flow.publish(notification("evenement-b", 20))
-        .expect("seconde publication");
+        .expect("second publication");
     let request = SubscriptionRequest5277 {
         start: Some(DateTime::from_nanos(0)),
         ..SubscriptionRequest5277::default_value()
     };
     let id = flow
         .subscribe(request, SessionId(2))
-        .expect("abonnement avec rejeu");
+        .expect("subscription with replay");
     let replayed_entries = flow
         .replay(id, DateTime::from_nanos(0))
-        .expect("historique disponible");
+        .expect("history available");
     assert_eq!(
         replayed_entries
             .iter()
@@ -281,12 +281,12 @@ async fn test_notification_replay_with_complete_replay() {
     for _ in 0..3 {
         let event = tokio::time::timeout(Duration::from_secs(15), flow.receive(id))
             .await
-            .expect("lecture bornée")
-            .expect("événement de rejeu disponible");
+            .expect("bounded read")
+            .expect("replay event available");
         match event {
             NotificationEvent::Notification(n) => order.push(n.name),
             NotificationEvent::ReplayTerminated => order.push("replayComplete".to_owned()),
-            other => panic!("événement de rejeu inattendu : {other:?}"),
+            other => panic!("unexpected replay event: {other:?}"),
         }
     }
     assert_eq!(order, ["evenement-a", "evenement-b", "replayComplete"]);
@@ -297,7 +297,7 @@ async fn test_notification_replay_with_complete_replay() {
 fn test_notification_replay_not_supported() {
     let flow = NotificationsFlow::new(NotificationLimits::by_default());
     flow.declare_flow(NETCONF_FLOW, false)
-        .expect("flux déclaré");
+        .expect("stream declared");
     let request = SubscriptionRequest5277 {
         start: Some(DateTime::from_nanos(0)),
         ..SubscriptionRequest5277::default_value()
@@ -319,7 +319,7 @@ async fn test_notification_stop_time_bound() {
     };
     assert!(request.verify().is_ok());
     let xml =
-        String::from_utf8(request.to_xml().expect("demande bornée encodable")).expect("XML UTF-8");
+        String::from_utf8(request.to_xml().expect("encodable bounded request")).expect("XML UTF-8");
     assert!(xml.contains("<stopTime>"));
     assert!(end > departure);
 
@@ -346,14 +346,14 @@ async fn test_notification_stop_time_bound() {
         NotificationLimits::by_default(),
     )
     .await
-    .expect("session ouverte");
+    .expect("session open");
     let mut subscribed = session
         .subscribe(request)
         .await
-        .expect("abonnement borné actif");
+        .expect("bounded subscription active");
     let terminated = tokio::time::timeout(Duration::from_secs(15), subscribed.receive())
         .await
-        .expect("réception bornée");
+        .expect("bounded reception");
     assert!(matches!(
         terminated,
         Some(NotificationEvent::NotificationsEnd)
@@ -391,18 +391,18 @@ async fn test_notification_denial_double_subscription() {
         .await;
         let second = read_message(&mut pair).await;
         assert!(String::from_utf8_lossy(&second).contains("<create-subscription"));
-        write_message(&mut pair, format!("<rpc-reply xmlns=\"{NS_NETCONF}\"><rpc-error><error-type>protocol</error-type><error-tag>resource-denied</error-tag><error-severity>error</error-severity><error-message>commande refusée pendant la souscription</error-message></rpc-error></rpc-reply>").as_bytes()).await;
+        write_message(&mut pair, format!("<rpc-reply xmlns=\"{NS_NETCONF}\"><rpc-error><error-type>protocol</error-type><error-tag>resource-denied</error-tag><error-severity>error</error-severity><error-message>command refused during subscription</error-message></rpc-error></rpc-reply>").as_bytes()).await;
     });
     let session = nos_connect::notifications::SessionNotifications::open(
         TransportNetconf::on_flow(client, TransportTimeouts::default()),
         NotificationLimits::by_default(),
     )
     .await
-    .expect("session ouverte");
+    .expect("session open");
     let mut subscribed = session
         .subscribe(SubscriptionRequest5277::default_value())
         .await
-        .expect("premier abonnement actif");
+        .expect("first active subscription");
     let outcome = subscribed
         .rpc(format!("<create-subscription xmlns=\"{NS_NOTIFICATION}\"/>").as_bytes())
         .await;
@@ -412,8 +412,8 @@ async fn test_notification_denial_double_subscription() {
     drop(subscribed);
     tokio::time::timeout(Duration::from_secs(15), pair_script)
         .await
-        .expect("script borné")
-        .expect("script exécuté");
+        .expect("bounded script")
+        .expect("script executed");
 }
 
 // exigence: RFC5277-6.1-MUST-1, NSO-OPS-NOTIF-04
@@ -457,19 +457,19 @@ async fn test_notification_interleave_support() {
         NotificationLimits::by_default(),
     )
     .await
-    .expect("session ouverte");
+    .expect("session open");
     let mut subscribed = session
         .subscribe(SubscriptionRequest5277::default_value())
         .await
-        .expect("abonnement actif");
+        .expect("active subscription");
     let response = subscribed
         .rpc(b"<get/>")
         .await
-        .expect("RPC entrelacée acquittée");
+        .expect("Interleaved RPC acknowledged");
     assert!(String::from_utf8_lossy(&response).contains("ok"));
     let notification_received = tokio::time::timeout(Duration::from_secs(15), subscribed.receive())
         .await
-        .expect("notification entrelacée reçue dans le délai");
+        .expect("interleaved notification received within the deadline");
     assert!(matches!(
         notification_received,
         Some(NotificationEvent::Notification(_))
@@ -498,14 +498,14 @@ async fn test_notification_session_disconnection() {
         NotificationLimits::by_default(),
     )
     .await
-    .expect("session ouverte");
+    .expect("session open");
     let mut subscribed = session
         .subscribe(SubscriptionRequest5277::default_value())
         .await
-        .expect("abonnement actif");
+        .expect("active subscription");
     let interruption = tokio::time::timeout(Duration::from_secs(15), subscribed.receive())
         .await
-        .expect("signal de coupure borné");
+        .expect("bounded disconnect signal");
     assert!(matches!(
         interruption,
         Some(NotificationEvent::InterruptedFlow { .. })
@@ -577,7 +577,7 @@ async fn test_notification_reconnection_and_resumption() {
         NotificationLimits::by_default(),
     )
     .await
-    .expect("première session établie");
+    .expect("first session established");
     let mut seen_event = false;
     let mut content_before = false;
     let mut content_after = false;
@@ -586,8 +586,8 @@ async fn test_notification_reconnection_and_resumption() {
     for _ in 0..5 {
         let event = tokio::time::timeout(Duration::from_secs(15), receiver.receive())
             .await
-            .expect("réception de l'événement bornée")
-            .expect("le récepteur durable émet un événement");
+            .expect("bounded event reception")
+            .expect("the durable receiver emits an event");
         match event {
             NotificationEvent::Notification(n) => {
                 assert_eq!(n.name, "lien");
@@ -601,17 +601,17 @@ async fn test_notification_reconnection_and_resumption() {
                 seen_resumption = true;
             }
             NotificationEvent::ReplayTerminated => break,
-            other => panic!("reprise inattendue : {other:?}"),
+            other => panic!("unexpected resume: {other:?}"),
         }
     }
     assert!(seen_event && seen_outage && seen_resumption);
     assert!(
         content_before && content_after,
-        "deux contenus distincts partageant eventTime doivent tous deux être livrés"
+        "two distinct contents sharing eventTime must both be delivered"
     );
     let _ = tokio::time::timeout(Duration::from_secs(15), session_initial).await;
     let _ = tokio::time::timeout(Duration::from_secs(15), session_resumption).await;
-    receiver.stop().await.expect("récepteur arrêté proprement");
+    receiver.stop().await.expect("receiver stopped cleanly");
 }
 
 // exigence: BRIEF-PERF-8, NSO-OPS-NOTIF-01
@@ -624,10 +624,10 @@ async fn test_notification_burst_memory_bounded() {
     };
     let flow = NotificationsFlow::new(limits);
     flow.declare_flow(NETCONF_FLOW, false)
-        .expect("flux déclaré");
+        .expect("stream declared");
     let id = flow
         .subscribe(SubscriptionRequest5277::default_value(), SessionId(5))
-        .expect("abonnement créé");
+        .expect("subscription created");
     for number_value in 0..100_000 {
         let publication = flow.publish(notification("rafale", number_value));
         assert!(
@@ -635,24 +635,24 @@ async fn test_notification_burst_memory_bounded() {
                 publication,
                 Ok(_) | Err(NotificationError::FullBuffer { .. })
             ),
-            "publication #{number_value} : seule une saturation du tampon est admise"
+            "publication #{number_value}: only a buffer saturation is allowed"
         );
     }
     assert_eq!(
-        flow.state(id).expect("état connu"),
+        flow.state(id).expect("known state"),
         nos_connect::notifications::SubscriptionState::Lost
     );
     for _ in 0..3 {
         let first = tokio::time::timeout(Duration::from_secs(15), flow.receive(id))
             .await
-            .expect("lecture bornée")
-            .expect("événement conservé dans la file bornée");
+            .expect("bounded read")
+            .expect("event kept in bounded queue");
         assert!(matches!(first, NotificationEvent::Notification(_)));
     }
     let loss = tokio::time::timeout(Duration::from_secs(15), flow.receive(id))
         .await
-        .expect("signal de perte borné")
-        .expect("signal de perte disponible");
+        .expect("bounded loss signal")
+        .expect("loss signal available");
     assert!(
         matches!(loss, NotificationEvent::NotificationLoss { lost_items } if lost_items >= 99_997)
     );
@@ -688,7 +688,7 @@ fn test_notification_document_malformed_bound() {
     let truncated_limits = NotificationLimits::by_default();
     let error =
         NotificationNetconf::parse("sim-routeur", NETCONF_FLOW, &truncated, &truncated_limits)
-            .expect_err("XML tronqué rejeté");
+            .expect_err("Truncated XML rejected");
     assert!(matches!(
         &error,
         NotificationError::InvalidNotification { .. }

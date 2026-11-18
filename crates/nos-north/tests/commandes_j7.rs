@@ -41,10 +41,7 @@ fn command_context<'a>(session: &'a SessionNacm, engine: &'a NacmEngine) -> Comm
 #[test]
 fn command_alarm_list() {
     let fixture = context(DecisionNacm::Permitted);
-    assert!(
-        fixture.is_some(),
-        "les règles NACM de test doivent être valides"
-    );
+    assert!(fixture.is_some(), "the test NACM rules must be valid");
     let Some((session, engine)) = fixture else {
         return;
     };
@@ -66,12 +63,12 @@ fn command_alarm_list() {
     let outcome = CommandsJ7::execute(command, &context);
     assert!(
         outcome.is_ok(),
-        "la liste filtrée autorisée doit être rendue"
+        "the allowed filtered list must be rendered"
     );
     if let Ok(output) = outcome {
         assert!(
             output.json.is_some(),
-            "--json doit produire une sortie structurée"
+            "--json must produce structured output"
         );
     }
 }
@@ -81,10 +78,7 @@ fn command_alarm_list() {
 #[test]
 fn command_alarm_ack() {
     let fixture = context(DecisionNacm::Permitted);
-    assert!(
-        fixture.is_some(),
-        "les règles NACM de test doivent être valides"
-    );
+    assert!(fixture.is_some(), "the test NACM rules must be valid");
     let Some((session, engine)) = fixture else {
         return;
     };
@@ -92,19 +86,19 @@ fn command_alarm_ack() {
     let acknowledgement = CommandsJ7::execute(
         CommandJ7::AlarmAcknowledge {
             key: "alarme-bleu-204".to_owned(),
-            reason: "vérification terrain terminée".to_owned(),
+            reason: "field check completed".to_owned(),
         },
         &authorized_context,
     );
     assert!(
         acknowledgement.is_ok(),
-        "l'acquittement autorisé doit réussir"
+        "the allowed acknowledgement must succeed"
     );
 
     let fixture_refused = context(DecisionNacm::Refused);
     assert!(
         fixture_refused.is_some(),
-        "les règles NACM de test doivent être valides"
+        "the test NACM rules must be valid"
     );
     let Some((session_refusee, moteur_refuse)) = fixture_refused else {
         return;
@@ -113,7 +107,7 @@ fn command_alarm_ack() {
     let denial = CommandsJ7::execute(
         CommandJ7::AlarmAcknowledge {
             key: "alarme-bleu-204".to_owned(),
-            reason: "raison de test".to_owned(),
+            reason: "test reason".to_owned(),
         },
         &forbidden_context,
     );
@@ -126,10 +120,7 @@ fn command_alarm_ack() {
 #[test]
 fn command_audit_history() {
     let fixture = context(DecisionNacm::Permitted);
-    assert!(
-        fixture.is_some(),
-        "les règles NACM de test doivent être valides"
-    );
+    assert!(fixture.is_some(), "the test NACM rules must be valid");
     let Some((session, engine)) = fixture else {
         return;
     };
@@ -151,12 +142,12 @@ fn command_audit_history() {
     let outcome = CommandsJ7::execute(command, &context);
     assert!(
         outcome.is_ok(),
-        "l'historique autorisé et borné doit être rendu"
+        "the bounded allowed history must be rendered"
     );
     if let Ok(output) = outcome {
         assert!(
             !output.text.is_empty(),
-            "la page d'audit doit contenir ses résultats"
+            "the audit page must contain its results"
         );
     }
 }
@@ -167,10 +158,7 @@ fn command_audit_history() {
 #[test]
 fn command_wave_pause_resume() {
     let fixture = context(DecisionNacm::Permitted);
-    assert!(
-        fixture.is_some(),
-        "les règles NACM de test doivent être valides"
-    );
+    assert!(fixture.is_some(), "the test NACM rules must be valid");
     let Some((session, engine)) = fixture else {
         return;
     };
@@ -181,10 +169,7 @@ fn command_wave_pause_resume() {
         },
         &context,
     );
-    assert!(
-        pause.is_ok(),
-        "la mise en pause autorisée doit rendre le nouvel état"
-    );
+    assert!(pause.is_ok(), "the allowed pause must return the new state");
 
     let resumption = CommandsJ7::execute(
         CommandJ7::WaveResume {
@@ -194,12 +179,12 @@ fn command_wave_pause_resume() {
     );
     assert!(
         resumption.is_ok(),
-        "la reprise autorisée doit rendre le nouvel état"
+        "the allowed resume must return the new state"
     );
     if let (Ok(pause), Ok(resumption)) = (pause, resumption) {
         assert_ne!(
             pause.text, resumption.text,
-            "les états après pause et reprise diffèrent"
+            "the states after pause and resume differ"
         );
     }
 
@@ -211,7 +196,7 @@ fn command_wave_pause_resume() {
     );
     assert!(
         rules.is_ok(),
-        "l'évaluation hors ligne des règles doit être disponible"
+        "the offline rule evaluation must be available"
     );
 }
 
@@ -223,10 +208,7 @@ fn command_wave_pause_resume() {
 #[test]
 fn command_proposal_approve() {
     let fixture = context(DecisionNacm::Permitted);
-    assert!(
-        fixture.is_some(),
-        "les règles NACM de test doivent être valides"
-    );
+    assert!(fixture.is_some(), "the test NACM rules must be valid");
     let Some((session, engine)) = fixture else {
         return;
     };
@@ -239,12 +221,12 @@ fn command_proposal_approve() {
     );
     assert!(
         outcome.is_ok(),
-        "l'approbation autorisée par un tiers doit réussir"
+        "approval allowed by a third party must succeed"
     );
     if let Ok(output) = outcome {
         assert!(
             !output.text.is_empty(),
-            "la réponse doit confirmer l'approbation"
+            "the response must confirm the approval"
         );
     }
 }
@@ -284,7 +266,7 @@ fn command_nacm_denied() {
         },
         None,
     );
-    assert!(engine.is_ok(), "la règle ciblée doit être valide");
+    assert!(engine.is_ok(), "the targeted rule must be valid");
     let Ok(engine) = engine else {
         return;
     };
@@ -293,6 +275,6 @@ fn command_nacm_denied() {
 
     assert_eq!(outcome, Err(CommandErrorJ7::AccessDenied));
     if let Err(error) = outcome {
-        assert_eq!(error.to_string(), "accès refusé");
+        assert_eq!(error.to_string(), "access denied");
     }
 }

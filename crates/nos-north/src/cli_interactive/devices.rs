@@ -274,9 +274,8 @@ pub fn render_list(rows: &[DeviceSummary]) -> String {
 }
 
 fn id(text: &str) -> Result<DeviceId, String> {
-    DeviceId::new(text).map_err(|_| {
-        "nom d'équipement invalide (lettres, chiffres, « . », « _ » et « - » seulement)".to_owned()
-    })
+    DeviceId::new(text)
+        .map_err(|_| "invalid device name (letters, digits, '.', '_' and '-' only)".to_owned())
 }
 
 /// Parses a line. `None`: not a device management line. `Some(Err(message))`:
@@ -335,7 +334,7 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
         "port" => match args {
             [value] => match value.parse::<u16>() {
                 Ok(p) if p != 0 => field(DeviceField::Port(p)),
-                _ => Err("port invalide (1 à 65535)".to_owned()),
+                _ => Err("invalid port (1 to 65535)".to_owned()),
             },
             _ => Err(usage("devices device <nom> port <1-65535>")),
         },
@@ -350,7 +349,7 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
                 field(DeviceField::Credentials((*u).to_owned(), (*p).to_owned()))
             }
             [_, _] => Err(
-                "identifiants : un nom de variable d'environnement est attendu (lettres, chiffres et « _ ») ; jamais le secret lui-même"
+                "credentials: an environment variable name is expected (letters, digits and '_'); never the secret itself"
                     .to_owned(),
             ),
             _ => Err(usage(
@@ -369,7 +368,7 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
                 name: (*name).to_owned(),
             }),
             [_] => Err(
-                "nom de profil invalide (minuscules, chiffres et « - », 63 caractères au plus, commence par une lettre minuscule ou un chiffre)"
+                "invalid profile name (lowercase letters, digits and '-', 63 characters max, starts with a lowercase letter or a digit)"
                     .to_owned(),
             ),
             _ => Err(usage("devices device <nom> generate-profile <nom-profil>")),
@@ -514,7 +513,7 @@ mod tests {
         let Some(proposals) =
             completer_equipements("devices device sr", ModeCli::Operational, &names, false)
         else {
-            panic!("famille d'équipement reconnue");
+            panic!("equipment family recognized");
         };
         assert_eq!(proposals[0].text, "sros1");
         let Some(proposals) = completer_equipements(
@@ -523,7 +522,7 @@ mod tests {
             &names,
             false,
         ) else {
-            panic!("famille d'équipement reconnue");
+            panic!("equipment family recognized");
         };
         let texts = proposals
             .iter()

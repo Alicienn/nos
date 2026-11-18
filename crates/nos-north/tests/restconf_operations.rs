@@ -145,9 +145,9 @@ module ex-dev {
         for t in texts {
             c = c
                 .add_module_text(t, FormatSource::Yang)
-                .expect("module YANG du banc valide");
+                .expect("valid bench YANG module");
         }
-        Arc::new(c.compile().expect("contexte YANG du banc"))
+        Arc::new(c.compile().expect("bench YANG context"))
     }
 
     // ------------------------------------------------------------------ the test core
@@ -174,7 +174,7 @@ module ex-dev {
 
     fn not_expected<T: Send + 'static>() -> FutureCore<'static, T> {
         ready(Err(NorthError::Usage {
-            message: "appel non prévu par ces tests".to_owned(),
+            message: "call not expected by these tests".to_owned(),
         }))
     }
 
@@ -386,10 +386,11 @@ module ex-dev {
                 "/ex-ops:calculer" => {
                     self.output(&entry, r#"{"ex-ops:output":{"resultat":42,"texte":"ok"}}"#)
                 }
-                "/ex-ops:echouer" => {
-                    Err(protocol_error(ErrorLabel::OperationFailed, "panne simulée"))
-                }
-                "/ex-ops:occuper" => Err(protocol_error(ErrorLabel::InUse, "ressource occupée")),
+                "/ex-ops:echouer" => Err(protocol_error(
+                    ErrorLabel::OperationFailed,
+                    "simulated failure",
+                )),
+                "/ex-ops:occuper" => Err(protocol_error(ErrorLabel::InUse, "resource busy")),
                 "/ncs:devices/device[name='sim1']/sync-from" => {
                     if let Ok(mut g) = self.copy_sim1.lock() {
                         *g = Some(SIMULATED_HOST_NAME.to_owned());
@@ -403,7 +404,7 @@ module ex-dev {
                 }
                 _ => Err(protocol_error(
                     ErrorLabel::InvalidValue,
-                    "ressource cible absente",
+                    "target resource absent",
                 )),
             };
             ready(r)
@@ -433,7 +434,7 @@ module ex-dev {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "non utilisé".to_owned(),
+                reason: "unused".to_owned(),
             })
         }
 
@@ -445,7 +446,7 @@ module ex-dev {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "non utilisé".to_owned(),
+                reason: "unused".to_owned(),
             })
         }
 
@@ -456,7 +457,7 @@ module ex-dev {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "non utilisé".to_owned(),
+                reason: "unused".to_owned(),
             })
         }
     }
@@ -542,7 +543,7 @@ module ex-dev {
     }
 
     fn path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin du banc valide")
+        DataPath::parse(text).expect("valid bench path")
     }
 
     // ------------------------------------------------------------------ O-01 to O-03
@@ -557,12 +558,12 @@ module ex-dev {
             &post_without_body("/restconf/operations/ex-ops:reset"),
         )
         .await;
-        assert_eq!(rep.status, 204, "RPC sans sortie : 204");
-        assert!(rep.body.is_empty(), "RPC sans sortie : aucun corps");
+        assert_eq!(rep.status, 204, "RPC without output: 204");
+        assert!(rep.body.is_empty(), "RPC without output: no body");
         let calls = b.core.calls();
-        assert_eq!(calls.len(), 1, "la RPC est exécutée une fois : {calls:?}");
+        assert_eq!(calls.len(), 1, "the RPC is executed once: {calls:?}");
         assert_eq!(calls[0].operation, "/ex-ops:reset");
-        assert_eq!(calls[0].device, None, "RPC du serveur : aucun équipement");
+        assert_eq!(calls[0].device, None, "Server RPC: no device");
     }
 
     // exigence: RFC8040-3.6.1-MUST-2
@@ -577,12 +578,9 @@ module ex-dev {
             ),
         )
         .await;
-        assert_eq!(rep.status, 400, "RPC sans entrée avec un corps : 400");
-        assert!(error_of(&rep).is_some(), "corps d'erreur RESTCONF attendu");
-        assert!(
-            b.core.calls().is_empty(),
-            "la RPC ne doit pas être exécutée"
-        );
+        assert_eq!(rep.status, 400, "RPC without input with a body: 400");
+        assert!(error_of(&rep).is_some(), "expected RESTCONF error body");
+        assert!(b.core.calls().is_empty(), "the RPC must not be executed");
     }
 
     // exigence: RFC8040-3.6.1-MUST-1
@@ -594,13 +592,10 @@ module ex-dev {
             &post_without_body("/restconf/operations/ex-ops:calculer"),
         )
         .await;
-        assert_eq!(rep.status, 400, "entrée obligatoire absente : 400");
-        let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
+        assert_eq!(rep.status, 400, "mandatory entry missing: 400");
+        let (_, tag) = error_of(&rep).expect("RESTCONF error body");
         assert_eq!(tag, "missing-element");
-        assert!(
-            b.core.calls().is_empty(),
-            "la RPC ne doit pas être exécutée"
-        );
+        assert!(b.core.calls().is_empty(), "the RPC must not be executed");
 
         // A body present but without the mandatory leaf: same refusal.
         let rep = operations::process(
@@ -629,14 +624,14 @@ module ex-dev {
             &post_json("/restconf/operations/ex-ops:calculer", body),
         )
         .await;
-        assert_eq!(rep.status, 200, "RPC avec sortie : 200 (pas 204)");
+        assert_eq!(rep.status, 200, "RPC with output: 200 (not 204)");
         assert!(
             in_header(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_JSON)),
-            "type de contenu JSON : {:?}",
+            "JSON content type: {:?}",
             in_header(&rep, "Content-Type")
         );
         let v = json(&rep);
-        let output = v.get("ex-ops:output").expect("membre ex-ops:output");
+        let output = v.get("ex-ops:output").expect("member ex-ops:output");
         assert_eq!(output.get("resultat"), Some(&Value::from(42)));
         assert_eq!(output.get("texte"), Some(&Value::from("ok")));
 
@@ -651,13 +646,13 @@ module ex-dev {
         assert_eq!(rep.status, 200);
         assert!(
             in_header(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_XML)),
-            "type de contenu XML : {:?}",
+            "XML content type: {:?}",
             in_header(&rep, "Content-Type")
         );
         let text = String::from_utf8_lossy(&rep.body).into_owned();
         assert!(
             text.contains("<output xmlns=\"urn:nos:test:ex-ops\""),
-            "élément output dans l'espace de noms du module : {text}"
+            "output element in module namespace: {text}"
         );
         assert!(text.contains("<resultat>42</resultat>"), "{text}");
         assert!(text.contains("<texte>ok</texte>"), "{text}");
@@ -686,11 +681,11 @@ module ex-dev {
         )
         .await;
         assert_eq!(rep.status, 400);
-        let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
+        let (_, tag) = error_of(&rep).expect("RESTCONF error body");
         assert_eq!(tag, "unknown-element");
         assert!(
             b.core.calls().is_empty(),
-            "entrée refusée : rien n'est exécuté"
+            "entry rejected: nothing is executed"
         );
     }
 
@@ -708,7 +703,7 @@ module ex-dev {
         assert_eq!(rep.status, 500, "operation-failed : 500");
         assert!(
             in_header(&rep, "Content-Type").is_some_and(|t| t.starts_with(JSON_JSON)),
-            "type de contenu de l'erreur : {:?}",
+            "error content type: {:?}",
             in_header(&rep, "Content-Type")
         );
         let (error_type, tag) = error_of(&rep).expect("corps ietf-restconf:errors");
@@ -717,8 +712,8 @@ module ex-dev {
         let message = json(&rep)["ietf-restconf:errors"]["error"][0]["error-message"].clone();
         assert_eq!(
             message,
-            Value::from("panne simulée"),
-            "le message du cœur est conservé"
+            Value::from("simulated failure"),
+            "the core's message is kept"
         );
 
         // A different `error-tag` gives a different status: the table is that of `status_http`.
@@ -761,12 +756,12 @@ module ex-dev {
             r#"{"ex-ops:input":{"delai":5}}"#,
         );
         let rep = operations::execute_action(&b.context, &request, &target_a).await;
-        assert_eq!(rep.status, 204, "action sans sortie : 204");
+        assert_eq!(rep.status, 204, "action with no output: 204");
         assert!(rep.body.is_empty());
         let calls = b.core.calls();
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert_eq!(calls[0].operation, "/ex-ops:top/item[nom='a']/redemarrer");
-        assert_eq!(calls[0].nodes, 1, "l'entrée `delai` est transmise");
+        assert_eq!(calls[0].nodes, 1, "the `delai` entry is passed");
 
         // Another entry: the action is executed on that one, not on the previous one.
         let target_c = NorthboundTarget::Server(path("/ex-ops:top/item[nom='c']/redemarrer"));
@@ -797,15 +792,15 @@ module ex-dev {
             r#"{"ex-ops:input":{"delai":5}}"#,
         );
         let rep = operations::execute_action(&b.context, &request, &target).await;
-        assert_eq!(rep.status, 404, "entrée de liste absente : 404");
-        let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
+        assert_eq!(rep.status, 404, "list entry missing: 404");
+        let (_, tag) = error_of(&rep).expect("RESTCONF error body");
         assert_eq!(tag, "invalid-value");
         assert!(
             b.core
                 .calls()
                 .iter()
                 .all(|a| !a.operation.contains("[nom='a']") && !a.operation.contains("[nom='c']")),
-            "aucune action ne doit toucher une entrée existante"
+            "no action must touch an existing entry"
         );
     }
 
@@ -820,13 +815,13 @@ module ex-dev {
             "/restconf/operations/zz-inconnu:reset",
         ] {
             let rep = operations::process(&b.context, &post_without_body(uri)).await;
-            assert_eq!(rep.status, 404, "{uri} : RPC inconnue");
-            let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
+            assert_eq!(rep.status, 404, "{uri} : unknown RPC");
+            let (_, tag) = error_of(&rep).expect("RESTCONF error body");
             assert_eq!(tag, "invalid-value", "{uri}");
         }
         assert!(
             b.core.calls().is_empty(),
-            "une RPC inconnue n'atteint pas le cœur"
+            "an unknown RPC does not reach the core"
         );
     }
 
@@ -847,7 +842,7 @@ module ex-dev {
         let operations = v
             .get("ietf-restconf:operations")
             .and_then(Value::as_object)
-            .expect("objet ietf-restconf:operations");
+            .expect("object ietf-restconf:operations");
         for rpc in [
             "ex-ops:reset",
             "ex-ops:calculer",
@@ -856,7 +851,7 @@ module ex-dev {
         ] {
             assert!(
                 operations.contains_key(rpc),
-                "RPC {rpc} absente de /operations : {operations:?}"
+                "RPC {rpc} missing from /operations: {operations:?}"
             );
         }
         // Actions are not top-level operations (RFC 8040 §3.3.2).
@@ -864,9 +859,9 @@ module ex-dev {
             operations
                 .keys()
                 .all(|k| !k.ends_with("redemarrer") && !k.ends_with("sync-from")),
-            "une action ne figure pas sous /operations : {operations:?}"
+            "an action does not appear under /operations: {operations:?}"
         );
-        assert!(b.core.calls().is_empty(), "lister n'exécute rien");
+        assert!(b.core.calls().is_empty(), "list runs nothing");
     }
 
     // exigence: BRIEF-TEST-1
@@ -881,10 +876,10 @@ module ex-dev {
                 br#"{"ex-ops:input":{}}"#,
             );
             let rep = operations::process(&b.context, &request).await;
-            assert_eq!(rep.status, 405, "{method:?} sur une opération : 405");
+            assert_eq!(rep.status, 405, "{method:?} on an operation: 405");
             assert!(
                 in_header(&rep, "Allow").is_some_and(|a| a.contains("POST")),
-                "{method:?} : l'en-tête Allow annonce POST : {:?}",
+                "{method:?} : the Allow header advertises POST: {:?}",
                 in_header(&rep, "Allow")
             );
             assert_eq!(
@@ -895,7 +890,7 @@ module ex-dev {
         }
         assert!(
             b.core.calls().is_empty(),
-            "méthode refusée : rien n'est exécuté"
+            "method rejected: nothing is executed"
         );
     }
 
@@ -911,18 +906,18 @@ module ex-dev {
 
         // Before: the recorded copy of the device does not exist.
         let prior = data::process(&b.context, &reading).await;
-        assert_eq!(prior.status, 404, "copie absente avant sync-from");
+        assert_eq!(prior.status, 404, "copy absent before sync-from");
 
         // `sync-from`: the action of the model `ncs` runs on the server (device `None`).
         let target = NorthboundTarget::Server(path("/ncs:devices/device[name='sim1']/sync-from"));
         let request = post_without_body("/restconf/data/ncs:devices/device=sim1/sync-from");
         let rep = operations::execute_action(&b.context, &request, &target).await;
-        assert_eq!(rep.status, 200, "sync-from rend une sortie : 200");
+        assert_eq!(rep.status, 200, "sync-from returns an output: 200");
         let v = json(&rep);
         assert_eq!(
             v["ncs:output"]["result"],
             Value::from(true),
-            "résultat `true` : {v}"
+            "result `true`: {v}"
         );
         let calls = b.core.calls();
         assert_eq!(calls.len(), 1, "{calls:?}");
@@ -934,7 +929,7 @@ module ex-dev {
 
         // After: a re-read by GET shows the updated copy.
         let after = data::process(&b.context, &reading).await;
-        assert_eq!(after.status, 200, "copie présente après sync-from");
+        assert_eq!(after.status, 200, "copy present after sync-from");
         let text = String::from_utf8_lossy(&after.body).into_owned();
         assert!(text.contains(SIMULATED_HOST_NAME), "{text}");
     }
@@ -950,11 +945,8 @@ module ex-dev {
             &post_without_body("/restconf/operations/ex-ops:reset?depth=1"),
         )
         .await;
-        assert_eq!(
-            rep.status, 400,
-            "paramètre de requête sur une opération : 400"
-        );
-        let (_, tag) = error_of(&rep).expect("corps d'erreur RESTCONF");
+        assert_eq!(rep.status, 400, "query parameter on an operation: 400");
+        let (_, tag) = error_of(&rep).expect("RESTCONF error body");
         assert_eq!(tag, "invalid-value");
 
         // Same refusal with a valid entry: the operation is not executed.
@@ -973,7 +965,7 @@ module ex-dev {
         );
         assert!(
             b.core.calls().is_empty(),
-            "l'opération ne doit pas être exécutée"
+            "the operation must not be executed"
         );
     }
 
@@ -1013,12 +1005,12 @@ module ex-dev {
             let rep = rt.block_on(operations::process(&b.context, &request));
             prop_assert!(
                 rep.status == 200 || rep.status == 400,
-                "statut {} pour le corps {:?}",
+                "status {} for body {:?}",
                 rep.status,
                 String::from_utf8_lossy(&body)
             );
             if rep.status == 400 {
-                prop_assert!(error_of(&rep).is_some(), "un 400 porte un corps d'erreur RESTCONF");
+                prop_assert!(error_of(&rep).is_some(), "a 400 carries a RESTCONF error body");
             }
         }
     }

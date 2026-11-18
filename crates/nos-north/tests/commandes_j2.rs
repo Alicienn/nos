@@ -176,11 +176,11 @@ mod tests {
     }
 
     fn id(name: &str) -> DeviceId {
-        DeviceId::new(name).expect("identifiant d'équipement valide")
+        DeviceId::new(name).expect("valid equipment identifier")
     }
 
     fn path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin valide")
+        DataPath::parse(text).expect("valid path")
     }
 
     /// Test instant: `seconds` after `T0`, written in ISO 8601 with `Z`.
@@ -330,7 +330,7 @@ defaults_mode: explicit
                     return ((*name).to_owned(), v);
                 }
             }
-            panic!("aucune variable d'environnement parmi {candidates:?}");
+            panic!("no environment variable among {candidates:?}");
         };
         (
             choose(&["USER", "LOGNAME", "USERNAME"]),
@@ -390,7 +390,7 @@ defaults_mode: explicit
             schema.ok_or_else(|| {
                 TxnError::Device(Box::new(DeviceError::IncompatibleProfile {
                     device: device.id.clone(),
-                    reason: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+                    reason: "models not loaded: run sync-from or charger-modeles".to_owned(),
                 }))
             })
         }
@@ -505,12 +505,12 @@ defaults_mode: explicit
 
         /// Writes, into the copy of `id`, another client's change (new description).
         fn write_concurrent(&self, id: &DeviceId, description: &str) {
-            let schema = self.schema_load().expect("modèles chargés");
+            let schema = self.schema_load().expect("models loaded");
             let prior = self
                 .store
                 .read_config(id, &schema)
-                .expect("lecture de la copie")
-                .expect("copie présente");
+                .expect("reading the copy")
+                .expect("copy present");
             let mut after = prior.tree.clone();
             after
                 .define_text(&path(DESC_ETH0), description)
@@ -519,7 +519,7 @@ defaults_mode: explicit
             self.store
                 .validate_commit(NewCommit {
                     author: "autre".to_owned(),
-                    message: "changement concurrent".to_owned(),
+                    message: "concurrent change".to_owned(),
                     timestamp: self.now(),
                     changes: vec![DeviceChange::Config {
                         device: id.clone(),
@@ -532,7 +532,7 @@ defaults_mode: explicit
 
         /// Writes a start marker commit (J2 format): an open transaction, with no change.
         fn mark_start_j2(&self, id: &DeviceId, n: u64) {
-            let schema = self.schema_load().expect("modèles chargés");
+            let schema = self.schema_load().expect("models loaded");
             let base = self
                 .store
                 .read_config(id, &schema)
@@ -626,7 +626,7 @@ defaults_mode: explicit
             self.schema_load().ok_or_else(|| {
                 ee(DeviceError::IncompatibleProfile {
                     device: id.clone(),
-                    reason: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+                    reason: "models not loaded: run sync-from or charger-modeles".to_owned(),
                 })
             })
         }
@@ -743,7 +743,7 @@ defaults_mode: explicit
             number_value: CommitNumber,
         ) -> Result<Option<DetailCommit>, NorthError> {
             let schema = self.schema_load().ok_or_else(|| NorthError::Usage {
-                message: "modèles non chargés".to_owned(),
+                message: "models not loaded".to_owned(),
             })?;
             self.store.detail_commit(number_value, &schema).map_err(es)
         }
@@ -783,7 +783,7 @@ defaults_mode: explicit
                 .ok()
                 .and_then(|mut m| m.remove(&plan.id));
             let (transaction, confirmed, persist) = entry.ok_or_else(|| NorthError::Usage {
-                message: "plan inconnu du moteur de test".to_owned(),
+                message: "plan unknown to the test engine".to_owned(),
             })?;
             let concurrent = self.concurrent.lock().ok().and_then(|mut g| g.take());
             if let Some((device, description)) = concurrent {
@@ -880,7 +880,7 @@ defaults_mode: explicit
             };
             let number_value = self.modify_device(id, modification, author).await?;
             number_value.ok_or_else(|| NorthError::Usage {
-                message: "identifiants inchangés".to_owned(),
+                message: "identifiers unchanged".to_owned(),
             })
         }
 
@@ -915,7 +915,7 @@ defaults_mode: explicit
         ) -> Result<Vec<LinePath>, NorthError> {
             let (Some(device), Some(path)) = (&filter.device, &filter.path) else {
                 return Err(NorthError::Usage {
-                    message: "--path exige --device".to_owned(),
+                    message: "--path requires --device".to_owned(),
                 });
             };
             let schema = self.models(device).await?;
@@ -964,13 +964,13 @@ defaults_mode: explicit
             };
             // All testbed devices share a single schema.
             let schema = self.schema_load().ok_or_else(|| NorthError::Usage {
-                message: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+                message: "models not loaded: run sync-from or charger-modeles".to_owned(),
             })?;
             let preparation = match self.store.prepare_return(target, &scope, &schema) {
                 Ok(p) => p,
                 Err(StorageError::UnknownCommit { .. }) => {
                     return Err(NorthError::Usage {
-                        message: format!("version {target} inconnue"),
+                        message: format!("unknown version {target}"),
                     });
                 }
                 Err(e) => return Err(es(e)),
@@ -989,12 +989,7 @@ defaults_mode: explicit
                 ignored_fields: preparation
                     .ignored_fields
                     .into_iter()
-                    .map(|i| {
-                        (
-                            i.device,
-                            format!("pas de configuration à la version {target}"),
-                        )
-                    })
+                    .map(|i| (i.device, format!("no configuration at version {target}")))
                     .collect(),
             })
         }
@@ -1064,7 +1059,7 @@ defaults_mode: explicit
         /// J2 simulators for the given names; no device is declared yet.
         async fn start(names: &[&str]) -> Bench {
             let ((nom_u, val_u), (nom_p, val_p)) = two_variables();
-            let host_key = Arc::new(SharedHostKey::generate().expect("clé d'hôte"));
+            let host_key = Arc::new(SharedHostKey::generate().expect("host key"));
             let mut sims = BTreeMap::new();
             for name in names {
                 let sim = start_sim(name, &host_key, &val_u, &val_p, Vec::new()).await;
@@ -1117,14 +1112,14 @@ defaults_mode: explicit
                     &self.variable_password,
                 ])
                 .await;
-            assert_eq!(s.code, ExitCode::Success, "ajouter {name} : {}", s.err);
+            assert_eq!(s.code, ExitCode::Success, "add {name}: {}", s.err);
             let s = self.launch(&["device", name, "sync-from"]).await;
             assert_eq!(s.code, ExitCode::Success, "sync-from {name} : {}", s.err);
-            count_after(&s.out, "version ").expect("version de la synchronisation")
+            count_after(&s.out, "version ").expect("synchronization version")
         }
 
         fn sim(&self, name: &str) -> &SimulatorHandle {
-            self.sims.get(name).expect("simulateur du banc")
+            self.sims.get(name).expect("bench simulator")
         }
 
         async fn launch(&self, l: &[&str]) -> Output {
@@ -1157,7 +1152,7 @@ defaults_mode: explicit
             self.engine
                 .store
                 .last_commit()
-                .expect("dernier commit")
+                .expect("last commit")
                 .map_or(0, |n| n.0)
         }
 
@@ -1207,8 +1202,8 @@ defaults_mode: explicit
                     .engine
                     .read_config(&identifier, None)
                     .await
-                    .expect("lecture de la copie")
-                    .expect("copie présente");
+                    .expect("reading the copy")
+                    .expect("copy present");
                 desired
                     .define_text(&path(DESC_ETH0), description)
                     .expect("valeur");
@@ -1217,7 +1212,7 @@ defaults_mode: explicit
             self.engine
                 .schedule_transaction(targets, None, None)
                 .await
-                .expect("plan de référence")
+                .expect("reference plan")
         }
 
         /// Points `name` at a new simulator (same key, same credentials) that has the faults
@@ -1235,7 +1230,7 @@ defaults_mode: explicit
             let s = self
                 .launch(&["device", name, "modify", "--port", &port])
                 .await;
-            assert_eq!(s.code, ExitCode::Success, "modifier {name} : {}", s.err);
+            assert_eq!(s.code, ExitCode::Success, "modify {name}: {}", s.err);
             self.sims.insert(name.to_owned(), sim);
         }
     }
@@ -1264,7 +1259,7 @@ defaults_mode: explicit
         env: &[(&str, &str)],
         without: &[&str],
     ) -> std::process::Output {
-        let exe = std::env::current_exe().expect("chemin du binaire de test");
+        let exe = std::env::current_exe().expect("test binary path");
         let mut command = std::process::Command::new(exe);
         command
             .arg(format!("tests::{test}"))
@@ -1276,7 +1271,7 @@ defaults_mode: explicit
         for name in without {
             command.env_remove(name);
         }
-        command.output().expect("lancement du processus enfant")
+        command.output().expect("starting the child process")
     }
 
     fn child_text(output: &std::process::Output) -> String {
@@ -1327,17 +1322,12 @@ defaults_mode: explicit
             ]),
         )
         .await;
-        assert_eq!(
-            addition.code,
-            ExitCode::Success,
-            "ajouter : {}",
-            addition.err
-        );
+        assert_eq!(addition.code, ExitCode::Success, "add: {}", addition.err);
         let user = std::env::var("NOS_J2_V_U").unwrap_or_default();
         let password = std::env::var("NOS_J2_V_P").unwrap_or_default();
         let key = std::env::var(VAR_KEY).unwrap_or_default();
         let secrets = [user.as_str(), password.as_str(), key.as_str()];
-        let prior = engine.store.last_commit().expect("dernier commit");
+        let prior = engine.store.last_commit().expect("last commit");
         let s = launch_on(
             &engine,
             &a(&[
@@ -1355,9 +1345,9 @@ defaults_mode: explicit
         let history_view = launch_on(&engine, &a(&["history", "--device", "r1"])).await;
         let record = Inventory::on(&engine.store)
             .obtain(&id("r1"))
-            .expect("lecture de la fiche")
-            .expect("fiche présente");
-        let after = engine.store.last_commit().expect("dernier commit");
+            .expect("reading the record")
+            .expect("record present");
+        let after = engine.store.last_commit().expect("last commit");
         // No output, no error, and no `Debug` or byte of the record contains a secret.
         for (name, text) in [
             ("sortie", &s.out),
@@ -1368,56 +1358,56 @@ defaults_mode: explicit
         ] {
             assert!(
                 !contains_one_secret(text, &secrets),
-                "un secret apparaît dans : {name}"
+                "a secret appears in: {name}"
             );
         }
         let bytes = encode_record(&record);
         for secret in secrets {
             assert!(
                 !contains_bytes(&bytes, secret.as_bytes()),
-                "un secret est dans les octets de la fiche"
+                "a secret is in the bytes of the record"
             );
         }
         match mode {
             "ok" => {
-                assert_eq!(s.code, ExitCode::Success, "identifiants : {}", s.err);
-                assert_eq!(s.out, "r1 : identifiants enregistrés (chiffrés)\n");
-                assert!(s.err.is_empty(), "erreur : {}", s.err);
+                assert_eq!(s.code, ExitCode::Success, "credentials: {}", s.err);
+                assert_eq!(s.out, "r1: credentials stored (encrypted)\n");
+                assert!(s.err.is_empty(), "error: {}", s.err);
                 assert!(
                     matches!(record.identifiers, CredentialsSource::Digits(_)),
-                    "la fiche doit porter des identifiants chiffrés"
+                    "the record must carry encrypted identifiers"
                 );
-                assert_ne!(prior, after, "un commit d'inventaire était attendu");
+                assert_ne!(prior, after, "an inventory commit was expected");
             }
             "sans_cle" => {
-                assert_eq!(s.code, ExitCode::Device, "erreur : {}", s.err);
+                assert_eq!(s.code, ExitCode::Device, "error: {}", s.err);
                 assert!(
                     s.err.contains(VAR_KEY),
-                    "la variable de la clé n'est pas nommée : {}",
+                    "the key variable is not named: {}",
                     s.err
                 );
                 assert!(s.out.is_empty());
-                assert_eq!(prior, after, "rien ne devait être écrit");
+                assert_eq!(prior, after, "nothing should be written");
                 assert!(matches!(
                     record.identifiers,
                     CredentialsSource::Environment { .. }
                 ));
             }
             "sans_variable" => {
-                assert_eq!(s.code, ExitCode::Device, "erreur : {}", s.err);
+                assert_eq!(s.code, ExitCode::Device, "error: {}", s.err);
                 assert!(
                     s.err.contains("NOS_J2_V_P"),
-                    "la variable absente n'est pas nommée : {}",
+                    "the absent variable is not named: {}",
                     s.err
                 );
                 assert!(s.out.is_empty());
-                assert_eq!(prior, after, "rien ne devait être écrit");
+                assert_eq!(prior, after, "nothing should be written");
                 assert!(matches!(
                     record.identifiers,
                     CredentialsSource::Environment { .. }
                 ));
             }
-            other => panic!("mode d'enfant inconnu : {other}"),
+            other => panic!("unknown child mode: {other}"),
         }
     }
 
@@ -1446,12 +1436,7 @@ defaults_mode: explicit
             ]),
         )
         .await;
-        assert_eq!(
-            addition.code,
-            ExitCode::Success,
-            "ajouter : {}",
-            addition.err
-        );
+        assert_eq!(addition.code, ExitCode::Success, "add: {}", addition.err);
         let prior = launch_on(&engine, &a(&["devices"])).await;
         let ident = launch_on(
             &engine,
@@ -1466,12 +1451,7 @@ defaults_mode: explicit
             ]),
         )
         .await;
-        assert_eq!(
-            ident.code,
-            ExitCode::Success,
-            "identifiants : {}",
-            ident.err
-        );
+        assert_eq!(ident.code, ExitCode::Success, "credentials: {}", ident.err);
         let after = launch_on(&engine, &a(&["devices"])).await;
         let line = format!("r1  127.0.0.1:2022  {PROFILE_NAME}\n");
         assert_eq!(prior.out, line);
@@ -1479,10 +1459,10 @@ defaults_mode: explicit
         let user = std::env::var("NOS_J2_V_U").unwrap_or_default();
         let password = std::env::var("NOS_J2_V_P").unwrap_or_default();
         for text in [&prior.out, &after.out, &prior.err, &after.err] {
-            assert!(!text.contains("NOS_J2_"), "un nom de variable est affiché");
+            assert!(!text.contains("NOS_J2_"), "a variable name is displayed");
             assert!(
                 !contains_one_secret(text, &[user.as_str(), password.as_str()]),
-                "une valeur d'identifiant est affichée"
+                "an identifier value is displayed"
             );
         }
     }
@@ -1525,7 +1505,7 @@ defaults_mode: explicit
     fn usage(res: Result<CommandJ2, NorthError>) -> String {
         match res {
             Err(NorthError::Usage { message }) => message,
-            other => panic!("ErreurNord::Usage attendue, obtenu {other:?}"),
+            other => panic!("Expected ErreurNord::Usage, got {other:?}"),
         }
     }
 
@@ -1557,7 +1537,7 @@ defaults_mode: explicit
                 confirmed,
                 persist,
             }) => {
-                assert_eq!(les_blocs.len(), 2, "un bloc par --device");
+                assert_eq!(les_blocs.len(), 2, "one block per --device");
                 assert_eq!(
                     les_blocs[0],
                     DeviceBlock {
@@ -1728,10 +1708,10 @@ defaults_mode: explicit
         ];
         for (args, fragments) in case {
             let message = usage(parse_arguments_j2(&args));
-            assert!(!message.is_empty(), "message vide pour {args:?}");
+            assert!(!message.is_empty(), "empty message for {args:?}");
             assert!(
                 fragments.is_empty() || fragments.iter().any(|f| message.contains(f)),
-                "le message « {message} » ne nomme pas l'argument fautif de {args:?}"
+                "the message '{message}' does not name the faulty argument of {args:?}"
             );
         }
         // The global J2 options: integer >= 1, given only once; `--timeout-lock 0` accepted.
@@ -1751,10 +1731,7 @@ defaults_mode: explicit
         ] {
             match separate_globals_j2(&args) {
                 Err(NorthError::Usage { message }) => assert!(message.contains("--")),
-                other => panic!(
-                    "Usage attendue pour {args:?}, obtenu {:?}",
-                    other.map(|_| ())
-                ),
+                other => panic!("Usage expected for {args:?}, got {:?}", other.map(|_| ())),
             }
         }
         let args = a(&[
@@ -1777,7 +1754,7 @@ defaults_mode: explicit
                 assert_eq!(globals.file_metrics, Some(PathBuf::from("m.txt")));
                 assert_eq!(remains, &a(&["transaction", "state"])[..]);
             }
-            Err(e) => panic!("options globales valides refusées : {e}"),
+            Err(e) => panic!("valid global options rejected: {e}"),
         }
     }
 
@@ -1802,9 +1779,9 @@ defaults_mode: explicit
             match parse_instant(bad) {
                 Err(NorthError::Usage { message }) => assert!(
                     message.contains("AAAA-MM-JJThh:mm:ss"),
-                    "le message ne cite pas la forme attendue : {message}"
+                    "the message does not cite the expected form: {message}"
                 ),
-                other => panic!("Usage attendue pour « {bad} », obtenu {other:?}"),
+                other => panic!("Usage expected for '{bad}', got {other:?}"),
             }
         }
         // The same rules via arguments: bounds of `history_log`, instant of `show-config`.
@@ -1820,7 +1797,7 @@ defaults_mode: explicit
                 assert_eq!(filter.since, Some(t));
                 assert_eq!(filter.until, Some(Timestamp(T0 + 250)));
             }
-            other => panic!("historique : {other:?}"),
+            other => panic!("history: {other:?}"),
         }
         let message = usage(parse_arguments_j2(&a(&[
             "history",
@@ -1865,19 +1842,16 @@ defaults_mode: explicit
         for args in bad_items {
             match parse_arguments_j2(&args) {
                 Err(e @ NorthError::Usage { .. }) => {
-                    assert!(!e.to_string().contains(&secret), "valeur recopiée : {e}");
-                    assert!(
-                        !format!("{e:?}").contains(&secret),
-                        "valeur recopiée dans Debug"
-                    );
+                    assert!(!e.to_string().contains(&secret), "value copied: {e}");
+                    assert!(!format!("{e:?}").contains(&secret), "value copied in Debug");
                 }
-                other => panic!("Usage attendue pour {args:?}, obtenu {other:?}"),
+                other => panic!("Usage expected for {args:?}, got {other:?}"),
             }
         }
         let globals = a(&["--prepare-timeout", &secret, "transaction", "state"]);
         match separate_globals_j2(&globals) {
-            Err(e) => assert!(!e.to_string().contains(&secret), "valeur recopiée : {e}"),
-            Ok(_) => panic!("une valeur non numérique doit être refusée"),
+            Err(e) => assert!(!e.to_string().contains(&secret), "value copied: {e}"),
+            Ok(_) => panic!("a non-numeric value must be refused"),
         }
         // A valid command does not carry the values in its `Debug`.
         let ok = parse_arguments_j2(&cmd(
@@ -1886,11 +1860,8 @@ defaults_mode: explicit
             &["--message", &secret, "--author", &secret],
         ));
         match ok {
-            Ok(c) => assert!(
-                !format!("{c:?}").contains(&secret),
-                "Debug recopie une valeur"
-            ),
-            Err(e) => panic!("commande valide refusée : {e}"),
+            Ok(c) => assert!(!format!("{c:?}").contains(&secret), "Debug copies a value"),
+            Err(e) => panic!("valid command refused: {e}"),
         }
     }
 
@@ -1912,16 +1883,16 @@ defaults_mode: explicit
             "nos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]",
             "<bloc> := --device <id> <modification>...",
         ] {
-            assert!(text.contains(line), "ligne de grammaire absente : {line}");
+            assert!(text.contains(line), "grammar line missing: {line}");
         }
         // The J1 lines are always there; no option takes a secret.
         for line in help().lines().map(str::trim).filter(|l| !l.is_empty()) {
-            assert!(text.contains(line), "ligne de J1 absente : {line}");
+            assert!(text.contains(line), "J1 line missing: {line}");
         }
         for option in ["--password", "--password", "--secret", "--otlp"] {
             assert!(
                 !text.contains(option),
-                "option inattendue dans l'aide : {option}"
+                "unexpected option in help: {option}"
             );
         }
     }
@@ -2113,7 +2084,7 @@ defaults_mode: explicit
         for (args, expected) in case {
             match parse_arguments_j2(&a(&args)) {
                 Ok(obtained) => assert_eq!(obtained, expected, "arguments {args:?}"),
-                Err(e) => panic!("arguments {args:?} refusés : {e}"),
+                Err(e) => panic!("arguments {args:?} refused: {e}"),
             }
         }
         // A J1 command without J2 option is returned in `CommandJ2::J1`.
@@ -2122,7 +2093,7 @@ defaults_mode: explicit
             vec!["device", "r1", "sync-from"],
             vec!["history", "--device", "r1"],
         ] {
-            let j1 = parse_arguments(&a(&args)).expect("commande de J1 valide");
+            let j1 = parse_arguments(&a(&args)).expect("valid J1 command");
             assert_eq!(parse_arguments_j2(&a(&args)).ok(), Some(CommandJ2::J1(j1)));
         }
     }
@@ -2174,11 +2145,15 @@ defaults_mode: explicit
             .launch_v(cmd(&["transaction", "plan"], blocks(&modifications), &[]))
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert_eq!(s.out.lines().next(), Some("transaction : 2 équipement(s)"));
+        assert_eq!(s.out.lines().next(), Some("transaction: 2 device(s)"));
         let fingerprint = field(&s.out, "empreinte : ").unwrap_or_default();
-        assert!(is_hex64(&fingerprint), "empreinte : {fingerprint}");
+        assert!(is_hex64(&fingerprint), "fingerprint: {fingerprint}");
         assert_eq!(fingerprint, reference.fingerprint.to_string());
-        assert_eq!(s.out.lines().nth(2), Some(""), "ligne vide après l'en-tête");
+        assert_eq!(
+            s.out.lines().nth(2),
+            Some(""),
+            "empty line after the header"
+        );
         let (p1, p2) = (s.out.find("--- r1\n"), s.out.find("--- r2\n"));
         assert!(
             p1.is_some() && p2.is_some() && p1 < p2,
@@ -2189,8 +2164,8 @@ defaults_mode: explicit
         assert_eq!(s.out.trim_end(), reference.display().trim_end());
         assert!(s.out.contains("nouvelle-r1") && s.out.contains("nouvelle-r2"));
         // Nothing moved: no connection, no commit, no write message.
-        assert_eq!(bench.connections(), connections, "plan ne se connecte pas");
-        assert_eq!(bench.last(), prior, "plan n'écrit aucun commit");
+        assert_eq!(bench.connections(), connections, "plan does not connect");
+        assert_eq!(bench.last(), prior, "plan writes no commit");
         assert!(bench.writes_received().is_empty());
     }
 
@@ -2214,31 +2189,31 @@ defaults_mode: explicit
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         // The displayed plan is that of `plan`; it comes before the summary.
-        assert!(s.out.starts_with(plan.out.trim_end()), "sortie : {}", s.out);
+        assert!(s.out.starts_with(plan.out.trim_end()), "output: {}", s.out);
         let ident = id_of_output(&s.out);
-        assert_eq!(ident.len(), 16, "identifiant de transaction : {}", s.out);
+        assert_eq!(ident.len(), 16, "transaction identifier: {}", s.out);
         let version = applied_version(&s.out);
         assert!(version > prior, "version : {version}");
-        let line = format!("transaction {ident} : appliquée (version {version} ; 2 équipement(s))");
+        let line = format!("transaction {ident}: applied (version {version}; 2 device(s))");
         assert!(
             s.out.lines().any(|l| l == line),
-            "ligne attendue « {line} » : {}",
+            "expected line '{line}': {}",
             s.out
         );
         assert!(
-            s.out.lines().any(|l| l == "r1 : appliqué"),
-            "sortie : {}",
+            s.out.lines().any(|l| l == "r1: applied"),
+            "output: {}",
             s.out
         );
         assert!(
-            s.out.lines().any(|l| l == "r2 : appliqué"),
-            "sortie : {}",
+            s.out.lines().any(|l| l == "r2: applied"),
+            "output: {}",
             s.out
         );
         // The identifier is that of the final commit (last line of the message), its author and its
         // message are the requested ones.
         let log = bench.log();
-        let last = log.first().expect("un commit");
+        let last = log.first().expect("a commit");
         assert_eq!(last.number_value.0, version);
         assert_eq!(last.author, "alice");
         assert_eq!(last.message.lines().next(), Some("deploy 1"));
@@ -2251,7 +2226,7 @@ defaults_mode: explicit
         assert!(bench.running("r1").contains("nouvelle-r1"));
         assert!(bench.running("r2").contains("nouvelle-r2"));
         let r1 = bench.launch(&["device", "r1", "show-config"]).await;
-        assert!(r1.out.contains("nouvelle-r1"), "copie de r1 : {}", r1.out);
+        assert!(r1.out.contains("nouvelle-r1"), "copy of r1: {}", r1.out);
     }
 
     // exigence: NSO-TXN-DRYRUN-01
@@ -2269,12 +2244,12 @@ defaults_mode: explicit
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(
-            s.out.contains("aucun changement : rien n'a été envoyé"),
-            "sortie : {}",
+            s.out.contains("no change: nothing was sent"),
+            "output: {}",
             s.out
         );
-        assert_eq!(bench.connections(), connections, "aucune connexion");
-        assert_eq!(bench.last(), prior, "aucun commit, pas même un marqueur");
+        assert_eq!(bench.connections(), connections, "no connection");
+        assert_eq!(bench.last(), prior, "no commit, not even a marker");
         assert!(bench.writes_received().is_empty());
     }
 
@@ -2290,29 +2265,25 @@ defaults_mode: explicit
         assert_eq!(
             s.code,
             ExitCode::ValidationDenied,
-            "sortie : {} {}",
+            "output: {} {}",
             s.out,
             s.err
         );
-        assert!(s.err.starts_with("erreur : "), "erreur : {}", s.err);
-        assert!(
-            s.err.contains("r2"),
-            "l'équipement n'est pas nommé : {}",
-            s.err
-        );
+        assert!(s.err.starts_with("erreur : "), "error: {}", s.err);
+        assert!(s.err.contains("r2"), "the device is not named: {}", s.err);
         assert!(
             s.err.contains("interface[nom='eth0']/mtu"),
-            "le chemin n'est pas nommé : {}",
+            "the path is not named: {}",
             s.err
         );
         assert!(
-            s.err.contains("mtu trop petit") || s.err.contains(". >= 576"),
-            "la règle n'est pas nommée : {}",
+            s.err.contains("mtu too small") || s.err.contains(". >= 576"),
+            "the rule is not named: {}",
             s.err
         );
         assert!(!s.out.contains("appliquée"));
-        assert_eq!(bench.connections(), connections, "aucune connexion");
-        assert_eq!(bench.last(), prior, "aucun commit");
+        assert_eq!(bench.connections(), connections, "no connection");
+        assert_eq!(bench.last(), prior, "no commit");
         assert!(bench.writes_received().is_empty());
     }
 
@@ -2329,28 +2300,19 @@ defaults_mode: explicit
         let s = bench
             .launch_v(cmd(&["transaction", "apply"], blocks(&modifications), &[]))
             .await;
-        assert_eq!(
-            s.code,
-            ExitCode::ExpiredPlan,
-            "sortie : {} {}",
-            s.out,
-            s.err
-        );
-        assert!(s.err.starts_with("erreur : "), "erreur : {}", s.err);
+        assert_eq!(s.code, ExitCode::ExpiredPlan, "output: {} {}", s.out, s.err);
+        assert!(s.err.starts_with("erreur : "), "error: {}", s.err);
         assert!(
             s.err.contains("r1"),
-            "l'équipement en conflit n'est pas nommé : {}",
+            "the conflicting device is not named: {}",
             s.err
         );
         assert!(!s.out.contains("appliquée"));
         // Nothing was sent to the devices; the only extra commit is the other client's.
-        assert!(
-            bench.writes_received().is_empty(),
-            "rien ne devait être envoyé"
-        );
+        assert!(bench.writes_received().is_empty(), "nothing should be sent");
         assert!(
             bench.commits_success_after(prior).is_empty(),
-            "aucun commit de transaction"
+            "no transaction commit"
         );
         assert!(bench.running("r1").contains("ancienne-r1"));
     }
@@ -2375,27 +2337,27 @@ defaults_mode: explicit
         assert_eq!(
             s.code,
             ExitCode::UnknownEffect,
-            "sortie : {} {}",
+            "output: {} {}",
             s.out,
             s.err
         );
-        assert!(s.err.contains("erreur : "), "erreur : {}", s.err);
+        assert!(s.err.contains("erreur : "), "error: {}", s.err);
         assert!(
             s.err
                 .lines()
-                .any(|l| l == "r2 : à résoudre (lancer device r2 sync-from ou transaction resume)"),
-            "équipement à résoudre non listé : {}",
+                .any(|l| l == "r2: to be resolved (run device r2 sync-from or transaction resume)"),
+            "device to resolve not listed: {}",
             s.err
         );
         assert!(
-            !s.err.contains("r1 : à résoudre"),
-            "r1 est revenu à la copie : {}",
+            !s.err.contains("r1: to resolve"),
+            "r1 went back to the copy: {}",
             s.err
         );
         assert!(!s.out.contains("appliquée"));
         assert!(
             bench.commits_success_after(prior).is_empty(),
-            "aucun commit de config"
+            "no config commit"
         );
         // `r1` was brought back to the copy.
         assert!(bench.running("r1").contains("ancienne-r1"));
@@ -2429,29 +2391,20 @@ defaults_mode: explicit
                 &["--fingerprint", &fingerprint_other],
             ))
             .await;
-        assert_eq!(
-            s.code,
-            ExitCode::ExpiredPlan,
-            "sortie : {} {}",
-            s.out,
-            s.err
-        );
+        assert_eq!(s.code, ExitCode::ExpiredPlan, "output: {} {}", s.out, s.err);
         assert!(
             s.err.contains(&fingerprint_other),
-            "empreinte attendue absente : {}",
+            "expected fingerprint missing: {}",
             s.err
         );
         assert!(
             s.err.contains(&fingerprint_plan),
-            "empreinte calculée absente : {}",
+            "computed fingerprint missing: {}",
             s.err
         );
         assert!(!s.out.contains("appliquée"));
-        assert!(
-            bench.writes_received().is_empty(),
-            "rien ne devait être envoyé"
-        );
-        assert_eq!(bench.last(), prior, "aucun commit");
+        assert!(bench.writes_received().is_empty(), "nothing should be sent");
+        assert_eq!(bench.last(), prior, "no commit");
         // The correct fingerprint passes.
         let correct = bench
             .launch_v(cmd(
@@ -2477,26 +2430,26 @@ defaults_mode: explicit
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         let ident = id_of_output(&s.out);
-        assert_eq!(ident.len(), 16, "identifiant : {}", s.out);
+        assert_eq!(ident.len(), 16, "identifier: {}", s.out);
         let line = format!(
-            "transaction {ident} : en attente de confirmation jusqu'à 2023-11-14T22:14:50Z (jeton nos-{ident} ; 2 équipement(s))"
+            "transaction {ident}: waiting for confirmation until 2023-11-14T22:14:50Z (token nos-{ident}; 2 device(s))"
         );
         assert!(
             s.out.lines().any(|l| l == line),
-            "ligne attendue « {line} » : {}",
+            "expected line '{line}': {}",
             s.out
         );
         assert!(!s.out.contains("appliquée"));
         // No config commit; the devices have the provisional config and wait.
         assert!(
             bench.commits_success_after(prior).is_empty(),
-            "aucun commit de config"
+            "no config commit"
         );
         for name in ["r1", "r2"] {
             assert!(bench.running(name).contains(&format!("nouvelle-{name}")));
             assert!(
                 bench.sim(name).confirmation_pending().is_some(),
-                "{name} attend"
+                "{name} waits"
             );
         }
     }
@@ -2520,11 +2473,11 @@ defaults_mode: explicit
         let version = count_after(&c.out, "(version ").unwrap_or(0);
         assert_eq!(
             c.out,
-            format!("transaction {ident} : confirmée (version {version})\n")
+            format!("transaction {ident}: confirmed (version {version})\n")
         );
         // A single config commit for both devices, under the transaction id.
         let commits = bench.commits_success_after(prior);
-        assert_eq!(commits.len(), 1, "un commit de config exactement");
+        assert_eq!(commits.len(), 1, "exactly one config commit");
         assert_eq!(commits[0].number_value.0, version);
         assert_eq!(commits[0].devices, vec![id("r1"), id("r2")]);
         assert_eq!(
@@ -2555,22 +2508,22 @@ defaults_mode: explicit
         let ident = id_of_output(&s.out);
         let c = bench.launch(&["transaction", "cancel", &ident]).await;
         assert_eq!(c.code, ExitCode::Success, "{}", c.err);
-        assert_eq!(c.out, format!("transaction {ident} : annulée\n"));
+        assert_eq!(c.out, format!("transaction {ident}: cancelled\n"));
         for name in ["r1", "r2"] {
             assert!(
                 bench.running(name).contains(&format!("ancienne-{name}")),
-                "{name} est revenu"
+                "{name} came back"
             );
             assert!(bench.sim(name).confirmation_pending().is_none());
         }
         assert!(
             bench.commits_success_after(prior).is_empty(),
-            "aucun commit de config"
+            "no config commit"
         );
         // A confirmation after the cancel is an error and changes nothing.
         let late = bench.launch(&["transaction", "confirm", &ident]).await;
-        assert_ne!(late.code, ExitCode::Success, "sortie : {}", late.out);
-        assert!(late.err.starts_with("erreur : "), "erreur : {}", late.err);
+        assert_ne!(late.code, ExitCode::Success, "output: {}", late.out);
+        assert!(late.err.starts_with("erreur : "), "error: {}", late.err);
         assert!(bench.commits_success_after(prior).is_empty());
     }
 
@@ -2583,7 +2536,7 @@ defaults_mode: explicit
         }
         let empty = bench.launch(&["transaction", "state"]).await;
         assert_eq!(empty.code, ExitCode::Success, "{}", empty.err);
-        assert_eq!(empty.out, "aucune confirmation en attente\n");
+        assert_eq!(empty.out, "no confirmation pending\n");
         // A: r1 and r3, 30 s; B: r2, 90 s. At 40 s, A is due and B is still waiting.
         let a_tx = bench
             .launch_v(cmd(
@@ -2604,15 +2557,11 @@ defaults_mode: explicit
         let (ida, idb) = (id_of_output(&a_tx.out), id_of_output(&b_tx.out));
         bench.set(40);
         let connections = bench.connections();
-        let line_a = format!("{ida}  expirée  jusqu'à {}  r1,r3", iso(30));
-        let line_b = format!("{idb}  en attente  jusqu'à {}  r2", iso(90));
+        let line_a = format!("{ida}  expired  until {}  r1,r3", iso(30));
+        let line_b = format!("{idb}  pending  until {}  r2", iso(90));
         let s = bench.launch(&["transaction", "state"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert_eq!(
-            s.out,
-            format!("{line_a}\n{line_b}\n"),
-            "triées par échéance"
-        );
+        assert_eq!(s.out, format!("{line_a}\n{line_b}\n"), "sorted by deadline");
         let sole = bench.launch(&["transaction", "state", &idb]).await;
         assert_eq!(sole.code, ExitCode::Success, "{}", sole.err);
         assert_eq!(sole.out, format!("{line_b}\n"));
@@ -2625,7 +2574,7 @@ defaults_mode: explicit
             "{}",
             unknown_entry.out
         );
-        assert_eq!(bench.connections(), connections, "etat ne se connecte pas");
+        assert_eq!(bench.connections(), connections, "state does not connect");
     }
 
     // exigence: BRIEF-PRUD-1
@@ -2636,32 +2585,32 @@ defaults_mode: explicit
         bench.engine.mark_start_j2(&id("r1"), 0x67a1_c2d9);
         bench.engine.mark_start_j2(&id("r2"), 0x67a1_c2d9);
         let opened_items =
-            multiple_unfinished_transactions(&bench.engine.store).expect("lecture des marqueurs");
-        assert!(!opened_items.is_empty(), "la transaction doit être ouverte");
+            multiple_unfinished_transactions(&bench.engine.store).expect("reading the markers");
+        assert!(!opened_items.is_empty(), "the transaction must be open");
         let s = bench.launch(&["transaction", "resume"]).await;
-        assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
-        let line = "transaction 0000000067a1c2d9 : reprise (retour à la copie : r1, r2)";
+        assert_eq!(s.code, ExitCode::Success, "output: {} {}", s.out, s.err);
+        let line = "transaction 0000000067a1c2d9: resumed (back to copy: r1, r2)";
         assert!(
             s.out.lines().any(|l| l == line),
-            "ligne attendue « {line} » : {}",
+            "expected line '{line}': {}",
             s.out
         );
         // Nothing left open: `state` does not show it, a second resume finds nothing.
         let state = bench.launch(&["transaction", "state"]).await;
         assert!(
             !state.out.contains("0000000067a1c2d9"),
-            "etat : {}",
+            "state: {}",
             state.out
         );
         let still =
-            multiple_unfinished_transactions(&bench.engine.store).expect("lecture des marqueurs");
+            multiple_unfinished_transactions(&bench.engine.store).expect("reading the markers");
         assert!(
             still.is_empty(),
-            "la transaction doit être close : {still:?}"
+            "the transaction must be closed: {still:?}"
         );
         let two = bench.launch(&["transaction", "resume"]).await;
         assert_eq!(two.code, ExitCode::Success, "{}", two.err);
-        assert_eq!(two.out, "aucune transaction à reprendre\n");
+        assert_eq!(two.out, "no transaction to resume\n");
     }
 
     // exigence: BRIEF-PRUD-1
@@ -2679,11 +2628,11 @@ defaults_mode: explicit
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         let ident = id_of_output(&s.out);
         let line = format!(
-            "transaction {ident} : en attente de confirmation jusqu'à 2023-11-14T22:14:50Z (jeton mon-jeton.1 ; 2 équipement(s))"
+            "transaction {ident}: waiting for confirmation until 2023-11-14T22:14:50Z (token mon-jeton.1; 2 device(s))"
         );
         assert!(
             s.out.lines().any(|l| l == line),
-            "ligne attendue « {line} » : {}",
+            "expected line '{line}': {}",
             s.out
         );
         // A wrong token is refused (code 2), changes nothing and leaves the wait valid.
@@ -2696,26 +2645,22 @@ defaults_mode: explicit
                 "autre-jeton",
             ])
             .await;
-        assert_eq!(bad.code, ExitCode::Usage, "sortie : {}", bad.out);
-        assert!(bad.err.starts_with("erreur : "), "erreur : {}", bad.err);
+        assert_eq!(bad.code, ExitCode::Usage, "output: {}", bad.out);
+        assert!(bad.err.starts_with("erreur : "), "error: {}", bad.err);
         assert!(
             !bad.err.contains("autre-jeton"),
-            "la valeur du jeton est recopiée : {}",
+            "the token value is copied: {}",
             bad.err
         );
         assert!(
             bench.commits_success_after(prior).is_empty(),
-            "aucun commit de config"
+            "no config commit"
         );
         let state = bench.launch(&["transaction", "state", &ident]).await;
         assert_eq!(state.code, ExitCode::Success, "{}", state.err);
         assert_eq!(
             state.out,
-            format!(
-                "{ident}  en attente  jusqu'à {}  r1,r2
-",
-                iso(90)
-            )
+            format!("{ident}  pending  until {}  r1,r2\n", iso(90))
         );
         // The right token confirms.
         let good = bench
@@ -2731,7 +2676,7 @@ defaults_mode: explicit
         assert!(
             good.out
                 .starts_with(&format!("transaction {ident} : confirmée (version ")),
-            "sortie : {}",
+            "output: {}",
             good.out
         );
         assert_eq!(bench.commits_success_after(prior).len(), 1);
@@ -2754,41 +2699,38 @@ defaults_mode: explicit
         assert_eq!(
             s.code,
             ExitCode::UnknownEffect,
-            "sortie : {} {}",
+            "output: {} {}",
             s.out,
             s.err
         );
-        assert!(s.err.contains("r1"), "équipement non nommé : {}", s.err);
+        assert!(s.err.contains("r1"), "unnamed device: {}", s.err);
         assert!(
-            s.err.contains("changement manuel"),
-            "changement manuel non signalé : {}",
+            s.err.contains("manual change"),
+            "unreported manual change: {}",
             s.err
         );
         // Nothing is overwritten: the device keeps its change, the transaction stays open.
         assert!(bench.running("r1").contains("manuelle"));
         let opened_items =
-            multiple_unfinished_transactions(&bench.engine.store).expect("lecture des marqueurs");
-        assert!(
-            !opened_items.is_empty(),
-            "la transaction doit rester ouverte"
-        );
+            multiple_unfinished_transactions(&bench.engine.store).expect("reading the markers");
+        assert!(!opened_items.is_empty(), "the transaction must stay open");
         // With `--overwrite`: back to the copy, transaction closed.
         let e = bench
             .launch(&["transaction", "resume", "--overwrite"])
             .await;
-        assert_eq!(e.code, ExitCode::Success, "sortie : {} {}", e.out, e.err);
+        assert_eq!(e.code, ExitCode::Success, "output: {} {}", e.out, e.err);
         assert!(
-            e.out.contains("transaction 0000000067a1c2e1 : reprise"),
-            "sortie : {}",
+            e.out.contains("transaction 0000000067a1c2e1: resumed"),
+            "output: {}",
             e.out
         );
         assert!(bench.running("r1").contains("ancienne-r1"));
         assert!(!bench.running("r1").contains("manuelle"));
         let still =
-            multiple_unfinished_transactions(&bench.engine.store).expect("lecture des marqueurs");
+            multiple_unfinished_transactions(&bench.engine.store).expect("reading the markers");
         assert!(
             still.is_empty(),
-            "la transaction doit être close : {still:?}"
+            "the transaction must be closed: {still:?}"
         );
     }
 
@@ -2814,8 +2756,8 @@ defaults_mode: explicit
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         let number_value = bench.last();
-        assert!(number_value > prior, "un commit d'inventaire était attendu");
-        assert_eq!(s.out, format!("r1 : modifié (commit {number_value})\n"));
+        assert!(number_value > prior, "an inventory commit was expected");
+        assert_eq!(s.out, format!("r1: modified (commit {number_value})\n"));
         assert_eq!(
             bench.log().first().map(|c| c.author.as_str()),
             Some("carol")
@@ -2825,7 +2767,7 @@ defaults_mode: explicit
             list.out
                 .lines()
                 .any(|l| l == format!("r1  192.0.2.99:2022  {PROFILE_NAME}")),
-            "equipements : {}",
+            "equipment: {}",
             list.out
         );
         // No change: `inchangé`, no commit.
@@ -2833,8 +2775,8 @@ defaults_mode: explicit
             .launch(&["device", "r1", "modify", "--port", "2022"])
             .await;
         assert_eq!(two.code, ExitCode::Success, "{}", two.err);
-        assert_eq!(two.out, "r1 : inchangé\n");
-        assert_eq!(bench.last(), number_value, "aucun commit");
+        assert_eq!(two.out, "r1: unchanged\n");
+        assert_eq!(bench.last(), number_value, "no commit");
         // Unknown device: 9; port out of bounds: 2.
         let unknown = bench
             .launch(&["device", "r9", "modify", "--port", "22"])
@@ -2844,11 +2786,7 @@ defaults_mode: explicit
             .launch(&["device", "r1", "modify", "--port", "0"])
             .await;
         assert_eq!(port.code, ExitCode::Usage, "{}", port.err);
-        assert_eq!(
-            bench.connections(),
-            connections,
-            "modifier ne se connecte pas"
-        );
+        assert_eq!(bench.connections(), connections, "modify does not connect");
     }
 
     // exigence: BRIEF-SEC-2
@@ -2879,15 +2817,15 @@ defaults_mode: explicit
             let text = child_text(&output);
             assert!(
                 output.status.success(),
-                "le processus enfant (mode {mode}) a échoué : {text}"
+                "the child process (mode {mode}) failed: {text}"
             );
             assert!(
                 text.contains("1 passed"),
-                "le test enfant n'a pas tourné (mode {mode})"
+                "the child test did not run (mode {mode})"
             );
             assert!(
                 !contains_one_secret(&text, &[key.as_str(), user.as_str(), password.as_str()]),
-                "un secret apparaît dans la sortie de l'enfant (mode {mode})"
+                "a secret appears in the child's output (mode {mode})"
             );
         }
     }
@@ -2912,11 +2850,8 @@ defaults_mode: explicit
             &[VAR_KEY_FILE],
         );
         let text = child_text(&output);
-        assert!(
-            output.status.success(),
-            "le processus enfant a échoué : {text}"
-        );
-        assert!(text.contains("1 passed"), "le test enfant n'a pas tourné");
+        assert!(output.status.success(), "the child process failed: {text}");
+        assert!(text.contains("1 passed"), "the child test did not run");
         assert!(!contains_one_secret(
             &text,
             &[key.as_str(), user.as_str(), password.as_str()]
@@ -2957,7 +2892,7 @@ defaults_mode: explicit
         assert_eq!(
             window.out.lines().count(),
             1,
-            "seule la version v2 : {}",
+            "only version v2: {}",
             window.out
         );
         // Bounds included.
@@ -2968,21 +2903,21 @@ defaults_mode: explicit
         assert_eq!(
             bound.out.lines().count(),
             1,
-            "bornes incluses : {}",
+            "bounds included: {}",
             bound.out
         );
         // From newest to oldest.
         let everything = bench.launch_v(a(&["history", "--since", &iso(100)])).await;
         assert_eq!(everything.out, expected(100, 1_000));
         let n = number_list(&everything.out);
-        assert_eq!(n.len(), 3, "trois transactions : {}", everything.out);
-        assert!(n[0] > n[1] && n[1] > n[2], "ordre : {n:?}");
+        assert_eq!(n.len(), 3, "three transactions: {}", everything.out);
+        assert!(n[0] > n[1] && n[1] > n[2], "order: {n:?}");
         // Empty window: empty output, code 0.
         let empty = bench
             .launch_v(a(&["history", "--since", &iso(210), "--until", &iso(220)]))
             .await;
         assert_eq!(empty.code, ExitCode::Success, "{}", empty.err);
-        assert!(empty.out.is_empty(), "sortie : {}", empty.out);
+        assert!(empty.out.is_empty(), "output: {}", empty.out);
     }
 
     // exigence: BRIEF-SIG-3
@@ -3019,15 +2954,15 @@ defaults_mode: explicit
         // Only the commits of `bob`.
         let bob = bench.launch(&["history", "--author", "bob"]).await;
         assert_eq!(bob.code, ExitCode::Success, "{}", bob.err);
-        assert_eq!(number_list(&bob.out), vec![n2], "sortie : {}", bob.out);
-        assert!(bob.out.contains("  bob  "), "sortie : {}", bob.out);
+        assert_eq!(number_list(&bob.out), vec![n2], "output: {}", bob.out);
+        assert!(bob.out.contains("  bob  "), "output: {}", bob.out);
         // One line per change of the path, from newest to oldest.
         let s = bench
             .launch(&["history", "--device", "r1", "--path", DESC_ETH0])
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         let expected = format!(
-            "commit {n3}  suppression  carol  {}\ncommit {n2}  modification  bob  {}\ncommit {n1}  modification  alice  {}\ncommit {sync_r1}  création  testeur  {}\n",
+            "commit {n3}  deletion  carol  {}\ncommit {n2}  change  bob  {}\ncommit {n1}  change  alice  {}\ncommit {sync_r1}  creation  tester  {}\n",
             iso(300),
             iso(200),
             iso(100),
@@ -3060,7 +2995,7 @@ defaults_mode: explicit
             .collect();
         assert!(
             markers.len() >= 2,
-            "un marqueur de début par équipement : {markers:?}"
+            "one start marker per equipment: {markers:?}"
         );
         let masked = bench.launch_v(a(&["history", "--since", &iso(50)])).await;
         assert_eq!(masked.code, ExitCode::Success, "{}", masked.err);
@@ -3068,7 +3003,7 @@ defaults_mode: explicit
         assert!(n.contains(&version), "commit final absent : {}", masked.out);
         assert!(
             markers.iter().all(|m| !n.contains(m)),
-            "marqueurs visibles : {}",
+            "visible markers: {}",
             masked.out
         );
         // Visible with `--markers`.
@@ -3079,7 +3014,7 @@ defaults_mode: explicit
         assert!(n.contains(&version));
         assert!(
             markers.iter().all(|m| n.contains(m)),
-            "marqueurs absents : {}",
+            "markers missing: {}",
             visible.out
         );
         // Also visible with `--device` (J1 rule).
@@ -3095,7 +3030,7 @@ defaults_mode: explicit
             if c.devices.contains(&id("r1")) {
                 assert!(
                     n.contains(&c.number_value.0),
-                    "marqueur de r1 absent : {}",
+                    "r1 marker missing: {}",
                     target_r1.out
                 );
             }
@@ -3118,7 +3053,7 @@ defaults_mode: explicit
     async fn j2_show_config_at_instant() {
         let bench = Bench::ready().await;
         let x0 = bench.launch(&["device", "r1", "show-config"]).await;
-        assert!(x0.out.contains("ancienne-r1"), "copie : {}", x0.out);
+        assert!(x0.out.contains("ancienne-r1"), "copy: {}", x0.out);
         bench.set(100);
         assert_eq!(apply_r1(&bench, "v1", &[]).await.code, ExitCode::Success);
         let x1 = bench.launch(&["device", "r1", "show-config"]).await;
@@ -3141,7 +3076,7 @@ defaults_mode: explicit
         let u = bench
             .launch_v(a(&["device", "r1", "show-config", "--to", &iso(250)]))
             .await;
-        assert!(u.out.contains("v2"), "sortie : {}", u.out);
+        assert!(u.out.contains("v2"), "output: {}", u.out);
         // Before the device is added: clear error, code 9.
         let before_add = bench
             .launch(&[
@@ -3161,12 +3096,12 @@ defaults_mode: explicit
         assert!(
             before_add
                 .err
-                .contains("aucune configuration à l'instant 2023-01-01T00:00:00Z"),
-            "erreur : {}",
+                .contains("no configuration at instant 2023-01-01T00:00:00Z"),
+            "error: {}",
             before_add.err
         );
         assert!(before_add.out.is_empty());
-        assert_eq!(bench.connections(), connections, "aucune connexion");
+        assert_eq!(bench.connections(), connections, "no connection");
     }
 
     // exigence: NSO-CLI-AFFICHAGE-05
@@ -3205,7 +3140,7 @@ defaults_mode: explicit
         assert_eq!(sub.code, ExitCode::Success, "{}", sub.err);
         assert!(
             sub.out.contains("eth1") && !sub.out.contains("v1"),
-            "sortie : {}",
+            "output: {}",
             sub.out
         );
         // Unknown version: Usage, the message cites the version.
@@ -3215,11 +3150,11 @@ defaults_mode: explicit
         assert_eq!(unknown_entry.code, ExitCode::Usage, "{}", unknown_entry.out);
         assert!(
             unknown_entry.err.contains("999999"),
-            "erreur : {}",
+            "error: {}",
             unknown_entry.err
         );
         assert!(unknown_entry.out.is_empty());
-        assert_eq!(bench.connections(), connections, "aucune connexion");
+        assert_eq!(bench.connections(), connections, "no connection");
     }
 
     // ------------------------------------------------------------------ tests: rollback
@@ -3238,40 +3173,40 @@ defaults_mode: explicit
         let s = bench
             .launch_v(a(&["rollback", &v1.to_string(), "--plan"]))
             .await;
-        assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
+        assert_eq!(s.code, ExitCode::Success, "output: {} {}", s.out, s.err);
         // The transaction plan, like `transaction plan`, then the ignored devices.
-        assert_eq!(s.out.lines().next(), Some("transaction : 2 équipement(s)"));
+        assert_eq!(s.out.lines().next(), Some("transaction: 2 device(s)"));
         assert!(
             s.out.contains("--- r1\n") && s.out.contains("--- r2\n"),
-            "sortie : {}",
+            "output: {}",
             s.out
         );
         for name in ["r1", "r2"] {
             assert!(
                 s.out.contains(&format!("- {DESC_ETH0} = x1-{name}")),
-                "ancienne valeur : {}",
+                "old value: {}",
                 s.out
             );
             assert!(
                 s.out.contains(&format!("+ {DESC_ETH0} = ancienne-{name}")),
-                "valeur visée : {}",
+                "target value: {}",
                 s.out
             );
         }
-        assert!(!s.out.contains("--- r3"), "r3 n'a pas de plan : {}", s.out);
-        let line = format!("r3 : ignoré (pas de configuration à la version {v1})");
+        assert!(!s.out.contains("--- r3"), "r3 has no plan: {}", s.out);
+        let line = format!("r3: ignored (no configuration at version {v1})");
         assert!(
             s.out.lines().any(|l| l == line),
-            "ligne attendue « {line} » : {}",
+            "expected line '{line}': {}",
             s.out
         );
         // Nothing moved.
         assert_eq!(
             bench.connections(),
             connections,
-            "retour --plan ne se connecte pas"
+            "revert --plan does not connect"
         );
-        assert_eq!(bench.last(), prior, "aucun commit");
+        assert_eq!(bench.last(), prior, "no commit");
         assert!(!s.out.contains("appliquée"));
         assert_eq!(
             (
@@ -3289,28 +3224,28 @@ defaults_mode: explicit
         let (bench, v1, version_tx) = bench_return(true).await;
         let prior = bench.last();
         let s = bench.launch_v(a(&["rollback", &v1.to_string()])).await;
-        assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
+        assert_eq!(s.code, ExitCode::Success, "output: {} {}", s.out, s.err);
         let ident = id_of_output(&s.out);
         let version = applied_version(&s.out);
-        assert!(version > prior, "une nouvelle version était attendue");
-        let line = format!("transaction {ident} : appliquée (version {version} ; 2 équipement(s))");
+        assert!(version > prior, "a new version was expected");
+        let line = format!("transaction {ident}: applied (version {version}; 2 device(s))");
         assert!(
             s.out.lines().any(|l| l == line),
-            "ligne attendue « {line} » : {}",
+            "expected line '{line}': {}",
             s.out
         );
-        let ignore = format!("r3 : ignoré (pas de configuration à la version {v1})");
+        let ignore = format!("r3: ignored (no configuration at version {v1})");
         assert!(
             s.out.lines().any(|l| l == ignore),
-            "ligne attendue « {ignore} » : {}",
+            "expected line '{ignore}': {}",
             s.out
         );
         // Default message; device configs = those of the target version.
-        let last = bench.log().first().cloned().expect("un commit");
+        let last = bench.log().first().cloned().expect("a commit");
         assert_eq!(last.number_value.0, version);
         assert_eq!(
             last.message.lines().next(),
-            Some(format!("retour vers la version {v1}").as_str())
+            Some(format!("revert to version {v1}").as_str())
         );
         assert!(
             bench.running("r1").contains("ancienne-r1") && !bench.running("r1").contains("x1-r1")
@@ -3324,7 +3259,7 @@ defaults_mode: explicit
         let n = number_list(&history_view.out);
         assert!(
             n.contains(&version) && n.contains(&version_tx) && n.contains(&v1),
-            "historique : {}",
+            "history: {}",
             history_view.out
         );
         let former = bench
@@ -3338,7 +3273,7 @@ defaults_mode: explicit
             .await;
         assert!(
             former.out.contains("x1-r1"),
-            "version antérieure : {}",
+            "previous version: {}",
             former.out
         );
         // Given message: it replaces the default one.
@@ -3348,7 +3283,7 @@ defaults_mode: explicit
                 "rollback",
                 &w1.to_string(),
                 "--message",
-                "retour manuel",
+                "manual revert",
             ]))
             .await;
         assert_eq!(m.code, ExitCode::Success, "{}", m.err);
@@ -3357,7 +3292,7 @@ defaults_mode: explicit
                 .log()
                 .first()
                 .and_then(|c| c.message.lines().next().map(str::to_owned)),
-            Some("retour manuel".to_owned())
+            Some("manual revert".to_owned())
         );
     }
 
@@ -3369,20 +3304,20 @@ defaults_mode: explicit
         let s = bench
             .launch_v(a(&["rollback", &v1.to_string(), "--device", "r1"]))
             .await;
-        assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
+        assert_eq!(s.code, ExitCode::Success, "output: {} {}", s.out, s.err);
         let version = applied_version(&s.out);
         let ident = id_of_output(&s.out);
-        let line = format!("transaction {ident} : appliquée (version {version} ; 1 équipement(s))");
+        let line = format!("transaction {ident}: applied (version {version}; 1 device(s))");
         assert!(
             s.out.lines().any(|l| l == line),
-            "ligne attendue « {line} » : {}",
+            "expected line '{line}': {}",
             s.out
         );
         // Only `r1` comes back; `r2` keeps its config.
         assert!(bench.running("r1").contains("ancienne-r1"));
         assert_eq!(bench.running("r2"), r2_before);
         assert!(bench.running("r2").contains("x1-r2"));
-        let last = bench.log().first().cloned().expect("un commit");
+        let last = bench.log().first().cloned().expect("a commit");
         assert_eq!(last.devices, vec![id("r1")]);
     }
 
@@ -3390,21 +3325,21 @@ defaults_mode: explicit
     #[tokio::test]
     async fn j2_return_device_ignores_list() {
         let (bench, v1, _) = bench_return(true).await;
-        let schema = bench.engine.schema_load().expect("modèles chargés");
+        let schema = bench.engine.schema_load().expect("models loaded");
         let copy_r3 = bench
             .engine
             .store
             .read_config(&id("r3"), &schema)
             .expect("lecture")
             .map(|c| c.version);
-        assert!(copy_r3.is_some(), "r3 est synchronisé");
+        assert!(copy_r3.is_some(), "r3 is synchronized");
         let r3_before = bench.running("r3");
         let s = bench.launch_v(a(&["rollback", &v1.to_string()])).await;
-        assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
-        let ignore = format!("r3 : ignoré (pas de configuration à la version {v1})");
+        assert_eq!(s.code, ExitCode::Success, "output: {} {}", s.out, s.err);
+        let ignore = format!("r3: ignored (no configuration at version {v1})");
         assert!(
             s.out.lines().any(|l| l == ignore),
-            "ligne attendue « {ignore} » : {}",
+            "expected line '{ignore}': {}",
             s.out
         );
         // Its config is touched neither on the device nor in the copy.
@@ -3422,9 +3357,9 @@ defaults_mode: explicit
         let e = bench
             .launch_v(a(&["rollback", &v1.to_string(), "--device", "r3"]))
             .await;
-        assert_eq!(e.code, ExitCode::Usage, "sortie : {} {}", e.out, e.err);
-        assert!(e.err.contains("r3"), "erreur : {}", e.err);
-        assert_eq!(bench.last(), prior, "aucun commit");
+        assert_eq!(e.code, ExitCode::Usage, "output: {} {}", e.out, e.err);
+        assert!(e.err.contains("r3"), "error: {}", e.err);
+        assert_eq!(bench.last(), prior, "no commit");
     }
 
     // exigence: NSO-CLI-CONFIG-09
@@ -3433,15 +3368,15 @@ defaults_mode: explicit
         let bench = Bench::ready().await;
         let (prior, connections) = (bench.last(), bench.connections());
         let s = bench.launch(&["rollback", "999999"]).await;
-        assert_eq!(s.code, ExitCode::Usage, "sortie : {} {}", s.out, s.err);
+        assert_eq!(s.code, ExitCode::Usage, "output: {} {}", s.out, s.err);
         assert!(
             s.err.contains("999999"),
-            "le message ne cite pas la version : {}",
+            "the message does not cite the version: {}",
             s.err
         );
         assert!(s.out.is_empty());
-        assert_eq!(bench.last(), prior, "aucun commit");
-        assert_eq!(bench.connections(), connections, "aucune connexion");
+        assert_eq!(bench.last(), prior, "no commit");
+        assert_eq!(bench.connections(), connections, "no connection");
     }
 
     // ------------------------------------------------------------------ tests : transversaux
@@ -3469,9 +3404,9 @@ defaults_mode: explicit
             let one = bench.launch_v(c.clone()).await;
             let two = bench.launch_v(c.clone()).await;
             assert_eq!(one.code, ExitCode::Success, "{c:?} : {}", one.err);
-            assert!(!one.out.is_empty(), "sortie vide pour {c:?}");
-            assert_eq!(one.out, two.out, "sortie instable pour {c:?}");
-            assert_eq!(one.err, two.err, "erreurs instables pour {c:?}");
+            assert!(!one.out.is_empty(), "empty output for {c:?}");
+            assert_eq!(one.out, two.out, "unstable output for {c:?}");
+            assert_eq!(one.err, two.err, "unstable errors for {c:?}");
             assert_eq!(one.code, two.code);
         }
     }
@@ -3479,8 +3414,8 @@ defaults_mode: explicit
     /// Body run in the child process: all commands with recognizable identifiers;
     /// no identifier value must appear.
     async fn child_secrets_body() {
-        let user = std::env::var("NOS_J2_SECRET_U").expect("variable de l'utilisateur de test");
-        let password = std::env::var("NOS_J2_SECRET_P").expect("variable du mot de passe de test");
+        let user = std::env::var("NOS_J2_SECRET_U").expect("test user variable");
+        let password = std::env::var("NOS_J2_SECRET_P").expect("test password variable");
         let bench = Bench::start(&["r1", "r2"]).await;
         bench.add("r1").await;
         bench.add("r2").await;
@@ -3538,7 +3473,7 @@ defaults_mode: explicit
             assert_eq!(
                 output.code,
                 ExitCode::Success,
-                "une commande a échoué : {}",
+                "a command failed: {}",
                 output.err
             );
         }
@@ -3583,7 +3518,7 @@ defaults_mode: explicit
             assert_ne!(
                 s.code,
                 ExitCode::Success,
-                "{c:?} devait échouer : {}",
+                "{c:?} should have failed: {}",
                 s.out
             );
             note(&s);
@@ -3591,7 +3526,7 @@ defaults_mode: explicit
         assert!(!trace.is_empty());
         assert!(
             !contains_one_secret(&trace, &[user.as_str(), password.as_str()]),
-            "une valeur d'identifiant apparaît dans une sortie ou une erreur"
+            "an identifier value appears in an output or an error"
         );
     }
 
@@ -3610,14 +3545,11 @@ defaults_mode: explicit
         ];
         let output = launch_child("j2_no_secret_in_outputs", "secrets", &env, &[]);
         let text = child_text(&output);
-        assert!(
-            output.status.success(),
-            "le processus enfant a échoué : {text}"
-        );
-        assert!(text.contains("1 passed"), "le test enfant n'a pas tourné");
+        assert!(output.status.success(), "the child process failed: {text}");
+        assert!(text.contains("1 passed"), "the child test did not run");
         assert!(
             !contains_one_secret(&text, &[user.as_str(), password.as_str()]),
-            "un secret apparaît dans la sortie de l'enfant"
+            "a secret appears in the child's output"
         );
     }
 
@@ -3639,8 +3571,8 @@ defaults_mode: explicit
             let code_j1 = execute(&c, &bench.engine, &mut out_j1, &mut err_j1).await;
             let j2 = bench.launch_v(c.clone()).await;
             assert_eq!(j2.code, code_j1, "code de {c:?}");
-            assert_eq!(j2.out.as_bytes(), out_j1.as_slice(), "sortie de {c:?}");
-            assert_eq!(j2.err.as_bytes(), err_j1.as_slice(), "erreurs de {c:?}");
+            assert_eq!(j2.out.as_bytes(), out_j1.as_slice(), "output of {c:?}");
+            assert_eq!(j2.err.as_bytes(), err_j1.as_slice(), "errors from {c:?}");
             assert_eq!(j2.code, ExitCode::Success, "{c:?} : {}", j2.err);
         }
         // Unknown command: usage error.
@@ -3648,7 +3580,7 @@ defaults_mode: explicit
         assert_eq!(unknown_entry.code, ExitCode::Usage);
         assert!(
             unknown_entry.err.contains("bidule"),
-            "erreur : {}",
+            "error: {}",
             unknown_entry.err
         );
         assert!(unknown_entry.out.is_empty());

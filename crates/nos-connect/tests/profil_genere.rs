@@ -453,7 +453,7 @@ fn pgen_modules_de_depart_sont_les_modules_du_constructeur() {
     ];
     let prop = expect_ok(
         proposer_profil(&caps, &schemas, &test_options("depart-modules")),
-        "depart modules",
+        "modules start",
     );
     let profile = parse_profile(&prop.yaml);
     assert_eq!(profile.modules.source, ModelSource::GetSchema);

@@ -74,7 +74,7 @@ fn some<T>(option: Option<T>, context: &str) -> T {
 
 fn error_of<T: std::fmt::Debug, E>(outcome: Result<T, E>, context: &str) -> E {
     match outcome {
-        Ok(v) => panic!("{context} : succès inattendu ({v:?})"),
+        Ok(v) => panic!("{context}: unexpected success ({v:?})"),
         Err(e) => e,
     }
 }
@@ -86,12 +86,12 @@ fn root_repository() -> PathBuf {
 fn registry() -> ProfileRegistry {
     ok(
         ProfileRegistry::from_directory(&root_repository().join("profils")),
-        "registre des profils",
+        "profile registry",
     )
 }
 
 fn lower_profile() -> DeviceProfile {
-    some(registry().obtain("nos-lower"), "profil nos-lower").clone()
+    some(registry().obtain("nos-lower"), "nos-lower profile").clone()
 }
 
 fn module_text(name: &str, ns: &str, revision: &str, links: &str, body: &str) -> String {
@@ -197,7 +197,7 @@ impl Bench {
             connection: Duration::from_secs(10),
             response: Duration::from_secs(10),
         });
-        ok(connector.open(&target, None).await, "ouverture de session")
+        ok(connector.open(&target, None).await, "opening session")
     }
 }
 
@@ -235,14 +235,11 @@ async fn compile_lower(
     folder: &Folder,
 ) -> (YangContext, CacheSchemas, ModuleSet) {
     let mut session = bench.open().await;
-    let mut set = ok(
-        read_library(&mut session).await,
-        "lecture de la bibliothèque",
-    );
-    ok(profile.apply_selection(&mut set), "sélection du profil");
+    let mut set = ok(read_library(&mut session).await, "reading the library");
+    ok(profile.apply_selection(&mut set), "profile selection");
     let mut cache = ok(CacheSchemas::new(folder.0.clone()), "cache");
-    ok(cache.fill(&mut session, &set).await, "remplissage du cache");
-    let builder = ok(ContextBuilder::from_set(&set, &cache), "jeu de modules");
+    ok(cache.fill(&mut session, &set).await, "cache filling");
+    let builder = ok(ContextBuilder::from_set(&set, &cache), "module set");
     let ctx = ok(builder.compile(), "compilation");
     (ctx, cache, set)
 }
@@ -257,7 +254,7 @@ fn lower_hello() -> Capabilities {
         format!("{NS_LSA}?module=nos-lsa&revision={REV_LSA}"),
         format!("{NS_VLAN}?module=example-rfs-vlan&revision={REV_VLAN_A}"),
     ];
-    ok(Capabilities::from_uris(&uris), "capacités du bas")
+    ok(Capabilities::from_uris(&uris), "lower-layer capabilities")
 }
 
 fn other_device_hello() -> Capabilities {
@@ -270,7 +267,7 @@ fn other_device_hello() -> Capabilities {
     ];
     ok(
         Capabilities::from_uris(&uris),
-        "capacités d'un autre équipement",
+        "capabilities of another device",
     )
 }
 
@@ -289,7 +286,7 @@ fn nlp_profile_nos_lower_is_in_the_registry() {
     assert_eq!(transport.name(), "netconf");
     match transport {
         ProfileTransport::Netconf(parameters) => assert_eq!(parameters.port, 830),
-        other => panic!("transport NETCONF attendu, reçu {other:?}"),
+        other => panic!("NETCONF transport expected, received {other:?}"),
     }
 }
 
@@ -298,7 +295,10 @@ fn nlp_profile_nos_lower_is_in_the_registry() {
 fn nlp_profile_recognises_a_lower_node_by_its_capabilities() {
     let registry = registry();
     let capabilities = lower_hello();
-    let recognized = ok(registry.recognize(&capabilities), "reconnaissance du bas");
+    let recognized = ok(
+        registry.recognize(&capabilities),
+        "recognition of the bottom",
+    );
     assert_eq!(recognized.name, "nos-lower");
     assert!(lower_profile().recognizes(&capabilities));
 }
@@ -320,7 +320,7 @@ fn nlp_profile_does_not_claim_other_devices() {
         .collect();
     let bare = ok(
         Capabilities::from_uris(&without_lsa),
-        "capacités sans nos-lsa",
+        "capabilities without nos-lsa",
     );
     assert!(!profile.recognizes(&bare));
 }
@@ -335,17 +335,17 @@ async fn nlp_service_model_is_downloaded_by_get_schema_and_compiled() {
     assert!(
         ok(
             cache.module_text("example-rfs-vlan", Some(REV_VLAN_A)),
-            "lecture du cache"
+            "reading the cache"
         )
         .is_some(),
-        "le modèle de service est dans le cache"
+        "the service model is in the cache"
     );
     let root = ok(
         ctx.node("/example-rfs-vlan:vlan-service"),
-        "conteneur du service",
+        "service container",
     );
     assert_eq!(root.name(), "vlan-service");
-    let module = some(ctx.module("example-rfs-vlan"), "module du service");
+    let module = some(ctx.module("example-rfs-vlan"), "service module");
     assert!(module.implemented);
     assert_eq!(module.revision.as_deref(), Some(REV_VLAN_A));
 }
@@ -359,16 +359,16 @@ async fn nlp_import_only_module_is_downloaded_for_compilation() {
     let (ctx, cache, set) = compile_lower(&profile, &bench, &folder).await;
     assert!(
         !set.entries().iter().any(|e| e.name == "tailf-example-ext"),
-        "le module interne n'est pas dans le jeu retenu"
+        "the internal module is not in the selected set"
     );
     let ext_file = format!("tailf-example-ext@{REV_EXT}.yang");
     assert!(
         files(cache.directory()).contains(&ext_file),
-        "le module importé est téléchargé : {:?}",
+        "the imported module is downloaded: {:?}",
         files(cache.directory())
     );
-    let ext = some(ctx.module("tailf-example-ext"), "module importé");
-    assert!(!ext.implemented, "importé, jamais implémenté");
+    let ext = some(ctx.module("tailf-example-ext"), "imported module");
+    assert!(!ext.implemented, "imported, never implemented");
 }
 
 // exigence: NSO-HA-LSA-04
@@ -377,25 +377,22 @@ async fn nlp_selection_keeps_service_models_and_drops_lower_internals() {
     let profile = lower_profile();
     let bench = Bench::start(lower_modules(REV_VLAN_A, "alpha")).await;
     let mut session = bench.open().await;
-    let mut set = ok(
-        read_library(&mut session).await,
-        "lecture de la bibliothèque",
-    );
+    let mut set = ok(read_library(&mut session).await, "reading the library");
     assert!(
         set.entries().iter().any(|e| e.name == "nos-lsa"),
-        "avant sélection, nos-lsa est annoncé"
+        "before selection, nos-lsa is announced"
     );
-    ok(profile.apply_selection(&mut set), "sélection du profil");
+    ok(profile.apply_selection(&mut set), "profile selection");
     let names: Vec<&str> = set.entries().iter().map(|e| e.name.as_str()).collect();
     assert!(names.contains(&"example-rfs-vlan"), "{names:?}");
     for name in &names {
         assert!(
             !name.starts_with("tailf-") && !name.starts_with("nos-") && !name.starts_with("ietf-"),
-            "module interne conservé : {name}"
+            "internal module kept: {name}"
         );
         assert!(
             name.starts_with("example-rfs-"),
-            "module inattendu : {name}"
+            "unexpected module: {name}"
         );
     }
     assert!(
@@ -406,17 +403,14 @@ async fn nlp_selection_keeps_service_models_and_drops_lower_internals() {
     // Removed from the implemented set, still resolvable as imports.
     let folder = Folder::new();
     let mut cache = ok(CacheSchemas::new(folder.0.clone()), "cache");
-    ok(cache.fill(&mut session, &set).await, "remplissage du cache");
+    ok(cache.fill(&mut session, &set).await, "cache filling");
     let ctx = ok(
-        ok(ContextBuilder::from_set(&set, &cache), "jeu de modules").compile(),
+        ok(ContextBuilder::from_set(&set, &cache), "module set").compile(),
         "compilation",
     );
     for internal in ["tailf-example-ext", "nos-lsa", "ietf-example-inet"] {
-        let module = some(ctx.module(internal), "import résolu");
-        assert!(
-            !module.implemented,
-            "{internal} ne doit pas être implémenté"
-        );
+        let module = some(ctx.module(internal), "import resolved");
+        assert!(!module.implemented, "{internal} must not be implemented");
     }
 }
 
@@ -431,8 +425,8 @@ async fn nlp_two_lower_nodes_keep_isolated_schemas() {
     let (ctx_a, _cache_a, _set_a) = compile_lower(&profile, &bench_a, &folder_a).await;
     let (ctx_b, _cache_b, _set_b) = compile_lower(&profile, &bench_b, &folder_b).await;
     assert_ne!(ctx_a.fingerprint(), ctx_b.fingerprint());
-    let rev_a = some(ctx_a.module("example-rfs-vlan"), "module du nœud A").revision;
-    let rev_b = some(ctx_b.module("example-rfs-vlan"), "module du nœud B").revision;
+    let rev_a = some(ctx_a.module("example-rfs-vlan"), "node A module").revision;
+    let rev_b = some(ctx_b.module("example-rfs-vlan"), "node B module").revision;
     assert_eq!(rev_a.as_deref(), Some(REV_VLAN_A));
     assert_eq!(rev_b.as_deref(), Some(REV_VLAN_B));
     assert!(
@@ -469,7 +463,7 @@ async fn nlp_missing_monitoring_capability_is_reported() {
         ModuleSet::from_capabilities(&[format!(
             "{NS_VLAN}?module=example-rfs-vlan&revision={REV_VLAN_A}"
         )]),
-        "jeu de modules demandé",
+        "requested module set",
     );
     let folder = Folder::new();
     let mut cache = ok(CacheSchemas::new(folder.0.clone()), "cache");
@@ -484,7 +478,7 @@ async fn nlp_missing_monitoring_capability_is_reported() {
     );
     assert!(
         files(cache.directory()).is_empty(),
-        "aucun contexte vide : rien n'est écrit dans le cache"
+        "no empty context: nothing is written to the cache"
     );
 }
 
@@ -492,7 +486,7 @@ async fn nlp_missing_monitoring_capability_is_reported() {
 #[test]
 fn nlp_profile_file_holds_no_secret() {
     let path = root_repository().join("profils/nos-lower/profil.yaml");
-    let text = ok(std::fs::read_to_string(&path), "profil.yaml de nos-lower");
+    let text = ok(std::fs::read_to_string(&path), "nos-lower's profile.yaml");
     let forbidden = [
         "password",
         "passphrase",
@@ -512,13 +506,13 @@ fn nlp_profile_file_holds_no_secret() {
             let literal = !value.is_empty() && value != "~" && value != "null";
             assert!(
                 !(literal && forbidden.iter().any(|f| key.contains(f))),
-                "clé secrète dans le profil : {key}"
+                "secret key in the profile: {key}"
             );
         }
     }
     // The profile itself loads, and an added secret key is refused (unknown key).
-    ok(DeviceProfile::from_yaml(&text), "chargement du profil");
+    ok(DeviceProfile::from_yaml(&text), "loading the profile");
     let with_secret = format!("{text}\npassword: {}\n", random());
-    let e = error_of(DeviceProfile::from_yaml(&with_secret), "clé inconnue");
+    let e = error_of(DeviceProfile::from_yaml(&with_secret), "unknown key");
     assert!(!format!("{e}").is_empty());
 }

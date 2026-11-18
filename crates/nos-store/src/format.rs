@@ -361,7 +361,7 @@ fn write_u64(buf: &mut Vec<u8>, v: u64) {
 fn write_bytes(buf: &mut Vec<u8>, slice: &[u8]) -> Result<(), StorageError> {
     if slice.len() > u32::MAX as usize {
         return Err(StorageError::InsufficientSpace {
-            message: "champ octets dépassant u32::MAX".to_owned(),
+            message: "bytes field exceeding u32::MAX".to_owned(),
         });
     }
     write_u32(buf, slice.len() as u32);
@@ -402,7 +402,7 @@ fn write_predicate(buf: &mut Vec<u8>, pred: &Predicate) -> Result<(), StorageErr
             write_u8(buf, 1);
             if keys.len() > u32::MAX as usize {
                 return Err(StorageError::InsufficientSpace {
-                    message: "liste de clés dépassant u32::MAX".to_owned(),
+                    message: "key list exceeding u32::MAX".to_owned(),
                 });
             }
             write_u32(buf, keys.len() as u32);
@@ -529,7 +529,7 @@ fn encode_sub_tree_body(sa: &Subtree, buf: &mut Vec<u8>) -> Result<(), StorageEr
     encode_node_view(sa.view(), module_parent, &mut path, buf, &mut counter)?;
     if counter > u32::MAX as u64 {
         return Err(StorageError::InsufficientSpace {
-            message: "sous-arbre contenant plus de u32::MAX nœuds".to_owned(),
+            message: "subtree containing more than u32::MAX nodes".to_owned(),
         });
     }
     let bytes_count = (counter as u32).to_le_bytes();
@@ -542,7 +542,7 @@ fn encode_sub_tree_body(sa: &Subtree, buf: &mut Vec<u8>) -> Result<(), StorageEr
 fn frame_body(body: &[u8]) -> Result<Vec<u8>, StorageError> {
     if body.len() > u32::MAX as usize {
         return Err(StorageError::InsufficientSpace {
-            message: "corps d'enregistrement dépassant u32::MAX octets".to_owned(),
+            message: "record body exceeding u32::MAX bytes".to_owned(),
         });
     }
     let mut res = Vec::with_capacity(body.len() + 10);
@@ -587,7 +587,7 @@ impl<'a> Reader<'a> {
 
     fn read_u8(&mut self) -> Result<u8, StorageError> {
         if self.remaining() < 1 {
-            return Err(self.corrupted("fin inattendue lors de la lecture d'un octet"));
+            return Err(self.corrupted("unexpected end while reading a byte"));
         }
         let b = self.bytes[self.pos];
         self.pos += 1;
@@ -597,7 +597,7 @@ impl<'a> Reader<'a> {
     #[cfg(test)]
     fn read_u16(&mut self) -> Result<u16, StorageError> {
         if self.remaining() < 2 {
-            return Err(self.corrupted("fin inattendue lors de la lecture d'un u16"));
+            return Err(self.corrupted("unexpected end while reading a u16"));
         }
         let b = [self.bytes[self.pos], self.bytes[self.pos + 1]];
         self.pos += 2;
@@ -606,7 +606,7 @@ impl<'a> Reader<'a> {
 
     fn read_u32(&mut self) -> Result<u32, StorageError> {
         if self.remaining() < 4 {
-            return Err(self.corrupted("fin inattendue lors de la lecture d'un u32"));
+            return Err(self.corrupted("unexpected end while reading a u32"));
         }
         let b = [
             self.bytes[self.pos],
@@ -620,7 +620,7 @@ impl<'a> Reader<'a> {
 
     fn read_u64(&mut self) -> Result<u64, StorageError> {
         if self.remaining() < 8 {
-            return Err(self.corrupted("fin inattendue lors de la lecture d'un u64"));
+            return Err(self.corrupted("unexpected end while reading a u64"));
         }
         let mut b = [0u8; 8];
         b.copy_from_slice(&self.bytes[self.pos..self.pos + 8]);
@@ -631,7 +631,7 @@ impl<'a> Reader<'a> {
     fn read_borrowed_bytes(&mut self) -> Result<&'a [u8], StorageError> {
         let len = self.read_u32()? as usize;
         if len > self.remaining() {
-            return Err(self.corrupted("longueur annoncée supérieure aux octets restants"));
+            return Err(self.corrupted("announced length greater than remaining bytes"));
         }
         let slice = &self.bytes[self.pos..self.pos + len];
         self.pos += len;
@@ -640,7 +640,7 @@ impl<'a> Reader<'a> {
 
     fn read_text(&mut self) -> Result<&'a str, StorageError> {
         let bytes = self.read_borrowed_bytes()?;
-        std::str::from_utf8(bytes).map_err(|_| self.corrupted("texte UTF-8 invalide"))
+        std::str::from_utf8(bytes).map_err(|_| self.corrupted("invalid UTF-8 text"))
     }
 
     fn read_option<T>(
@@ -651,7 +651,7 @@ impl<'a> Reader<'a> {
         match b {
             0 => Ok(None),
             1 => f(self).map(Some),
-            _ => Err(self.corrupted("balise d'option invalide")),
+            _ => Err(self.corrupted("invalid option tag")),
         }
     }
 
@@ -668,7 +668,7 @@ impl<'a> Reader<'a> {
                 let pred = self.read_predicate()?;
                 Ok(Position::After(pred))
             }
-            _ => Err(self.corrupted("balise de position inconnue")),
+            _ => Err(self.corrupted("unknown position tag")),
         }
     }
 
@@ -679,7 +679,7 @@ impl<'a> Reader<'a> {
             1 => {
                 let count = self.read_u32()? as usize;
                 if count > self.remaining() {
-                    return Err(self.corrupted("nombre de clés supérieur aux octets restants"));
+                    return Err(self.corrupted("key count exceeds remaining bytes"));
                 }
                 let mut keys = Vec::with_capacity(count);
                 for _ in 0..count {
@@ -693,7 +693,7 @@ impl<'a> Reader<'a> {
                 let val = self.read_text()?.to_owned();
                 Ok(Predicate::DataValue(val))
             }
-            _ => Err(self.corrupted("balise de prédicat inconnue")),
+            _ => Err(self.corrupted("unknown predicate tag")),
         }
     }
 
@@ -704,7 +704,7 @@ impl<'a> Reader<'a> {
     ) -> Result<Subtree, StorageError> {
         let count = self.read_u32()? as usize;
         if count > self.remaining() {
-            return Err(self.corrupted("nombre de nœuds supérieur aux octets restants"));
+            return Err(self.corrupted("node count exceeds remaining bytes"));
         }
         let mut tree_temp = DataTree::new(Arc::clone(schema));
         tree_temp.reserve(count.min(self.remaining() / 8));
@@ -718,7 +718,7 @@ impl<'a> Reader<'a> {
         }
         tree_temp
             .sub_tree(expected_path)
-            .ok_or_else(|| self.corrupted("sous-arbre absent au chemin spécifié"))
+            .ok_or_else(|| self.corrupted("subtree missing at the specified path"))
     }
 
     fn decode_config_block(
@@ -731,10 +731,10 @@ impl<'a> Reader<'a> {
 
         let label = self.read_text()?;
         if label != FINGERPRINT_LABEL {
-            return Err(self.corrupted("étiquette d'empreinte inconnue"));
+            return Err(self.corrupted("unknown fingerprint label"));
         }
         if self.remaining() < 32 {
-            return Err(self.corrupted("empreinte tronquée"));
+            return Err(self.corrupted("truncated fingerprint"));
         }
         let mut fp_bytes = [0u8; 32];
         fp_bytes.copy_from_slice(&self.bytes[self.pos..self.pos + 32]);
@@ -746,12 +746,12 @@ impl<'a> Reader<'a> {
             None => return Err(StorageError::SchemaAbsent { fingerprint }),
         };
         if schema.fingerprint() != fingerprint {
-            return Err(self.corrupted("empreinte du schéma incohérente"));
+            return Err(self.corrupted("schema fingerprint inconsistent"));
         }
 
         let n_sc = self.read_u32()? as usize;
         if n_sc > self.remaining() {
-            return Err(self.corrupted("nombre de changements dans la différence trop grand"));
+            return Err(self.corrupted("too many changes in the diff"));
         }
         let mut sub_changes = Vec::with_capacity(n_sc);
         for _ in 0..n_sc {
@@ -788,14 +788,14 @@ impl<'a> Reader<'a> {
                     ChangeKind::Moved { prior, after }
                 }
                 _ => {
-                    return Err(self.corrupted("balise de changement de données inconnue"));
+                    return Err(self.corrupted("unknown data-change tag"));
                 }
             };
             sub_changes.push(Change { path, kind });
         }
 
         if self.pos.saturating_sub(pos_start) != len_block {
-            return Err(self.corrupted("taille réelle du bloc différente de la longueur annoncée"));
+            return Err(self.corrupted("actual block size differs from announced length"));
         }
 
         let difference = if sub_changes.is_empty() {
@@ -818,10 +818,7 @@ fn validate_framing<'a>(
         return Err(StorageError::Corrupted {
             table: table.to_owned(),
             key: key.to_owned(),
-            reason: format!(
-                "enregistrement trop court ({} octets, minimum 10)",
-                bytes.len()
-            ),
+            reason: format!("record too short ({} bytes, minimum 10)", bytes.len()),
         });
     }
 
@@ -840,7 +837,7 @@ fn validate_framing<'a>(
             table: table.to_owned(),
             key: key.to_owned(),
             reason: format!(
-                "longueur annoncée ({} + 10 = {}) différente de la taille réelle ({})",
+                "announced length ({} + 10 = {}) differs from actual size ({})",
                 len,
                 expected_size
                     .map(|t| t.to_string())
@@ -858,7 +855,7 @@ fn validate_framing<'a>(
             table: table.to_owned(),
             key: key.to_owned(),
             reason: format!(
-                "somme de contrôle erronée ({:#010X} attendue, {:#010X} lue)",
+                "wrong checksum ({:#010X} expected, {:#010X} read)",
                 crc_computed, crc_read
             ),
         });
@@ -902,7 +899,7 @@ fn encode_internal_entry(
         return Err(StorageError::Corrupted {
             table: LOG_TABLE.to_owned(),
             key: entry.index.to_string(),
-            reason: format!("terme Raft non nul ({}) interdit en J1", entry.term),
+            reason: format!("non-zero Raft term ({}) forbidden in J1", entry.term),
         });
     }
 
@@ -925,7 +922,7 @@ fn encode_internal_entry(
 
     if devices.len() > u32::MAX as usize {
         return Err(StorageError::InsufficientSpace {
-            message: "liste des équipements dépassant u32::MAX".to_owned(),
+            message: "device list exceeding u32::MAX".to_owned(),
         });
     }
     write_u32(&mut body, devices.len() as u32);
@@ -936,7 +933,7 @@ fn encode_internal_entry(
     // Changes
     if entry.commit.changes.len() > u32::MAX as usize {
         return Err(StorageError::InsufficientSpace {
-            message: "liste des changements dépassant u32::MAX".to_owned(),
+            message: "change list exceeding u32::MAX".to_owned(),
         });
     }
     write_u32(&mut body, entry.commit.changes.len() as u32);
@@ -952,8 +949,7 @@ fn encode_internal_entry(
                     return Err(StorageError::Corrupted {
                         table: LOG_TABLE.to_owned(),
                         key: entry.index.to_string(),
-                        reason: "empreinte de schéma du changement incohérente avec la différence"
-                            .to_owned(),
+                        reason: "change schema fingerprint inconsistent with the diff".to_owned(),
                     });
                 }
                 write_u8(&mut body, 0x01);
@@ -976,7 +972,7 @@ fn encode_internal_entry(
                 let sub_changes = difference.changes();
                 if sub_changes.len() > u32::MAX as usize {
                     return Err(StorageError::InsufficientSpace {
-                        message: "différence contenant plus de u32::MAX changements".to_owned(),
+                        message: "difference containing more than u32::MAX changes".to_owned(),
                     });
                 }
                 write_u32(&mut block_config, sub_changes.len() as u32);
@@ -1027,7 +1023,7 @@ fn encode_internal_entry(
 
                 if block_config.len() > u32::MAX as usize {
                     return Err(StorageError::InsufficientSpace {
-                        message: "bloc de changements dépassant u32::MAX".to_owned(),
+                        message: "change block exceeding u32::MAX".to_owned(),
                     });
                 }
                 write_u32(&mut body, block_config.len() as u32);
@@ -1053,7 +1049,7 @@ fn encode_internal_entry(
         write_u8(&mut body, 0xA1);
         if annexes.len() > u32::MAX as usize {
             return Err(StorageError::InsufficientSpace {
-                message: "liste des annexes dépassant u32::MAX éléments".to_owned(),
+                message: "annex list exceeding u32::MAX elements".to_owned(),
             });
         }
         write_u32(&mut body, annexes.len() as u32);
@@ -1113,7 +1109,7 @@ fn decode_internal_entry(
     reader.key = index.to_string();
     let term = reader.read_u64()?;
     if term != 0 {
-        return Err(reader.corrupted(format!("terme Raft non nul ({}) interdit en J1", term)));
+        return Err(reader.corrupted(format!("non-zero Raft term ({}) forbidden in J1", term)));
     }
 
     let author = reader.read_text()?.to_owned();
@@ -1122,7 +1118,7 @@ fn decode_internal_entry(
 
     let n_device = reader.read_u32()? as usize;
     if n_device > reader.remaining() {
-        return Err(reader.corrupted("nombre d'équipements supérieur aux octets restants"));
+        return Err(reader.corrupted("device count exceeds remaining bytes"));
     }
     let mut header_devices = Vec::with_capacity(n_device);
     for _ in 0..n_device {
@@ -1131,7 +1127,7 @@ fn decode_internal_entry(
 
     let n_child = reader.read_u32()? as usize;
     if n_child > reader.remaining() {
-        return Err(reader.corrupted("nombre de changements supérieur aux octets restants"));
+        return Err(reader.corrupted("change count exceeds remaining bytes"));
     }
     let mut changes = Vec::with_capacity(n_child);
     for _ in 0..n_child {
@@ -1143,9 +1139,7 @@ fn decode_internal_entry(
                     DeviceId::new(dev_text).map_err(|e| reader.corrupted(e.to_string()))?;
                 let len_block = reader.read_u32()? as usize;
                 if len_block > reader.remaining() {
-                    return Err(
-                        reader.corrupted("longueur annoncée supérieure aux octets restants")
-                    );
+                    return Err(reader.corrupted("announced length greater than remaining bytes"));
                 }
                 let (base, fingerprint_schema, difference) =
                     reader.decode_config_block(schemas, len_block)?;
@@ -1163,18 +1157,18 @@ fn decode_internal_entry(
                 let record = reader.read_option(|l| Ok(l.read_borrowed_bytes()?.to_vec()))?;
                 changes.push(RecordedChange::Record { device, record });
             }
-            _ => return Err(reader.corrupted("balise de changement inconnue")),
+            _ => return Err(reader.corrupted("unknown change tag")),
         }
     }
 
     let mut annexes = Vec::new();
     if reader.remaining() != 0 {
         if !accepted_attachments || reader.read_u8()? != 0xA1 {
-            return Err(reader.corrupted("octets résiduels en fin de corps"));
+            return Err(reader.corrupted("leftover bytes at end of body"));
         }
         let count = reader.read_u32()? as usize;
         if count > reader.remaining() / 5 {
-            return Err(reader.corrupted("nombre d'annexes supérieur aux octets restants"));
+            return Err(reader.corrupted("annex count exceeds remaining bytes"));
         }
         annexes.reserve(count);
         for _ in 0..count {
@@ -1184,11 +1178,11 @@ fn decode_internal_entry(
             annexes.push(RecordedAnnex { key, bytes });
         }
         if annexes.is_empty() {
-            return Err(reader.corrupted("balise d'annexes avec une liste vide"));
+            return Err(reader.corrupted("annexes tag with an empty list"));
         }
     }
     if reader.remaining() != 0 {
-        return Err(reader.corrupted("octets résiduels en fin de corps"));
+        return Err(reader.corrupted("leftover bytes at end of body"));
     }
 
     // Verification of the device list derived from the changes
@@ -1200,7 +1194,7 @@ fn decode_internal_entry(
     deduced_devices.dedup();
 
     if header_devices != deduced_devices {
-        return Err(reader.corrupted("liste des équipements de l'en-tête incohérente"));
+        return Err(reader.corrupted("device list in the header is inconsistent"));
     }
 
     Ok((
@@ -1240,7 +1234,7 @@ pub(crate) fn decode_device_changes(
     reader.key = index.to_string();
     let term = reader.read_u64()?;
     if term != 0 {
-        return Err(reader.corrupted(format!("terme Raft non nul ({}) interdit en J1", term)));
+        return Err(reader.corrupted(format!("non-zero Raft term ({}) forbidden in J1", term)));
     }
 
     let _author = reader.read_text()?;
@@ -1249,7 +1243,7 @@ pub(crate) fn decode_device_changes(
 
     let n_device = reader.read_u32()? as usize;
     if n_device > reader.remaining() {
-        return Err(reader.corrupted("nombre d'équipements supérieur aux octets restants"));
+        return Err(reader.corrupted("device count exceeds remaining bytes"));
     }
     for _ in 0..n_device {
         let _ = reader.read_text()?;
@@ -1257,7 +1251,7 @@ pub(crate) fn decode_device_changes(
 
     let n_child = reader.read_u32()? as usize;
     if n_child > reader.remaining() {
-        return Err(reader.corrupted("nombre de changements supérieur aux octets restants"));
+        return Err(reader.corrupted("change count exceeds remaining bytes"));
     }
 
     let mut results = Vec::new();
@@ -1270,9 +1264,7 @@ pub(crate) fn decode_device_changes(
                     DeviceId::new(dev_text).map_err(|e| reader.corrupted(e.to_string()))?;
                 let len_block = reader.read_u32()? as usize;
                 if len_block > reader.remaining() {
-                    return Err(
-                        reader.corrupted("longueur annoncée supérieure aux octets restants")
-                    );
+                    return Err(reader.corrupted("announced length greater than remaining bytes"));
                 }
                 if &device == targeted_device {
                     let (base, fingerprint_schema, difference) =
@@ -1301,27 +1293,26 @@ pub(crate) fn decode_device_changes(
                         1 => {
                             let len = reader.read_u32()? as usize;
                             if len > reader.remaining() {
-                                return Err(reader.corrupted(
-                                    "longueur annoncée supérieure aux octets restants",
-                                ));
+                                return Err(reader
+                                    .corrupted("announced length greater than remaining bytes"));
                             }
                             reader.pos += len;
                         }
-                        _ => return Err(reader.corrupted("balise d'option invalide")),
+                        _ => return Err(reader.corrupted("invalid option tag")),
                     }
                 }
             }
-            _ => return Err(reader.corrupted("balise de changement inconnue")),
+            _ => return Err(reader.corrupted("unknown change tag")),
         }
     }
 
     if reader.remaining() != 0 {
         if reader.read_u8()? != 0xA1 {
-            return Err(reader.corrupted("octets résiduels en fin de corps"));
+            return Err(reader.corrupted("leftover bytes at end of body"));
         }
         let n = reader.read_u32()? as usize;
         if n > reader.remaining() / 5 {
-            return Err(reader.corrupted("nombre d'annexes supérieur aux octets restants"));
+            return Err(reader.corrupted("annex count exceeds remaining bytes"));
         }
         for _ in 0..n {
             let key = reader.read_text()?;
@@ -1330,7 +1321,7 @@ pub(crate) fn decode_device_changes(
         }
     }
     if reader.remaining() != 0 {
-        return Err(reader.corrupted("octets résiduels en fin de corps"));
+        return Err(reader.corrupted("leftover bytes at end of body"));
     }
 
     if results.is_empty() {
@@ -1363,7 +1354,7 @@ pub fn decode_summary(bytes: &[u8]) -> Result<CommitSummary, StorageError> {
     reader.key = index.to_string();
     let term = reader.read_u64()?;
     if term != 0 {
-        return Err(reader.corrupted(format!("terme Raft non nul ({}) interdit en J1", term)));
+        return Err(reader.corrupted(format!("non-zero Raft term ({}) forbidden in J1", term)));
     }
 
     let author = reader.read_text()?.to_owned();
@@ -1372,7 +1363,7 @@ pub fn decode_summary(bytes: &[u8]) -> Result<CommitSummary, StorageError> {
 
     let n_device = reader.read_u32()? as usize;
     if n_device > reader.remaining() {
-        return Err(reader.corrupted("nombre d'équipements supérieur aux octets restants"));
+        return Err(reader.corrupted("device count exceeds remaining bytes"));
     }
     let mut devices = Vec::with_capacity(n_device);
     for _ in 0..n_device {
@@ -1417,7 +1408,7 @@ pub fn encode_tree(tree: &DataTree) -> Result<Vec<u8>, StorageError> {
 
     if counter > u32::MAX as u64 {
         return Err(StorageError::InsufficientSpace {
-            message: "arbre contenant plus de u32::MAX nœuds".to_owned(),
+            message: "tree containing more than u32::MAX nodes".to_owned(),
         });
     }
 
@@ -1449,7 +1440,7 @@ pub fn decode_tree(bytes: &[u8], schema: &Arc<YangContext>) -> Result<DataTree, 
     let mut reader = Reader::new(bytes, "arbre", String::new());
     let count = reader.read_u32()? as usize;
     if count > reader.remaining() {
-        return Err(reader.corrupted("nombre de nœuds supérieur aux octets restants"));
+        return Err(reader.corrupted("node count exceeds remaining bytes"));
     }
 
     let mut tree = DataTree::new(Arc::clone(schema));
@@ -1464,7 +1455,7 @@ pub fn decode_tree(bytes: &[u8], schema: &Arc<YangContext>) -> Result<DataTree, 
     }
 
     if reader.remaining() != 0 {
-        return Err(reader.corrupted("octets résiduels en fin d'arbre"));
+        return Err(reader.corrupted("leftover bytes at end of tree"));
     }
 
     Ok(tree)
@@ -1534,11 +1525,11 @@ pub fn decoder_config(
     let version = CommitNumber(reader.read_u64()?);
     let label = reader.read_text()?;
     if label != FINGERPRINT_LABEL {
-        return Err(reader.corrupted("étiquette d'empreinte inconnue"));
+        return Err(reader.corrupted("unknown fingerprint label"));
     }
 
     if reader.remaining() < 32 {
-        return Err(reader.corrupted("empreinte tronquée"));
+        return Err(reader.corrupted("truncated fingerprint"));
     }
     let mut fp_bytes = [0u8; 32];
     fp_bytes.copy_from_slice(&reader.bytes[reader.pos..reader.pos + 32]);
@@ -1625,7 +1616,7 @@ impl AppliedState {
                 table: LOG_TABLE.to_owned(),
                 key: entry.index.to_string(),
                 reason: format!(
-                    "index {} inattendu (attendu {})",
+                    "unexpected index {} (expected {})",
                     entry.index,
                     self.last_index + 1
                 ),
@@ -1903,7 +1894,7 @@ impl Store {
             return Err(StorageError::Corrupted {
                 table: LOG_TABLE.to_owned(),
                 key: number_value.to_string(),
-                reason: format!("index d'entrée {} incohérent", entry.index),
+                reason: format!("entry index {} inconsistent", entry.index),
             });
         }
         Ok(Some(annexes))
@@ -2119,7 +2110,7 @@ mod tests {
             term: 0,
             commit: RecordedCommit {
                 author: "alice".to_owned(),
-                message: "fiche r1".to_owned(),
+                message: "record r1".to_owned(),
                 timestamp: Timestamp(100),
                 changes: vec![RecordedChange::Record {
                     device: eq.clone(),
@@ -2153,7 +2144,7 @@ mod tests {
             term: 0,
             commit: RecordedCommit {
                 author: "bob".to_owned(),
-                message: "retire r1".to_owned(),
+                message: "remove r1".to_owned(),
                 timestamp: Timestamp(200),
                 changes: vec![RecordedChange::Record {
                     device: eq.clone(),
@@ -2354,7 +2345,7 @@ mod tests {
         // Decoding of eq1 with only provider f1 (which ignores ctx2)
         let child_device1 = decode_device_changes(&bytes, &eq1, &f1)
             .unwrap()
-            .expect("changements de eq1");
+            .expect("changes of eq1");
         assert_eq!(child_device1.len(), 1);
         match &child_device1[0] {
             RecordedChange::Config {
@@ -2363,13 +2354,13 @@ mod tests {
                 assert_eq!(device, &eq1);
                 assert_eq!(difference, &diff1);
             }
-            _ => panic!("attendu Config"),
+            _ => panic!("expected Config"),
         }
 
         // Decoding of eq2 with only provider f2 (which ignores ctx1)
         let child_device2 = decode_device_changes(&bytes, &eq2, &f2)
             .unwrap()
-            .expect("changements de eq2");
+            .expect("changes of eq2");
         assert_eq!(child_device2.len(), 1);
         match &child_device2[0] {
             RecordedChange::Config {
@@ -2378,7 +2369,7 @@ mod tests {
                 assert_eq!(device, &eq2);
                 assert_eq!(difference, &diff2);
             }
-            _ => panic!("attendu Config"),
+            _ => panic!("expected Config"),
         }
 
         // Decoding of eq3 (not present in the entry)
@@ -2443,7 +2434,7 @@ mod tests {
         let mut reader = Reader::new(bytes, "arbre", String::new());
         let count = reader.read_u32()? as usize;
         if count > reader.remaining() {
-            return Err(reader.corrupted("nombre de nœuds supérieur aux octets restants"));
+            return Err(reader.corrupted("node count exceeds remaining bytes"));
         }
         let mut tree = DataTree::new(Arc::clone(schema));
         for _ in 0..count {
@@ -2458,7 +2449,7 @@ mod tests {
             }
         }
         if reader.remaining() != 0 {
-            return Err(reader.corrupted("octets résiduels en fin d'arbre"));
+            return Err(reader.corrupted("leftover bytes at end of tree"));
         }
         Ok(tree)
     }
@@ -2611,7 +2602,7 @@ mod tests {
             assert_eq!(
                 checksum_control(slice),
                 checksum_control_byte_by_byte(slice),
-                "écart de CRC-32 pour la longueur {len}"
+                "CRC-32 mismatch for length {len}"
             );
         }
     }
@@ -2727,10 +2718,10 @@ mod tests {
         for len in 0..tree_bytes.len() {
             let truncated = &tree_bytes[..len];
             let err = decode_tree(truncated, &ctx)
-                .expect_err(&format!("la troncature à {len} octets devait échouer"));
+                .expect_err(&format!("the truncation to {len} bytes should have failed"));
             assert!(
                 matches!(err, StorageError::Corrupted { .. } | StorageError::Data(_)),
-                "erreur inattendue à la longueur {len} : {err:?}"
+                "unexpected error at length {len}: {err:?}"
             );
         }
 
@@ -2749,11 +2740,11 @@ mod tests {
             let err = reader_truncated
                 .read_subtree(&child_if, &ctx)
                 .expect_err(&format!(
-                    "la troncature de sous-arbre à {len} octets devait échouer"
+                    "the subtree truncation to {len} bytes should have failed"
                 ));
             assert!(
                 matches!(err, StorageError::Corrupted { .. } | StorageError::Data(_)),
-                "erreur inattendue sur sous-arbre à la longueur {len} : {err:?}"
+                "unexpected error on subtree at length {len}: {err:?}"
             );
         }
 
@@ -2787,9 +2778,9 @@ mod tests {
                 changes: Vec::new(),
             },
         };
-        let without = encode_entry(&entry).expect("encodage historique");
+        let without = encode_entry(&entry).expect("legacy encoding");
         assert_eq!(
-            encode_entry_with_annexes(&entry, &[]).expect("encodage sans annexe"),
+            encode_entry_with_annexes(&entry, &[]).expect("encoding without annex"),
             without
         );
 
@@ -2797,9 +2788,9 @@ mod tests {
             key: "service_memoire/a".to_owned(),
             bytes: Some(vec![19; 1_048_576]),
         }];
-        let bytes = encode_entry_with_annexes(&entry, &annexes).expect("encodage annexe");
+        let bytes = encode_entry_with_annexes(&entry, &annexes).expect("annex encoding");
         let (reread_entry, annexes_relues) =
-            decode_entry_with_annexes(&bytes, &EmptyProvider).expect("décodage annexe");
+            decode_entry_with_annexes(&bytes, &EmptyProvider).expect("annex decoding");
         assert_eq!(reread_entry, entry);
         assert_eq!(annexes_relues, annexes);
         assert!(decode_entry(&bytes, &EmptyProvider).is_err());
@@ -2820,33 +2811,33 @@ mod tests {
             term: 0,
             commit: RecordedCommit {
                 author: "alice".to_owned(),
-                message: "annexe mal formée".to_owned(),
+                message: "malformed annex".to_owned(),
                 timestamp: Timestamp(1),
                 changes: Vec::new(),
             },
         };
-        let coded = encode_entry(&entry).expect("entrée de départ");
+        let coded = encode_entry(&entry).expect("starting entry");
         let initial_body = &coded[6..coded.len() - 4];
 
         let mut zero_counter_body = initial_body.to_vec();
         write_u8(&mut zero_counter_body, 0xA1);
         write_u32(&mut zero_counter_body, 0);
-        let counter_zero = frame_body(&zero_counter_body).expect("encadrer compteur zéro");
+        let counter_zero = frame_body(&zero_counter_body).expect("frame counter zero");
         assert!(matches!(
             decode_entry_with_annexes(&counter_zero, &EmptyProvider),
             Err(StorageError::Corrupted { reason, .. })
-                if reason.contains("liste vide")
+                if reason.contains("empty list")
         ));
 
         let mut impossible_counter_body = initial_body.to_vec();
         write_u8(&mut impossible_counter_body, 0xA1);
         write_u32(&mut impossible_counter_body, 1);
         let counter_impossible =
-            frame_body(&impossible_counter_body).expect("encadrer compteur impossible");
+            frame_body(&impossible_counter_body).expect("cannot frame counter");
         assert!(matches!(
             decode_entry_with_annexes(&counter_impossible, &EmptyProvider),
             Err(StorageError::Corrupted { reason, .. })
-                if reason.contains("nombre d'annexes supérieur")
+                if reason.contains("annex count too large")
         ));
 
         let valid = encode_entry_with_annexes(
@@ -2856,14 +2847,14 @@ mod tests {
                 bytes: Some(vec![1, 2, 3]),
             }],
         )
-        .expect("entrée avec annexe valide");
+        .expect("entry with valid annex");
         let mut residual_body = valid[6..valid.len() - 4].to_vec();
         write_u8(&mut residual_body, 0xFF);
-        let residual = frame_body(&residual_body).expect("encadrer octet résiduel");
+        let residual = frame_body(&residual_body).expect("frame residual byte");
         assert!(matches!(
             decode_entry_with_annexes(&residual, &EmptyProvider),
             Err(StorageError::Corrupted { reason, .. })
-                if reason.contains("octets résiduels en fin de corps")
+                if reason.contains("leftover bytes at end of body")
         ));
     }
 }

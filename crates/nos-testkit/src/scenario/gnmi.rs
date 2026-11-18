@@ -10,17 +10,17 @@ use serde_json::Value;
 /// Checks the form of the command and the expectations without network.
 pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
     let Some(obj) = v.as_object() else {
-        return vec!["gnmi : dictionnaire attendu".into()];
+        return vec!["gnmi: dictionary expected".into()];
     };
     if obj.len() != 1 {
-        return vec!["gnmi : exactement une sous-commande est attendue".into()];
+        return vec!["gnmi: exactly one subcommand is expected".into()];
     }
     let (name, args) = match obj.iter().next() {
         Some(x) => x,
-        None => return vec!["gnmi : commande absente".into()],
+        None => return vec!["gnmi: command missing".into()],
     };
     if !matches!(name.as_str(), "get" | "set" | "capabilities") {
-        return vec![format!("gnmi : sous-commande inconnue « {name} »")];
+        return vec![format!("gnmi: unknown subcommand '{name}'")];
     }
     let mut e = Vec::new();
     let arguments_known: &[&str] = match name.as_str() {
@@ -31,29 +31,29 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
     if let Some(arguments) = args.as_object() {
         for key in arguments.keys() {
             if !arguments_known.contains(&key.as_str()) {
-                e.push(format!("gnmi.{name} : argument inconnu « {key} »"));
+                e.push(format!("gnmi.{name}: unknown argument '{key}'"));
             }
         }
     } else {
-        e.push(format!("gnmi.{name} : dictionnaire d'arguments attendu"));
+        e.push(format!("gnmi.{name}: argument dictionary expected"));
     }
     match name.as_str() {
         "get" => {
             let paths = args.get("paths").and_then(Value::as_array);
             if !paths.is_some_and(|p| !p.is_empty()) {
-                e.push("gnmi.get : paths doit être une liste non vide".into());
+                e.push("gnmi.get: paths must be a non-empty list".into());
             }
             if let Some(ps) = paths {
                 for p in ps {
                     if p.as_str().is_none_or(|s| ControlPath::parse(s).is_err()) {
-                        e.push("gnmi.get : chemin mal formé".into());
+                        e.push("gnmi.get: malformed path".into());
                     }
                 }
             }
             if let Some(x) = args.get("encoding").and_then(Value::as_str)
                 && !matches!(x, "json_ietf" | "json" | "proto")
             {
-                e.push(format!("encodage inconnu « {x} »"));
+                e.push(format!("unknown encoding '{x}'"));
             }
         }
         "set" => {
@@ -66,17 +66,17 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
                             x.get("path").and_then(Value::as_str)
                         };
                         if p.is_none_or(|s| ControlPath::parse(s).is_err()) {
-                            e.push(format!("gnmi.set.{field} : chemin mal formé"));
+                            e.push(format!("gnmi.set.{field}: malformed path"));
                         }
                         if field == "delete" && !x.is_string() {
-                            e.push("gnmi.set.delete : une chaîne est attendue".into());
+                            e.push("gnmi.set.delete: a string is expected".into());
                         }
                         if field != "delete" && x.get("value").is_none() {
-                            e.push(format!("gnmi.set.{field} : valeur absente"));
+                            e.push(format!("gnmi.set.{field}: value missing"));
                         }
                     }
                 } else if args.get(field).is_some() {
-                    e.push(format!("gnmi.set.{field} doit être une liste"));
+                    e.push(format!("gnmi.set.{field} must be a list"));
                 }
             }
             if !["delete", "replace", "update"].iter().any(|field| {
@@ -84,27 +84,27 @@ pub(super) fn verify(v: &Value, a: Option<&Expected>) -> Vec<String> {
                     .and_then(Value::as_array)
                     .is_some_and(|xs| !xs.is_empty())
             }) {
-                e.push("gnmi.set : au moins une opération est requise".into());
+                e.push("gnmi.set: at least one operation is required".into());
             }
         }
         _ => {
             if !args.as_object().is_some_and(|x| x.is_empty()) {
-                e.push("gnmi.capabilities : aucun paramètre accepté".into());
+                e.push("gnmi.capabilities: no parameter accepted".into());
             }
         }
     }
     if let Some(a) = a {
         if a.values.is_some() && name != "get" {
-            e.push("valeurs ne s'applique qu'à get".into());
+            e.push("values only apply to get".into());
         }
         if (a.gnmi_version.is_some() || !a.encodings_contain.is_empty()) && name != "capabilities" {
-            e.push("version/encodages ne s'appliquent qu'à capabilities".into());
+            e.push("version/encodings only apply to capabilities".into());
         }
         if a.grpc_code.is_some() && a.ok {
-            e.push("ok et grpc_code sont incompatibles".into());
+            e.push("ok and grpc_code are incompatible".into());
         }
         if a.ok_explicit && !a.ok && a.grpc_code.is_none() {
-            e.push("ok: false exige un grpc_code attendu".into());
+            e.push("ok: false requires an expected grpc_code".into());
         }
     }
     e
@@ -123,7 +123,7 @@ pub(super) fn config(
         "standard" => ModeDatastore::Standard,
         "etat-reflete" => ModeDatastore::ReflectedState,
         "lecture-seule" => ModeDatastore::ReadOnly,
-        _ => return Err("mode datastore invalide".into()),
+        _ => return Err("invalid datastore mode".into()),
     };
     Ok(c)
 }
@@ -145,7 +145,7 @@ pub(super) async fn execute(
     let (name, args) = v
         .as_object()
         .and_then(|o| o.iter().next())
-        .ok_or_else(|| "commande gNMI absente".to_string())?;
+        .ok_or_else(|| "gNMI command missing".to_string())?;
     let res: Result<Vec<Value>, crate::sim_gnmi::TestkitError> = match name.as_str() {
         "capabilities" => {
             let x = c.capabilities().await.map_err(|e| e.to_string())?;
@@ -154,7 +154,7 @@ pub(super) async fn execute(
                     .as_deref()
                     .is_some_and(|v| v != x.gnmi_version)
                 {
-                    return Err(format!("version gNMI différente : {}", x.gnmi_version));
+                    return Err(format!("different gNMI version: {}", x.gnmi_version));
                 }
                 for enc_short in &a.encodings_contain {
                     let announcement = |v: &ControlEncoding| match v {
@@ -165,7 +165,7 @@ pub(super) async fn execute(
                         ControlEncoding::JsonIetf => "JSON_IETF",
                     };
                     if !x.encodings.iter().any(|v| announcement(v) == enc_short) {
-                        return Err(format!("encodage absent : {enc_short}"));
+                        return Err(format!("encoding missing: {enc_short}"));
                     }
                 }
             }
@@ -175,13 +175,13 @@ pub(super) async fn execute(
             let xs = args
                 .get("paths")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "chemins absents".to_string())?;
+                .ok_or_else(|| "missing paths".to_string())?;
             let paths = xs
                 .iter()
                 .map(|x| {
                     let path = x
                         .as_str()
-                        .ok_or_else(|| "chemin gNMI doit être une chaîne".to_string())?;
+                        .ok_or_else(|| "gNMI path must be a string".to_string())?;
                     ControlPath::parse(path).map_err(|e| e.to_string())
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -214,9 +214,9 @@ pub(super) async fn execute(
             let mut d = SetRequest::default();
             if let Some(xs) = args.get("delete").and_then(Value::as_array) {
                 for x in xs {
-                    let path = x.as_str().ok_or_else(|| {
-                        "chemin de suppression gNMI doit être une chaîne".to_string()
-                    })?;
+                    let path = x
+                        .as_str()
+                        .ok_or_else(|| "gNMI delete path must be a string".to_string())?;
                     d.deletions
                         .push(ControlPath::parse(path).map_err(|e| e.to_string())?);
                 }
@@ -227,12 +227,12 @@ pub(super) async fn execute(
                         let path = x
                             .get("path")
                             .and_then(Value::as_str)
-                            .ok_or_else(|| "chemin Set doit être une chaîne".to_string())?;
+                            .ok_or_else(|| "Set path must be a string".to_string())?;
                         let path = ControlPath::parse(path).map_err(|e| e.to_string())?;
                         let value = x
                             .get("value")
                             .cloned()
-                            .ok_or_else(|| "valeur Set absente".to_string())?;
+                            .ok_or_else(|| "Set value missing".to_string())?;
                         out.push(UpdateControl {
                             path,
                             value: ControlValue::json_ietf(&value),
@@ -242,13 +242,13 @@ pub(super) async fn execute(
             }
             c.write(&d).await.map(|_| vec![])
         }
-        _ => return Err(format!("sous-commande inconnue : {name}")),
+        _ => return Err(format!("unknown subcommand: {name}")),
     };
     match res {
         Ok(values) => {
             if let Some(a) = a {
                 if let Some(code) = &a.grpc_code {
-                    return Err(format!("code gRPC attendu {code}, reçu OK"));
+                    return Err(format!("expected gRPC code {code}, received OK"));
                 }
                 if let Some(exp) = &a.values
                     && exp != &values
@@ -258,7 +258,7 @@ pub(super) async fn execute(
                         .zip(&values)
                         .position(|(x, y)| x != y)
                         .unwrap_or_else(|| exp.len().min(values.len()));
-                    return Err(format!("valeurs gNMI différentes à l'index {}", index + 1));
+                    return Err(format!("gNMI values different at index {}", index + 1));
                 }
             }
             Ok(())
@@ -270,7 +270,7 @@ pub(super) async fn execute(
                 let diagnostic = if context.is_empty() {
                     message.clone()
                 } else {
-                    format!("{message}; chemin {context}")
+                    format!("{message}; path {context}")
                 };
                 if a.grpc_code.as_deref() == Some(got)
                     && a.grpc_contains_message
@@ -280,12 +280,12 @@ pub(super) async fn execute(
                     Ok(())
                 } else {
                     Err(format!(
-                        "code gRPC attendu {}, obtenu {got}: {diagnostic}",
+                        "expected gRPC code {}, got {got}: {diagnostic}",
                         a.grpc_code.as_deref().unwrap_or("aucun")
                     ))
                 }
             } else {
-                Err(format!("erreur gRPC {got}: {message}"))
+                Err(format!("gRPC error {got}: {message}"))
             }
         }
         Err(e) => Err(e.to_string()),

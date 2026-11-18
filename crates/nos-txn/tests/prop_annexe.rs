@@ -114,11 +114,11 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
@@ -126,7 +126,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
             .env(VAR_USER, random("u"))
             .env(VAR_PASSWORD, random("mdp"))
             .output(),
-        "lancement du test enfant",
+        "starting the child test",
     );
     let text = format!(
         "{}\n{}",
@@ -135,7 +135,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{text}"
+        "the child test {test} failed:\n{text}"
     );
     None
 }
@@ -192,7 +192,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 /// Data tree of the roots `conf` of a `<data>`.
@@ -208,7 +208,7 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config",
+        "config decoding",
     )
 }
 
@@ -301,7 +301,7 @@ impl Connector for BenchConnector {
             Some(connector) => connector.open(target, observer).await,
             None => Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "port inconnu du banc".to_owned(),
+                message: "unknown port on the test bench".to_owned(),
             }),
         }
     }
@@ -359,7 +359,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         },
     );
     cfg.config_initial = Some(Arc::new(config_departure()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "lightweight schema");
     cfg.modules = vec![ModuleYang {
         name: MODULE_NAME.to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -368,7 +368,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
     }];
     cfg.manual_clock = true;
     cfg.behaviors.outages = spec.outages.clone();
-    ok(Simulator::start(cfg).await, "démarrage du simulateur")
+    ok(Simulator::start(cfg).await, "simulator start")
 }
 
 /// The store as seen by the test: last commit number and commits written since the start of the testbed.
@@ -411,7 +411,7 @@ impl Bench {
             .with_port(port);
             ok(
                 Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
-                "déclaration de l'équipement",
+                "device declaration",
             );
             sims.insert(spec.name.clone(), sim);
         }
@@ -423,8 +423,8 @@ impl Bench {
         for (i, spec) in specs.iter().enumerate() {
             let id = ok(DeviceId::new(&spec.name), "identifiant");
             let eq = present(
-                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
-                "équipement déclaré",
+                ok(Inventory::on(&store).obtain(&id), "get the device"),
+                "device declared",
             );
             ok(
                 sync_from(
@@ -437,7 +437,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "synchronisation initiale",
+                "initial synchronization",
             );
         }
         for sim in sims.values() {
@@ -462,7 +462,7 @@ impl Bench {
     fn sim(&self, name: &str) -> &SimulatorHandle {
         match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("simulateur {name} inconnu"),
+            None => panic!("unknown simulator {name}"),
         }
     }
 
@@ -513,7 +513,7 @@ impl Bench {
 
     /// Annex read from the store.
     fn annex(&self, key: &str) -> Option<Vec<u8>> {
-        ok(self.store.read_annex(key), "lecture de l'annexe")
+        ok(self.store.read_annex(key), "reading the annex")
     }
 }
 
@@ -588,7 +588,7 @@ fn ops_type_a() -> Vec<String> {
 fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
-        Err(e) => panic!("un succès était attendu, reçu {e:?}"),
+        Err(e) => panic!("a success was expected, received {e:?}"),
     }
 }
 
@@ -598,7 +598,7 @@ fn do_block<F: std::future::Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build(),
-        "moteur tokio",
+        "tokio engine",
     )
     .block_on(future)
 }
@@ -648,7 +648,7 @@ fn requests_as_annexes(
 
 fn reading(bench: &Bench) -> BTreeMap<String, Vec<u8>> {
     let mut seen = BTreeMap::new();
-    for key in ok(bench.store.annex_keys(""), "clés des annexes") {
+    for key in ok(bench.store.annex_keys(""), "annex keys") {
         if let Some(bytes) = bench.annex(&key) {
             seen.insert(key, bytes);
         }
@@ -683,7 +683,7 @@ fn prop_annex_all_or_nothing_with_config() {
                             trigger: Trigger::Operation("edit-config".to_owned()),
                             effect: Effect::RpcError {
                                 tag: TagError::InvalidValue,
-                                message: "refusé pour le test".to_owned(),
+                                message: "refused for the test".to_owned(),
                             },
                             repetition: Repetition::Once,
                         }])
@@ -721,7 +721,7 @@ fn prop_annex_all_or_nothing_with_config() {
         });
         prop_assert!(
             verdict.0,
-            "annexes incohérentes après {} ({} clés)",
+            "inconsistent annexes after {} ({} keys)",
             verdict.1,
             verdict.2
         );
@@ -769,7 +769,7 @@ fn prop_annex_last_written_wins() {
             }
             true
         });
-        prop_assert!(verdict, "le magasin diffère du modèle");
+        prop_assert!(verdict, "the store differs from the model");
         Ok(())
     });
     assert!(outcome.is_ok(), "{outcome:?}");
@@ -803,11 +803,11 @@ fn prop_annex_does_not_change_messages_to_devices() {
             let with = bench.transaction(&requested, &requests_as_annexes(&requests));
             let plan_without = ok(
                 without.schedule(&bench.ctx(), &bench.options()),
-                "plan sans",
+                "plan without",
             );
             let ctx = bench.ctx();
             let options = bench.options();
-            let plan_with = ok(with.schedule(&ctx, &options), "plan avec");
+            let plan_with = ok(with.schedule(&ctx, &options), "plan with");
             let mut ok_plan = plan_without.fingerprint == plan_with.fingerprint
                 && plan_without.summary() == plan_with.summary()
                 && plan_without.is_empty() == plan_with.is_empty();
@@ -825,7 +825,7 @@ fn prop_annex_does_not_change_messages_to_devices() {
             }
             ok_plan
         });
-        prop_assert!(verdict, "une annexe a changé le plan ou les messages");
+        prop_assert!(verdict, "an annex changed the plan or the messages");
         Ok(())
     });
     assert!(outcome.is_ok(), "{outcome:?}");

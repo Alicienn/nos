@@ -47,7 +47,7 @@ fn read_arguments(arguments: &[String]) -> Result<Arguments, String> {
             next_items
                 .next()
                 .cloned()
-                .ok_or_else(|| format!("{option} attend une valeur"))
+                .ok_or_else(|| format!("{option} expects a value"))
         };
         match argument.as_str() {
             "--rules" => rules = Some(value("--rules")?),

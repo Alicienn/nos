@@ -114,17 +114,19 @@ impl fmt::Display for ClusterError {
         match self {
             Self::LeaderStep { known_leader } => write!(
                 f,
-                "ce nœud n'est pas meneur (meneur connu : {known_leader:?})"
+                "this node is not the leader (known leader: {known_leader:?})"
             ),
-            Self::QuorumLost => f.write_str("quorum de grappe perdu"),
+            Self::QuorumLost => f.write_str("cluster quorum lost"),
             Self::IncompleteCluster { unreachable } => write!(
                 f,
-                "grappe incomplète, membres injoignables : {unreachable:?}"
+                "incomplete cluster, unreachable members: {unreachable:?}"
             ),
-            Self::NodeNotReturned { id } => write!(f, "le nœud {id} n'est pas revenu synchronisé"),
-            Self::WasCancelled => f.write_str("mise à jour annulée"),
-            Self::AlreadyActivated => f.write_str("la version de protocole est déjà activée"),
-            Self::Tasks(_) => f.write_str("échec des tâches de meneur (détail expurgé)"),
+            Self::NodeNotReturned { id } => {
+                write!(f, "the node {id} has not come back synchronized")
+            }
+            Self::WasCancelled => f.write_str("update cancelled"),
+            Self::AlreadyActivated => f.write_str("the protocol version is already enabled"),
+            Self::Tasks(_) => f.write_str("leader tasks failure (detail redacted)"),
             Self::Storage(error) => write!(f, "{error}"),
         }
     }
@@ -243,7 +245,7 @@ impl ClusterNode {
                         QUORUM_ALARM_LOST,
                         None,
                         true,
-                        "la majorité de la grappe est perdue",
+                        "the cluster majority is lost",
                     ),
                     Ok(ClusterEvent::QuorumFound) => {
                         alarm(&task_state, QUORUM_ALARM_LOST, None, false, "")
@@ -253,7 +255,7 @@ impl ClusterNode {
                         NODE_ALARM_LOST,
                         Some(id),
                         true,
-                        "un membre de la grappe ne répond plus",
+                        "a cluster member no longer responds",
                     ),
                     Ok(ClusterEvent::NodeFound { id }) => {
                         alarm(&task_state, NODE_ALARM_LOST, Some(id), false, "")
@@ -264,7 +266,7 @@ impl ClusterNode {
                         NODE_ALARM_REFUSED,
                         None,
                         true,
-                        "ce nœud est désactivé par la grappe",
+                        "this node is disabled by the cluster",
                     ),
                     Ok(ClusterEvent::ActiveProtocol(_) | ClusterEvent::ReadOnly(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -430,7 +432,7 @@ async fn transition_leader(state: &Arc<NodeState>, term: u64) {
             NODE_ALARM_REFUSED,
             None,
             true,
-            "la reprise des intentions a échoué",
+            "resuming the intents failed",
         );
         return;
     }
@@ -449,7 +451,7 @@ async fn transition_leader(state: &Arc<NodeState>, term: u64) {
             NODE_ALARM_REFUSED,
             None,
             true,
-            "le démarrage des tâches de meneur a échoué",
+            "starting the leader tasks failed",
         );
         let cluster = state
             .cluster
@@ -499,7 +501,7 @@ fn update_alarm_delay(state: &NodeState) {
                 NODE_ALARM_LATE,
                 Some(member.id),
                 member.log_state != nos_store::replication::LogState::ToSynced,
-                "le journal du membre est en retard",
+                "the member's log is behind",
             );
         }
     }

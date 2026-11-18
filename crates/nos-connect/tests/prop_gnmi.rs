@@ -56,7 +56,7 @@ module t-reseau {
     }
 
     fn p(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin de test")
+        DataPath::parse(text).expect("test path")
     }
 
     fn config(case: u32) -> ProptestConfig {
@@ -275,9 +275,9 @@ module t-reseau {
         #[test]
         fn z04_aller_retour_protobuf_du_plan(plan in plan()) {
             let message = MessageGnmi::WriteRequest(plan.clone());
-            let bytes = encoder_message_gnmi(&message).expect("plan représentable");
+            let bytes = encoder_message_gnmi(&message).expect("representable plan");
             let decode = decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest)
-                .expect("décodage de ce qui vient d'être encodé");
+                .expect("decoding of what was just encoded");
             assert_eq!(decode, message);
             // Deterministic encoding.
             assert_eq!(encoder_message_gnmi(&message).expect("encodage"), bytes);
@@ -323,18 +323,18 @@ module t-reseau {
                     1 => e.add(&p("/t-reseau:vlan[nom='v21']"), Some(OperationKind::Removal), None, None),
                     2 => {
                         e.add(&p("/t-reseau:systeme"), Some(OperationKind::Replacement), None, None)
-                            .expect("racine du remplacement");
+                            .expect("root of the replacement");
                         e.add(&p("/t-reseau:systeme/nom-hote"), None, chain("pe"), None)
                     }
                     3 => e.add(&p("/t-reseau:vlan[nom='v30']/description"), None, chain("d"), None),
                     4 => e.add(&p("/t-reseau:interfaces/interface[name='eth0']/mtu"), None, Some(DataValue::Uint16(1400)), None),
                     _ => {
                         e.add(&p("/t-reseau:vlan[nom='v31']"), Some(OperationKind::Creation), None, None)
-                            .expect("racine de la création");
+                            .expect("root of the creation");
                         e.add(&p("/t-reseau:vlan[nom='v31']/description"), None, chain("c"), None)
                     }
                 }
-                .expect("édition de test");
+                .expect("test edit");
             }
             let options = OptionsProjection::new_items(GnmiOrigin::Openconfig);
             let plan = PlanSet::from_edition(&e, &options).expect("projection");
