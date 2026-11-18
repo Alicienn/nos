@@ -413,7 +413,7 @@ fn sandbox_execution_speed() {
     assert!(!outcome.plan.is_empty());
     assert!(
         duration < Duration::from_secs(2),
-        "cycle complet en {duration:?} (limite 2 s)"
+        "full cycle in {duration:?} (limit 2 s)"
     );
 }
 
@@ -659,7 +659,7 @@ fn sandbox_empty_profile_refused() {
     );
 
     // First correct addition, then identifier already added: the original config remains.
-    let origin = config_initial(device_ref, "origine");
+    let origin = config_initial(device_ref, "origin");
     sandbox
         .add_device("r1", "profil-test", device_ref.clone(), origin.clone())
         .expected();
@@ -667,7 +667,7 @@ fn sandbox_empty_profile_refused() {
         "r1",
         "profil-test",
         device_ref.clone(),
-        config_initial(device_ref, "autre"),
+        config_initial(device_ref, "other"),
     );
     assert!(
         matches!(&denial, Err(ServiceError::InvalidDevice { .. })),
@@ -773,7 +773,7 @@ fn sandbox_invalid_data() {
     // does not exist on the device).
     let mut data = data_empties(svc);
     add_vpn(&mut data, "v1", "r1", 1500);
-    write(&mut data, "/t-svc:vpn[nom='v1']/vrf", "inconnue");
+    write(&mut data, "/t-svc:vpn[nom='v1']/vrf", "unknown");
     let mut sandbox = sandbox_with(&registry_complete(), &["r1"], data);
 
     let denial = sandbox.execute(&[create_vpn("v1")]);

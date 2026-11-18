@@ -147,7 +147,7 @@ impl std::fmt::Debug for TraceLine {
         f.debug_struct("LigneTrace")
             .field("position", &self.position)
             .field("expression", &self.expression)
-            .field("resultat", &"<result>")
+            .field("result", &"<result>")
             .field("noeud_contexte", &self.context_node)
             .field("operation", &self.operation)
             .finish()
@@ -174,10 +174,10 @@ impl std::fmt::Debug for DeviceEffect {
     /// Device, path, operation; the value is only reported (`BRIEF-SIG-4`, `BRIEF-SEC-5`).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EffetEquipement")
-            .field("equipement", &self.device)
-            .field("chemin", &self.path.to_string())
+            .field("device", &self.device)
+            .field("path", &self.path.to_string())
             .field("operation", &self.operation)
-            .field("valeur", &self.value.as_ref().map(|_| "<valeur>"))
+            .field("value", &self.value.as_ref().map(|_| "<value>"))
             .field("insertion", &self.insertion.is_some())
             .finish()
     }
@@ -186,8 +186,8 @@ impl std::fmt::Debug for DeviceEffect {
 impl std::fmt::Debug for Effects {
     /// Sizes only (never a config value).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Effets")
-            .field("effets", &self.effects.len())
+        f.debug_struct("Effects")
+            .field("effects", &self.effects.len())
             .field("trace", &self.trace.len())
             .finish()
     }

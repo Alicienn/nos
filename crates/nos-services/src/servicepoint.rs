@@ -92,7 +92,7 @@ impl fmt::Debug for Implementation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Implementation::OnlyTemplate(t) => write!(f, "TemplateSeul({})", t.name()),
-            Implementation::Callback(_) => f.write_str("Rappel"),
+            Implementation::Callback(_) => f.write_str("Callback"),
         }
     }
 }
@@ -119,7 +119,7 @@ impl fmt::Debug for ServicePointRegistry {
         f.debug_struct("RegistreServicePoint")
             .field("points", &self.points())
             .field(
-                "externes",
+                "external",
                 &self
                     .external_items
                     .read()
@@ -471,7 +471,7 @@ pub enum NodeKind {
 ///
 /// let d = NodeDescription {
 ///     name: "vpn".to_owned(),
-///     namespace: "urn:exemple".to_owned(),
+///     namespace: "urn:example".to_owned(),
 ///     kind: NodeKind::List,
 ///     type_yang: None,
 ///     keys: vec!["name".to_owned()],
@@ -531,9 +531,9 @@ impl fmt::Debug for TemplateParameters {
     /// Name and count of variables: never the values (`BRIEF-SEC-5`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ParametresTemplate")
-            .field("nom", &self.name)
+            .field("name", &self.name)
             .field("variables", &self.variables.len())
-            .field("drapeaux", &self.flags)
+            .field("flags", &self.flags)
             .finish()
     }
 }
@@ -660,7 +660,7 @@ impl fmt::Debug for CallbackContext {
         f.debug_struct("ContexteRappel")
             .field("point", &self.point)
             .field("chemin_service", &self.service_path)
-            .field("proprietes", &self.properties.len())
+            .field("properties", &self.properties.len())
             .field("traceparent", &self.traceparent.is_some())
             .finish()
     }
@@ -702,7 +702,7 @@ impl fmt::Debug for ChangeContext {
             .field("point", &self.point)
             .field("operation", &self.operation)
             .field("chemin_service", &self.service_path)
-            .field("proprietes", &self.properties.len())
+            .field("properties", &self.properties.len())
             .finish()
     }
 }
@@ -761,7 +761,7 @@ pub enum ExternalCallbackError {
         timeout_ms: u64,
     },
     /// The external process died.
-    #[error("processus externe mort (VM {vm})")]
+    #[error("external process dead (VM {vm})")]
     VmDead {
         /// Name of the VM.
         vm: String,
@@ -1225,7 +1225,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let sandbox = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bac indisponible"))?;
+                .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if let Some(config) = sandbox.configs.get(&id) {
@@ -1261,7 +1261,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let mut sandbox = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bac indisponible"))?;
+                .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if !sandbox.configs.contains_key(&id) {
@@ -1300,7 +1300,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let mut b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bac indisponible"))?;
+                .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if !b.configs.contains_key(&id) {
@@ -1335,7 +1335,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let mut b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bac indisponible"))?;
+                .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if !b.configs.contains_key(&id) {
@@ -1370,7 +1370,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bac indisponible"))?;
+                .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if let Some(config) = b.configs.get(&id) {
@@ -1396,7 +1396,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let sandbox = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bac indisponible"))?;
+                .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 let tree = sandbox
@@ -1418,7 +1418,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bac indisponible"))?;
+                .map_err(|_| path_error(path, "sandbox unavailable"))?;
             let (schema, c) = if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 (
@@ -1464,7 +1464,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let mut b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(&p.name, "bac indisponible"))?;
+                .map_err(|_| path_error(&p.name, "sandbox unavailable"))?;
             let t = b
                 .templates
                 .read()
@@ -1622,7 +1622,7 @@ mod tests {
         let schema = schema_test();
         let data = tree_test(
             &schema,
-            "<service xmlns=\"urn:servicepoint-test\"><aux>depart</aux></service>",
+            "<service xmlns=\"urn:servicepoint-test\"><aux>departure</aux></service>",
         );
         let config = tree_test(
             &schema,
@@ -1694,7 +1694,7 @@ mod tests {
                     .ok()
                     .flatten()
                     .as_deref(),
-                Some("depart")
+                Some("departure")
             );
             assert!(
                 access
@@ -1704,7 +1704,7 @@ mod tests {
             );
             assert!(
                 access
-                    .write("/servicepoint-test:service/aux", "modifie")
+                    .write("/servicepoint-test:service/aux", "modified")
                     .await
                     .is_ok()
             );
@@ -1715,7 +1715,7 @@ mod tests {
                     .ok()
                     .flatten()
                     .as_deref(),
-                Some("modifie")
+                Some("modified")
             );
             assert!(
                 access

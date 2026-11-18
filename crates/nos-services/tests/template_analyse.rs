@@ -392,7 +392,7 @@ fn cbtype_recognized() {
 #[test]
 fn cbtype_unknown_refused() {
     let case = [
-        ("cbtype", "autre"),
+        ("cbtype", "other"),
         ("servicepoint", ""),
         ("component-type", "x"),
         ("state", "y"),
@@ -637,22 +637,22 @@ fn unknown_tags_refused() {
             doc(&[
                 ROOT,
                 r#"<ok tags="merge"/>"#,
-                r#"  <a tags="fusionner"/>"#,
+                r#"  <a tags="combine"/>"#,
                 END,
             ]),
             TemplateError::InvalidAttribute {
                 position: pos(3, 3),
                 name: "tags".to_owned(),
-                value: "fusionner".to_owned(),
+                value: "combine".to_owned(),
             },
         ),
         (
             "unknown child-tags",
-            doc(&[ROOT, r#"<a child-tags="autre"/>"#, END]),
+            doc(&[ROOT, r#"<a child-tags="other"/>"#, END]),
             TemplateError::InvalidAttribute {
                 position: pos(2, 1),
                 name: "child-tags".to_owned(),
-                value: "autre".to_owned(),
+                value: "other".to_owned(),
             },
         ),
         (
@@ -666,11 +666,11 @@ fn unknown_tags_refused() {
         ),
         (
             "unknown attribute",
-            doc(&[ROOT, r#"<a couleur="bleu"/>"#, END]),
+            doc(&[ROOT, r#"<a color="blue"/>"#, END]),
             TemplateError::InvalidAttribute {
                 position: pos(2, 1),
-                name: "couleur".to_owned(),
-                value: "bleu".to_owned(),
+                name: "color".to_owned(),
+                value: "blue".to_owned(),
             },
         ),
     ];
@@ -691,7 +691,7 @@ fn child_tags_and_inherit() {
         r#"<d child-tags="delete" inherit="false"/>"#,
         END,
     ]);
-    let t = parse(&source).expect("child-tags et inherit");
+    let t = parse(&source).expect("child-tags and inherit");
     let sub = children(t.root());
     assert_eq!(sub.len(), 4);
     let a = attributes(&sub[0]).expect("element");
@@ -758,7 +758,7 @@ fn insert_and_guard() {
         TemplateAttributes::default(),
     ];
     for (i, expected) in expected_all.iter().enumerate() {
-        assert_eq!(attributes(&sub[i]), Some(expected), "ligne n° {}", i + 2);
+        assert_eq!(attributes(&sub[i]), Some(expected), "line no. {}", i + 2);
     }
 }
 
@@ -856,10 +856,10 @@ fn instructions_if_elif_else_end() {
         "    <b>one</b>",
         "  <?elif {/x > 0}?>",
         "    <?if {/y}?>",
-        "      <c>deux</c>",
+        "      <c>two</c>",
         "    <?end?>",
         "  <?else?>",
-        "    <d>trois</d>",
+        "    <d>three</d>",
         "  <?end?>",
         "</a>",
         END,
@@ -903,7 +903,7 @@ fn instructions_if_elif_else_end() {
     assert_eq!(internal_items[0].0, vec![expr("/y", 6, 10)]);
     assert_eq!(element_name(&internal_items[0].1[0]), Some("c"));
     assert_eq!(*sinon_interne, None);
-    let otherwise = otherwise.as_ref().expect("branche else");
+    let otherwise = otherwise.as_ref().expect("else branch");
     assert_eq!(otherwise.len(), 1);
     assert_eq!(element_name(&otherwise[0]), Some("d"));
 
@@ -1105,7 +1105,7 @@ fn read_error_wins_over_unclosed_instruction() {
         "an earlier read error wins over the unclosed instruction : {e:?}"
     );
     let two = doc(&[ROOT, r#"  <a tags="x"/>"#, r#"  <b tags="y"/>"#, END]);
-    let e = parse(&two).expect_err("deux attributs invalides");
+    let e = parse(&two).expect_err("two invalid attributes");
     assert!(
         matches!(&e, TemplateError::InvalidAttribute { position, value, .. } if *position == pos(2, 3) && value == "x"),
         "the first error of the document is returned : {e:?}"
@@ -1284,8 +1284,8 @@ fn set_and_contexts() {
         "  <?set pe = pe-{/id}?>",
         "  <?set-root-node {/}?>",
         "  <?set-context-node {..}?>",
-        "  <?save-context debut?>",
-        "  <?switch-context debut?>",
+        "  <?save-context start?>",
+        "  <?switch-context start?>",
         "</a>",
         END,
     ]);
@@ -1319,14 +1319,14 @@ fn set_and_contexts() {
     assert_eq!(
         *instructions[3],
         InstructionTemplate::SaveContext {
-            name: "debut".to_owned(),
+            name: "start".to_owned(),
             position: pos(6, 3),
         }
     );
     assert_eq!(
         *instructions[4],
         InstructionTemplate::SwitchContext {
-            name: "debut".to_owned(),
+            name: "start".to_owned(),
             position: pos(7, 3),
         }
     );
@@ -1440,7 +1440,7 @@ fn if_ned_id_recognized() {
 fn macros_definition_expansion() {
     let source = doc(&[
         ROOT,
-        "  <?macro Ligne id nom='defaut'?>",
+        "  <?macro Ligne id nom='default'?>",
         "    <ligne><id>$id</id><nom>$nom</nom></ligne>",
         "  <?endmacro?>",
         "  <devices>",
@@ -1449,7 +1449,7 @@ fn macros_definition_expansion() {
         "  </devices>",
         END,
     ]);
-    let t = parse(&source).expect("macro et deux expansions");
+    let t = parse(&source).expect("macro and two expansions");
     assert_eq!(t.macros(), vec!["Ligne".to_owned()]);
     let root = children(t.root());
     assert_eq!(
@@ -1472,7 +1472,7 @@ fn macros_definition_expansion() {
     assert_eq!(form(&segments_of(&children(&lines[1])[0])), vec!["b2"]);
     assert_eq!(
         form(&segments_of(&children(&lines[1])[1])),
-        vec!["defaut"],
+        vec!["default"],
         "the missing parameter takes its default value"
     );
 }
@@ -1488,7 +1488,7 @@ fn macros_parameter_replacement() {
         "  <?expand D x='$x'?>",
         END,
     ]);
-    let t = parse(&source).expect("trois expansions");
+    let t = parse(&source).expect("three expansions");
     let sub = children(t.root());
     assert_eq!(sub.len(), 6);
     let expected_all = [
@@ -1512,7 +1512,7 @@ fn macros_parameter_replacement() {
 fn macro_chain_in_place_of_text() {
     let source = doc(&[
         ROOT,
-        "  <?macro Chaine p?>valeur-$p<?endmacro?>",
+        "  <?macro Chaine p?>value-$p<?endmacro?>",
         "  <a><?expand Chaine p='z'?></a>",
         "  <b><?expand Chaine p='{/y}'?></b>",
         END,
@@ -1520,8 +1520,8 @@ fn macro_chain_in_place_of_text() {
     let t = parse(&source).expect("string macro");
     let sub = children(t.root());
     assert_eq!(sub.len(), 2);
-    assert_eq!(form(&segments_of(&sub[0])), vec!["valeur-z"]);
-    assert_eq!(form(&segments_of(&sub[1])), vec!["valeur-", "{/y}"]);
+    assert_eq!(form(&segments_of(&sub[0])), vec!["value-z"]);
+    assert_eq!(form(&segments_of(&sub[1])), vec!["value-", "{/y}"]);
 }
 
 // exigence: NSO-TEMPLATE-MACRO-02
@@ -1529,7 +1529,7 @@ fn macro_chain_in_place_of_text() {
 fn macro_missing_parameter() {
     let missing = doc(&[
         ROOT,
-        "  <?macro Ligne id nom='defaut'?><l>$id</l><?endmacro?>",
+        "  <?macro Ligne id nom='default'?><l>$id</l><?endmacro?>",
         "  <?expand Ligne nom='x'?>",
         END,
     ]);
@@ -1544,7 +1544,7 @@ fn macro_missing_parameter() {
     );
     let unknown = doc(&[
         ROOT,
-        "  <?macro Ligne id nom='defaut'?><l>$id</l><?endmacro?>",
+        "  <?macro Ligne id nom='default'?><l>$id</l><?endmacro?>",
         "  <?expand Ligne id='a' bidon='b'?>",
         END,
     ]);
@@ -1705,7 +1705,7 @@ fn xml_error_malformed() {
             pos(2, 4),
         ),
         (
-            "attribut en double",
+            "duplicate attribute",
             doc(&[ROOT, r#"<a tags="merge" tags="delete"/>"#, END]),
             pos(2, 17),
         ),
@@ -1756,7 +1756,7 @@ fn character_positions_per_error() {
     );
 
     let tab = format!("{ROOT}\n\t<a tags=\"x\"/>\n{END}\n");
-    let e = parse(&tab).expect_err("tabulation");
+    let e = parse(&tab).expect_err("tab character");
     assert_eq!(*e.position(), pos(2, 2), "a tab counts as one column");
 
     let crlf = format!("{ROOT}\r\n  <a tags=\"x\"/>\r\n{END}\r\n");
@@ -1818,7 +1818,7 @@ fn size_and_depth_limits() {
         lines.push(END.to_owned());
         format!("{}\n", lines.join("\n"))
     };
-    assert!(parse(&nested(60)).is_ok(), "60 niveaux restent permis");
+    assert!(parse(&nested(60)).is_ok(), "60 levels remain allowed");
     let e = parse(&nested(200)).expect_err("more than 64 levels");
     assert!(
         matches!(

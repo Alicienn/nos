@@ -120,7 +120,7 @@ impl std::fmt::Debug for CycleEntry<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EntreeCycle")
             .field("noeuds_donnees", &self.data.size())
-            .field("equipements", &self.configs.len())
+            .field("devices", &self.configs.len())
             .field("instances", &self.memory.instances().len())
             .field("operations", &self.operations.len())
             .finish()
@@ -265,9 +265,9 @@ impl std::fmt::Debug for PlanService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlanService")
             .field("operations", &self.operations.len())
-            .field("equipements", &self.differences.keys().collect::<Vec<_>>())
+            .field("devices", &self.differences.keys().collect::<Vec<_>>())
             .field("memoire_modifiee", &self.memory_modified)
-            .field("avertissements", &self.warnings.len())
+            .field("warnings", &self.warnings.len())
             .finish()
     }
 }
@@ -297,8 +297,8 @@ impl std::fmt::Debug for ServiceResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResultatService")
             .field("transaction", &self.transaction)
-            .field("rapport", &self.report.is_some())
-            .field("memoire", &self.memory)
+            .field("report", &self.report.is_some())
+            .field("memory", &self.memory)
             .finish()
     }
 }
@@ -427,7 +427,7 @@ impl CycleServices {
             let point = match operation {
                 OperationService::Delete { .. } => self
                     .point_schema(data, instance)
-                    .unwrap_or_else(|_| "inconnu".to_owned()),
+                    .unwrap_or_else(|_| "unknown".to_owned()),
                 OperationService::Create { .. } | OperationService::Modify { .. } => {
                     self.point_schema(data, instance)?
                 }
@@ -1013,7 +1013,7 @@ mod tests {
         }
 
         fn profile(&self, device: &str) -> Option<String> {
-            device.starts_with('r').then(|| "mesure".to_owned())
+            device.starts_with('r').then(|| "measure".to_owned())
         }
 
         fn devices(&self) -> Vec<String> {
@@ -1029,7 +1029,7 @@ mod tests {
                 device: "r1".to_owned(),
                 path: path("/unit:config/unit:value"),
                 operation: OperationTemplate::Merge,
-                value: Some(DataValue::Chain("nouveau".to_owned())),
+                value: Some(DataValue::Chain("new".to_owned())),
                 insertion: None,
             }]))
         }
@@ -1239,7 +1239,7 @@ mod tests {
             ),
         ]);
         let warnings = warnings_write(&leaves_written, &memory)
-            .unwrap_or_else(|error| panic!("avertissements : {error}"));
+            .unwrap_or_else(|error| panic!("warnings: {error}"));
         assert_eq!(warnings.len(), 1);
         assert!(matches!(
             &warnings[0],
@@ -1256,22 +1256,22 @@ mod tests {
         let mut configs = DevicesState::new();
         let mut config = DataTree::new(schema_config());
         config
-            .define_leaf(&target, DataValue::Chain("origine".to_owned()))
-            .unwrap_or_else(|error| panic!("config initiale : {error}"));
+            .define_leaf(&target, DataValue::Chain("origin".to_owned()))
+            .unwrap_or_else(|error| panic!("initial config: {error}"));
         configs.insert("r1".to_owned(), config);
         let mut memory = ServiceMemory::new_value();
         let same_origin = Effects::new(vec![DeviceEffect {
             device: "r1".to_owned(),
             path: target.clone(),
             operation: OperationTemplate::Merge,
-            value: Some(DataValue::Chain("origine".to_owned())),
+            value: Some(DataValue::Chain("origin".to_owned())),
             insertion: None,
         }]);
         let other_value = Effects::new(vec![DeviceEffect {
             device: "r1".to_owned(),
             path: target.clone(),
             operation: OperationTemplate::Merge,
-            value: Some(DataValue::Chain("autre".to_owned())),
+            value: Some(DataValue::Chain("other".to_owned())),
             insertion: None,
         }]);
         memory
@@ -1374,7 +1374,7 @@ mod tests {
             device: "r1".to_owned(),
             path: path("/unit:config/unit:value"),
             operation: OperationTemplate::Merge,
-            value: Some(DataValue::Chain("persisté".to_owned())),
+            value: Some(DataValue::Chain("persisted".to_owned())),
             insertion: None,
         }]);
         assert!(memory.record(&instance, &mut configs, &effects).is_ok());
@@ -1441,7 +1441,7 @@ mod tests {
             device: "r1".to_owned(),
             path: path("/unit:config/unit:value"),
             operation: OperationTemplate::Merge,
-            value: Some(DataValue::Chain("ancien".to_owned())),
+            value: Some(DataValue::Chain("old".to_owned())),
             insertion: None,
         }]);
         memory
@@ -1464,7 +1464,7 @@ mod tests {
             latest = Some(
                 cycle
                     .compute(&entry)
-                    .unwrap_or_else(|error| panic!("computation de mesure : {error}")),
+                    .unwrap_or_else(|error| panic!("measure computation: {error}")),
             );
         }
         let total_time = start.elapsed();
@@ -1592,7 +1592,7 @@ mod tests {
                         latest = Some(
                             cycle
                                 .compute(&entry)
-                                .unwrap_or_else(|error| panic!("computation de mesure : {error}")),
+                                .unwrap_or_else(|error| panic!("measure computation: {error}")),
                         );
                     }
                     let total_time = start.elapsed();

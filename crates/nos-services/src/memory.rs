@@ -2396,7 +2396,7 @@ mod tests {
         let list = test_path("/memoire-test:regle[seq='1']");
         tree.create(&list).expect("create the list");
         let action = test_path("/memoire-test:regle[seq='1']/action");
-        tree.define_leaf(&action, DataValue::Chain("initiale".to_owned()))
+        tree.define_leaf(&action, DataValue::Chain("initial".to_owned()))
             .expect("set the original value");
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
         let mut memory = ServiceMemory::new_value();
@@ -2407,7 +2407,7 @@ mod tests {
                 &mut configs,
                 &Effects::new(vec![effect_test(
                     "/memoire-test:regle[seq='1']/action",
-                    Some(DataValue::Chain("initiale".to_owned())),
+                    Some(DataValue::Chain("initial".to_owned())),
                 )]),
             )
             .expect("record the write identical to the origin");
@@ -2421,7 +2421,7 @@ mod tests {
             memory
                 .log_written_values(&id, "r1", &action)
                 .expect("journal"),
-            vec![Some(DataValue::Chain("initiale".to_owned()))]
+            vec![Some(DataValue::Chain("initial".to_owned()))]
         );
         assert_eq!(
             memory.writer_instances("r1", &action),
@@ -2507,7 +2507,7 @@ mod tests {
                     Some(DataValue::Chain("x".to_owned())),
                 )]),
             )
-            .expect("enregistrer seconde instance");
+            .expect("record second instance");
         let action = memory
             .instances
             .get(&i2)
@@ -2518,7 +2518,7 @@ mod tests {
         assert!(!action.preexisting);
         memory
             .inverse(&i2, &mut configs)
-            .expect("inverse seconde instance");
+            .expect("inverse second instance");
         assert!(
             configs["r1"]
                 .obtain(&test_path("/memoire-test:regle[seq='3']/action"))
@@ -2597,7 +2597,7 @@ mod tests {
             .expect("inverse first instance");
         memory
             .inverse(&i2, &mut configs)
-            .expect("inverse seconde instance");
+            .expect("inverse second instance");
         assert_eq!(configs.get("r1"), Some(&initial));
     }
 

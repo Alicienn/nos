@@ -383,7 +383,7 @@ fn validate_xml(n: &str, s: &str) -> Result<(), TemplateError> {
     loop {
         match r.read_event() {
             Ok(Event::Eof) => return Ok(()),
-            Ok(Event::DocType(_)) => return Err(xmlerr(n, s, 0, "DOCTYPE interdit")),
+            Ok(Event::DocType(_)) => return Err(xmlerr(n, s, 0, "DOCTYPE forbidden")),
             Ok(_) => {}
             Err(_e) => {
                 let p = r.error_position() as usize;
@@ -488,7 +488,7 @@ fn tokenize(n: &str, s: &str, base: usize) -> Result<Vec<Tok>, TemplateError> {
         if inner.starts_with('/') {
             let r = stack
                 .pop()
-                .ok_or_else(|| xmlerr(n, s, st, "fermeture inattendue"))?;
+                .ok_or_else(|| xmlerr(n, s, st, "unexpected closing tag"))?;
             let parent_ns = stack.last().map(|x| x.ns.clone()).unwrap_or_default();
             let node = Tok::Node(r);
             if let Some(x) = stack.last_mut() {
@@ -590,7 +590,7 @@ fn parse_tag_attrs(
                 .nth(1)
                 .map(|(i, _)| p + 1 + i)
                 .unwrap_or(p);
-            return Err(xmlerr(n, s, second, "attribut en double"));
+            return Err(xmlerr(n, s, second, "duplicate attribute"));
         }
         attrs.push((key, v));
         rest = rest[end + 1..].trim_start();
@@ -1182,7 +1182,7 @@ fn build_element(
         }
         let (value, start) = nonblank[0];
         let skipped = value.len() - value.trim_start().len();
-        return Err(xmlerr(n, s, start + skipped, "contenu mixte"));
+        return Err(xmlerr(n, s, start + skipped, "mixed content"));
     }
     let children = if has_el || has_pi {
         build_nodes(&r.children, n, s, dependency_list, prefixes, depth)?
@@ -1366,7 +1366,7 @@ fn parse_instruction_block(
             };
             let name = v.trim();
             if !simple_name(name) {
-                return Err(err("nom de variable invalid"));
+                return Err(err("invalid variable name"));
             }
             let val = parse_value(
                 x.trim(),
@@ -1412,7 +1412,7 @@ fn parse_instruction_block(
         }
         "save-context" | "switch-context" => {
             if !simple_name(args) {
-                return Err(err("nom de contexte invalid"));
+                return Err(err("invalid context name"));
             }
             if kind == "save-context" {
                 InstructionTemplate::SaveContext {
@@ -1857,7 +1857,7 @@ mod edits_tests {
         let start = Instant::now();
         let result = Template::parse("limite.xml", &source);
         let elapsed = start.elapsed();
-        assert!(result.is_ok(), "analyse de 8 Mio: {result:?}");
+        assert!(result.is_ok(), "analysis of 8 MiB: {result:?}");
         println!(
             "analysis only, template of {} bytes: {:?}",
             source.len(),
@@ -2004,7 +2004,7 @@ fn parse_assignment(
     };
     let name = name.trim();
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err(exprerr(n, s, base, a, "nom de variable invalid"));
+        return Err(exprerr(n, s, base, a, "invalid variable name"));
     }
     Ok(Some(super::TemplateAssignment {
         name: name.into(),

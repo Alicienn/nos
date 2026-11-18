@@ -62,7 +62,7 @@ impl FromStr for PreviewFormat {
             "xml" => Ok(PreviewFormat::Xml),
             "diff" => Ok(PreviewFormat::Diff),
             _ => Err(format!(
-                "format “{text}” inconnu ; choix : natif, xml, diff"
+                "unknown format “{text}”; choices: natif, xml, diff"
             )),
         }
     }
@@ -102,7 +102,7 @@ impl FromStr for FormatModifications {
         match text {
             "cli" => Ok(FormatModifications::Cli),
             "xml" => Ok(FormatModifications::Xml),
-            _ => Err(format!("format “{text}” inconnu ; choix : cli, xml")),
+            _ => Err(format!("unknown format “{text}”; choices: cli, xml")),
         }
     }
 }
@@ -819,7 +819,7 @@ mod tests {
             with_meta_data: true,
         };
         let diff_text = make_preview(&plan, None, PreviewFormat::Diff, &options)
-            .unwrap_or_else(|e| panic!("diff texte : {e}"));
+            .unwrap_or_else(|e| panic!("diff text: {e}"));
         assert!(diff_text.contains("- /ex:conf/mtu = 1500\n+ /ex:conf/mtu = 9000\n"));
         let xml = make_preview(&plan, None, PreviewFormat::Xml, &options)
             .unwrap_or_else(|e| panic!("xml : {e}"));
@@ -891,7 +891,7 @@ mod tests {
     #[test]
     fn cli_preserves_order_and_returns_two_nested_lists_exactly() {
         let provider = OneSchema(schema_nested_lists());
-        let modifications = [("g2", "second", "deux"), ("g1", "first", "un")]
+        let modifications = [("g2", "second", "two"), ("g1", "first", "one")]
             .into_iter()
             .map(|(group, name, value)| ModificationInstance {
                 device: "r1".to_owned(),
@@ -909,7 +909,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("cli nested lists : {e}"));
         assert_eq!(
             cli,
-            "devices {\n    device r1 {\n        config {\n            ex:conf {\n                group g2 {\n                    item second {\n                        value deux;\n                    }\n                }\n                group g1 {\n                    item first {\n                        value un;\n                    }\n                }\n            }\n        }\n    }\n}\n"
+            "devices {\n    device r1 {\n        config {\n            ex:conf {\n                group g2 {\n                    item second {\n                        value two;\n                    }\n                }\n                group g1 {\n                    item first {\n                        value one;\n                    }\n                }\n            }\n        }\n    }\n}\n"
         );
     }
 
@@ -941,11 +941,11 @@ mod tests {
     #[test]
     fn diff_returns_relocation_with_its_position() {
         let schema = schema_list();
-        let prior = decoder_xml(&schema, b"<conf xmlns=\"urn:ex\"><item><name>a</name><value>1</value></item><item><name>b</name><value>2</value></item></conf>", &DecodingOptions::default()).unwrap_or_else(|e| panic!("avant: {e}"));
+        let prior = decoder_xml(&schema, b"<conf xmlns=\"urn:ex\"><item><name>a</name><value>1</value></item><item><name>b</name><value>2</value></item></conf>", &DecodingOptions::default()).unwrap_or_else(|e| panic!("before: {e}"));
         let after = decoder_xml(&schema, b"<conf xmlns=\"urn:ex\"><item><name>b</name><value>2</value></item><item><name>a</name><value>1</value></item></conf>", &DecodingOptions::default()).unwrap_or_else(|e| panic!("after: {e}"));
         let difference = diff(&prior, &after).unwrap_or_else(|e| panic!("diff: {e}"));
         let mut text = String::new();
-        render_difference(&difference, &mut text).unwrap_or_else(|e| panic!("rendu: {e}"));
+        render_difference(&difference, &mut text).unwrap_or_else(|e| panic!("render: {e}"));
         assert!(
             text.contains("> /ex:conf/item[name='b'] : dernier -> avant /ex:conf/item[name='a']"),
             "{text}"

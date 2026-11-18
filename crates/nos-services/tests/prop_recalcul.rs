@@ -367,13 +367,13 @@ impl Data {
             let c = path(&format!(
                 "/{MODULE_SVC}:politiques/qos/classe[nom='{class_name}']/debit"
             ));
-            ok(a.define_leaf(&c, DataValue::Uint32(*throughput)), "classe");
+            ok(a.define_leaf(&c, DataValue::Uint32(*throughput)), "class");
         }
         for (link, throughput) in &self.links {
             let c = path(&format!("/{MODULE_SVC}:liens/lien[nom='{link}']/debit"));
             ok(
                 a.define_leaf(&c, DataValue::Uint32(*throughput)),
-                "lien global",
+                "global link",
             );
         }
         if let Some(note) = &self.note {
@@ -419,14 +419,14 @@ impl Data {
                     &path(&format!("{base}/equipement")),
                     DataValue::Chain(device.clone()),
                 ),
-                "pont",
+                "bridge",
             );
             ok(
                 a.define_leaf(
                     &path(&format!("{base}/lien")),
                     DataValue::Chain(link.clone()),
                 ),
-                "pont",
+                "bridge",
             );
         }
         for (name, device) in &self.opaque_items {
@@ -585,7 +585,7 @@ impl World {
                 BRIDGE_PROBE,
                 Implementation::Callback(Arc::new(BridgeCallback)),
             ),
-            "point pont",
+            "bridge point",
         );
         ok(
             registry.record(

@@ -213,7 +213,7 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
             password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
@@ -223,7 +223,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
             .env(VAR_CHILD, test)
             .env(VAR_USER, random("u"))
-            .env(VAR_PASSWORD, random("mdp"))
+            .env(VAR_PASSWORD, random("pwd"))
             .output(),
         "launch of the child test",
     );
@@ -719,9 +719,9 @@ struct Bench {
 impl Bench {
     /// Starts the simulators, declares the devices and synchronizes them.
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
-        let store = ok(Store::in_memory(), "magasin");
+        let store = ok(Store::in_memory(), "store");
         let schema = schema_device();
-        let profile = ok(DeviceProfile::from_yaml(&profile_yaml()), "profil");
+        let profile = ok(DeviceProfile::from_yaml(&profile_yaml()), "profile");
         let profile_names = vec![PROFILE.to_owned()];
         let mut sims = BTreeMap::new();
         let mut by_port = BTreeMap::new();
@@ -755,7 +755,7 @@ impl Bench {
             retained_items: Mutex::new(BTreeMap::new()),
         };
         for (i, spec) in specs.iter().enumerate() {
-            let id = ok(DeviceId::new(&spec.name), "identifiant");
+            let id = ok(DeviceId::new(&spec.name), "identifier");
             let eq = present(
                 ok(Inventory::on(&store).obtain(&id), "get the device"),
                 "declared device",
@@ -771,7 +771,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "synchronisation initiale",
+                "initial sync",
             );
         }
         for sim in sims.values() {
@@ -779,7 +779,7 @@ impl Bench {
         }
         connector.openings.store(0, Ordering::SeqCst);
         let base = present(
-            ok(store.last_commit(), "dernier commit"),
+            ok(store.last_commit(), "last commit"),
             "at least one commit",
         );
         let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
@@ -798,13 +798,13 @@ impl Bench {
     }
 
     fn id(&self, name: &str) -> DeviceId {
-        ok(DeviceId::new(name), "identifiant")
+        ok(DeviceId::new(name), "identifier")
     }
 
     fn sim(&self, name: &str) -> &SimulatorHandle {
         match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("simulateur {name} inconnu"),
+            None => panic!("unknown simulator {name}"),
         }
     }
 
@@ -836,7 +836,7 @@ impl Bench {
                 self.store.read_config(&self.id(name), &self.schema),
                 "read the copy",
             ),
-            "copie",
+            "copy",
         )
     }
 
@@ -968,7 +968,7 @@ impl Bench {
 /// Name of the operation of a received message, with its datastore.
 fn operation_name(xml: &str) -> String {
     let Ok(root) = NodeXml::parse(xml) else {
-        return "illisible".to_owned();
+        return "unreadable".to_owned();
     };
     if root.name == "hello" {
         return "hello".to_owned();
@@ -1048,7 +1048,7 @@ impl MemoryStorage for BenchStorage {
             let bytes = store
                 .read_annex(&key)
                 .map_err(store_error)?
-                .ok_or_else(|| store_error("annexe disparue"))?;
+                .ok_or_else(|| store_error("annex missing"))?;
             let number_value = store.commit_number_annex(&key).map_err(store_error)?;
             let text = key.trim_start_matches(MEMORY_ANNEX_PREFIX);
             let path = DataPath::parse(text).map_err(|e| ServiceError::Data(Box::new(e)))?;
@@ -1061,7 +1061,7 @@ impl MemoryStorage for BenchStorage {
             let bytes = store
                 .read_annex(&key)
                 .map_err(store_error)?
-                .ok_or_else(|| store_error("annexe disparue"))?;
+                .ok_or_else(|| store_error("annex missing"))?;
             let text = key.trim_start_matches(DATA_ANNEX_PREFIX);
             let path = DataPath::parse(text).map_err(|e| ServiceError::Data(Box::new(e)))?;
             data.insert(
@@ -1147,7 +1147,7 @@ impl ExecBench {
                 .map(|c| c.version);
             if current != Some(*seen) {
                 return Err(ServiceError::ServiceConflict {
-                    element: format!("equipement {device}"),
+                    element: format!("device {device}"),
                 });
             }
         }
@@ -1159,7 +1159,7 @@ impl ExecBench {
                 .map_err(store_error)?;
             if current != *seen {
                 return Err(ServiceError::ServiceConflict {
-                    element: format!("annexe {key}"),
+                    element: format!("annex {key}"),
                 });
             }
         }
@@ -1279,7 +1279,7 @@ impl Workshop {
     }
 
     async fn memory(&self) -> ServiceMemory {
-        ok(self.storage.do_load().await, "chargement").memory
+        ok(self.storage.do_load().await, "load").memory
     }
 
     /// A complete operation, as `nos-server` would do it: instance locks, memory loading, copies, `compute`,
@@ -1367,7 +1367,7 @@ async fn cycle_creation_two_devices() {
     let expected = bench.conf(&departure_with_svc1(1400));
     for name in ["r1", "r2"] {
         assert!(bench.running(name) == expected, "{name} : running");
-        assert!(bench.copy(name).tree == expected, "{name} : copie");
+        assert!(bench.copy(name).tree == expected, "{name}: copy");
     }
     // memory contains the instance, in the store and in the result
     assert!(res.memory.contains(&id("v1")));
@@ -1480,7 +1480,7 @@ async fn cycle_deletion_reset_state() {
     // exactly the configs from before the creation
     for name in ["r1", "r2"] {
         assert!(bench.running(name) == bench.departure(), "{name} : running");
-        assert!(bench.copy(name).tree == bench.departure(), "{name} : copie");
+        assert!(bench.copy(name).tree == bench.departure(), "{name}: copy");
     }
     // the memory and the two annexes of the instance have disappeared
     assert!(!res.memory.contains(&id("v1")));
@@ -1614,7 +1614,7 @@ async fn cycle_local_commit_refused_nothing_sent() {
     };
     let bench = Bench::create(ids, specs(2)).await;
     let at = Workshop::new(bench);
-    let last = ok(bench.store.last_commit(), "dernier commit");
+    let last = ok(bench.store.last_commit(), "last commit");
     // r2's mtu 9100 violates the `must` of the device model
     let data = bench.data(&[vpn_v1(1400, 9100)]);
     let e = failure(at.operate(&[create("v1")], &data).await);
@@ -1630,7 +1630,7 @@ async fn cycle_local_commit_refused_nothing_sent() {
     // no connection, no message, no commit, no annex, memory unchanged
     assert_eq!(bench.openings(), 0);
     assert!(bench.no_message());
-    assert_eq!(ok(bench.store.last_commit(), "dernier commit"), last);
+    assert_eq!(ok(bench.store.last_commit(), "last commit"), last);
     assert!(bench.no_annex());
     assert!(at.memory().await == ServiceMemory::new_value());
     assert!(bench.locks.state().is_empty());
@@ -1680,7 +1680,7 @@ async fn cycle_preview_equal_send() {
     let bench = Bench::create(ids, specs(2)).await;
     let at = Workshop::new(bench);
     let data = bench.data(&[vpn_v1(1400, 1400)]);
-    let (plan, freshness) = ok(at.compute(&[create("v1")], &data).await, "calcul");
+    let (plan, freshness) = ok(at.compute(&[create("v1")], &data).await, "compute");
     let annexes = ok(plan_annexes(&plan), "plan annexes");
     // the preview: planning twice gives the same fingerprint and the same loads
     let preview = ok(
@@ -1773,7 +1773,7 @@ fn cycle_concurrent_write_warning() {
             &ServiceMemory::new_value(),
             &[create("vb"), create("va")],
         ),
-        "calcul",
+        "compute",
     );
     // the last (identifier order) wins
     let expected = tree_conf(&p.eq, &[("eth0", "d", 9000), DEPARTURE[1]]);
@@ -1807,7 +1807,7 @@ async fn cycle_pure_calculation_without_entry_output() {
     let data = bench.data(&[vpn_v1(1400, 1400)]);
     let configs = bench.configs();
     let memory = ServiceMemory::new_value();
-    let last = ok(bench.store.last_commit(), "dernier commit");
+    let last = ok(bench.store.last_commit(), "last commit");
     let prior = configs.clone();
     let operations = [create("v1")];
     let plan = ok(
@@ -1817,13 +1817,13 @@ async fn cycle_pure_calculation_without_entry_output() {
             memory: &memory,
             operations: &operations,
         }),
-        "calcul",
+        "compute",
     );
     assert_eq!(plan.touched_devices(), names(&["r1", "r2"]));
     // neither connection, nor message, nor store write, inputs unchanged
     assert_eq!(bench.openings(), 0);
     assert!(bench.no_message());
-    assert_eq!(ok(bench.store.last_commit(), "dernier commit"), last);
+    assert_eq!(ok(bench.store.last_commit(), "last commit"), last);
     assert!(bench.no_annex());
     assert_eq!(configs, prior);
     assert!(memory == ServiceMemory::new_value());
@@ -1882,7 +1882,7 @@ fn cycle_callback_rust_used() {
     // called once, with the instance's context; its effects are applied
     let plan = ok(
         p.compute(&data, &configs, &memory, std::slice::from_ref(&operation)),
-        "calcul",
+        "compute",
     );
     assert_eq!(callback.calls.load(Ordering::SeqCst), 1);
     let views = callback
@@ -1990,7 +1990,7 @@ async fn cycle_one_device_refused_all_restored() {
     // r1 returned to its previous config, r2 kept nothing; memory not recorded; no commit
     for name in ["r1", "r2"] {
         assert!(bench.running(name) == bench.departure(), "{name} : running");
-        assert!(bench.copy(name).tree == bench.departure(), "{name} : copie");
+        assert!(bench.copy(name).tree == bench.departure(), "{name}: copy");
     }
     assert!(bench.commits_config().is_empty());
     assert!(bench.no_annex());
@@ -2016,7 +2016,7 @@ async fn cycle_expired_copy_conflict_nothing_written() {
     let (plan, freshness) = ok(
         at.compute(&[modify("v1")], &bench.data(&[vpn_v1(1450, 1450)]))
             .await,
-        "calcul",
+        "compute",
     );
     assert_eq!(plan.touched_devices(), names(&["r1", "r2"]));
     // then r1's copy changes outside the service cycle (sync, rollback...)
@@ -2074,12 +2074,12 @@ async fn cycle_two_calculations_without_lock_second_is_refused() {
     let (plan_a, fraicheur_a) = ok(
         at.compute(&[modify("v1")], &bench.data(&[vpn_v1(1450, 1450)]))
             .await,
-        "calcul A",
+        "compute A",
     );
     let (plan_b, fraicheur_b) = ok(
         at.compute(&[modify("v1")], &bench.data(&[vpn_v1(1480, 1480)]))
             .await,
-        "calcul B",
+        "compute B",
     );
     ok(
         at.cycle
@@ -2203,7 +2203,7 @@ async fn resumption(bench: &'static Bench) {
         &bench.provider,
         &bench.clock,
     );
-    ok(resume_transactions(&ctx, "alice", false).await, "reprise");
+    ok(resume_transactions(&ctx, "alice", false).await, "resume");
 }
 
 /// Are the devices "in phase" with their copy?
@@ -2256,7 +2256,7 @@ async fn failure_abrupt_stop_during_creation_then_resumption() {
     };
     abrupt_stop_creation(bench, received).await;
     // end locks released, markers still open, nothing in config, no memory
-    assert!(bench.locks.state().is_empty(), "locks rendus au drop");
+    assert!(bench.locks.state().is_empty(), "locks released on drop");
     assert_eq!(unfinished_names(bench), ["r1", "r2"]);
     assert!(bench.commits_config().is_empty());
     assert!(bench.no_annex());
@@ -2264,9 +2264,9 @@ async fn failure_abrupt_stop_during_creation_then_resumption() {
     resumption(bench).await;
     for name in ["r1", "r2"] {
         assert!(has_copied(bench, name), "{name} : back to the copy");
-        assert!(in_phase(bench, name).await, "{name} : en phase");
+        assert!(in_phase(bench, name).await, "{name}: in phase");
     }
-    assert!(unfinished_names(bench).is_empty(), "marqueurs clos");
+    assert!(unfinished_names(bench).is_empty(), "markers closed");
     assert!(bench.commits_config().is_empty());
     assert!(bench.no_annex(), "no instance memory recorded");
     assert!(Workshop::new(bench).memory().await == ServiceMemory::new_value());
@@ -2328,9 +2328,9 @@ async fn failure_abrupt_stop_during_confirmation_then_resumption() {
     resumption(bench).await;
     for name in ["r1", "r2"] {
         assert!(has_copied(bench, name), "{name} : back to the copy");
-        assert!(in_phase(bench, name).await, "{name} : en phase");
+        assert!(in_phase(bench, name).await, "{name}: in phase");
     }
-    assert!(unfinished_names(bench).is_empty(), "marqueurs clos");
+    assert!(unfinished_names(bench).is_empty(), "markers closed");
     assert!(bench.commits_config().is_empty());
     assert!(bench.no_annex());
     assert!(Workshop::new(bench).memory().await == ServiceMemory::new_value());

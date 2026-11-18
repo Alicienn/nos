@@ -665,7 +665,7 @@ fn predefined_variables() {
         &t,
         &d,
         None,
-        &[("TEMPLATE_NAME", "autre"), ("DEVICE", "zz")],
+        &[("TEMPLATE_NAME", "other"), ("DEVICE", "zz")],
     ));
     assert_eq!(
         summary(&e),
@@ -779,7 +779,7 @@ fn absolute_and_relative_paths() {
         ("/ep[id='1']/adr", "10.1.1.1"),
         ("/ep[id='2']/ifnom", "eth2"),
         ("/ep[id='2']/adr", "10.2.2.2"),
-        ("/ex-svc:serv[name='s2']/nom", "autre"),
+        ("/ex-svc:serv[name='s2']/nom", "other"),
     ];
     let e = success(render(
         &[
@@ -1146,7 +1146,7 @@ fn change_root() {
     let params = [
         ("/mtu", "1500"),
         ("/nom", "central"),
-        ("/ex-svc:serv[name='s2']/nom", "autre"),
+        ("/ex-svc:serv[name='s2']/nom", "other"),
     ];
     // Before: the root is the instance, the datastore path yields nothing. After: the root is the
     // datastore. Once the parent tag is closed, the root returns to the instance.
@@ -1828,7 +1828,7 @@ fn inheritance_of_operations() {
     for (attributes, ops) in case {
         let l = bfd_lines(attributes);
         let e = success(render_with(&refs(&l), &[], &existing_entry));
-        assert_eq!(summary(&e), bfd_expected(ops), "attributs {attributes}");
+        assert_eq!(summary(&e), bfd_expected(ops), "attributes {attributes}");
     }
 
     // create is not passed on to the children (empty config, bfd absent).
@@ -2510,9 +2510,9 @@ const MODELS: [&[&str]; 4] = [
         IF,
         "<name>{ifnom}</name>",
         "<?if {mtu > 1500}?>",
-        "<description>grand</description>",
+        "<description>large</description>",
         "<?else?>",
-        "<description>petit</description>",
+        "<description>small</description>",
         "<?end?>",
         "</interface>",
         "<?end?>",
@@ -2699,7 +2699,7 @@ fn cost_foreach_20000_turns_with_create() {
     let e = success(launch(&t, &d, None, &[]));
     let duration = start.elapsed();
     assert_eq!(e.effects().len(), 20_000);
-    assert!(duration < COST_BOUND, "trop lent : {duration:?}");
+    assert!(duration < COST_BOUND, "too slow: {duration:?}");
 }
 
 // exigence: BRIEF-PERF-4, BRIEF-TEST-1
@@ -2716,5 +2716,5 @@ fn template_cost_20000_elements() {
     let e = success(launch(&t, &d, None, &[]));
     let duration = start.elapsed();
     assert_eq!(e.effects().len(), 20_000);
-    assert!(duration < COST_BOUND, "trop lent : {duration:?}");
+    assert!(duration < COST_BOUND, "too slow: {duration:?}");
 }

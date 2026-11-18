@@ -170,7 +170,7 @@ async fn wait_on(condition: impl Fn() -> bool) {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!("condition jamais atteinte");
+    panic!("condition never reached");
 }
 
 fn compile(modules: &[&str]) -> Arc<YangContext> {
@@ -276,7 +276,7 @@ fn modifications(plan: &PlanService, instance: &IdInstance) -> BTreeSet<(String,
 fn verify_plan(plan: &PlanService, expected: &Values, touches: &[&str]) {
     assert_eq!(plan.touched_devices(), set_of(touches), "touched devices");
     for device in touches {
-        let wanted = tree_device(present(expected.get(*device), "valeurs attendues"));
+        let wanted = tree_device(present(expected.get(*device), "expected values"));
         assert!(
             plan.targets().get(*device) == Some(&wanted),
             "target config of {device} unexpected"
@@ -920,7 +920,7 @@ async fn r02_writes_to_two_devices_go_to_memory() {
     let inverse_items = ok(plan.memory_after().inverse_modifications(&v1), "inverse");
     assert_eq!(
         inverse_items.len(),
-        ok(plan.memory_after().modifications(&v1), "directes").len()
+        ok(plan.memory_after().modifications(&v1), "direct").len()
     );
 }
 
@@ -981,7 +981,7 @@ async fn r03_template_and_leaf_in_same_memory() {
 async fn r04_deletion_reverts_config_to_initial_state() {
     let m = world();
     let mut f = Fake::new("a", &["r1", "r2"]);
-    f.extras = vec![writing("r1", "hote", "commun")];
+    f.extras = vec![writing("r1", "hote", "common")];
     let f = Arc::new(f);
     record(&m, "vpn-ext-p", &f);
     record(&m, "lien-ext-p", &f);
@@ -1006,7 +1006,7 @@ async fn r04_deletion_reverts_config_to_initial_state() {
     assert!(!middle.memory.contains(&id("vpn", "v1")));
     assert_eq!(
         leaf(present(middle.configs.get("r1"), "r1"), "hote").as_deref(),
-        Some("commun")
+        Some("common")
     );
     // deleting the last: the config returns exactly to its state before the creation
     let p2 = ok(
@@ -1023,7 +1023,7 @@ async fn r04_deletion_reverts_config_to_initial_state() {
 async fn r05_modification_recalls_create_from_zero_and_sends_only_difference() {
     let m = world();
     let mut f = Fake::new("a", &["r1", "r2"]);
-    f.extras = vec![writing("r1", "hote", "fixe")];
+    f.extras = vec![writing("r1", "hote", "fixed")];
     let f = Arc::new(f);
     record(&m, "vpn-ext-p", &f);
     let prior = initial_state(data(&[("vpn", "v1", 1400)]));
@@ -1064,7 +1064,7 @@ async fn r05_modification_recalls_create_from_zero_and_sends_only_difference() {
         &[
             ("r1", "mtu", "1500"),
             ("r1", "description", "a"),
-            ("r1", "hote", "fixe"),
+            ("r1", "hote", "fixed"),
             ("r2", "mtu", "1500"),
             ("r2", "description", "a"),
         ],
@@ -1254,7 +1254,7 @@ async fn r09_point_without_callback_refused() {
     );
     // the callback is removed: nothing is called anymore and the transaction is refused
     f.set(None);
-    ok(m.registry.remove_external_callback("vpn-ext-p"), "retrait");
+    ok(m.registry.remove_external_callback("vpn-ext-p"), "removal");
     assert!(m.registry.obtain_external_callback("vpn-ext-p").is_none());
     let calls = f.calls();
     let e = expect_failure(compute(&m, &state, vec![create("vpn", "v1")]).await);
@@ -1327,8 +1327,8 @@ async fn r11_error_after_partial_writes_nothing_is_kept() {
     let m = world();
     let mut f = Fake::new("a", &["r1", "r2"]);
     f.ghosts = vec![
-        writing("r2", "hote", "fantome"),
-        writing("r3", "serveur", "fantome"),
+        writing("r2", "hote", "ghost"),
+        writing("r3", "serveur", "ghost"),
     ];
     let f = Arc::new(f);
     record(&m, "vpn-ext-p", &f);
@@ -1345,7 +1345,7 @@ async fn r11_error_after_partial_writes_nothing_is_kept() {
     f.set(None);
     let plan = ok(
         compute(&m, &state, vec![create("vpn", "v1")]).await,
-        "nouvel essai",
+        "new attempt",
     );
     let expected = with(
         departure(),
@@ -1389,7 +1389,7 @@ async fn r12_timeout_exceeded_abandoned_and_others_advance() {
     // while waiting for the first, another transaction on another device advances
     let plan = ok(
         compute(&m, &e_fast, vec![create("lien", "l1")]).await,
-        "transaction rapide",
+        "fast transaction",
     );
     assert!(
         !slow.terminated.load(Ordering::SeqCst),
@@ -1516,7 +1516,7 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
     shared.dependencies = vec!["/globaux/valeur".to_owned()];
     let shared = Arc::new(shared);
     let mut private = Fake::new("q", &[]);
-    private.extras = vec![writing("r4", "hote", "commun")];
+    private.extras = vec![writing("r4", "hote", "common")];
     private.dependencies = vec!["/reserve/note".to_owned()];
     let private = Arc::new(private);
     record(&m, "partage-ext-p", &shared);
@@ -1544,7 +1544,7 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
     for (list, name, _) in &elements {
         let dependencies = match ok(m.registry.obtain(point_of(list)), "point") {
             Implementation::Callback(r) => r.dependencies(),
-            other => panic!("rappel expected, got {other:?}"),
+            other => panic!("callback expected, got {other:?}"),
         };
         engine.index(&id(list, name), &dependencies);
     }
@@ -1584,7 +1584,7 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
         })
         .await
         {
-            Ok(r) => ok(r, "recalcul"),
+            Ok(r) => ok(r, "recalculation"),
             Err(e) => panic!("recalculation task : {e}"),
         }
     };
@@ -1593,7 +1593,7 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
     assert_eq!(plan.operations().len(), 3);
     assert_eq!(plan.touched_devices(), set_of(&["r1", "r2", "r3"]));
     for device in ["r1", "r2", "r3"] {
-        let target = present(plan.targets().get(device), "cible");
+        let target = present(plan.targets().get(device), "target");
         assert_eq!(leaf(target, "mtu").as_deref(), Some("20"), "{device}");
     }
 }
@@ -1622,7 +1622,7 @@ async fn r16_two_services_in_parallel() {
     // the two callbacks were in progress at the same time
     assert!(
         rendezvous.joined.load(Ordering::SeqCst),
-        "rappels concurrents"
+        "concurrent callbacks"
     );
     assert!(start.elapsed() < Duration::from_secs(7));
     // independent results, each instance's memory kept separate
@@ -1680,7 +1680,7 @@ fn r17_template_and_callback_on_same_point_refused() {
     ok(
         m.registry
             .record_external_callback("point-deux", callback.clone()),
-        "externe",
+        "external",
     );
     let e = expect_failure(
         m.registry
@@ -1737,7 +1737,7 @@ async fn r18_callback_replacement_on_reload() {
     ok(
         m.registry
             .replace_external_callback("vpn-ext-p", substitute.clone()),
-        "remplacement",
+        "replacement",
     );
     pause.released.store(true, Ordering::SeqCst);
     // the in-flight create ends with the old callback, never a mixed state
@@ -1759,10 +1759,7 @@ async fn r18_callback_replacement_on_reload() {
         data: data(&[("vpn", "v1", 1500)]),
         ..e1
     };
-    let sequence = ok(
-        compute(&m, &e1b, vec![modify("vpn", "v1")]).await,
-        "suivant",
-    );
+    let sequence = ok(compute(&m, &e1b, vec![modify("vpn", "v1")]).await, "next");
     let expected = with(
         departure(),
         &[
@@ -1777,7 +1774,7 @@ async fn r18_callback_replacement_on_reload() {
     let service = present(m.registry.obtain_external_callback("vpn-ext-p"), "callback");
     assert!(Arc::ptr_eq(&service, &substitute));
     // removing then registering remains possible (outside a reload)
-    ok(m.registry.remove_external_callback("vpn-ext-p"), "retrait");
+    ok(m.registry.remove_external_callback("vpn-ext-p"), "removal");
     assert!(m.registry.obtain_external_callback("vpn-ext-p").is_none());
     record(&m, "vpn-ext-p", &old);
     assert!(m.registry.obtain_external_callback("vpn-ext-p").is_some());
@@ -1971,7 +1968,7 @@ async fn p03_create_is_idempotent() {
     let (m, _f, prior) = mount_example();
     let first = ok(
         compute(&m, &prior, vec![create("vpn", "v1")]).await,
-        "premier create",
+        "first create",
     );
     let created = next(&prior, data(&[("vpn", "v1", 7)]), &first);
     let second = ok(
