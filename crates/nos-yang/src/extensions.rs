@@ -264,7 +264,7 @@ impl UsageExtension {
     ///     "urn:m",
     ///     None,
     ///     Vec::new(),
-    ///     vec![("description".to_owned(), Some("texte".to_owned()))],
+    ///     vec![("description".to_owned(), Some("text".to_owned()))],
     /// );
     /// assert_eq!(u.instructions_yang().len(), 1);
     /// ```
@@ -458,11 +458,11 @@ pub(crate) struct RawModule {
     pub namespace: String,
     /// Key of the main module (its own for a module).
     pub principal: usize,
-    /// `(prefix, key du module principal importé)`.
+    /// `(prefix, key of the imported main module)`.
     pub imports: Vec<(String, usize)>,
     /// Included submodules (keys), in the order of the `include`.
     pub included: Vec<usize>,
-    /// `(name, name de l'argument)` of each `extension` declared, in text order.
+    /// `(name, argument name)` of each `extension` declared, in text order.
     pub extensions: Vec<(String, Option<String>)>,
     /// Top-level groupings.
     pub groupings: Vec<usize>,
@@ -1130,7 +1130,7 @@ fn revision_of(i: &Instruction) -> Option<String> {
         .max()
 }
 
-/// `(prefix, module, révision)` of each `import`.
+/// `(prefix, module, revision)` of each `import`.
 fn imports_of(i: &Instruction) -> Vec<(String, String, Option<String>)> {
     i.children
         .iter()
@@ -1147,7 +1147,7 @@ fn imports_of(i: &Instruction) -> Vec<(String, String, Option<String>)> {
         .collect()
 }
 
-/// `(name, révision)` of each `include`.
+/// `(name, revision)` of each `include`.
 fn includes_of(i: &Instruction) -> Vec<(String, Option<String>)> {
     i.children
         .iter()
@@ -1201,7 +1201,7 @@ impl Control<'_> {
         output
     }
 
-    /// The `extension` of a module (and of its submodules): `(name, a one argument)`. `None` if the
+    /// The `extension` of a module (and of its submodules): `(name, one argument)`. `None` if the
     /// text of the module is not available.
     fn definitions(&mut self, name: &str, revision: Option<&str>) -> Option<Vec<(String, bool)>> {
         let tree = self.do_load(name, revision)?;
@@ -1290,7 +1290,7 @@ impl Control<'_> {
 }
 
 /// Shape check of all extension instances of modules `roots` and of their
-/// imports (`(name, révision)`), in the order of `YangContext::modules()` (name then revision),
+/// imports (`(name, revision)`), in the order of `YangContext::modules()` (name then revision),
 /// then in text order (module, then submodules in the order of the `include`).
 ///
 /// Modules whose text is not available are ignored: we only judge what we read.
@@ -1342,7 +1342,7 @@ mod tests {
     use super::*;
     use crate::context::{ContextBuilder, FormatSource};
 
-    /// In-memory texts: `(name, révision, text)`.
+    /// In-memory texts: `(name, revision, text)`.
     struct Memory(Vec<(String, Option<String>, String)>);
 
     impl Memory {
@@ -1388,7 +1388,7 @@ mod tests {
                 reason,
                 line,
             }) => Some((module, extension, reason, line)),
-            Some(other) => panic!("autre erreur : {other:?}"),
+            Some(other) => panic!("other error: {other:?}"),
             None => None,
         }
     }
@@ -1396,8 +1396,8 @@ mod tests {
     // exigence: BRIEF-TEST-1
     #[test]
     fn parse_reads_comments_strings_and_concatenation() {
-        let t = "// commentaire\nmodule m { /* bloc\n sur deux lignes */\n  a \"x\" + 'y' + z;\n  b \"l1\\nl2 \\\"q\\\" \\\\\";\n  c { d; }\n}\n";
-        let m = parse(t).expect("texte lisible");
+        let t = "// comment\nmodule m { /* block\n on two lines */\n  a \"x\" + 'y' + z;\n  b \"l1\\nl2 \\\"q\\\" \\\\\";\n  c { d; }\n}\n";
+        let m = parse(t).expect("readable text");
         assert_eq!(m.word, "module");
         assert_eq!(m.argument, Some("m".to_owned()));
         assert_eq!(m.line, 2);
@@ -1418,8 +1418,8 @@ mod tests {
     fn parse_rejects_malformed_texts() {
         let too_deep = format!("{}{}", "a {".repeat(300), "}".repeat(300));
         for t in [
-            "module m { a \"non fermée; }",
-            "module m { /* non fermé }",
+            "module m { a \"not closed; }",
+            "module m { /* not closed }",
             "module m { a; ",
             "module m { a; } }",
             "module m { a; } module n { }",
@@ -1430,7 +1430,7 @@ mod tests {
             "",
             too_deep.as_str(),
         ] {
-            assert!(parse(t).is_none(), "devrait être refusé : {t:?}");
+            assert!(parse(t).is_none(), "should be refused: {t:?}");
         }
     }
 
@@ -1472,7 +1472,7 @@ mod tests {
         for (body, written, reason) in faults {
             let m = module_text("m", body);
             let (module, extension, r, line) =
-                error_of(&[("d", DEF), ("m", &m)], &["m"]).expect("une erreur");
+                error_of(&[("d", DEF), ("m", &m)], &["m"]).expect("an error");
             assert_eq!(module, "m", "{body}");
             assert_eq!(extension, written, "{body}");
             assert_eq!(r, reason, "{body}");
@@ -1520,7 +1520,7 @@ mod tests {
         let sub =
             "submodule sub {\n belongs-to par { prefix par; }\n container y { p:avec \"1\"; }\n}\n";
         let (module, extension, reason, line) =
-            error_of(&[("d", DEF), ("par", parent), ("sub", sub)], &["par"]).expect("une erreur");
+            error_of(&[("d", DEF), ("par", parent), ("sub", sub)], &["par"]).expect("an error");
         assert_eq!((module.as_str(), extension.as_str()), ("sub", "p:avec"));
         assert_eq!(reason, ExtensionReason::NotDefined);
         assert_eq!(line, Some(3));
@@ -1529,7 +1529,7 @@ mod tests {
         let sub_ok =
             "submodule sub {\n belongs-to par { prefix par; }\n container y { par:e; }\n}\n";
         let (module, _, reason, _) =
-            error_of(&[("par", parent_ok), ("sub", sub_ok)], &["par"]).expect("une erreur");
+            error_of(&[("par", parent_ok), ("sub", sub_ok)], &["par"]).expect("an error");
         assert_eq!(module, "sub");
         assert_eq!(reason, ExtensionReason::MissingArgument);
         // Two faulty modules: the first by name, whatever the order of the roots.
@@ -1537,7 +1537,7 @@ mod tests {
         let a = module_text("a", "container c { p:avec; }");
         for roots in [["b", "a"], ["a", "b"]] {
             let (module, _, reason, _) =
-                error_of(&[("d", DEF), ("b", &b), ("a", &a)], &roots).expect("une erreur");
+                error_of(&[("d", DEF), ("b", &b), ("a", &a)], &roots).expect("an error");
             assert_eq!(module, "a");
             assert_eq!(reason, ExtensionReason::MissingArgument);
         }
@@ -1620,7 +1620,7 @@ mod tests {
                         Some("a2"),
                         vec![ext("d:e", Some("a3"), vec![ext("d:f", None, Vec::new())])],
                     ),
-                    ext("description", Some("texte"), Vec::new()),
+                    ext("description", Some("text"), Vec::new()),
                     ext("d:absente", None, Vec::new()),
                 ],
             ),
@@ -1636,7 +1636,7 @@ mod tests {
         assert_eq!(u[0].argument(), Some("a1"));
         assert_eq!(
             u[0].instructions_yang(),
-            [("description".to_owned(), Some("texte".to_owned()))]
+            [("description".to_owned(), Some("text".to_owned()))]
         );
         let niveau2 = &u[0].sub_instructions()[0];
         assert_eq!(niveau2.argument(), Some("a2"));
@@ -1755,7 +1755,7 @@ mod tests {
     #[test]
     fn node_and_module_without_extension() {
         let c = context("container c { leaf f { type string; } }");
-        let n = c.node("/m:c").expect("nœud");
+        let n = c.node("/m:c").expect("node");
         assert!(n.extensions().is_empty());
         assert!(n.extension("d", "avec").is_none());
         assert_eq!(n.service_point(), None);
@@ -1781,7 +1781,7 @@ mod tests {
         );
         let e = c
             .node("/m:c")
-            .expect("nœud")
+            .expect("node")
             .extension("d", "avec")
             .expect("extension");
         assert_eq!(e.argument(), Some(""));

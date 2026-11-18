@@ -364,7 +364,7 @@ impl Link {
                 lock: Mutex::new(()),
             }),
             Err(code) => Err(YangError::Libyang {
-                message: format!("création du contexte impossible (code {code})"),
+                message: format!("context creation failed (code {code})"),
             }),
         }
     }
@@ -381,9 +381,8 @@ impl Link {
         patterns: &[Pattern],
         text: &str,
     ) -> Result<(), String> {
-        let c = CString::new(text).map_err(|_| "la valeur contient un NUL".to_owned())?;
-        let length =
-            u32::try_from(text.len()).map_err(|_| "la valeur est trop longue".to_owned())?;
+        let c = CString::new(text).map_err(|_| "the value contains a NUL".to_owned())?;
+        let length = u32::try_from(text.len()).map_err(|_| "the value is too long".to_owned())?;
         let guard = self
             .lock
             .lock()
@@ -391,10 +390,10 @@ impl Link {
         let array = slice::<*mut ffi::lysc_pattern>(token as *const *mut ffi::lysc_pattern);
         for (i, &p) in array.iter().enumerate() {
             let Some(pattern) = reference(p) else {
-                return Err("motif compilé absent".to_owned());
+                return Err("compiled pattern missing".to_owned());
             };
             if pattern.code.is_null() {
-                return Err("motif non compilé".to_owned());
+                return Err("pattern not compiled".to_owned());
             }
             let expression = patterns
                 .get(i)
@@ -409,17 +408,17 @@ impl Link {
                 // lock) so it does not accumulate in the shared context.
                 call_err_clean(self.ctx);
                 return Err(format!(
-                    "évaluation du motif « {expression} » impossible (limite de PCRE2 atteinte, code {r})"
+                    "evaluation of pattern « {expression} » failed (PCRE2 limit reached, code {r})"
                 ));
             }
             if corresponds && inverse {
                 return Err(format!(
-                    "la valeur correspond au motif inversé « {expression} »"
+                    "the value matches the inverted pattern « {expression} »"
                 ));
             }
             if refused && !inverse {
                 return Err(format!(
-                    "la valeur ne respecte pas le motif « {expression} »"
+                    "the value does not respect the pattern « {expression} »"
                 ));
             }
         }
@@ -436,10 +435,9 @@ impl Link {
         let invalid = |reason: String| YangError::Libyang {
             message: format!("motif « {expression} » inutilisable : {reason}"),
         };
-        let e = CString::new(expression).map_err(|_| invalid("NUL dans le motif".to_owned()))?;
-        let t = CString::new(text).map_err(|_| invalid("NUL dans la valeur".to_owned()))?;
-        let length =
-            u32::try_from(text.len()).map_err(|_| invalid("valeur trop longue".to_owned()))?;
+        let e = CString::new(expression).map_err(|_| invalid("NUL in the pattern".to_owned()))?;
+        let t = CString::new(text).map_err(|_| invalid("NUL in the value".to_owned()))?;
+        let length = u32::try_from(text.len()).map_err(|_| invalid("value too long".to_owned()))?;
         let _guard = self
             .lock
             .lock()
@@ -472,7 +470,7 @@ impl Link {
 
 #[cfg(test)]
 impl Link {
-    /// Context state: `(options, count de paths de search, callback d'import présent)`.
+    /// Context state: `(options, count of search paths, import callback present)`.
     pub(crate) fn state(&self) -> (u16, usize, bool) {
         // Safety: ctx is valid (I-ctx); read-only accesses to the options, to the path
         // list (NULL-terminated array, or NULL pointer) and to the import callback.
@@ -517,7 +515,7 @@ struct StoreEntry {
 /// Texts available for the `import` / `include`, with a trace of the requests.
 struct Store {
     entries: Vec<StoreEntry>,
-    /// Unanswered requests: `(name, révision demandée)`.
+    /// Unanswered requests: `(name, requested revision)`.
     denial: RefCell<Vec<(String, Option<String>)>>,
     /// Last module delivered since the current load.
     delivered: RefCell<Option<String>>,
@@ -530,7 +528,7 @@ impl Store {
             let text = CString::new(t.text.as_str()).map_err(|_| YangError::Syntax {
                 module: t.name.clone(),
                 line: None,
-                message: "le texte contient un NUL".to_owned(),
+                message: "the text contains a NUL".to_owned(),
             })?;
             entries.push(StoreEntry {
                 name: t.name.clone(),
@@ -736,7 +734,7 @@ fn translate(elements: &[ErrorItem], c: &ErrorContext<'_>) -> YangError {
         return YangError::Compilation {
             module: c.module.to_owned(),
             path: None,
-            message: "échec de libyang sans détail".to_owned(),
+            message: "libyang failure without detail".to_owned(),
         };
     };
     if let Some(e) = elements.iter().find(|e| vecode_syntax(e.vecode)) {
@@ -825,8 +823,8 @@ fn add_directory(ctx: *mut ffi::ly_ctx, path: &Path) -> Result<(), YangError> {
     };
     let text = path
         .to_str()
-        .ok_or_else(|| io("chemin non UTF-8".to_owned()))?;
-    let c = CString::new(text).map_err(|_| io("chemin contenant un NUL".to_owned()))?;
+        .ok_or_else(|| io("path not UTF-8".to_owned()))?;
+    let c = CString::new(text).map_err(|_| io("path containing a NUL".to_owned()))?;
     let r = call_set_searchdir(ctx, &c);
     if r == ffi::LY_ERR::LY_SUCCESS {
         Ok(())
@@ -916,8 +914,7 @@ fn apply_functions(
         return Err(YangError::Compilation {
             module: module.to_owned(),
             path: None,
-            message: "le module est seulement importé : ses fonctionnalités ne s'activent pas"
-                .to_owned(),
+            message: "the module is only imported: its features are not enabled".to_owned(),
         });
     }
     let mut list = FeatureList::new_value(&names).map_err(|n| YangError::UnknownFeature {
@@ -972,7 +969,7 @@ fn freeze(ctx: *mut ffi::ly_ctx) -> Result<(), YangError> {
     let b = call_set_options(ctx, ffi::LY_CTX_DISABLE_SEARCHDIRS as u16);
     if a != ffi::LY_ERR::LY_SUCCESS || b != ffi::LY_ERR::LY_SUCCESS {
         return Err(YangError::Libyang {
-            message: format!("impossible de figer le contexte (codes {a} et {b})"),
+            message: format!("cannot freeze the context (codes {a} and {b})"),
         });
     }
     Ok(())
@@ -1606,7 +1603,7 @@ fn augments_compiled(n: &ffi::lysc_node) -> Vec<CompiledExtension> {
 struct DiskSource<'a> {
     texts: &'a [ModuleText],
     paths: &'a [std::path::PathBuf],
-    /// `.yang` files of the search paths: `(name, révision, path)`, listed only once.
+    /// `.yang` files of the search paths: `(name, revision, path)`, listed only once.
     files: std::cell::OnceCell<Vec<(String, Option<String>, std::path::PathBuf)>>,
 }
 
@@ -1957,11 +1954,11 @@ struct Extractor {
     types: Vec<TypeData>,
     types_by_ptr: HashMap<usize, u32>,
     node_by_ptr: HashMap<usize, u32>,
-    /// `(nœud, target du leafref)` to resolve at the end.
+    /// `(node, target of the leafref)` to resolve at the end.
     targets: Vec<(u32, usize)>,
-    /// `(choice, case by défaut)` to resolve at the end.
+    /// `(choice, default case)` to resolve at the end.
     case_default: Vec<(u32, usize)>,
-    /// `(nœud, rank du when, nœuds de données additionés)` to resolve at the end.
+    /// `(node, rank of the when, data nodes added)` to resolve at the end.
     added_items: Vec<(u32, usize, Vec<usize>)>,
     /// Data nodes added by a shared `when`, computed once per `when`.
     added_by_when: HashMap<usize, Vec<usize>>,
@@ -2178,9 +2175,7 @@ impl Extractor {
                 self.error = Some(YangError::Compilation {
                     module,
                     path: reference(p).map(|n| chain(n.name)),
-                    message: format!(
-                        "imbrication de nœuds de schéma supérieure à {MAX_DEPTH} niveaux"
-                    ),
+                    message: format!("schema node nesting deeper than {MAX_DEPTH} levels"),
                 });
             }
             return None;
@@ -2447,7 +2442,7 @@ impl Extractor {
                 self.error = Some(YangError::Compilation {
                     module: module_node.to_owned(),
                     path: None,
-                    message: format!("imbrication de types supérieure à {MAX_DEPTH} niveaux"),
+                    message: format!("type nesting deeper than {MAX_DEPTH} levels"),
                 });
             }
             return 0;
@@ -3010,7 +3005,7 @@ module m {
         assert_eq!(patterns[1].expression, ".*x.*");
         assert!(patterns[1].inverse);
         assert_eq!(s.canonize("abc").unwrap().text, "abc");
-        assert!(s.canonize("axc").is_err(), "motif inversé");
+        assert!(s.canonize("axc").is_err(), "inverted pattern");
         assert!(s.canonize("ABC").is_err(), "premier motif");
         assert!(s.canonize("").is_err());
         let lr = node(&ctx, "/m:c/lr");
@@ -3230,7 +3225,7 @@ module m {
         assert!(matches!(r, Err(YangError::UnknownFeature { .. })));
         let r = base().activate_features("fa", &[""]).compile();
         assert!(matches!(r, Err(YangError::UnknownFeature { .. })));
-        let r = base().activate_features("1 mauvais", &["x"]).compile();
+        let r = base().activate_features("1 bad", &["x"]).compile();
         assert!(matches!(r, Err(YangError::ModuleMissing { .. })));
     }
 
@@ -3304,8 +3299,8 @@ module m {
             .load_module("ex-reseau", None)
             .unwrap();
         let (options, paths, callback) = after(with_path);
-        assert_eq!(paths, 0, "aucun chemin de recherche après compiler()");
-        assert!(!callback, "aucun rappel d'import après compiler()");
+        assert_eq!(paths, 0, "no search path after compile()");
+        assert!(!callback, "no import callback after compile()");
         let expected = (ffi::LY_CTX_DISABLE_SEARCHDIRS
             | ffi::LY_CTX_DISABLE_SEARCHDIR_CWD
             | ffi::LY_CTX_NO_YANGLIBRARY
@@ -3619,7 +3614,7 @@ mod tests_extensions {
             ("m@2020-01-01.yang", "rev-2020"),
             ("m@2021-06-01.yang", "rev-2021"),
             ("n@2020-01-01.yang", "n-2020"),
-            ("lisez-moi.txt", "pas un module"),
+            ("lisez-moi.txt", "not a module"),
         ] {
             std::fs::write(d.join(file), content).unwrap();
         }
@@ -3672,7 +3667,7 @@ mod tests_extensions {
     fn extension_invalid_passes_before_compilation() {
         let compilation = "leaf l { type leafref { path \"/absent\"; } }";
         // Without an extension fault, libyang's compilation error is returned as is.
-        let e = compile(compilation).expect_err("compilation refusée");
+        let e = compile(compilation).expect_err("compilation refused");
         assert!(matches!(e, YangError::Compilation { .. }), "{e:?}");
         // With an extra argument (which libyang accepts), `InvalidExtension` comes first.
         let e =

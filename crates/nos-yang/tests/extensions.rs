@@ -43,12 +43,12 @@ const GENERATED_MODULES: [(&str, &str); 4] = [
   prefix ncs;
 
   description
-    "Module minimal de test, écrit pour ces tests : il ne déclare que
-     l'extension servicepoint. Contenu inventé.";
+    "Minimal test module, written for these tests: it declares only
+     the servicepoint extension. Invented content.";
 
   extension servicepoint {
     argument name;
-    description "Désigne un point de service (forme imitée, texte inventé).";
+    description "Designates a service point (imitated form, invented text).";
   }
 }
 "#,
@@ -67,7 +67,7 @@ const GENERATED_MODULES: [(&str, &str); 4] = [
     prefix def;
   }
 
-  description "Trois listes de service et deux conteneurs ordinaires (inventé).";
+  description "Three service lists and two ordinary containers (invented).";
 
   container zone-a {
     def:marque "autre-extension";
@@ -119,7 +119,7 @@ const GENERATED_MODULES: [(&str, &str); 4] = [
     prefix ncs;
   }
 
-  description "Même point sur deux listes, deux points sur une liste (inventé).";
+  description "Same point on two lists, two points on one list (invented).";
 
   list p1 {
     key "id";
@@ -159,7 +159,7 @@ const GENERATED_MODULES: [(&str, &str); 4] = [
     prefix ncs;
   }
 
-  description "servicepoint posé sur plusieurs genres de nœuds (inventé).";
+  description "servicepoint placed on several kinds of nodes (invented).";
 
   container conteneur {
     ncs:servicepoint "c-point";
@@ -211,11 +211,11 @@ impl Temporary {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!("nos-yang-wp310t-{}-{n}", std::process::id()));
         if let Err(e) = std::fs::create_dir_all(&path) {
-            panic!("création de {} impossible : {e}", path.display());
+            panic!("creation of {} failed: {e}", path.display());
         }
         for (name, text) in GENERATED_MODULES {
             if let Err(e) = std::fs::write(path.join(format!("{name}.yang")), text) {
-                panic!("écriture de {name} impossible : {e}");
+                panic!("writing {name} failed: {e}");
             }
         }
         Temporary { path }
@@ -260,13 +260,13 @@ fn compile_texts(texts: &[String]) -> Result<YangContext, YangError> {
 fn context(r: Result<YangContext, YangError>) -> YangContext {
     match r {
         Ok(c) => c,
-        Err(e) => panic!("compilation inattendue en erreur : {e}"),
+        Err(e) => panic!("unexpected compilation error: {e}"),
     }
 }
 
 fn error(r: Result<YangContext, YangError>) -> YangError {
     match r {
-        Ok(_) => panic!("une erreur était attendue"),
+        Ok(_) => panic!("an error was expected"),
         Err(e) => e,
     }
 }
@@ -295,7 +295,7 @@ fn inline(name: &str, body: &str) -> String {
 fn node<'c>(ctx: &'c YangContext, path: &str) -> NodeSchema<'c> {
     match ctx.node(path) {
         Ok(n) => n,
-        Err(e) => panic!("nœud {path} introuvable : {e}"),
+        Err(e) => panic!("node {path} not found: {e}"),
     }
 }
 
@@ -364,7 +364,7 @@ fn extension_servicepoint_on_list() {
     let vpn = node(&c, "/ex-ext-service:vpn");
     let sp = vpn
         .extension(MODULE_TAILF_NCS, EXTENSION_SERVICEPOINT)
-        .expect("servicepoint lue sur la liste");
+        .expect("servicepoint read on the list");
     assert_eq!(sp.module(), "tailf-ncs");
     assert_eq!(sp.name(), "servicepoint");
     assert_eq!(sp.argument(), Some("mon-vpn"));
@@ -576,7 +576,7 @@ fn extension_with_sub_statements() {
         [
             (
                 "description".to_owned(),
-                Some("texte de la description".to_owned())
+                Some("description text".to_owned())
             ),
             ("must".to_owned(), Some("../x".to_owned())),
             ("reference".to_owned(), Some("ref-1".to_owned())),
@@ -594,7 +594,7 @@ fn extension_with_sub_statements() {
         vec![
             (
                 "description".to_owned(),
-                Some("texte de la description".to_owned()),
+                Some("description text".to_owned()),
             ),
             ("must".to_owned(), Some("../x".to_owned())),
             ("reference".to_owned(), Some("ref-1".to_owned())),
@@ -615,7 +615,7 @@ fn extension_argument_missing() {
     assert!(with_base(|c| c.add_module_text(&text, FormatSource::Yang)).is_ok());
     let e = text_error(&text);
     let (module, extension, reason, line) =
-        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
+        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide expected, got {e:?}"));
     assert_eq!(module, "ex-ext-manque");
     assert_eq!(extension, "def:marque");
     assert_eq!(reason, ExtensionReason::MissingArgument);
@@ -623,7 +623,7 @@ fn extension_argument_missing() {
     let message = e.to_string();
     assert!(message.contains("ex-ext-manque"), "{message}");
     assert!(message.contains("def:marque"), "{message}");
-    assert!(message.contains("argument manquant"), "{message}");
+    assert!(message.contains("missing argument"), "{message}");
 }
 
 // exigence: RFC7950-7.19-MUST-2
@@ -635,7 +635,7 @@ fn extension_argument_unexpected() {
     );
     let e = text_error(&text);
     let (module, extension, reason, line) =
-        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
+        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide expected, got {e:?}"));
     assert_eq!(module, "ex-ext-inattendu");
     assert_eq!(extension, "def:etiquette");
     assert_eq!(reason, ExtensionReason::UnexpectedArgument);
@@ -645,7 +645,7 @@ fn extension_argument_unexpected() {
                  extension sans-arg;\n  container zone {\n    own:sans-arg \"x\";\n    leaf f { type string; }\n  }\n}\n";
     let e = text_error(local);
     let (module, extension, reason, _) =
-        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
+        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide expected, got {e:?}"));
     assert_eq!(module, "ex-ext-inattendu-l");
     assert_eq!(extension, "own:sans-arg");
     assert_eq!(reason, ExtensionReason::UnexpectedArgument);
@@ -690,7 +690,7 @@ fn extension_undefined_refused() {
     for (body, written) in case {
         let e = text_error(&inline("ex-ext-nd", body));
         let (module, extension, reason, _) = form(&e)
-            .unwrap_or_else(|| panic!("ExtensionInvalide attendue pour {written}, reçu {e:?}"));
+            .unwrap_or_else(|| panic!("ExtensionInvalide expected for {written}, got {e:?}"));
         assert_eq!(module, "ex-ext-nd", "{written}");
         assert_eq!(extension, written);
         assert_eq!(reason, ExtensionReason::NotDefined, "{written}");
@@ -703,7 +703,7 @@ fn extension_undefined_module_only_imported() {
     // The faulty module is only imported (E9): its error still comes out of `compile()`.
     let e = error(do_load(&["ex-ext-importeur"]));
     let (module, extension, reason, _) =
-        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
+        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide expected, got {e:?}"));
     assert_eq!(module, "ex-ext-importe-ko");
     assert_eq!(extension, "iko:inconnue");
     assert_eq!(reason, ExtensionReason::NotDefined);
@@ -714,7 +714,7 @@ fn extension_undefined_module_only_imported() {
 fn extension_sub_module_import_of_parent_hidden() {
     let e = error(do_load(&["ex-ext-parent-ko"]));
     let (module, extension, reason, _) =
-        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
+        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide expected, got {e:?}"));
     assert_eq!(module, "ex-ext-sub-ko");
     assert_eq!(extension, "def:marque");
     assert_eq!(reason, ExtensionReason::NotDefined);
@@ -753,10 +753,10 @@ fn conflict_homonym_modules() {
     let two = node(&c, "/ex-ext-hom-usage:deux");
     let a = two
         .extension("ex-ext-hom-a", "marque")
-        .expect("marque du module A");
+        .expect("mark of module A");
     let b = two
         .extension("ex-ext-hom-b", "marque")
-        .expect("marque du module B");
+        .expect("mark of module B");
     assert_eq!(a.argument(), Some("valeur-a"));
     assert_eq!(a.module(), "ex-ext-hom-a");
     assert_eq!(a.namespace(), "urn:nos-test:ext-hom-a");
@@ -998,7 +998,7 @@ fn service_point_absent_outside_list_or_container() {
     let by_name = |name: &str| -> NodeSchema<'_> {
         match available_items.iter().find(|n| n.name() == name) {
             Some(n) => *n,
-            None => panic!("nœud {name} absent"),
+            None => panic!("node {name} missing"),
         }
     };
     let container = by_name("conteneur");
@@ -1090,7 +1090,7 @@ fn several_errors_fixed_order() {
     );
     let e = text_error(&module);
     let (module, extension, reason, _) =
-        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
+        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide expected, got {e:?}"));
     assert_eq!(module, "ex-ext-faute");
     assert_eq!(extension, "def:etiquette");
     assert_eq!(reason, ExtensionReason::UnexpectedArgument);
@@ -1105,7 +1105,7 @@ fn several_errors_fixed_order() {
     );
     let e = error(compile_texts(&[b, a]));
     let (module, extension, reason, _) =
-        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
+        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide expected, got {e:?}"));
     assert_eq!(module, "ex-ext-faute-a");
     assert_eq!(extension, "def:marque");
     assert_eq!(reason, ExtensionReason::MissingArgument);
@@ -1138,7 +1138,7 @@ fn extension_undefined_on_deactivated_node() {
     // The form check applies to the text: a disabled node does not escape it.
     let e = error(do_load(&["ex-ext-feature-ko"]));
     let (module, extension, reason, _) =
-        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide attendue, reçu {e:?}"));
+        form(&e).unwrap_or_else(|| panic!("ExtensionInvalide expected, got {e:?}"));
     assert_eq!(module, "ex-ext-feature-ko");
     assert_eq!(extension, "fko:inconnue");
     assert_eq!(reason, ExtensionReason::NotDefined);

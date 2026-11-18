@@ -29,7 +29,7 @@ impl<T, E: std::fmt::Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
+            Err(e) => panic!("result expected, got error {e:?}"),
         }
     }
 }
@@ -38,7 +38,7 @@ impl<T> Expected<T> for Option<T> {
     fn expected(self) -> T {
         match self {
             Some(v) => v,
-            None => panic!("valeur attendue, obtenu None"),
+            None => panic!("value expected, got None"),
         }
     }
 }
@@ -86,7 +86,7 @@ fn set_simple() -> ModuleSet {
 /// Error of a result that must fail.
 fn failure<T>(r: Result<T, YangError>) -> YangError {
     match r {
-        Ok(_) => panic!("une erreur était attendue"),
+        Ok(_) => panic!("an error was expected"),
         Err(e) => e,
     }
 }
@@ -95,7 +95,7 @@ fn failure<T>(r: Result<T, YangError>) -> YangError {
 fn invalid_reason(e: YangError) -> String {
     match e {
         YangError::InvalidLibrary { reason } => reason,
-        other => panic!("BibliothequeInvalide attendue, obtenu {other:?}"),
+        other => panic!("BibliothequeInvalide expected, got {other:?}"),
     }
 }
 
@@ -294,7 +294,7 @@ fn b03_datastore_absent() {
     let reason = invalid_reason(e);
     assert!(
         reason.contains("operational"),
-        "la raison doit nommer le datastore : {reason}"
+        "the reason must name the datastore: {reason}"
     );
 }
 
@@ -455,7 +455,7 @@ fn b10_two_revisions() {
             assert_eq!(name, "ex-biblio");
             assert_eq!(revisions, text(&["2024-04-01", "2024-05-01"]));
         }
-        other => panic!("RevisionEnConflit attendue, obtenu {other:?}"),
+        other => panic!("RevisionEnConflit expected, got {other:?}"),
     }
 }
 
@@ -474,7 +474,7 @@ fn b11_doctype_refused_without_expanding_entity() {
     assert!(reason.contains("DOCTYPE"), "{reason}");
     assert!(
         !reason.contains("entite-developpee-boum"),
-        "l'entité ne doit jamais être développée : {reason}"
+        "the entity must never be expanded: {reason}"
     );
 }
 
@@ -486,7 +486,7 @@ fn b11_degenerate_entries_without_panic() {
         vec![0xff, 0xfe, 0x00],
         b"<".to_vec(),
         b"<yang-library".to_vec(),
-        b"pas du xml".to_vec(),
+        b"not xml".to_vec(),
         b"<autre-racine/>".to_vec(),
     ] {
         let e = failure(ModuleSet::from_library_xml(&bytes, RUNNING));
@@ -614,7 +614,7 @@ fn b12_same_module_twice_merges_two_conflicting_revisions() {
             assert_eq!(name, "ex-m");
             assert_eq!(revisions, text(&["2024-01-01", "2024-02-02"]));
         }
-        other => panic!("RevisionEnConflit attendue, obtenu {other:?}"),
+        other => panic!("RevisionEnConflit expected, got {other:?}"),
     }
 }
 
@@ -769,9 +769,9 @@ fn b15_complete_with_conflicting_implemented_revisions() {
             assert_eq!(name, "ex-biblio");
             assert_eq!(revisions, text(&["2024-04-01", "2024-05-01"]));
         }
-        other => panic!("RevisionEnConflit attendue, obtenu {other:?}"),
+        other => panic!("RevisionEnConflit expected, got {other:?}"),
     }
-    assert_eq!(set, prior, "en cas d'erreur le jeu reste inchangé");
+    assert_eq!(set, prior, "on error the set stays unchanged");
 }
 
 // exigence: RFC7950-5.6.5-MUST-1
@@ -877,7 +877,7 @@ fn b16_from_entries_refuses_two_implemented_revisions() {
             assert_eq!(name, "m");
             assert_eq!(revisions, text(&["2024-01-01", "2024-02-02"]));
         }
-        other => panic!("RevisionEnConflit attendue, obtenu {other:?}"),
+        other => panic!("RevisionEnConflit expected, got {other:?}"),
     }
 }
 
@@ -1154,11 +1154,7 @@ fn b20_custom_source_one_request_per_module() {
             .iter()
             .filter(|(n, r)| n == &e.name && r == &e.revision)
             .count();
-        assert_eq!(
-            requests, 1,
-            "{} doit être demandé exactement une fois",
-            e.name
-        );
+        assert_eq!(requests, 1, "{} must be requested exactly once", e.name);
     }
     // Each name is requested only once, submodule included.
     let mut by_name: HashMap<&str, usize> = HashMap::new();
@@ -1166,7 +1162,7 @@ fn b20_custom_source_one_request_per_module() {
         *by_name.entry(n.as_str()).or_default() += 1;
     }
     for (name, n) in &by_name {
-        assert!(*n <= 1, "{name} demandé {n} fois");
+        assert!(*n <= 1, "{name} requested {n} times");
     }
     for name in by_name.keys() {
         assert!(
@@ -1233,7 +1229,7 @@ fn b21_document_form() {
         xml.contains(&format!("<content-id>{}</content-id>", ctx.fingerprint())),
         "{xml}"
     );
-    assert_eq!(xml, ctx.xml_library(), "sortie déterministe");
+    assert_eq!(xml, ctx.xml_library(), "deterministic output");
 }
 
 // exigence: RFC8525-3-MUST-1
@@ -1457,7 +1453,7 @@ fn b26_import_without_revision_writes_empty_revision() {
     let end = position + xml[position..].find("</import-only-module>").expected();
     assert!(
         xml[start..end].contains("<revision/>"),
-        "révision vide attendue pour l'import-only-module : {xml}"
+        "empty revision expected for import-only-module: {xml}"
     );
     let reread = ModuleSet::from_library_xml(xml.as_bytes(), RUNNING).expected();
     assert_eq!(reread, ctx.library());
@@ -1571,7 +1567,7 @@ fn b27_define_features_errors_leave_set_unchanged() {
     let e = failure(set.define_features("ex-biblio-types", None, &["x"]));
     assert!(matches!(e, YangError::InvalidLibrary { .. }), "{e:?}");
     // Invalid feature name.
-    let e = failure(set.define_features("ex-biblio", None, &["pas valide"]));
+    let e = failure(set.define_features("ex-biblio", None, &["not valid"]));
     assert!(matches!(e, YangError::InvalidLibrary { .. }), "{e:?}");
     assert_eq!(set, prior);
 }

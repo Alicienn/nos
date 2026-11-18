@@ -9,7 +9,7 @@ module ex-ext-sous {
 
   container zone {
     def:bloc "externe" {
-      description "texte de la description";
+      description "description text";
       def:etiquette;
       must "../x" {
         error-message "message imbrique";
