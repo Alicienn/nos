@@ -121,8 +121,8 @@ mod tests {
         match (inverse, format) {
             (false, FormatModifications::Cli) => "devices {\n    device r1 {\n        config {\n            ex:conf {\n                interface eth0 {\n                    mtu 9000;\n                }\n            }\n        }\n    }\n}\n".to_owned(),
             (true, FormatModifications::Cli) => "devices {\n    device r1 {\n        config {\n            ex:conf {\n                interface eth0 {\n                    - mtu 9000;\n                }\n            }\n        }\n    }\n}\n".to_owned(),
-            (false, FormatModifications::Xml) => "<!-- equipement r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\"><interface><nom>eth0</nom><mtu operation=\"merge\">9000</mtu></interface></conf></config></edit-config>\n".to_owned(),
-            (true, FormatModifications::Xml) => "<!-- equipement r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\"><interface><nom>eth0</nom><mtu operation=\"delete\"/></interface></conf></config></edit-config>\n".to_owned(),
+            (false, FormatModifications::Xml) => "<!-- device r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\"><interface><nom>eth0</nom><mtu operation=\"merge\">9000</mtu></interface></conf></config></edit-config>\n".to_owned(),
+            (true, FormatModifications::Xml) => "<!-- device r1 -->\n<edit-config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><target><running/></target><config><conf xmlns=\"urn:ex\"><interface><nom>eth0</nom><mtu operation=\"delete\"/></interface></conf></config></edit-config>\n".to_owned(),
         }
     }
 

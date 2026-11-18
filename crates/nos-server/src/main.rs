@@ -202,7 +202,7 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
         } => code,
         signal = wait_termination() => {
             signal?;
-            eprintln!("arrêt demandé ; si l'effet de la transaction est incertain, lancer `transaction reprendre`");
+            eprintln!("arrêt demandé ; si l'effet de la transaction est incertain, lancer `transaction resume`");
             130
         }
     };
@@ -978,7 +978,7 @@ async fn execute_command(
     }
 }
 
-/// `equipement <id> generer-profil ...`: handled here, before the `nos-north` parser.
+/// `device <id> generate-profile ...`: handled here, before the `nos-north` parser.
 fn is_generate_profile_command(command: &[String]) -> bool {
     command.first().map(String::as_str) == Some("device")
         && command.get(2).map(String::as_str) == Some("generate-profile")
@@ -986,7 +986,7 @@ fn is_generate_profile_command(command: &[String]) -> bool {
 
 const GENERATE_PROFILE_USAGE: &str = "usage : nos-server device <id> generate-profile <nom-profil> [--brand <m>] [--model <m>] [--family <f>] [--overwrite]";
 
-/// Parses `equipement <id> generer-profil <profile-name> [--brand <m>] [--model <m>]
+/// Parses `device <id> generate-profile <profile-name> [--brand <m>] [--model <m>]
 /// [--family <f>] [--overwrite]`.
 fn parse_generate_profile(
     command: &[String],
@@ -1035,7 +1035,7 @@ fn parse_generate_profile(
     Ok((id, options))
 }
 
-/// Offline `equipement <id> generer-profil`: exit code 0 on success, 1 on refusal or failure,
+/// Offline `device <id> generate-profile`: exit code 0 on success, 1 on refusal or failure,
 /// 2 on incorrect usage.
 async fn execute_generate_profile(
     command: &[String],
@@ -1283,7 +1283,7 @@ mod tests {
         let mut service = base.to_vec();
         service.extend(args(&["--metrics", "127.0.0.1:0", "service", "list"]));
         assert_eq!(
-            launch_with(service).await.expect("service lister exécuté"),
+            launch_with(service).await.expect("service list exécuté"),
             0
         );
         let text = std::fs::read_to_string(&metrics).expect("fichier de métriques service créé");

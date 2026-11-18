@@ -1579,7 +1579,7 @@ defaults_mode: explicit
                 assert!(fingerprint.is_none() && author.is_none());
                 assert!(confirmed.is_none() && persist.is_none());
             }
-            other => panic!("transaction appliquer : {other:?}"),
+            other => panic!("transaction apply : {other:?}"),
         }
         // Several changes in one block keep the order of the line; the same device in
         // two blocks gives two blocks (it is `Transaction::modify` that refuses it).
@@ -1646,7 +1646,7 @@ defaults_mode: explicit
                     assert_eq!(fingerprint, Some(e));
                     assert_eq!(author, Some("alice".to_owned()));
                 }
-                other => panic!("transaction appliquer {extra:?} : {other:?}"),
+                other => panic!("transaction apply {extra:?} : {other:?}"),
             }
         }
     }
@@ -1919,7 +1919,7 @@ defaults_mode: explicit
             "nos-server [globals] transaction cancel [<id>] [--persist-id <token>] [--author <name>]",
             "nos-server [globals] transaction state [<id>]",
             "nos-server [globals] transaction resume [--author <name>] [--overwrite]",
-            "nos-server [globals] device <id> modify [--host <to>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]",
+            "nos-server [globals] device <id> modify [--host <address>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]",
             "nos-server [globals] device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]",
             "nos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]",
             "nos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]",
@@ -2400,7 +2400,7 @@ defaults_mode: explicit
         assert!(s.err.contains("erreur : "), "erreur : {}", s.err);
         assert!(
             s.err.lines().any(|l| l
-                == "r2 : à résoudre (lancer equipement r2 sync-from ou transaction reprendre)"),
+                == "r2 : à résoudre (lancer device r2 sync-from ou transaction resume)"),
             "équipement à résoudre non listé : {}",
             s.err
         );

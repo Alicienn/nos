@@ -404,7 +404,7 @@ module eq {
         let e = err(line, &cfg());
         assert_eq!(e.position, line.find("bleu").expect("mot"));
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
-        for v in ["stop", "maintenance", "normal"] {
+        for v in ["arret", "maintenance", "normal"] {
             assert!(
                 e.expected_all.iter().any(|a| a == v),
                 "{v} absent : {:?}",
@@ -545,7 +545,7 @@ module eq {
         // exigence: NSO-CLI-MODE-04
         let line = "ex top etat compteur 3";
         let e = err(line, &cfg());
-        assert_eq!(e.position, line.find("state").expect("mot"));
+        assert_eq!(e.position, line.find("etat").expect("mot"));
         // The container alone is rejected too, and so is the deletion of state data.
         assert!(analysis("ex top etat", &cfg()).is_err());
         assert!(analysis("no ex top etat", &cfg()).is_err());
@@ -1244,9 +1244,9 @@ module eq {
                 .starts_with("Éléments nommés")
         );
         // `state` (config false) is not proposed in configuration, it is in `show`.
-        assert!(!texts(&p).iter().any(|t| t == "state"));
+        assert!(!texts(&p).iter().any(|t| t == "etat"));
         let p = propose("show ex top ", &op());
-        assert!(texts(&p).iter().any(|t| t == "state"), "{:?}", texts(&p));
+        assert!(texts(&p).iter().any(|t| t == "etat"), "{:?}", texts(&p));
         assert!(texts(&p).iter().any(|t| t == "name"), "{:?}", texts(&p));
         // Children of another parent are not proposed.
         let p = texts(&propose("ex top item a ", &cfg()));
@@ -1286,7 +1286,7 @@ module eq {
     fn completion_enum_and_boolean() {
         // exigence: NSO-CLI-COMPLETION-01
         let p = propose("ex top mode ", &cfg());
-        assert_eq!(texts(&p), words(&["stop", "maintenance", "normal"]));
+        assert_eq!(texts(&p), words(&["arret", "maintenance", "normal"]));
         assert!(p.iter().all(|x| x.kind == ProposalKind::DataValue));
         assert_eq!(
             texts(&propose("ex top mode ma", &cfg())),

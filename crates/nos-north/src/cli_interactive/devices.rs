@@ -343,7 +343,7 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
             [value] if !value.is_empty() && value.len() <= 64 => {
                 field(DeviceField::Profile((*value).to_owned()))
             }
-            _ => Err(usage("devices device <nom> profil <profil>")),
+            _ => Err(usage("devices device <nom> profile <profil>")),
         },
         "credentials" => match args {
             [u, p] if valid_variable_name(u) && valid_variable_name(p) => {
@@ -354,7 +354,7 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
                     .to_owned(),
             ),
             _ => Err(usage(
-                "devices device <nom> identifiants <VARIABLE_UTILISATEUR> <VARIABLE_MOT_DE_PASSE>",
+                "devices device <nom> credentials <VARIABLE_UTILISATEUR> <VARIABLE_MOT_DE_PASSE>",
             )),
         },
         "ssh" => match args {
@@ -488,10 +488,10 @@ impl Waiting {
                         parts.push(format!("port {p}"));
                     }
                     if let Some(p) = &f.profile {
-                        parts.push(format!("profil {p}"));
+                        parts.push(format!("profile {p}"));
                     }
                     if let Some((u, m)) = &f.identifiers {
-                        parts.push(format!("identifiants {u} {m}"));
+                        parts.push(format!("credentials {u} {m}"));
                     }
                     s.push_str(&format!("devices device {id} : {}\r\n", parts.join(", ")));
                 }
@@ -566,8 +566,8 @@ mod tests {
 
     #[test]
     fn line_sensitive_only_if_argument_invalid() {
-        assert!(line_sensitive("devices device r1 identifiants U hunter2!"));
-        assert!(!line_sensitive("devices device r1 identifiants U P"));
+        assert!(line_sensitive("devices device r1 credentials U hunter2!"));
+        assert!(!line_sensitive("devices device r1 credentials U P"));
         assert!(!line_sensitive("devices device r1 address x"));
     }
 

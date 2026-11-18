@@ -601,8 +601,8 @@ fn record(
 async fn describe_sros1(t: &mut Terminal) {
     t.line("devices device sros1 address 10.77.140.10").await;
     t.line("devices device sros1 port 830").await;
-    t.line("devices device sros1 profil nokia-sros").await;
-    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
+    t.line("devices device sros1 profile nokia-sros").await;
+    t.line("devices device sros1 credentials SROS_USER SROS_MDP")
         .await;
 }
 
@@ -648,8 +648,8 @@ async fn ceq_unentered_port_remains_empty_for_core_to_take_830() {
     let mut t = bench.configuration("alice").await;
     t.line("devices device sros1 address sros1.exemple.test")
         .await;
-    t.line("devices device sros1 profil nokia-sros").await;
-    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
+    t.line("devices device sros1 profile nokia-sros").await;
+    t.line("devices device sros1 credentials SROS_USER SROS_MDP")
         .await;
     t.line("commit").await;
     assert_eq!(
@@ -688,8 +688,8 @@ async fn ceq_abort_erases_pending_changes() {
     t.line("abort").await;
     t.line("configure").await;
     t.line("devices device sros2 address 10.77.140.11").await;
-    t.line("devices device sros2 profil nokia-sros").await;
-    t.line("devices device sros2 identifiants SROS_USER SROS_MDP")
+    t.line("devices device sros2 profile nokia-sros").await;
+    t.line("devices device sros2 credentials SROS_USER SROS_MDP")
         .await;
     t.line("commit").await;
     let requests = bench.core.requests();
@@ -760,8 +760,8 @@ async fn ceq_commit_refused_by_core_keeps_pending_changes() {
         denial.contains("obligatoires"),
         "le message du cœur est repris : {denial:?}"
     );
-    t.line("devices device sros1 profil nokia-sros").await;
-    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
+    t.line("devices device sros1 profile nokia-sros").await;
+    t.line("devices device sros1 credentials SROS_USER SROS_MDP")
         .await;
     let output = t.command("commit").await;
     assert!(output.contains("sros1 : ajouté"), "sortie : {output:?}");
@@ -802,9 +802,9 @@ async fn ceq_secret_typed_instead_of_variable_name_refused_without_echo_or_histo
     let bench = Bench::new();
     let mut t = bench.configuration("alice").await;
     t.line("devices device sros1 address 10.77.140.10").await;
-    t.line("devices device sros1 profil nokia-sros").await;
+    t.line("devices device sros1 profile nokia-sros").await;
     let denial = t
-        .command("devices device sros1 identifiants SROS_USER hunter2-mdp!")
+        .command("devices device sros1 credentials SROS_USER hunter2-mdp!")
         .await;
     assert!(denial.contains("Erreur"), "refus affiché : {denial:?}");
     assert!(
@@ -817,10 +817,10 @@ async fn ceq_secret_typed_instead_of_variable_name_refused_without_echo_or_histo
         "le secret n'entre pas dans l'historique : {history_log:?}"
     );
     assert!(
-        history_log.contains("profil nokia-sros"),
+        history_log.contains("profile nokia-sros"),
         "l'historique garde les autres lignes : {history_log:?}"
     );
-    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
+    t.line("devices device sros1 credentials SROS_USER SROS_MDP")
         .await;
     t.line("commit").await;
     let calls = format!("{:?}", bench.core.calls());
@@ -840,15 +840,15 @@ async fn ceq_secret_typed_instead_of_variable_name_refused_without_echo_or_histo
 async fn ceq_valid_variable_names_remain_in_history() {
     let bench = Bench::new();
     let mut t = bench.configuration("alice").await;
-    t.line("devices device sros1 identifiants SROS_USER SROS_MDP")
+    t.line("devices device sros1 credentials SROS_USER SROS_MDP")
         .await;
     let history_log = t.command("show history").await;
     assert!(
-        history_log.contains("identifiants SROS_USER SROS_MDP"),
+        history_log.contains("credentials SROS_USER SROS_MDP"),
         "historique : {history_log:?}"
     );
     t.line("devices device sros1 address 10.77.140.10").await;
-    t.line("devices device sros1 profil nokia-sros").await;
+    t.line("devices device sros1 profile nokia-sros").await;
     t.line("commit").await;
     assert_eq!(bench.core.requests().len(), 1);
 }
@@ -1055,7 +1055,7 @@ async fn ceq_incomplete_commands_give_usage_error_without_call() {
         "devices device sros1 port abc",
         "devices device sros1 port 0",
         "devices device sros1 port 70000",
-        "devices device sros1 identifiants SROS_USER",
+        "devices device sros1 credentials SROS_USER",
         "devices device sros1 ssh",
         "devices device sros1 ssh inconnue",
     ] {

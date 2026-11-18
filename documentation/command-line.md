@@ -65,8 +65,8 @@ The `plan` and `apply` commands take one or several changes:
 | Command | Role |
 |---|---|
 | `devices` | List the inventory: `<id>  <host>:<port>  <profile>` |
-| `device <id> add --host <to> [--port <n>] --profile <name> --host-fingerprint <sha256> --var-user <VAR> --var-password <VAR>` | Add a device |
-| `device <id> modify [--host <to>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]` | Change its record |
+| `device <id> add --host <address> [--port <n>] --profile <name> --host-fingerprint <sha256> --var-user <VAR> --var-password <VAR>` | Add a device |
+| `device <id> modify [--host <address>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]` | Change its record |
 | `device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]` | Change its credentials |
 | `device <id> remove` | Remove it from the inventory |
 | `device <id> load-models` | Download its YANG models |

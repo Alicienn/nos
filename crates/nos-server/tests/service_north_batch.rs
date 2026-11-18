@@ -272,8 +272,8 @@ async fn bench() -> Bench {
         for line in [
             format!("devices device {device} address 127.0.0.1"),
             format!("devices device {device} port {port}"),
-            format!("devices device {device} profil j10-sim"),
-            format!("devices device {device} identifiants CARGO_PKG_NAME CARGO_MANIFEST_DIR"),
+            format!("devices device {device} profile j10-sim"),
+            format!("devices device {device} credentials CARGO_PKG_NAME CARGO_MANIFEST_DIR"),
             "commit".to_owned(),
             format!("devices device {device} ssh fetch-host-keys"),
             format!("devices device {device} sync-from"),

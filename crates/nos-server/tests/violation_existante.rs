@@ -160,10 +160,10 @@ impl BancViolation {
             ))
             .await;
         bench
-            .command("devices device sros1 profil nokia-sros")
+            .command("devices device sros1 profile nokia-sros")
             .await;
         bench
-            .command("devices device sros1 identifiants CARGO_PKG_NAME CARGO_MANIFEST_DIR")
+            .command("devices device sros1 credentials CARGO_PKG_NAME CARGO_MANIFEST_DIR")
             .await;
         bench.command("commit").await;
         bench

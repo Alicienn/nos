@@ -5392,7 +5392,7 @@ impl TransactionExecutor for Server {
                 .map(|config| config.version);
             if present != Some(*expected) {
                 return Err(nos_services::errors::ServiceError::ServiceConflict {
-                    element: format!("equipement {name}"),
+                    element: format!("device {name}"),
                 });
             }
         }
@@ -8510,7 +8510,7 @@ mod tests {
             "cluster".to_owned(),
             "status".to_owned()
         ]));
-        assert!(family_control_permitted(&["file".to_owned()]));
+        assert!(family_control_permitted(&["queue".to_owned()]));
         assert!(!family_control_permitted(&["transaction".to_owned()]));
         drop(listener);
         let _ = std::fs::remove_dir_all(folder);

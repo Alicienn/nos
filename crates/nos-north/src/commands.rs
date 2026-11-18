@@ -751,7 +751,7 @@ pub fn execute_j8(
                     text_state(&r.state),
                     r.user,
                     r.age.as_secs(),
-                    if r.atomic { "atomic" } else { "non atomique" },
+                    if r.atomic { "atomique" } else { "non atomique" },
                     option_text(&d.option_error),
                     if r.wait.is_empty() {
                         "-".to_owned()
@@ -836,7 +836,7 @@ pub fn execute_j8(
                     s,
                     "élément {id} : mode {}",
                     if m == Mode::Atomic {
-                        "atomic"
+                        "atomique"
                     } else {
                         "non atomique"
                     }
@@ -993,13 +993,13 @@ fn write_error(w: &mut dyn Write, e: &NorthError, args: &[String]) -> ExitCode {
     e.exit_code()
 }
 fn yes_no(v: bool) -> &'static str {
-    if v { "yes" } else { "no" }
+    if v { "oui" } else { "non" }
 }
 fn text_state(e: &ItemState) -> &'static str {
     match e {
-        ItemState::Waiting { .. } => "waiting",
-        ItemState::InProgress => "in-progress",
-        ItemState::Locked { .. } => "locked",
+        ItemState::Waiting { .. } => "en-attente",
+        ItemState::InProgress => "en-cours",
+        ItemState::Locked { .. } => "verrouille",
     }
 }
 fn role_text(r: nos_store::replication::Role) -> &'static str {
@@ -1021,7 +1021,7 @@ fn log_text(e: nos_store::replication::LogState) -> &'static str {
 }
 fn option_text(e: &ErrorOption) -> &'static str {
     match e {
-        ErrorOption::Continue => "continue",
+        ErrorOption::Continue => "continuer",
         ErrorOption::Rollback => "retour arrière",
         ErrorOption::Stop => "arrêter",
     }
@@ -1804,14 +1804,14 @@ fn parse_cmd_acknowledge(id: DeviceId, sub_args: &[String]) -> Result<Command, N
             opt if opt.starts_with("--") => {
                 return Err(NorthError::Usage {
                     message: format!(
-                        "option inconnue « {} » pour la commande acquitter",
+                        "option inconnue « {} » pour la commande acknowledge",
                         option_name(opt)
                     ),
                 });
             }
             _ => {
                 return Err(NorthError::Usage {
-                    message: "argument inattendu pour la commande acquitter".to_owned(),
+                    message: "argument inattendu pour la commande acknowledge".to_owned(),
                 });
             }
         }
@@ -1822,7 +1822,7 @@ fn parse_cmd_acknowledge(id: DeviceId, sub_args: &[String]) -> Result<Command, N
             _ => {
                 return Err(NorthError::Usage {
                     message:
-                        "l'option --reason (non vide) est obligatoire avec --confirm pour la commande acquitter"
+                        "l'option --reason (non vide) est obligatoire avec --confirm pour la commande acknowledge"
                             .to_owned(),
                 });
             }
@@ -1952,14 +1952,14 @@ fn parse_cmd_apply(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthEr
             opt if opt.starts_with("--") => {
                 return Err(NorthError::Usage {
                     message: format!(
-                        "option inconnue « {} » pour la commande appliquer",
+                        "option inconnue « {} » pour la commande apply",
                         option_name(opt)
                     ),
                 });
             }
             _ => {
                 return Err(NorthError::Usage {
-                    message: "argument inattendu pour la commande appliquer".to_owned(),
+                    message: "argument inattendu pour la commande apply".to_owned(),
                 });
             }
         }
@@ -2035,7 +2035,7 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
             opt if opt.starts_with("--") => {
                 return Err(NorthError::Usage {
                     message: format!(
-                        "option inconnue « {} » pour la commande historique",
+                        "option inconnue « {} » pour la commande history",
                         option_name(opt)
                     ),
                 });
@@ -2043,7 +2043,7 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
             arg => {
                 if number_value.is_some() {
                     return Err(NorthError::Usage {
-                        message: "argument inattendu pour la commande historique".to_owned(),
+                        message: "argument inattendu pour la commande history".to_owned(),
                     });
                 }
                 let n: u64 = arg.parse().map_err(|_| NorthError::Usage {
@@ -2125,7 +2125,7 @@ pub fn parse_arguments(args: &[String]) -> Result<Command, NorthError> {
         "help" | "--help" | "-h" => {
             if remains.len() > 1 {
                 return Err(NorthError::Usage {
-                    message: "argument inattendu pour la commande aide".to_owned(),
+                    message: "argument inattendu pour la commande help".to_owned(),
                 });
             }
             Ok(Command::Help)
@@ -2133,7 +2133,7 @@ pub fn parse_arguments(args: &[String]) -> Result<Command, NorthError> {
         "devices" => {
             if remains.len() > 1 {
                 return Err(NorthError::Usage {
-                    message: "argument inattendu pour la commande equipements".to_owned(),
+                    message: "argument inattendu pour la commande devices".to_owned(),
                 });
             }
             Ok(Command::Devices)
@@ -2449,14 +2449,14 @@ fn transaction_j2_failure<W: Write + ?Sized>(errors: &mut W, e: NorthError) -> E
                 for id in devices {
                     let _ = writeln!(
                         errors,
-                        "{id} : à résoudre (lancer equipement {id} sync-from ou transaction reprendre)"
+                        "{id} : à résoudre (lancer device {id} sync-from ou transaction resume)"
                     );
                 }
                 return e.exit_code();
             }
             TxnError::UnrecordedCopy { .. } => {
                 let _ = writeln!(errors, "erreur : {}", error_text(&e, &[]));
-                let _ = writeln!(errors, "remède : transaction reprendre");
+                let _ = writeln!(errors, "remède : transaction resume");
                 return e.exit_code();
             }
             _ => {}
@@ -2732,7 +2732,7 @@ async fn exec_check_sync<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     if !to_signal.is_empty() {
         let _ = writeln!(
             errors,
-            "{id} : remède : equipement {id} sync-from (ou equipement {id} acquitter --reason <texte> --confirm)"
+            "{id} : remède : device {id} sync-from (ou device {id} acknowledge --reason <texte> --confirm)"
         );
     }
 
@@ -3233,7 +3233,7 @@ pub async fn execute<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
 /// - `Transaction(UnfinishedTransaction)`: the text names the device, the **state** of the transaction
 ///   (`arrêt brutal`, `effect uncertain`, `effect modifié`, taken from `to_resolve` at the error's identifier;
 ///   `état unknown` if it is no longer there), its identifier, its commit, that nothing was
-///   sent, and the remedy: `check-sync`, then `sync-from`, or `equipement <id> acquitter --reason
+///   sent, and the remedy: `check-sync`, then `sync-from`, or `device <id> acknowledge --reason
 ///   <texte> --confirm`.
 ///
 /// An `DeviceFailure` with effect `Uncertain` or `Modified` already says to run `check-sync` (text of
@@ -3260,7 +3260,7 @@ pub fn error_text(error: &NorthError, to_resolve: &[UnfinishedTransaction]) -> S
                     .map(|t| state_as_text(t.state))
                     .unwrap_or("état inconnu");
                 format!(
-                    "équipement {device} : la transaction {transaction} (commit {commit}) n'est pas close : {state_str} ; rien n'a été envoyé ; lancer « equipement {device} check-sync », puis « equipement {device} sync-from », ou « equipement {device} acquitter --reason <texte> --confirm »"
+                    "équipement {device} : la transaction {transaction} (commit {commit}) n'est pas close : {state_str} ; rien n'a été envoyé ; lancer « device {device} check-sync », puis « device {device} sync-from », ou « device {device} acknowledge --reason <texte> --confirm »"
                 )
             }
             TxnError::OutOfSync { difference, .. }
@@ -3455,7 +3455,7 @@ pub fn line_transaction(transaction: &UnfinishedTransaction) -> String {
 // nos-server [globals] transaction cancel [<id>] [--persist-id <token>] [--author <name>]
 // nos-server [globals] transaction state [<id>]
 // nos-server [globals] transaction resume [--author <name>] [--overwrite]
-// nos-server [globals] device <id> modify [--host <to>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]
+// nos-server [globals] device <id> modify [--host <address>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]
 // nos-server [globals] device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]
 // nos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]
 // nos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]
@@ -4393,7 +4393,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
         }
         "state" => {
             if rest.len() > 1 {
-                return Err(usage("transaction etat accepte au plus un identifiant"));
+                return Err(usage("transaction state accepte au plus un identifiant"));
             }
             Ok(CommandJ2::TransactionState {
                 id: rest
@@ -4699,12 +4699,12 @@ fn days_since_1970(y: i64, m: u32, d: u32) -> i64 {
 /// in the proposal (§7.1) and one example per family.
 ///
 /// ```no_run
-/// assert!(nos_north::commands::help_j2().contains("transaction appliquer"));
+/// assert!(nos_north::commands::help_j2().contains("transaction apply"));
 /// ```
 pub fn help_j2() -> String {
     let mut s = help();
     s.push_str("\nCommandes J2 :\n");
-    s.push_str("nos-server [globals] transaction plan <block>... [--format text|xml]\nnos-server [globals] transaction apply <block>... [--fingerprint <hex>] [--message <text>] [--author <name>] [--confirmed [<seconds>]] [--persist <token>]\nnos-server [globals] transaction confirm [<id>] [--persist-id <token>] [--message <text>] [--author <name>]\nnos-server [globals] transaction cancel [<id>] [--persist-id <token>] [--author <name>]\nnos-server [globals] transaction state [<id>]\nnos-server [globals] transaction resume [--author <name>] [--overwrite]\nnos-server [globals] device <id> modify [--host <to>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]\nnos-server [globals] device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]\nnos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]\nnos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]\nnos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]\n<block> := --device <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)\n[globales de J2, lues avant la commande] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <path>\n\nExemples :\n  nos-server transaction plan --device r1 --set /ex-conf:conf/description=nouvelle\n  nos-server transaction apply --device r1 --set /ex-conf:conf/description=nouvelle\n  nos-server rollback 12 --plan\n");
+    s.push_str("nos-server [globals] transaction plan <block>... [--format text|xml]\nnos-server [globals] transaction apply <block>... [--fingerprint <hex>] [--message <text>] [--author <name>] [--confirmed [<seconds>]] [--persist <token>]\nnos-server [globals] transaction confirm [<id>] [--persist-id <token>] [--message <text>] [--author <name>]\nnos-server [globals] transaction cancel [<id>] [--persist-id <token>] [--author <name>]\nnos-server [globals] transaction state [<id>]\nnos-server [globals] transaction resume [--author <name>] [--overwrite]\nnos-server [globals] device <id> modify [--host <address>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]\nnos-server [globals] device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]\nnos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]\nnos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]\nnos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]\n<bloc> := --device <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)\n[globales de J2, lues avant la commande] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <path>\n\nExemples :\n  nos-server transaction plan --device r1 --set /ex-conf:conf/description=nouvelle\n  nos-server transaction apply --device r1 --set /ex-conf:conf/description=nouvelle\n  nos-server rollback 12 --plan\n");
     s
 }
 
@@ -4971,7 +4971,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 }) {
                     let _ = writeln!(
                         errors,
-                        "avertissement : une transaction reste à résoudre ; lancer transaction reprendre"
+                        "avertissement : une transaction reste à résoudre ; lancer transaction resume"
                     );
                     return ExitCode::UnknownEffect;
                 }
@@ -5795,7 +5795,7 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
                     "diff" => PreviewFormat::Diff,
                     _ => {
                         return Err(usage(
-                            "format de prévisualisation invalide ; choix : natif, xml, diff",
+                            "format de prévisualisation invalide ; choix : native, xml, diff",
                         ));
                     }
                 };
@@ -6298,7 +6298,7 @@ pub fn is_user_command(args: &[String]) -> bool {
 /// Function written.
 ///
 /// ```
-/// assert!(nos_north::commands::help_users().contains("utilisateur ajouter"));
+/// assert!(nos_north::commands::help_users().contains("user add"));
 /// ```
 pub fn help_users() -> String {
     format!(
@@ -6338,7 +6338,7 @@ pub fn help_users() -> String {
 /// ```
 pub fn parse_arguments_users(args: &[String]) -> Result<UserCommand, NorthError> {
     let Some(sub) = args.get(1).map(String::as_str) else {
-        return Err(usage_user("utilisateur attend une sous-commande"));
+        return Err(usage_user("user attend une sous-commande"));
     };
     let name = args.get(2).cloned();
     match sub {
@@ -6888,7 +6888,7 @@ pub fn is_packages_command(args: &[String]) -> bool {
 /// `packages ...` and `python ...`, **as written** in the WP601 proposal (§ 4).
 ///
 /// ```no_run
-/// assert!(nos_north::commands::help_packages().contains("paquets recharger"));
+/// assert!(nos_north::commands::help_packages().contains("packages reload"));
 /// ```
 pub fn help_packages() -> String {
     format!(
@@ -6930,10 +6930,10 @@ pub fn parse_arguments_packages(args: &[String]) -> Result<PackageCommand, North
         ("packages", Some("list")) if args.len() == 2 => Ok(PackageCommand::ListPackages),
         ("packages", Some("list")) => match args.get(2) {
             Some(option) if option.starts_with('-') => {
-                Err(option_unknown_packages("paquets lister", option))
+                Err(option_unknown_packages("packages list", option))
             }
             _ => Err(usage_packages(
-                "argument inattendu pour la commande paquets lister",
+                "argument inattendu pour la commande packages list",
             )),
         },
         ("packages", Some("reload")) => {
@@ -6945,7 +6945,7 @@ pub fn parse_arguments_packages(args: &[String]) -> Result<PackageCommand, North
                     }
                     force = true;
                 } else {
-                    return Err(option_unknown_packages("paquets recharger", option));
+                    return Err(option_unknown_packages("packages reload", option));
                 }
             }
             Ok(PackageCommand::ReloadPackages { force })
@@ -6964,10 +6964,10 @@ pub fn parse_arguments_packages(args: &[String]) -> Result<PackageCommand, North
             }
             Ok(PackageCommand::PythonState { components })
         }
-        ("packages", None) => Err(usage_packages("paquets attend une sous-commande")),
+        ("packages", None) => Err(usage_packages("packages attend une sous-commande")),
         ("python", None) => Err(usage_packages("python attend une sous-commande")),
         ("packages", Some(sub)) => Err(usage_packages(&format!(
-            "sous-commande inconnue « {sub} » pour paquets"
+            "sous-commande inconnue « {sub} » pour packages"
         ))),
         ("python", Some(sub)) => Err(usage_packages(&format!(
             "sous-commande inconnue « {sub} » pour python"
@@ -9148,7 +9148,7 @@ mod tests {
         let code = service_failure(&mut output, error);
         let text = String::from_utf8(output).expect("texte UTF-8");
         assert_eq!(code, ExitCode::Storage);
-        assert!(text.contains("remède : transaction reprendre"));
+        assert!(text.contains("remède : transaction resume"));
     }
 
     #[test]
