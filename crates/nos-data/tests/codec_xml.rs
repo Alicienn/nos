@@ -1256,7 +1256,7 @@ mod tests {
             set(
                 &mut a,
                 &son(&c, "description"),
-                chain(&format!("interface numero {i}")),
+                chain(&format!("interface number {i}")),
             );
             set(
                 &mut a,

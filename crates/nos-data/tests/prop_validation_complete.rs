@@ -28,7 +28,7 @@ module ex-vc {
     list interface {
       key name;
       unique "serial site";
-      must "not(mtu) or mtu >= 576" { error-message "mtu trop petit"; error-app-tag "mtu-min"; }
+      must "not(mtu) or mtu >= 576" { error-message "mtu too small"; error-app-tag "mtu-min"; }
       leaf name { type string; }
       leaf mtu { type uint16; }
       leaf ref { type leafref { path "/conf/interface/name"; require-instance true; } }
@@ -36,7 +36,7 @@ module ex-vc {
       leaf serial { type string; }
       leaf site { type string; }
       leaf limite { type uint16;
-        must "not(/conf/plafond) or . <= /conf/plafond" { error-message "limite au-dessus du plafond"; } }
+        must "not(/conf/plafond) or . <= /conf/plafond" { error-message "limit above the cap"; } }
       leaf debit { type uint32; when "../mtu > 1000"; }
       container opt { presence "opt"; when "../debit"; leaf x { type string; mandatory true; } leaf y { type string; } }
       choice mode { mandatory true;

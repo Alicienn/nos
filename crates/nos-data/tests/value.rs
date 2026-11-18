@@ -179,8 +179,8 @@ fn v01_integers_bounds() {
         ),
     ];
     for (path, min, max, sub, on, v_min, v_max) in case {
-        assert_eq!(accepted(path, min), v_min, "{path} borne min");
-        assert_eq!(accepted(path, max), v_max, "{path} borne max");
+        assert_eq!(accepted(path, min), v_min, "{path} min bound");
+        assert_eq!(accepted(path, max), v_max, "{path} max bound");
         assert_eq!(v_min.canonical_form(), min);
         assert_eq!(v_max.canonical_form(), max);
         refused(path, sub);

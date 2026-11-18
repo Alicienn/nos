@@ -508,7 +508,7 @@ fn d03_leaf_deleted() {
         ChangeKind::Deleted { old, .. } => {
             assert_eq!(old.view().value(), Some(&DataValue::Uint16(1400)));
         }
-        other => panic!("Supprime expected, got {other:?}"),
+        other => panic!("Deleted expected, got {other:?}"),
     }
 }
 
@@ -538,7 +538,7 @@ fn d05_sub_tree_created_change() {
             assert_eq!(content.size(), 4);
             assert_eq!(*position, None);
         }
-        other => panic!("Cree expected, got {other:?}"),
+        other => panic!("Created expected, got {other:?}"),
     }
 }
 
@@ -556,7 +556,7 @@ fn d06_sub_tree_deleted_change() {
             assert_eq!(old.size(), 4);
             assert_eq!(*former_position, None);
         }
-        other => panic!("Supprime expected, got {other:?}"),
+        other => panic!("Deleted expected, got {other:?}"),
     }
 }
 
@@ -675,7 +675,7 @@ fn d15_presence() {
     assert_eq!(c, vec![created(&b, &watch, None)]);
     match &c[0].kind {
         ChangeKind::Created { content, .. } => assert_eq!(content.size(), 1),
-        other => panic!("Cree expected, got {other:?}"),
+        other => panic!("Created expected, got {other:?}"),
     }
     let (a, b) = s15b();
     let c = changes(&a, &b);
@@ -686,7 +686,7 @@ fn d15_presence() {
             let names: Vec<&str> = content.view().children().iter().map(|e| e.name()).collect();
             assert_eq!(names, vec!["seuil"]);
         }
-        other => panic!("Cree expected, got {other:?}"),
+        other => panic!("Created expected, got {other:?}"),
     }
 }
 
@@ -801,7 +801,7 @@ fn conflict(c: &mut DataTree, d: &Difference, path: &str) {
             assert_eq!(cur_path, p(path));
             assert!(!reason.is_empty());
         }
-        other => panic!("Conflit expected, got {other:?}"),
+        other => panic!("Conflict expected, got {other:?}"),
     }
     equal(c, &prior);
 }

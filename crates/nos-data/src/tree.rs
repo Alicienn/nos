@@ -3396,7 +3396,7 @@ mod tests {
             Some(true)
         );
         let mut c = tree();
-        c.graft(&cur_path(&i("a")), s).expect("greffe");
+        c.graft(&cur_path(&i("a")), s).expect("graft");
         assert_eq!(brand(&c, &vlan), Some(true));
         assert_eq!(brand(&b.extract(&[cur_path(&vlan)]), &vlan), Some(true));
         // Writing a node of the other case erases the marked default (I3).
@@ -3509,13 +3509,13 @@ mod tests {
             (3, Position::Last),
             (4, Position::Last),
         ] {
-            a.place(&cur_path(&rule(n)), pos).expect("ajout");
+            a.place(&cur_path(&rule(n)), pos).expect("add");
         }
         let read = |a: &DataTree| entries(a, R, "regle");
         assert_eq!(read(&a), ["1", "2", "3", "4"]);
         // Before / After, forward and backward, and at its current place.
         a.place(&cur_path(&rule(4)), Position::Before(key_seq(2)))
-            .expect("4 avant 2");
+            .expect("4 before 2");
         assert_eq!(read(&a), ["1", "4", "2", "3"]);
         a.place(&cur_path(&rule(1)), Position::After(key_seq(3)))
             .expect("1 after 3");
@@ -3524,13 +3524,13 @@ mod tests {
             .expect("2 after 4");
         assert_eq!(read(&a), ["4", "2", "3", "1"]);
         a.place(&cur_path(&rule(3)), Position::Before(key_seq(1)))
-            .expect("3 avant 1");
+            .expect("3 before 1");
         assert_eq!(read(&a), ["4", "2", "3", "1"]);
         a.place(&cur_path(&rule(3)), Position::First)
-            .expect("3 premier");
+            .expect("3 first");
         assert_eq!(read(&a), ["3", "4", "2", "1"]);
         a.place(&cur_path(&rule(3)), Position::Last)
-            .expect("3 dernier");
+            .expect("3 last");
         assert_eq!(read(&a), ["4", "2", "1", "3"]);
         // Moved entries remain findable through the index.
         for n in 1..=4 {
@@ -3539,12 +3539,12 @@ mod tests {
         // ordered-by user list of another container, adjacent to a system list.
         let mut b = tree();
         b.place(&cur_path("/t-unite:autre/ordonnee[id='7']"), Position::Last)
-            .expect("autre");
+            .expect("other");
         b.place(
             &cur_path("/t-unite:autre/ordonnee[id='3']"),
             Position::First,
         )
-        .expect("autre");
+        .expect("other");
         assert_eq!(entries(&b, "/t-unite:autre", "ordonnee"), ["3", "7"]);
         // Placing a marked entry makes it explicit.
         let mut c = tree();
@@ -3681,7 +3681,7 @@ mod tests {
             .sub_tree(&cur_path(&format!("{}/vlans[.='1']", i("a"))))
             .expect("leaf");
         b.graft(&cur_path(&format!("{}/vlans[.='1']", i("a"))), s)
-            .expect("greffe");
+            .expect("graft");
         assert!(!exists(&b, &format!("{}/vlan", i("a"))));
         assert!(exists(&b, &format!("{}/vlans[.='1']", i("a"))));
     }
@@ -3693,9 +3693,9 @@ mod tests {
         txt(
             &mut source,
             &format!("{}/v", "/t-unite:autre/ordonnee[id='2']"),
-            "deux",
+            "two",
         );
-        txt(&mut source, "/t-unite:autre/ordonnee[id='1']/v", "un");
+        txt(&mut source, "/t-unite:autre/ordonnee[id='1']/v", "one");
         let mut target = tree();
         target
             .place(&cur_path("/t-unite:autre/ordonnee[id='9']"), Position::Last)
@@ -3722,7 +3722,7 @@ mod tests {
         // Replacement: the entry keeps its place in the user list.
         target
             .graft(&cur_path("/t-unite:autre/ordonnee[id='2']"), s.clone())
-            .expect("remplacement");
+            .expect("replacement");
         assert_eq!(
             entries(&target, "/t-unite:autre", "ordonnee"),
             ["9", "2", "8"]
@@ -3735,14 +3735,14 @@ mod tests {
             .expect("5");
         empty
             .graft(&cur_path("/t-unite:autre/ordonnee[id='2']"), s.clone())
-            .expect("ajout");
+            .expect("add");
         assert_eq!(entries(&empty, "/t-unite:autre", "ordonnee"), ["5", "2"]);
         assert!(exists(&empty, "/t-unite:autre/ordonnee[id='2']"));
         coherent(&empty);
         // Equality of subtrees: same content, different content, different schemas.
         let other = source
             .sub_tree(&cur_path("/t-unite:autre/ordonnee[id='1']"))
-            .expect("autre");
+            .expect("other");
         assert_ne!(s, other);
         assert_eq!(s, s.clone());
         // Grafting the root is refused; invalid path too.
@@ -3888,7 +3888,7 @@ mod tests {
             a.create(&DataPath::root()),
             Err(DataError::IncompatibleKind { .. })
         ));
-        // creer: container with presence, anydata, empty leaf, leaf-list.
+        // create: container with presence, anydata, empty leaf, leaf-list.
         assert!(matches!(
             a.create(&cur_path(&format!("{R}/donnees"))),
             Err(DataError::IncompatibleKind { .. })
@@ -3911,7 +3911,7 @@ mod tests {
         assert_eq!(b.size(), 3);
         // Invalid value for a key of another type.
         assert!(matches!(
-            b.define_text(&cur_path(&format!("{}/nom", i("k"))), "autre"),
+            b.define_text(&cur_path(&format!("{}/nom", i("k"))), "other"),
             Err(DataError::ImmutableKey { .. })
         ));
     }
@@ -4089,7 +4089,7 @@ mod tests {
         assert_eq!(entries(&b, R, "regle").len(), 50_000 - 16_667);
         assert!(
             start.elapsed() < std::time::Duration::from_secs(20),
-            "trop lent : {:?}",
+            "too slow: {:?}",
             start.elapsed()
         );
     }
@@ -4112,9 +4112,9 @@ mod tests {
             c.insert(&format!("{}/mtu", i("eth0")), Some("1500"))
                 .expect("mtu");
             c.insert(&format!("{}/etiquettes[.='e1']", i("eth0")), None)
-                .expect("etiquette e1");
+                .expect("label e1");
             c.insert(&format!("{}/etiquettes[.='e2']", i("eth0")), Some("e2"))
-                .expect("etiquette e2");
+                .expect("label e2");
             c.insert("/t-unite:autre/paire[a='1'][b='2']", None)
                 .expect("multi-key pair");
             // Change of choice case via the constructor (I3):
@@ -4219,7 +4219,7 @@ module t-equiv {
         let node_u = ctx.node("/t-equiv:bloc/u").expect("leaf union u");
         // "+5" is accepted by depuis_lexical (uint8 member, canonicalized to "5"), but its canonical form "5" is captured
         // by the 1st member (string), so conforme_a rejects it (I1/I14).
-        let v_lex = DataValue::from_lexical(node_u, "+5").expect("depuis_lexical accepte +5");
+        let v_lex = DataValue::from_lexical(node_u, "+5").expect("depuis_lexical accepts +5");
         assert_eq!(v_lex, DataValue::Uint8(5));
         assert!(matches!(
             v_lex.conforms_to(node_u),
@@ -4248,7 +4248,7 @@ module t-equiv {
         has_report
             .builder()
             .insert("/t-equiv:bloc/u", Some("5"))
-            .expect("rapide 5");
+            .expect("fast 5");
         assert_eq!(has_report, a_norm);
         assert_eq!(
             has_report
@@ -4310,7 +4310,7 @@ module t-equiv {
                 "/t-equiv:bloc/element[code='42']/label",
                 Some("quarante-deux"),
             ),
-            ("/t-equiv:bloc/element[code='+50']/label", Some("cinquante")),
+            ("/t-equiv:bloc/element[code='+50']/label", Some("fifty")),
             (
                 "/t-equiv:bloc/element[code='5']/label",
                 Some("hors-plage-bas"),
@@ -4419,7 +4419,7 @@ module t-equiv {
             c.insert("/t-equiv:bloc/ca/x", Some("10"))
                 .expect("initialization cas-a");
             c.insert("/t-unite:racine/interface[nom='eth0']/mtu", Some("1500"))
-                .expect("initialisation eth0");
+                .expect("initialization eth0");
 
             let active_path_before = c.active_path.clone();
             let len_stack_before = c.stack.len();
@@ -4439,7 +4439,7 @@ module t-equiv {
                 assert_eq!(
                     c.try_insert_fast(chemin_echec, val_echec),
                     None,
-                    "essayer_inserer_rapide devait refuser ({chemin_echec}, {val_echec:?})"
+                    "essayer_inserer_rapide should refuse ({chemin_echec}, {val_echec:?})"
                 );
                 assert_eq!(c.arena.alive, alive_before);
                 assert_eq!(c.stack.len(), len_stack_before);

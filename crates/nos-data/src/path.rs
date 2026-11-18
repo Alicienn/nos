@@ -760,7 +760,7 @@ fn resolve_leaf_list(
         Predicate::Keys(_) => Err(DataError::InvalidPredicate {
             path: written(),
             reason: format!(
-                "'{}' is a leaf-list: the predicate is '[.='valeur']'",
+                "'{}' is a leaf-list: the predicate is '[.='value']'",
                 step.name
             ),
         }),

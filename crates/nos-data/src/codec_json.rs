@@ -662,7 +662,7 @@ pub struct JsonDecodingOptions {
 }
 
 impl Default for JsonDecodingOptions {
-    /// `Config`, `Reject`, `metadata_default: false`, `max_depth: 256`, `max_size: 16 Mio`.
+    /// `Config`, `Reject`, `metadata_default: false`, `max_depth: 256`, `max_size: 16 MiB`.
     ///
     /// ```
     /// use nos_data::codec_json::JsonDecodingOptions;
@@ -3245,7 +3245,7 @@ mod tests {
         let default_value = JsonDecodingOptions::default();
         for level in [255, 256] {
             let text = format!("{}0{}", "[".repeat(level), "]".repeat(level));
-            assert!(parse_json(&text, &default_value).is_ok(), "niveau {level}");
+            assert!(parse_json(&text, &default_value).is_ok(), "level {level}");
         }
         let text = format!("{}0{}", "[".repeat(257), "]".repeat(257));
         assert!(matches!(
@@ -3410,10 +3410,7 @@ mod tests {
         );
         assert_eq!(JsonValue::Bool(false).to_string(), "false");
         assert_eq!(JsonValue::Number(Cow::Borrowed("1.2")).to_string(), "1.2");
-        assert_eq!(
-            JsonValue::String("texte".to_owned()).to_string(),
-            "\"texte\""
-        );
+        assert_eq!(JsonValue::String("text".to_owned()).to_string(), "\"text\"");
     }
 
     #[test]
@@ -3485,7 +3482,7 @@ mod tests {
 
     #[test]
     fn malformed_json_positions_are_exact_line_column() {
-        let error = json_err(b"{\"a\":1,\n\"b\":}", 12, "syntaxe".to_owned());
+        let error = json_err(b"{\"a\":1,\n\"b\":}", 12, "syntax".to_owned());
         assert!(matches!(
             error,
             DataError::JsonMalformed {
