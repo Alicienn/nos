@@ -223,12 +223,13 @@ fn segment_matches(m: &str, c: &str, vars: &BTreeMap<String, Vec<String>>) -> bo
     let mut mp = &m[mn.len()..];
     let mut cp = &c[cn.len()..];
     while !mp.is_empty() {
-        let (Some(me), Some(ce)) = (mp.find(']'), cp.find(']')) else {
+        let (Some(me), Some(current_end)) = (mp.find(']'), cp.find(']')) else {
             return false;
         };
-        let (Some((mk, mv)), Some((ck, cv))) =
-            (mp[1..me].split_once('='), cp[1..ce].split_once('='))
-        else {
+        let (Some((mk, mv)), Some((ck, cv))) = (
+            mp[1..me].split_once('='),
+            cp[1..current_end].split_once('='),
+        ) else {
             return false;
         };
         if mk != ck {
@@ -246,7 +247,7 @@ fn segment_matches(m: &str, c: &str, vars: &BTreeMap<String, Vec<String>>) -> bo
             }
         }
         mp = &mp[me + 1..];
-        cp = &cp[ce + 1..];
+        cp = &cp[current_end + 1..];
     }
     cp.is_empty()
 }
@@ -322,12 +323,13 @@ fn captured_variables(pattern: &PathPattern, path: &str) -> Option<BTreeMap<Stri
         let mut mid = &m[mn.len()..];
         let mut ci = &c[cn.len()..];
         while !mid.is_empty() {
-            let (Some(me), Some(ce)) = (mid.find(']'), ci.find(']')) else {
+            let (Some(me), Some(current_end)) = (mid.find(']'), ci.find(']')) else {
                 return None;
             };
-            let (Some((mk, mv)), Some((ck, cv))) =
-                (mid[1..me].split_once('='), ci[1..ce].split_once('='))
-            else {
+            let (Some((mk, mv)), Some((ck, cv))) = (
+                mid[1..me].split_once('='),
+                ci[1..current_end].split_once('='),
+            ) else {
                 return None;
             };
             if mk != ck {
@@ -340,7 +342,7 @@ fn captured_variables(pattern: &PathPattern, path: &str) -> Option<BTreeMap<Stri
                     .push(value);
             }
             mid = &mid[me + 1..];
-            ci = &ci[ce + 1..];
+            ci = &ci[current_end + 1..];
         }
     }
     Some(vars)
@@ -357,7 +359,7 @@ pub trait PermissionControl: Send + Sync {
 ///
 /// ```no_run
 /// use nos_txn::rules::PathPattern;
-/// # fn exemple() -> Result<(), nos_txn::errors::RuleError> {
+/// # fn example() -> Result<(), nos_txn::errors::RuleError> {
 /// let m = PathPattern::parse("/*:interfaces/interface[name=$management]/**")?;
 /// assert_eq!(m.text(), "/*:interfaces/interface[name=$management]/**");
 /// # Ok(()) }
@@ -539,7 +541,7 @@ impl SecurityRule {
     /// `InvalidExpression`, `AbsentContext`.
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_txn::rules::SecurityRule, p: &nos_txn::transaction::PlanTransaction, c: &nos_txn::rules::RuleContext<'_>) -> Result<(), nos_txn::errors::RuleError> {
+    /// # fn example(r: &nos_txn::rules::SecurityRule, p: &nos_txn::transaction::PlanTransaction, c: &nos_txn::rules::RuleContext<'_>) -> Result<(), nos_txn::errors::RuleError> {
     /// let v = r.evaluate(p, c)?;
     /// println!("{} : {:?}", v.rule, v.issue);
     /// # Ok(()) }
@@ -1094,9 +1096,9 @@ impl RuleSet {
     /// `InvalidExpression`, `AbsentContext`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_txn::rules::RuleSet, p: &nos_txn::transaction::PlanTransaction, c: &nos_txn::rules::RuleContext<'_>) -> Result<(), nos_txn::errors::RuleError> {
+    /// # fn example(j: &nos_txn::rules::RuleSet, p: &nos_txn::transaction::PlanTransaction, c: &nos_txn::rules::RuleContext<'_>) -> Result<(), nos_txn::errors::RuleError> {
     /// let verdicts = j.evaluate(p, c)?;
-    /// if nos_txn::rules::global_outcome(&verdicts) == nos_txn::rules::Issue::Blocked { /* nothing n'est envoyé */ }
+    /// if nos_txn::rules::global_outcome(&verdicts) == nos_txn::rules::Issue::Blocked { /* nothing is sent */ }
     /// # Ok(()) }
     /// ```
     pub fn evaluate(
@@ -1584,7 +1586,7 @@ mod tests {
         let plan_device = crate::plan::Plan {
             id: IdTransaction::from_value(1),
             device: device.clone(),
-            version_base: CommitNumber::PREMIER,
+            version_base: CommitNumber::FIRST,
             target: IdDatastore::Running,
             difference,
             desired: desired.clone(),

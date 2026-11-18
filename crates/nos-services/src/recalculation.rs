@@ -35,7 +35,7 @@ impl RecalculationEngine {
     /// of a list entry.
     ///
     /// ```no_run
-    /// # fn exemple(m: &mut nos_services::recalculation::RecalculationEngine, i: &nos_services::memory::IdInstance) {
+    /// # fn example(m: &mut nos_services::recalculation::RecalculationEngine, i: &nos_services::memory::IdInstance) {
     /// m.index(i, &["/politiques/qos".to_owned()]);
     /// # }
     /// ```
@@ -56,12 +56,12 @@ impl RecalculationEngine {
             if !expression_authorized(text) {
                 total = true;
             }
-            let (extraits, chemin_absolu_mal_forme) = extract_absolute_paths(text);
+            let (extracts, chemin_absolu_mal_forme) = extract_absolute_paths(text);
             total |= chemin_absolu_mal_forme;
-            if extraits.is_empty() {
+            if extracts.is_empty() {
                 continue;
             }
-            for path in extraits {
+            for path in extracts {
                 let Some(parent) = path.parent() else {
                     total = true;
                     paths.insert(path);
@@ -90,7 +90,7 @@ impl RecalculationEngine {
     /// Removes an instance from the index. An unknown instance produces no effect.
     ///
     /// ```no_run
-    /// # fn exemple(m: &mut nos_services::recalculation::RecalculationEngine, i: &nos_services::memory::IdInstance) {
+    /// # fn example(m: &mut nos_services::recalculation::RecalculationEngine, i: &nos_services::memory::IdInstance) {
     /// m.remove(i);
     /// # }
     /// ```
@@ -122,7 +122,7 @@ impl RecalculationEngine {
     /// all memorized instances. The results are naturally sorted.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::recalculation::RecalculationEngine, d: &nos_data::diff::Difference, mem: &nos_services::memory::ServiceMemory) {
+    /// # fn example(m: &nos_services::recalculation::RecalculationEngine, d: &nos_data::diff::Difference, mem: &nos_services::memory::ServiceMemory) {
     /// let _ = m.touched_instances(d, mem);
     /// # }
     /// ```
@@ -152,7 +152,7 @@ impl RecalculationEngine {
     /// instance does not provide a service point.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::recalculation::RecalculationEngine, c: &nos_services::cycle::CycleServices, e: &nos_services::cycle::CycleEntry<'_>, d: &nos_data::diff::Difference) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(m: &nos_services::recalculation::RecalculationEngine, c: &nos_services::cycle::CycleServices, e: &nos_services::cycle::CycleEntry<'_>, d: &nos_data::diff::Difference) -> Result<(), nos_services::errors::ServiceError> {
     /// let _plan = m.recalculate(c, e, d)?;
     /// # Ok(()) }
     /// ```
@@ -295,8 +295,8 @@ fn extract_absolute_paths(expression: &str) -> (Vec<DataPath>, bool) {
                 let mut quote = None;
                 while position < bytes.len() && depth > 0 {
                     let character = bytes[position];
-                    if let Some(delimiteur) = quote {
-                        if character == delimiteur {
+                    if let Some(delimiter) = quote {
+                        if character == delimiter {
                             quote = None;
                         }
                     } else if character == b'\'' || character == b'"' {
@@ -349,8 +349,8 @@ fn expression_authorized(expression: &str) -> bool {
     let mut predicate = false;
     while position < bytes.len() {
         let byte = bytes[position];
-        if let Some(delimiteur) = quote {
-            if byte == delimiteur {
+        if let Some(delimiter) = quote {
+            if byte == delimiter {
                 quote = None;
             }
             position += 1;
@@ -489,8 +489,8 @@ fn relative_climbs(expression: &str) -> bool {
     let mut position = 0;
     while position + 1 < bytes.len() {
         let byte = bytes[position];
-        if let Some(delimiteur) = quote {
-            if byte == delimiteur {
+        if let Some(delimiter) = quote {
+            if byte == delimiter {
                 quote = None;
             }
         } else if byte == b'\'' || byte == b'"' {

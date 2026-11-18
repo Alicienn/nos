@@ -1308,8 +1308,8 @@ async fn token_differs_each_launch() {
     for j in &tokens {
         assert!(is_hex_64(j), "64-character hexadecimal token");
     }
-    let uniques: HashSet<&String> = tokens.iter().collect();
-    assert_eq!(uniques.len(), 3, "never the same token twice");
+    let unique_constraints: HashSet<&String> = tokens.iter().collect();
+    assert_eq!(unique_constraints.len(), 3, "never the same token twice");
     let address = bench.notes_of("jetons", "adresse")[2][0].clone();
     let attempts = intruder(&bench, &address, "jetons", &[&tokens[0], &tokens[1]]).await;
     assert_eq!(attempts.len(), 8);

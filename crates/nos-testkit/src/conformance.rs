@@ -22,7 +22,7 @@
 //!     audit, update_registry, DeviceAccess, ProfilePath, VerificationTarget,
 //!     OptionsAudit, RestconfDriver, GnmiProbe, TargetTransport,
 //! };
-//! # async fn exemple(access: DeviceAccess, driver: RestconfDriver, probe: GnmiProbe)
+//! # async fn example(access: DeviceAccess, driver: RestconfDriver, probe: GnmiProbe)
 //! #     -> Result<(), nos_testkit::sim_gnmi::TestkitError> {
 //! let profile = ProfilePath::new(Path::new("profils/arista-eos"));
 //! let target = VerificationTarget::ImageBuilder { image: "eos:4.30".into(), access };
@@ -313,7 +313,7 @@ pub struct ExchangeProof {
     /// Direction.
     pub direction: ProofDirection,
     /// Protocol.
-    pub protocole: ProofProtocol,
+    pub protocol: ProofProtocol,
     /// Readable summary (at most 2,048 characters, secrets replaced by `***`).
     pub summary: String,
     /// SHA-256 of the complete message, 64 lowercase hexadecimal digits.
@@ -1053,17 +1053,17 @@ impl DisplayedPlan {
                 "delete" => DisplayedKind::Deletion,
                 "replace" => DisplayedKind::Replacement,
                 "update" => DisplayedKind::Update,
-                _ => return Err(protocole("unknown line kind")),
+                _ => return Err(protocol("unknown line kind")),
             };
             let value = if kind == DisplayedKind::Deletion {
                 None
             } else {
                 let raw = it
                     .next()
-                    .ok_or_else(|| protocole("value missing from the plan"))?;
+                    .ok_or_else(|| protocol("value missing from the plan"))?;
                 Some(DisplayedValue::Json(
                     serde_json::from_str(raw)
-                        .map_err(|_| protocole("invalid JSON value in the plan"))?,
+                        .map_err(|_| protocol("invalid JSON value in the plan"))?,
                 ))
             };
             operations.push(DisplayedOperation {
@@ -1186,7 +1186,7 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
         match reader.read_event() {
             Ok(quick_xml::events::Event::Eof) => {
                 if !names.is_empty() {
-                    return Err(protocole("XML tag not re-closed"));
+                    return Err(protocol("XML tag not re-closed"));
                 }
                 break;
             }
@@ -1194,7 +1194,7 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
                 let attrs = e
                     .attributes()
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| protocole("invalid XML attribute"))?;
+                    .map_err(|_| protocol("invalid XML attribute"))?;
                 let mut ns = spaces.last().cloned().unwrap_or_default();
                 for a in &attrs {
                     let k = a.key.as_ref();
@@ -1224,31 +1224,31 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
                 }
                 writer
                     .write_event(quick_xml::events::Event::Start(start))
-                    .map_err(|_| protocole("cannot write XML"))?;
+                    .map_err(|_| protocol("cannot write XML"))?;
             }
             Ok(quick_xml::events::Event::End(e)) => {
                 let name = extended_xml_name(
                     e.name().as_ref(),
                     spaces
                         .last()
-                        .ok_or_else(|| protocole("unexpected XML closing"))?,
+                        .ok_or_else(|| protocol("unexpected XML closing"))?,
                     false,
                 )?;
                 if names.pop().as_deref() != Some(name.as_str()) {
-                    return Err(protocole("mismatched XML tags"));
+                    return Err(protocol("mismatched XML tags"));
                 }
                 spaces.pop();
                 writer
                     .write_event(quick_xml::events::Event::End(
                         quick_xml::events::BytesEnd::new(name),
                     ))
-                    .map_err(|_| protocole("cannot write XML"))?;
+                    .map_err(|_| protocol("cannot write XML"))?;
             }
             Ok(quick_xml::events::Event::Empty(e)) => {
                 let attrs = e
                     .attributes()
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| protocole("invalid XML attribute"))?;
+                    .map_err(|_| protocol("invalid XML attribute"))?;
                 let mut ns = spaces.last().cloned().unwrap_or_default();
                 for a in &attrs {
                     let k = a.key.as_ref();
@@ -1275,15 +1275,15 @@ pub fn canonical_xml(xml: &str) -> Result<String, TestkitError> {
                 }
                 writer
                     .write_event(quick_xml::events::Event::Empty(empty))
-                    .map_err(|_| protocole("cannot write XML"))?;
+                    .map_err(|_| protocol("cannot write XML"))?;
             }
             Ok(event) => writer
                 .write_event(event)
-                .map_err(|_| protocole("cannot write XML"))?,
-            Err(_) => return Err(protocole("malformed XML document")),
+                .map_err(|_| protocol("cannot write XML"))?,
+            Err(_) => return Err(protocol("malformed XML document")),
         }
     }
-    String::from_utf8(writer.into_inner()).map_err(|_| protocole("XML non UTF-8"))
+    String::from_utf8(writer.into_inner()).map_err(|_| protocol("XML non UTF-8"))
 }
 
 fn extended_xml_name(
@@ -1298,7 +1298,7 @@ fn extended_xml_name(
         spaces.get(path_prefix).map(String::as_str)
     };
     match (path_prefix.is_empty(), uri) {
-        (false, None) => Err(protocole("undeclared XML prefix")),
+        (false, None) => Err(protocol("undeclared XML prefix")),
         (_, Some(uri)) if !uri.is_empty() => Ok(format!("{{{uri}}}{local}")),
         _ => Ok(local.to_string()),
     }
@@ -2022,7 +2022,7 @@ async fn restore_hostname(
         Err(_) => "cancel-commit impossible (transport error)".to_string(),
     };
     let restore_error = |operation: &str| {
-        protocole(format!(
+        protocol(format!(
             "{operation} NETCONF not possible after {diagnostic_cancel}"
         ))
     };
@@ -2679,7 +2679,7 @@ impl ConformanceReport {
             "version_format":self.version_format,"version_kit":self.version_kit,"horodatage":self.entry.timestamp,
             "profile":{"name":self.entry.profile.name,"path":self.entry.profile.path,"empreinte_sha256":self.entry.profile.fingerprint_sha256},
             "target":{"nature":text_nature(self.entry.target.nature),"transport":transport_text(self.entry.target.transport),"address":self.entry.target.address,"reference":self.entry.target.reference},
-            "controles":self.entry.checks.iter().map(|c| serde_json::json!({"controle":c.control.code(),"verdict":verdict_text(c.verdict),"raison_non_applicable":c.reason_not_applicable.map(reason_text),"niveau_preuve":c.proof_level.map(proof_text),"duration_ms":c.duration_ms,"diagnostic":c.diagnostic,"preuves":c.proofs.iter().map(|p|serde_json::json!({"direction":match p.direction{ProofDirection::Sent=>"envoye",ProofDirection::Received=>"recu"},"protocole":match p.protocole{ProofProtocol::Restconf=>"restconf",ProofProtocol::Netconf=>"netconf",ProofProtocol::Gnmi=>"gnmi",ProofProtocol::File=>"fichier"},"resume":p.summary,"sha256":p.sha256})).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "controles":self.entry.checks.iter().map(|c| serde_json::json!({"controle":c.control.code(),"verdict":verdict_text(c.verdict),"raison_non_applicable":c.reason_not_applicable.map(reason_text),"niveau_preuve":c.proof_level.map(proof_text),"duration_ms":c.duration_ms,"diagnostic":c.diagnostic,"preuves":c.proofs.iter().map(|p|serde_json::json!({"direction":match p.direction{ProofDirection::Sent=>"envoye",ProofDirection::Received=>"recu"},"protocole":match p.protocol{ProofProtocol::Restconf=>"restconf",ProofProtocol::Netconf=>"netconf",ProofProtocol::Gnmi=>"gnmi",ProofProtocol::File=>"fichier"},"resume":p.summary,"sha256":p.sha256})).collect::<Vec<_>>() })).collect::<Vec<_>>(),
             "niveau_declare":self.entry.level_declared.map(|n|n.text()),"niveau_atteint":self.level_reached.text(),"niveau_attribue":self.level_assigned.map(|n|n.text()),"certification":{"etat":certification_text(self.certification)},
             "mesures": {"lecture_complete_ms":self.entry.measures.reading_complete_ms},"partiel":self.entry.partial
         })
@@ -2688,7 +2688,7 @@ impl ConformanceReport {
     /// JSON report (indented, keys in field order, `NaN` impossible). No secret.
     pub fn to_json(&self) -> Result<String, TestkitError> {
         serde_json::to_string_pretty(&self.as_json_value())
-            .map_err(|_| protocole("report serialization failed"))
+            .map_err(|_| protocol("report serialization failed"))
     }
 
     /// Rereads a JSON report (limit 16 MiB; unknown format version refused)
@@ -2696,12 +2696,12 @@ impl ConformanceReport {
     /// recomputed and must match those of the text, otherwise [`TestkitError::Protocol`].
     pub fn from_json(text: &str) -> Result<ConformanceReport, TestkitError> {
         if text.len() > 16 * 1024 * 1024 {
-            return Err(protocole("report larger than 16 MiB"));
+            return Err(protocol("report larger than 16 MiB"));
         }
-        let v: Value = serde_json::from_str(text).map_err(|_| protocole("Invalid report JSON"))?;
+        let v: Value = serde_json::from_str(text).map_err(|_| protocol("Invalid report JSON"))?;
         if v.get("version_format").and_then(Value::as_u64) != Some(u64::from(VERSION_REPORT_FORMAT))
         {
-            return Err(protocole("unknown report version"));
+            return Err(protocol("unknown report version"));
         }
         let e = entry_from_json(&v)?;
         let r = Self::build(e)?;
@@ -2713,7 +2713,7 @@ impl ConformanceReport {
                 .and_then(Value::as_str)
                 != Some(certification_text(r.certification))
         {
-            return Err(protocole("report levels or certification inconsistent"));
+            return Err(protocol("report levels or certification inconsistent"));
         }
         Ok(r)
     }
@@ -2758,7 +2758,7 @@ impl ConformanceReport {
                 }
             }
         }
-        let b = serde_json::to_vec(&v).map_err(|_| protocole("report fingerprint impossible"))?;
+        let b = serde_json::to_vec(&v).map_err(|_| protocol("report fingerprint impossible"))?;
         Ok(hex(&Sha256::digest(b)))
     }
 
@@ -3393,7 +3393,7 @@ pub async fn execute_control(
                                 }
                                 proofs.push(ExchangeProof {
                                     direction: ProofDirection::Sent,
-                                    protocole: ProofProtocol::Gnmi,
+                                    protocol: ProofProtocol::Gnmi,
                                     summary: format!(
                                         "Set received: {} operation(s)",
                                         request_to_ops(&req).len()
@@ -3792,7 +3792,7 @@ pub async fn execute_control(
                 let bytes = serde_json::to_vec(&value).unwrap_or_default();
                 r.proofs.push(ExchangeProof {
                     direction: ProofDirection::Received,
-                    protocole: match access.transport {
+                    protocol: match access.transport {
                         TargetTransport::Gnmi => ProofProtocol::Gnmi,
                         TargetTransport::Netconf => ProofProtocol::Netconf,
                     },
@@ -4450,7 +4450,7 @@ fn fragment_error(file: &str, reason: impl Into<String>) -> TestkitError {
         reason: reason.into(),
     }
 }
-fn protocole(reason: impl Into<String>) -> TestkitError {
+fn protocol(reason: impl Into<String>) -> TestkitError {
     TestkitError::Protocol {
         reason: reason.into(),
     }
@@ -4685,7 +4685,7 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
         (None, text)
     };
     if !body.starts_with('/') || body.len() > 8192 {
-        return Err(protocole("invalid absolute path"));
+        return Err(protocol("invalid absolute path"));
     }
     if body == "/" {
         return Ok(ControlPath {
@@ -4696,7 +4696,7 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
     let mut elements = Vec::new();
     for segment in body.split('/').skip(1) {
         if segment.is_empty() {
-            return Err(protocole("empty path segment"));
+            return Err(protocol("empty path segment"));
         }
         let mut chars = segment.chars().peekable();
         let mut name = String::new();
@@ -4708,7 +4708,7 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
             name.push(c);
         }
         if name.is_empty() {
-            return Err(protocole("element name missing"));
+            return Err(protocol("element name missing"));
         }
         while chars.peek().is_some() {
             let mut key = String::new();
@@ -4719,12 +4719,12 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
                     break;
                 }
                 if c == ']' {
-                    return Err(protocole("invalid predicate"));
+                    return Err(protocol("invalid predicate"));
                 }
                 key.push(c);
             }
             if !equal || key.is_empty() {
-                return Err(protocole("invalid predicate key"));
+                return Err(protocol("invalid predicate key"));
             }
             let mut value = String::new();
             let mut closed = false;
@@ -4733,7 +4733,7 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
                     value.push(
                         chars
                             .next()
-                            .ok_or_else(|| protocole("trailing escape in the path"))?,
+                            .ok_or_else(|| protocol("trailing escape in the path"))?,
                     );
                 } else if c == ']' {
                     closed = true;
@@ -4743,12 +4743,12 @@ fn parse_local_path(text: &str) -> Result<ControlPath, TestkitError> {
                 }
             }
             if !closed || keys.insert(key, value).is_some() {
-                return Err(protocole("invalid or duplicate predicate"));
+                return Err(protocol("invalid or duplicate predicate"));
             }
             if chars.peek() == Some(&'[') {
                 chars.next();
             } else if chars.peek().is_some() {
-                return Err(protocole("text after predicate"));
+                return Err(protocol("text after predicate"));
             }
         }
         elements.push(crate::sim_gnmi::ControlItem { name, keys });
@@ -4901,13 +4901,13 @@ fn certification_text(v: CertificationState) -> &'static str {
 fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
     fn obj<'a>(x: &'a Value, k: &str) -> Result<&'a Value, TestkitError> {
         x.get(k)
-            .ok_or_else(|| protocole(format!("field {k} missing")))
+            .ok_or_else(|| protocol(format!("field {k} missing")))
     }
     let strf = |x: &Value, k: &str| {
         obj(x, k)?
             .as_str()
             .map(str::to_string)
-            .ok_or_else(|| protocole(format!("field {k} invalid")))
+            .ok_or_else(|| protocol(format!("field {k} invalid")))
     };
     let p = obj(v, "profile")?;
     let c = obj(v, "target")?;
@@ -4916,11 +4916,11 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
         path: strf(p, "path")?,
         fingerprint_sha256: strf(p, "empreinte_sha256")?,
     };
-    let nature = nature_parse(&strf(c, "nature")?).ok_or_else(|| protocole("unknown kind"))?;
+    let nature = nature_parse(&strf(c, "nature")?).ok_or_else(|| protocol("unknown kind"))?;
     let transport = match strf(c, "transport")?.as_str() {
         "gnmi" => TargetTransport::Gnmi,
         "netconf" => TargetTransport::Netconf,
-        _ => return Err(protocole("unknown transport")),
+        _ => return Err(protocol("unknown transport")),
     };
     let reference = c
         .get("reference")
@@ -4934,19 +4934,19 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
     };
     let arr = obj(v, "controles")?
         .as_array()
-        .ok_or_else(|| protocole("controles must be a list"))?;
+        .ok_or_else(|| protocol("controles must be a list"))?;
     if arr.len() > 14 {
-        return Err(protocole("too many checks"));
+        return Err(protocol("too many checks"));
     }
     let mut checks = Vec::with_capacity(arr.len());
     for x in arr {
         let ctrl = KitControl::from_code(&strf(x, "controle")?)
-            .ok_or_else(|| protocole("unknown control code"))?;
+            .ok_or_else(|| protocol("unknown control code"))?;
         let verdict = match strf(x, "verdict")?.as_str() {
             "succeeded" => Verdict::Succeeded,
             "echoue" => Verdict::Failed,
             "non_applicable" => Verdict::NotApplicable,
-            _ => return Err(protocole("unknown verdict")),
+            _ => return Err(protocol("unknown verdict")),
         };
         let enum_opt = |key: &str| x.get(key).and_then(Value::as_str);
         let reason = match enum_opt("raison_non_applicable") {
@@ -4954,18 +4954,18 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
             Some("fonction_non_declaree") => Some(NotApplicableReason::UndeclaredFunction),
             Some("donnee_profil_absente") => Some(NotApplicableReason::AbsentProfileData),
             Some("cible_inadaptee") => Some(NotApplicableReason::UnsuitableTarget),
-            _ => return Err(protocole("unknown non-applicable reason")),
+            _ => return Err(protocol("unknown non-applicable reason")),
         };
         let proof = match enum_opt("niveau_preuve") {
             None => None,
             Some("octets_recus") => Some(ProofLevel::ReceivedBytes),
             Some("effet_relu") => Some(ProofLevel::RereadEffect),
-            _ => return Err(protocole("unknown evidence level")),
+            _ => return Err(protocol("unknown evidence level")),
         };
         let d = x
             .get("duration_ms")
             .and_then(Value::as_u64)
-            .ok_or_else(|| protocole("invalid duration"))?;
+            .ok_or_else(|| protocol("invalid duration"))?;
         let diagnostic = strf(x, "diagnostic")?;
         checks.push(ControlResult {
             control: ctrl,
@@ -4977,33 +4977,33 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
             proofs: x
                 .get("preuves")
                 .and_then(Value::as_array)
-                .ok_or_else(|| protocole("proofs must be a list"))?
+                .ok_or_else(|| protocol("proofs must be a list"))?
                 .iter()
                 .map(|p| {
                     let s = |k: &str| {
                         p.get(k)
                             .and_then(Value::as_str)
-                            .ok_or_else(|| protocole(format!("proof {k} invalid")))
+                            .ok_or_else(|| protocol(format!("proof {k} invalid")))
                     };
                     let direction = match s("direction")? {
                         "envoye" => ProofDirection::Sent,
                         "recu" => ProofDirection::Received,
-                        _ => return Err(protocole("unknown proof direction")),
+                        _ => return Err(protocol("unknown proof direction")),
                     };
                     let protocol_exchange = match s("protocole")? {
                         "restconf" => ProofProtocol::Restconf,
                         "netconf" => ProofProtocol::Netconf,
                         "gnmi" => ProofProtocol::Gnmi,
                         "fichier" => ProofProtocol::File,
-                        _ => return Err(protocole("unknown proof protocol")),
+                        _ => return Err(protocol("unknown proof protocol")),
                     };
                     let sha256 = s("sha256")?.to_string();
                     if !sha_valid(&sha256) {
-                        return Err(protocole("invalid proof fingerprint"));
+                        return Err(protocol("invalid proof fingerprint"));
                     }
                     Ok(ExchangeProof {
                         direction,
-                        protocole: protocol_exchange,
+                        protocol: protocol_exchange,
                         summary: s("resume")?.to_string(),
                         sha256,
                     })
@@ -5014,7 +5014,7 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
     let nd = match v.get("niveau_declare").and_then(Value::as_str) {
         None => None,
         Some(s) => {
-            Some(SupportLevel::from_text(s).ok_or_else(|| protocole("declared level invalid"))?)
+            Some(SupportLevel::from_text(s).ok_or_else(|| protocol("declared level invalid"))?)
         }
     };
     let measures = InformativeMeasures {
@@ -5033,7 +5033,7 @@ fn entry_from_json(v: &Value) -> Result<ReportEntry, TestkitError> {
         partial: v
             .get("partiel")
             .and_then(Value::as_bool)
-            .ok_or_else(|| protocole("invalid partial field"))?,
+            .ok_or_else(|| protocol("invalid partial field"))?,
     })
 }
 
@@ -6083,7 +6083,7 @@ mod tests {
                 proofs: if control == KitControl::Kit01 {
                     vec![ExchangeProof {
                         direction: ProofDirection::Received,
-                        protocole: ProofProtocol::Gnmi,
+                        protocol: ProofProtocol::Gnmi,
                         summary: "test proof".into(),
                         sha256: "b".repeat(64),
                     }]

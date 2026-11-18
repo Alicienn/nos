@@ -2836,22 +2836,22 @@ proptest! {
         repetitions in 1u32..=1000,
         length in 0usize..2000,
     ) {
-        let typee = |r: &Result<Scenario, ScenarioError>| {
+        let typed = |r: &Result<Scenario, ScenarioError>| {
             matches!(r, Ok(_) | Err(ScenarioError::Yaml { .. }) | Err(ScenarioError::Invalid { .. }))
         };
         let folder = Path::new(".");
 
         // any text
         let outcome = Scenario::parse(&raw, folder);
-        prop_assert!(typee(&outcome), "untyped error: {outcome:?}");
+        prop_assert!(typed(&outcome), "untyped error: {outcome:?}");
 
         // unknown keys, mixed types, very long names
         let long = "a".repeat(length);
-        let croise = format!(
+        let crossed = format!(
             "version: 1\nname: z\ndescription: d\nrequirements: [BRIEF-TEST-4]\ntargets:\n  nos: {{type: http, host: 127.0.0.1, port: [1], user: admin, password: \"${{V}}\", fingerprint: 5}}\n  {long}: {{type: ssh, host: {value:?}, port: \"x\"}}\nsteps:\n  - name: {long}b\n    target: nos\n    restconf: {{method: [GET], path: {{a: 1}}, {key}: {value:?}}}\n    expected: {{status: \"x\", {key}: {value:?}}}\n  - name: c\n    target: nos\n    parallel: {{repetitions: -1, branches: {value:?}}}\n"
         );
-        let outcome = Scenario::parse(&croise, folder);
-        prop_assert!(typee(&outcome), "untyped error: {outcome:?}");
+        let outcome = Scenario::parse(&crossed, folder);
+        prop_assert!(typed(&outcome), "untyped error: {outcome:?}");
 
         // a well-formed scenario with the new step types is accepted
         let valid = format!(

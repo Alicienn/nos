@@ -22,7 +22,7 @@ use crate::memory::DevicesState;
 /// sandbox.
 ///
 /// ```no_run
-/// # fn exemple(f: &dyn nos_services::template::evaluation::SchemasProvider) {
+/// # fn example(f: &dyn nos_services::template::evaluation::SchemasProvider) {
 /// for e in f.devices() {
 ///     println!("{e} {:?}", f.profile(&e));
 /// }
@@ -96,7 +96,7 @@ pub enum PositionInsertion {
 /// use nos_services::template::evaluation::DeviceEffect;
 /// use nos_services::template::OperationTemplate;
 ///
-/// # fn exemple(path: nos_data::path::DataPath) {
+/// # fn example(path: nos_data::path::DataPath) {
 /// let e = DeviceEffect {
 ///     device: "r1".to_owned(),
 ///     path,
@@ -124,7 +124,7 @@ pub struct DeviceEffect {
 /// One line of the trace (`debug template`, `NSO-TEMPLATE-DEBUG-01`).
 ///
 /// ```
-/// # fn exemple(l: &nos_services::template::evaluation::TraceLine) {
+/// # fn example(l: &nos_services::template::evaluation::TraceLine) {
 /// println!("{} {} -> {}", l.position, l.expression, l.outcome);
 /// # }
 /// ```
@@ -275,7 +275,7 @@ impl Effects {
 /// use std::sync::Arc;
 /// use nos_services::template::evaluation::{TemplateContext, SchemasProvider};
 ///
-/// # fn exemple(data: &nos_data::tree::DataTree, i: nos_data::path::DataPath, s: Arc<dyn SchemasProvider>) {
+/// # fn example(data: &nos_data::tree::DataTree, i: nos_data::path::DataPath, s: Arc<dyn SchemasProvider>) {
 /// let _ctx = TemplateContext::new(data, i, s).with_variable("PE", "pe0").with_trace(true);
 /// # }
 /// ```
@@ -422,7 +422,7 @@ impl Template {
     ///
     /// ```no_run
     /// # use nos_services::template::{Template, evaluation::TemplateContext};
-    /// # fn exemple(t: &Template, ctx: &TemplateContext<'_>) -> Result<(), nos_services::errors::TemplateError> {
+    /// # fn example(t: &Template, ctx: &TemplateContext<'_>) -> Result<(), nos_services::errors::TemplateError> {
     /// let effects = t.apply(ctx)?;
     /// println!("{}", effects.effects().len());
     /// # Ok(()) }

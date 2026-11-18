@@ -15,12 +15,12 @@
 //! The fingerprint of a node `n` is the SHA-256 (`sha2`, never `DefaultHasher`) of the byte sequence:
 //!
 //! ```text
-//! "nos-branche-v1"                      14 octets ASCII, sans terminateur
-//! etiquette                              1 octet
-//! longueur(nom)  nom                     u32 grand-boutiste, puis le nom qualifié « module:nom » en UTF-8
-//! longueur(val)  val                     u32 grand-boutiste, puis la forme canonique de la valeur
-//! nombre d'enfants                       u32 grand-boutiste
-//! empreinte de chaque enfant             32 octets, dans l'ordre I5 de nos-data
+//! "nos-branche-v1"                      14 bytes ASCII, no terminator
+//! label                              1 byte
+//! length(name)  name                     u32 big-endian, then the qualified name "module:name" in UTF-8
+//! length(val)  val                     u32 big-endian, then the canonical form of the value
+//! number of children                       u32 big-endian
+//! fingerprint of each child             32 bytes, in the I5 order of nos-data
 //! ```
 //!
 //! - `label`: `0x00` root, `0x01` container, `0x02` list entry, `0x03` leaf,
@@ -55,7 +55,7 @@
 //!
 //! ```no_run
 //! use nos_store::fingerprints::{fingerprint_tree, BranchFingerprint};
-//! # fn exemple(tree: &nos_data::tree::DataTree) -> Result<(), nos_store::errors::StorageError> {
+//! # fn example(tree: &nos_data::tree::DataTree) -> Result<(), nos_store::errors::StorageError> {
 //! use nos_data::path::DataPath;
 //! let root = fingerprint_tree(tree, &DataPath::root());
 //! if let Some(e) = root {
@@ -87,7 +87,7 @@ use crate::errors::StorageError;
 ///
 /// ```no_run
 /// use nos_store::fingerprints::BranchFingerprint;
-/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let bytes = [0u8; 32];
 /// let e = BranchFingerprint::from_bytes(bytes);
 /// assert_eq!(e.bytes(), &bytes);
@@ -195,7 +195,7 @@ impl FromStr for BranchFingerprint {
 /// ```no_run
 /// use nos_data::path::DataPath;
 /// use nos_store::fingerprints::fingerprint_tree;
-/// # fn exemple(tree: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(tree: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
 /// let path = DataPath::parse("/ex-st:conf/interface[name='eth0']/mtu")?;
 /// let _fingerprint = fingerprint_tree(tree, &path);
 /// # Ok(()) }
@@ -273,10 +273,10 @@ pub fn fingerprint_tree(tree: &DataTree, path: &DataPath) -> Option<BranchFinger
 /// ```no_run
 /// use nos_data::path::DataPath;
 /// use nos_store::fingerprints::branches_different;
-/// # fn exemple(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_store::errors::StorageError> {
 /// let changees = branches_different(a, b, &DataPath::root())?;
 /// for path in changees {
-///     println!("{path} a changé");
+///     println!("{path} has changed");
 /// }
 /// # Ok(()) }
 /// ```
@@ -345,7 +345,7 @@ impl Snapshot<'_> {
     /// # use nos_data::path::DataPath;
     /// # use nos_store::engine::{DeviceId, Snapshot, CommitNumber};
     /// # use nos_yang::context::YangContext;
-    /// # fn exemple(view: &Snapshot<'_>, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
     /// let eq = DeviceId::new("pe1")?;
     /// let prior = view.fingerprint_branch(&eq, CommitNumber(1), &DataPath::root(), &schema)?;
     /// # let _ = prior;
@@ -383,7 +383,7 @@ impl Store {
     /// # use nos_data::path::DataPath;
     /// # use nos_store::engine::{DeviceId, Store, CommitNumber};
     /// # use nos_yang::context::YangContext;
-    /// # fn exemple(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
     /// let eq = DeviceId::new("pe1")?;
     /// let e = store.fingerprint_branch(&eq, CommitNumber(1), &DataPath::root(), &schema)?;
     /// # let _ = e;

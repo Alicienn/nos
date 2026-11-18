@@ -38,7 +38,7 @@
 //!
 //! - The same (name, revision) added twice with a **byte-for-byte identical**
 //!   text is a single module (idempotent); with two **different** texts:
-//!   `Compilation { module, chemin: None, message }` (le message cite `name@revision`, regardless
+//!   `Compilation { module, chemin: None, message }` (the message cites `name@revision`, regardless
 //!   of how the two texts arrived. A module added both by `ajouter_*` and as a plain
 //!   import is implemented. A submodule text follows the same duplicate rules.
 //! - A **submodule** text passed alone to `ajouter_*` or `load_module` is
@@ -111,9 +111,9 @@ pub enum VersionYang {
 ///
 /// ```text
 /// nos-yang-empreinte-v1
-/// module <nom> <revision ou -> <implemente ou import>
-/// feature <fonctionnalité>        (une ligne par fonctionnalité active, triées)
-/// deviation <module de déviation> (une ligne par module de déviation, triées)
+/// module <name> <revision or -> <implemente or import>
+/// feature <feature>        (one line per active feature, sorted)
+/// deviation <deviation module> (one line per deviation module, sorted)
 /// ```
 ///
 /// The `module` blocks are sorted by name, then by revision (absent = empty string,
@@ -191,7 +191,7 @@ impl fmt::Display for SchemaFingerprint {
 /// ```no_run
 /// use std::collections::BTreeSet;
 /// use nos_yang::context::SchemaNodeId;
-/// # fn exemple(ctx: &nos_yang::context::YangContext) -> Result<(), nos_yang::errors::YangError> {
+/// # fn example(ctx: &nos_yang::context::YangContext) -> Result<(), nos_yang::errors::YangError> {
 /// let mut set: BTreeSet<SchemaNodeId> = BTreeSet::new();
 /// set.insert(ctx.node("/ex-reseau:reseau")?.id());
 /// assert!(set.iter().next().is_some());
@@ -211,7 +211,7 @@ impl SchemaNodeId {
     /// Rank of the node in the canonical order of the schema.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// let _rang: u32 = n.id().rank();
     /// # }
     /// ```
@@ -266,9 +266,9 @@ impl fmt::Display for Identity {
 ///
 /// ```
 /// use nos_yang::context::YangContext;
-/// # fn exemple(ctx: &YangContext) {
+/// # fn example(ctx: &YangContext) {
 /// for m in ctx.modules() {
-///     println!("{} {:?} implémenté={}", m.name, m.revision, m.implemented);
+///     println!("{} {:?} implemented={}", m.name, m.revision, m.implemented);
 /// }
 /// # }
 /// ```
@@ -835,7 +835,7 @@ impl YangContext {
     /// All listed modules, sorted by name then revision (absent before the others).
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let names: Vec<String> = ctx.modules().into_iter().map(|m| m.name).collect();
     /// # let _ = names; }
     /// ```
@@ -847,7 +847,7 @@ impl YangContext {
     /// for repeated use per element. Constant time.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let n = ctx.modules_ref().len();
     /// # let _ = n; }
     /// ```
@@ -858,7 +858,7 @@ impl YangContext {
     /// As [`YangContext::module`], by reference; constant or logarithmic time.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let _m = ctx.module_ref("ex-reseau");
     /// # }
     /// ```
@@ -869,7 +869,7 @@ impl YangContext {
     /// The module of this name: its **implemented** revision if it exists, otherwise the most recent.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let _m = ctx.module("ex-reseau");
     /// # }
     /// ```
@@ -880,7 +880,7 @@ impl YangContext {
     /// The module of an XML namespace (same selection rule as [`YangContext::module`]).
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let _m = ctx.module_by_namespace("urn:ex:reseau");
     /// # }
     /// ```
@@ -951,7 +951,7 @@ impl YangContext {
     /// name, then definition order in the compiled schema.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// for r in ctx.roots() { println!("{}", r.schema_path()); }
     /// # }
     /// ```
@@ -967,7 +967,7 @@ impl YangContext {
     /// [`YangContext::roots`]: module name, then definition order).
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// for r in ctx.rpcs() { println!("{}:{}", r.module(), r.name()); }
     /// # }
     /// ```
@@ -982,7 +982,7 @@ impl YangContext {
     /// The identity `module:name` (name of the module that defines it), or `None` if it does not exist.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let _i = ctx.identity("ex-types", "ethernet");
     /// # }
     /// ```
@@ -999,7 +999,7 @@ impl YangContext {
     /// [`Identity`]), without duplicates, **without the base itself**. Empty for an unknown identity.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// use nos_yang::context::Identity;
     /// let derived_all = ctx.identities_derived(&Identity::new_value("ex-types", "type-interface"));
     /// # let _ = derived_all; }
@@ -1016,7 +1016,7 @@ impl YangContext {
     /// frozen with the version of `yang3`.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// println!("{}", ctx.fingerprint());
     /// # }
     /// ```

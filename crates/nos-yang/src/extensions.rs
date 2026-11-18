@@ -26,7 +26,7 @@
 //!
 //! ```no_run
 //! use nos_yang::extensions::{EXTENSION_SERVICEPOINT, MODULE_TAILF_NCS};
-//! # fn exemple(ctx: &nos_yang::context::YangContext) {
+//! # fn example(ctx: &nos_yang::context::YangContext) {
 //! for (point, node) in ctx.service_points() {
 //!     println!("{point} -> {}", node.schema_path());
 //! }
@@ -283,7 +283,7 @@ impl<'c> NodeSchema<'c> {
     /// of the WP301 proposal.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// for e in n.extensions() {
     ///     println!("{}:{} = {:?}", e.module(), e.name(), e.argument());
     /// }
@@ -297,7 +297,7 @@ impl<'c> NodeSchema<'c> {
     /// is `module` and whose local name is `name`. `None` if none.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// let e = n.extension("tailf-ncs", "servicepoint");
     /// assert!(e.is_none() || e.is_some_and(|u| u.argument().is_some()));
     /// # }
@@ -315,7 +315,7 @@ impl<'c> NodeSchema<'c> {
     /// first of [`NodeSchema::extensions`].
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// if let Some(point) = n.service_point() {
     ///     println!("point de service : {point}");
     /// }
@@ -338,7 +338,7 @@ impl YangContext {
     /// unknown (never an error).
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let nodes = ctx.nodes_with_extension("tailf-ncs", "servicepoint");
     /// assert!(nodes.windows(2).all(|p| p[0].id().rank() < p[1].id().rank()));
     /// # }
@@ -356,7 +356,7 @@ impl YangContext {
     /// are both returned (this is not an error of M1).
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let names: Vec<String> = ctx.service_points().into_iter().map(|(p, _)| p).collect();
     /// println!("{names:?}");
     /// # }
@@ -376,7 +376,7 @@ impl YangContext {
     /// exist (never an error). The module is chosen as by [`YangContext::module`].
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// for d in ctx.definitions_extensions("tailf-ncs") {
     ///     println!("{} (argument : {:?})", d.name(), d.argument());
     /// }
@@ -1469,12 +1469,12 @@ mod tests {
                 ExtensionReason::UnexpectedArgument,
             ),
         ];
-        for (body, ecrite, reason) in faults {
+        for (body, written, reason) in faults {
             let m = module_text("m", body);
             let (module, extension, r, line) =
                 error_of(&[("d", DEF), ("m", &m)], &["m"]).expect("an error");
             assert_eq!(module, "m", "{body}");
-            assert_eq!(extension, ecrite, "{body}");
+            assert_eq!(extension, written, "{body}");
             assert_eq!(r, reason, "{body}");
             assert_eq!(line, Some(5), "{body}");
         }

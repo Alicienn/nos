@@ -279,7 +279,7 @@ impl ValidationKind {
 /// let e = ValidationError {
 ///     path: DataPath::root(),
 ///     kind: ValidationKind::MissingMandatory { name: "nom".to_owned() },
-///     message: "feuille obligatoire absente".to_owned(),
+///     message: "mandatory leaf absent".to_owned(),
 /// };
 /// assert_eq!(e.netconf_label(), "missing-element");
 /// ```
@@ -337,7 +337,7 @@ impl ValidationError {
     /// `RFC7950-15.4-MUST-1`).
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_data::errors::ValidationError) {
+    /// # fn example(e: &nos_data::errors::ValidationError) {
     /// let _tag: Option<&str> = e.final_application_label();
     /// # }
     /// ```
@@ -760,7 +760,7 @@ impl DataError {
     /// ```
     /// use nos_data::errors::DataError;
     ///
-    /// let e = DataError::XmlMalformed { line: 1, column: 3, reason: "balise non fermée".to_owned() };
+    /// let e = DataError::XmlMalformed { line: 1, column: 3, reason: "tag not closed".to_owned() };
     /// assert_eq!(e.netconf_label(), "malformed-message");
     /// ```
     pub fn netconf_label(&self) -> &'static str {

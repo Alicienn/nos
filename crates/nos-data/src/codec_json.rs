@@ -790,7 +790,7 @@ pub enum OperationDirection {
 /// ```no_run
 /// use nos_data::codec_json::NodeOperation;
 /// use nos_data::value::DataValue;
-/// # fn exemple(id: nos_yang::context::SchemaNodeId) {
+/// # fn example(id: nos_yang::context::SchemaNodeId) {
 /// let n = NodeOperation::Leaf { node: id, value: DataValue::Uint16(9) };
 /// assert!(matches!(n, NodeOperation::Leaf { .. }));
 /// # }
@@ -834,7 +834,7 @@ pub enum NodeOperation {
 ///
 /// ```no_run
 /// use nos_data::codec_json::OperationDirection;
-/// # fn exemple(a: &nos_data::codec_json::OperationTree) {
+/// # fn example(a: &nos_data::codec_json::OperationTree) {
 /// assert_eq!(a.direction, OperationDirection::Entry);
 /// assert!(a.nodes.len() < 100);
 /// # }
@@ -857,7 +857,7 @@ impl PartialEq for OperationTree {
     /// `Arc`, or two schemas with the same fingerprint).
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::codec_json::OperationTree, b: &nos_data::codec_json::OperationTree) {
+    /// # fn example(a: &nos_data::codec_json::OperationTree, b: &nos_data::codec_json::OperationTree) {
     /// assert!(a == &a.clone() && a != b);
     /// # }
     /// ```
@@ -880,7 +880,7 @@ impl PartialEq for OperationTree {
 ///
 /// ```no_run
 /// use nos_data::codec_json::{decoder_json, JsonDecodingContext, JsonDecodingOptions};
-/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
 /// let json = br#"{"example-network:network":{"description":"core"}}"#;
 /// let tree = decoder_json(ctx, json, &JsonDecodingContext::Data, &JsonDecodingOptions::default())?;
 /// assert_eq!(tree.size(), 2);
@@ -903,10 +903,10 @@ pub fn decoder_json(
 /// ```no_run
 /// use nos_data::codec_json::{decode_json_detailed, JsonDecodingContext, JsonDecodingOptions};
 /// use nos_data::codec_xml::Unknowns;
-/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>, json: &[u8]) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>, json: &[u8]) -> Result<(), nos_data::errors::DataError> {
 /// let opt = JsonDecodingOptions { unknown_fields: Unknowns::Ignore, ..JsonDecodingOptions::default() };
 /// let (tree, ignored_fields) = decode_json_detailed(ctx, json, &JsonDecodingContext::Data, &opt)?;
-/// println!("{} nœuds, {} ignorés", tree.size(), ignored_fields.len());
+/// println!("{} nodes, {} ignored", tree.size(), ignored_fields.len());
 /// # Ok(()) }
 /// ```
 pub fn decode_json_detailed(
@@ -1340,7 +1340,7 @@ fn schema_path(steps: &[Step], end: usize) -> String {
 ///
 /// ```no_run
 /// use nos_data::codec_json::{encoder_json, JsonEncodingOptions};
-/// # fn exemple(a: &nos_data::tree::DataTree) {
+/// # fn example(a: &nos_data::tree::DataTree) {
 /// let compact = encoder_json(a, &JsonEncodingOptions::default());
 /// let indented = encoder_json(a, &JsonEncodingOptions { indentation: Some(2), ..JsonEncodingOptions::default() });
 /// assert!(indented.len() >= compact.len());
@@ -1444,7 +1444,7 @@ pub fn encoder_json(tree: &DataTree, options: &JsonEncodingOptions) -> String {
 /// ```no_run
 /// use nos_data::path::DataPath;
 /// use nos_data::codec_json::{encode_json_target, JsonEncodingOptions};
-/// # fn exemple(a: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(a: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
 /// let path = DataPath::parse("/ex-reseau:reseau")?;
 /// let json = encode_json_target(a, &path, &JsonEncodingOptions::default())?;
 /// assert!(json.starts_with("{\"example-network:network\":"));
@@ -1497,7 +1497,7 @@ pub fn encode_json_target(
 ///
 /// ```no_run
 /// use nos_data::codec_json::{encode_json_to, JsonEncodingOptions};
-/// # fn exemple(a: &nos_data::tree::DataTree) -> std::io::Result<()> {
+/// # fn example(a: &nos_data::tree::DataTree) -> std::io::Result<()> {
 /// let mut output: Vec<u8> = Vec::new();
 /// encode_json_to(a, &JsonEncodingOptions::default(), &mut output)?;
 /// assert!(!output.is_empty());
@@ -1522,7 +1522,7 @@ pub fn encode_json_to<W: Write>(
 /// ```no_run
 /// use nos_data::path::DataPath;
 /// use nos_data::codec_json::{decoder_operation_json, JsonDecodingContext, JsonDecodingOptions};
-/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
 /// let op = DataPath::parse("/ex-reseau:redemarrer")?;
 /// let json = br#"{"example-network:input":{"timeout":5}}"#;
 /// let context = JsonDecodingContext::OperationEntry(op);
@@ -1554,7 +1554,7 @@ pub fn decoder_operation_json(
             "a single operation member is required",
         ));
     }
-    let oper = schema
+    let operation_schema = schema
         .node(&schema_path(
             operation.steps(),
             operation.depth().saturating_sub(1),
@@ -1562,7 +1562,7 @@ pub fn decoder_operation_json(
         .map_err(|_| DataError::UnknownPath {
             path: operation.clone(),
         })?;
-    if !matches!(oper.kind(), NodeKind::Rpc | NodeKind::Action) {
+    if !matches!(operation_schema.kind(), NodeKind::Rpc | NodeKind::Action) {
         return Err(DataError::UnknownPath {
             path: operation.clone(),
         });
@@ -1575,15 +1575,15 @@ pub fn decoder_operation_json(
     let Some((k, body)) = obj.iter().next() else {
         return Err(kind(operation, "operation member missing"));
     };
-    if k != &format!("{}:{name}", oper.module()) {
+    if k != &format!("{}:{name}", operation_schema.module()) {
         return Err(DataError::UnknownPath {
-            path: operation.join(Step::simple(Some(oper.module()), name)),
+            path: operation.join(Step::simple(Some(operation_schema.module()), name)),
         });
     }
-    let schema_body = oper
+    let schema_body = operation_schema
         .child(None, name)
         .ok_or_else(|| DataError::UnknownPath {
-            path: operation.join(Step::simple(Some(oper.module()), name)),
+            path: operation.join(Step::simple(Some(operation_schema.module()), name)),
         })?;
     let body_object = body
         .as_object()
@@ -1636,7 +1636,7 @@ pub fn decoder_operation_json(
 ///
 /// ```no_run
 /// use nos_data::codec_json::{decoder_notification_json, JsonDecodingOptions};
-/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
 /// let json = br#"{"example-network:link-change":{"name":"eth0"}}"#;
 /// let nodes = decoder_notification_json(ctx, json, &JsonDecodingOptions::default())?;
 /// assert_eq!(nodes.len(), 1);
@@ -1721,7 +1721,7 @@ pub fn decoder_notification_json(
 ///
 /// ```no_run
 /// use nos_data::codec_json::{encoder_operation_json, JsonEncodingOptions};
-/// # fn exemple(a: &nos_data::codec_json::OperationTree) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(a: &nos_data::codec_json::OperationTree) -> Result<(), nos_data::errors::DataError> {
 /// let json = encoder_operation_json(a, &JsonEncodingOptions::default())?;
 /// assert!(json.starts_with('{'));
 /// # Ok(()) }

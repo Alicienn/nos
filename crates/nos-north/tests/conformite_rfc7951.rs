@@ -342,7 +342,7 @@ mod tests {
         }
     }
 
-    fn protocole(
+    fn protocol(
         error_type: ErrorType,
         label: ErrorLabel,
         message: &str,
@@ -544,7 +544,7 @@ mod tests {
             if let Some(v) = state.locks.get(name)
                 && identity.session != Some(v.session)
             {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
                     "the datastore is locked by another session",
@@ -693,7 +693,7 @@ mod tests {
             state.calls.push("preparer_plan_candidate".to_owned());
             verify_write(&state, identity, true)?;
             if state.base_candidate != state.version_running {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
                     "running changed since candidate synchronization",
@@ -739,7 +739,7 @@ mod tests {
                 .iter()
                 .find(|id| state.refused_items.contains(*id))
             {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
                     &format!("the device {refused} refused the change"),
@@ -795,7 +795,7 @@ mod tests {
         ) -> Res<()> {
             let mut state = self.acquire_lock();
             let Some(confirmation) = state.confirmation.as_ref() else {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
                     "no confirmed commit pending",
@@ -806,7 +806,7 @@ mod tests {
             match (&confirmation.persist, persist_id) {
                 (Some(expected), Some(received)) if expected == received => {}
                 (Some(_), _) => {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
                         "persist-id incorrect",
@@ -815,7 +815,7 @@ mod tests {
                     ));
                 }
                 (None, Some(_)) => {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
                         "the confirmed commit has no persist",
@@ -825,7 +825,7 @@ mod tests {
                 }
                 (None, None) => {
                     if confirmation.session != identity.session {
-                        return Err(protocole(
+                        return Err(protocol(
                             ErrorType::Application,
                             ErrorLabel::OperationFailed,
                             "only the confirmed-commit session can confirm it",
@@ -942,7 +942,7 @@ mod tests {
             if let Some(v) = state.locks.get("candidate")
                 && identity.session != Some(v.session)
             {
-                return Box::pin(ready(Err(protocole(
+                return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
                     "candidate is locked by another session",
@@ -975,7 +975,7 @@ mod tests {
             if let Some(v) = state.locks.get("candidate")
                 && identity.session != Some(v.session)
             {
-                return Box::pin(ready(Err(protocole(
+                return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
                     "candidate is locked by another session",
@@ -998,7 +998,7 @@ mod tests {
                 .calls
                 .push(format!("poser_verrou {}", datastore.name()));
             if state.transaction_in_progress {
-                return Box::pin(ready(Err(protocole(
+                return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
                     "a transaction is in progress",
@@ -1007,7 +1007,7 @@ mod tests {
                 ))));
             }
             if let Some(v) = state.locks.get(datastore.name()) {
-                return Box::pin(ready(Err(protocole(
+                return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
                     "lock already held",
@@ -1018,7 +1018,7 @@ mod tests {
             if datastore == Datastore::Candidate
                 && state.candidate_modified_by.is_some_and(|s| s != session)
             {
-                return Box::pin(ready(Err(protocole(
+                return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
                     "candidate contains changes from another session",
@@ -1050,7 +1050,7 @@ mod tests {
                 state.locks.remove(datastore.name());
                 return Box::pin(ready(Ok(())));
             }
-            Box::pin(ready(Err(protocole(
+            Box::pin(ready(Err(protocol(
                 ErrorType::Protocol,
                 ErrorLabel::OperationFailed,
                 "lock not held by this session",
@@ -1123,14 +1123,14 @@ mod tests {
                 "/ex:redemarrer" => Ok(None),
                 "/ex:calculer" => output(r#"{"ex:output":{"resultat":42}}"#),
                 "/ex:ping" => output(r#"{"ex:output":{"pong":"pong"}}"#),
-                "/ex:echouer" => Err(protocole(
+                "/ex:echouer" => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
                     "simulated failure",
                     Some("panne-test"),
                     Vec::new(),
                 )),
-                _ => Err(protocole(
+                _ => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationNotSupported,
                     "unknown operation",
@@ -1143,7 +1143,7 @@ mod tests {
 
         fn source_module(&self, name: &str, revision: Option<&str>) -> FutureCore<'_, String> {
             let unknown = || {
-                protocole(
+                protocol(
                     ErrorType::Application,
                     ErrorLabel::InvalidValue,
                     "module not served",

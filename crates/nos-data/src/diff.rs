@@ -112,7 +112,7 @@ use crate::value::{DataValue, equal_for_node};
 /// What changes at a path.
 ///
 /// ```no_run
-/// # fn exemple(c: &nos_data::diff::Change) {
+/// # fn example(c: &nos_data::diff::Change) {
 /// use nos_data::diff::ChangeKind;
 /// match &c.kind {
 ///     ChangeKind::Created { content, .. } => println!("créé : {}", content.size()),
@@ -157,7 +157,7 @@ pub enum ChangeKind {
 /// One change: where and what.
 ///
 /// ```no_run
-/// # fn exemple(c: &nos_data::diff::Change) { println!("{}", c.path); }
+/// # fn example(c: &nos_data::diff::Change) { println!("{}", c.path); }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
@@ -194,7 +194,7 @@ pub struct DiffSummary {
 /// read `changes()` on the result of `diff`.
 ///
 /// ```no_run
-/// # fn exemple(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
 /// let d = nos_data::diff::diff(a, b)?;
 /// println!("{} changement(s)", d.changes().len());
 /// # Ok(()) }
@@ -209,7 +209,7 @@ impl Difference {
     /// Empty diff for this schema.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
+    /// # fn example(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
     /// assert!(nos_data::diff::Difference::empty(ctx).is_empty());
     /// # }
     /// ```
@@ -232,7 +232,7 @@ impl Difference {
     /// `Subtree` does not have the same fingerprint.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: std::sync::Arc<nos_yang::context::YangContext>, v: Vec<nos_data::diff::Change>) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(ctx: std::sync::Arc<nos_yang::context::YangContext>, v: Vec<nos_data::diff::Change>) -> Result<(), nos_data::errors::DataError> {
     /// let d = nos_data::diff::Difference::from_changes(ctx, v)?;
     /// # let _ = d; Ok(()) }
     /// ```
@@ -371,7 +371,7 @@ impl Difference {
     /// The schema of the diff.
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_data::diff::Difference) { let _ = d.schema(); }
+    /// # fn example(d: &nos_data::diff::Difference) { let _ = d.schema(); }
     /// ```
     pub fn schema(&self) -> &Arc<YangContext> {
         &self.schema
@@ -380,7 +380,7 @@ impl Difference {
     /// Fingerprint of the diff's schema.
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_data::diff::Difference) { let _ = d.fingerprint_schema(); }
+    /// # fn example(d: &nos_data::diff::Difference) { let _ = d.fingerprint_schema(); }
     /// ```
     pub fn fingerprint_schema(&self) -> SchemaFingerprint {
         self.schema.fingerprint()
@@ -390,7 +390,7 @@ impl Difference {
     /// `diff`).
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_data::diff::Difference) { for c in d.changes() { println!("{}", c.path); } }
+    /// # fn example(d: &nos_data::diff::Difference) { for c in d.changes() { println!("{}", c.path); } }
     /// ```
     pub fn changes(&self) -> &[Change] {
         &self.changes
@@ -399,7 +399,7 @@ impl Difference {
     /// `true` if there are no changes.
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_data::diff::Difference) { assert_eq!(d.is_empty(), d.changes().is_empty()); }
+    /// # fn example(d: &nos_data::diff::Difference) { assert_eq!(d.is_empty(), d.changes().is_empty()); }
     /// ```
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
@@ -414,7 +414,7 @@ impl Difference {
     /// leaves `union`, I9 documents why this inversion is not always `diff(b, a)`.
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_data::diff::Difference) { let _i = d.inverse(); }
+    /// # fn example(d: &nos_data::diff::Difference) { let _i = d.inverse(); }
     /// ```
     pub fn inverse(&self) -> Difference {
         let mut inv = Vec::with_capacity(self.changes.len());
@@ -454,7 +454,7 @@ impl Difference {
     /// Count by kind of change.
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_data::diff::Difference) { let r = d.summary(); println!("{}", r.created_items + r.deleted_items); }
+    /// # fn example(d: &nos_data::diff::Difference) { let r = d.summary(); println!("{}", r.created_items + r.deleted_items); }
     /// ```
     pub fn summary(&self) -> DiffSummary {
         let mut r = DiffSummary::default();
@@ -473,7 +473,7 @@ impl Difference {
     /// **textual** on the key values (`[id='10']` before `[id='9']`).
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_data::diff::Difference) { let _c = d.touched_paths(); }
+    /// # fn example(d: &nos_data::diff::Difference) { let _c = d.touched_paths(); }
     /// ```
     pub fn touched_paths(&self) -> Vec<DataPath> {
         let mut v: Vec<DataPath> = self.changes.iter().map(|c| c.path.clone()).collect();
@@ -515,7 +515,7 @@ impl Difference {
     /// An empty diff yields an empty edit. Complexity O(diff size × depth).
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_data::diff::Difference) {
+    /// # fn example(d: &nos_data::diff::Difference) {
     /// use nos_data::merge::Deletion;
     /// let e = d.in_revision(Deletion::Delete);
     /// println!("{}", e.roots.len());
@@ -573,7 +573,7 @@ impl Eq for Difference {}
 /// `Moved` is imposed by I10.
 ///
 /// ```no_run
-/// # fn exemple(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
 /// let d = nos_data::diff::diff(a, b)?;
 /// assert_eq!(d.is_empty(), a == b);
 /// # Ok(()) }
@@ -711,7 +711,7 @@ fn sort_user_changes<'a>(changes: &[&'a Change]) -> Vec<&'a Change> {
 /// choices and reference positions) and once per user list whose order changes.
 ///
 /// ```no_run
-/// # fn exemple(a: &mut nos_data::tree::DataTree, d: &nos_data::diff::Difference) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(a: &mut nos_data::tree::DataTree, d: &nos_data::diff::Difference) -> Result<(), nos_data::errors::DataError> {
 /// nos_data::diff::apply(a, d)?;
 /// # Ok(()) }
 /// ```
@@ -1544,8 +1544,8 @@ fn diff_user_list(
                 diff_children(a, b, na.children(), count.children(), changes)?;
             }
             // Deletions attached to this anchor
-            if let Some(supps) = deleted_anchors.get(&Some(pred_b)) {
-                for &ia_supp in supps {
+            if let Some(deletions) = deleted_anchors.get(&Some(pred_b)) {
+                for &ia_supp in deletions {
                     let na_delete = &nodes_a[ia_supp];
                     let pos_a = compute_position_in_list(nodes_a, ia_supp);
                     if let Some(old) = a.sub_tree(&na_delete.path()) {
@@ -1783,20 +1783,20 @@ fn add_keys_if_list(schema: &YangContext, node: &mut NodeEditionInternal) {
 
 fn index_change_min(e: &NodeEditionInternal) -> usize {
     let mut min = e.order_change;
-    for enf in e.children.values() {
-        min = min.min(index_change_min(enf));
+    for child in e.children.values() {
+        min = min.min(index_change_min(child));
     }
     min
 }
 
 fn import_content(dest: &mut NodeEditionInternal, view: NodeView<'_>, counter: &mut usize) {
     dest.value = view.value().cloned();
-    for enf in view.children() {
-        let mut child_dest = NodeEditionInternal::new(enf.path());
+    for child in view.children() {
+        let mut child_dest = NodeEditionInternal::new(child.path());
         *counter += 1;
         child_dest.order_tree = *counter;
-        import_content(&mut child_dest, enf, counter);
-        dest.children.insert(enf.path(), child_dest);
+        import_content(&mut child_dest, child, counter);
+        dest.children.insert(child.path(), child_dest);
     }
 }
 
@@ -2227,7 +2227,7 @@ module t-donnees {
     #[test]
     fn test_plsc_boundary_cases() {
         // exigence: BRIEF-TEST-3
-        // 1. Liste vide
+        // 1. Empty list
         let empties: Vec<CommonEntry> = Vec::new();
         assert!(find_plsc(&empties).is_empty());
 

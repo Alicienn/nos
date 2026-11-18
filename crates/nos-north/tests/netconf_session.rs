@@ -1147,15 +1147,15 @@ async fn ssh_algorithms_weak_rejected() {
 async fn ssh_algorithms_authorized_accepted() {
     let bench = Bench::start().await;
     let password = Identifier::Password(bench.password());
-    for echange in [kex::CURVE25519, kex::ECDH_SHA2_NISTP256] {
+    for exchange in [kex::CURVE25519, kex::ECDH_SHA2_NISTP256] {
         let prefs = Preferred {
-            kex: Cow::Owned(vec![echange, kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT]),
+            kex: Cow::Owned(vec![exchange, kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT]),
             ..Preferred::default()
         };
         let outcome = open_ssh(bench.port, "alice", &password, Some(prefs)).await;
         assert!(
             outcome.is_ok(),
-            "key exchange {echange:?}: {:?}",
+            "key exchange {exchange:?}: {:?}",
             outcome.err()
         );
     }
@@ -1502,10 +1502,10 @@ async fn hello_announced_capabilities_contract_list() {
             .iter()
             .any(|c| c.contains("ietf-netconf-monitoring"))
     );
-    for interdite in [":startup", ":url", ":notification", ":interleave"] {
+    for prohibited in [":startup", ":url", ":notification", ":interleave"] {
         assert!(
-            !received_items.iter().any(|c| c.contains(interdite)),
-            "{interdite} must not be announced"
+            !received_items.iter().any(|c| c.contains(prohibited)),
+            "{prohibited} must not be announced"
         );
     }
     // `:confirmed-commit` suppose `:candidate`.

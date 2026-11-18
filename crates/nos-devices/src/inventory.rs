@@ -64,7 +64,7 @@
 //! use nos_devices::inventory::{CredentialsSource, Device, Inventory};
 //! use nos_store::engine::{Store, Timestamp};
 //!
-//! # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
+//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let store = Store::in_memory()?;
 //! let inventory = Inventory::on(&store);
 //! let r1 = Device::new(
@@ -191,7 +191,7 @@ pub struct DeviceModification {
 /// ```no_run
 /// use nos_devices::inventory::{Device, CredentialsSource};
 ///
-/// # fn exemple() -> Result<(), nos_devices::errors::DeviceError> {
+/// # fn example() -> Result<(), nos_devices::errors::DeviceError> {
 /// let r1 = Device::new(
 ///     "r1",
 ///     "192.0.2.10",
@@ -239,7 +239,7 @@ impl Device {
     /// ```no_run
     /// use nos_devices::inventory::{Device, CredentialsSource, DEFAULT_PORT};
     ///
-    /// # fn exemple() -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example() -> Result<(), nos_devices::errors::DeviceError> {
     /// let r1 = Device::new(
     ///     "r1",
     ///     "192.0.2.10",
@@ -276,7 +276,7 @@ impl Device {
     /// Replaces the port.
     ///
     /// ```no_run
-    /// # fn exemple(r1: nos_devices::inventory::Device) {
+    /// # fn example(r1: nos_devices::inventory::Device) {
     /// let r1 = r1.with_port(2022);
     /// assert_eq!(r1.port, 2022);
     /// # }
@@ -289,7 +289,7 @@ impl Device {
     /// Replaces the capabilities of the last `<hello>`.
     ///
     /// ```no_run
-    /// # fn exemple(r1: nos_devices::inventory::Device) {
+    /// # fn example(r1: nos_devices::inventory::Device) {
     /// let r1 = r1.with_capabilities(vec!["urn:ietf:params:netconf:base:1.1".to_owned()]);
     /// assert_eq!(r1.capabilities.len(), 1);
     /// # }
@@ -306,7 +306,7 @@ impl Device {
     /// [`DeviceError::InventoryInvalid`], of which `reason` begins with `équipement <id> :`.
     ///
     /// ```no_run
-    /// # fn exemple(r1: nos_devices::inventory::Device) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(r1: nos_devices::inventory::Device) -> Result<(), nos_devices::errors::DeviceError> {
     /// r1.with_port(0).validate().unwrap_err();
     /// # Ok(()) }
     /// ```
@@ -391,7 +391,7 @@ impl Device {
     ///
     /// ```no_run
     /// # use nos_connect::profile::DeviceProfile;
-    /// # fn exemple(r1: nos_devices::inventory::Device, profile: DeviceProfile) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(r1: nos_devices::inventory::Device, profile: DeviceProfile) -> Result<(), nos_devices::errors::DeviceError> {
     /// let settings = r1.offline_settings(&profile)?;
     /// println!("{:?}", settings.defaults_mode);
     /// # Ok(()) }
@@ -468,7 +468,7 @@ fn write_text(buf: &mut Vec<u8>, s: &str) {
 /// Checks nothing (see [`Device::validate`]).
 ///
 /// ```no_run
-/// # fn exemple(r1: &nos_devices::inventory::Device) -> Result<(), nos_devices::errors::DeviceError> {
+/// # fn example(r1: &nos_devices::inventory::Device) -> Result<(), nos_devices::errors::DeviceError> {
 /// use nos_devices::inventory::{decode_record, encode_record};
 /// let bytes = encode_record(r1);
 /// assert_eq!(&decode_record(&r1.id, &bytes)?, r1);
@@ -576,7 +576,7 @@ impl<'a> RecordReader<'a> {
 /// use nos_devices::inventory::decode_record;
 /// use nos_store::engine::DeviceId;
 ///
-/// # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
+/// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let id = DeviceId::new("r1")?;
 /// assert!(decode_record(&id, b"pas une fiche").is_err());
 /// # Ok(()) }
@@ -655,7 +655,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
 /// use nos_devices::inventory::Inventory;
 /// use nos_store::engine::Store;
 ///
-/// # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
+/// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let store = Store::in_memory()?;
 /// let inventory = Inventory::on(&store);
 /// assert!(inventory.list_entries()?.is_empty());
@@ -670,7 +670,7 @@ impl<'m> Inventory<'m> {
     /// Opens a store's inventory. Reads nothing.
     ///
     /// ```no_run
-    /// # fn exemple(store: &nos_store::engine::Store) {
+    /// # fn example(store: &nos_store::engine::Store) {
     /// let _inventaire = nos_devices::inventory::Inventory::on(store);
     /// # }
     /// ```
@@ -681,7 +681,7 @@ impl<'m> Inventory<'m> {
     /// The underlying store.
     ///
     /// ```no_run
-    /// # fn exemple(inventory: nos_devices::inventory::Inventory<'_>) {
+    /// # fn example(inventory: nos_devices::inventory::Inventory<'_>) {
     /// let _dernier = inventory.store().last_commit();
     /// # }
     /// ```
@@ -704,7 +704,7 @@ impl<'m> Inventory<'m> {
     /// ```no_run
     /// # use nos_devices::inventory::{Device, Inventory};
     /// # use nos_store::engine::Timestamp;
-    /// # fn exemple(inv: Inventory<'_>, r1: Device) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(inv: Inventory<'_>, r1: Device) -> Result<(), nos_devices::errors::DeviceError> {
     /// let number_value = inv.add(r1, &["nokia-sros".to_owned()], "alice", Timestamp(1))?;
     /// println!("commit {number_value}");
     /// # Ok(()) }
@@ -778,7 +778,7 @@ impl<'m> Inventory<'m> {
     /// ```no_run
     /// # use nos_devices::inventory::{device_name, Inventory};
     /// # use nos_store::engine::Timestamp;
-    /// # fn exemple(inv: Inventory<'_>) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(inv: Inventory<'_>) -> Result<(), nos_devices::errors::DeviceError> {
     /// inv.remove(&device_name("r1")?, "alice", Timestamp(2))?;
     /// # Ok(()) }
     /// ```
@@ -834,7 +834,7 @@ impl<'m> Inventory<'m> {
     /// ```no_run
     /// # use nos_devices::inventory::{device_name, Inventory};
     /// # use nos_store::engine::Timestamp;
-    /// # fn exemple(inv: Inventory<'_>) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(inv: Inventory<'_>) -> Result<(), nos_devices::errors::DeviceError> {
     /// let r1 = inv.obtain(&device_name("r1")?)?;
     /// # let _ = r1;
     /// # Ok(()) }
@@ -863,7 +863,7 @@ impl<'m> Inventory<'m> {
     /// [`DeviceError::CorruptRecord`], [`DeviceError::InventoryStorage`].
     ///
     /// ```no_run
-    /// # fn exemple(inv: nos_devices::inventory::Inventory<'_>) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(inv: nos_devices::inventory::Inventory<'_>) -> Result<(), nos_devices::errors::DeviceError> {
     /// for e in inv.list_entries()? {
     ///     println!("{e}");
     /// }
@@ -900,7 +900,7 @@ impl<'m> Inventory<'m> {
     /// ```no_run
     /// # use nos_devices::inventory::{device_name, Inventory};
     /// # use nos_store::engine::Timestamp;
-    /// # fn exemple(inv: Inventory<'_>, uris: Vec<String>) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(inv: Inventory<'_>, uris: Vec<String>) -> Result<(), nos_devices::errors::DeviceError> {
     /// let _commit = inv.memorize_capabilities(&device_name("r1")?, &uris, "alice", Timestamp(3))?;
     /// # Ok(()) }
     /// ```
@@ -970,7 +970,7 @@ impl<'m> Inventory<'m> {
     ///
     /// ```no_run
     /// # use nos_devices::inventory::{Device, Inventory};
-    /// # fn exemple(r1: &Device) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(r1: &Device) -> Result<(), nos_devices::errors::DeviceError> {
     /// let target = Inventory::ssh_target(r1)?;
     /// println!("{}", target.address());
     /// # Ok(()) }
@@ -1031,7 +1031,7 @@ impl<'m> Inventory<'m> {
     /// ```no_run
     /// # use nos_devices::inventory::{Inventory, DeviceModification, device_name};
     /// # use nos_store::engine::Timestamp;
-    /// # fn exemple(inv: Inventory<'_>) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(inv: Inventory<'_>) -> Result<(), nos_devices::errors::DeviceError> {
     /// let m = DeviceModification { host: Some("192.0.2.99".to_owned()), ..DeviceModification::default() };
     /// let commit = inv.modify(&device_name("r1")?, m, &["nokia-sros".to_owned()], "alice", Timestamp(5))?;
     /// println!("{commit:?}");
@@ -1148,7 +1148,7 @@ impl<'m> Inventory<'m> {
     /// ```no_run
     /// # use nos_devices::identifiers::MasterKey;
     /// # use nos_devices::inventory::{Device, Inventory};
-    /// # fn exemple(r1: &Device, key: &MasterKey) -> Result<(), nos_devices::errors::DeviceError> {
+    /// # fn example(r1: &Device, key: &MasterKey) -> Result<(), nos_devices::errors::DeviceError> {
     /// let target = Inventory::ssh_target_with(r1, key)?;
     /// println!("{}", target.address());
     /// # Ok(()) }

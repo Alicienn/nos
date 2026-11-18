@@ -1543,7 +1543,7 @@ struct Issue {
 }
 
 async fn execute_default(ids: Credentials, n: usize, choice: usize, k: usize) -> Issue {
-    let (outages, irrecuperable, silent) = failures(choice);
+    let (outages, unrecoverable, silent) = failures(choice);
     let names: Vec<String> = (1..=n).map(|i| format!("r{i}")).collect();
     let targeted = names.get(k % n).cloned().unwrap_or_default();
     let specs: Vec<Spec> = names
@@ -1558,7 +1558,7 @@ async fn execute_default(ids: Credentials, n: usize, choice: usize, k: usize) ->
         })
         .collect();
     let bench = Bench::create(ids, specs).await;
-    if irrecuperable {
+    if unrecoverable {
         bench.limit_connections(&targeted, 1);
     }
     let requested: Vec<(&str, NodeXml)> = names

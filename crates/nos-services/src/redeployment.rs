@@ -24,7 +24,7 @@ use nos_yang::context::YangContext;
 /// ```
 /// use nos_services::redeployment::ServiceDrift;
 ///
-/// # fn exemple(path: nos_data::path::DataPath) {
+/// # fn example(path: nos_data::path::DataPath) {
 /// let e = ServiceDrift { device: "r1".to_owned(), path, expected: Some("9000".to_owned()), found: None };
 /// assert_eq!(e.device, "r1");
 /// # }
@@ -83,7 +83,7 @@ pub enum ServiceSyncState {
 /// ```no_run
 /// use nos_services::redeployment::redeploy;
 ///
-/// # fn exemple(c: &nos_services::cycle::CycleServices, e: &nos_services::cycle::CycleEntry<'_>, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
+/// # fn example(c: &nos_services::cycle::CycleServices, e: &nos_services::cycle::CycleEntry<'_>, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
 /// let plan = redeploy(c, e, i)?;
 /// println!("{}", plan.is_empty());
 /// # Ok(()) }
@@ -153,9 +153,9 @@ fn resolve_service_point(schema: &YangContext, path: &DataPath) -> Option<String
 /// ```no_run
 /// use nos_services::redeployment::{verify_sync, ServiceSyncState};
 ///
-/// # fn exemple(c: &nos_services::cycle::CycleServices, e: &nos_services::cycle::CycleEntry<'_>, r: &nos_services::memory::DevicesState, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
+/// # fn example(c: &nos_services::cycle::CycleServices, e: &nos_services::cycle::CycleEntry<'_>, r: &nos_services::memory::DevicesState, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
 /// if let ServiceSyncState::NotSynced { drifts } = verify_sync(c, e, r, i)? {
-///     println!("{} écart(s)", drifts.len());
+///     println!("{} drift(s)", drifts.len());
 /// }
 /// # Ok(()) }
 /// ```

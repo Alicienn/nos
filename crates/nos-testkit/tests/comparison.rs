@@ -473,7 +473,7 @@ proptest! {
     #[test]
     fn prop_symetrie((a, b) in pair()) {
         let rules = default_rules();
-        let mut aller: Vec<_> = compare_xml(Aspect::Config, DEVICE, &a, &b, &rules)
+        let mut forward: Vec<_> = compare_xml(Aspect::Config, DEVICE, &a, &b, &rules)
             .iter()
             .map(|d| view(d, false))
             .collect();
@@ -481,9 +481,9 @@ proptest! {
             .iter()
             .map(|d| view(d, true))
             .collect();
-        aller.sort();
+        forward.sort();
         returned.sort();
-        prop_assert_eq!(aller, returned);
+        prop_assert_eq!(forward, returned);
     }
 }
 

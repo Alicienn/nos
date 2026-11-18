@@ -1336,7 +1336,7 @@ impl CliDeclaration {
         }
 
         // Dependencies: every path must have a rule; the order is a stable topological sort.
-        let mut deps: Vec<Vec<usize>> = Vec::new();
+        let mut dependencies: Vec<Vec<usize>> = Vec::new();
         for (i, rule) in raw.iter().enumerate() {
             let mut list = Vec::new();
             for (j, dep) in rule.depends_on.iter().enumerate() {
@@ -1350,13 +1350,13 @@ impl CliDeclaration {
                 };
                 list.push(target);
             }
-            deps.push(list);
+            dependencies.push(list);
         }
         let mut done = vec![false; parsed.len()];
         for rank in 0..parsed.len() {
             let ready = (0..parsed.len()).find(|&i| {
                 !done.get(i).copied().unwrap_or(true)
-                    && deps
+                    && dependencies
                         .get(i)
                         .is_some_and(|d| d.iter().all(|&t| done.get(t).copied().unwrap_or(false)))
             });

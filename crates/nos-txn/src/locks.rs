@@ -39,12 +39,12 @@
 //! use nos_txn::tracked::IdTransaction;
 //! use nos_txn::locks::LockManager;
 //!
-//! # async fn exemple() -> Result<(), Box<dyn std::error::Error>> {
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let locks = LockManager::new();
 //! let keys: BTreeSet<DeviceId> = [DeviceId::new("r1")?, DeviceId::new("r2")?].into();
 //! let guard = locks.acquire(&keys, IdTransaction::new(), Some(Duration::from_secs(30))).await?;
 //! assert_eq!(guard.keys().len(), 2);
-//! drop(guard); // everything est rendered
+//! drop(guard); // everything is rendered
 //! assert!(locks.state().is_empty());
 //! # Ok(()) }
 //! ```
@@ -207,7 +207,7 @@ impl Drop for RegistrationWait {
 /// use nos_txn::locks::LockManager;
 ///
 /// let v = LockManager::new();
-/// let _other = v.clone(); // même état
+/// let _other = v.clone(); // same state
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct LockManager {
@@ -247,7 +247,7 @@ impl LockManager {
     /// use nos_txn::tracked::IdTransaction;
     /// use nos_txn::locks::LockManager;
     ///
-    /// # async fn exemple(v: &LockManager, a: DeviceId) -> Result<(), nos_txn::errors::TxnError> {
+    /// # async fn example(v: &LockManager, a: DeviceId) -> Result<(), nos_txn::errors::TxnError> {
     /// let guard = v.acquire(&BTreeSet::from([a]), IdTransaction::new(), None).await?;
     /// drop(guard);
     /// # Ok(()) }
@@ -354,7 +354,7 @@ impl LockManager {
                 }
             };
             if outcome.is_err() {
-                let (obtained, blocage) = {
+                let (obtained, blocking) = {
                     let state = acquire_lock(&self.internal);
                     let obtained = keys
                         .iter()
@@ -394,7 +394,7 @@ impl LockManager {
                         internal: Arc::clone(&self.internal),
                     });
                 }
-                let Some((device, holder, ahead)) = blocage else {
+                let Some((device, holder, ahead)) = blocking else {
                     continue;
                 };
                 registration.active = false;
@@ -414,9 +414,9 @@ impl LockManager {
     /// Snapshot of the state (holders, waits in arrival order). Never blocks.
     ///
     /// ```no_run
-    /// # fn exemple(v: &nos_txn::locks::LockManager) {
+    /// # fn example(v: &nos_txn::locks::LockManager) {
     /// for (device, transaction) in &v.state().holders {
-    ///     println!("{device} tenu par {transaction}");
+    ///     println!("{device} held by {transaction}");
     /// }
     /// # }
     /// ```
@@ -444,10 +444,10 @@ impl LockManager {
 /// all paths (end of scope, task cancellation, panic).
 ///
 /// ```no_run
-/// # async fn exemple(v: &nos_txn::locks::LockManager, c: std::collections::BTreeSet<nos_store::engine::DeviceId>)
+/// # async fn example(v: &nos_txn::locks::LockManager, c: std::collections::BTreeSet<nos_store::engine::DeviceId>)
 /// #     -> Result<(), nos_txn::errors::TxnError> {
 /// let guard = v.acquire(&c, nos_txn::tracked::IdTransaction::new(), None).await?;
-/// println!("{} verrou(s) tenu(s) par {}", guard.keys().len(), guard.owner());
+/// println!("{} lock(s) held by {}", guard.keys().len(), guard.owner());
 /// # Ok(()) }
 /// ```
 #[derive(Debug)]
@@ -461,7 +461,7 @@ impl LockGuard {
     /// The held keys (empty set for the guard of an empty set).
     ///
     /// ```no_run
-    /// # fn exemple(g: &nos_txn::locks::LockGuard) {
+    /// # fn example(g: &nos_txn::locks::LockGuard) {
     /// assert!(g.keys().len() < 1000);
     /// # }
     /// ```
@@ -472,7 +472,7 @@ impl LockGuard {
     /// The owning transaction.
     ///
     /// ```no_run
-    /// # fn exemple(g: &nos_txn::locks::LockGuard) {
+    /// # fn example(g: &nos_txn::locks::LockGuard) {
     /// let _t = g.owner();
     /// # }
     /// ```

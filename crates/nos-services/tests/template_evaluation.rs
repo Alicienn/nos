@@ -2551,13 +2551,13 @@ proptest! {
         let order = as_vec(&eps);
         let d = data_eps(&order);
         let global = effects_of(&BODY_EP, &d, &[])?;
-        let mut unitaires: Vec<DeviceEffect> = Vec::new();
+        let mut units: Vec<DeviceEffect> = Vec::new();
         for (id, _, _) in &order {
             let foreach = format!("<?foreach {{/ep[id='{id}']}}?>");
             let body = [foreach.as_str(), IF, "<name>{ifnom}</name>", "<mtu>{mtu}</mtu>", "</interface>", "<?end?>"];
-            unitaires.extend(effects_of(&body, &d, &[])?);
+            units.extend(effects_of(&body, &d, &[])?);
         }
-        prop_assert_eq!(global, unitaires);
+        prop_assert_eq!(global, units);
     }
 }
 
@@ -2597,9 +2597,9 @@ proptest! {
 
     // exigence: BRIEF-TEST-2, NSO-TEMPLATE-BOUCLE-01
     #[test]
-    fn prop_ordre_des_effets_stable((sorted_list, melangees) in eps_and_mix()) {
+    fn prop_ordre_des_effets_stable((sorted_list, mixed) in eps_and_mix()) {
         let a = effects_of(&BODY_EP, &data_eps(&sorted_list), &[])?;
-        let b = effects_of(&BODY_EP, &data_eps(&melangees), &[])?;
+        let b = effects_of(&BODY_EP, &data_eps(&mixed), &[])?;
         prop_assert_eq!(&a, &b);
         // The order is that of the document: the ids increase, whatever the insertion order.
         let mut expected: Vec<String> = Vec::new();

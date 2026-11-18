@@ -105,7 +105,7 @@ pub struct NorthboundSubscribeRequest {
     /// Output queue capacity, between 1 and 10 000.
     pub capability_queue: usize,
     /// Protocol and lifecycle operations.
-    pub protocole: NorthSubscriptionProtocol,
+    pub protocol: NorthSubscriptionProtocol,
 }
 
 impl std::fmt::Debug for NorthboundSubscribeRequest {
@@ -116,7 +116,7 @@ impl std::fmt::Debug for NorthboundSubscribeRequest {
             .field("dates", &"[expurgées]")
             .field("encodage", &self.encoding)
             .field("capacite_file", &self.capability_queue)
-            .field("protocole", &self.protocole)
+            .field("protocole", &self.protocol)
             .finish()
     }
 }
@@ -339,17 +339,17 @@ impl NorthboundReplayBuffer {
     /// Selects a window according to the protocol, with RFC 8639 strict bounds.
     pub fn window(
         &self,
-        protocole: NorthSubscriptionProtocol,
+        protocol: NorthSubscriptionProtocol,
         since: Option<NorthboundDateTime>,
         up_to: Option<NorthboundDateTime>,
     ) -> Result<Vec<NorthEvent>, NorthFlowError> {
-        Ok(self.replay(protocole, since, up_to)?.events)
+        Ok(self.replay(protocol, since, up_to)?.events)
     }
 
     /// Replays a window and provides the RFC 8639 revision if the requested start has been purged.
     pub fn replay(
         &self,
-        protocole: NorthSubscriptionProtocol,
+        protocol: NorthSubscriptionProtocol,
         since: Option<NorthboundDateTime>,
         up_to: Option<NorthboundDateTime>,
     ) -> Result<NorthboundReplayResult, NorthFlowError> {
@@ -362,7 +362,7 @@ impl NorthboundReplayBuffer {
         let effective_start = if let Some(start) = since {
             if let Some(plus_ancien) = self.events.front() {
                 if start < plus_ancien.time {
-                    if protocole == NorthSubscriptionProtocol::Netconf8639 {
+                    if protocol == NorthSubscriptionProtocol::Netconf8639 {
                         let Some(watermark) = self.age else {
                             return Err(NorthFlowError::ReplayUnavailable);
                         };
@@ -380,7 +380,7 @@ impl NorthboundReplayBuffer {
         } else {
             None
         };
-        let strict = protocole == NorthSubscriptionProtocol::Netconf8639;
+        let strict = protocol == NorthSubscriptionProtocol::Netconf8639;
         let events = self
             .events
             .iter()
@@ -489,7 +489,7 @@ impl NorthSubscriptionManager {
         }
         if self.subscriptions.iter().any(|a| {
             a.session.identifier == session.identifier
-                && request.protocole == NorthSubscriptionProtocol::Netconf5277
+                && request.protocol == NorthSubscriptionProtocol::Netconf5277
         }) {
             return Err(NorthFlowError::InvalidRequest);
         }
@@ -523,12 +523,12 @@ impl NorthSubscriptionManager {
                 .lock()
                 .map_err(|_| NorthFlowError::Unavailable)?;
             let events = if buffer.is_empty()
-                && request.protocole == NorthSubscriptionProtocol::RestconfSse
+                && request.protocol == NorthSubscriptionProtocol::RestconfSse
             {
                 Vec::new()
             } else {
                 buffer
-                    .replay(request.protocole, Some(start), request.up_to)?
+                    .replay(request.protocol, Some(start), request.up_to)?
                     .events
             };
             drop(buffer);
@@ -540,7 +540,7 @@ impl NorthSubscriptionManager {
                     .try_send(NorthDeliveryEvent::Notification(event))
                     .map_err(|_| NorthFlowError::FullBuffer)?;
             }
-            if request.protocole != NorthSubscriptionProtocol::RestconfSse {
+            if request.protocol != NorthSubscriptionProtocol::RestconfSse {
                 emitter
                     .try_send(NorthDeliveryEvent::ReplayTerminated)
                     .map_err(|_| NorthFlowError::FullBuffer)?;
@@ -666,7 +666,7 @@ impl NorthSubscriptionManager {
         if subscriber.session.identifier != session.identifier {
             return Err(NorthFlowError::AccessDenied);
         }
-        if filter.protocole != NorthSubscriptionProtocol::Netconf8639 {
+        if filter.protocol != NorthSubscriptionProtocol::Netconf8639 {
             return Err(NorthFlowError::InvalidRequest);
         }
         let event = NorthDeliveryEvent::ChangeState(NorthSubscriptionState::Altered);
@@ -731,7 +731,7 @@ fn verify_request(
     {
         return Err(NorthFlowError::InvalidRequest);
     }
-    if request.protocole == NorthSubscriptionProtocol::RestconfSse && !session.transport_secured {
+    if request.protocol == NorthSubscriptionProtocol::RestconfSse && !session.transport_secured {
         return Err(NorthFlowError::AccessDenied);
     }
     match &request.filter {
@@ -837,7 +837,7 @@ mod tests {
         }
     }
 
-    fn request_test(protocole: NorthSubscriptionProtocol) -> super::NorthboundSubscribeRequest {
+    fn request_test(protocol: NorthSubscriptionProtocol) -> super::NorthboundSubscribeRequest {
         super::NorthboundSubscribeRequest {
             flow: NorthEventsFlow::Netconf,
             filter: super::NorthNotificationFilter::NoneValue,
@@ -845,7 +845,7 @@ mod tests {
             up_to: None,
             encoding: NorthboundNotificationEncoding::Xml,
             capability_queue: 1,
-            protocole,
+            protocol,
         }
     }
 
@@ -982,7 +982,7 @@ mod tests {
             up_to: None,
             encoding: NorthboundNotificationEncoding::Xml,
             capability_queue: 1,
-            protocole: NorthSubscriptionProtocol::Netconf8639,
+            protocol: NorthSubscriptionProtocol::Netconf8639,
         };
         let subscription = manager.subscribe(session, request);
         assert!(subscription.is_ok());

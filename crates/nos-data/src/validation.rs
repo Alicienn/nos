@@ -264,7 +264,7 @@ fn verify_node_mandatory(
 /// Complexity O(tree size + number of schema nodes concerned).
 /// ```no_run
 /// use nos_data::validation::{validate, OptionsValidation};
-/// # fn exemple(a: &nos_data::tree::DataTree) {
+/// # fn example(a: &nos_data::tree::DataTree) {
 /// match validate(a, &OptionsValidation::default()) {
 ///     Ok(()) => println!("valide"),
 ///     Err(report) => println!("{} erreur(s)", report.errors.len()),
@@ -419,7 +419,7 @@ fn data_error_to_validation_error(
 ///
 /// ```no_run
 /// use nos_data::validation::revalidate_in;
-/// # fn exemple(a: &nos_data::tree::DataTree, target: &std::sync::Arc<nos_yang::context::YangContext>) {
+/// # fn example(a: &nos_data::tree::DataTree, target: &std::sync::Arc<nos_yang::context::YangContext>) {
 /// match revalidate_in(a, target) {
 ///     Ok(new) => println!("{} nœuds", new.size()),
 ///     Err(report) => println!("{report}"),
@@ -1188,7 +1188,7 @@ fn verify_recursive_bound(
 ///
 /// ```no_run
 /// use nos_data::validation::{validate_complete, OptionsValidationComplete};
-/// # fn exemple(a: &nos_data::tree::DataTree) {
+/// # fn example(a: &nos_data::tree::DataTree) {
 /// match validate_complete(a, &OptionsValidationComplete::default()) {
 ///     Ok(()) => println!("valide"),
 ///     Err(report) => println!("{report}"),
@@ -1301,7 +1301,7 @@ pub fn validate_complete(
 ///
 /// ```no_run
 /// use nos_data::validation::{validate_modifications, OptionsValidationComplete};
-/// # fn exemple(a: &nos_data::tree::DataTree, d: &nos_data::diff::Difference) {
+/// # fn example(a: &nos_data::tree::DataTree, d: &nos_data::diff::Difference) {
 /// let r = validate_modifications(a, d, &OptionsValidationComplete::default());
 /// println!("{}", r.is_ok());
 /// # }
@@ -1359,9 +1359,9 @@ pub fn validate_modifications(
 ///
 /// ```no_run
 /// use nos_data::validation::{apply_deletions, OptionsValidationComplete};
-/// # fn exemple(a: &mut nos_data::tree::DataTree) {
+/// # fn example(a: &mut nos_data::tree::DataTree) {
 /// match apply_deletions(a, &OptionsValidationComplete::default()) {
-///     Ok(removed_entries) => println!("{} nœud(s) retiré(s)", removed_entries.len()),
+///     Ok(removed_entries) => println!("{} node(s) removed", removed_entries.len()),
 ///     Err(report) => println!("{report}"),
 /// }
 /// # }
@@ -1374,7 +1374,7 @@ pub fn apply_deletions(
         return Ok(Vec::new());
     }
     let original = tree.clone();
-    let mut retirés = Vec::new();
+    let mut removed = Vec::new();
     for _ in 0..=tree.size() {
         let complete = crate::defaults::full_form(tree);
         let mut errors = Vec::new();
@@ -1396,9 +1396,9 @@ pub fn apply_deletions(
             }
         }
         if chosen.is_empty() {
-            retirés.sort();
-            retirés.dedup();
-            return Ok(retirés);
+            removed.sort();
+            removed.dedup();
+            return Ok(removed);
         }
         for p in chosen {
             let ancestor_containers: Vec<_> = (1..p.depth())
@@ -1422,8 +1422,8 @@ pub fn apply_deletions(
                     )],
                 });
             }
-            retirés.push(p);
-            retirés.extend(
+            removed.push(p);
+            removed.extend(
                 ancestor_containers
                     .into_iter()
                     .filter(|path| tree.obtain(path).is_none()),

@@ -24,7 +24,7 @@
 //! use nos_connect::netconf_client::DeviceSession;
 //! use nos_connect::schemas::{read_library, CacheSchemas};
 //! use nos_yang::context::ContextBuilder;
-//! # async fn exemple<S: DeviceSession>(session: &mut S) -> Result<(), Box<dyn std::error::Error>> {
+//! # async fn example<S: DeviceSession>(session: &mut S) -> Result<(), Box<dyn std::error::Error>> {
 //! let set = read_library(session).await?;
 //! let mut cache = CacheSchemas::new(PathBuf::from("/var/cache/nos/modeles/pe1"))?;
 //! cache.fill(session, &set).await?;
@@ -293,13 +293,13 @@ pub async fn read_library<S: DeviceSession>(session: &mut S) -> Result<ModuleSet
         ModuleSet::from_capabilities(&caps.all_of_them).map_err(ConnectionError::Schema);
 
     match (library_read, set_hello) {
-        (Some(mut biblio), Ok(hello)) => {
-            biblio
+        (Some(mut library), Ok(hello)) => {
+            library
                 .complete_with(&hello)
                 .map_err(ConnectionError::Schema)?;
-            Ok(biblio)
+            Ok(library)
         }
-        (Some(biblio), Err(_)) => Ok(biblio),
+        (Some(library), Err(_)) => Ok(library),
         (None, Ok(hello)) => Ok(hello),
         (None, Err(e)) => Err(e),
     }

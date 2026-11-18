@@ -194,7 +194,7 @@ impl DataPath {
     ///
     /// ```no_run
     /// use nos_data::path::DataPath;
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(ctx: &nos_yang::context::YangContext) -> Result<(), nos_data::errors::DataError> {
     /// let c = DataPath::parse("/ex-reseau:reseau/interface[name='eth0']/mtu")?;
     /// let (normalized, node) = c.resolve(ctx)?;
     /// assert_eq!(node.name(), "mtu");

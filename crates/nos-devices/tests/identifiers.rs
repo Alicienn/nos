@@ -412,8 +412,8 @@ fn id_bad_key() {
     ];
     for text in &displays {
         assert!(text.contains("r1"), "names the device: {text}");
-        for interdit in &forbidden {
-            assert!(!text.contains(interdit.as_str()), "leak in: {text}");
+        for forbidden in &forbidden {
+            assert!(!text.contains(forbidden.as_str()), "leak in: {text}");
         }
     }
 }
@@ -754,9 +754,9 @@ fn id_debug_and_display_without_secret() {
     ];
     for (name, output) in &outputs {
         assert!(!output.is_empty(), "{name} : empty output");
-        for interdit in &forbidden {
+        for forbidden in &forbidden {
             assert!(
-                !output.contains(interdit.as_str()),
+                !output.contains(forbidden.as_str()),
                 "{name} : sensitive value in the output: {output}"
             );
         }
@@ -866,9 +866,9 @@ fn id_traces_without_secret() {
         base64(digits.bytes()),
         format!("{:?}", digits.bytes()),
     ];
-    for interdit in &forbidden {
+    for forbidden in &forbidden {
         assert!(
-            !traces.contains(interdit.as_str()),
+            !traces.contains(forbidden.as_str()),
             "sensitive value in the traces: {traces}"
         );
     }

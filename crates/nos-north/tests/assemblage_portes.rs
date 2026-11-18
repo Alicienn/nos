@@ -1167,10 +1167,10 @@ module ex {
         let mut received = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(5), flow.read_to_end(&mut received)).await;
         let text = String::from_utf8_lossy(&received).to_lowercase();
-        for interdit in ["http/1", "xrd", "restconf", "link", HOST_NAME] {
+        for forbidden in ["http/1", "xrd", "restconf", "link", HOST_NAME] {
             assert!(
-                !text.contains(interdit),
-                "no plaintext data comes back ({interdit}): {text}"
+                !text.contains(forbidden),
+                "no plaintext data comes back ({forbidden}): {text}"
             );
         }
         assert_eq!(b.core.reads_config(), 0, "the core is not called");
@@ -1423,13 +1423,13 @@ module ex {
                 "{expected_value} announced: {announced_items:?}"
             );
         }
-        for contrat in capabilities_announced("0") {
-            if contrat.contains("yang-library") {
+        for contract in capabilities_announced("0") {
+            if contract.contains("yang-library") {
                 continue;
             }
             assert!(
-                announced_items.contains(&contrat),
-                "contract capability missing: {contrat}"
+                announced_items.contains(&contract),
+                "contract capability missing: {contract}"
             );
         }
         assert!(
@@ -1443,12 +1443,12 @@ module ex {
             VersionBase::V1_1,
             "base 1.1 negotiated"
         );
-        for interdite in [":url", ":startup", ":notification", ":interleave"] {
+        for prohibited in [":url", ":startup", ":notification", ":interleave"] {
             assert!(
                 !announced_items
                     .iter()
-                    .any(|c| c.contains(&format!("capability{interdite}"))),
-                "{interdite} is not announced in J4: {announced_items:?}"
+                    .any(|c| c.contains(&format!("capability{prohibited}"))),
+                "{prohibited} is not announced in J4: {announced_items:?}"
             );
         }
         assert_eq!(

@@ -29,8 +29,8 @@ struct TestEngine;
 // second `reset` and the second `cancel` (`JoinRefused`), and a follower engine that returns `LeaderStep`; the test double kept
 // no state and always answered `Ok`. Each test has its own thread, hence its own state.
 thread_local! {
-    static REINITIALISATIONS: Cell<u32> = const { Cell::new(0) };
-    static ANNULATIONS: Cell<u32> = const { Cell::new(0) };
+    static RESETS: Cell<u32> = const { Cell::new(0) };
+    static CANCELLATIONS: Cell<u32> = const { Cell::new(0) };
     static REFUS_SUIVEUR: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -288,7 +288,7 @@ impl ClusterEngine for TestEngine {
         }
     }
     fn cluster_reset(&self, _: bool) -> Result<(), NorthError> {
-        if count_items(&REINITIALISATIONS) > 1 {
+        if count_items(&RESETS) > 1 {
             return Err(cluster_denial("the node is already reset"));
         }
         Ok(())
@@ -307,7 +307,7 @@ impl ClusterEngine for TestEngine {
         })
     }
     fn cancel_update(&self) -> Result<(), NorthError> {
-        if count_items(&ANNULATIONS) > 1 {
+        if count_items(&CANCELLATIONS) > 1 {
             return Err(cluster_denial("version 2 is already enabled"));
         }
         Ok(())

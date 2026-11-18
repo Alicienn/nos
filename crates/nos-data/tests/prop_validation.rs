@@ -419,8 +419,8 @@ fn build_data(p: &PlanDelta) -> DataTree {
     if let Some(rg) = &p.settings {
         match &rg.style {
             Some(StyleOptionD::Level(n)) => txt(&mut a, &format!("{g}/niveau"), &n.to_string()),
-            Some(StyleOptionD::Advance(prof, trace)) => {
-                if let Some(pr) = prof {
+            Some(StyleOptionD::Advance(depth, trace)) => {
+                if let Some(pr) = depth {
                     txt(&mut a, &format!("{g}/profondeur"), &pr.to_string());
                 }
                 if let Some(t) = trace {

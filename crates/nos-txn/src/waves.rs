@@ -510,7 +510,7 @@ impl WaveDeployment {
     ///
     /// ```no_run
     /// use nos_txn::waves::{WaveDeployment, WavesStrategy};
-    /// # fn exemple(devs: Vec<nos_store::engine::DeviceId>) -> Result<(), nos_txn::errors::WavesError> {
+    /// # fn example(devs: Vec<nos_store::engine::DeviceId>) -> Result<(), nos_txn::errors::WavesError> {
     /// let plan = WaveDeployment::build(WavesStrategy::Canary, devs)?;
     /// assert_eq!(plan.waves[0].devices.len(), 1);
     /// # Ok(()) }
@@ -551,16 +551,16 @@ impl WaveDeployment {
                 }
                 targets.chunks(*size).map(<[DeviceId]>::to_vec).collect()
             }
-            WavesStrategy::Percentage(pourcentage) => {
-                if !(1..=100).contains(pourcentage) {
+            WavesStrategy::Percentage(percentage) => {
+                if !(1..=100).contains(percentage) {
                     return Err(error("pourcentage", "must be between 1 and 100"));
                 }
                 if targets.is_empty() {
                     Vec::new()
                 } else {
                     let n = targets.len();
-                    let size = n / 100 * usize::from(*pourcentage)
-                        + usize::from(!(n % 100 * usize::from(*pourcentage)).is_multiple_of(100));
+                    let size = n / 100 * usize::from(*percentage)
+                        + usize::from(!(n % 100 * usize::from(*percentage)).is_multiple_of(100));
                     let size = size.max(1);
                     targets.chunks(size).map(<[DeviceId]>::to_vec).collect()
                 }
@@ -614,7 +614,7 @@ impl WaveDeployment {
     /// `Rules`, `Cancelled`, `Audit`, `InvalidStrategy`.
     ///
     /// ```no_run
-    /// # async fn exemple<C: nos_connect::netconf_client::Connector>(d: &nos_txn::waves::WaveDeployment, ctx: &nos_txn::transaction::TransactionContext<'_, C>, p: &nos_txn::waves::WavePlan, s: &dyn nos_txn::waves::HealthControl) -> Result<(), nos_txn::errors::WavesError> {
+    /// # async fn example<C: nos_connect::netconf_client::Connector>(d: &nos_txn::waves::WaveDeployment, ctx: &nos_txn::transaction::TransactionContext<'_, C>, p: &nos_txn::waves::WavePlan, s: &dyn nos_txn::waves::HealthControl) -> Result<(), nos_txn::errors::WavesError> {
     /// let report = d.execute(ctx, p, s).await?;
     /// println!("{:?}", report.state);
     /// # Ok(()) }
@@ -741,7 +741,7 @@ mod tests {
 
     // exigence: BRIEF-PRUD-1
     #[test]
-    fn refuse_strategies_incompletes_ou_ambiguës() {
+    fn rejects_incomplete_or_ambiguous_strategies() {
         let ids = ids(2);
         assert!(matches!(
             WaveDeployment::build(WavesStrategy::FixedSize(0), ids.clone()),

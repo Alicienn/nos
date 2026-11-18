@@ -752,12 +752,12 @@ fn q07(a: &DataTree, b: &DataTree) -> Result<(), TestCaseError> {
             }
         }
     }
-    let uniques: HashSet<&DataPath> = all.iter().collect();
-    prop_assert_eq!(uniques.len(), all.len());
+    let unique_constraints: HashSet<&DataPath> = all.iter().collect();
+    prop_assert_eq!(unique_constraints.len(), all.len());
     let touches = d.touched_paths();
     prop_assert!(touches.windows(2).all(|w| w[0] < w[1]));
     prop_assert_eq!(touches.len(), all.len());
-    prop_assert!(touches.iter().all(|t| uniques.contains(t)));
+    prop_assert!(touches.iter().all(|t| unique_constraints.contains(t)));
     Ok(())
 }
 

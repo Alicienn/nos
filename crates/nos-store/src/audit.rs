@@ -675,7 +675,7 @@ impl fmt::Display for EntryListener {
 ///
 /// ```no_run
 /// use nos_store::audit::{ActorIdentity, EntryListener};
-/// # fn exemple() -> Result<(), nos_store::errors::AuditError> {
+/// # fn example() -> Result<(), nos_store::errors::AuditError> {
 /// let alice = ActorIdentity::new_value("alice", EntryListener::Cli)?;
 /// assert_eq!(alice.user, "alice");
 /// # Ok(()) }
@@ -731,7 +731,7 @@ impl ActorIdentity {
     ///
     /// ```no_run
     /// # use nos_store::audit::ActorIdentity;
-    /// # fn exemple(a: ActorIdentity) {
+    /// # fn example(a: ActorIdentity) {
     /// let a = a.with_address("192.0.2.1".parse().ok());
     /// # }
     /// ```
@@ -748,7 +748,7 @@ impl ActorIdentity {
     ///
     /// ```no_run
     /// # use nos_store::audit::ActorIdentity;
-    /// # fn exemple(a: ActorIdentity) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(a: ActorIdentity) -> Result<(), nos_store::errors::AuditError> {
     /// let _a = a.with_session("s-42")?;
     /// # Ok(()) }
     /// ```
@@ -891,7 +891,7 @@ impl AuditEvent {
     /// ```no_run
     /// # use nos_store::audit::*;
     /// # use nos_store::engine::Timestamp;
-    /// # fn exemple(a: ActorIdentity) {
+    /// # fn example(a: ActorIdentity) {
     /// let e = AuditEvent::new(Timestamp(1), a, EventKind::Connection);
     /// assert!(e.paths.is_empty());
     /// # }
@@ -967,7 +967,7 @@ impl AuditEntry {
     /// [`AuditError::Encoding`]: a field exceeds the encodable size.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_store::audit::AuditEntry) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(e: &nos_store::audit::AuditEntry) -> Result<(), nos_store::errors::AuditError> {
     /// assert_eq!(e.fingerprint_expected(&e.fingerprint_previous)?, e.fingerprint);
     /// # Ok(()) }
     /// ```
@@ -1212,7 +1212,7 @@ impl Default for ConfigAudit {
 /// use std::sync::Arc;
 /// use nos_store::audit::*;
 /// use nos_store::engine::{Timestamp, Store};
-/// # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
+/// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let store = Arc::new(Store::in_memory()?);
 /// let log = AuditLog::open(store, ConfigAudit::default())?;
 /// let alice = ActorIdentity::new_value("alice", EntryListener::Cli)?;
@@ -1245,7 +1245,7 @@ impl AuditLog {
     /// ```no_run
     /// # use std::sync::Arc;
     /// # use nos_store::audit::*;
-    /// # fn exemple(m: Arc<nos_store::engine::Store>) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(m: Arc<nos_store::engine::Store>) -> Result<(), nos_store::errors::AuditError> {
     /// let _j = AuditLog::open(m, ConfigAudit::default())?;
     /// # Ok(()) }
     /// ```
@@ -1272,7 +1272,7 @@ impl AuditLog {
     /// The settings.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::AuditLog) {
+    /// # fn example(j: &nos_store::audit::AuditLog) {
     /// let _ = j.config().page_max;
     /// # }
     /// ```
@@ -1287,9 +1287,9 @@ impl AuditLog {
     /// `Write`, `FullDisk` (disk or quota), `Locked`, `InvalidFormat`, `Encoding`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::AuditLog, e: &nos_store::audit::AuditEvent) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(j: &nos_store::audit::AuditLog, e: &nos_store::audit::AuditEvent) -> Result<(), nos_store::errors::AuditError> {
     /// let proof = j.record(e)?;
-    /// println!("entrée {} : {}", proof.last_index, proof.fingerprint_head);
+    /// println!("entry {} : {}", proof.last_index, proof.fingerprint_head);
     /// # Ok(()) }
     /// ```
     pub fn record(&self, event: &AuditEvent) -> Result<IntegrityProof, AuditError> {
@@ -1306,7 +1306,7 @@ impl AuditLog {
     /// Those of `record`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::AuditLog, e: Vec<nos_store::audit::AuditEvent>) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(j: &nos_store::audit::AuditLog, e: Vec<nos_store::audit::AuditEvent>) -> Result<(), nos_store::errors::AuditError> {
     /// let proofs = j.record_batch(&e)?;
     /// assert_eq!(proofs.len(), e.len());
     /// # Ok(()) }
@@ -1420,7 +1420,7 @@ impl AuditLog {
     /// serialization or write opening.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::AuditLog, c: nos_store::engine::NewCommit, e: &[nos_store::audit::AuditEvent]) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(j: &nos_store::audit::AuditLog, c: nos_store::engine::NewCommit, e: &[nos_store::audit::AuditEvent]) -> Result<(), nos_store::errors::AuditError> {
     /// let (number_value, _preuves) = j.validate_commit_audited(c, e)?;
     /// println!("commit {number_value}");
     /// # Ok(()) }
@@ -1538,7 +1538,7 @@ impl AuditLog {
     /// `Read`, `InvalidFilter`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
     /// let mut filter = nos_store::audit::AuditFilter::page(100);
     /// filter.user = Some("alice".to_owned());
     /// for e in j.list_entries(&filter)? {
@@ -1626,9 +1626,9 @@ impl AuditLog {
     /// `Read`, `AlteredChain { index }` (first entry compromised), `AbsentEntry`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
     /// let proof = j.verify_chain(None)?;
-    /// println!("{} entrées intègres", proof.count);
+    /// println!("{} intact entries", proof.count);
     /// # Ok(()) }
     /// ```
     pub fn verify_chain(&self, since: Option<u64>) -> Result<IntegrityProof, AuditError> {
@@ -1712,7 +1712,7 @@ impl AuditLog {
     /// `Read`, `AlteredChain`, `AbsentEntry`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
     /// j.verify_entry(&3)?;
     /// # Ok(()) }
     /// ```
@@ -1757,9 +1757,9 @@ impl AuditLog {
     /// `Write`, `FullDisk`, `Locked`, `Read`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::AuditLog, a: nos_store::audit::ActorIdentity) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(j: &nos_store::audit::AuditLog, a: nos_store::audit::ActorIdentity) -> Result<(), nos_store::errors::AuditError> {
     /// let n = j.purge_before(nos_store::engine::Timestamp(1_700_000_000_000), &a)?;
-    /// println!("{n} entrées purgées");
+    /// println!("{n} entries purged");
     /// # Ok(()) }
     /// ```
     pub fn purge_before(
@@ -1866,7 +1866,7 @@ impl AuditLog {
     /// `Read`, `InvalidFilter`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
+    /// # fn example(j: &nos_store::audit::AuditLog) -> Result<(), nos_store::errors::AuditError> {
     /// let _u = j.users(None, 100)?;
     /// # Ok(()) }
     /// ```

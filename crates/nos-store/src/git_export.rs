@@ -26,7 +26,7 @@
 //! use nos_store::git_export::{device_file_path, encode_component};
 //! use nos_store::engine::DeviceId;
 //!
-//! # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+//! # fn example() -> Result<(), nos_store::errors::StorageError> {
 //! assert_eq!(device_file_path(&DeviceId::new("pe1")?), "equipements/pe1.xml");
 //! assert_eq!(encode_component("a/b c"), "a%2Fb%20c");
 //! # Ok(()) }
@@ -330,7 +330,7 @@ pub fn encode_component(text: &str) -> String {
 /// Relative path of a device's file: `devices/<name>.xml`.
 ///
 /// ```
-/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let id = nos_store::engine::DeviceId::new("r1")?;
 /// assert_eq!(nos_store::git_export::device_file_path(&id), "equipements/r1.xml");
 /// # Ok(()) }
@@ -443,7 +443,7 @@ impl DisposeFiles {
     /// ```no_run
     /// # use nos_store::git_export::*;
     /// # use nos_store::audit::MaskingRules;
-    /// # fn exemple(a: &ConfigTree) -> Result<(), nos_store::errors::GitError> {
+    /// # fn example(a: &ConfigTree) -> Result<(), nos_store::errors::GitError> {
     /// let d = DisposeFiles::prepare(a, &MaskingRules::by_default())?;
     /// for path in d.files.keys() { println!("{path}"); }
     /// # Ok(()) }
@@ -660,7 +660,7 @@ pub trait ExportObserver: Send + Sync {
 ///
 /// ```no_run
 /// use nos_store::git_export::{ConfigExportGit, ExportGit};
-/// # fn exemple() -> Result<(), nos_store::errors::GitError> {
+/// # fn example() -> Result<(), nos_store::errors::GitError> {
 /// let export = ExportGit::new(ConfigExportGit::new_value("/tmp/depot".into()))?;
 /// println!("{:?}", export.last_exported()?);
 /// # Ok(()) }
@@ -692,7 +692,7 @@ impl ExportGit {
     /// `InvalidRepository`, `AbsentBranch` (non-empty repository without the branch).
     ///
     /// ```no_run
-    /// # fn exemple() -> Result<(), nos_store::errors::GitError> {
+    /// # fn example() -> Result<(), nos_store::errors::GitError> {
     /// let _e = nos_store::git_export::ExportGit::new(nos_store::git_export::ConfigExportGit::new_value("d".into()))?;
     /// # Ok(()) }
     /// ```
@@ -737,7 +737,7 @@ impl ExportGit {
     /// The settings.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_store::git_export::ExportGit) { let _ = &e.config().branch; }
+    /// # fn example(e: &nos_store::git_export::ExportGit) { let _ = &e.config().branch; }
     /// ```
     pub fn config(&self) -> &ConfigExportGit {
         &self._config
@@ -746,7 +746,7 @@ impl ExportGit {
     /// Adds an observer.
     ///
     /// ```no_run
-    /// # fn exemple(e: nos_store::git_export::ExportGit, o: std::sync::Arc<dyn nos_store::git_export::ExportObserver>) {
+    /// # fn example(e: nos_store::git_export::ExportGit, o: std::sync::Arc<dyn nos_store::git_export::ExportObserver>) {
     /// let _e = e.with_observer(o);
     /// # }
     /// ```
@@ -764,7 +764,7 @@ impl ExportGit {
     /// `Repository`, `Conflict`, `Write`, `SecretDetected`, `Locked`, `InvalidPath`, `Encoding`.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_store::git_export::ExportGit, i: &nos_store::git_export::SnapshotConfig, a: &nos_store::audit::ActorIdentity) -> Result<(), nos_store::errors::GitError> {
+    /// # fn example(e: &nos_store::git_export::ExportGit, i: &nos_store::git_export::SnapshotConfig, a: &nos_store::audit::ActorIdentity) -> Result<(), nos_store::errors::GitError> {
     /// let r = e.export(i, a, "deploy vpn")?;
     /// println!("{:?}", r.commit_git);
     /// # Ok(()) }
@@ -909,7 +909,7 @@ impl ExportGit {
     /// `Repository`, `Read`.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_store::git_export::ExportGit) -> Result<(), nos_store::errors::GitError> {
+    /// # fn example(e: &nos_store::git_export::ExportGit) -> Result<(), nos_store::errors::GitError> {
     /// let _r = e.list_entries(None, 10)?;
     /// # Ok(()) }
     /// ```
@@ -963,7 +963,7 @@ impl ExportGit {
     /// `Repository`, `Read`.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_store::git_export::ExportGit) -> Result<(), nos_store::errors::GitError> {
+    /// # fn example(e: &nos_store::git_export::ExportGit) -> Result<(), nos_store::errors::GitError> {
     /// let _n = e.last_exported()?;
     /// # Ok(()) }
     /// ```
@@ -979,7 +979,7 @@ impl ExportGit {
     /// Those of [`ExportGit::export`], `Source`.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_store::git_export::ExportGit, s: &dyn nos_store::git_export::SnapshotSource) -> Result<(), nos_store::errors::GitError> {
+    /// # fn example(e: &nos_store::git_export::ExportGit, s: &dyn nos_store::git_export::SnapshotSource) -> Result<(), nos_store::errors::GitError> {
     /// let r = e.catch_up(s)?;
     /// println!("{} commit(s) exporté(s)", r.len());
     /// # Ok(()) }
@@ -1014,7 +1014,7 @@ impl ExportGit {
     /// metadata), `LimitExceeded`.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_store::git_export::ExportGit) -> Result<(), nos_store::errors::GitError> {
+    /// # fn example(e: &nos_store::git_export::ExportGit) -> Result<(), nos_store::errors::GitError> {
     /// let d = e.read_branch("proposition-42")?;
     /// println!("{} fichier(s)", d.files.len());
     /// # Ok(()) }
@@ -1027,7 +1027,7 @@ impl ExportGit {
 /// Bounded queue that exports in the background (`tokio`). `submit` never blocks.
 ///
 /// ```no_run
-/// # async fn exemple(e: std::sync::Arc<nos_store::git_export::ExportGit>, s: std::sync::Arc<dyn nos_store::git_export::SnapshotSource>) -> Result<(), nos_store::errors::GitError> {
+/// # async fn example(e: std::sync::Arc<nos_store::git_export::ExportGit>, s: std::sync::Arc<dyn nos_store::git_export::SnapshotSource>) -> Result<(), nos_store::errors::GitError> {
 /// use nos_store::git_export::GitFileExport;
 /// let file = GitFileExport::start(e, s)?;
 /// file.submit(nos_store::engine::CommitNumber(7))?;
@@ -1052,7 +1052,7 @@ impl GitFileExport {
         source: Arc<dyn SnapshotSource>,
     ) -> Result<GitFileExport, GitError> {
         tokio::runtime::Handle::try_current().map_err(|_| GitError::QueueStopped)?;
-        let (sender, mut receveur) =
+        let (sender, mut receiver) =
             tokio::sync::mpsc::channel::<Option<CommitNumber>>(export._config.capability_queue);
         let delay = Arc::new(AtomicU64::new(0));
         let task_delay = Arc::clone(&delay);
@@ -1063,7 +1063,7 @@ impl GitFileExport {
         });
         let task = tokio::spawn(async move {
             bootstrap.await.map_err(|_| GitError::QueueStopped)??;
-            while let Some(signal) = receveur.recv().await {
+            while let Some(signal) = receiver.recv().await {
                 let stop = signal.is_none();
                 let export = Arc::clone(&export);
                 let source = Arc::clone(&source);

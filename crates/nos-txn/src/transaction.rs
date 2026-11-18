@@ -18,7 +18,7 @@
 //! use nos_txn::plan::ModificationTarget;
 //! use nos_txn::transaction::{TransactionContext, OptionsTransaction, Transaction};
 //!
-//! # async fn exemple<C: Connector>(ctx: &TransactionContext<'_, C>, e1: ModificationTarget, e2: ModificationTarget)
+//! # async fn example<C: Connector>(ctx: &TransactionContext<'_, C>, e1: ModificationTarget, e2: ModificationTarget)
 //! #     -> Result<(), Box<dyn std::error::Error>> {
 //! let mut t = Transaction::new_value();
 //! t.modify(DeviceId::new("r1")?, e1)?;
@@ -167,8 +167,8 @@ impl Drop for TransactionInterruptionGuard {
         if self.active {
             tracing::error!(
                 transaction_id = %self.id,
-                equipements = self.devices.len(),
-                effet = "incertain",
+                devices = self.devices.len(),
+                effect = "incertain",
                 "transaction interrupted before its close"
             );
         }
@@ -472,7 +472,7 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
     /// # use nos_store::engine::Store;
     /// # use nos_txn::transaction::*;
     /// # use nos_txn::locks::LockManager;
-    /// # fn exemple<C: Connector>(m: &Store, c: &C, v: &LockManager, f: &dyn DeviceProvider, h: &dyn Clock) {
+    /// # fn example<C: Connector>(m: &Store, c: &C, v: &LockManager, f: &dyn DeviceProvider, h: &dyn Clock) {
     /// let _ctx = TransactionContext::new(m, c, v, f, h);
     /// # }
     /// ```
@@ -551,7 +551,7 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
     /// Replaces the settings.
     ///
     /// ```no_run
-    /// # fn exemple<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>) {
+    /// # fn example<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>) {
     /// let _ctx = ctx.with_settings(nos_txn::transaction::TransactionSettings::default());
     /// # }
     /// ```
@@ -563,7 +563,7 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
     /// Provides the freshness checker for returns.
     ///
     /// ```no_run
-    /// # fn exemple<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>, v: &dyn nos_txn::transaction::ReturnVerifier) {
+    /// # fn example<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>, v: &dyn nos_txn::transaction::ReturnVerifier) {
     /// let _ctx = ctx.with_return_verifier(v);
     /// # }
     /// ```
@@ -575,7 +575,7 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
     /// Provides the master key (encrypted identifiers).
     ///
     /// ```no_run
-    /// # fn exemple<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>, key: &nos_devices::identifiers::MasterKey) {
+    /// # fn example<C: nos_connect::netconf_client::Connector>(ctx: nos_txn::transaction::TransactionContext<'_, C>, key: &nos_devices::identifiers::MasterKey) {
     /// let _ctx = ctx.with_master_key(key);
     /// # }
     /// ```
@@ -769,7 +769,7 @@ impl TransactionStep {
 /// ```
 /// use nos_txn::transaction::DeviceSequence;
 ///
-/// # fn exemple(s: &DeviceSequence) {
+/// # fn example(s: &DeviceSequence) {
 /// assert_eq!(s.steps().len(), s.preparation.len() + s.decision.len() + s.end.len());
 /// # }
 /// ```
@@ -791,7 +791,7 @@ impl DeviceSequence {
     /// All steps in order: preparation, decision, end.
     ///
     /// ```
-    /// # fn exemple(s: &nos_txn::transaction::DeviceSequence) {
+    /// # fn example(s: &nos_txn::transaction::DeviceSequence) {
     /// let _toutes = s.steps();
     /// # }
     /// ```
@@ -834,7 +834,7 @@ impl DevicePlan {
     /// `étapes :` is replaced by the J2 sequence (steps of `sequence`, separated by `, `).
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_txn::transaction::DevicePlan) {
+    /// # fn example(p: &nos_txn::transaction::DevicePlan) {
     /// println!("{}", p.display());
     /// # }
     /// ```
@@ -901,7 +901,7 @@ impl PlanTransaction {
     /// `true` if **all** J1 plans are empty (nothing to send: `NothingToDo`).
     ///
     /// ```
-    /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
+    /// # fn example(p: &nos_txn::transaction::PlanTransaction) {
     /// let _vide = p.is_empty();
     /// # }
     /// ```
@@ -914,7 +914,7 @@ impl PlanTransaction {
     /// removal. Does not enter [`PlanTransaction::is_empty`] nor the fingerprint of the plan.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
+    /// # fn example(p: &nos_txn::transaction::PlanTransaction) {
     /// for (key, size) in p.annexes() {
     ///     println!("{key} : {size:?}");
     /// }
@@ -930,7 +930,7 @@ impl PlanTransaction {
     /// The plan of a device.
     ///
     /// ```
-    /// # fn exemple(p: &nos_txn::transaction::PlanTransaction, id: &nos_store::engine::DeviceId) {
+    /// # fn example(p: &nos_txn::transaction::PlanTransaction, id: &nos_store::engine::DeviceId) {
     /// let _ = p.plan_of(id);
     /// # }
     /// ```
@@ -942,7 +942,7 @@ impl PlanTransaction {
     /// (a device with no change: `<équipement> : none change`).
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
+    /// # fn example(p: &nos_txn::transaction::PlanTransaction) {
     /// print!("{}", p.summary());
     /// # }
     /// ```
@@ -961,7 +961,7 @@ impl PlanTransaction {
     /// [`DevicePlan::display`], sections separated by a blank line.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_txn::transaction::PlanTransaction) {
+    /// # fn example(p: &nos_txn::transaction::PlanTransaction) {
     /// print!("{}", p.display());
     /// # }
     /// ```
@@ -1061,7 +1061,7 @@ pub enum TransactionResult {
 /// preparation is forbidden (it would lose the concurrent write).
 ///
 /// ```
-/// # fn exemple(c: &nos_txn::transaction::ReturnTarget) {
+/// # fn example(c: &nos_txn::transaction::ReturnTarget) {
 /// let _ = (&c.device, c.base);
 /// # }
 /// ```
@@ -1180,7 +1180,7 @@ impl Transaction {
     /// of the final commit and the traces of all devices).
     ///
     /// ```
-    /// # fn exemple(t: &nos_txn::transaction::Transaction) {
+    /// # fn example(t: &nos_txn::transaction::Transaction) {
     /// let _id = t.id();
     /// # }
     /// ```
@@ -1195,7 +1195,7 @@ impl Transaction {
     /// [`TxnError::DeviceAlreadyModified`] if the device already has a change.
     ///
     /// ```no_run
-    /// # fn exemple(t: &mut nos_txn::transaction::Transaction, e: nos_store::engine::DeviceId, c: nos_txn::plan::ModificationTarget) -> Result<(), nos_txn::errors::TxnError> {
+    /// # fn example(t: &mut nos_txn::transaction::Transaction, e: nos_store::engine::DeviceId, c: nos_txn::plan::ModificationTarget) -> Result<(), nos_txn::errors::TxnError> {
     /// t.modify(e, c)?;
     /// # Ok(()) }
     /// ```
@@ -1216,7 +1216,7 @@ impl Transaction {
     /// [`TxnError::DeviceAlreadyModified`].
     ///
     /// ```no_run
-    /// # fn exemple(t: &mut nos_txn::transaction::Transaction, c: nos_txn::transaction::ReturnTarget) -> Result<(), nos_txn::errors::TxnError> {
+    /// # fn example(t: &mut nos_txn::transaction::Transaction, c: nos_txn::transaction::ReturnTarget) -> Result<(), nos_txn::errors::TxnError> {
     /// t.modify_rollback(c)?;
     /// # Ok(()) }
     /// ```
@@ -1253,7 +1253,7 @@ impl Transaction {
     /// annexes, `WasApplied { version }`. Without change nor annex: `EmptyTransaction` (planning).
     ///
     /// ```no_run
-    /// # fn exemple(t: &mut nos_txn::transaction::Transaction) {
+    /// # fn example(t: &mut nos_txn::transaction::Transaction) {
     /// t.write_annex("service_memoire/a", b"octets".to_vec());
     /// # }
     /// ```
@@ -1265,7 +1265,7 @@ impl Transaction {
     /// (removing an absent annex is allowed). Same rules as [`Transaction::write_annex`].
     ///
     /// ```no_run
-    /// # fn exemple(t: &mut nos_txn::transaction::Transaction) {
+    /// # fn example(t: &mut nos_txn::transaction::Transaction) {
     /// t.remove_annex("service_memoire/a");
     /// # }
     /// ```
@@ -1288,7 +1288,7 @@ impl Transaction {
     /// `InvalidSettings`. None leaves any trace in the store.
     ///
     /// ```no_run
-    /// # fn exemple<C: nos_connect::netconf_client::Connector>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
+    /// # fn example<C: nos_connect::netconf_client::Connector>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
     /// let plan = t.schedule(ctx, &nos_txn::transaction::OptionsTransaction::new_items("alice", ""))?;
     /// println!("{}", plan.summary());
     /// # Ok(()) }
@@ -1373,13 +1373,13 @@ impl Transaction {
                 // container is explicitly present in the requested tree. The normalized tree of the
                 // validator materializes certain virtual ancestors; let's not confuse them with
                 // an explicit request for an empty container.
-                let presents: std::collections::BTreeSet<String> =
+                let present: std::collections::BTreeSet<String> =
                     desired.browse().map(|(path, _)| path.to_string()).collect();
                 report.errors.retain(|error| {
                     !matches!(
                         error.kind,
                         nos_data::errors::ValidationKind::MissingMandatory { .. }
-                    ) || presents.contains(&error.path.to_string())
+                    ) || present.contains(&error.path.to_string())
                 });
                 if !report.errors.is_empty() {
                     // A violation already present in the synchronized configuration (the
@@ -1660,7 +1660,7 @@ impl Transaction {
     /// brought back to the copy.
     ///
     /// ```no_run
-    /// # async fn exemple<C: nos_connect::netconf_client::Connector>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::TransactionContext<'_, C>, plan: &nos_txn::transaction::PlanTransaction, o: &nos_txn::transaction::OptionsTransaction) -> Result<(), nos_txn::errors::TxnError> {
+    /// # async fn example<C: nos_connect::netconf_client::Connector>(t: &nos_txn::transaction::Transaction, ctx: &nos_txn::transaction::TransactionContext<'_, C>, plan: &nos_txn::transaction::PlanTransaction, o: &nos_txn::transaction::OptionsTransaction) -> Result<(), nos_txn::errors::TxnError> {
     /// let report = t.apply(ctx, plan, o).await?;
     /// println!("{:?}", report.outcome);
     /// # Ok(()) }
@@ -2033,10 +2033,10 @@ impl Transaction {
                   let token = plan.token.clone();
                   let sync_control = Arc::clone(&sync_control);
                   async move {
-                    let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, equipement = %pe.plan.device);
-                    let connection = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, equipement = %pe.plan.device);
-                    let _lock = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, equipement = %pe.plan.device);
-                    let send = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, equipement = %pe.plan.device);
+                    let span = tracing::info_span!(parent: &parent, "equipement", transaction_id = %plan.id, device = %pe.plan.device);
+                    let connection = tracing::info_span!(parent: &span, "connexion", transaction_id = %plan.id, device = %pe.plan.device);
+                    let _lock = tracing::info_span!(parent: &span, "verrou", transaction_id = %plan.id, device = %pe.plan.device);
+                    let send = tracing::info_span!(parent: &span, "envoi", transaction_id = %plan.id, device = %pe.plan.device);
                     let params = DeviceParameters {
                         device: eq,
                         target,
@@ -2572,7 +2572,7 @@ pub struct DeviceMark {
 /// does not recognize it.
 ///
 /// ```no_run
-/// # fn exemple(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
+/// # fn example(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
 /// let m = nos_txn::transaction::device_failure_message(id, r1, nos_txn::errors::EffectOnDevice::Unchanged);
 /// assert!(m.ends_with(" : échec (effet inchange)"));
 /// # }
@@ -2592,7 +2592,7 @@ pub fn device_failure_message(
 /// of `reason` become spaces).
 ///
 /// ```no_run
-/// # fn exemple(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
+/// # fn example(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
 /// let m = nos_txn::transaction::closure_device_message(id, r1, "annulée");
 /// assert!(m.ends_with(" : clôture (annulée)"));
 /// # }
@@ -2645,9 +2645,9 @@ pub fn parse_device_message(message: &str) -> Option<DeviceMark> {
 /// [`TxnError::Storage`] (journal read).
 ///
 /// ```no_run
-/// # fn exemple(m: &nos_store::engine::Store) -> Result<(), nos_txn::errors::TxnError> {
+/// # fn example(m: &nos_store::engine::Store) -> Result<(), nos_txn::errors::TxnError> {
 /// for t in nos_txn::transaction::multiple_unfinished_transactions(m)? {
-///     println!("{} sur {} : {:?}", t.id, t.device, t.state);
+///     println!("{} on {} : {:?}", t.id, t.device, t.state);
 /// }
 /// # Ok(()) }
 /// ```
@@ -2796,7 +2796,7 @@ pub struct ResumptionReport {
 /// (never `cancel-commit` toward a device without `1.1`).
 ///
 /// ```no_run
-/// # fn exemple(e: &nos_devices::inventory::Device, r: &nos_connect::profile::EffectiveSettings) {
+/// # fn example(e: &nos_devices::inventory::Device, r: &nos_connect::profile::EffectiveSettings) {
 /// let _mode = nos_txn::transaction::mode_protection(e, r);
 /// # }
 /// ```
@@ -2830,7 +2830,7 @@ pub fn mode_protection(device: &Device, settings: &EffectiveSettings) -> ModePro
 /// `parse_message` of J1 reads unchanged. No further commit.
 ///
 /// ```no_run
-/// # fn exemple(id: nos_txn::tracked::IdTransaction, e: &nos_store::engine::DeviceId, p: &nos_txn::plan::PlanFingerprint, c: &nos_txn::plan::PlanFingerprint) {
+/// # fn example(id: nos_txn::tracked::IdTransaction, e: &nos_store::engine::DeviceId, p: &nos_txn::plan::PlanFingerprint, c: &nos_txn::plan::PlanFingerprint) {
 /// let m = nos_txn::transaction::start_target_message(id, e, p, c);
 /// assert!(m.starts_with("cible "));
 /// # }
@@ -2861,7 +2861,7 @@ pub fn message_target(message: &str) -> Option<PlanFingerprint> {
 /// copy, never finish** (proposal §5). Reads the log once (`multiple_unfinished_transactions` and `confirmations_state`),
 /// leaves untouched the pending waits that are not due, and for each
 /// device of each other transaction to resolve: fine lock, connection,
-/// `cancel-commit` with `persist-id = nos-<id>` (« none_one opération en waiting » ignoré), `discard-changes`, re-read,
+/// `cancel-commit` with `persist-id = nos-<id>` ('none_one operation in waiting' ignored), `discard-changes`, re-read,
 /// restoration if `running` ≠ copy, `unlock`, then closure per device. Idempotent:
 /// without a transaction to resume, no message, no commit.
 ///
@@ -2877,9 +2877,9 @@ pub fn message_target(message: &str) -> Option<PlanFingerprint> {
 /// change is **not** an error (outcome `ToResolve`).
 ///
 /// ```no_run
-/// # async fn exemple<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
+/// # async fn example<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
 /// let report = nos_txn::transaction::resume_transactions(ctx, "alice", false).await?;
-/// println!("{} transaction(s) reprise(s)", report.transactions.len());
+/// println!("{} transaction(s) resumed", report.transactions.len());
 /// # Ok(()) }
 /// ```
 pub async fn resume_transactions<C: Connector>(

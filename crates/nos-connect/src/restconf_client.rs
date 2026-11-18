@@ -86,7 +86,7 @@ pub enum RestconfError {
         status: u16,
         /// Targeted resource.
         resource: String,
-        /// Corps ou reason assaini.
+        /// Sanitized body or reason.
         message: String,
     },
 
@@ -102,7 +102,7 @@ pub enum RestconfError {
     /// Response exceeding the configured limit ([`RESTCONF_MAX_BODY_BYTES`]).
     #[error("RESTCONF response too big (limit {limit} bytes)")]
     MessageTooBig {
-        /// Limite en octets.
+        /// Limit in bytes.
         limit: usize,
     },
 
@@ -192,7 +192,7 @@ pub enum RestconfAuth {
     None,
     /// HTTP Basic (RFC 7617) over mandatory TLS.
     Basic {
-        /// Nom d'user.
+        /// User name.
         user: String,
         /// Masked password.
         password: Secret,
@@ -503,7 +503,7 @@ fn base64_encode(input: &[u8]) -> String {
 
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let mut acc: u32 = 0;
+    let mut accumulator: u32 = 0;
     let mut bits = 0_u32;
     for byte in text.bytes() {
         if byte == b'=' || byte.is_ascii_whitespace() {
@@ -517,11 +517,11 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
             b'/' => 63,
             _ => return None,
         };
-        acc = (acc << 6) | u32::from(value);
+        accumulator = (accumulator << 6) | u32::from(value);
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+            out.push(u8::try_from((accumulator >> bits) & 0xff).ok()?);
         }
     }
     Some(out)

@@ -33,7 +33,7 @@ pub type DevicesState = BTreeMap<String, DataTree>;
 /// use nos_services::memory::IdInstance;
 /// use nos_data::path::DataPath;
 ///
-/// # fn exemple() -> Result<(), nos_data::errors::DataError> {
+/// # fn example() -> Result<(), nos_data::errors::DataError> {
 /// let path = DataPath::parse("/l3vpn:vpn[name='v1']")?;
 /// let id = IdInstance::from_path(&path);
 /// assert_eq!(id.text(), "/l3vpn:vpn[name='v1']");
@@ -51,7 +51,7 @@ impl IdInstance {
     /// The canonical text. Written function.
     ///
     /// ```
-    /// # fn exemple(id: &nos_services::memory::IdInstance) {
+    /// # fn example(id: &nos_services::memory::IdInstance) {
     /// assert!(id.text().starts_with('/'));
     /// # }
     /// ```
@@ -63,7 +63,7 @@ impl IdInstance {
     /// is not a path (hand-made identifier).
     ///
     /// ```no_run
-    /// # fn exemple(id: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(id: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
     /// let _path = id.path()?;
     /// # Ok(()) }
     /// ```
@@ -878,7 +878,7 @@ impl std::fmt::Display for IdInstance {
 /// use nos_services::memory::ModificationInstance;
 /// use nos_services::template::OperationTemplate;
 ///
-/// # fn exemple(path: nos_data::path::DataPath) {
+/// # fn example(path: nos_data::path::DataPath) {
 /// let m = ModificationInstance {
 ///     device: "r1".to_owned(),
 ///     path,
@@ -1081,7 +1081,7 @@ impl ServiceMemory {
     /// ```no_run
     /// # use nos_services::memory::*;
     /// # use nos_services::template::evaluation::Effects;
-    /// # fn exemple(m: &mut ServiceMemory, i: &IdInstance, c: &mut DevicesState, e: &Effects) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(m: &mut ServiceMemory, i: &IdInstance, c: &mut DevicesState, e: &Effects) -> Result<(), nos_services::errors::ServiceError> {
     /// let net = m.record(i, c, e)?;
     /// println!("{}", net.differences().len());
     /// # Ok(()) }
@@ -1381,7 +1381,7 @@ impl ServiceMemory {
     ///
     /// ```no_run
     /// # use nos_services::memory::*;
-    /// # fn exemple(m: &mut ServiceMemory, i: &IdInstance, c: &mut DevicesState) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(m: &mut ServiceMemory, i: &IdInstance, c: &mut DevicesState) -> Result<(), nos_services::errors::ServiceError> {
     /// let _net = m.inverse(i, c)?;
     /// # Ok(()) }
     /// ```
@@ -1595,7 +1595,7 @@ impl ServiceMemory {
     /// sorted by (device, path). Error: `InstanceUnknown`.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
     /// for modification in m.modifications(i)? {
     ///     println!("{} {}", modification.device, modification.path);
     /// }
@@ -1655,7 +1655,7 @@ impl ServiceMemory {
     /// subtree is recreated node by node). Changes nothing. Error: `InstanceUnknown`.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
     /// let _inverse = m.inverse_modifications(i)?;
     /// # Ok(()) }
     /// ```
@@ -1714,7 +1714,7 @@ impl ServiceMemory {
     /// Instances that reference the node (empty if none or unknown node).
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory, c: &nos_data::path::DataPath) {
+    /// # fn example(m: &nos_services::memory::ServiceMemory, c: &nos_data::path::DataPath) {
     /// let _ids = m.back_pointers("r1", c);
     /// # }
     /// ```
@@ -1729,7 +1729,7 @@ impl ServiceMemory {
     /// the first instance. `None` if the memory does not know the node.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory, c: &nos_data::path::DataPath) {
+    /// # fn example(m: &nos_services::memory::ServiceMemory, c: &nos_data::path::DataPath) {
     /// assert!(m.counter("r1", c).is_none() || m.counter("r1", c) >= Some(1));
     /// # }
     /// ```
@@ -1749,7 +1749,7 @@ impl ServiceMemory {
     /// produced no net difference.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
     /// let _devices = m.device_instances(i)?;
     /// # Ok(()) }
     /// ```
@@ -1770,7 +1770,7 @@ impl ServiceMemory {
     /// even when its value equals the origin and `modifications` does not render it.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance, c: &nos_data::path::DataPath) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance, c: &nos_data::path::DataPath) -> Result<(), nos_services::errors::ServiceError> {
     /// let _journal = m.log_written_values(i, "r1", c)?;
     /// # Ok(()) }
     /// ```
@@ -1796,7 +1796,7 @@ impl ServiceMemory {
     /// Instances having written or referenced this node, in deterministic order.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory, c: &nos_data::path::DataPath) {
+    /// # fn example(m: &nos_services::memory::ServiceMemory, c: &nos_data::path::DataPath) {
     /// let _ecrivains = m.writer_instances("r1", c);
     /// # }
     /// ```
@@ -1807,7 +1807,7 @@ impl ServiceMemory {
     /// The known instances, sorted.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory) {
+    /// # fn example(m: &nos_services::memory::ServiceMemory) {
     /// let _ids = m.instances();
     /// # }
     /// ```
@@ -1818,7 +1818,7 @@ impl ServiceMemory {
     /// `true` if the instance is known.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) {
+    /// # fn example(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) {
     /// let _connue = m.contains(i);
     /// # }
     /// ```
@@ -1830,7 +1830,7 @@ impl ServiceMemory {
     /// `u16` big-endian, 1 today), then a free payload. Same data, same bytes.
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory) {
+    /// # fn example(m: &nos_services::memory::ServiceMemory) {
     /// let bytes = m.to_bytes();
     /// assert_eq!(&bytes[..4], b"NOSM");
     /// # }
@@ -1849,7 +1849,7 @@ impl ServiceMemory {
     /// the version read), or inconsistent. Never a panic.
     ///
     /// ```no_run
-    /// # fn exemple(bytes: &[u8]) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(bytes: &[u8]) -> Result<(), nos_services::errors::ServiceError> {
     /// let _m = nos_services::memory::ServiceMemory::from_bytes(bytes)?;
     /// # Ok(()) }
     /// ```
@@ -1914,7 +1914,7 @@ impl ServiceMemory {
     /// changes. Deterministic. Errors: `InstanceUnknown`, `LimitExceeded { MemorySize }` (more than 16 MiB).
     ///
     /// ```no_run
-    /// # fn exemple(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(m: &nos_services::memory::ServiceMemory, i: &nos_services::memory::IdInstance) -> Result<(), nos_services::errors::ServiceError> {
     /// let bytes = m.instance_bytes(i)?;
     /// assert_eq!(&bytes[..4], b"NOSI");
     /// # Ok(()) }
@@ -1944,7 +1944,7 @@ impl ServiceMemory {
     /// contradictory annexes, key that is not the annex's instance). Never a panic.
     ///
     /// ```no_run
-    /// # fn exemple(annexes: &[(nos_services::memory::IdInstance, Vec<u8>)]) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(annexes: &[(nos_services::memory::IdInstance, Vec<u8>)]) -> Result<(), nos_services::errors::ServiceError> {
     /// let _m = nos_services::memory::ServiceMemory::since_annexes(annexes)?;
     /// # Ok(()) }
     /// ```
@@ -2064,7 +2064,7 @@ impl AnnexesService {
 /// Errors: `LimitExceeded { MemorySize }`, `InstanceUnknown`.
 ///
 /// ```no_run
-/// # fn exemple(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
+/// # fn example(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
 /// let annexes = nos_services::memory::plan_annexes(plan)?;
 /// println!("{}", annexes.writes.len());
 /// # Ok(()) }
@@ -2148,7 +2148,7 @@ pub struct ServiceLoading {
 /// ```no_run
 /// use nos_services::memory::MemoryStorage;
 ///
-/// # async fn exemple<S: MemoryStorage>(s: &S) -> Result<(), nos_services::errors::ServiceError> {
+/// # async fn example<S: MemoryStorage>(s: &S) -> Result<(), nos_services::errors::ServiceError> {
 /// let loading = s.do_load().await?;
 /// println!("{}", loading.memory.instances().len());
 /// # Ok(()) }

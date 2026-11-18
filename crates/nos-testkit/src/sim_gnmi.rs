@@ -20,7 +20,7 @@
 //!     GnmiControlClient, ConfigGnmiSimulator, FixtureTls, OptionsFixtureTls,
 //!     GnmiControlParameters, GnmiSimulator, TlsControlVerification,
 //! };
-//! # async fn exemple() -> Result<(), nos_testkit::sim_gnmi::TestkitError> {
+//! # async fn example() -> Result<(), nos_testkit::sim_gnmi::TestkitError> {
 //! let fixture = FixtureTls::generate(&OptionsFixtureTls::by_default())?;
 //! let config = ConfigGnmiSimulator::new_value("eos-sim-1", fixture.identity_server());
 //! let sim = GnmiSimulator::start(config).await?;

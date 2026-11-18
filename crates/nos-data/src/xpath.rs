@@ -301,7 +301,7 @@ impl XPathValue {
     ///
     /// ```no_run
     /// use nos_data::xpath::{XPathContext, XPathValue};
-    /// # fn exemple(c: &XPathContext<'_>) -> Result<(), nos_data::errors::XPathError> {
+    /// # fn example(c: &XPathContext<'_>) -> Result<(), nos_data::errors::XPathError> {
     /// assert_eq!(XPathValue::Count(2.0).as_chain(c)?, "2");
     /// assert_eq!(XPathValue::Boolean(true).as_chain(c)?, "true");
     /// # Ok(()) }
@@ -331,7 +331,7 @@ impl XPathValue {
     ///
     /// ```no_run
     /// use nos_data::xpath::{XPathContext, XPathValue};
-    /// # fn exemple(c: &XPathContext<'_>) -> Result<(), nos_data::errors::XPathError> {
+    /// # fn example(c: &XPathContext<'_>) -> Result<(), nos_data::errors::XPathError> {
     /// assert_eq!(XPathValue::Chain(" 12 ".to_owned()).in_count(c)?, 12.0);
     /// assert!(XPathValue::Chain("abc".to_owned()).in_count(c)?.is_nan());
     /// # Ok(()) }
@@ -378,7 +378,7 @@ impl XPathValue {
 /// use nos_data::errors::XPathError;
 /// use nos_data::xpath::{XPathContext, XPathFunction, XPathValue};
 ///
-/// /// Rend always `true`.
+/// /// Returns always `true`.
 /// #[derive(Debug)]
 /// struct Always;
 ///
@@ -397,7 +397,7 @@ pub trait XPathFunction: fmt::Debug + Send + Sync {
     ///
     /// ```no_run
     /// use nos_data::xpath::{XPathContext, XPathFunction, XPathValue};
-    /// # fn exemple(f: &dyn XPathFunction, c: &XPathContext<'_>) {
+    /// # fn example(f: &dyn XPathFunction, c: &XPathContext<'_>) {
     /// let _r = f.call(c, &[XPathValue::Count(1.0)]);
     /// # }
     /// ```
@@ -412,7 +412,7 @@ pub trait XPathFunction: fmt::Debug + Send + Sync {
 ///
 /// ```no_run
 /// use nos_data::xpath::{Expression, Prefixes};
-/// # fn exemple() -> Result<(), nos_data::errors::XPathError> {
+/// # fn example() -> Result<(), nos_data::errors::XPathError> {
 /// let e = Expression::parse("../mtu > 1000", &Prefixes::new())?;
 /// assert_eq!(e.text(), "../mtu > 1000");
 /// # Ok(()) }
@@ -1141,11 +1141,11 @@ impl Expression {
     ///
     /// ```no_run
     /// use nos_data::xpath::{Expression, Prefixes};
-    /// # fn exemple() -> Result<(), nos_data::errors::XPathError> {
+    /// # fn example() -> Result<(), nos_data::errors::XPathError> {
     /// let p = Prefixes::new().with("ex", "ex-reseau");
     /// let e = Expression::parse("count(/ex:reseau/interface) > 0", &p)?;
     /// assert_eq!(e.text(), "count(/ex:reseau/interface) > 0");
-    /// assert!(Expression::parse("autre:x", &p).is_err()); // préfixe unknown
+    /// assert!(Expression::parse("autre:x", &p).is_err()); // unknown prefix
     /// # Ok(()) }
     /// ```
     pub fn parse(text: &str, prefixes: &Prefixes) -> Result<Expression, XPathError> {
@@ -1157,7 +1157,7 @@ impl Expression {
     ///
     /// ```no_run
     /// use nos_data::xpath::{Expression, XPathLimits, Prefixes};
-    /// # fn exemple() {
+    /// # fn example() {
     /// let l = XPathLimits { text_length: 8, ..XPathLimits::default() };
     /// assert!(Expression::parse_with_limits("a/b/c/d/e/f", &Prefixes::new(), &l).is_err());
     /// # }
@@ -1195,7 +1195,7 @@ impl Expression {
     /// Text of the expression, as received.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_data::xpath::Expression) { let _t: &str = e.text(); }
+    /// # fn example(e: &nos_data::xpath::Expression) { let _t: &str = e.text(); }
     /// ```
     pub fn text(&self) -> &str {
         &self.text
@@ -1204,7 +1204,7 @@ impl Expression {
     /// Prefix table of the expression.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_data::xpath::Expression) { let _p = e.prefixes(); }
+    /// # fn example(e: &nos_data::xpath::Expression) { let _p = e.prefixes(); }
     /// ```
     pub fn prefixes(&self) -> &Prefixes {
         &self.prefixes
@@ -1216,7 +1216,7 @@ impl Expression {
     ///
     /// ```no_run
     /// use nos_data::xpath::{XPathContext, Expression, XPathValue};
-    /// # fn exemple(e: &Expression, c: &XPathContext<'_>) -> Result<(), nos_data::errors::XPathError> {
+    /// # fn example(e: &Expression, c: &XPathContext<'_>) -> Result<(), nos_data::errors::XPathError> {
     /// match e.evaluate(c)? {
     ///     XPathValue::Nodes(n) => println!("{} nœud(s)", n.len()),
     ///     other => println!("{other:?}"),
@@ -1254,7 +1254,7 @@ impl Expression {
     /// Evaluates then converts by `boolean()`: this is the result of a `must` or a `when`.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_data::xpath::Expression, c: &nos_data::xpath::XPathContext<'_>) {
+    /// # fn example(e: &nos_data::xpath::Expression, c: &nos_data::xpath::XPathContext<'_>) {
     /// let _vrai: Result<bool, _> = e.evaluate_boolean(c);
     /// # }
     /// ```
@@ -1266,7 +1266,7 @@ impl Expression {
     /// result is not a node set.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_data::xpath::Expression, c: &nos_data::xpath::XPathContext<'_>) {
+    /// # fn example(e: &nos_data::xpath::Expression, c: &nos_data::xpath::XPathContext<'_>) {
     /// let _noeuds: Result<Vec<nos_data::path::DataPath>, _> = e.evaluate_nodes(c);
     /// # }
     /// ```
@@ -1284,7 +1284,7 @@ impl Expression {
 /// ```no_run
 /// use nos_data::path::DataPath;
 /// use nos_data::xpath::{XPathContext, XPathValue};
-/// # fn exemple(a: &nos_data::tree::DataTree) {
+/// # fn example(a: &nos_data::tree::DataTree) {
 /// let c = XPathContext::new(a, &DataPath::root())
 ///     .with_variable("seuil", XPathValue::Count(10.0));
 /// assert!(c.variable("seuil").is_some());
@@ -1312,7 +1312,7 @@ impl<'a> XPathContext<'a> {
     /// ```no_run
     /// use nos_data::path::DataPath;
     /// use nos_data::xpath::XPathContext;
-    /// # fn exemple(a: &nos_data::tree::DataTree) {
+    /// # fn example(a: &nos_data::tree::DataTree) {
     /// let c = XPathContext::new(a, &DataPath::root());
     /// assert!(c.context_node().is_root());
     /// # }
@@ -1337,7 +1337,7 @@ impl<'a> XPathContext<'a> {
     ///
     /// ```no_run
     /// use nos_data::xpath::XPathValue;
-    /// # fn exemple(c: nos_data::xpath::XPathContext<'_>) {
+    /// # fn example(c: nos_data::xpath::XPathContext<'_>) {
     /// let c = c.with_variable("nom", XPathValue::Chain("eth0".to_owned()));
     /// assert!(c.variable("nom").is_some());
     /// # }
@@ -1351,7 +1351,7 @@ impl<'a> XPathContext<'a> {
     ///
     /// ```no_run
     /// use nos_data::xpath::XPathLimits;
-    /// # fn exemple(c: nos_data::xpath::XPathContext<'_>) {
+    /// # fn example(c: nos_data::xpath::XPathContext<'_>) {
     /// let c = c.with_limits(XPathLimits { steps: 1000, ..XPathLimits::default() });
     /// assert_eq!(c.limits().steps, 1000);
     /// # }
@@ -1367,7 +1367,7 @@ impl<'a> XPathContext<'a> {
     /// ```no_run
     /// use std::sync::Arc;
     /// use nos_data::xpath::XPathFunction;
-    /// # fn exemple(c: nos_data::xpath::XPathContext<'_>, f: Arc<dyn XPathFunction>) {
+    /// # fn example(c: nos_data::xpath::XPathContext<'_>, f: Arc<dyn XPathFunction>) {
     /// let c = c.with_function("compare", f);
     /// assert!(c.function("compare").is_some());
     /// # }
@@ -1390,7 +1390,7 @@ impl<'a> XPathContext<'a> {
     ///
     /// ```no_run
     /// use nos_data::path::DataPath;
-    /// # fn exemple(c: nos_data::xpath::XPathContext<'_>, bogus: Vec<DataPath>) {
+    /// # fn example(c: nos_data::xpath::XPathContext<'_>, bogus: Vec<DataPath>) {
     /// let c = c.with_masked_nodes(bogus);
     /// assert!(c.masked_nodes().len() <= 1_000_000);
     /// # }
@@ -1408,7 +1408,7 @@ impl<'a> XPathContext<'a> {
     ///
     /// ```no_run
     /// use nos_data::path::DataPath;
-    /// # fn exemple(c: nos_data::xpath::XPathContext<'_>, node: DataPath) {
+    /// # fn example(c: nos_data::xpath::XPathContext<'_>, node: DataPath) {
     /// let c = c.with_dummy_nodes(vec![node]);
     /// assert_eq!(c.dummy_nodes().len(), 1);
     /// # }
@@ -1421,7 +1421,7 @@ impl<'a> XPathContext<'a> {
     /// The masked paths.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _m = c.masked_nodes(); }
+    /// # fn example(c: &nos_data::xpath::XPathContext<'_>) { let _m = c.masked_nodes(); }
     /// ```
     pub fn masked_nodes(&self) -> &[DataPath] {
         &self.masks
@@ -1430,7 +1430,7 @@ impl<'a> XPathContext<'a> {
     /// The paths replaced by a dummy node.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _f = c.dummy_nodes(); }
+    /// # fn example(c: &nos_data::xpath::XPathContext<'_>) { let _f = c.dummy_nodes(); }
     /// ```
     pub fn dummy_nodes(&self) -> &[DataPath] {
         &self.dummies
@@ -1439,7 +1439,7 @@ impl<'a> XPathContext<'a> {
     /// The accessible tree.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _a = c.tree(); }
+    /// # fn example(c: &nos_data::xpath::XPathContext<'_>) { let _a = c.tree(); }
     /// ```
     pub fn tree(&self) -> &'a DataTree {
         self.tree
@@ -1448,7 +1448,7 @@ impl<'a> XPathContext<'a> {
     /// The context node (also the value of `current()`).
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _n = c.context_node(); }
+    /// # fn example(c: &nos_data::xpath::XPathContext<'_>) { let _n = c.context_node(); }
     /// ```
     pub fn context_node(&self) -> &DataPath {
         &self.node
@@ -1457,7 +1457,7 @@ impl<'a> XPathContext<'a> {
     /// The limits in force.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { let _l = c.limits(); }
+    /// # fn example(c: &nos_data::xpath::XPathContext<'_>) { let _l = c.limits(); }
     /// ```
     pub fn limits(&self) -> &XPathLimits {
         &self.limits
@@ -1466,7 +1466,7 @@ impl<'a> XPathContext<'a> {
     /// Value of the variable `$name`, if it is defined.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { assert!(c.variable("absente").is_none()); }
+    /// # fn example(c: &nos_data::xpath::XPathContext<'_>) { assert!(c.variable("absente").is_none()); }
     /// ```
     pub fn variable(&self, name: &str) -> Option<&XPathValue> {
         self.variables.get(name)
@@ -1475,7 +1475,7 @@ impl<'a> XPathContext<'a> {
     /// Added function of this name, if it exists.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_data::xpath::XPathContext<'_>) { assert!(c.function("absente").is_none()); }
+    /// # fn example(c: &nos_data::xpath::XPathContext<'_>) { assert!(c.function("absente").is_none()); }
     /// ```
     pub fn function(&self, name: &str) -> Option<&Arc<dyn XPathFunction>> {
         self.functions.get(name)

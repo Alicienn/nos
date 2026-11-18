@@ -326,13 +326,13 @@ fn gcl_declaration_size_and_complexity_limits() {
 fn gcl_regex_lines_parser_extracts_named_groups_into_list_entries() {
     // exigence: NSO-DEVICE-ARBRE-09
     let (a, b) = (format!("eth{}", rnd()), format!("eth{}", rnd()));
-    let (da, db) = (format!("d{}", rnd()), format!("d{}", rnd()));
+    let (dev_a, db) = (format!("d{}", rnd()), format!("d{}", rnd()));
     let text = format!(
-        "interface {a} mtu 1500 description {da}\ninterface {b} mtu 9000 description {db}\n"
+        "interface {a} mtu 1500 description {dev_a}\ninterface {b} mtu 9000 description {db}\n"
     );
     let got = base().parse_show(IFACES, &text, &schema()).expected();
     let mut expected = new_tree();
-    add_iface(&mut expected, &a, &da, 1500);
+    add_iface(&mut expected, &a, &dev_a, 1500);
     add_iface(&mut expected, &b, &db, 9000);
     assert!(same(&got, &expected));
 

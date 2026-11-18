@@ -206,7 +206,7 @@ fn revision_valid(revision: &str) -> bool {
     let Some(annee) = elements.next() else {
         return false;
     };
-    let Some(mois) = elements.next() else {
+    let Some(month) = elements.next() else {
         return false;
     };
     let Some(day) = elements.next() else {
@@ -214,12 +214,12 @@ fn revision_valid(revision: &str) -> bool {
     };
     elements.next().is_none()
         && annee.len() == 4
-        && mois.len() == 2
+        && month.len() == 2
         && day.len() == 2
         && annee.bytes().all(|c| c.is_ascii_digit())
-        && mois.bytes().all(|c| c.is_ascii_digit())
+        && month.bytes().all(|c| c.is_ascii_digit())
         && day.bytes().all(|c| c.is_ascii_digit())
-        && (1..=12).contains(&mois.parse::<u8>().unwrap_or(0))
+        && (1..=12).contains(&month.parse::<u8>().unwrap_or(0))
         && (1..=31).contains(&day.parse::<u8>().unwrap_or(0))
 }
 
@@ -299,10 +299,10 @@ async fn wait_stop() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut terminaison) = signal(SignalKind::terminate()) {
+        if let Ok(mut termination) = signal(SignalKind::terminate()) {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
-                _ = terminaison.recv() => {}
+                _ = termination.recv() => {}
             }
             return;
         }

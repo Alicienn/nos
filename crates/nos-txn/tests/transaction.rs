@@ -1555,7 +1555,7 @@ struct _Issue {
 }
 
 async fn _execute_default(ids: Credentials, n: usize, choice: usize, k: usize) -> _Issue {
-    let (outages, irrecuperable, silent) = _failures_of(choice);
+    let (outages, unrecoverable, silent) = _failures_of(choice);
     let names: Vec<String> = (1..=n).map(|i| format!("r{i}")).collect();
     let targeted = names.get(k % n).cloned().unwrap_or_default();
     let specs: Vec<Spec> = names
@@ -1570,7 +1570,7 @@ async fn _execute_default(ids: Credentials, n: usize, choice: usize, k: usize) -
         })
         .collect();
     let bench = Bench::create(ids, specs).await;
-    if irrecuperable {
+    if unrecoverable {
         bench._limit_connections(&targeted, 1);
     }
     let requested: Vec<(&str, NodeXml)> = names
@@ -2436,7 +2436,7 @@ async fn txn_reread_different_restored() {
         TxnError::VerificationFailed { device, .. } => assert_eq!(device.as_str(), "r2"),
         other => panic!("VerificationEchouee expected, got {other:?}"),
     }
-    // `VerificationFailed` is classified « modified » since J1 (erreurs.rs, test application.rs);
+    // `VerificationFailed` is classified 'modified' since J1 (erreurs.rs, test application.rs);
     // the return to the copy is read in the end markers and the state of the simulators below.
     assert_eq!(e.effect_on_device(), EffectOnDevice::Modified);
     assert_all_to_copy(bench, &["r1", "r2"]);
@@ -2943,9 +2943,9 @@ async fn txn_errors_without_secret() {
         ids.user.clone(),
     ];
     let verify = |text: &str, what: &str| {
-        for interdit in &forbidden {
+        for forbidden in &forbidden {
             assert!(
-                !text.contains(interdit.as_str()),
+                !text.contains(forbidden.as_str()),
                 "{what} contains a config value or secret: {text}"
             );
         }

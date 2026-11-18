@@ -1118,7 +1118,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn commande_application_refusee_n_ecrit_pas_appliqué() {
+    async fn refused_apply_command_does_not_write_applied() {
         // exigence: BRIEF-SIG-1
         let folder = Folder::new().unwrap();
         let f = path_text(&folder.write("v1.xml", DATA_V1).unwrap());
@@ -1946,8 +1946,8 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, expected);
         assert_eq!(errors, "");
-        let (_, synonyme, _) = launch(&["device", "list"], &engine).await;
-        assert_eq!(synonyme, expected);
+        let (_, synonym, _) = launch(&["device", "list"], &engine).await;
+        assert_eq!(synonym, expected);
         let (_, avec_globales, _) = launch(&["--data", "d", "devices"], &engine).await;
         assert_eq!(avec_globales, expected);
         // `remove`: one line, the engine's commit number.

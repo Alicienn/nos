@@ -377,12 +377,12 @@ mod tests {
             }
         }
         let mut seen_items = HashSet::new();
-        for (seq, accepter, comment) in &s.rules {
+        for (seq, accept, comment) in &s.rules {
             if !seen_items.insert(*seq) {
                 continue;
             }
             let c = r.join(ek(TD, "regle", &[("seq", &seq.to_string())]));
-            let action = if *accepter { "accepter" } else { "refuser" };
+            let action = if *accept { "accepter" } else { "refuser" };
             set(
                 &mut a,
                 &son(&c, "action"),
@@ -534,9 +534,9 @@ mod tests {
             }
             children.push(node(c, None, operation(i.op), None, sub));
         }
-        for (seq, (op, pos, reference, accepter)) in &s.rules {
+        for (seq, (op, pos, reference, accept)) in &s.rules {
             let c = r.join(ek(TD, "regle", &[("seq", &seq.to_string())]));
-            let action = if *accepter { "accepter" } else { "refuser" };
+            let action = if *accept { "accepter" } else { "refuser" };
             let sub = vec![
                 leaf(&c, "seq", DataValue::Uint32(*seq)),
                 leaf(&c, "action", DataValue::Enumeration(action.to_owned())),
@@ -569,8 +569,8 @@ mod tests {
             any::<usize>(),
             any::<u8>(),
         )
-            .prop_map(|(quel, kind, p, q, byte)| {
-                let name = if quel == 0 {
+            .prop_map(|(which, kind, p, q, byte)| {
+                let name = if which == 0 {
                     "complet-compact.xml"
                 } else {
                     "edition.xml"

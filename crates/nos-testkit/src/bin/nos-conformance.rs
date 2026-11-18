@@ -159,7 +159,7 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
         target
             .split_once(':')
             .ok_or_else(|| TestkitError::Configuration {
-                reason: "--target expects nature:nom".into(),
+                reason: "--target expects nature:name".into(),
             })?;
     let nature = match text_nature {
         "simulateur" => TargetNature::TestkitSimulator,

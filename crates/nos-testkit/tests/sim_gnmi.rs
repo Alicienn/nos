@@ -450,14 +450,14 @@ mod tests {
 
     /// Reads notifications until the first event that is not one.
     async fn initial_state(flow: &mut SubscriptionFlow) -> (Vec<ControlNotification>, Occurrence) {
-        let mut notifs = Vec::new();
+        let mut notifications = Vec::new();
         for _ in 0..64 {
             match event_item(flow, 5000).await {
-                Occurrence::Notification(n) => notifs.push(n),
-                other => return (notifs, other),
+                Occurrence::Notification(n) => notifications.push(n),
+                other => return (notifications, other),
             }
         }
-        (notifs, Occurrence::Timeout)
+        (notifications, Occurrence::Timeout)
     }
 
     /// Opens a stream and reads its first event; an error at opening counts as such.
@@ -1059,12 +1059,12 @@ mod tests {
         assert_eq!(fe, expected_state);
 
         // `Operational` is confused with `State` (documented in the contract).
-        let oper = b
+        let operation = b
             .client
             .read(&get_type(entry, ControlDataType::Operational))
             .await
             .unwrap();
-        assert_eq!(leaves_get(&oper), expected_state);
+        assert_eq!(leaves_get(&operation), expected_state);
 
         // Without type: everything, that is to say the union of the two.
         let everything = b.client.read(&get(&[entry])).await.unwrap();
@@ -2528,18 +2528,22 @@ mod tests {
         );
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
         assert_eq!(flow.mode(), SubscriptionMode::Once);
-        let (notifs, end) = initial_state(&mut flow).await;
+        let (notifications, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
         // One notification per subscription, with the prefix of the request.
-        assert_eq!(notifs.len(), 2);
-        assert!(notifs.iter().all(|n| n.path_prefix == Some(prefix_oc())));
-        assert!(notifs.iter().all(|n| n.timestamp_ns == T0));
+        assert_eq!(notifications.len(), 2);
+        assert!(
+            notifications
+                .iter()
+                .all(|n| n.path_prefix == Some(prefix_oc()))
+        );
+        assert!(notifications.iter().all(|n| n.timestamp_ns == T0));
         assert_eq!(
-            leaves(&notifs[0]),
+            leaves(&notifications[0]),
             BTreeMap::from([("/system/config/hostname".to_string(), json!("sim-1"))])
         );
         // One update per leaf under the path (not one blob per subtree).
-        let n1 = &notifs[1];
+        let n1 = &notifications[1];
         assert_eq!(n1.updates.len(), 4);
         for u in &n1.updates {
             let v = u.value.to_json().unwrap();
@@ -2582,11 +2586,11 @@ mod tests {
             Occurrence::Timeout
         ));
         flow.query().await.unwrap();
-        let (notifs, end) = initial_state(&mut flow).await;
+        let (notifications, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
-        assert_eq!(notifs.len(), 1);
+        assert_eq!(notifications.len(), 1);
         assert_eq!(
-            leaves(&notifs[0]).get("/system/config/hostname"),
+            leaves(&notifications[0]).get("/system/config/hostname"),
             Some(&json!("sim-1"))
         );
         // The stream stays open; an out-of-band change is read at the next `Poll`.
@@ -2598,10 +2602,10 @@ mod tests {
             .write_out_of_band(&cur_path("system/config/hostname"), json!("sim-2"))
             .unwrap();
         flow.query().await.unwrap();
-        let (notifs, end) = initial_state(&mut flow).await;
+        let (notifications, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
         assert_eq!(
-            leaves(&notifs[0]).get("/system/config/hostname"),
+            leaves(&notifications[0]).get("/system/config/hostname"),
             Some(&json!("sim-2"))
         );
         // Each message (list, two `Poll`) is an entry in the log.
@@ -2630,10 +2634,10 @@ mod tests {
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
         assert_eq!(flow.mode(), SubscriptionMode::Stream);
         // Current state, then `sync_response`, then regular samples.
-        let (notifs, end) = initial_state(&mut flow).await;
+        let (notifications, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
-        assert_eq!(notifs.len(), 1);
-        assert_eq!(leaves(&notifs[0]).get(key), Some(&json!("UP")));
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(leaves(&notifications[0]).get(key), Some(&json!("UP")));
         for _ in 0..3 {
             match event_item(&mut flow, 5000).await {
                 Occurrence::Notification(n) => assert_eq!(leaves(&n).get(key), Some(&json!("UP"))),
@@ -2691,9 +2695,9 @@ mod tests {
             ],
         );
         let mut flow = b.client.subscribe_to(&request).await.unwrap();
-        let (notifs, end) = initial_state(&mut flow).await;
+        let (notifications, end) = initial_state(&mut flow).await;
         assert!(matches!(end, Occurrence::Sync), "{end:?}");
-        assert_eq!(notifs.len(), 2);
+        assert_eq!(notifications.len(), 2);
         let c0 = "/interfaces/interface[name=eth0]/config";
         let c1 = "/interfaces/interface[name=eth1]/config";
 

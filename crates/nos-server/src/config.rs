@@ -14,7 +14,7 @@ use nos_north::commands::{GlobalOptionsJ2, separate_globals_j2};
 pub struct ConfigurationJ4 {
     /// Historical configuration of the store and transactions.
     pub base: Configuration,
-    /// Section RESTCONF et JSON-RPC HTTPS.
+    /// Section for RESTCONF and JSON-RPC over HTTPS.
     pub restconf: Option<RestconfJ4>,
     /// Section NETCONF SSH.
     pub netconf: Option<SshJ4>,
@@ -1977,7 +1977,7 @@ mod tests {
 
     // exigence: NSO-PYAPI-DELAI-01
     #[test]
-    fn compat_deserialise_les_defauts_documentes_et_refuse_les_clés_inconnues() {
+    fn compat_deserializes_documented_defaults_and_rejects_unknown_keys() {
         let document: CompatYaml = yaml_serde::from_str(
             "package_paths: [/tmp/paquets]\nstate_directory: /tmp/etat\nemulated_ncs_version: '6.1.21'\n",
         ).expect("valid minimal compat");

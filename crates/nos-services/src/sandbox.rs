@@ -52,7 +52,7 @@ impl SchemasProvider for SandboxSchemas {
 /// Result of a sandbox run.
 ///
 /// ```no_run
-/// # fn exemple(r: &nos_services::sandbox::SandboxResult) {
+/// # fn example(r: &nos_services::sandbox::SandboxResult) {
 /// println!("{}", r.plan.is_empty());
 /// # }
 /// ```
@@ -130,7 +130,7 @@ impl Sandbox {
     /// is not modified in case of error.
     ///
     /// ```no_run
-    /// # fn exemple(b: &mut nos_services::sandbox::Sandbox, s: std::sync::Arc<nos_yang::context::YangContext>, c: nos_data::tree::DataTree) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(b: &mut nos_services::sandbox::Sandbox, s: std::sync::Arc<nos_yang::context::YangContext>, c: nos_data::tree::DataTree) -> Result<(), nos_services::errors::ServiceError> {
     /// b.add_device("r1", "nokia-sros", s, c)?;
     /// # Ok(()) }
     /// ```
@@ -173,7 +173,7 @@ impl Sandbox {
     /// `InstanceUnknown`; a deletion remains possible as long as the instance is in memory.
     ///
     /// ```no_run
-    /// # fn exemple(b: &mut nos_services::sandbox::Sandbox, d: nos_data::tree::DataTree) {
+    /// # fn example(b: &mut nos_services::sandbox::Sandbox, d: nos_data::tree::DataTree) {
     /// b.load_data(d);
     /// # }
     /// ```
@@ -200,7 +200,7 @@ impl Sandbox {
     /// then `Data(Validation(..))`.
     ///
     /// ```no_run
-    /// # fn exemple(b: &mut nos_services::sandbox::Sandbox, ops: &[nos_services::cycle::OperationService]) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(b: &mut nos_services::sandbox::Sandbox, ops: &[nos_services::cycle::OperationService]) -> Result<(), nos_services::errors::ServiceError> {
     /// let outcome = b.execute(ops)?;
     /// println!("{:?}", outcome.plan.touched_devices());
     /// # Ok(()) }
@@ -259,7 +259,7 @@ impl Sandbox {
     /// Current config of a device.
     ///
     /// ```no_run
-    /// # fn exemple(b: &nos_services::sandbox::Sandbox) {
+    /// # fn example(b: &nos_services::sandbox::Sandbox) {
     /// let _c = b.config("r1");
     /// # }
     /// ```
@@ -270,7 +270,7 @@ impl Sandbox {
     /// Current service memory. Function written.
     ///
     /// ```
-    /// # fn exemple(b: &nos_services::sandbox::Sandbox) {
+    /// # fn example(b: &nos_services::sandbox::Sandbox) {
     /// let _m = b.memory();
     /// # }
     /// ```

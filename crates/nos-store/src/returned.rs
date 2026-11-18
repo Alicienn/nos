@@ -19,7 +19,7 @@
 //! ```no_run
 //! use nos_store::engine::{Store, CommitNumber};
 //! use nos_store::returned::ReturnScope;
-//! # fn exemple(store: &Store, schemas: &dyn nos_store::format::SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+//! # fn example(store: &Store, schemas: &dyn nos_store::format::SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
 //! let preparation = store.prepare_return(CommitNumber(3), &ReturnScope::All, schemas)?;
 //! for r in &preparation.devices {
 //!     println!("{} : {} changements", r.device, r.difference.changes().len());
@@ -46,7 +46,7 @@ use crate::history_log::LogFilter;
 /// ```
 /// use nos_store::engine::DeviceId;
 /// use nos_store::returned::ReturnScope;
-/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let _tout = ReturnScope::All;
 /// let _deux = ReturnScope::Devices(vec![DeviceId::new("r1")?, DeviceId::new("r2")?]);
 /// # Ok(()) }
@@ -83,7 +83,7 @@ pub enum IgnoreReason {
 ///
 /// ```no_run
 /// # use nos_store::returned::IgnoredDevice;
-/// # fn exemple(i: &IgnoredDevice) { println!("{} ignoré : {:?}", i.device, i.reason); }
+/// # fn example(i: &IgnoredDevice) { println!("{} ignoré : {:?}", i.device, i.reason); }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnoredDevice {
@@ -97,8 +97,8 @@ pub struct IgnoredDevice {
 ///
 /// ```no_run
 /// # use nos_store::returned::DeviceRollback;
-/// # fn exemple(r: &DeviceRollback) {
-/// println!("{} (version {}) : {} changements", r.device, r.current_version, r.difference.changes().len());
+/// # fn example(r: &DeviceRollback) {
+/// println!("{} (version {}) : {} changes", r.device, r.current_version, r.difference.changes().len());
 /// # }
 /// ```
 #[derive(Debug, Clone)]
@@ -130,7 +130,7 @@ pub struct DeviceRollback {
 ///
 /// ```no_run
 /// # use nos_store::returned::ReturnTarget;
-/// # fn exemple(c: &ReturnTarget) { println!("{} sur la base {} ({} nœuds)", c.device, c.base, c.target.size()); }
+/// # fn example(c: &ReturnTarget) { println!("{} on the base {} ({} nodes)", c.device, c.base, c.target.size()); }
 /// ```
 #[derive(Debug, Clone)]
 pub struct ReturnTarget {
@@ -146,8 +146,8 @@ pub struct ReturnTarget {
 ///
 /// ```no_run
 /// # use nos_store::returned::PrepareReturn;
-/// # fn exemple(p: &PrepareReturn) {
-/// println!("retour vers {} : {} équipements, {} ignorés", p.commit_target, p.devices.len(), p.ignored_fields.len());
+/// # fn example(p: &PrepareReturn) {
+/// println!("return to {} : {} devices, {} ignored", p.commit_target, p.devices.len(), p.ignored_fields.len());
 /// # }
 /// ```
 #[derive(Debug, Clone)]
@@ -166,7 +166,7 @@ impl PrepareReturn {
     ///
     /// ```no_run
     /// # use nos_store::returned::PrepareReturn;
-    /// # fn exemple(p: &PrepareReturn) { if p.is_empty() { println!("rien à faire"); } }
+    /// # fn example(p: &PrepareReturn) { if p.is_empty() { println!("nothing to do"); } }
     /// ```
     pub fn is_empty(&self) -> bool {
         self.devices.iter().all(|e| e.difference.is_empty())
@@ -177,7 +177,7 @@ impl PrepareReturn {
     ///
     /// M4 calls this function **under the device locks, just before the
     /// commit**: a check made earlier could be stale. `target` =
-    /// `appliquer(config trouvée, difference)` ; si current version n'a step bougé, c'est `RetourEquipement::cible`.
+    /// `appliquer(config trouvée, difference)` ; if the current version did not move the step, it is `RetourEquipement::cible`.
     ///
     /// For each device of `devices` (sorted order), the first conflict stops the check.
     /// Rule: if the version of the config has not changed since `current_version`, it is fine.
@@ -206,7 +206,7 @@ impl PrepareReturn {
     /// # use nos_store::format::SchemasProvider;
     /// # use nos_store::engine::Store;
     /// # use nos_store::returned::PrepareReturn;
-    /// # fn exemple(p: &PrepareReturn, store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(p: &PrepareReturn, store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// let targets = p.verify_freshness(store, schemas)?;
     /// # let _ = targets;
     /// # Ok(()) }
@@ -279,7 +279,7 @@ impl PrepareReturn {
 /// ```no_run
 /// use nos_store::engine::CommitNumber;
 /// use nos_store::returned::return_message;
-/// assert_eq!(return_message(CommitNumber(1)), "retour vers la version 1");
+/// assert_eq!(return_message(CommitNumber(1)), "return to version 1");
 /// ```
 pub fn return_message(target: CommitNumber) -> String {
     format!("revert to version {target}")
@@ -319,7 +319,7 @@ impl Snapshot<'_> {
     /// # use nos_store::format::SchemasProvider;
     /// # use nos_store::engine::{Snapshot, CommitNumber};
     /// # use nos_store::returned::ReturnScope;
-    /// # fn exemple(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// let p = view.prepare_return(CommitNumber(1), &ReturnScope::All, schemas)?;
     /// # let _ = p;
     /// # Ok(()) }
@@ -457,7 +457,7 @@ impl Store {
     /// # use nos_store::format::SchemasProvider;
     /// # use nos_store::engine::{Store, CommitNumber};
     /// # use nos_store::returned::ReturnScope;
-    /// # fn exemple(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// let p = store.prepare_return(CommitNumber(1), &ReturnScope::All, schemas)?;
     /// # let _ = p;
     /// # Ok(()) }

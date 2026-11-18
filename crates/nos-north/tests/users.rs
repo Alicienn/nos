@@ -861,7 +861,7 @@ mod tests {
         let fingerprint = base.fingerprint("alice").unwrap();
         let salt = fingerprint.split('$').nth(4).unwrap().to_owned();
         let display = format!("{base:?} {base:#?}");
-        for interdit in [
+        for forbidden in [
             m.as_str(),
             fingerprint.as_str(),
             salt.as_str(),
@@ -870,8 +870,8 @@ mod tests {
             "ssh-ed25519",
         ] {
             assert!(
-                !display.contains(interdit),
-                "Database debug contains {interdit}"
+                !display.contains(forbidden),
+                "Database debug contains {forbidden}"
             );
         }
         let auth = LocalAuthenticator::new(
@@ -885,10 +885,10 @@ mod tests {
                 .is_ok()
         );
         let display = format!("{auth:?} {auth:#?}");
-        for interdit in [m.as_str(), fingerprint.as_str(), "$argon2", "alice"] {
+        for forbidden in [m.as_str(), fingerprint.as_str(), "$argon2", "alice"] {
             assert!(
-                !display.contains(interdit),
-                "Authenticator debug contains {interdit}"
+                !display.contains(forbidden),
+                "Authenticator debug contains {forbidden}"
             );
         }
     }

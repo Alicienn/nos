@@ -588,12 +588,12 @@ impl Migration {
         let mut changes = Vec::new();
         let mut problems = Vec::new();
         let mut removals = 0_u64;
-        let mut presents = 0_u64;
+        let mut present = 0_u64;
         let mut cache = CacheSchema::default();
         for id in &ids {
             match store.read_config(id, &old) {
                 Ok(Some(c)) => {
-                    presents += 1;
+                    present += 1;
                     let (_, count, ps) = convert(&c.tree, &new, &plan.renames, id, &mut cache)?;
                     removals = removals.saturating_add(count);
                     problems.extend(ps);
@@ -647,7 +647,7 @@ impl Migration {
             compatible: problems.is_empty(),
             changes,
             problems,
-            affected_devices: presents,
+            affected_devices: present,
             removed_nodes: removals,
         };
         Ok(Self {
@@ -895,8 +895,8 @@ impl Migration {
             let mut changes = Vec::new();
             let mut cache = CacheSchema::default();
             let mut inverse_devices = 0_u64;
-            for idtxt in p.ids[start..p.cursor].iter().rev() {
-                let id = DeviceId::new(idtxt)?;
+            for id_text in p.ids[start..p.cursor].iter().rev() {
+                let id = DeviceId::new(id_text)?;
                 let Some(c) = self.store.read_config(&id, &self.new)? else {
                     continue;
                 };

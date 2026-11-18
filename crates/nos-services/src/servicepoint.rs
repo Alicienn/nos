@@ -74,7 +74,7 @@ pub trait ServiceCallback: Send + Sync {
 /// use std::sync::Arc;
 /// use nos_services::servicepoint::Implementation;
 ///
-/// # fn exemple(t: Arc<nos_services::template::Template>) {
+/// # fn example(t: Arc<nos_services::template::Template>) {
 /// let i = Implementation::OnlyTemplate(t);
 /// assert!(matches!(i, Implementation::OnlyTemplate(_)));
 /// # }
@@ -146,7 +146,7 @@ impl ServicePointRegistry {
     ///
     /// ```no_run
     /// # use nos_services::servicepoint::*;
-    /// # fn exemple(r: &ServicePointRegistry, i: Implementation) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(r: &ServicePointRegistry, i: Implementation) -> Result<(), nos_services::errors::ServiceError> {
     /// r.record("vpn-p1", i)?;
     /// # Ok(()) }
     /// ```
@@ -173,7 +173,7 @@ impl ServicePointRegistry {
     /// The implementation of a point. Error: `UnknownServicePoint`.
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(r: &nos_services::servicepoint::ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
     /// let _i = r.obtain("vpn-p1")?;
     /// # Ok(()) }
     /// ```
@@ -191,7 +191,7 @@ impl ServicePointRegistry {
     /// The registered points, sorted.
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry) {
+    /// # fn example(r: &nos_services::servicepoint::ServicePointRegistry) {
     /// let _p = r.points();
     /// # }
     /// ```
@@ -210,7 +210,7 @@ impl ServicePointRegistry {
     /// `ServicePointAlreadyRecorded`. Nothing is registered in case of error.
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry, t: nos_services::template::Template) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(r: &nos_services::servicepoint::ServicePointRegistry, t: nos_services::template::Template) -> Result<(), nos_services::errors::ServiceError> {
     /// let point = r.record_template(t)?;
     /// println!("{point}");
     /// # Ok(()) }
@@ -261,7 +261,7 @@ impl ServicePointRegistry {
     /// ```no_run
     /// # use std::sync::Arc;
     /// # use nos_services::servicepoint::*;
-    /// # fn exemple(r: &ServicePointRegistry, callback: Arc<dyn ExternalServiceCallback>) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(r: &ServicePointRegistry, callback: Arc<dyn ExternalServiceCallback>) -> Result<(), nos_services::errors::ServiceError> {
     /// r.record_external_callback("vpn-p1", callback)?;
     /// # Ok(()) }
     /// ```
@@ -307,7 +307,7 @@ impl ServicePointRegistry {
     /// is **not** removed by this method).
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(r: &nos_services::servicepoint::ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
     /// r.remove_external_callback("vpn-p1")?;
     /// # Ok(()) }
     /// ```
@@ -344,7 +344,7 @@ impl ServicePointRegistry {
     /// ```no_run
     /// # use std::sync::Arc;
     /// # use nos_services::servicepoint::*;
-    /// # fn exemple(r: &ServicePointRegistry, callback: Arc<dyn ExternalServiceCallback>) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(r: &ServicePointRegistry, callback: Arc<dyn ExternalServiceCallback>) -> Result<(), nos_services::errors::ServiceError> {
     /// r.replace_external_callback("vpn-p1", callback)?;
     /// # Ok(()) }
     /// ```
@@ -384,7 +384,7 @@ impl ServicePointRegistry {
     /// **J6.** The external callback of a point, if there is one.
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_services::servicepoint::ServicePointRegistry) {
+    /// # fn example(r: &nos_services::servicepoint::ServicePointRegistry) {
     /// let _rappel = r.obtain_external_callback("vpn-p1");
     /// # }
     /// ```
@@ -551,7 +551,7 @@ impl fmt::Debug for TemplateParameters {
 /// ```no_run
 /// use nos_services::servicepoint::ServiceTransactionAccess;
 ///
-/// # async fn exemple(access: &dyn ServiceTransactionAccess) -> Result<(), nos_services::errors::ServiceError> {
+/// # async fn example(access: &dyn ServiceTransactionAccess) -> Result<(), nos_services::errors::ServiceError> {
 /// access.write("/ncs:devices/device{pe0}/config/ex:mtu", "1500").await?;
 /// let _existe = access.exists("/ncs:devices/device{pe0}").await?;
 /// # Ok(()) }
@@ -631,7 +631,7 @@ pub enum OperationModification {
 /// ```no_run
 /// use nos_services::servicepoint::CallbackContext;
 ///
-/// # fn exemple(c: &CallbackContext) {
+/// # fn example(c: &CallbackContext) {
 /// println!("{} {}", c.point, c.service_path);
 /// # }
 /// ```
@@ -673,7 +673,7 @@ impl fmt::Debug for CallbackContext {
 /// ```no_run
 /// use nos_services::servicepoint::ChangeContext;
 ///
-/// # fn exemple(c: &ChangeContext) {
+/// # fn example(c: &ChangeContext) {
 /// println!("{:?} {}", c.operation, c.service_path);
 /// # }
 /// ```
@@ -883,7 +883,7 @@ pub trait ExternalServiceCallback: Send + Sync {
 /// use std::sync::Arc;
 /// use nos_services::servicepoint::{ExternalCallbackAdapter, ExternalServiceCallback};
 ///
-/// # fn exemple(callback: Arc<dyn ExternalServiceCallback>) {
+/// # fn example(callback: Arc<dyn ExternalServiceCallback>) {
 /// let _a = ExternalCallbackAdapter::new("vpn-p1", callback);
 /// # }
 /// ```

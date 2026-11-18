@@ -929,7 +929,7 @@ fn install_capture() -> (Arc<CaptureState>, tracing::subscriber::DefaultGuard) {
 thread_local! {
     /// Write transaction kept open by a callback: as long as it is open, any store write made in this thread
     /// fails immediately (contract M3, `Store::writing`).
-    static BLOQUEUR: RefCell<Option<TransactionWrite<'static>>> = const { RefCell::new(None) };
+    static BLOCKER: RefCell<Option<TransactionWrite<'static>>> = const { RefCell::new(None) };
 }
 
 impl Bench {
@@ -1672,10 +1672,10 @@ async fn application_copy_not_recorded() {
     let a = bench.copy();
     let store = bench.store;
     bench.callback_before_reread(Arc::new(move || {
-        BLOQUEUR.with(|b| *b.borrow_mut() = store.writing().ok());
+        BLOCKER.with(|b| *b.borrow_mut() = store.writing().ok());
     }));
     let e = failure(bench.apply(&plan).await);
-    BLOQUEUR.with(|b| drop(b.borrow_mut().take()));
+    BLOCKER.with(|b| drop(b.borrow_mut().take()));
     assert!(
         matches!(e, TxnError::UnrecordedCopy { .. }),
         "copy not saved: {e:?}"
@@ -1826,7 +1826,7 @@ fn application_for_failure_table() {
 // exigence: RFC6241-7.6-MUST-1
 #[test]
 fn application_cleanup_after_failure_table() {
-    use Cleanup::{Abandon, Unlock as Rendre};
+    use Cleanup::{Abandon, Unlock as ReleaseLock};
     use IdDatastore::{Candidate, Running};
     use PlanStep::*;
     // candidate, lock, validate
@@ -1839,11 +1839,11 @@ fn application_cleanup_after_failure_table() {
         Unlock(Candidate),
     ];
     assert_eq!(cleanup_after_failure(&a, 0), vec![], "the lock failed");
-    assert_eq!(cleanup_after_failure(&a, 1), vec![Rendre(Candidate)]);
+    assert_eq!(cleanup_after_failure(&a, 1), vec![ReleaseLock(Candidate)]);
     for i in 2..5 {
         assert_eq!(
             cleanup_after_failure(&a, i),
-            vec![Abandon, Rendre(Candidate)],
+            vec![Abandon, ReleaseLock(Candidate)],
             "index {i}"
         );
     }
@@ -1856,14 +1856,14 @@ fn application_cleanup_after_failure_table() {
         ValidateCandidate,
         Unlock(Candidate),
     ];
-    assert_eq!(cleanup_after_failure(&b, 1), vec![Rendre(Candidate)]);
+    assert_eq!(cleanup_after_failure(&b, 1), vec![ReleaseLock(Candidate)]);
     assert_eq!(
         cleanup_after_failure(&b, 2),
-        vec![Abandon, Rendre(Candidate)]
+        vec![Abandon, ReleaseLock(Candidate)]
     );
     assert_eq!(
         cleanup_after_failure(&b, 3),
-        vec![Abandon, Rendre(Candidate)]
+        vec![Abandon, ReleaseLock(Candidate)]
     );
     // running, lock: nothing to abort
     let c = [
@@ -1873,8 +1873,8 @@ fn application_cleanup_after_failure_table() {
         Unlock(Running),
     ];
     assert_eq!(cleanup_after_failure(&c, 0), vec![]);
-    assert_eq!(cleanup_after_failure(&c, 1), vec![Rendre(Running)]);
-    assert_eq!(cleanup_after_failure(&c, 2), vec![Rendre(Running)]);
+    assert_eq!(cleanup_after_failure(&c, 1), vec![ReleaseLock(Running)]);
+    assert_eq!(cleanup_after_failure(&c, 2), vec![ReleaseLock(Running)]);
     assert_eq!(cleanup_after_failure(&c, 4), vec![]);
     // running, without lock: nothing to release
     let d = [CheckSync, Edit(Running)];

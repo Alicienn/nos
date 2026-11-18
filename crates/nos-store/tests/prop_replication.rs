@@ -119,10 +119,10 @@ proptest! {
         assert_eq!(source.records().unwrap(), copy.records().unwrap());
         assert_eq!(source.log(&LogFilter::default()).unwrap(), copy.log(&LogFilter::default()).unwrap());
         let flow = SnapshotBuilder::new(Arc::clone(&source), 0).build().unwrap();
-        let restauree = Arc::new(Store::in_memory().unwrap());
-        StateMachine::new_value(Arc::clone(&restauree), schemas()).install_snapshot(flow).unwrap();
-        assert_eq!(restauree.records().unwrap(), source.records().unwrap());
-        assert_eq!(restauree.last_commit().unwrap(), source.last_commit().unwrap());
+        let restored = Arc::new(Store::in_memory().unwrap());
+        StateMachine::new_value(Arc::clone(&restored), schemas()).install_snapshot(flow).unwrap();
+        assert_eq!(restored.records().unwrap(), source.records().unwrap());
+        assert_eq!(restored.last_commit().unwrap(), source.last_commit().unwrap());
     }
 
     // exigence: NSO-HA-REPLICATION-01
@@ -196,14 +196,14 @@ proptest! {
     fn prop_aux_atomique_avec_le_commit(operations in prop::collection::vec((any::<u8>(), any::<bool>()), 1..41)) {
         let store = Store::in_memory().unwrap();
         let mut expected_all = Vec::new();
-        for (i, (byte, reussit)) in operations.iter().enumerate() {
+        for (i, (byte, succeeds)) in operations.iter().enumerate() {
             let key = format!("aux-{i}");
             let operation = Operation {
                 space: "file".into(), key: key.clone(), value: Some(vec![*byte]),
-                expected_version: if *reussit { None } else { Some(999) },
+                expected_version: if *succeeds { None } else { Some(999) },
             };
             let outcome = store.validate_commit_with(commit(vec![]), vec![operation]);
-            if *reussit { prop_assert!(outcome.is_ok()); expected_all.push((key, vec![*byte])); }
+            if *succeeds { prop_assert!(outcome.is_ok()); expected_all.push((key, vec![*byte])); }
             else {
                 let conflict = matches!(outcome, Err(StorageError::WithConflict { .. }));
                 prop_assert!(conflict);

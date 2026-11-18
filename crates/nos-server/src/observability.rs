@@ -287,16 +287,16 @@ pub fn observe_delays_j7(audit_seconds: f64, git_commits: i64) {
 }
 
 /// Updates the number of active subscriptions for a protocol.
-pub fn observe_active_subscriptions(protocole: &str, count: i64) {
-    let protocole = match protocole {
-        "netconf5277" | "netconf8639" | "restconf-sse" => protocole,
+pub fn observe_active_subscriptions(protocol: &str, count: i64) {
+    let protocol = match protocol {
+        "netconf5277" | "netconf8639" | "restconf-sse" => protocol,
         _ => "autre",
     };
     measures_j7()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .subscriptions
-        .insert(protocole.to_owned(), count.max(0));
+        .insert(protocol.to_owned(), count.max(0));
 }
 
 /// Counts a detected drift or updates the number of waves in progress.
@@ -979,11 +979,11 @@ fn metrics_registry(
         Opts::new("nos_abonnements_actifs", "Active subscriptions by protocol"),
         &["protocole"],
     )?;
-    for protocole in ["netconf5277", "netconf8639", "restconf-sse", "autre"] {
-        subscriptions.with_label_values(&[protocole]).set(
+    for protocol in ["netconf5277", "netconf8639", "restconf-sse", "autre"] {
+        subscriptions.with_label_values(&[protocol]).set(
             measures_j7
                 .subscriptions
-                .get(protocole)
+                .get(protocol)
                 .copied()
                 .unwrap_or_default() as f64,
         );

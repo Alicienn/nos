@@ -628,8 +628,8 @@ mod tests {
         assert_eq!(output, "alice\nbob\ncarol\n", "one name per line, sorted");
         assert_eq!(errors, "");
         // Neither password fingerprint, nor key, nor key fingerprint.
-        for interdit in ["$argon2", "SHA256:", "ssh-ed25519", m.as_str()] {
-            assert!(!output.contains(interdit), "{interdit} in the list");
+        for forbidden in ["$argon2", "SHA256:", "ssh-ed25519", m.as_str()] {
+            assert!(!output.contains(forbidden), "{forbidden} in the list");
         }
         let (_, avec_globales, _) = launch(&["--data", "d", "user", "list"], "", &engine).await;
         assert_eq!(avec_globales, output);
@@ -1098,8 +1098,8 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, expected);
         assert_eq!(errors, "");
-        let (_, synonyme, _) = launch(&["device", "list"], "", &engine).await;
-        assert_eq!(synonyme, expected);
+        let (_, synonym, _) = launch(&["device", "list"], "", &engine).await;
+        assert_eq!(synonym, expected);
         let (_, avec_globales, _) = launch(&["--data", "d", "devices"], "", &engine).await;
         assert_eq!(avec_globales, expected);
         let (code, output, _) = launch(&["device", "r1", "remove"], "", &engine).await;

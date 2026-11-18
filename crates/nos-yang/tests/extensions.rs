@@ -687,13 +687,13 @@ fn extension_undefined_refused() {
             "inconnu:truc",
         ),
     ];
-    for (body, ecrite) in case {
+    for (body, written) in case {
         let e = text_error(&inline("ex-ext-nd", body));
         let (module, extension, reason, _) = form(&e)
-            .unwrap_or_else(|| panic!("Expected ExtensionInvalide for {ecrite}, got {e:?}"));
-        assert_eq!(module, "ex-ext-nd", "{ecrite}");
-        assert_eq!(extension, ecrite);
-        assert_eq!(reason, ExtensionReason::NotDefined, "{ecrite}");
+            .unwrap_or_else(|| panic!("Expected ExtensionInvalide for {written}, got {e:?}"));
+        assert_eq!(module, "ex-ext-nd", "{written}");
+        assert_eq!(extension, written);
+        assert_eq!(reason, ExtensionReason::NotDefined, "{written}");
     }
 }
 

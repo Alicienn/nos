@@ -314,26 +314,26 @@ fn deduce_brand(namespace: &str) -> Option<String> {
 /// - [`ConnectionError::AbsentCapability`]: neither `:candidate` nor `:writable-running`, or
 ///   `ietf-netconf-monitoring` missing (no `get-schema`).
 pub fn proposer_profil(
-    capacites: &Capabilities,
+    capabilities: &Capabilities,
     schemas: &[RemoteSchema],
     options: &OptionsGeneration,
 ) -> Result<ProfilPropose, ConnectionError> {
     validate_profile_name(&options.name)?;
-    let datastore = if capacites.candidate {
+    let datastore = if capabilities.candidate {
         "candidate"
-    } else if capacites.writable_running {
+    } else if capabilities.writable_running {
         "running"
     } else {
         return Err(ConnectionError::AbsentCapability {
             capability: "candidate or writable-running".to_owned(),
         });
     };
-    if !capacites.monitoring {
+    if !capabilities.monitoring {
         return Err(ConnectionError::AbsentCapability {
             capability: "ietf-netconf-monitoring".to_owned(),
         });
     }
-    let modules = announced_modules(capacites);
+    let modules = announced_modules(capabilities);
     let Some(detected) = detect(&modules, schemas) else {
         return Err(invalid_profile(
             &options.name,
@@ -436,10 +436,13 @@ pub fn proposer_profil(
     }
     yaml.push_str(&format!("target_datastore: {datastore}\n"));
     yaml.push_str("acquire_lock: true\n");
-    yaml.push_str(&format!("validate_before_commit: {}\n", capacites.validate));
+    yaml.push_str(&format!(
+        "validate_before_commit: {}\n",
+        capabilities.validate
+    ));
     if datastore == "candidate" {
         yaml.push_str("write_strategy:\n  type: candidate-commit\n");
-        if capacites.confirmed_commit {
+        if capabilities.confirmed_commit {
             yaml.push_str(&format!(
                 "  confirmed_commit:\n    timeout_s: {CONFIRMED_TIMEOUT_S}\n    persist: false\n"
             ));

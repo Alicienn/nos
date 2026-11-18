@@ -2257,7 +2257,7 @@ fn parse_xml_flow<'s>(
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{decoder_xml, DecodingOptions};
-/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
 /// let xml = br#"<reseau xmlns="urn:example:example-network"><description>coeur</description></reseau>"#;
 /// let tree = decoder_xml(ctx, xml, &DecodingOptions::default())?;
 /// assert_eq!(tree.size(), 2);
@@ -2277,10 +2277,10 @@ pub fn decoder_xml(
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{decode_xml_detailed, Unknowns, DecodingOptions};
-/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>, xml: &[u8]) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>, xml: &[u8]) -> Result<(), nos_data::errors::DataError> {
 /// let opt = DecodingOptions { unknown_fields: Unknowns::Ignore, ..DecodingOptions::default() };
 /// let (tree, ignored_fields) = decode_xml_detailed(ctx, xml, &opt)?;
-/// println!("{} nœuds, {} ignorés", tree.size(), ignored_fields.len());
+/// println!("{} nodes, {} ignored", tree.size(), ignored_fields.len());
 /// # Ok(()) }
 /// ```
 pub fn decode_xml_detailed(
@@ -2359,9 +2359,9 @@ pub fn decode_xml_detailed(
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{decoder_edition_xml, DecodingOptions};
-/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>, xml: &[u8]) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>, xml: &[u8]) -> Result<(), nos_data::errors::DataError> {
 /// let e = decoder_edition_xml(ctx, xml, &DecodingOptions::default())?;
-/// println!("{} racine(s)", e.roots.len());
+/// println!("{} root(s)", e.roots.len());
 /// # Ok(()) }
 /// ```
 pub fn decoder_edition_xml(
@@ -2377,7 +2377,7 @@ pub fn decoder_edition_xml(
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{decode_xml_edition_detailed, DecodingOptions};
-/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>, xml: &[u8]) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>, xml: &[u8]) -> Result<(), nos_data::errors::DataError> {
 /// let (e, ignored_fields) = decode_xml_edition_detailed(ctx, xml, &DecodingOptions::default())?;
 /// assert!(ignored_fields.is_empty() || !e.is_empty() || e.is_empty());
 /// # Ok(()) }
@@ -2750,7 +2750,7 @@ fn write_tree_node(
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{encoder_xml, EncodingOptions};
-/// # fn exemple(a: &nos_data::tree::DataTree) {
+/// # fn example(a: &nos_data::tree::DataTree) {
 /// let compact = encoder_xml(a, &EncodingOptions::default());
 /// let indented = encoder_xml(a, &EncodingOptions { indentation: Some(2), ..EncodingOptions::default() });
 /// assert!(indented.len() >= compact.len());
@@ -3002,7 +3002,7 @@ fn write_revision_node(
 ///
 /// ```no_run
 /// use nos_data::codec_xml::{encoder_edition_xml, EncodingOptions};
-/// # fn exemple(e: &nos_data::merge::Edition) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(e: &nos_data::merge::Edition) -> Result<(), nos_data::errors::DataError> {
 /// let xml = encoder_edition_xml(e, &EncodingOptions::default())?;
 /// # let _ = xml; Ok(()) }
 /// ```

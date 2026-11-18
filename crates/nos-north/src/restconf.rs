@@ -505,11 +505,11 @@ pub async fn start_https(
                                     const PREFACE_H2: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
                                     let mut stream = stream;
                                     let mut path_prefix = [0u8; 24];
-                                    let preambule = tokio::time::timeout(
+                                    let preamble = tokio::time::timeout(
                                         limits.headers_read_timeout,
                                         stream.read_exact(&mut path_prefix),
                                     ).await;
-                                    if !matches!(preambule, Ok(Ok(_))) || &path_prefix != PREFACE_H2 {
+                                    if !matches!(preamble, Ok(Ok(_))) || &path_prefix != PREFACE_H2 {
                                         return;
                                     }
                                     let io = hyper_util::rt::TokioIo::new(PrefixedFlow::new(stream, path_prefix.to_vec()));

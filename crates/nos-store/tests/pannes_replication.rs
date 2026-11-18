@@ -34,11 +34,11 @@ impl TcpRelay {
         let listener = TokioListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?.to_string();
         let task = tokio::spawn(async move {
-            while let Ok((mut entrant, _)) = listener.accept().await {
+            while let Ok((mut incoming, _)) = listener.accept().await {
                 let target = target.clone();
                 tokio::spawn(async move {
-                    if let Ok(mut sortant) = TcpStream::connect(target).await {
-                        let (mut reading, mut writing) = entrant.split();
+                    if let Ok(mut outgoing) = TcpStream::connect(target).await {
+                        let (mut reading, mut writing) = incoming.split();
                         let mut buffer = [0_u8; 4096];
                         let mut position = 0_usize;
                         while let Ok(size) = reading.read(&mut buffer).await {
@@ -63,7 +63,7 @@ impl TcpRelay {
                             }
                             position += size;
                         }
-                        let _ = sortant.shutdown().await;
+                        let _ = outgoing.shutdown().await;
                     }
                 });
             }

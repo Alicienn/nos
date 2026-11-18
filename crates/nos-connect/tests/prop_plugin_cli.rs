@@ -69,11 +69,11 @@ proptest! {
     #[test]
     fn s04_robustesse_caracteres_speciaux(
         bytes in proptest::collection::vec(any::<u8>(), 0..512),
-        echappements in proptest::collection::vec(0u8..4, 0..8),
+        escapes in proptest::collection::vec(0u8..4, 0..8),
     ) {
         // Arbitrary bytes, plus ANSI sequences and injected control characters.
         let mut flow = bytes.clone();
-        for e in echappements {
+        for e in escapes {
             match e {
                 0 => flow.extend_from_slice(b"\x1b[31m"),
                 1 => flow.extend_from_slice(b"\x1b]0;titre\x07"),
@@ -116,14 +116,14 @@ proptest! {
         path_prefix in "[a-z ]{0,12}",
         word in prop::sample::select(vec!["password", "PASSWORD", "Secret", "key", "community", "Token"]),
         secret in "Zq9[A-Za-z0-9]{6,16}",
-        quelconque in any::<String>(),
+        arbitrary in any::<String>(),
     ) {
         let line = format!("{path_prefix} {word} {secret}");
-        let masquee = mask_line(&line, &[]);
-        prop_assert!(!masquee.contains(&secret), "{:?}", masquee);
-        prop_assert!(masquee.contains("***"));
+        let masked = mask_line(&line, &[]);
+        prop_assert!(!masked.contains(&secret), "{:?}", masked);
+        prop_assert!(masked.contains("***"));
         // An arbitrary line never makes the masking panic.
-        let m = mask_line(&quelconque, &["enable".to_owned()]);
-        prop_assert!(m.chars().count() <= quelconque.chars().count() + 3 || m.contains("***"));
+        let m = mask_line(&arbitrary, &["enable".to_owned()]);
+        prop_assert!(m.chars().count() <= arbitrary.chars().count() + 3 || m.contains("***"));
     }
 }

@@ -77,8 +77,8 @@
 //!
 //! let id = IdTransaction::from_value(0x1a2b);
 //! assert_eq!(id.to_string(), "0000000000001a2b");
-//! let message = commit_message("ajoute lo1", id);
-//! assert_eq!(message, "ajoute lo1\n\ntransaction 0000000000001a2b");
+//! let message = commit_message("add lo1", id);
+//! assert_eq!(message, "add lo1\n\ntransaction 0000000000001a2b");
 //! assert_eq!(IdTransaction::from_message(&message), Some(id));
 //! ```
 
@@ -301,7 +301,7 @@ pub fn commit_message(message: &str, id: IdTransaction) -> String {
 /// use nos_txn::plan::PlanFingerprint;
 /// use nos_txn::tracked::{start_message, IdTransaction};
 ///
-/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let m = start_message(
 ///     IdTransaction::from_value(1),
 ///     &DeviceId::new("r1")?,
@@ -472,8 +472,8 @@ pub enum TransactionState {
 /// A transaction to resolve (start without end, or failure `uncertain` / `modified`, without close).
 ///
 /// ```no_run
-/// # fn exemple(t: nos_txn::tracked::UnfinishedTransaction) {
-/// println!("{} sur {} depuis le commit {} : {:?}", t.id, t.device, t.commit, t.state);
+/// # fn example(t: nos_txn::tracked::UnfinishedTransaction) {
+/// println!("{} on {} since commit {} : {:?}", t.id, t.device, t.commit, t.state);
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -515,9 +515,9 @@ pub struct UnfinishedTransaction {
 /// use nos_store::engine::Store;
 /// use nos_txn::tracked::unfinished_transactions;
 ///
-/// # fn exemple(store: &Store) -> Result<(), nos_txn::errors::TxnError> {
+/// # fn example(store: &Store) -> Result<(), nos_txn::errors::TxnError> {
 /// for t in unfinished_transactions(store, None)? {
-///     println!("transaction {} à résoudre sur {} ({:?})", t.id, t.device, t.state);
+///     println!("transaction {} to resolve on {} ({:?})", t.id, t.device, t.state);
 /// }
 /// # Ok(()) }
 /// ```
@@ -550,7 +550,7 @@ pub fn unfinished_transactions(
 /// use nos_store::engine::{Timestamp, DeviceId, Store};
 /// use nos_txn::tracked::close_transactions_unfinished;
 ///
-/// # fn exemple(store: &Store, r1: &DeviceId) -> Result<(), nos_txn::errors::TxnError> {
+/// # fn example(store: &Store, r1: &DeviceId) -> Result<(), nos_txn::errors::TxnError> {
 /// let commits = close_transactions_unfinished(store, r1, "alice", Timestamp(1), "sync-from r1")?;
 /// println!("{} transaction(s) close(s)", commits.len());
 /// # Ok(()) }

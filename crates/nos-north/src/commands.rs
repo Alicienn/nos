@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! nos-server [globals] help | --help | -h
-//! nos-server [globals] devices                  (synonyme : device list)
+//! nos-server [globals] devices                  (alias: device list)
 //! nos-server [globals] device <id> add --host <address> [--port <n>] --profile <name>
 //!                       --host-fingerprint <sha256> --var-user <VARIABLE> --var-password <VARIABLE>
 //! nos-server [globals] device <id> remove
@@ -24,11 +24,11 @@
 //! nos-server [globals] device <id> show-config [<path>]
 //! nos-server [globals] device <id> plan <modification>... [--format text|xml]
 //! nos-server [globals] device <id> apply <modification>... [--fingerprint <hex>]
-//!                       [--message <texte>] [--author <nom>]
+//!                       [--message <text>] [--author <name>]
 //! nos-server [globals] history [--device <id>] [--limit <n>] [--markers]
 //! nos-server [globals] history <number> [--device <id>]
 //!
-//! <modification> := --set <chemin>=<valeur> | --delete <chemin> | --file <edition.xml>
+//! <change> := --set <path>=<value> | --delete <path> | --file <edition.xml>
 //! ```
 //!
 //! # Common rules
@@ -49,7 +49,7 @@
 //! ```no_run
 //! use nos_north::commands::{execute, Engine};
 //!
-//! # async fn exemple<M: Engine>(engine: &M) {
+//! # async fn example<M: Engine>(engine: &M) {
 //! let args: Vec<String> = ["--data", "./nos-donnees", "devices"].map(String::from).to_vec();
 //! let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
 //! let code = execute(&args, engine, &mut stdout, &mut stderr).await;
@@ -873,7 +873,7 @@ pub fn execute_j8(
                     .map_or("-".to_owned(), |p| format!("{} ({})", p.id, p.address));
                 let _ = writeln!(
                     s,
-                    "nœud local : {}\nrôle : {}\nmeneur : {}\nterme : {}\nprotocole : {}\nlecture seule : {}\nmembres :\nnœud\tadresse\trôle\tjournal\tretard\tjoignable",
+                    "local node: {}\nrole: {}\nleader: {}\nterm: {}\nprotocol: {}\nread only: {}\nmembers:\nnode\taddress\trole\tlog\tlag\treachable",
                     st.node_id,
                     role,
                     leader,
@@ -1095,7 +1095,7 @@ pub enum OutputFormat {
 /// use nos_data::path::DataPath;
 /// use nos_north::commands::Modification;
 ///
-/// # fn exemple() -> Result<(), nos_data::errors::DataError> {
+/// # fn example() -> Result<(), nos_data::errors::DataError> {
 /// let m = Modification::Define {
 ///     path: DataPath::parse("/ex-conf:conf/description")?,
 ///     value: "coeur".to_owned(),
@@ -1388,7 +1388,7 @@ impl std::fmt::Debug for Command {
 /// ```no_run
 /// use nos_north::commands::Engine;
 ///
-/// # async fn exemple<M: Engine>(engine: &M) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example<M: Engine>(engine: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for e in engine.list_devices().await? {
 ///     println!("{}", e.id);
 /// }
@@ -1526,7 +1526,7 @@ pub trait Engine {
 /// ```no_run
 /// use nos_north::commands::separate_globals;
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["--data", "d", "devices"].map(String::from).to_vec();
 /// let (globals, remains) = separate_globals(&args)?;
 /// assert_eq!(globals.data.as_deref(), Some(std::path::Path::new("d")));
@@ -2096,7 +2096,7 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
 /// ```no_run
 /// use nos_north::commands::{parse_arguments, Command};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["device", "r1", "sync-from"].map(String::from).to_vec();
 /// assert!(matches!(parse_arguments(&args)?, Command::SyncFrom { .. }));
 /// # Ok(()) }
@@ -2782,7 +2782,7 @@ async fn exec_acknowledge<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                     }
                     let _ = writeln!(
                         errors,
-                        "error: nothing was closed: rerun with --reason <texte> --confirm to close them"
+                        "error: nothing was closed: rerun with --reason <text> --confirm to close them"
                     );
                     ExitCode::Usage
                 }
@@ -3158,7 +3158,7 @@ async fn exec_history_commit<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
 /// ```no_run
 /// use nos_north::commands::{execute, ExitCode, Engine};
 ///
-/// # async fn exemple<M: Engine>(engine: &M) {
+/// # async fn example<M: Engine>(engine: &M) {
 /// let args: Vec<String> = ["devices"].map(String::from).to_vec();
 /// let (mut output, mut errors) = (std::io::stdout(), std::io::stderr());
 /// let code = execute(&args, engine, &mut output, &mut errors).await;
@@ -3230,7 +3230,7 @@ pub async fn execute<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
 /// use nos_north::commands::error_text;
 /// use nos_north::errors::NorthError;
 ///
-/// let e = NorthError::Usage { message: "commande inconnue « bidule »".to_owned() };
+/// let e = NorthError::Usage { message: "unknown command 'bidule'".to_owned() };
 /// assert!(error_text(&e, &[]).contains("bidule"));
 /// ```
 pub fn error_text(error: &NorthError, to_resolve: &[UnfinishedTransaction]) -> String {
@@ -3247,7 +3247,7 @@ pub fn error_text(error: &NorthError, to_resolve: &[UnfinishedTransaction]) -> S
                     .map(|t| state_as_text(t.state))
                     .unwrap_or("unknown state");
                 format!(
-                    "device {device}: transaction {transaction} (commit {commit}) is not closed: {state_str}; nothing was sent; run 'device {device} check-sync', then 'device {device} sync-from', or 'device {device} acknowledge --reason <texte> --confirm'"
+                    "device {device}: transaction {transaction} (commit {commit}) is not closed: {state_str}; nothing was sent; run 'device {device} check-sync', then 'device {device} sync-from', or 'device {device} acknowledge --reason <text> --confirm'"
                 )
             }
             TxnError::OutOfSync { difference, .. }
@@ -3361,7 +3361,7 @@ pub fn is_commit_marker(message: &str) -> bool {
 /// ```no_run
 /// use nos_north::commands::line_history;
 ///
-/// # fn exemple(r: &nos_store::history_log::CommitSummary) {
+/// # fn example(r: &nos_store::history_log::CommitSummary) {
 /// // 14  2023-11-14T22:13:20Z  alice  r1  create lo1 [transaction 0000000067a1c2d3]
 /// println!("{}", line_history(r));
 /// # }
@@ -3411,7 +3411,7 @@ pub fn line_history(summary: &CommitSummary) -> String {
 /// ```no_run
 /// use nos_north::commands::line_transaction;
 ///
-/// # fn exemple(t: &nos_txn::tracked::UnfinishedTransaction) {
+/// # fn example(t: &nos_txn::tracked::UnfinishedTransaction) {
 /// // 0000000067a1c2d3  commit 12  effect uncertain  alice  2023-11-14T22:13:20Z
 /// println!("{}", line_transaction(t));
 /// # }
@@ -3447,8 +3447,8 @@ pub fn line_transaction(transaction: &UnfinishedTransaction) -> String {
 // nos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]
 // nos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]
 // nos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]
-// <bloc> := --device <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)
-// [globales J2] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <chemin>
+// <block> := --device <id> <change>...        <instant> := ISO 8601 with time zone (or Z)
+// [J2 globals] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <path>
 // ```
 
 /// A `--device <id> <modification>...` block of a transaction: the changes to
@@ -3460,7 +3460,7 @@ pub fn line_transaction(transaction: &UnfinishedTransaction) -> String {
 /// ```
 /// use nos_north::commands::DeviceBlock;
 ///
-/// # fn exemple(b: &DeviceBlock) {
+/// # fn example(b: &DeviceBlock) {
 /// assert!(!b.modifications.is_empty());
 /// # }
 /// ```
@@ -3890,7 +3890,7 @@ fn parse_blocks(
                 let modification = match opt.as_str() {
                     "--set" => {
                         let split = position_equal_outside_predicate(&val)
-                            .ok_or_else(|| usage("--set expects <chemin>=<valeur>"))?;
+                            .ok_or_else(|| usage("--set expects <path>=<value>"))?;
                         let path = DataPath::parse(&val[..split])
                             .map_err(|e| usage(format!("invalid --set path: {e}")))?;
                         Modification::Define {
@@ -4220,7 +4220,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                         let modification = match opt.as_str() {
                             "--set" => {
                                 let p = position_equal_outside_predicate(&value)
-                                    .ok_or_else(|| usage("--set expects <chemin>=<valeur>"))?;
+                                    .ok_or_else(|| usage("--set expects <path>=<value>"))?;
                                 let path = DataPath::parse(&value[..p])
                                     .map_err(|e| usage(format!("invalid --set path: {e}")))?;
                                 Modification::Define {
@@ -4419,7 +4419,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
 /// ```no_run
 /// use nos_north::commands::separate_globals_j2;
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["--decision-timeout", "60", "transaction", "state"].map(String::from).to_vec();
 /// let (globals, remains) = separate_globals_j2(&args)?;
 /// assert_eq!(globals.decision_timeout.map(|d| d.as_secs()), Some(60));
@@ -4500,7 +4500,7 @@ pub fn separate_globals_j2(args: &[String]) -> Result<(GlobalOptionsJ2, &[String
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_j2, CommandJ2};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["transaction", "state"].map(String::from).to_vec();
 /// assert!(matches!(parse_arguments_j2(&args)?, CommandJ2::TransactionState { id: None }));
 /// # Ok(()) }
@@ -4675,7 +4675,7 @@ fn days_since_1970(y: i64, m: u32, d: u32) -> i64 {
 pub fn help_j2() -> String {
     let mut s = help();
     s.push_str("\nJ2 commands:\n");
-    s.push_str("nos-server [globals] transaction plan <block>... [--format text|xml]\nnos-server [globals] transaction apply <block>... [--fingerprint <hex>] [--message <text>] [--author <name>] [--confirmed [<seconds>]] [--persist <token>]\nnos-server [globals] transaction confirm [<id>] [--persist-id <token>] [--message <text>] [--author <name>]\nnos-server [globals] transaction cancel [<id>] [--persist-id <token>] [--author <name>]\nnos-server [globals] transaction state [<id>]\nnos-server [globals] transaction resume [--author <name>] [--overwrite]\nnos-server [globals] device <id> modify [--host <address>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]\nnos-server [globals] device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]\nnos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]\nnos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]\nnos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]\n<bloc> := --device <id> <modification>...        <instant> := ISO 8601 with time zone (or Z)\n[J2 globals, read before the command] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <path>\n\nExamples:\n  nos-server transaction plan --device r1 --set /ex-conf:conf/description=nouvelle\n  nos-server transaction apply --device r1 --set /ex-conf:conf/description=nouvelle\n  nos-server rollback 12 --plan\n");
+    s.push_str("nos-server [globals] transaction plan <block>... [--format text|xml]\nnos-server [globals] transaction apply <block>... [--fingerprint <hex>] [--message <text>] [--author <name>] [--confirmed [<seconds>]] [--persist <token>]\nnos-server [globals] transaction confirm [<id>] [--persist-id <token>] [--message <text>] [--author <name>]\nnos-server [globals] transaction cancel [<id>] [--persist-id <token>] [--author <name>]\nnos-server [globals] transaction state [<id>]\nnos-server [globals] transaction resume [--author <name>] [--overwrite]\nnos-server [globals] device <id> modify [--host <address>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]\nnos-server [globals] device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]\nnos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]\nnos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]\nnos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]\n<block> := --device <id> <change>...        <instant> := ISO 8601 with time zone (or Z)\n[J2 globals, read before the command] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <path>\n\nExamples:\n  nos-server transaction plan --device r1 --set /ex-conf:conf/description=new\n  nos-server transaction apply --device r1 --set /ex-conf:conf/description=new\n  nos-server rollback 12 --plan\n");
     s
 }
 
@@ -4684,7 +4684,7 @@ pub fn help_j2() -> String {
 /// [`format_timestamp`]).
 ///
 /// ```no_run
-/// # fn exemple(c: &nos_txn::confirmed::ConfirmationInProgress) {
+/// # fn example(c: &nos_txn::confirmed::ConfirmationInProgress) {
 /// println!("{}", nos_north::commands::line_confirmation(c));
 /// # }
 /// ```
@@ -4719,7 +4719,7 @@ pub fn line_confirmation(_confirmation: &nos_txn::confirmed::ConfirmationInProgr
 /// ```no_run
 /// use nos_north::commands::{execute_j2, TransactionsEngine};
 ///
-/// # async fn exemple<M: TransactionsEngine>(engine: &M) {
+/// # async fn example<M: TransactionsEngine>(engine: &M) {
 /// let args: Vec<String> = ["transaction", "state"].map(String::from).to_vec();
 /// let (mut output, mut errors) = (std::io::stdout(), std::io::stderr());
 /// let code = execute_j2(&args, engine, &mut output, &mut errors).await;
@@ -5529,7 +5529,7 @@ struct OptionsExecutionService {
 /// ```no_run
 /// use nos_north::commands::ServicesEngine;
 ///
-/// # async fn exemple<M: ServicesEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example<M: ServicesEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for p in m.list_services().await?.points {
 ///     println!("{}", p.point);
 /// }
@@ -5634,7 +5634,7 @@ pub fn help_services() -> String {
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_services, ServiceCommand};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["service", "list"].map(String::from).to_vec();
 /// assert_eq!(parse_arguments_services(&args)?, ServiceCommand::Enumerate);
 /// # Ok(()) }
@@ -5843,7 +5843,7 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
 /// ```no_run
 /// use nos_north::commands::{execute_services, ServicesEngine};
 ///
-/// # async fn exemple<M: ServicesEngine>(engine: &M) {
+/// # async fn example<M: ServicesEngine>(engine: &M) {
 /// let args: Vec<String> = ["service", "list"].map(String::from).to_vec();
 /// let (mut output, mut errors) = (std::io::stdout(), std::io::stderr());
 /// let code = execute_services(&args, engine, &mut output, &mut errors).await;
@@ -6189,7 +6189,7 @@ pub enum UserCommand {
 /// ```no_run
 /// use nos_north::commands::UsersEngine;
 ///
-/// # async fn exemple<M: UsersEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example<M: UsersEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for name in m.list_users().await? {
 ///     println!("{name}");
 /// }
@@ -6295,7 +6295,7 @@ pub fn help_users() -> String {
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_users, UserCommand};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["user", "list"].map(String::from).to_vec();
 /// assert_eq!(parse_arguments_users(&args)?, UserCommand::Enumerate);
 /// # Ok(()) }
@@ -6805,7 +6805,7 @@ pub struct VmSummary {
 /// ```no_run
 /// use nos_north::commands::PackagesEngine;
 ///
-/// # async fn exemple<M: PackagesEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example<M: PackagesEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for p in m.list_packages().await? {
 ///     println!("{}", p.name);
 /// }
@@ -6880,7 +6880,7 @@ pub fn help_packages() -> String {
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_packages, PackageCommand};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["packages", "reload", "--force"].map(String::from).to_vec();
 /// assert_eq!(
 ///     parse_arguments_packages(&args)?,
@@ -6976,7 +6976,7 @@ pub const OUTPUT_TEXT_LENGTH_MAX: usize = 200;
 /// ```no_run
 /// use nos_north::commands::{execute_packages, PackagesEngine};
 ///
-/// # async fn exemple<M: PackagesEngine>(engine: &M) {
+/// # async fn example<M: PackagesEngine>(engine: &M) {
 /// let args: Vec<String> = ["packages", "list"].map(String::from).to_vec();
 /// let (mut entry, mut output, mut errors) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
 /// let code = execute_packages(&args, engine, &mut entry, &mut output, &mut errors).await;

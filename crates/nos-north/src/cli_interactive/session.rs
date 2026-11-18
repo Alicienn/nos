@@ -32,7 +32,7 @@
 //! use nos_north::netconf_server::session::TerminalParameters;
 //! use nos_north::tls::{ListenersContext, InfoSession};
 //!
-//! # async fn exemple(context: Arc<ListenersContext>, info: InfoSession) {
+//! # async fn example(context: Arc<ListenersContext>, info: InfoSession) {
 //! let mut session = SessionCli::new_value(context, info, TerminalParameters::by_default());
 //! let output = session.receive_bytes(b"show running-config\r").await;
 //! println!("{}", output.bytes.len());
@@ -168,7 +168,7 @@ fn rendered_cli(tree: &nos_data::tree::DataTree) -> String {
 /// use std::sync::Arc;
 /// use nos_north::cli_interactive::session::SessionCli;
 ///
-/// # fn exemple(c: Arc<nos_north::tls::ListenersContext>, i: nos_north::tls::InfoSession) {
+/// # fn example(c: Arc<nos_north::tls::ListenersContext>, i: nos_north::tls::InfoSession) {
 /// use nos_north::netconf_server::session::TerminalParameters;
 /// let s = SessionCli::new_value(c, i, TerminalParameters::by_default());
 /// assert_eq!(s.prompt(), "nos# ");
@@ -243,7 +243,7 @@ impl SessionCli {
     /// registered in the `SessionRegistry` (`info`). Function written.
     ///
     /// ```no_run
-    /// # fn exemple(c: std::sync::Arc<nos_north::tls::ListenersContext>, i: nos_north::tls::InfoSession) {
+    /// # fn example(c: std::sync::Arc<nos_north::tls::ListenersContext>, i: nos_north::tls::InfoSession) {
     /// use nos_north::netconf_server::session::TerminalParameters;
     /// let _ = nos_north::cli_interactive::session::SessionCli::new_value(c, i, TerminalParameters::by_default());
     /// # }
@@ -282,7 +282,7 @@ impl SessionCli {
     /// `nos(config)# ` in configuration mode. Function written.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_north::cli_interactive::session::SessionCli) {
+    /// # fn example(s: &nos_north::cli_interactive::session::SessionCli) {
     /// println!("{}", s.prompt());
     /// # }
     /// ```
@@ -304,7 +304,7 @@ impl SessionCli {
     /// Bytes to write at opening: banner and prompt. Body: WP419.
     ///
     /// ```no_run
-    /// # fn exemple(s: &mut nos_north::cli_interactive::session::SessionCli) {
+    /// # fn example(s: &mut nos_north::cli_interactive::session::SessionCli) {
     /// let bytes = s.opening_bytes();
     /// assert!(!bytes.is_empty());
     /// # }
@@ -322,7 +322,7 @@ impl SessionCli {
     /// refused with a message, without closing the session. Body: WP419.
     ///
     /// ```no_run
-    /// # async fn exemple(s: &mut nos_north::cli_interactive::session::SessionCli) {
+    /// # async fn example(s: &mut nos_north::cli_interactive::session::SessionCli) {
     /// let output = s.receive_bytes(b"configure\r").await;
     /// assert!(!output.close);
     /// # }
@@ -439,7 +439,7 @@ impl SessionCli {
             if b == 0x1b {
                 if !self.utf8_in_progress.is_empty() {
                     self.utf8_in_progress.clear();
-                    out.extend_from_slice("\r\nErreur : séquence UTF-8 incomplète\r\n".as_bytes());
+                    out.extend_from_slice("\r\nError: incomplete UTF-8 sequence\r\n".as_bytes());
                 }
                 self.sequence_terminal.push(b);
                 i += 1;
@@ -462,7 +462,7 @@ impl SessionCli {
             }
             if !self.utf8_in_progress.is_empty() && b.is_ascii() {
                 self.utf8_in_progress.clear();
-                out.extend_from_slice("\r\nErreur : séquence UTF-8 incomplète\r\n".as_bytes());
+                out.extend_from_slice("\r\nError: incomplete UTF-8 sequence\r\n".as_bytes());
             }
             if !self.utf8_in_progress.is_empty() || !b.is_ascii() {
                 self.utf8_in_progress.push(b);
@@ -487,9 +487,7 @@ impl SessionCli {
                     Err(e) if e.error_len().is_none() && self.utf8_in_progress.len() < 4 => {}
                     Err(_) => {
                         self.utf8_in_progress.clear();
-                        out.extend_from_slice(
-                            "\r\nErreur : séquence UTF-8 invalide\r\n".as_bytes(),
-                        );
+                        out.extend_from_slice("\r\nError: invalid UTF-8 sequence\r\n".as_bytes());
                     }
                 }
                 continue;
@@ -785,7 +783,7 @@ impl SessionCli {
         }
         if lower == "logout" || lower == "exit" && self.context.mode == ModeCli::Operational {
             let message = self.close().await;
-            return (format!("{message}Session fermée.\r\n"), true);
+            return (format!("{message}Session closed.\r\n"), true);
         }
         if lower == "configure" && self.context.mode == ModeCli::Operational {
             self.context.mode = ModeCli::Configuration;
@@ -795,7 +793,7 @@ impl SessionCli {
         if lower == "show cli" {
             return (
                 format!(
-                    "Screen width: {}\r\nScreen length: {}\r\nHistory: {}\r\nIdle timeout: {:?}\r\nPagination: more\r\nCompletion: espace\r\n",
+                    "Screen width: {}\r\nScreen length: {}\r\nHistory: {}\r\nIdle timeout: {:?}\r\nPagination: more\r\nCompletion: space\r\n",
                     self.terminal.columns,
                     self.terminal.lines,
                     HISTORY_MAX,
@@ -824,10 +822,7 @@ impl SessionCli {
                 .and_then(|x| x.parse::<u32>().ok());
             if let Some(id) = parsed {
                 if id == self.info.id {
-                    return (
-                        "Erreur : impossible de fermer sa propre session\r\n".to_owned(),
-                        false,
-                    );
+                    return ("Error: cannot close your own session\r\n".to_owned(), false);
                 }
                 return (
                     match self
@@ -836,10 +831,10 @@ impl SessionCli {
                         .request_close(id, &self.info.identity)
                     {
                         Ok(()) => match self.listeners_context.core.session_terminated(id).await {
-                            Ok(()) => "Fermeture demandée.\r\n".to_owned(),
-                            Err(error) => format!("Erreur : {error}\r\n"),
+                            Ok(()) => "Close requested.\r\n".to_owned(),
+                            Err(error) => format!("Error: {error}\r\n"),
                         },
-                        Err(e) => format!("Erreur : {e}\r\n"),
+                        Err(e) => format!("Error: {e}\r\n"),
                     },
                     false,
                 );
@@ -847,7 +842,7 @@ impl SessionCli {
         }
         if command_reserved_configuration(&lower) && self.context.mode != ModeCli::Configuration {
             return (
-                "Erreur : commande réservée au mode configuration\r\n".to_owned(),
+                "Error: command reserved for configuration mode\r\n".to_owned(),
                 false,
             );
         }
@@ -867,8 +862,8 @@ impl SessionCli {
                 .await;
             return (
                 r.map_or_else(
-                    |e| format!("Erreur : {}\r\n", rendered_error(&e)),
-                    |_| "Configuration validée.\r\n".to_owned(),
+                    |e| format!("Error: {}\r\n", rendered_error(&e)),
+                    |_| "Configuration validated.\r\n".to_owned(),
                 ),
                 false,
             );
@@ -887,7 +882,7 @@ impl SessionCli {
             self.context.mode = ModeCli::Operational;
             self.context.position = None;
             return (
-                r.map_or_else(|e| format!("Erreur : {e}\r\n"), |_| String::new()),
+                r.map_or_else(|e| format!("Error: {e}\r\n"), |_| String::new()),
                 false,
             );
         }
@@ -993,8 +988,8 @@ impl SessionCli {
                 .await;
             return (
                 r.map_or_else(
-                    |e| format!("Erreur : {}\r\n", rendered_error(&e)),
-                    |_| "Configuration validée.\r\n".to_owned(),
+                    |e| format!("Error: {}\r\n", rendered_error(&e)),
+                    |_| "Configuration validated.\r\n".to_owned(),
                 ),
                 false,
             );
@@ -1015,7 +1010,7 @@ impl SessionCli {
                 (String::new(), false)
             }
             Ok(CliCommand::Help) => (
-                "Commandes : show, configure, commit, abort, exit\r\n".to_owned(),
+                "Commands: show, configure, commit, abort, exit\r\n".to_owned(),
                 false,
             ),
             Ok(CliCommand::Root) => {
@@ -1075,8 +1070,8 @@ impl SessionCli {
                     .await;
                 (
                     r.map_or_else(
-                        |e| format!("Erreur : {}\r\n", rendered_error(&e)),
-                        |_| "Configuration validée.\r\n".to_owned(),
+                        |e| format!("Error: {}\r\n", rendered_error(&e)),
+                        |_| "Configuration validated.\r\n".to_owned(),
                     ),
                     false,
                 )
@@ -1093,15 +1088,15 @@ impl SessionCli {
                         .store(false, std::sync::atomic::Ordering::Release);
                 }
                 (
-                    r.map_or_else(|e| format!("Erreur : {e}\r\n"), |_| String::new()),
+                    r.map_or_else(|e| format!("Error: {e}\r\n"), |_| String::new()),
                     false,
                 )
             }
             Ok(CliCommand::Back(steps)) => self.rollback_configuration(steps.0).await,
             Ok(CliCommand::Show { .. }) => self.display(line).await,
             Ok(CliCommand::Empty) => (String::new(), false),
-            Ok(_) => ("Commande non prise en charge.\r\n".to_owned(), false),
-            Err(e) => (format!("Erreur : {}\r\n", e.message), false),
+            Ok(_) => ("Command not supported.\r\n".to_owned(), false),
+            Err(e) => (format!("Error: {}\r\n", e.message), false),
         }
     }
 
@@ -1183,13 +1178,10 @@ impl SessionCli {
         let mut tree = match lu {
             Ok(Some(a)) => a,
             Ok(None) if target.device().is_some() => {
-                return (
-                    "Erreur : configuration de l'équipement absente\r\n".to_owned(),
-                    false,
-                );
+                return ("Error: device configuration missing\r\n".to_owned(), false);
             }
             Ok(None) => nos_data::tree::DataTree::new(self.listeners_context.core.schema_server()),
-            Err(e) => return (format!("Erreur : {}\r\n", rendered_error(&e)), false),
+            Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
         let mut schema_path = target.path().steps().to_vec();
         if let Some(last) = schema_path.last_mut() {
@@ -1215,11 +1207,11 @@ impl SessionCli {
         } else {
             match value {
                 Some(v) => tree.define_text(target.path(), &v),
-                None => return ("Erreur : valeur requise\r\n".to_owned(), false),
+                None => return ("Error: value required\r\n".to_owned(), false),
             }
         };
         if let Err(e) = outcome {
-            return (format!("Erreur : {e}\r\n"), false);
+            return (format!("Error: {e}\r\n"), false);
         }
         let operation = if deletion {
             OperationKind::Erasure
@@ -1237,7 +1229,7 @@ impl SessionCli {
         };
         let mut edition = Edition::new_value(tree.schema().clone());
         if let Err(e) = edition.add(target.path(), Some(operation), value, None) {
-            return (format!("Erreur : {e}\r\n"), false);
+            return (format!("Error: {e}\r\n"), false);
         }
         let modification = NorthboundModification {
             device: target.device().cloned(),
@@ -1254,7 +1246,7 @@ impl SessionCli {
                     .store(true, std::sync::atomic::Ordering::Release);
                 (String::new(), false)
             }
-            Err(e) => (format!("Erreur : {}\r\n", rendered_error(&e)), false),
+            Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
         }
     }
 
@@ -1301,7 +1293,7 @@ impl SessionCli {
             // effect): nothing is sent and `candidate` is not marked modified.
             Ok(difference) if difference.is_empty() => return (String::new(), false),
             Ok(difference) => difference.in_revision(nos_data::merge::Deletion::Delete),
-            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+            Err(e) => return (format!("Error: {e}\r\n"), false),
         };
         let modification = NorthboundModification {
             device: target.device().cloned(),
@@ -1318,7 +1310,7 @@ impl SessionCli {
                     .store(true, std::sync::atomic::Ordering::Release);
                 (String::new(), false)
             }
-            Err(e) => (format!("Erreur : {}\r\n", rendered_error(&e)), false),
+            Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
         }
     }
 
@@ -1336,7 +1328,7 @@ impl SessionCli {
     async fn revert_path(&self, text: &str) -> (String, bool) {
         let target = match self.parsed_target(text).await {
             Ok(c) => c,
-            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+            Err(e) => return (format!("Error: {e}\r\n"), false),
         };
         let root = match &target {
             crate::tls::NorthboundTarget::Server(_) => {
@@ -1370,12 +1362,12 @@ impl SessionCli {
             )
             .await;
         let (Ok(Some(mut candidate)), Ok(Some(running))) = (candidate, running) else {
-            return ("Erreur : configuration indisponible\r\n".to_owned(), false);
+            return ("Error: configuration unavailable\r\n".to_owned(), false);
         };
         let prior = candidate.clone();
         let target_text = target.path().to_string();
         if candidate.delete(target.path()).is_err() {
-            return ("Erreur : cible invalide\r\n".to_owned(), false);
+            return ("Error: invalid target\r\n".to_owned(), false);
         }
         if let Some(view) = running.obtain(target.path()) {
             let list_target = view.schema().kind() == NodeKind::List;
@@ -1396,7 +1388,7 @@ impl SessionCli {
                 .collect::<Vec<_>>();
             for (path, value) in values {
                 if candidate.define_text(&path, &value).is_err() {
-                    return ("Erreur : restauration impossible\r\n".to_owned(), false);
+                    return ("Error: cannot restore\r\n".to_owned(), false);
                 }
             }
         }
@@ -1406,7 +1398,7 @@ impl SessionCli {
     async fn edit_candidate(&self, remains: &str, action: &str) -> (String, bool) {
         let words = remains.split_whitespace().collect::<Vec<_>>();
         if words.len() < 2 {
-            return ("Erreur : arguments insuffisants\r\n".to_owned(), false);
+            return ("Error: insufficient arguments\r\n".to_owned(), false);
         }
         let (path_words, arg) = match action {
             "insert" | "move" | "copy" | "rename" => {
@@ -1417,22 +1409,22 @@ impl SessionCli {
         let path = path_words.join(" ");
         let target = match self.parsed_target(&path).await {
             Ok(c) => c,
-            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+            Err(e) => return (format!("Error: {e}\r\n"), false),
         };
         let mut tree = match self.read_candidate(&target).await {
             Ok(a) => a,
-            Err(e) => return (format!("Erreur : {e}\r\n"), false),
+            Err(e) => return (format!("Error: {e}\r\n"), false),
         };
         let prior = tree.clone();
         match action {
             "delete" => match tree.delete(target.path()) {
                 Ok(true) => {}
                 Ok(false) => return (String::new(), false),
-                Err(e) => return (format!("Erreur : {e}\r\n"), false),
+                Err(e) => return (format!("Error: {e}\r\n"), false),
             },
             "insert" => {
                 if let Err(e) = tree.create(target.path()) {
-                    return (format!("Erreur : {e}\r\n"), false);
+                    return (format!("Error: {e}\r\n"), false);
                 }
                 let position = if arg == "first" {
                     nos_data::tree::Position::First
@@ -1440,7 +1432,7 @@ impl SessionCli {
                     nos_data::tree::Position::Last
                 };
                 if let Err(e) = tree.place(target.path(), position) {
-                    return (format!("Erreur : {e}\r\n"), false);
+                    return (format!("Error: {e}\r\n"), false);
                 }
             }
             "move" => {
@@ -1450,24 +1442,24 @@ impl SessionCli {
                     nos_data::tree::Position::Last
                 };
                 if let Err(e) = tree.place(target.path(), position) {
-                    return (format!("Erreur : {e}\r\n"), false);
+                    return (format!("Error: {e}\r\n"), false);
                 }
             }
             "copy" | "rename" => {
                 let source = target.path().to_string();
                 let Some(start) = source.rfind("='") else {
                     return (
-                        "Erreur : la cible doit être une entrée de liste\r\n".to_owned(),
+                        "Error: the target must be a list entry\r\n".to_owned(),
                         false,
                     );
                 };
                 let Some(fin_rel) = source[start + 2..].find('\'') else {
-                    return ("Erreur : clé de liste invalide\r\n".to_owned(), false);
+                    return ("Error: invalid list key\r\n".to_owned(), false);
                 };
                 let end = start + 2 + fin_rel;
                 let destination = format!("{}{}{}", &source[..start + 2], arg, &source[end..]);
                 let Ok(destination) = nos_data::path::DataPath::parse(&destination) else {
-                    return ("Erreur : clé invalide\r\n".to_owned(), false);
+                    return ("Error: invalid key\r\n".to_owned(), false);
                 };
                 let keys = tree
                     .obtain(target.path())
@@ -1498,23 +1490,20 @@ impl SessionCli {
                     .collect::<Vec<_>>();
                 if tree.create(&destination).is_err() {
                     return (
-                        "Erreur : destination invalide ou existante\r\n".to_owned(),
+                        "Error: destination invalid or already exists\r\n".to_owned(),
                         false,
                     );
                 }
                 for (path, value) in fields {
                     if let Err(e) = tree.define_text(&path, &value) {
-                        return (format!("Erreur : {e}\r\n"), false);
+                        return (format!("Error: {e}\r\n"), false);
                     }
                 }
                 if action == "rename" && tree.delete(target.path()).is_err() {
-                    return (
-                        "Erreur : suppression de la source impossible\r\n".to_owned(),
-                        false,
-                    );
+                    return ("Error: cannot delete the source\r\n".to_owned(), false);
                 }
             }
-            _ => return ("Erreur : commande inconnue\r\n".to_owned(), false),
+            _ => return ("Error: unknown command\r\n".to_owned(), false),
         }
         self.record_candidate(&prior, tree, &target).await
     }
@@ -1529,13 +1518,13 @@ impl SessionCli {
     /// until the `commit`, or immediate action addressed to the core.
     async fn line_device(&mut self, analysis: Result<DeviceLine, String>) -> String {
         match analysis {
-            Err(message) => format!("Erreur : {message}\r\n"),
+            Err(message) => format!("Error: {message}\r\n"),
             Ok(DeviceLine::Action(request)) => match self.request_device(request).await {
                 Ok(text) | Err(text) => text,
             },
             Ok(DeviceLine::GenerateProfile { id, name }) => self.generate_profile(id, name).await,
             Ok(_) if self.context.mode != ModeCli::Configuration => {
-                "Erreur : commande réservée au mode configuration\r\n".to_owned()
+                "Error: command reserved for configuration mode\r\n".to_owned()
             }
             Ok(DeviceLine::Field { id, field }) => {
                 self.waiting().field(id, field);
@@ -1556,7 +1545,7 @@ impl SessionCli {
             .authorize(&self.info.identity, crate::tls::AccessAction::Read, &target)
             .is_err()
         {
-            return "Erreur : accès refusé\r\n".to_owned();
+            return "Error: access denied\r\n".to_owned();
         }
         match core.list_inventory(&self.info.identity).await {
             Ok(rows) => devices::render_list(&rows),
@@ -1594,7 +1583,7 @@ impl SessionCli {
             .await
         {
             Ok(outcome) => outcome.text.replace("\r\n", "\n").replace('\n', "\r\n"),
-            Err(e) => format!("Erreur : {}\r\n", rendered_error(&e)),
+            Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
         }
     }
 
@@ -1609,14 +1598,14 @@ impl SessionCli {
             .authorize(&self.info.identity, request.action(), &target)
             .is_err()
         {
-            return Err("Erreur : accès refusé\r\n".to_owned());
+            return Err("Error: access denied\r\n".to_owned());
         }
         match core.manage_device(&self.info.identity, request).await {
             Ok(outcome) => {
                 let text = outcome.text.replace("\r\n", "\n").replace('\n', "\r\n");
                 Ok(text)
             }
-            Err(e) => Err(format!("Erreur : {}\r\n", rendered_error(&e))),
+            Err(e) => Err(format!("Error: {}\r\n", rendered_error(&e))),
         }
     }
 
@@ -1668,7 +1657,7 @@ impl SessionCli {
         };
         if !candidate_modified && confirmed.is_none() {
             if !without_effect {
-                output.push_str("Commit terminé.\r\n");
+                output.push_str("Commit finished.\r\n");
             }
             return (output, false);
         }
@@ -1733,8 +1722,8 @@ impl SessionCli {
                 .confirm(&self.info.identity, None)
                 .await
             {
-                Ok(()) => ("Commit confirmé.\r\n".to_owned(), false),
-                Err(e) => (format!("Erreur : {}\r\n", rendered_error(&e)), false),
+                Ok(()) => ("Commit confirmed.\r\n".to_owned(), false),
+                Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
             };
         }
         let plan = match self
@@ -1744,7 +1733,7 @@ impl SessionCli {
             .await
         {
             Ok(p) => p,
-            Err(e) => return (format!("Erreur : {}\r\n", rendered_error(&e)), false),
+            Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
         let mut options = NorthCommitOptions::new_items("cli commit");
         options.comment = comment;
@@ -1764,9 +1753,9 @@ impl SessionCli {
             Ok(_) => {
                 self.candidate_modified
                     .store(false, std::sync::atomic::Ordering::Release);
-                ("Commit terminé.\r\n".to_owned(), false)
+                ("Commit finished.\r\n".to_owned(), false)
             }
-            Err(e) => (format!("Erreur : {}\r\n", rendered_error(&e)), false),
+            Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
         }
     }
 
@@ -1825,7 +1814,7 @@ impl SessionCli {
         } {
             Ok(Some(a)) => a,
             Ok(None) => return (String::new(), false),
-            Err(e) => return (format!("Erreur : {}\r\n", rendered_error(&e)), false),
+            Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
         let mut text = if lower.contains("display xml") {
             encoder_xml(
@@ -2586,9 +2575,9 @@ module ex-cli {
             send(&mut s, b"configure\x1b").await;
             send(&mut s, b"\r").await;
             assert_eq!(s.prompt(), "nos(config)# ");
-            let (mut combinée, _) = session();
-            send(&mut combinée, b"configure\x1b\r").await;
-            assert_eq!(combinée.prompt(), "nos(config)# ");
+            let (mut combined, _) = session();
+            send(&mut combined, b"configure\x1b\r").await;
+            assert_eq!(combined.prompt(), "nos(config)# ");
         }
 
         #[tokio::test]
@@ -2597,10 +2586,10 @@ module ex-cli {
             let out = send(&mut s, b"configure\xc3\r").await;
             assert!(out.contains("incomplete UTF-8 sequence"));
             assert_eq!(s.prompt(), "nos(config)# ");
-            let (mut multioctet, c) = session();
-            send(&mut multioctet, b"configure\r").await;
-            send(&mut multioctet, b"ex top description \xc3").await;
-            send(&mut multioctet, b"\xa9\r").await;
+            let (mut multibyte, c) = session();
+            send(&mut multibyte, b"configure\r").await;
+            send(&mut multibyte, b"ex top description \xc3").await;
+            send(&mut multibyte, b"\xa9\r").await;
             assert_eq!(c.value("/ex-cli:ex/top/description").as_deref(), Some("é"));
             let (mut emoji, c_emoji) = session();
             send(&mut emoji, "configure\rex top description 😀\r".as_bytes()).await;

@@ -20,7 +20,7 @@
 //! use nos_connect::netconf_transport::{
 //!     Authentication, SshTarget, TransportTimeouts, Secret, TransportNetconf, HostVerification,
 //! };
-//! # async fn exemple() -> Result<(), nos_connect::errors::ConnectionError> {
+//! # async fn example() -> Result<(), nos_connect::errors::ConnectionError> {
 //! let target = SshTarget::new_value(
 //!     "198.51.100.7",
 //!     "admin",
@@ -179,10 +179,10 @@ fn parse_header(bytes: &[u8]) -> Result<Option<Header>, ConnectionError> {
     if first != b'\n' {
         return Err(invalid_frame("chunk header expected (leading LF missing)"));
     }
-    let Some(&diese) = bytes.get(1) else {
+    let Some(&hash) = bytes.get(1) else {
         return Ok(None);
     };
-    if diese != b'#' {
+    if hash != b'#' {
         return Err(invalid_frame("chunk header expected ('#' missing)"));
     }
     let Some(&start) = bytes.get(2) else {
@@ -288,7 +288,7 @@ impl FrameDecoder {
     /// Size limit of a message, in bytes.
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
+    /// # fn example(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
     /// d.limit()
     /// # }
     /// ```
@@ -356,7 +356,7 @@ impl FrameDecoder {
     /// Returns the next complete message already fed, if any (`Ok(None)` otherwise).
     ///
     /// ```no_run
-    /// # fn exemple(d: &mut nos_connect::netconf_transport::FrameDecoder)
+    /// # fn example(d: &mut nos_connect::netconf_transport::FrameDecoder)
     /// #     -> Result<(), nos_connect::errors::ConnectionError> {
     /// while let Some(message) = d.next()? {
     ///     println!("{} octets", message.len());
@@ -413,7 +413,7 @@ impl FrameDecoder {
     /// Number of bytes received and not yet returned (incomplete message).
     ///
     /// ```no_run
-    /// # fn exemple(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
+    /// # fn example(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
     /// d.pending_bytes()
     /// # }
     /// ```
@@ -637,7 +637,7 @@ pub fn encode_frame(message: &[u8], mode: FrameMode) -> Vec<u8> {
 /// SSH authentication. The memory is **not wiped** on destruction (no `zeroize`
 /// in J1: open point). No `PartialEq` nor `Hash` (no secret comparison), no
 /// `serde`. In J1, secrets come from environment variables
-/// ([`Secret::from_env`], catalogue §6.8).
+/// ([`Secret::from_env`], catalog §6.8).
 ///
 /// ```
 /// use nos_connect::netconf_transport::Secret;
@@ -845,7 +845,7 @@ impl SshTarget {
     /// IPv6 address).
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_connect::netconf_transport::SshTarget) -> String {
+    /// # fn example(c: &nos_connect::netconf_transport::SshTarget) -> String {
     /// c.address()
     /// # }
     /// ```
@@ -944,7 +944,7 @@ impl AsyncWrite for SshFlow {
 ///
 /// ```no_run
 /// use nos_connect::netconf_transport::{TransportTimeouts, TransportNetconf};
-/// # async fn exemple() -> Result<(), nos_connect::errors::ConnectionError> {
+/// # async fn example() -> Result<(), nos_connect::errors::ConnectionError> {
 /// let (client, _server) = tokio::io::duplex(65536);
 /// let mut transport = TransportNetconf::on_flow(client, TransportTimeouts::default());
 /// transport.send(b"<hello/>").await?;
@@ -1011,7 +1011,7 @@ where
     /// Name used in errors.
     ///
     /// ```no_run
-    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &nos_connect::netconf_transport::TransportNetconf<F>) -> &str {
     /// t.name()
     /// # }
@@ -1023,7 +1023,7 @@ where
     /// Current chunking mode.
     ///
     /// ```no_run
-    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> nos_connect::netconf_transport::FrameMode {
     /// t.mode()
@@ -1037,7 +1037,7 @@ where
     /// `ClientNetconf` sets it before each exchange; without it the value is `"transport"`.
     ///
     /// ```no_run
-    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &mut nos_connect::netconf_transport::TransportNetconf<F>) {
     /// t.current_operation("get-config");
     /// # }
@@ -1049,7 +1049,7 @@ where
     /// Timeouts set.
     ///
     /// ```no_run
-    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> nos_connect::netconf_transport::TransportTimeouts {
     /// t.timeouts()
@@ -1068,7 +1068,7 @@ where
     /// the current operation).
     ///
     /// ```no_run
-    /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # async fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &mut nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> Result<(), nos_connect::errors::ConnectionError> {
     /// t.send(b"<rpc message-id=\"1\"/>").await
@@ -1096,7 +1096,7 @@ where
     /// `ClosedSession` (see the type).
     ///
     /// ```no_run
-    /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # async fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &mut nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> Result<Vec<u8>, nos_connect::errors::ConnectionError> {
     /// t.receive().await
@@ -1116,7 +1116,7 @@ where
     /// Switches to chunked framing, in both directions, starting from the next message.
     ///
     /// ```no_run
-    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &mut nos_connect::netconf_transport::TransportNetconf<F>) {
     /// t.pass_chunks();
     /// # }
@@ -1129,7 +1129,7 @@ where
     /// might still send.
     ///
     /// ```no_run
-    /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # async fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> Result<(), nos_connect::errors::ConnectionError> {
     /// t.close().await
@@ -1321,12 +1321,12 @@ fn read_known_hosts(
             continue;
         }
         let mut fields = line.split_whitespace();
-        let Some(mut hotes) = fields.next() else {
+        let Some(mut hosts) = fields.next() else {
             continue;
         };
         let mut revoked_entry = false;
-        if hotes.starts_with('@') {
-            match hotes {
+        if hosts.starts_with('@') {
+            match hosts {
                 "@revoked" => revoked_entry = true,
                 "@cert-authority" => {
                     return Err(ssh(format!(
@@ -1342,9 +1342,9 @@ fn read_known_hosts(
             let Some(next) = fields.next() else {
                 continue;
             };
-            hotes = next;
+            hosts = next;
         }
-        if hotes.starts_with('|') {
+        if hosts.starts_with('|') {
             return Err(ssh(format!(
                 "known_hosts line {number_value}: hashed host entries are not supported"
             )));
@@ -1352,7 +1352,7 @@ fn read_known_hosts(
         let (Some(type_cle), Some(base64)) = (fields.next(), fields.next()) else {
             continue;
         };
-        if !hotes.split(',').any(|m| m.eq_ignore_ascii_case(pattern)) {
+        if !hosts.split(',').any(|m| m.eq_ignore_ascii_case(pattern)) {
             continue;
         }
         let key = PublicKey::from_openssh(&format!("{type_cle} {base64}")).map_err(|e| {
@@ -1564,7 +1564,7 @@ impl TransportNetconf<SshFlow> {
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::*;
-    /// # async fn exemple() -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # async fn example() -> Result<(), nos_connect::errors::ConnectionError> {
     /// let target = SshTarget::new_value(
     ///     "198.51.100.7",
     ///     "admin",

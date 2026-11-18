@@ -336,7 +336,7 @@ pub struct SimulatedSubscriptionState {
 /// ```no_run
 /// use nos_testkit::sim_notifications::{ConfigSimulatedNotifications, SimulatedNotification, SimNotifications};
 /// use nos_testkit::sim_store::NodeXml;
-/// # fn exemple() -> Result<(), nos_testkit::sim_notifications::SimulationError> {
+/// # fn example() -> Result<(), nos_testkit::sim_notifications::SimulationError> {
 /// let sim = SimNotifications::new(ConfigSimulatedNotifications::by_default())?;
 /// sim.emit(SimulatedNotification { flow: "NETCONF".to_owned(), time: None, content: NodeXml::element(Some("urn:ex"), "evenement") })?;
 /// # Ok(()) }
@@ -438,19 +438,19 @@ impl SimNotifications {
             } = &mut *e;
             for (flow, h) in history_log {
                 while h.len() > config.replay_size {
-                    if let Some(evince) = h.pop_front()
+                    if let Some(evicts) = h.pop_front()
                         && let Some(bytes) = history_bytes.get_mut(flow)
                     {
-                        *bytes = bytes.saturating_sub(evince.xml.len());
+                        *bytes = bytes.saturating_sub(evicts.xml.len());
                     }
                 }
                 while history_bytes.get(flow).copied().unwrap_or_default()
                     > config.replay_per_flow_max_bytes
                 {
-                    if let Some(evince) = h.pop_front()
+                    if let Some(evicts) = h.pop_front()
                         && let Some(bytes) = history_bytes.get_mut(flow)
                     {
-                        *bytes = bytes.saturating_sub(evince.xml.len());
+                        *bytes = bytes.saturating_sub(evicts.xml.len());
                     } else {
                         break;
                     }
@@ -508,8 +508,8 @@ impl SimNotifications {
         let bytes = history_bytes.entry(notification.flow.clone()).or_default();
         *bytes = bytes.saturating_add(entry_bytes);
         while history.len() > history_max || *bytes > max_bytes {
-            if let Some(evince) = history.pop_front() {
-                *bytes = bytes.saturating_sub(evince.xml.len());
+            if let Some(evicts) = history.pop_front() {
+                *bytes = bytes.saturating_sub(evicts.xml.len());
             } else {
                 break;
             }

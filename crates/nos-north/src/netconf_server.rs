@@ -23,7 +23,7 @@ use session::{ConfigSsh, SshServer, Subsystem};
 /// use std::sync::Arc;
 /// use nos_north::netconf_server::{start, session::ConfigSsh};
 ///
-/// # async fn exemple(c: ConfigSsh, x: Arc<nos_north::tls::ListenersContext>) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example(c: ConfigSsh, x: Arc<nos_north::tls::ListenersContext>) -> Result<(), nos_north::errors::NorthError> {
 /// let s = start(&c, x).await?;
 /// s.stop().await;
 /// # Ok(()) }

@@ -1535,7 +1535,7 @@ impl Simulator {
     ///     Authentication::Password { user, password },
     /// );
     /// let sim = Simulator::start(config).await?;
-    /// println!("écoute sur {}", sim.address());
+    /// println!("listening on {}", sim.address());
     /// sim.stop().await;
     /// # Ok(())
     /// # }
@@ -2170,7 +2170,7 @@ async fn serve_connection(
     let Ok(socket) = socket.into_std() else {
         return;
     };
-    let Ok(coupeur) = socket.try_clone() else {
+    let Ok(cutter) = socket.try_clone() else {
         return;
     };
     let Ok(socket) = TcpStream::from_std(socket) else {
@@ -2201,7 +2201,7 @@ async fn serve_connection(
             }
             _ = &mut session => break,
             () = do_cut.notified() => {
-                cut_raw(&coupeur);
+                cut_raw(&cutter);
                 break;
             }
             () = async {
@@ -2210,7 +2210,7 @@ async fn serve_connection(
                     None => std::future::pending().await,
                 }
             } => {
-                cut_raw(&coupeur);
+                cut_raw(&cutter);
                 break;
             }
             Ok(()) = state.changed() => {

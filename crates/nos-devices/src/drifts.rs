@@ -58,7 +58,7 @@
 //! ```no_run
 //! use nos_devices::drifts::{verify_drifts, SyncState};
 //!
-//! # async fn exemple<C: nos_connect::netconf_client::Connector>(
+//! # async fn example<C: nos_connect::netconf_client::Connector>(
 //! #     connector: &C, eq: nos_devices::inventory::Device,
 //! #     schema: std::sync::Arc<nos_yang::context::YangContext>, store: nos_store::engine::Store,
 //! # ) -> Result<(), nos_devices::errors::DeviceError> {
@@ -128,7 +128,7 @@ impl SyncState {
 /// `NeverSynced` implies `difference` empty and `version_reference == None`.
 ///
 /// ```no_run
-/// # fn exemple(report: nos_devices::drifts::DriftReport) {
+/// # fn example(report: nos_devices::drifts::DriftReport) {
 /// for c in report.sorted_changes() {
 ///     println!("{}", c.path);
 /// }
@@ -149,7 +149,7 @@ impl DriftReport {
     /// `true` if `state == InPhase`.
     ///
     /// ```no_run
-    /// # fn exemple(report: nos_devices::drifts::DriftReport) {
+    /// # fn example(report: nos_devices::drifts::DriftReport) {
     /// assert!(report.in_phase() == report.difference.is_empty());
     /// # }
     /// ```
@@ -161,7 +161,7 @@ impl DriftReport {
     /// same inputs give the same list). Each path appears only once.
     ///
     /// ```no_run
-    /// # fn exemple(report: &nos_devices::drifts::DriftReport) {
+    /// # fn example(report: &nos_devices::drifts::DriftReport) {
     /// let sorted_entries = report.sorted_changes();
     /// assert!(sorted_entries.windows(2).all(|w| w[0].path < w[1].path));
     /// # }
@@ -191,8 +191,8 @@ impl DriftReport {
     /// no color.
     ///
     /// ```no_run
-    /// # fn exemple(report: &nos_devices::drifts::DriftReport) {
-    /// // Exemple de output purpose item description modifiée :
+    /// # fn example(report: &nos_devices::drifts::DriftReport) {
+    /// // Example of output purpose item description modified:
     /// // - /example-conf:conf/description = former
     /// // + /example-conf:conf/description = new_value
     /// print!("{}", report.text());
@@ -347,7 +347,7 @@ fn write_sub_tree(output: &mut String, signed: &str, root_path: &DataPath, sub_t
 ///
 /// ```no_run
 /// # use nos_data::{tree::DataTree, defaults::DefaultMode};
-/// # fn exemple(kept: &DataTree, read_data: &DataTree) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(kept: &DataTree, read_data: &DataTree) -> Result<(), nos_data::errors::DataError> {
 /// let d = nos_devices::drifts::compare(kept, read_data, DefaultMode::Reduce)?;
 /// println!("{}", d.is_empty());
 /// # Ok(()) }
@@ -405,7 +405,7 @@ pub fn compare(
 /// # use nos_devices::inventory::Device;
 /// # use nos_store::engine::Store;
 /// # use nos_yang::context::YangContext;
-/// # async fn exemple<S: DeviceSession>(session: &mut S, eq: Device, schema: Arc<YangContext>, store: Store)
+/// # async fn example<S: DeviceSession>(session: &mut S, eq: Device, schema: Arc<YangContext>, store: Store)
 /// #     -> Result<(), nos_devices::errors::DeviceError> {
 /// let report = nos_devices::drifts::verify_drifts_on_session(session, &eq, None, &schema, &store).await?;
 /// println!("{}", report.state.nso_label());
@@ -519,7 +519,7 @@ async fn verify_drifts_with_copy<S: DeviceSession>(
 /// # use nos_devices::inventory::Device;
 /// # use nos_store::engine::Store;
 /// # use nos_yang::context::YangContext;
-/// # async fn exemple<S: DeviceSession>(session: &mut S, eq: Device, schema: Arc<YangContext>, store: Store)
+/// # async fn example<S: DeviceSession>(session: &mut S, eq: Device, schema: Arc<YangContext>, store: Store)
 /// #     -> Result<(), nos_devices::errors::DeviceError> {
 /// let report = nos_devices::drifts::verify_drifts_on_session(session, &eq, None, &schema, &store).await?;
 /// println!("{}", report.state.nso_label());
@@ -563,7 +563,7 @@ pub async fn verify_drifts_on_session<S: DeviceSession>(
 /// # use nos_devices::inventory::Device;
 /// # use nos_store::engine::Store;
 /// # use nos_yang::context::YangContext;
-/// # async fn exemple<C: Connector>(connector: &C, eq: Device, schema: Arc<YangContext>, store: Store)
+/// # async fn example<C: Connector>(connector: &C, eq: Device, schema: Arc<YangContext>, store: Store)
 /// #     -> Result<(), nos_devices::errors::DeviceError> {
 /// let report = nos_devices::drifts::verify_drifts(connector, &eq, None, &schema, &store).await?;
 /// println!("{}", report.in_phase());

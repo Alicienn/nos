@@ -291,7 +291,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             option => anyhow::bail!("unknown option for serve: {option}"),
         }
     }
-    let path = path.ok_or_else(|| anyhow::anyhow!("serve requires --config <fichier.yaml>"))?;
+    let path = path.ok_or_else(|| anyhow::anyhow!("serve requires --config <file.yaml>"))?;
     match std::env::var("NCS_RELOAD_PACKAGES").as_deref() {
         Ok("true" | "force" | "false") => tracing::info!(
             "NCS_RELOAD_PACKAGES accepted; package paths are re-read at each startup"
@@ -1063,7 +1063,7 @@ async fn execute_generate_profile(
 
 fn help_j3() -> String {
     format!(
-        "\nJ3 options:\n  --packages <dossier>   Load service packages at startup\n  --service-substitute <fichier> Load the declarative service substitute\n\n{}",
+        "\nJ3 options:\n  --packages <directory>   Load service packages at startup\n  --service-substitute <file> Load the declarative service substitute\n\n{}",
         help_services()
     )
 }

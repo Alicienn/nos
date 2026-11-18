@@ -14,7 +14,7 @@
 //! precedes it is the user's message, possibly on several lines):
 //!
 //! ```text
-//! <message de l'utilisateur>
+//! <user message>
 //!
 //! transaction <id> : attente (jusqu'à <ms>, jeton <jeton>, équipements <r1,r2>)
 //! ```
@@ -29,7 +29,7 @@
 //! use nos_txn::confirmed::{parse_wait_message, wait_message, MarkWait};
 //! use nos_txn::tracked::IdTransaction;
 //!
-//! # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+//! # fn example() -> Result<(), nos_store::errors::StorageError> {
 //! let mark = MarkWait {
 //!     id: IdTransaction::from_value(7),
 //!     until: Timestamp(1_700_000_090_000),
@@ -100,7 +100,7 @@ fn commit_confirmed_event(
 /// Content of a wait marker.
 ///
 /// ```
-/// # fn exemple(m: &nos_txn::confirmed::MarkWait) {
+/// # fn example(m: &nos_txn::confirmed::MarkWait) {
 /// assert!(!m.token.is_empty());
 /// # }
 /// ```
@@ -122,7 +122,7 @@ pub struct MarkWait {
 /// it is not empty), an empty line, then the line `transaction <id> : waiting (...)`.
 ///
 /// ```no_run
-/// # fn exemple(m: &nos_txn::confirmed::MarkWait) {
+/// # fn example(m: &nos_txn::confirmed::MarkWait) {
 /// let text = nos_txn::confirmed::wait_message(m);
 /// assert!(text.lines().last().is_some_and(|l| l.contains(" : attente (")));
 /// # }
@@ -215,7 +215,7 @@ pub enum ConfirmationState {
 /// start marker.
 ///
 /// ```no_run
-/// # fn exemple(id: nos_txn::tracked::IdTransaction) {
+/// # fn example(id: nos_txn::tracked::IdTransaction) {
 /// let m = nos_txn::confirmed::confirmation_in_progress_message(id, "nos-0000000000000001");
 /// assert!(nos_txn::confirmed::parse_confirmation_message_in_progress(&m).is_some());
 /// # }
@@ -266,7 +266,7 @@ pub struct ConfirmationInProgress {
 /// [`TxnError::Storage`].
 ///
 /// ```no_run
-/// # fn exemple(m: &nos_store::engine::Store) -> Result<(), nos_txn::errors::TxnError> {
+/// # fn example(m: &nos_store::engine::Store) -> Result<(), nos_txn::errors::TxnError> {
 /// for c in nos_txn::confirmed::confirmations_state(m, nos_store::engine::Timestamp(1_700_000_000_000))? {
 ///     println!("{} : {:?}", c.brand.id, c.state);
 /// }
@@ -422,7 +422,7 @@ pub struct ConfirmationReport {
 /// `DeviceFailure`, `VerificationFailed`, `UnrecordedCopy`, `IncompleteAbandon`.
 ///
 /// ```no_run
-/// # async fn exemple<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
+/// # async fn example<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
 /// use nos_txn::confirmed::{confirm, OptionsConfirmation};
 /// let report = confirm(ctx, None, &OptionsConfirmation::new_items("alice")).await?;
 /// println!("{:?}", report.outcome);
@@ -735,10 +735,10 @@ async fn cancel_pending_commit<C: Connector>(
 /// `IncompleteAbandon` (its marker stays open).
 ///
 /// ```no_run
-/// # async fn exemple<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
+/// # async fn example<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
 /// use nos_txn::confirmed::{cancel, OptionsConfirmation};
 /// let report = cancel(ctx, None, &OptionsConfirmation::new_items("alice")).await?;
-/// println!("{} équipement(s) revenu(s)", report.devices.len());
+/// println!("{} device(s) returned", report.devices.len());
 /// # Ok(()) }
 /// ```
 pub async fn cancel<C: Connector>(
@@ -882,7 +882,7 @@ pub async fn cancel<C: Connector>(
 /// Those of [`confirm`] (except `VerificationFailed`, `UnrecordedCopy`).
 ///
 /// ```no_run
-/// # async fn exemple<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
+/// # async fn example<C: nos_connect::netconf_client::Connector>(ctx: &nos_txn::transaction::TransactionContext<'_, C>) -> Result<(), nos_txn::errors::TxnError> {
 /// use std::time::Duration;
 /// use nos_txn::confirmed::{extend, OptionsConfirmation};
 /// let _ = extend(ctx, None, Duration::from_secs(120), &OptionsConfirmation::new_items("alice")).await?;

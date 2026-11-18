@@ -2219,7 +2219,7 @@ impl Extractor {
             case_default: None,
             musts: read_musts(p, &module.map_or_else(String::new, |m| chain(m.name))),
             whens: Vec::new(),
-            uniques: if nodetype == ffi::LYS_LIST {
+            unique_constraints: if nodetype == ffi::LYS_LIST {
                 read_unique(p)
             } else {
                 Vec::new()
@@ -3316,7 +3316,7 @@ module m {
 
     #[test]
     fn counter_libyang_arrays() {
-        // Synthetic array: [u64 counter][éléments].
+        // Synthetic array: [u64 counter][elements].
         let buffer: Vec<u64> = vec![3, 10, 20, 30];
         assert_eq!(slice(buffer[1..].as_ptr()), [10, 20, 30]);
         let empty: Vec<u64> = vec![0, 99];

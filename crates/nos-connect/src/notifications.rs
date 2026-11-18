@@ -194,7 +194,7 @@ impl DateTime {
     ///
     /// ```no_run
     /// use nos_connect::notifications::DateTime;
-    /// # fn exemple() -> Result<(), nos_connect::errors::NotificationError> {
+    /// # fn example() -> Result<(), nos_connect::errors::NotificationError> {
     /// let d = DateTime::parse("1970-01-01T00:00:01Z")?;
     /// assert_eq!(d.nanos(), 1_000_000_000);
     /// # Ok(()) }
@@ -272,7 +272,7 @@ impl NotificationCapabilities {
     /// ```no_run
     /// use nos_connect::netconf_client::Capabilities;
     /// use nos_connect::notifications::NotificationCapabilities;
-    /// # fn exemple(c: &Capabilities) {
+    /// # fn example(c: &Capabilities) {
     /// let n = NotificationCapabilities::from_capabilities(c);
     /// println!("{}", n.notification);
     /// # }
@@ -373,7 +373,7 @@ impl SubscriptionRequest5277 {
     /// the `<rpc>` envelope), after [`SubscriptionRequest5277::verify`].
     ///
     /// ```no_run
-    /// # fn exemple() -> Result<(), nos_connect::errors::NotificationError> {
+    /// # fn example() -> Result<(), nos_connect::errors::NotificationError> {
     /// let xml = nos_connect::notifications::SubscriptionRequest5277::default_value().to_xml()?;
     /// assert!(!xml.is_empty());
     /// # Ok(()) }
@@ -566,7 +566,7 @@ impl NotificationNetconf {
     ///
     /// ```no_run
     /// use nos_connect::notifications::{NotificationLimits, NotificationNetconf};
-    /// # fn exemple(bytes: &[u8]) -> Result<(), nos_connect::errors::NotificationError> {
+    /// # fn example(bytes: &[u8]) -> Result<(), nos_connect::errors::NotificationError> {
     /// let n = NotificationNetconf::parse("pe1", "NETCONF", bytes, &NotificationLimits::by_default())?;
     /// println!("{}", n.name);
     /// # Ok(()) }
@@ -684,7 +684,7 @@ impl NotificationNetconf {
     /// for northbound replay and round-trip tests. `parse(to_xml(n)) == n`.
     ///
     /// ```no_run
-    /// # fn exemple(n: &nos_connect::notifications::NotificationNetconf) {
+    /// # fn example(n: &nos_connect::notifications::NotificationNetconf) {
     /// let xml = n.to_xml();
     /// assert!(!xml.is_empty());
     /// # }
@@ -778,7 +778,7 @@ pub enum SubscriptionState {
 ///
 /// ```no_run
 /// use nos_connect::notifications::{SubscriptionRequest5277, NotificationLimits, SessionNotifications};
-/// # async fn exemple(transport: nos_connect::netconf_transport::TransportNetconf<nos_connect::netconf_transport::SshFlow>)
+/// # async fn example(transport: nos_connect::netconf_transport::TransportNetconf<nos_connect::netconf_transport::SshFlow>)
 /// # -> Result<(), nos_connect::errors::NotificationError> {
 /// let session = SessionNotifications::open(transport, NotificationLimits::by_default()).await?;
 /// let mut subscribed = session.subscribe(SubscriptionRequest5277::default_value()).await?;
@@ -1481,7 +1481,7 @@ pub trait FlowAccessControl: Send + Sync {
 ///
 /// ```no_run
 /// use nos_connect::notifications::{SubscriptionRequest5277, NotificationsFlow, NotificationLimits, SessionId};
-/// # async fn exemple() -> Result<(), nos_connect::errors::NotificationError> {
+/// # async fn example() -> Result<(), nos_connect::errors::NotificationError> {
 /// let flow = NotificationsFlow::new(NotificationLimits::by_default());
 /// flow.declare_flow("NETCONF", true)?;
 /// let id = flow.subscribe(SubscriptionRequest5277::default_value(), SessionId(1))?;
@@ -1602,7 +1602,7 @@ impl NotificationsFlow {
             .state
             .lock()
             .map_err(|_| NotificationError::ClosedSession)?;
-        let Some((replay, history, _, evince)) = s.flow.get(&flow) else {
+        let Some((replay, history, _, evicts)) = s.flow.get(&flow) else {
             return Err(NotificationError::UnknownFlow { flow });
         };
         if let Some(ctrl) = &self.control
@@ -1622,7 +1622,7 @@ impl NotificationsFlow {
         let mut file = VecDeque::new();
         let mut bytes = 0usize;
         if let Some(start) = request.start {
-            if !*replay || (*evince && history.front().is_some_and(|n| start < n.event_time)) {
+            if !*replay || (*evicts && history.front().is_some_and(|n| start < n.event_time)) {
                 return Err(NotificationError::ReplayUnavailable { flow });
             }
             for n in history.iter().filter(|n| n.event_time >= start) {
@@ -1681,7 +1681,7 @@ impl NotificationsFlow {
             .state
             .lock()
             .map_err(|_| NotificationError::ClosedSession)?;
-        let Some((replay, history, bytes, evince)) = s.flow.get_mut(&notification.flow) else {
+        let Some((replay, history, bytes, evicts)) = s.flow.get_mut(&notification.flow) else {
             return Err(NotificationError::UnknownFlow {
                 flow: notification.flow.clone(),
             });
@@ -1693,7 +1693,7 @@ impl NotificationsFlow {
             {
                 if let Some(v) = history.pop_front() {
                     *bytes = bytes.saturating_sub(v.content.len());
-                    *evince = true;
+                    *evicts = true;
                 } else {
                     break;
                 }
@@ -1771,13 +1771,13 @@ impl NotificationsFlow {
             .subscribers
             .get(&id.0)
             .ok_or(NotificationError::UnknownSubscription { id: id.0 })?;
-        let (replay, history, _, evince) =
+        let (replay, history, _, evicts) =
             s.flow
                 .get(&a.flow)
                 .ok_or_else(|| NotificationError::UnknownFlow {
                     flow: a.flow.clone(),
                 })?;
-        if !*replay || (*evince && history.front().is_some_and(|n| since < n.event_time)) {
+        if !*replay || (*evicts && history.front().is_some_and(|n| since < n.event_time)) {
             return Err(NotificationError::ReplayUnavailable {
                 flow: a.flow.clone(),
             });

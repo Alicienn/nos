@@ -75,7 +75,7 @@ fn plan_standard_blocks_management_interface_outage() {
     let plan = Plan {
         id: IdTransaction::from_value(1),
         device: device.clone(),
-        version_base: CommitNumber::PREMIER,
+        version_base: CommitNumber::FIRST,
         target: IdDatastore::Running,
         difference,
         desired: desired.clone(),

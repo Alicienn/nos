@@ -992,7 +992,7 @@ fn requirement_valid(id: &str) -> bool {
             }
             _ => false,
         },
-        // NSO-<DOMAINE>-<SUJET> ou NSO-<DOMAINE>-<SUJET>-<NN>
+        // NSO-<DOMAINE>-<SUJET> or NSO-<DOMAINE>-<SUJET>-<NN>
         ["NSO", domain, subject] => domain_nso(domain) && valid_subject(subject),
         ["NSO", domain, subject, nn] => domain_nso(domain) && valid_subject(subject) && digits(nn),
         // gNMI-spec, gNMI-spec-<section>, gNMI-spec-<section>-<MUST|SHOULD>-<k>
@@ -3203,10 +3203,10 @@ impl<'a> Engine<'a> {
         // a scenario variable with a secret name citing `${NAME}`: its resolved value is masked
         for (name, value) in &scenario.variables {
             if secret_name(name)
-                && let Ok(resolue) = substitute(value, &|n| variables.get(n).cloned())
-                && !resolue.is_empty()
+                && let Ok(resolved) = substitute(value, &|n| variables.get(n).cloned())
+                && !resolved.is_empty()
             {
-                secrets.push(resolue);
+                secrets.push(resolved);
             }
         }
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));

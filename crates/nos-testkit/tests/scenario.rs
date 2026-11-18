@@ -555,10 +555,10 @@ fn structural_problem(file: &str) -> Vec<Problem> {
     let path = fixtures().join("invalides").join(file);
     match Scenario::do_load(&path).err() {
         Some(ScenarioError::Invalid {
-            path: fautif,
+            path: faulty,
             problems,
         }) => {
-            assert_eq!(fautif, Some(path), "Invalide must carry the file path");
+            assert_eq!(faulty, Some(path), "Invalide must carry the file path");
             problems
         }
         _ => panic!("{file} : ErreurScenario::Invalide expected"),

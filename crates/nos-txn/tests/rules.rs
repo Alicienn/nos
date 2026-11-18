@@ -123,7 +123,7 @@ fn plan(base: &DataTree, desired: &DataTree, names: &[&str]) -> PlanTransaction 
             let p = Plan {
                 id: IdTransaction::from_value(1),
                 device: id.clone(),
-                version_base: CommitNumber::PREMIER,
+                version_base: CommitNumber::FIRST,
                 target: IdDatastore::Running,
                 difference: difference.clone(),
                 desired: desired.clone(),

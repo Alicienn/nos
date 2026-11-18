@@ -37,7 +37,7 @@
 //! use nos_devices::identifiers::{encrypt, decrypt, MasterKey};
 //! use nos_store::engine::DeviceId;
 //!
-//! # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
+//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let key = MasterKey::from_bytes([7; 32]);
 //! let r1 = DeviceId::new("r1")?;
 //! let c = encrypt("admin", "motdepasse", &key, &r1)?;
@@ -237,7 +237,7 @@ impl EncryptedCredentials {
     /// The bytes to write to the record.
     ///
     /// ```
-    /// # fn exemple(c: &nos_devices::identifiers::EncryptedCredentials) {
+    /// # fn example(c: &nos_devices::identifiers::EncryptedCredentials) {
     /// let _ = c.bytes();
     /// # }
     /// ```
@@ -250,7 +250,7 @@ impl EncryptedCredentials {
 /// build an SSH target. `Debug`: `PlainCredentials { user: "***", password: "***" }`. No `Display`.
 ///
 /// ```no_run
-/// # fn exemple(c: &nos_devices::identifiers::PlainCredentials) {
+/// # fn example(c: &nos_devices::identifiers::PlainCredentials) {
 /// assert!(!c.user().is_empty() && !c.password().is_empty());
 /// # }
 /// ```
@@ -272,7 +272,7 @@ impl PlainCredentials {
     /// User name.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_devices::identifiers::PlainCredentials) {
+    /// # fn example(c: &nos_devices::identifiers::PlainCredentials) {
     /// let _u = c.user();
     /// # }
     /// ```
@@ -283,7 +283,7 @@ impl PlainCredentials {
     /// Password.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_devices::identifiers::PlainCredentials) {
+    /// # fn example(c: &nos_devices::identifiers::PlainCredentials) {
     /// let _m = c.password();
     /// # }
     /// ```
@@ -304,7 +304,7 @@ impl PlainCredentials {
 /// use nos_devices::identifiers::{encrypt, MasterKey};
 /// use nos_store::engine::DeviceId;
 ///
-/// # fn exemple(r1: &DeviceId) -> Result<(), nos_devices::errors::DeviceError> {
+/// # fn example(r1: &DeviceId) -> Result<(), nos_devices::errors::DeviceError> {
 /// let c = encrypt("admin", "secret", &MasterKey::from_bytes([3; 32]), r1)?;
 /// assert!(c.bytes().len() > 12 + 16);
 /// # Ok(()) }
@@ -374,7 +374,7 @@ pub fn encrypt(
 /// use nos_devices::identifiers::{decrypt, MasterKey, EncryptedCredentials};
 /// use nos_store::engine::DeviceId;
 ///
-/// # fn exemple(r1: &DeviceId) {
+/// # fn example(r1: &DeviceId) {
 /// let r = decrypt(&EncryptedCredentials::from_bytes(vec![0; 12]), &MasterKey::from_bytes([3; 32]), r1);
 /// assert!(r.is_err());
 /// # }

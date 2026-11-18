@@ -441,7 +441,7 @@ pub fn build_server_hello(capabilities: &[String], id_session: u32) -> String {
 /// ```no_run
 /// use nos_north::netconf_server::session::parse_hello;
 ///
-/// # fn exemple(bytes: &[u8]) -> Result<(), nos_north::errors::NorthError> {
+/// # fn example(bytes: &[u8]) -> Result<(), nos_north::errors::NorthError> {
 /// let h = parse_hello(bytes)?;
 /// println!("{}", h.capabilities.len());
 /// # Ok(()) }
@@ -577,7 +577,7 @@ pub fn parse_hello(bytes: &[u8]) -> Result<Hello, NorthError> {
 /// ```no_run
 /// use nos_north::netconf_server::session::{negotiated_version, Hello, VersionBase};
 ///
-/// # fn exemple(client: &Hello) {
+/// # fn example(client: &Hello) {
 /// assert_eq!(negotiated_version(client, &["urn:ietf:params:netconf:base:1.1".to_owned()]), VersionBase::V1_0);
 /// # }
 /// ```
@@ -600,7 +600,7 @@ pub fn negotiated_version(client: &Hello, server: &[String]) -> VersionBase {
 /// ```no_run
 /// use nos_north::netconf_server::session::{FrameReader, VersionBase};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let mut reader = FrameReader::new(VersionBase::V1_0, 1024);
 /// let messages = reader.feed(b"<hello/>]]>]]>")?;
 /// assert_eq!(messages.len(), 1);
@@ -660,7 +660,7 @@ impl FrameReader {
     /// ```no_run
     /// use nos_north::netconf_server::session::{FrameReader, VersionBase};
     ///
-    /// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+    /// # fn example() -> Result<(), nos_north::errors::NorthError> {
     /// let mut l = FrameReader::new(VersionBase::V1_1, 1024);
     /// let m = l.feed(b"\n#5\n<ok/>\n##\n")?;
     /// assert_eq!(m, vec![b"<ok/>".to_vec()]);
@@ -924,7 +924,7 @@ pub type FutureRpc<'a> = Pin<Box<dyn Future<Output = RpcResponse> + Send + 'a>>;
 /// ```no_run
 /// use nos_north::netconf_server::session::{InfoSession, RpcProcessing};
 ///
-/// # async fn exemple(t: &dyn RpcProcessing, info: &InfoSession) {
+/// # async fn example(t: &dyn RpcProcessing, info: &InfoSession) {
 /// let r = t.process_rpc(b"<rpc message-id=\"1\"/>", info).await;
 /// println!("{}", r.xml.len());
 /// # }
@@ -1021,7 +1021,7 @@ impl TerminalParameters {
 /// ```no_run
 /// use nos_north::netconf_server::session::SessionBytes;
 ///
-/// # async fn exemple(s: &mut dyn SessionBytes) {
+/// # async fn example(s: &mut dyn SessionBytes) {
 /// let output = s.receive(b"show\r").await;
 /// println!("{}", output.bytes.len());
 /// # }
@@ -1045,7 +1045,7 @@ pub trait SessionBytes: Send {
 /// ```no_run
 /// use nos_north::netconf_server::session::{CliSessionFactory, TerminalParameters};
 ///
-/// # fn exemple(f: &dyn CliSessionFactory, info: nos_north::tls::InfoSession) {
+/// # fn example(f: &dyn CliSessionFactory, info: nos_north::tls::InfoSession) {
 /// let _session = f.open(info, TerminalParameters::by_default());
 /// # }
 /// ```
@@ -1094,7 +1094,7 @@ impl RpcProcessing for CliFactoryCleanup {
 /// use std::sync::Arc;
 /// use nos_north::netconf_server::session::{Subsystem, RpcProcessing};
 ///
-/// # fn exemple(t: Arc<dyn RpcProcessing>) {
+/// # fn example(t: Arc<dyn RpcProcessing>) {
 /// let _ = Subsystem::Netconf(t);
 /// # }
 /// ```
@@ -1321,7 +1321,7 @@ impl ConfigSsh {
 /// ```no_run
 /// use nos_north::netconf_server::session::SshServer;
 ///
-/// # async fn exemple(s: SshServer) {
+/// # async fn example(s: SshServer) {
 /// println!("{}", s.local_address());
 /// s.stop().await;
 /// # }
@@ -1338,7 +1338,7 @@ impl SshServer {
     /// Address actually listened on (useful with port 0 in tests). Function written.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_north::netconf_server::session::SshServer) {
+    /// # fn example(s: &nos_north::netconf_server::session::SshServer) {
     /// let _ = s.local_address();
     /// # }
     /// ```
@@ -1349,7 +1349,7 @@ impl SshServer {
     /// Stops listening and closes open sessions after their full cleanup.
     ///
     /// ```no_run
-    /// # async fn exemple(s: nos_north::netconf_server::session::SshServer) {
+    /// # async fn example(s: nos_north::netconf_server::session::SshServer) {
     /// s.stop().await;
     /// # }
     /// ```
@@ -2539,7 +2539,7 @@ impl russh::server::Handler for SessionSshNetconf {
 /// use nos_north::netconf_server::session::{start_ssh_server, ConfigSsh, Subsystem, RpcProcessing};
 /// use nos_north::tls::{Authenticator, ListenerLimits, SessionRegistry};
 ///
-/// # async fn exemple(auth: Arc<dyn Authenticator>, t: Arc<dyn RpcProcessing>) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example(auth: Arc<dyn Authenticator>, t: Arc<dyn RpcProcessing>) -> Result<(), nos_north::errors::NorthError> {
 /// let limits = ListenerLimits::default();
 /// let registry = Arc::new(SessionRegistry::new(&limits));
 /// let config = ConfigSsh::new_value(([0, 0, 0, 0], 830).into(), Vec::new());
@@ -3778,7 +3778,7 @@ mod tests {
 
     // exigence: RFC6242-6-MUST-2
     #[test]
-    fn adresse_mappée_ipv4_et_prefixe_ipv6_partagent_le_compteur() {
+    fn mapped_ipv4_address_and_ipv6_prefix_share_the_counter() {
         let mapped: IpAddr = "::ffff:192.0.2.9"
             .parse()
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
@@ -3846,7 +3846,7 @@ mod tests {
 
     // exigence: NSO-NB-NCCAPA-09
     #[test]
-    fn hello_lit_cdata_et_refuse_attributs_dupliqués() {
+    fn hello_reads_cdata_and_rejects_duplicated_attributes() {
         let cdata = b"<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><capabilities><capability><![CDATA[urn:ietf:params:netconf:base:1.0]]></capability></capabilities></hello>";
         assert!(parse_hello(cdata).is_ok(), "{:?}", parse_hello(cdata));
         let duplicate = b"<hello a=\"1\" a=\"2\"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>";

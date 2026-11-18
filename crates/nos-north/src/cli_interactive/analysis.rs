@@ -26,7 +26,7 @@
 //! ```no_run
 //! use nos_north::cli_interactive::analysis::{parse_line, CliContext};
 //!
-//! # fn exemple(schema: &nos_yang::context::YangContext) {
+//! # fn example(schema: &nos_yang::context::YangContext) {
 //! let context = CliContext::new();
 //! let command = parse_line("show configuration", &context, schema, None);
 //! println!("{command:?}");
@@ -373,7 +373,7 @@ fn device_prefix_start(ts: &[Token]) -> Option<usize> {
 /// ```no_run
 /// use nos_north::cli_interactive::analysis::{parse_line, CliCommand, CliContext};
 ///
-/// # fn exemple(schema: &nos_yang::context::YangContext) {
+/// # fn example(schema: &nos_yang::context::YangContext) {
 /// let c = parse_line("", &CliContext::new(), schema, None);
 /// assert_eq!(c, Ok(CliCommand::Empty));
 /// # }
@@ -1019,7 +1019,7 @@ pub struct Proposal {
 /// ```no_run
 /// use nos_north::cli_interactive::analysis::{complete_now, CliContext};
 ///
-/// # fn exemple(schema: &nos_yang::context::YangContext) {
+/// # fn example(schema: &nos_yang::context::YangContext) {
 /// let proposals = complete_now("show conf", &CliContext::new(), schema, None);
 /// println!("{}", proposals.len());
 /// # }
