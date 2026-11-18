@@ -74,7 +74,7 @@ impl Drop for MemoryReservation {
 
 fn xml_error() -> SubscriptionError {
     SubscriptionError::InvalidUpdate {
-        reason: "XML YANG-Push mal formé ou incomplet".to_owned(),
+        reason: "malformed or incomplete YANG-Push XML".to_owned(),
     }
 }
 
@@ -91,7 +91,7 @@ fn xml_filter(filter: &SelectionFilter) -> Result<String, SubscriptionError> {
         SelectionFilter::XPath(xpath) => {
             if xpath.len() > XPATH_SIZE_MAX {
                 return Err(SubscriptionError::InvalidFilter {
-                    reason: "expression XPath trop longue".to_owned(),
+                    reason: "XPath expression too long".to_owned(),
                 });
             }
             Ok(format!(
@@ -186,7 +186,7 @@ fn id_subscription_response(xml: &[u8]) -> Result<u32, SubscriptionError> {
                 .flatten()
         })
         .ok_or_else(|| SubscriptionError::InvalidUpdate {
-            reason: "subscription-id absent de la réponse".to_owned(),
+            reason: "subscription-id missing from the response".to_owned(),
         })
 }
 
@@ -194,7 +194,7 @@ fn xml_escaped(text: &str) -> Result<String, SubscriptionError> {
     quick_xml::escape::unescape(text)
         .map(|s| s.into_owned())
         .map_err(|_| SubscriptionError::InvalidUpdate {
-            reason: "texte XML avec entité invalide".to_owned(),
+            reason: "XML text with invalid entity".to_owned(),
         })
 }
 
@@ -204,7 +204,7 @@ fn read_items(
 ) -> Result<Vec<(String, String, usize, usize)>, SubscriptionError> {
     if bytes.len() > cap.min(XML_SIZE_MAX) {
         return Err(SubscriptionError::InvalidUpdate {
-            reason: "notification au-delà de sa limite".to_owned(),
+            reason: "notification beyond its limit".to_owned(),
         });
     }
     let mut reader = quick_xml::Reader::from_reader(bytes);
@@ -282,7 +282,7 @@ fn read_items(
             Ok(quick_xml::events::Event::Eof) => break,
             Err(_) => {
                 return Err(SubscriptionError::InvalidUpdate {
-                    reason: "structure XML YANG-Push invalide".to_owned(),
+                    reason: "invalid YANG-Push XML structure".to_owned(),
                 });
             }
             _ => {}
@@ -290,7 +290,7 @@ fn read_items(
     }
     if !stack.is_empty() {
         return Err(SubscriptionError::InvalidUpdate {
-            reason: format!("balise XML non fermée ({})", stack.len()),
+            reason: format!("unclosed XML tag ({})", stack.len()),
         });
     }
     if let Some((a, b)) = content
@@ -1048,13 +1048,13 @@ pub fn decode_yang_push_update(
         }
     }
     let id = id.ok_or_else(|| SubscriptionError::InvalidUpdate {
-        reason: "subscription-id absent ou invalide".to_owned(),
+        reason: "subscription-id missing or invalid".to_owned(),
     })?;
     let time = time.ok_or_else(|| SubscriptionError::InvalidUpdate {
-        reason: "eventTime absent ou invalide".to_owned(),
+        reason: "eventTime missing or invalid".to_owned(),
     })?;
     match kind.ok_or_else(|| SubscriptionError::InvalidUpdate {
-        reason: "type de mise à jour absent".to_owned(),
+        reason: "update type missing".to_owned(),
     })? {
         true => {
             let raw = nodes
@@ -1077,7 +1077,7 @@ pub fn decode_yang_push_update(
                 if path.ends_with("/edit-id") {
                     if editions.len() >= limits.editions_max {
                         return Err(SubscriptionError::LimitReached {
-                            what: "éditions YANG Patch".to_owned(),
+                            what: "YANG Patch edits".to_owned(),
                             limit: limits.editions_max,
                         });
                     }
@@ -1101,7 +1101,7 @@ pub fn decode_yang_push_update(
                             _ => {
                                 return Err(SubscriptionError::InvalidUpdate {
                                     reason: format!(
-                                        "opération YANG Patch inconnue (taille {})",
+                                        "unknown YANG Patch operation (size {})",
                                         value.len()
                                     ),
                                 });
@@ -1110,7 +1110,7 @@ pub fn decode_yang_push_update(
                     } else if path.ends_with("/target") {
                         if value.len() > 4096 {
                             return Err(SubscriptionError::InvalidUpdate {
-                                reason: "cible YANG Patch trop longue".to_owned(),
+                                reason: "YANG Patch target too long".to_owned(),
                             });
                         }
                         edit.target = value.clone();
@@ -1361,7 +1361,7 @@ impl SubscriptionManager {
         let _ = Arc::strong_count(&self.schema);
         if self.established_flag.len() >= self._limits.max_subscriptions {
             return Err(SubscriptionError::LimitReached {
-                what: "abonnements par gestionnaire".to_owned(),
+                what: "subscriptions per manager".to_owned(),
                 limit: self._limits.max_subscriptions,
             });
         }
@@ -1371,14 +1371,14 @@ impl SubscriptionManager {
             .ok_or(SubscriptionError::InvalidLimits)?;
         if total_manager > self._limits.manager_max_bytes {
             return Err(SubscriptionError::LimitReached {
-                what: "budget mémoire du gestionnaire".to_owned(),
+                what: "manager memory budget".to_owned(),
                 limit: self._limits.manager_max_bytes,
             });
         }
         let reservation =
             MemoryReservation::reserve(self._limits.queue_max_bytes).ok_or_else(|| {
                 SubscriptionError::LimitReached {
-                    what: "budget mémoire global J7".to_owned(),
+                    what: "global J7 memory budget".to_owned(),
                     limit: GLOBAL_MEMORY_BUDGET,
                 }
             })?;
@@ -1395,7 +1395,7 @@ impl SubscriptionManager {
             self.next_id
                 .checked_add(1)
                 .ok_or_else(|| SubscriptionError::LimitReached {
-                    what: "identifiants locaux d'abonnement".to_owned(),
+                    what: "local subscription identifiers".to_owned(),
                     limit: u64::MAX as usize,
                 })?;
         let id = SubscriptionIdentifier(self.next_id);
@@ -1457,7 +1457,7 @@ impl SubscriptionManager {
                 tokio::time::timeout(Duration::from_secs(10), session.rpc(request.as_bytes()))
                     .await
                     .map_err(|_| SubscriptionError::InvalidUpdate {
-                        reason: "délai dépassé pendant establish-subscription".to_owned(),
+                        reason: "timeout during establish-subscription".to_owned(),
                     })??;
             DeviceSubscriptionId(id_subscription_response(&reply)?)
         };
@@ -1497,7 +1497,7 @@ impl SubscriptionManager {
         } = &self.established_flag[index].request
         else {
             return Err(SubscriptionError::InvalidModification {
-                reason: "un abonnement gNMI ne se modifie pas".to_owned(),
+                reason: "a gNMI subscription cannot be modified".to_owned(),
             });
         };
         if modification.filter.is_none()
@@ -1505,7 +1505,7 @@ impl SubscriptionManager {
             && modification.end.is_none()
         {
             return Err(SubscriptionError::InvalidModification {
-                reason: "aucun paramètre de modification".to_owned(),
+                reason: "no modification parameter".to_owned(),
             });
         }
         if let Some(new) = &modification.trigger {
@@ -1521,7 +1521,7 @@ impl SubscriptionManager {
             );
             if !same_type {
                 return Err(SubscriptionError::InvalidModification {
-                    reason: "le type de déclencheur ne peut pas changer".to_owned(),
+                    reason: "the trigger type cannot change".to_owned(),
                 });
             }
         }
@@ -1539,7 +1539,7 @@ impl SubscriptionManager {
         tokio::time::timeout(Duration::from_secs(10), session.rpc(request.as_bytes()))
             .await
             .map_err(|_| SubscriptionError::InvalidUpdate {
-                reason: "délai dépassé pendant modify-subscription".to_owned(),
+                reason: "timeout during modify-subscription".to_owned(),
             })??;
         if let SubscriptionRequest::YangPush {
             selection: selection_actuelle,
@@ -1574,7 +1574,7 @@ impl SubscriptionManager {
         if let Some(i) = self.established_flag.iter().position(|a| a.id == id) {
             if self.established_flag[i].owner != requester {
                 return Err(SubscriptionError::AccessDenied {
-                    reason: "session propriétaire différente".to_owned(),
+                    reason: "different owning session".to_owned(),
                 });
             }
             if matches!(
@@ -1590,7 +1590,7 @@ impl SubscriptionManager {
                 tokio::time::timeout(Duration::from_secs(10), session.rpc(request.as_bytes()))
                     .await
                     .map_err(|_| SubscriptionError::InvalidUpdate {
-                        reason: "délai dépassé pendant delete-subscription".to_owned(),
+                        reason: "timeout during delete-subscription".to_owned(),
                     })??;
             }
             self.queue.retain(|event| {
@@ -1633,7 +1633,7 @@ impl SubscriptionManager {
     ) -> Result<usize, SubscriptionError> {
         if path.steps().is_empty() {
             return Err(SubscriptionError::InvalidFilter {
-                reason: "chemin vide".to_owned(),
+                reason: "empty path".to_owned(),
             });
         }
         let mut n = 0;
@@ -2004,8 +2004,8 @@ mod tests {
         loop {
             tokio::time::timeout(Duration::from_secs(2), flow.read_exact(&mut byte))
                 .await
-                .expect("lecture NETCONF de test bornée")
-                .expect("octet NETCONF présent");
+                .expect("bounded test NETCONF read")
+                .expect("NETCONF byte present");
             frame.push(byte[0]);
             assert!(frame.len() <= 64 * 1024);
             if frame.ends_with(NETCONF_TEST_FRAME) {
@@ -2021,8 +2021,8 @@ mod tests {
             flow.write_all(NETCONF_TEST_FRAME).await
         })
         .await
-        .expect("écriture NETCONF de test bornée")
-        .expect("trame NETCONF écrite");
+        .expect("bounded test NETCONF write")
+        .expect("NETCONF frame written");
     }
 
     fn schema_test() -> Arc<YangContext> {
@@ -2034,7 +2034,7 @@ mod tests {
                 )
                 .expect("module YANG de test")
                 .compile()
-                .expect("schéma de test"),
+                .expect("test schema"),
         )
     }
 
@@ -2080,7 +2080,7 @@ mod tests {
     #[test]
     fn global_reservation_is_atomic_and_returned() {
         assert!(MemoryReservation::reserve(usize::MAX).is_none());
-        let reservation = MemoryReservation::reserve(64).expect("budget disponible");
+        let reservation = MemoryReservation::reserve(64).expect("budget available");
         assert!(MemoryReservation::reserve(usize::MAX).is_none());
         drop(reservation);
         assert!(MemoryReservation::reserve(GLOBAL_MEMORY_BUDGET).is_some());
@@ -2126,7 +2126,7 @@ mod tests {
             },
             end: Some(DateTime::from_nanos(20)),
         };
-        let xml = xml_establish(&periodic).expect("filtre XPath valide");
+        let xml = xml_establish(&periodic).expect("valid XPath filter");
         assert!(xml.contains("<yp:datastore>ds:running</yp:datastore>"));
         assert!(xml.contains("select=\"/x&amp;y\""));
         assert!(xml.contains("<yp:period>25</yp:period>"));
@@ -2146,7 +2146,7 @@ mod tests {
         };
         assert!(
             !xml_establish(&without_sync)
-                .expect("demande sans sync-on-start valide")
+                .expect("valid request without sync-on-start")
                 .contains("sync-on-start")
         );
 
@@ -2162,7 +2162,7 @@ mod tests {
             },
             end: None,
         };
-        let xml = xml_establish(&change).expect("sous-arbre XML valide");
+        let xml = xml_establish(&change).expect("valid XML subtree");
         assert!(xml.contains("<yp:on-change>"));
         assert!(xml.contains("<yp:sync-on-start/>"));
         assert!(xml.contains("<yp:datastore-subtree-filter"));
@@ -2179,8 +2179,8 @@ mod tests {
             notification_test.as_bytes(),
             &SubscriptionLimits::by_default(),
         )
-        .expect("vue complète YANG-Push décodée") else {
-            panic!("une vue complète est attendue");
+        .expect("complete YANG-Push view decoded") else {
+            panic!("a complete view is expected");
         };
         let xml_data = format!(
             "<data xmlns=\"{}\">{}</data>",
@@ -2282,12 +2282,12 @@ mod tests {
             crate::notifications::NotificationLimits::by_default(),
         )
         .await
-        .expect("session d'abonnement créée");
+        .expect("subscription session created");
         let mut limits = SubscriptionLimits::by_default();
         limits.max_subscriptions = 1;
         let mut manager = SubscriptionManager::on_netconf(session, schema_test(), limits)
             .await
-            .expect("gestionnaire NETCONF créé");
+            .expect("NETCONF manager created");
         let established = manager
             .establish(
                 SubscriptionRequest::YangPush {
@@ -2305,7 +2305,7 @@ mod tests {
                 SessionId(1),
             )
             .await
-            .expect("abonnement distant créé");
+            .expect("remote subscription created");
         assert_eq!(established.device_id, DeviceSubscriptionId(7));
         assert!(matches!(
             manager
@@ -2322,7 +2322,7 @@ mod tests {
                     ..
                 })
             ),
-            "événement reçu: {event:?}"
+            "event received: {event:?}"
         );
         let modified = manager
             .modify(
@@ -2337,7 +2337,7 @@ mod tests {
                 },
             )
             .await
-            .expect("abonnement modifié sur l'équipement");
+            .expect("subscription modified on the device");
         assert!(matches!(
             modified.request,
             SubscriptionRequest::YangPush {
@@ -2351,13 +2351,13 @@ mod tests {
         manager
             .delete(established.id, SessionId(1))
             .await
-            .expect("abonnement supprimé sur l'équipement");
+            .expect("subscription deleted on the device");
         assert!(manager.queue.is_empty());
         assert_eq!(manager.close().await, Ok(()));
         tokio::time::timeout(Duration::from_secs(2), server)
             .await
-            .expect("serveur NETCONF de test borné")
-            .expect("tâche du serveur réussie");
+            .expect("bounded test NETCONF server")
+            .expect("server task succeeded");
     }
 
     #[test]
@@ -2456,10 +2456,10 @@ mod tests {
         assert_eq!(
             manager.publish_change(&DataPath::root(), &DataValue::Chain("x".to_owned())),
             Err(SubscriptionError::InvalidFilter {
-                reason: "chemin vide".to_owned()
+                reason: "empty path".to_owned()
             })
         );
-        let path = DataPath::parse("/m:c/v").expect("chemin de données valide");
+        let path = DataPath::parse("/m:c/v").expect("valid data path");
         assert_eq!(
             manager.publish_change(&path, &DataValue::Chain("x".to_owned())),
             Ok(0)
@@ -2513,7 +2513,7 @@ mod tests {
             Ok(())
         );
         manager.established_flag = vec![subscription(2, 5), subscription(3, 5)];
-        let path = DataPath::parse("/m:c/v").expect("chemin de données valide");
+        let path = DataPath::parse("/m:c/v").expect("valid data path");
         let outcome = manager.publish_change(&path, &DataValue::Chain("v".to_owned()));
         assert_eq!(outcome, Ok(1));
         assert!(matches!(
@@ -2540,7 +2540,7 @@ mod tests {
         );
         for index in 0..10_000 {
             use std::fmt::Write;
-            write!(xml, "<edit><edit-id>e{index}</edit-id><operation>merge</operation><target>/interfaces/interface[name='xe-{index}']/description</target><value>uplink-{index}</value></edit>").expect("écriture dans String");
+            write!(xml, "<edit><edit-id>e{index}</edit-id><operation>merge</operation><target>/interfaces/interface[name='xe-{index}']/description</target><value>uplink-{index}</value></edit>").expect("write into String");
         }
         xml.push_str("</yang-patch></datastore-changes></push-change-update></notification>");
         let limit = XML_SIZE_MAX;
@@ -2552,11 +2552,11 @@ mod tests {
             let rss_before = resident_memory_bytes();
             let start = std::time::Instant::now();
             let update = decode_yang_push_update(xml.as_bytes(), &limits)
-                .expect("patch à la limite contractuelle accepté");
+                .expect("patch at the contractual limit accepted");
             let elapsed = start.elapsed();
             let rss_after = resident_memory_bytes();
             let YangPushUpdate::Change { patch, .. } = update else {
-                panic!("un changement YANG-Push est attendu");
+                panic!("a YANG-Push change is expected");
             };
             assert_eq!(patch.editions.len(), 10_000);
             eprintln!(
@@ -2574,12 +2574,12 @@ mod tests {
 
     fn resident_memory_bytes() -> u64 {
         let status = std::fs::read_to_string("/proc/self/status")
-            .expect("le statut du processus Linux est lisible");
+            .expect("the Linux process status is readable");
         let kilo_bytes = status
             .lines()
             .find_map(|line| line.strip_prefix("VmRSS:")?.split_whitespace().next())
             .and_then(|value| value.parse::<u64>().ok())
-            .expect("VmRSS est présent et entier");
+            .expect("VmRSS is present and an integer");
         kilo_bytes.saturating_mul(1024)
     }
 
@@ -2670,9 +2670,9 @@ mod tests {
             let xml =
                 format!("<notification><{tag}><id>4</id><reason>r</reason></{tag}></notification>");
             let state = decode_state_notification(xml.as_bytes(), &SubscriptionLimits::default())
-                .expect("notification d'état valide");
+                .expect("valid state notification");
             let Some(state) = state else {
-                panic!("notification reconnue attendue");
+                panic!("recognized notification expected");
             };
             let received = match state {
                 NotificationState::Starts { .. } => 0,

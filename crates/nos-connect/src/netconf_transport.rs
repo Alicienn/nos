@@ -527,7 +527,7 @@ impl FrameDecoder {
                 return Err(ConnectionError::MessageTooBig { limit: self.limit });
             }
             if size == 0 {
-                return Err(invalid_frame("message vide"));
+                return Err(invalid_frame("empty message"));
             }
             let message = self.buffer[self.pos..end].to_vec();
             self.pos = end + END_OF_MESSAGE.len();
@@ -637,7 +637,7 @@ pub fn encode_frame(message: &[u8], mode: FrameMode) -> Vec<u8> {
 /// SSH authentication. The memory is **not wiped** on destruction (no `zeroize`
 /// in J1: open point). No `PartialEq` nor `Hash` (no secret comparison), no
 /// `serde`. In J1, secrets come from environment variables
-/// ([`Secret::from_env`], catalogue §6.8).
+/// ([`Secret::from_env`], catalog §6.8).
 ///
 /// ```
 /// use nos_connect::netconf_transport::Secret;
@@ -655,7 +655,7 @@ impl Secret {
     ///
     /// ```
     /// use nos_connect::netconf_transport::Secret;
-    /// let _s = Secret::new("valeur".to_owned());
+    /// let _s = Secret::new("value".to_owned());
     /// ```
     pub fn new(value: String) -> Secret {
         Secret { value }
@@ -1154,7 +1154,7 @@ where
 
     async fn write_message(&mut self, message: &[u8]) -> Result<(), ConnectionError> {
         if message.is_empty() {
-            return Err(invalid_frame("message vide"));
+            return Err(invalid_frame("empty message"));
         }
         let mode = self.decoder.mode();
         if mode == FrameMode::EndOfMessage && contains_separator(message) {
@@ -1652,7 +1652,7 @@ mod tests {
         // Any prefix of a valid header requests the rest without error.
         let valid = b"\n#1234\n";
         for cut in 0..valid.len() {
-            assert_eq!(parse_header(&valid[..cut]), Ok(None), "coupe {cut}");
+            assert_eq!(parse_header(&valid[..cut]), Ok(None), "cut {cut}");
         }
         assert!(parse_header(b"x").is_err());
         assert!(parse_header(b"\nx").is_err());
@@ -1669,7 +1669,7 @@ mod tests {
                 for slice in [&flow[..outage], &flow[outage..]] {
                     messages.extend(decoder.push(slice).unwrap_or_default());
                 }
-                assert_eq!(messages, vec![expected.clone()], "coupure {outage}");
+                assert_eq!(messages, vec![expected.clone()], "outage {outage}");
             }
         }
         assert_eq!(find_separator(b"ab]]>]]>", 0), Some(2));

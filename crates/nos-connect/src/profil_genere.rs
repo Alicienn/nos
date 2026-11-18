@@ -371,7 +371,7 @@ pub fn proposer_profil(
                 Some(b) => b,
                 None => {
                     warnings.push(
-                        "brand could not be deduced from the capabilities: replace `inconnue`"
+                        "brand could not be deduced from the capabilities: replace the placeholder brand"
                             .to_owned(),
                     );
                     UNKNOWN_BRAND.to_owned()

@@ -108,7 +108,7 @@ pub async fn list_schemas<S: DeviceSession>(
 
 fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
     let text = std::str::from_utf8(xml).map_err(|e| ConnectionError::XmlInvalid {
-        reason: format!("UTF-8 invalide : {e}"),
+        reason: format!("invalid UTF-8: {e}"),
     })?;
 
     if text.contains("<!DOCTYPE") {
@@ -213,7 +213,7 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
             Ok(Event::Eof) => break,
             Err(e) => {
                 return Err(ConnectionError::XmlInvalid {
-                    reason: format!("erreur XML : {e}"),
+                    reason: format!("XML error: {e}"),
                 });
             }
             _ => {}
@@ -520,7 +520,7 @@ fn verify_outside_repository(path: &Path) -> Result<(), ConnectionError> {
 fn validate_name_and_revision(name: &str, revision: Option<&str>) -> Result<(), ConnectionError> {
     if !is_identifier(name) {
         return Err(ConnectionError::Schema(YangError::InvalidLibrary {
-            reason: format!("identifiant de module invalide : '{name}'"),
+            reason: format!("invalid module identifier: '{name}'"),
         }));
     }
     if let Some(r) = revision.filter(|r| !is_revision(r)) {
@@ -693,7 +693,7 @@ fn read_source(
     let module_name = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("<inconnu>")
+        .unwrap_or("<unknown>")
         .to_string();
 
     let bytes = fs::read(path).map_err(|e| YangError::Io {
@@ -704,7 +704,7 @@ fn read_source(
     let text = String::from_utf8(bytes).map_err(|e| YangError::Syntax {
         module: module_name.clone(),
         line: None,
-        message: format!("UTF-8 invalide dans {} : {e}", path.display()),
+        message: format!("invalid UTF-8 in {}: {e}", path.display()),
     })?;
 
     if format == FormatSource::Yin && text.contains("<!DOCTYPE") {
@@ -828,7 +828,7 @@ mod tests {
             None
         );
 
-        // 2. Exact match nom@rev.yang
+        // 2. Exact match name@rev.yang
         let mod_a_content = "module mod-a { yang-version 1.1; namespace \"urn:a\"; prefix a; revision 2024-01-01; }";
         fs::write(dir_path.join("mod-a@2024-01-01.yang"), mod_a_content).unwrap();
         let (txt, fmt) = cache
@@ -838,7 +838,7 @@ mod tests {
         assert_eq!(txt, mod_a_content);
         assert_eq!(fmt, FormatSource::Yang);
 
-        // 3. Exact match nom@rev.yin
+        // 3. Exact match name@rev.yin
         let mod_b_yin = "<module name=\"mod-b\" xmlns=\"urn:ietf:params:xml:ns:yang:yin:1\"><namespace uri=\"urn:b\"/><prefix value=\"b\"/><revision date=\"2024-02-01\"/></module>";
         fs::write(dir_path.join("mod-b@2024-02-01.yin"), mod_b_yin).unwrap();
         let (txt, fmt) = cache
@@ -1208,7 +1208,7 @@ mod tests {
                 locations: Vec::new(),
             });
         }
-        let set = ModuleSet::from_entries(entries).expect("jeu valide");
+        let set = ModuleSet::from_entries(entries).expect("valid set");
 
         let mut session = MockSession {
             caps: Capabilities {
@@ -1242,7 +1242,7 @@ mod tests {
             sub_modules: Vec::new(),
             locations: Vec::new(),
         };
-        let set = ModuleSet::from_entries(vec![entry]).expect("jeu valide");
+        let set = ModuleSet::from_entries(vec![entry]).expect("valid set");
 
         let mut bulk_yang = "module grand-mod { yang-version 1.1; namespace \"urn:grand\"; prefix g; revision 2024-01-01; /* ".to_string();
         bulk_yang.push_str(&"x".repeat(BYTES_CAP + 1024));

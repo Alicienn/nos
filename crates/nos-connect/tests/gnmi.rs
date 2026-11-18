@@ -109,7 +109,7 @@ module t-reseau {
         ($text:expr) => {
             ControlValue::JsonIetf($text.as_bytes().to_vec())
                 .to_json()
-                .expect("JSON de test valide")
+                .expect("valid test JSON")
         };
     }
 
@@ -248,7 +248,7 @@ module t-reseau {
             password: SecretGnmi::new(PWD),
         }]);
         c.models = vec![
-            model("t-reseau", "exemple", "1.0"),
+            model("t-reseau", "example", "1.0"),
             model("openconfig-interfaces", "OpenConfig working group", "2.4.3"),
         ];
         c.timestamp_fixed_ns = Some(NS);
@@ -483,7 +483,7 @@ module t-reseau {
             let mut p = params_to(&b, VerificationTls::Fingerprint(text.clone()));
             p.tls_name = "other-name.example.test".to_owned();
             let client = ClientGnmi::connect(p).await;
-            assert!(client.is_ok(), "empreinte {text} : {client:?}");
+            assert!(client.is_ok(), "fingerprint {text} : {client:?}");
         }
     }
 
@@ -579,7 +579,7 @@ module t-reseau {
             let e = error(ClientGnmi::connect(p).await);
             assert!(
                 matches!(e.cause(), ConnectionError::InvalidCertificate { .. }),
-                "empreinte {text:?} : {e:?}"
+                "fingerprint {text:?} : {e:?}"
             );
         }
     }
@@ -689,9 +689,7 @@ module t-reseau {
     async fn n04_tls_invalid_refused() {
         // Expired certificate: refused by both verification modes.
         let tls = FixtureTls::generate(&OptionsFixtureTls::expired()).expect("expired fixture");
-        let sim = GnmiSimulator::start(config(&tls))
-            .await
-            .expect("simulateur");
+        let sim = GnmiSimulator::start(config(&tls)).await.expect("simulator");
         let b = Bench { sim, tls };
         for verification in [
             VerificationTls::Authority(b.tls.pem_authority.clone()),
@@ -724,9 +722,7 @@ module t-reseau {
             ..OptionsFixtureTls::by_default()
         };
         let tls = FixtureTls::generate(&options).expect("future fixture");
-        let sim = GnmiSimulator::start(config(&tls))
-            .await
-            .expect("simulateur");
+        let sim = GnmiSimulator::start(config(&tls)).await.expect("simulator");
         let b = Bench { sim, tls };
         for verification in [
             VerificationTls::Authority(b.tls.pem_authority.clone()),
@@ -746,7 +742,7 @@ module t-reseau {
         let mut bad_password = params(&b);
         bad_password.password = Some(Secret::new(bogus_password.to_owned()));
         let mut bad_name = params(&b);
-        bad_name.user = "inconnu".to_owned();
+        bad_name.user = "unknown".to_owned();
         let mut without_password = params(&b);
         without_password.password = None;
         for p in [bad_password, bad_name, without_password] {
@@ -889,7 +885,7 @@ module t-reseau {
                 models: vec![
                     GnmiModel {
                         name: "t-reseau".to_owned(),
-                        organization: "exemple".to_owned(),
+                        organization: "example".to_owned(),
                         version: "1.0".to_owned(),
                     },
                     GnmiModel {
@@ -972,7 +968,7 @@ module t-reseau {
                 "aller-retour de {text}"
             );
             // The displayed text parses to the same path.
-            assert_eq!(GnmiPath::parse(expected, origin).expect("analyse"), g);
+            assert_eq!(GnmiPath::parse(expected, origin).expect("analysis"), g);
         }
         // Elements: name, keys; leaf-list entry = special key `.`.
         let g = GnmiPath::from_data_path(
@@ -985,7 +981,7 @@ module t-reseau {
         let root = GnmiPath::root(GnmiOrigin::Native);
         assert_eq!(root.to_string(), "/");
         assert_eq!(
-            GnmiPath::parse("/", GnmiOrigin::Native).expect("racine"),
+            GnmiPath::parse("/", GnmiOrigin::Native).expect("root"),
             root
         );
     }
@@ -1013,7 +1009,7 @@ module t-reseau {
         );
         assert_eq!(g.to_string(), "/interfaces/interface[name=a\\/b\\]c\\\\d]");
         assert_eq!(
-            GnmiPath::parse(&g.to_string(), GnmiOrigin::Native).expect("analyse"),
+            GnmiPath::parse(&g.to_string(), GnmiOrigin::Native).expect("analysis"),
             g
         );
         assert_eq!(g.to_data_path(&c).expect("gNMI to M2"), m2);
@@ -1066,21 +1062,21 @@ module t-reseau {
             ConnectionError::InvalidGnmiPath { .. }
         ));
         // Wildcard: allowed in parsing (read), refused in M2.
-        let wildcard = analysis("/interfaces/interface[name=*]/mtu").expect("joker de lecture");
+        let wildcard = analysis("/interfaces/interface[name=*]/mtu").expect("read wildcard");
         assert!(wildcard.has_wildcard());
         assert!(matches!(
             error(wildcard.to_data_path(&c)),
             ConnectionError::InvalidGnmiPath { .. }
         ));
-        let sub_tree = analysis("/interfaces/...").expect("joker ...");
+        let sub_tree = analysis("/interfaces/...").expect("wildcard ...");
         assert!(sub_tree.has_wildcard());
         // Resolution: unknown node, missing key.
         for text in [
-            "/inconnu",
+            "/unknown",
             "/interfaces/interface/mtu",
             "/interfaces/interface[name=a]/zzz",
         ] {
-            let g = analysis(text).expect("analyse");
+            let g = analysis(text).expect("analysis");
             let e = error(g.to_data_path(&c));
             assert!(
                 matches!(e, ConnectionError::InvalidGnmiPath { .. }),
@@ -1191,7 +1187,7 @@ module t-reseau {
             &format!("{eth0}/mtu"),
             GnmiValue::Scalar(GnmiScalar::Integer(1400)),
         )
-        .expect("entier");
+        .expect("integer");
         assert_eq!(
             value_of(&a, &format!("{eth0}/mtu")),
             Some(DataValue::Uint16(1400))
@@ -1353,7 +1349,7 @@ module t-reseau {
             // A deletion in a `Get` is ignored.
             deletions: vec![iface_path("eth9", None)],
         };
-        let a = notifications_to_tree(&c, std::slice::from_ref(&with_prefix)).expect("assemblage");
+        let a = notifications_to_tree(&c, std::slice::from_ref(&with_prefix)).expect("assembly");
         let mtu = "/t-reseau:interfaces/interface[name='eth0']/mtu";
         assert_eq!(value_of(&a, mtu), Some(DataValue::Uint16(1300)));
         assert!(
@@ -1366,7 +1362,7 @@ module t-reseau {
             updates: vec![update(iface_path("eth0", Some("mtu")), "1200")],
             ..NotificationGnmi::default()
         };
-        let a = notifications_to_tree(&c, &[with_prefix.clone(), second]).expect("assemblage");
+        let a = notifications_to_tree(&c, &[with_prefix.clone(), second]).expect("assembly");
         assert_eq!(value_of(&a, mtu), Some(DataValue::Uint16(1200)));
         // All or nothing: one invalid notification (value out of range) makes the whole set fail.
         let invalid = NotificationGnmi {
@@ -1544,11 +1540,11 @@ module t-reseau {
         // One notification per requested path, in order.
         assert_eq!(notifications.len(), 2);
         assert_eq!(notifications[0].timestamp_ns, NS);
-        let absolutes = notifications[0].absolute_paths().expect("chemins absolus");
+        let absolutes = notifications[0].absolute_paths().expect("absolute paths");
         assert_eq!(absolutes.len(), 1);
         assert_eq!(absolutes[0].path, path);
         assert_eq!(json_of!(&absolutes[0].value), jv!("\"pe1\""));
-        let vlans = notifications[1].absolute_paths().expect("chemins absolus");
+        let vlans = notifications[1].absolute_paths().expect("absolute paths");
         assert_eq!(vlans[0].path, oc(vec![el("vlan")]));
         assert_eq!(
             json_of!(&vlans[0].value),
@@ -1631,7 +1627,7 @@ module t-reseau {
         // Data that the simulator serves as-is, but that the M2 schema refuses.
         let invalid_items = [
             r#"{"interfaces":{"interface":[{"name":"eth0","mtu":99999}]}}"#,
-            r#"{"interfaces":{"interface":[{"name":"eth0","inconnu":1}]}}"#,
+            r#"{"interfaces":{"interface":[{"name":"eth0","unknown":1}]}}"#,
             r#"{"interfaces":{"interface":[{"name":"eth0","mtu":"text"}]}}"#,
             r#"{"interfaces":{"interface":[{"name":"eth0","debit":12}]}}"#,
         ];
@@ -1967,7 +1963,7 @@ module t-reseau {
             None,
             Some(DataValue::Chain("x".to_owned())),
         );
-        let plan = PlanSet::from_edition(&e, &options).expect("fusion");
+        let plan = PlanSet::from_edition(&e, &options).expect("merge");
         assert_eq!(plan.updates.len(), 1);
         assert_eq!(plan.updates[0].path, oc(vec![el("systeme")]));
         // Merge of a single leaf: descent to the leaf, bare value.
@@ -1978,7 +1974,7 @@ module t-reseau {
             None,
             Some(DataValue::Chain("pe2".to_owned())),
         );
-        let plan = PlanSet::from_edition(&e, &options).expect("feuille");
+        let plan = PlanSet::from_edition(&e, &options).expect("leaf");
         assert_eq!(
             plan.updates[0].path,
             oc(vec![el("systeme"), el("nom-hote")])
@@ -2094,7 +2090,7 @@ module t-reseau {
         // First operation valid, second refused (MTU out of range): nothing is applied.
         let plan = PlanSet {
             updates: vec![
-                update(iface_path("eth1", Some("description")), "\"nouveau\""),
+                update(iface_path("eth1", Some("description")), "\"new\""),
                 update(iface_path("eth0", Some("mtu")), "99999"),
             ],
             ..PlanSet::default()
@@ -2119,10 +2115,7 @@ module t-reseau {
         // Definitive refusal: the session stays usable, a valid write passes afterwards.
         assert!(client.is_usable());
         let good = PlanSet {
-            updates: vec![update(
-                iface_path("eth1", Some("description")),
-                "\"nouveau\"",
-            )],
+            updates: vec![update(iface_path("eth1", Some("description")), "\"new\"")],
             ..PlanSet::default()
         };
         assert!(client.apply(&good).await.is_ok());
@@ -2141,7 +2134,7 @@ module t-reseau {
         let prior = b.sim.data("openconfig");
         let plan = PlanSet {
             updates: vec![
-                update(iface_path("eth1", Some("description")), "\"nouveau\""),
+                update(iface_path("eth1", Some("description")), "\"new\""),
                 update(iface_path("eth0", Some("mtu")), "99999"),
             ],
             ..PlanSet::default()
@@ -2240,7 +2233,7 @@ module t-reseau {
         let eth1 = list
             .iter()
             .find(|i| i["name"] == "eth1")
-            .expect("eth1 intacte");
+            .expect("eth1 intact");
         assert_eq!(*eth1, jv!(r#"{"name":"eth1","mtu":9000}"#));
         // `replace` before `update`: the replacement removed the servers, the update has the last word.
         assert_eq!(data["systeme"], jv!(r#"{"nom-hote":"pe10"}"#));

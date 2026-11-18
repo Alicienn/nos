@@ -459,7 +459,7 @@ fn frame_chunks_huge_announced_without_allocation() {
     assert!(duration < Duration::from_secs(1), "duration: {duration:?}");
     if let (Some(prior), Some(after)) = (prior, resident_memory()) {
         let increase = after.saturating_sub(prior);
-        assert!(increase < 64 * 1024 * 1024, "hausse de {increase} octets");
+        assert!(increase < 64 * 1024 * 1024, "increase of {increase} bytes");
     }
 }
 
@@ -673,7 +673,7 @@ proptest! {
         let mut output: Vec<Vec<u8>> = Vec::new();
         for slice in slices(&flow, &outages) {
             let pushed = decoder.push(slice);
-            prop_assert!(pushed.is_ok(), "erreur : {:?}", pushed);
+            prop_assert!(pushed.is_ok(), "error: {:?}", pushed);
             output.append(&mut pushed.unwrap_or_default());
         }
         prop_assert_eq!(output, vec![message.as_bytes().to_vec()]);
@@ -702,7 +702,7 @@ proptest! {
         let mut output: Vec<Vec<u8>> = Vec::new();
         for slice in slices(&flow, &outages) {
             let pushed = decoder.push(slice);
-            prop_assert!(pushed.is_ok(), "erreur : {:?}", pushed);
+            prop_assert!(pushed.is_ok(), "error: {:?}", pushed);
             output.append(&mut pushed.unwrap_or_default());
         }
         prop_assert_eq!(output, vec![bytes.to_vec()]);

@@ -90,7 +90,7 @@ mod tests {
             );
             config.modules = modules;
             config.capabilities_additional = caps;
-            let sim = Simulator::start(config).await.expect("simulateur");
+            let sim = Simulator::start(config).await.expect("simulator");
             Bench {
                 sim,
                 user,
@@ -543,7 +543,7 @@ mod tests {
         let first = cache
             .fill(&mut session, &request)
             .await
-            .expect("1er remplir");
+            .expect("first fill");
         assert_eq!(first, 2);
         let prior = get_schema_received(&bench.sim).len();
         assert_eq!(prior, 2);
@@ -551,7 +551,7 @@ mod tests {
         let second = cache
             .fill(&mut session, &request)
             .await
-            .expect("2e remplir");
+            .expect("second fill");
         assert_eq!(second, 0, "nothing to write the second time");
         assert_eq!(
             get_schema_received(&bench.sim).len(),
@@ -582,7 +582,7 @@ mod tests {
         cache
             .fill(&mut session, &request)
             .await
-            .expect("1er remplir");
+            .expect("first fill");
 
         let new = Bench::start(
             vec![
@@ -600,7 +600,7 @@ mod tests {
         let writes_done = cache
             .fill(&mut session, &request)
             .await
-            .expect("2e remplir");
+            .expect("second fill");
         assert_eq!(writes_done, 1);
         assert_eq!(
             get_schema_received(&new.sim),
@@ -622,8 +622,8 @@ mod tests {
     async fn schemas_cache_outside_repository() {
         // Hermetic fake repository: a temporary folder with `.git/` and `crates/`.
         let repository = Folder::new();
-        std::fs::create_dir_all(repository.0.join(".git")).expect("faux .git");
-        std::fs::create_dir_all(repository.0.join("crates")).expect("faux crates");
+        std::fs::create_dir_all(repository.0.join(".git")).expect("fake .git");
+        std::fs::create_dir_all(repository.0.join("crates")).expect("fake crates");
         let x = repository.0.join("crates").join("x");
         let cache = x.join("modeles").join("pe1");
         let e = error(CacheSchemas::new(cache));

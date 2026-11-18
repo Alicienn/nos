@@ -289,7 +289,7 @@ mod tests {
         );
         assert!(
             running_contains(&bench.sim, "pe-confirmed"),
-            "running provisoire"
+            "temporary running"
         );
         let waiting = bench.sim.confirmation_pending().expect("wait");
         assert_eq!(waiting.persist.as_deref(), Some("my-token"));
@@ -520,7 +520,7 @@ mod tests {
         assert!(is_denial(&e), "persist toward a 1.0-only device: {e}");
         let e = error(
             client
-                .commit_confirmed_extended(Duration::from_secs(90), "my-token", Some("autre"))
+                .commit_confirmed_extended(Duration::from_secs(90), "my-token", Some("other"))
                 .await,
         );
         assert!(is_denial(&e) || is_capability_cc(&e), "{e}");
@@ -956,7 +956,7 @@ mod tests {
         client
             .commit_confirmed_extended(Duration::from_secs(90), "token-1", Some("token-2"))
             .await
-            .expect("prolongation");
+            .expect("extension");
         assert_eq!(
             last_content(&bench.sim),
             "<commit><confirmed/><confirm-timeout>90</confirm-timeout><persist-id>token-1</persist-id><persist>token-2</persist></commit>"
@@ -976,7 +976,7 @@ mod tests {
         other
             .confirm_commit(Some("token-2"))
             .await
-            .expect("confirmation par le nouveau jeton");
+            .expect("confirmation with the new token");
         bench.sim.advance(Duration::from_secs(1000));
         assert!(running_contains(&bench.sim, "pe-confirmed"));
     }
@@ -994,7 +994,7 @@ mod tests {
         client
             .commit_confirmed_extended(Duration::from_secs(300), "token-1", None)
             .await
-            .expect("prolongation");
+            .expect("extension");
         assert_eq!(
             last_content(&bench.sim),
             "<commit><confirmed/><confirm-timeout>300</confirm-timeout><persist-id>token-1</persist-id></commit>"
@@ -1103,7 +1103,7 @@ mod tests {
             .get_config(IdDatastore::Running, None)
             .await
             .expect("read after the error");
-        let e = error(client.cancel_commit(Some("inconnu")).await);
+        let e = error(client.cancel_commit(Some("unknown")).await);
         assert!(matches!(e.cause(), ConnectionError::Rpc { .. }), "{e}");
         assert!(client.is_usable());
     }

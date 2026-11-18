@@ -52,7 +52,7 @@
 //! # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>, profile: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
 //! let intention = Intention::Vlan(IntentionVlan { id: 100, name: Some("DMZ".to_owned()), access_ports: vec!["Ethernet2".to_owned()] });
 //! let fragment = build_fragment(ctx, profile, &intention)?;
-//! println!("{} nœuds", fragment.size());
+//! println!("{} nodes", fragment.size());
 //! # Ok(()) }
 //! ```
 
@@ -179,22 +179,22 @@ impl OpenConfigCatalog {
                 FunctionDescriptor {
                     function: CurrentFunction::Interfaces,
                     root_modules: &["openconfig-interfaces"],
-                    summary: "interfaces et sous-interfaces",
+                    summary: "interfaces and sub-interfaces",
                 },
                 FunctionDescriptor {
                     function: CurrentFunction::Bgp,
                     root_modules: &["openconfig-network-instance"],
-                    summary: "instance BGP et voisins",
+                    summary: "BGP instance and neighbors",
                 },
                 FunctionDescriptor {
                     function: CurrentFunction::Vlan,
                     root_modules: &["openconfig-vlan"],
-                    summary: "VLAN et affectation de ports d'accès",
+                    summary: "VLAN and access port assignment",
                 },
                 FunctionDescriptor {
                     function: CurrentFunction::StaticRouting,
                     root_modules: &["openconfig-network-instance"],
-                    summary: "routes statiques IPv4 et IPv6",
+                    summary: "static IPv4 and IPv6 routes",
                 },
             ],
         }
@@ -524,12 +524,16 @@ impl Intention {
         let invalid = |field: &str, value: String, range: &str| ConnectionError::IntentInvalid {
             function: function.to_owned(),
             field: field.to_owned(),
-            reason: format!("valeur reçue {value}; plage permise {range}"),
+            reason: format!("received value {value}; allowed range {range}"),
         };
         match self {
             Intention::Interface(i) => {
                 if i.name.is_empty() || i.name.chars().count() > 255 {
-                    return Err(invalid("nom", summary_value(&i.name), "1 à 255 caractères"));
+                    return Err(invalid(
+                        "nom",
+                        summary_value(&i.name),
+                        "1 to 255 characters",
+                    ));
                 }
                 if i.name.contains('\'')
                     || i.name.contains('\\')
@@ -538,13 +542,13 @@ impl Intention {
                     return Err(invalid(
                         "nom",
                         summary_value(&i.name),
-                        "nom sans apostrophe, barre oblique inverse ni contrôle",
+                        "name without apostrophe, backslash or control characters",
                     ));
                 }
                 if let Some(mtu) = i.mtu
                     && !(68..=65_535).contains(&mtu)
                 {
-                    return Err(invalid("mtu", mtu.to_string(), "68 à 65535"));
+                    return Err(invalid("mtu", mtu.to_string(), "68 to 65535"));
                 }
                 if let Some(d) = &i.description
                     && d.chars().count() > 255
@@ -552,14 +556,14 @@ impl Intention {
                     return Err(invalid(
                         "description",
                         d.chars().count().to_string(),
-                        "0 à 255 caractères",
+                        "0 to 255 characters",
                     ));
                 }
                 if i.sub_interfaces.len() > 4096 {
                     return Err(invalid(
                         "sous_interfaces",
                         i.sub_interfaces.len().to_string(),
-                        "0 à 4096 éléments",
+                        "0 to 4096 elements",
                     ));
                 }
                 let mut indices = BTreeSet::new();
@@ -568,7 +572,7 @@ impl Intention {
                         return Err(invalid(
                             "sous_interfaces.indice",
                             s.index_value.to_string(),
-                            "indices uniques",
+                            "unique indices",
                         ));
                     }
                     if let Some(a) = s.ipv4_address
@@ -577,14 +581,14 @@ impl Intention {
                         return Err(invalid(
                             "adresse_ipv4.longueur",
                             a.length.to_string(),
-                            "1 à 32",
+                            "1 to 32",
                         ));
                     }
                 }
             }
             Intention::Vlan(v) => {
                 if !(1..=4094).contains(&v.id) {
-                    return Err(invalid("id", v.id.to_string(), "1 à 4094"));
+                    return Err(invalid("id", v.id.to_string(), "1 to 4094"));
                 }
                 if let Some(n) = &v.name
                     && n.chars().count() > 128
@@ -592,7 +596,7 @@ impl Intention {
                     return Err(invalid(
                         "nom",
                         n.chars().count().to_string(),
-                        "0 à 128 caractères",
+                        "0 to 128 characters",
                     ));
                 }
                 if let Some(n) = &v.name
@@ -601,14 +605,14 @@ impl Intention {
                     return Err(invalid(
                         "nom",
                         summary_value(n),
-                        "nom sans caractère de contrôle",
+                        "name without control characters",
                     ));
                 }
                 if v.access_ports.len() > 4096 {
                     return Err(invalid(
                         "ports_acces",
                         v.access_ports.len().to_string(),
-                        "0 à 4096 éléments",
+                        "0 to 4096 elements",
                     ));
                 }
                 let mut ports = BTreeSet::new();
@@ -616,8 +620,8 @@ impl Intention {
                     if port.is_empty() {
                         return Err(invalid(
                             "ports_acces",
-                            "chaîne vide".to_owned(),
-                            "noms non vides et uniques",
+                            "empty string".to_owned(),
+                            "non-empty and unique names",
                         ));
                     }
                     if port.chars().count() > 255
@@ -628,27 +632,27 @@ impl Intention {
                         return Err(invalid(
                             "ports_acces",
                             summary_value(port),
-                            "noms de 1 à 255 caractères sans apostrophe, barre oblique inverse ni contrôle",
+                            "names of 1 to 255 characters without apostrophe, backslash or control characters",
                         ));
                     }
                     if !ports.insert(port) {
                         return Err(invalid(
                             "ports_acces",
                             summary_value(port),
-                            "noms non vides et uniques",
+                            "non-empty and unique names",
                         ));
                     }
                 }
             }
             Intention::Bgp(b) => {
                 if b.as_local == 0 {
-                    return Err(invalid("as_local", "0".to_owned(), "1 à 4294967295"));
+                    return Err(invalid("as_local", "0".to_owned(), "1 to 4294967295"));
                 }
                 if b.neighbors.len() > 10_000 {
                     return Err(invalid(
                         "voisins",
                         b.neighbors.len().to_string(),
-                        "0 à 10000 éléments",
+                        "0 to 10000 elements",
                     ));
                 }
                 let mut addresses = BTreeSet::new();
@@ -657,14 +661,14 @@ impl Intention {
                         return Err(invalid(
                             "voisins.as_distant",
                             "0".to_owned(),
-                            "1 à 4294967295",
+                            "1 to 4294967295",
                         ));
                     }
                     if !addresses.insert(v.address) {
                         return Err(invalid(
                             "voisins.adresse",
                             v.address.to_string(),
-                            "adresses uniques",
+                            "unique addresses",
                         ));
                     }
                     if let Some(d) = &v.description
@@ -673,7 +677,7 @@ impl Intention {
                         return Err(invalid(
                             "voisins.description",
                             d.chars().count().to_string(),
-                            "0 à 255 caractères",
+                            "0 to 255 characters",
                         ));
                     }
                 }
@@ -684,14 +688,14 @@ impl Intention {
                     return Err(invalid(
                         "prochain_saut",
                         r.next_hop.to_string(),
-                        "même famille IP que prefixe",
+                        "same IP family as prefixe",
                     ));
                 }
                 if r.length > max {
                     return Err(invalid(
                         "longueur",
                         r.length.to_string(),
-                        format!("0 à {max}").as_str(),
+                        format!("0 to {max}").as_str(),
                     ));
                 }
             }
@@ -920,7 +924,7 @@ fn summary_value(value: &str) -> String {
     let mut chars = value.chars();
     let path_prefix: String = chars.by_ref().take(MAX).collect();
     if chars.next().is_some() {
-        format!("{}… ({} caractères)", path_prefix, value.chars().count())
+        format!("{}… ({} characters)", path_prefix, value.chars().count())
     } else {
         path_prefix
     }
@@ -946,7 +950,7 @@ fn path_error(path: &str) -> ConnectionError {
     ConnectionError::Data(nos_data::errors::DataError::SyntaxPath {
         text: path.to_owned(),
         position: 0,
-        reason: "chemin de déviation invalide".to_owned(),
+        reason: "invalid deviation path".to_owned(),
     })
 }
 
@@ -989,8 +993,7 @@ fn deviation_path(
         .any(|step| step.predicate != nos_data::path::Predicate::NoneValue)
     {
         return Err(ConnectionError::DeniedOperation {
-            reason: "les chemins de déviation ne peuvent pas cibler une instance de liste"
-                .to_owned(),
+            reason: "deviation paths cannot target a list instance".to_owned(),
         });
     }
     let schema = schema_path(&wanted);
@@ -1054,7 +1057,7 @@ fn transform_deviations(
                         nos_data::errors::DataError::InvalidValue {
                             path: DataPath::parse(&dev.path)?,
                             value: format!("{min}..{max}"),
-                            reason: "plage de déviation inversée".to_owned(),
+                            reason: "deviation range reversed".to_owned(),
                             label_app: None,
                         },
                     ));
@@ -1070,7 +1073,7 @@ fn transform_deviations(
                                     nos_data::errors::DataError::InvalidValue {
                                         path: p,
                                         value: n.to_string(),
-                                        reason: format!("hors plage de déviation {min}..{max}"),
+                                        reason: format!("outside deviation range {min}..{max}"),
                                         label_app: None,
                                     },
                                 ));
@@ -1082,7 +1085,7 @@ fn transform_deviations(
             ActionDeviation::Relocate { to } => {
                 if writing && source_genre != nos_yang::schema::NodeKind::Leaf {
                     return Err(ConnectionError::DeniedOperation {
-                        reason: "Deplacer ne prend en charge que les feuilles".to_owned(),
+                        reason: "Deplacer only supports leaves".to_owned(),
                     });
                 }
                 let (source_schema, target_path, sources) = if writing {
@@ -1092,7 +1095,7 @@ fn transform_deviations(
                     let (source_schema, source_path, kind) = deviation_path(&tree, to)?;
                     if kind != nos_yang::schema::NodeKind::Leaf {
                         return Err(ConnectionError::DeniedOperation {
-                            reason: "Deplacer ne prend en charge que les feuilles".to_owned(),
+                            reason: "Deplacer only supports leaves".to_owned(),
                         });
                     }
                     (
@@ -1124,7 +1127,7 @@ fn transform_deviations(
                     };
                     let Some(value) = node.value().map(|v| v.canonical_form()) else {
                         return Err(ConnectionError::DeniedOperation {
-                            reason: "Deplacer ne prend en charge que les feuilles".to_owned(),
+                            reason: "Deplacer only supports leaves".to_owned(),
                         });
                     };
                     let mut steps = source.steps()[..common].to_vec();
@@ -1180,13 +1183,13 @@ mod tests {
             .expect("ethernet schema")
             .add_module_text(VLAN_SCHEMA, FormatSource::Yang)
             .expect("vlan schema");
-        Arc::new(builder.compile().expect("compile schéma"))
+        Arc::new(builder.compile().expect("compile schema"))
     }
 
     fn profile_test(deviations: Vec<DeviationOpenconfig>) -> DeviceProfile {
         let mut p = DeviceProfile::from_yaml(
             "name: test\nbrand: exemple\nmodel: test\nfamily: test\nsupport_level: simulateur\nrecognition: [\"urn:test\"]\nmodules: {departure: [\"test\"]}\ntarget_datastore: running\nread_filters: ['<x/>']\n",
-        ).expect("profil");
+        ).expect("profile");
         p.extensions.openconfig = Some(crate::profile::OpenconfigParameters {
             modules: vec!["openconfig-interfaces".into(), "openconfig-vlan".into()],
             deviations,
@@ -1260,11 +1263,10 @@ mod tests {
                 },
             ),
         ]);
-        let reread = build_fragment(&ctx, &fix_then_move, &Intention::Interface(i.clone()))
-            .expect("écriture");
+        let reread =
+            build_fragment(&ctx, &fix_then_move, &Intention::Interface(i.clone())).expect("write");
         assert_eq!(
-            invert_deviations(&fix_then_move, CurrentFunction::Interfaces, reread)
-                .expect("lecture"),
+            invert_deviations(&fix_then_move, CurrentFunction::Interfaces, reread).expect("read"),
             standard
         );
 
@@ -1277,7 +1279,7 @@ mod tests {
             &profile_test(vec![]),
             &Intention::Interface(i_moved.clone()),
         )
-        .expect("standard sans déviation");
+        .expect("standard without deviation");
         let two_moves = profile_test(vec![
             deviation(
                 "/interfaces/interface/config/description",
@@ -1293,9 +1295,9 @@ mod tests {
             ),
         ]);
         let reread =
-            build_fragment(&ctx, &two_moves, &Intention::Interface(i_moved)).expect("écriture");
+            build_fragment(&ctx, &two_moves, &Intention::Interface(i_moved)).expect("write");
         let inverse =
-            invert_deviations(&two_moves, CurrentFunction::Interfaces, reread).expect("lecture");
+            invert_deviations(&two_moves, CurrentFunction::Interfaces, reread).expect("read");
         assert_eq!(leaves_test(&inverse), leaves_test(&standard_moved));
     }
 
@@ -1462,15 +1464,8 @@ mod tests {
             name: None,
             access_ports: vec![long],
         });
-        let error = intention
-            .validate()
-            .expect_err("port trop long")
-            .to_string();
-        assert!(
-            error.len() < 512,
-            "message trop long: {} octets",
-            error.len()
-        );
+        let error = intention.validate().expect_err("port too long").to_string();
+        assert!(error.len() < 512, "message too long: {} bytes", error.len());
         assert!(!error.contains(&"p".repeat(4096)));
     }
 }
