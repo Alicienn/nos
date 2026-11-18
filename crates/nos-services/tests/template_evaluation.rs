@@ -190,7 +190,10 @@ fn on(device: &str, body: &[&str]) -> String {
 
 /// Reads a template (given file name).
 fn read(name: &str, source: &str) -> Template {
-    succeeded_r(Template::parse(name, source), "analyse du template de test")
+    succeeded_r(
+        Template::parse(name, source),
+        "template analysis for the test",
+    )
 }
 
 /// Reads a template on device `r1`; `body` starts at line 6.
@@ -207,9 +210,9 @@ fn read_doc(lines: &[&str]) -> Template {
 fn compile(modules: &[&str]) -> Arc<YangContext> {
     let mut b = ContextBuilder::new();
     for m in modules {
-        b = succeeded_r(b.add_module_text(m, FormatSource::Yang), "module de test");
+        b = succeeded_r(b.add_module_text(m, FormatSource::Yang), "test module");
     }
-    Arc::new(succeeded_r(b.compile(), "compilation du schéma de test"))
+    Arc::new(succeeded_r(b.compile(), "compilation of the test schema"))
 }
 
 /// Schema of the data view.
@@ -310,7 +313,7 @@ fn configs(lines: &[(&str, &str, Option<&str>)]) -> DevicesState {
     }
     for (eq, path, value) in lines {
         let Some(tree) = e.get_mut(*eq) else {
-            panic!("équipement {eq} inconnu du banc");
+            panic!("device {eq} unknown to the bench");
         };
         match value {
             Some(v) => set(tree, path, v),
@@ -357,7 +360,7 @@ fn render_with(
 fn success(r: Result<Effects, TemplateError>) -> Effects {
     match r {
         Ok(e) => e,
-        Err(e) => panic!("l'évaluation devait réussir : {e:?}"),
+        Err(e) => panic!("the evaluation should succeed : {e:?}"),
     }
 }
 
@@ -366,7 +369,7 @@ fn error(r: Result<Effects, TemplateError>) -> TemplateError {
     match r {
         Err(e) => e,
         Ok(e) => panic!(
-            "une erreur était attendue, {} effet(s) rendu(s)",
+            "an error was expected, {} effect(s) returned",
             e.effects().len()
         ),
     }
@@ -403,14 +406,14 @@ fn step_text(e: &Step) -> String {
 /// Text of an insertion position.
 fn insertion_text(p: &PositionInsertion) -> String {
     match p {
-        PositionInsertion::First => "premier".to_owned(),
-        PositionInsertion::Last => "dernier".to_owned(),
-        PositionInsertion::Before(e) => format!("avant {}", step_text(e)),
-        PositionInsertion::After(e) => format!("apres {}", step_text(e)),
+        PositionInsertion::First => "first".to_owned(),
+        PositionInsertion::Last => "last".to_owned(),
+        PositionInsertion::Before(e) => format!("before {}", step_text(e)),
+        PositionInsertion::After(e) => format!("after {}", step_text(e)),
     }
 }
 
-/// One line per effect: `équipement Opération path[ = value][ @insertion]`.
+/// One line per effect: `device Operation path[ = value][ @insertion]`.
 fn line(x: &DeviceEffect) -> String {
     let value = x
         .value
@@ -513,14 +516,14 @@ fn value_invalid_refused() {
             assert_eq!(path.to_string(), "/ex-dev:interface[name='eth0']/mtu");
             assert!(
                 !reason.contains("abc"),
-                "la raison recopie la valeur : {reason}"
+                "the reason repeats the value: {reason}"
             );
         }
-        other => panic!("ValeurInvalide attendue : {other:?}"),
+        other => panic!("InvalidValue expected : {other:?}"),
     }
     assert!(!e.to_string().contains("abc"));
 
-    // Value out of the type's range: the rejected value is not copied either.
+    // Value out of the type's range: the rejected value is not copyd either.
     let body = [
         IF,
         "<name>eth0</name>",
@@ -536,7 +539,7 @@ fn value_invalid_refused() {
             assert_eq!(position, &pos(9, 1));
             assert!(!reason.contains("70000"));
         }
-        other => panic!("ValeurInvalide attendue : {other:?}"),
+        other => panic!("InvalidValue expected : {other:?}"),
     }
     assert!(!e.to_string().contains("70000"));
 }
@@ -570,7 +573,7 @@ fn variable_and_xpath_substitutions() {
     assert_eq!(
         values(&e)[2],
         Some(DataValue::Uint16(1400)),
-        "une expression seule est convertie dans le type de la feuille"
+        "a lone expression is converted to the type of the leaf"
     );
 }
 
@@ -681,7 +684,7 @@ fn predefined_variables() {
         assert!(
             matches!(&e, TemplateError::ReservedVariable { position, name: n }
                 if position == &pos(6, 1) && n == name),
-            "VariableReservee attendue pour {name} : {e:?}"
+            "ReservedVariable expected for {name} : {e:?}"
         );
     }
 }
@@ -814,7 +817,7 @@ fn absolute_and_relative_paths() {
             assert_eq!(position, pos(8, 14));
             assert!(matches!(*error, XPathError::NodeUnknown { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("ExpressionXPath expected : {other:?}"),
     }
 }
 
@@ -884,7 +887,7 @@ fn conditions_if_elif_else() {
             assert_eq!(position, pos(8, 8));
             assert!(matches!(*error, XPathError::Syntax { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("ExpressionXPath expected : {other:?}"),
     }
 }
 
@@ -975,7 +978,7 @@ fn foreach_union_and_refused_value() {
             assert_eq!(position, pos(6, 11));
             assert!(matches!(*error, XPathError::Type { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("ExpressionXPath expected : {other:?}"),
     }
 }
 
@@ -1012,7 +1015,7 @@ fn loop_for_and_variables() {
     assert!(
         matches!(&e, TemplateError::AbsentVariable { position, name }
             if position == &pos(10, 14) && name == "tmp"),
-        "VariableAbsente attendue : {e:?}"
+        "AbsentVariable expected : {e:?}"
     );
 
     // The for variable is discarded on exiting the loop.
@@ -1031,7 +1034,7 @@ fn loop_for_and_variables() {
     assert!(
         matches!(&e, TemplateError::AbsentVariable { position, name }
             if position == &pos(11, 14) && name == "i"),
-        "VariableAbsente attendue : {e:?}"
+        "AbsentVariable expected : {e:?}"
     );
 
     // Explicit conversion to compare string variables as numbers.
@@ -1040,14 +1043,14 @@ fn loop_for_and_variables() {
             "<?set x = 11?>",
             "<?set y = 9?>",
             "<?if {number($x) > $y}?>",
-            r#"<dns xmlns="urn:ex314:dev">plus-grand</dns>"#,
+            r#"<dns xmlns="urn:ex314:dev">greater</dns>"#,
             "<?else?>",
-            r#"<dns xmlns="urn:ex314:dev">plus-petit</dns>"#,
+            r#"<dns xmlns="urn:ex314:dev">smaller</dns>"#,
             "<?end?>",
         ],
         &[],
     ));
-    assert_eq!(texts(&e), ["plus-grand"]);
+    assert_eq!(texts(&e), ["greater"]);
 
     // Value of a set: concatenation of the nodes, number and boolean as strings.
     let params = [
@@ -1075,7 +1078,7 @@ fn set_variable_scope() {
     let t = read_on(&[
         IF,
         "<name>eth0</name>",
-        "<?set v = un?>",
+        "<?set v = one?>",
         "<?set w = set?>",
         "<description>{$v}-{$w}</description>",
         "</interface>",
@@ -1085,7 +1088,7 @@ fn set_variable_scope() {
         summary(&e),
         [
             "r1 Merge /ex-dev:interface[name='eth0']",
-            "r1 Merge /ex-dev:interface[name='eth0']/description = un-set",
+            "r1 Merge /ex-dev:interface[name='eth0']/description = one-set",
         ]
     );
 
@@ -1094,7 +1097,7 @@ fn set_variable_scope() {
         &[
             IF,
             "<name>eth0</name>",
-            "<?set v = un?>",
+            "<?set v = one?>",
             "<description>{$v}</description>",
             "</interface>",
             IF,
@@ -1107,16 +1110,16 @@ fn set_variable_scope() {
     assert!(
         matches!(&e, TemplateError::AbsentVariable { position, name }
             if position == &pos(13, 14) && name == "v"),
-        "VariableAbsente attendue : {e:?}"
+        "AbsentVariable expected : {e:?}"
     );
 
     // An already defined variable is modified where it lives.
     let e = success(render(
         &[
-            "<?set v = un?>",
+            "<?set v = one?>",
             IF,
             "<name>eth0</name>",
-            "<?set v = deux?>",
+            "<?set v = two?>",
             "<description>{$v}</description>",
             "</interface>",
             IF,
@@ -1130,9 +1133,9 @@ fn set_variable_scope() {
         summary(&e),
         [
             "r1 Merge /ex-dev:interface[name='eth0']",
-            "r1 Merge /ex-dev:interface[name='eth0']/description = deux",
+            "r1 Merge /ex-dev:interface[name='eth0']/description = two",
             "r1 Merge /ex-dev:interface[name='eth1']",
-            "r1 Merge /ex-dev:interface[name='eth1']/description = deux",
+            "r1 Merge /ex-dev:interface[name='eth1']/description = two",
         ]
     );
 }
@@ -1178,7 +1181,7 @@ fn change_root() {
         assert!(
             matches!(&e, TemplateError::NonUniqueSet { position, instruction, found_all }
                 if position == &pos(6, 1) && instruction == "set-root-node" && *found_all == n),
-            "EnsembleNonUnique attendue : {e:?}"
+            "NonUniqueSet expected : {e:?}"
         );
     }
 }
@@ -1223,7 +1226,7 @@ fn change_context() {
         assert!(
             matches!(&e, TemplateError::NonUniqueSet { position, instruction, found_all }
                 if position == &pos(6, 1) && instruction == "set-context-node" && *found_all == n),
-            "EnsembleNonUnique attendue : {e:?}"
+            "NonUniqueSet expected : {e:?}"
         );
     }
 }
@@ -1297,7 +1300,7 @@ fn save_and_switch_context() {
     assert!(
         matches!(&e, TemplateError::UnknownContext { position, name }
             if position == &pos(6, 1) && name == "zz"),
-        "ContexteInconnu attendue : {e:?}"
+        "UnknownContext expected : {e:?}"
     );
 }
 
@@ -1443,7 +1446,7 @@ fn lists_with_multiple_keys() {
 fn copy_tree() {
     let params = [
         ("/ex-dev:interface[name='modele']/mtu", "1400"),
-        ("/ex-dev:interface[name='modele']/description", "copie"),
+        ("/ex-dev:interface[name='modele']/description", "copy"),
         ("/ex-dev:interface[name='modele']/etiquette[.='b']", "b"),
         ("/ex-dev:interface[name='modele']/etiquette[.='a']", "a"),
         ("/ex-dev:interface[name='autre']/mtu", "9"),
@@ -1463,7 +1466,7 @@ fn copy_tree() {
         [
             "r1 Merge /ex-dev:interface[name='modele']",
             "r1 Merge /ex-dev:interface[name='modele']/mtu = 1400",
-            "r1 Merge /ex-dev:interface[name='modele']/description = copie",
+            "r1 Merge /ex-dev:interface[name='modele']/description = copy",
             "r1 Merge /ex-dev:interface[name='modele']/etiquette[.='a'] = a",
             "r1 Merge /ex-dev:interface[name='modele']/etiquette[.='b'] = b",
         ]
@@ -1489,7 +1492,7 @@ fn copy_tree() {
     assert_eq!(
         summary(&e),
         [
-            "r1 Merge /ex-dev:regle[nom='x'] @dernier",
+            "r1 Merge /ex-dev:regle[nom='x'] @last",
             "r1 Merge /ex-dev:regle[nom='x']/action = permit",
         ]
     );
@@ -1499,7 +1502,7 @@ fn copy_tree() {
         assert!(
             matches!(&e, TemplateError::NonUniqueSet { position, instruction, found_all }
                 if position == &pos(7, 1) && instruction == "copy-tree" && *found_all == n),
-            "EnsembleNonUnique attendue : {e:?}"
+            "NonUniqueSet expected : {e:?}"
         );
     }
 }
@@ -1511,7 +1514,7 @@ fn config_eth0() -> DevicesState {
         (
             "r1",
             "/ex-dev:interface[name='eth0']/description",
-            Some("ancien"),
+            Some("old"),
         ),
     ])
 }
@@ -1651,7 +1654,7 @@ fn creation_on_existing_entry_refused() {
             assert_eq!(position, pos(9, 1));
             assert_eq!(path.to_string(), "/ex-dev:interface[name='eth0']");
         }
-        other => panic!("CreationExistante attendue : {other:?}"),
+        other => panic!("ExistingCreation expected : {other:?}"),
     }
     // An existing leaf too.
     let e = error(render_with(
@@ -1669,7 +1672,7 @@ fn creation_on_existing_entry_refused() {
             assert_eq!(position, pos(8, 1));
             assert_eq!(path.to_string(), "/ex-dev:interface[name='eth0']/mtu");
         }
-        other => panic!("CreationExistante attendue : {other:?}"),
+        other => panic!("ExistingCreation expected : {other:?}"),
     }
 }
 
@@ -1694,7 +1697,7 @@ fn overlay_view_create_and_nocreate() {
     ));
     assert!(
         matches!(&e, TemplateError::ExistingCreation { position, .. } if position == &pos(9, 1)),
-        "CreationExistante attendue : {e:?}"
+        "ExistingCreation expected : {e:?}"
     );
 
     // nocreate sees the node created above.
@@ -1910,24 +1913,24 @@ fn order_insert_and_guard() {
 
     assert_eq!(
         rule(r#"insert="first""#, "z"),
-        ["r1 Merge /ex-dev:regle[nom='z'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='z'] @first"]
     );
     assert_eq!(
         rule(r#"insert="last""#, "z"),
-        ["r1 Merge /ex-dev:regle[nom='z'] @dernier"]
+        ["r1 Merge /ex-dev:regle[nom='z'] @last"]
     );
     assert_eq!(
         rule(r#"insert="before" value="b""#, "z"),
-        ["r1 Merge /ex-dev:regle[nom='z'] @avant regle[nom='b']"]
+        ["r1 Merge /ex-dev:regle[nom='z'] @before regle[nom='b']"]
     );
     assert_eq!(
         rule(r#"insert="after" value="b""#, "z"),
-        ["r1 Merge /ex-dev:regle[nom='z'] @apres regle[nom='b']"]
+        ["r1 Merge /ex-dev:regle[nom='z'] @after regle[nom='b']"]
     );
     // Without a guard, an already well-placed entry is still replaced.
     assert_eq!(
         rule(r#"insert="first""#, "a"),
-        ["r1 Merge /ex-dev:regle[nom='a'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='a'] @first"]
     );
     // Literal guard: `a` is before `b` (satisfied, no move); `c` is not.
     assert_eq!(
@@ -1936,12 +1939,12 @@ fn order_insert_and_guard() {
     );
     assert_eq!(
         rule(r#"insert="first" guard="b""#, "c"),
-        ["r1 Merge /ex-dev:regle[nom='c'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='c'] @first"]
     );
     // Guard absent from the config: constraint not satisfied.
     assert_eq!(
         rule(r#"insert="first" guard="zz""#, "a"),
-        ["r1 Merge /ex-dev:regle[nom='a'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='a'] @first"]
     );
     // last: after the guard.
     assert_eq!(
@@ -1950,7 +1953,7 @@ fn order_insert_and_guard() {
     );
     assert_eq!(
         rule(r#"insert="last" guard="b""#, "a"),
-        ["r1 Merge /ex-dev:regle[nom='a'] @dernier"]
+        ["r1 Merge /ex-dev:regle[nom='a'] @last"]
     );
     // after: after `value` and before the guard; before: after the guard and before `value`.
     assert_eq!(
@@ -1963,7 +1966,7 @@ fn order_insert_and_guard() {
     );
     assert_eq!(
         rule(r#"insert="after" value="c" guard="c""#, "b"),
-        ["r1 Merge /ex-dev:regle[nom='b'] @apres regle[nom='c']"]
+        ["r1 Merge /ex-dev:regle[nom='b'] @after regle[nom='c']"]
     );
     // Guard given by an expression (variable `G` = b).
     assert_eq!(
@@ -1973,7 +1976,7 @@ fn order_insert_and_guard() {
     // Guard designating two nodes (a, c): only the first counts; `b` is not before `a`.
     assert_eq!(
         rule(r#"insert="first" guard="{/dns}""#, "b"),
-        ["r1 Merge /ex-dev:regle[nom='b'] @premier"]
+        ["r1 Merge /ex-dev:regle[nom='b'] @first"]
     );
 
     // Leaf-list `ordered-by user`.
@@ -1987,11 +1990,11 @@ fn order_insert_and_guard() {
     };
     assert_eq!(
         server(r#"insert="first""#),
-        ["r1 Merge /ex-dev:serveur[.='s9'] = s9 @premier"]
+        ["r1 Merge /ex-dev:serveur[.='s9'] = s9 @first"]
     );
     assert_eq!(
         server(r#"insert="after" value="s2""#),
-        ["r1 Merge /ex-dev:serveur[.='s9'] = s9 @apres serveur[.='s2']"]
+        ["r1 Merge /ex-dev:serveur[.='s9'] = s9 @after serveur[.='s2']"]
     );
 
     // `insert` on a list that is not `ordered-by user`: refused.
@@ -2005,7 +2008,7 @@ fn order_insert_and_guard() {
     ));
     assert!(
         matches!(&e, TemplateError::InvalidAttribute { name, .. } if name == "insert"),
-        "AttributInvalide attendue : {e:?}"
+        "InvalidAttribute expected : {e:?}"
     );
 }
 
@@ -2067,7 +2070,7 @@ fn nso_functions_sort_by_compare_max_min() {
             assert_eq!(position, pos(8, 14));
             assert!(matches!(*error, XPathError::Type { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("ExpressionXPath expected : {other:?}"),
     }
 }
 
@@ -2159,7 +2162,7 @@ fn namespace_ignored_or_unknown() {
             assert_eq!(position, pos(8, 1));
             assert_eq!(space, "urn:ex314:rien");
         }
-        other => panic!("EspaceDeNomsInconnu attendue : {other:?}"),
+        other => panic!("UnknownNamespace expected : {other:?}"),
     }
 }
 
@@ -2185,7 +2188,7 @@ fn unknown_device_and_no_create() {
     assert!(
         matches!(&e, TemplateError::UnknownDevice { position, device }
             if position == &pos(3, 1) && device == "zz9"),
-        "EquipementInconnu attendue : {e:?}"
+        "UnknownDevice expected : {e:?}"
     );
     let e = success(launch(
         &read("t.xml", &body(r#"<device tags="nocreate">"#)),
@@ -2228,7 +2231,7 @@ fn nodes_out_of_config_or_schema() {
         assert!(
             matches!(&e, TemplateError::NodeUnknown { position, .. }
                 if position == &pos(ligne_attendue, 1)),
-            "NoeudInconnu attendue à la ligne {ligne_attendue} : {e:?}"
+            "UnknownNode expected at line {ligne_attendue} : {e:?}"
         );
     }
     // A node absent from the device schema.
@@ -2246,7 +2249,7 @@ fn nodes_out_of_config_or_schema() {
             assert_eq!(position, pos(8, 1));
             assert!(path.contains("inexistant"), "{path}");
         }
-        other => panic!("NoeudInconnu attendue : {other:?}"),
+        other => panic!("UnknownNode expected : {other:?}"),
     }
 }
 
@@ -2265,7 +2268,7 @@ fn if_ned_id_unsupported() {
     assert!(
         matches!(&e, TemplateError::InstructionNotSupported { position, name }
             if position == &pos(7, 1) && name == "if-ned-id"),
-        "InstructionNonSupportee attendue : {e:?}"
+        "UnsupportedInstruction expected : {e:?}"
     );
     let e = error(render(
         &[
@@ -2277,7 +2280,7 @@ fn if_ned_id_unsupported() {
     ));
     assert!(
         matches!(&e, TemplateError::InstructionNotSupported { name, .. } if name == "if-ned-id-match"),
-        "InstructionNonSupportee attendue : {e:?}"
+        "UnsupportedInstruction expected : {e:?}"
     );
 }
 
@@ -2292,7 +2295,7 @@ fn cbtype_unsupported() {
     let e = error(launch(&t, &d, None, &[]));
     assert!(
         matches!(&e, TemplateError::InstructionNotSupported { name, .. } if name == "cbtype"),
-        "InstructionNonSupportee attendue : {e:?}"
+        "UnsupportedInstruction expected : {e:?}"
     );
 }
 
@@ -2312,7 +2315,7 @@ fn xpath_template_errors() {
             assert_eq!(position, pos(8, 14));
             assert!(matches!(*error, XPathError::Syntax { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("ExpressionXPath expected : {other:?}"),
     }
     // Unknown prefix.
     match evaluate("x:a") {
@@ -2323,14 +2326,14 @@ fn xpath_template_errors() {
                 "{error:?}"
             );
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("ExpressionXPath expected : {other:?}"),
     }
     // Absent variable: the proper error of `TemplateError`.
     let e = evaluate("$absente");
     assert!(
         matches!(&e, TemplateError::AbsentVariable { position, name }
             if position == &pos(8, 14) && name == "absente"),
-        "VariableAbsente attendue : {e:?}"
+        "AbsentVariable expected : {e:?}"
     );
     // Type incompatible.
     match evaluate("count(1)") {
@@ -2338,7 +2341,7 @@ fn xpath_template_errors() {
             assert_eq!(position, pos(8, 14));
             assert!(matches!(*error, XPathError::Type { .. }));
         }
-        other => panic!("ExpressionXPath attendue : {other:?}"),
+        other => panic!("ExpressionXPath expected : {other:?}"),
     }
 }
 

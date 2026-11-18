@@ -78,7 +78,7 @@ fn ok<T, E: Debug>(outcome: Result<T, E>, context: &str) -> T {
 }
 
 fn path(text: &str) -> DataPath {
-    ok(DataPath::parse(text), "chemin")
+    ok(DataPath::parse(text), "path")
 }
 
 fn compile(modules: &[&str]) -> Arc<YangContext> {
@@ -105,7 +105,7 @@ fn schema_svc() -> Arc<YangContext> {
 fn decoder(schema: &Arc<YangContext>, xml: &str) -> DataTree {
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage",
+        "decoding",
     )
 }
 
@@ -235,7 +235,7 @@ fn world(writes: &[Write]) -> Arc<World> {
     });
     ok(
         registry.record_external_callback("vpn-ext-p", callback),
-        "enregistrement",
+        "registration",
     );
     let schemas: Arc<dyn SchemasProvider> = Arc::new(Schemas);
     Arc::new(World {
@@ -321,7 +321,7 @@ fn compute(
         .await
         {
             Ok(outcome) => outcome,
-            Err(e) => panic!("la tâche de calcul a échoué : {e}"),
+            Err(e) => panic!("the compute task failed : {e}"),
         }
     })
 }
@@ -330,7 +330,7 @@ fn compute(
 fn config_of<'a>(state: &'a State, device: &str) -> &'a DataTree {
     match state.configs.get(device) {
         Some(c) => c,
-        None => panic!("équipement {device} absent du montage"),
+        None => panic!("device {device} missing from the mount"),
     }
 }
 
@@ -351,7 +351,7 @@ proptest! {
     fn p01_create_then_delete_is_identity(writes in writes()) {
         let m = world(&writes);
         let prior = initial_state();
-        let creation = ok(compute(&m, &prior, vec![create()]), "création");
+        let creation = ok(compute(&m, &prior, vec![create()]), "creation");
         let created = next(&prior, true, &creation);
         prop_assert!(created.memory.contains(&id()));
         let deletion = ok(compute(&m, &created, vec![delete()]), "suppression");
@@ -369,14 +369,14 @@ proptest! {
         let announcement = ok(compute(&m, &prior, vec![create()]), "dry-run");
         let text = ok(
             make_preview(&announcement, None, PreviewFormat::Diff, &PreviewOptions::default()),
-            "prévisualisation",
+            "preview",
         );
         // received: what the fake device receives on apply
         let real = ok(compute(&m, &prior, vec![create()]), "application");
         prop_assert_eq!(announcement.targets(), real.targets());
         let real_text = ok(
             make_preview(&real, None, PreviewFormat::Diff, &PreviewOptions::default()),
-            "texte réel",
+            "actual text",
         );
         prop_assert_eq!(text, real_text);
         // and that is exactly what the callback wrote (the last write wins)

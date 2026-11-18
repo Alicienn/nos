@@ -39,7 +39,7 @@ const MODULE_YANG: &str = r#"module nos-wp316t {
       leaf description { type string; }
       leaf mtu {
         type uint32;
-        must ". <= 9000" { error-message "mtu trop grand"; }
+        must ". <= 9000" { error-message "mtu too large"; }
       }
     }
   }
@@ -117,7 +117,7 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
             "module de test",
         );
     }
-    Arc::new(ok(builder.compile(), "compilation des modules"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 fn decoder(schema: &Arc<YangContext>, xml: &str) -> DataTree {
@@ -126,7 +126,7 @@ fn decoder(schema: &Arc<YangContext>, xml: &str) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage",
+        "decoding",
     )
 }
 
@@ -200,7 +200,7 @@ fn world(network: &Network) -> World {
     let template = ok(Template::parse("vpn", TEMPLATE_VPN), "template");
     ok(
         registry.record("vpn-p1", Implementation::OnlyTemplate(Arc::new(template))),
-        "enregistrement du point",
+        "point registration",
     );
     World {
         cycle: CycleServices::new(Arc::new(registry), schemas),
@@ -237,7 +237,7 @@ impl World {
         eps
     }
 
-    /// Data view with these instances `(name, paramètres)`.
+    /// Data view with these instances `(name, parameters)`.
     fn data(&self, instances: &[(&str, &Parameters)]) -> DataTree {
         let mut xml = String::new();
         for (name, p) in instances {
@@ -276,7 +276,7 @@ impl World {
 fn id(name: &str) -> IdInstance {
     IdInstance::from_path(&ok(
         DataPath::parse(&format!("/svc-wp316t:vpn[name='{name}']")),
-        "chemin",
+        "path",
     ))
 }
 
@@ -343,7 +343,7 @@ proptest! {
         let memory = ServiceMemory::new_value();
         let creation = ok(
             m.compute(&m.data(&[("v", &p)]), &departure, &memory, &[create("v")]),
-            "création",
+            "creation",
         );
         let after_creation = with_targets(&departure, &creation);
         // deletion undoes everything: configs and memory
@@ -373,7 +373,7 @@ proptest! {
         let empty = ServiceMemory::new_value();
         let first_one = ok(
             m.compute(&m.data(&[("v", &p1)]), &departure, &empty, &[create("v")]),
-            "création avec P1",
+            "creation with P1",
         );
         let apres_p1 = with_targets(&departure, &first_one);
         // modify from P1 to P2
@@ -385,7 +385,7 @@ proptest! {
         // create directly with P2
         let direct = ok(
             m.compute(&donnees_p2, &departure, &empty, &[create("v")]),
-            "création avec P2",
+            "creation with P2",
         );
         prop_assert_eq!(
             with_targets(&apres_p1, &modification),
@@ -402,8 +402,8 @@ proptest! {
         let memory = ServiceMemory::new_value();
         let data = m.data(&[("va", &p1), ("vb", &p2)]);
         let operations = [create("vb"), create("va")];
-        let a = ok(m.compute(&data, &departure, &memory, &operations), "premier calcul");
-        let b = ok(m.compute(&data, &departure, &memory, &operations), "second calcul");
+        let a = ok(m.compute(&data, &departure, &memory, &operations), "premier computation");
+        let b = ok(m.compute(&data, &departure, &memory, &operations), "second computation");
         prop_assert_eq!(a.operations(), b.operations());
         prop_assert_eq!(a.targets(), b.targets());
         prop_assert!(a.memory_after() == b.memory_after());
@@ -430,7 +430,7 @@ proptest! {
                 &ServiceMemory::new_value(),
                 &[create("v")],
             ),
-            "création",
+            "creation",
         );
         // oracle: a device is touched if one of its endpoints differs from its starting config
         let mut expected_all = BTreeSet::new();

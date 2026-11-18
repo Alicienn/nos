@@ -126,7 +126,7 @@ fn compile(modules: &[&str]) -> Arc<YangContext> {
     Arc::new(
         builder
             .compile()
-            .unwrap_or_else(|error| panic!("schéma invalide : {error}")),
+            .unwrap_or_else(|error| panic!("invalid schema : {error}")),
     )
 }
 
@@ -252,7 +252,7 @@ fn world(count: usize, equipped: usize, change_five: bool, creation: bool) -> Wo
 }
 
 fn benchmarks(c: &mut Criterion) {
-    let mut group = c.benchmark_group("recalcul");
+    let mut group = c.benchmark_group("recompute");
     let creation = world(1, FLEET, false, true);
     let plan_creation = creation
         .engine

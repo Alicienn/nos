@@ -162,7 +162,7 @@ fn leaves_text(
     let view = context
         .data()
         .obtain(context.instance())
-        .ok_or_else(|| failure(point, "instance absente des données"))?;
+        .ok_or_else(|| failure(point, "instance missing from the data"))?;
     let mut leaves = BTreeMap::new();
     for child in view.children() {
         if let Some(DataValue::Chain(text)) = child.value() {
@@ -179,10 +179,10 @@ fn field<'a>(
 ) -> Result<&'a String, ServiceError> {
     leaves
         .get(name)
-        .ok_or_else(|| failure(point, format!("feuille {name} absente")))
+        .ok_or_else(|| failure(point, format!("leaf {name} missing")))
 }
 
-/// `vpn`: one interface `<name du vpn>` per device of its `link`, plus the common AS. Reads
+/// `vpn`: one interface `<name of the vpn>` per device of its `link`, plus the common AS. Reads
 /// `/global_values/as`.
 struct VpnCallback;
 
@@ -191,7 +191,7 @@ impl ServiceCallback for VpnCallback {
         let data = context.data();
         let view = data
             .obtain(context.instance())
-            .ok_or_else(|| failure(POINT_VPN, "instance absente des données"))?;
+            .ok_or_else(|| failure(POINT_VPN, "instance missing from the data"))?;
         let mut name = None;
         let mut links = Vec::new();
         for child in view.children() {
@@ -214,7 +214,7 @@ impl ServiceCallback for VpnCallback {
                 _ => {}
             }
         }
-        let name = name.ok_or_else(|| failure(POINT_VPN, "nom absent"))?;
+        let name = name.ok_or_else(|| failure(POINT_VPN, "name missing"))?;
         let as_global = read_u32(POINT_VPN, data, &format!("/{MODULE_SVC}:globaux/as"))?;
         let mut effects = Vec::new();
         for (device, throughput) in links {
@@ -391,7 +391,7 @@ impl Data {
                 ));
                 ok(
                     a.define_leaf(&c, DataValue::Uint32(*throughput)),
-                    "lien du vpn",
+                    "vpn link",
                 );
             }
         }
@@ -645,7 +645,7 @@ fn create_all(world: &World, spec: Data) -> (State, PlanService) {
             memory: &memory,
             operations: &operations,
         }),
-        "calculer (création)",
+        "compute (creation)",
     );
     let state = State {
         configs: with_targets(&configs, &plan),
@@ -921,7 +921,7 @@ fn execute(case: &Case) -> Execution {
     let world = World::new(case.names());
     let (state, _) = create_all(&world, prior);
     let tree_after = after.tree(&world.svc);
-    let difference: Difference = ok(diff(&state.data, &tree_after), "différence des données");
+    let difference: Difference = ok(diff(&state.data, &tree_after), "data difference");
     let touched = engine.touched_instances(&difference, &state.memory);
     let plan = ok(
         engine.recalculate(
@@ -934,7 +934,7 @@ fn execute(case: &Case) -> Execution {
             },
             &difference,
         ),
-        "recalculer",
+        "recompute",
     );
     let (complete, _) = create_all(&world, after);
     Execution {
@@ -956,7 +956,7 @@ fn config_of(configs: &DevicesState, world: &World, device: &str) -> DataTree {
 fn same_configs(world: &World, a: &DevicesState, b: &DevicesState) -> bool {
     world.names.iter().all(|name| {
         let (x, y) = (config_of(a, world, name), config_of(b, world, name));
-        ok(diff(&x, &y), "différence de configs").is_empty()
+        ok(diff(&x, &y), "config difference").is_empty()
     })
 }
 
@@ -979,7 +979,7 @@ fn evaluate_only(world: &World, state: &State, instance: &IdInstance, point: &st
             memory: &memory,
             operations: &operations,
         }),
-        "calculer (instance seule)",
+        "compute (instance only)",
     );
     plan.targets().clone()
 }
@@ -999,7 +999,7 @@ proptest! {
             .filter(|name| {
                 let prior = config_of(&e.prior.configs, &e.world, name);
                 let after = config_of(&e.complete.configs, &e.world, name);
-                !ok(diff(&prior, &after), "différence").is_empty()
+                !ok(diff(&prior, &after), "difference").is_empty()
             })
             .cloned()
             .collect();
@@ -1007,7 +1007,7 @@ proptest! {
         let targets: BTreeSet<String> = e.plan.targets().keys().cloned().collect();
         prop_assert_eq!(targets, expected_all);
         for (name, difference) in e.plan.differences() {
-            prop_assert!(!difference.is_empty(), "différence vide pour {}", name);
+            prop_assert!(!difference.is_empty(), "empty difference for {}", name);
         }
     }
 
@@ -1018,7 +1018,7 @@ proptest! {
         let finals = with_targets(&e.prior.configs, &e.plan);
         prop_assert!(
             same_configs(&e.world, &finals, &e.complete.configs),
-            "le recalcul partiel diffère du recalcul complet"
+            "the partial recompute differs from the full recompute"
         );
     }
 
@@ -1032,7 +1032,7 @@ proptest! {
             if !same_configs(&e.world, &prior, &after) {
                 prop_assert!(
                     e.touched.contains(&instance),
-                    "instance {} oubliée alors que son plan change",
+                    "instance {} forgotten although its plan changes",
                     instance
                 );
             }

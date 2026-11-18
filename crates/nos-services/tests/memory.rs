@@ -65,7 +65,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
+            Err(e) => panic!("expected result, got error {e:?}"),
         }
     }
 }
@@ -307,7 +307,7 @@ fn replay(c: &mut DevicesState, modifications: &[ModificationInstance]) {
             continue;
         }
         let Some(a) = c.get_mut(&m.device) else {
-            panic!("équipement {} absent des configs", m.device);
+            panic!("device {} missing from the configs", m.device);
         };
         match (m.operation, &m.value) {
             (Deletion, _) => {
@@ -430,7 +430,7 @@ fn memory_inverse_cleanup() {
     assert_eq!(counter(&m, "r1", &desc("e0")), None);
     assert!(ptrs(&m, "r1", &ifc("e0")).is_empty());
     assert_eq!(m, ServiceMemory::new_value());
-    // The net difference of the inverse is that of `diff(après, prior)`.
+    // The net difference of the inverse is that of `diff(after, prior)`.
     let expected_diff = diff(&after["r1"], &prior["r1"]).expected();
     assert_eq!(net.differences().get("r1"), Some(&expected_diff));
 }
@@ -582,7 +582,7 @@ fn memory_overwrite_origin_value() {
         &mut c,
         vec![
             effective("r1", &mtu("e0"), Merge, u16v(9000)),
-            effective("r1", &desc("e0"), Merge, txt("nouvelle")),
+            effective("r1", &desc("e0"), Merge, txt("new")),
         ],
     );
     assert_eq!(value(&c, "r1", &mtu("e0")), u16v(9000));
@@ -596,7 +596,7 @@ fn memory_overwrite_origin_value() {
     );
     assert_eq!(
         find(&modifications, "r1", &desc("e0")).map(|x| (x.operation, x.value, x.value_origin)),
-        Some((Creation, txt("nouvelle"), None))
+        Some((Creation, txt("new"), None))
     );
 
     m.inverse(&i1, &mut c).expected();
@@ -1232,7 +1232,7 @@ fn memory_record_strict_and_error_order() {
         &mut c,
         &Effects::new(vec![
             effective("r1", &vrf("A"), Creation, None),
-            effective("r1", &mtu("e0"), Merge, txt("pas un nombre")),
+            effective("r1", &mtu("e0"), Merge, txt("not a number")),
         ]),
     );
     assert!(matches!(r, Err(ServiceError::Data(_))));
@@ -1448,16 +1448,14 @@ fn memory_corrupted_bytes() {
     assert!(corrupted_entry(&ServiceMemory::from_bytes(&[])));
     assert!(
         (0..bytes.len()).all(|n| corrupted_entry(&ServiceMemory::from_bytes(&bytes[..n]))),
-        "une troncature a été acceptée"
+        "a truncation was accepted"
     );
     // Without the header `NOSM`.
     let mut bad = bytes.clone();
     bad[0] = b'X';
     assert!(corrupted_entry(&ServiceMemory::from_bytes(&bad)));
     assert!(corrupted_entry(&ServiceMemory::from_bytes(b"NOSM")));
-    assert!(corrupted_entry(&ServiceMemory::from_bytes(
-        b"pas un format"
-    )));
+    assert!(corrupted_entry(&ServiceMemory::from_bytes(b"not a format")));
     // The bytes of an instance annex are not those of a whole memory.
     let annex = m.instance_bytes(&i1).expected();
     assert!(corrupted_entry(&ServiceMemory::from_bytes(&annex)));
@@ -1626,6 +1624,6 @@ fn memory_from_annexes_refused_inconsistencies() {
             i2.clone(),
             a2[..n].to_vec()
         )]))),
-        "une annexe tronquée a été acceptée"
+        "a truncated appendix was accepted"
     );
 }

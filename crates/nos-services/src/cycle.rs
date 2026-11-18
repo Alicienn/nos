@@ -1045,7 +1045,7 @@ mod tests {
     }
 
     fn path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|error| panic!("chemin invalide : {error}"))
+        DataPath::parse(text).unwrap_or_else(|error| panic!("invalid path : {error}"))
     }
 
     fn id(text: &str) -> IdInstance {
@@ -1060,7 +1060,7 @@ mod tests {
                     nos_yang::context::FormatSource::Yang,
                 )
                 .and_then(nos_yang::context::ContextBuilder::compile)
-                .unwrap_or_else(|error| panic!("schéma invalide : {error}")),
+                .unwrap_or_else(|error| panic!("invalid schema : {error}")),
         )
     }
 
@@ -1079,14 +1079,14 @@ mod tests {
                     )
                 })
                 .and_then(nos_yang::context::ContextBuilder::compile)
-                .unwrap_or_else(|error| panic!("schéma imbriqué invalide : {error}")),
+                .unwrap_or_else(|error| panic!("invalid nested schema : {error}")),
         );
         let data = decoder_xml(
             &schema_service,
             b"<services xmlns=\"urn:service\"><vpn><name>v1</name></vpn></services>",
             &DecodingOptions::default(),
         )
-        .unwrap_or_else(|error| panic!("données imbriquées invalides : {error}"));
+        .unwrap_or_else(|error| panic!("invalid nested data : {error}"));
         let instance = id("/service:services/service:vpn[name='v1']");
         let registry = Arc::new(ServicePointRegistry::new());
         let limits = TemplateLimits {
@@ -1099,7 +1099,7 @@ mod tests {
                 "p",
                 Implementation::Callback(Arc::new(CallbackWithLimits(limits))),
             )
-            .unwrap_or_else(|error| panic!("enregistrement du rappel : {error}"));
+            .unwrap_or_else(|error| panic!("callback registration : {error}"));
         let schemas: Arc<dyn SchemasProvider> = Arc::new(SingleDeviceSchemas(schema_config()));
         let cycle = CycleServices::new(registry, schemas).with_limits(limits);
         let operations = [OperationService::Create {
@@ -1109,7 +1109,7 @@ mod tests {
 
         let keys = cycle
             .lock_keys(&data, &operations)
-            .unwrap_or_else(|error| panic!("clés de verrou : {error}"));
+            .unwrap_or_else(|error| panic!("lock keys : {error}"));
         assert_eq!(keys, vec![format!("service:p/{}", instance.text())]);
         let entry = CycleEntry {
             data: &data,
@@ -1119,7 +1119,7 @@ mod tests {
         };
         let plan = cycle
             .compute(&entry)
-            .unwrap_or_else(|error| panic!("calcul imbriqué : {error}"));
+            .unwrap_or_else(|error| panic!("nested compute : {error}"));
         assert_eq!(plan.touched_devices(), BTreeSet::from(["r1".to_owned()]));
         assert_eq!(plan.data_instances().len(), 1);
     }
@@ -1133,7 +1133,7 @@ mod tests {
         let data = DataTree::new(Arc::new(
             nos_yang::context::ContextBuilder::new()
                 .compile()
-                .unwrap_or_else(|error| panic!("schéma vide invalide : {error}")),
+                .unwrap_or_else(|error| panic!("invalid empty schema : {error}")),
         ));
         let entry = CycleEntry {
             data: &data,
@@ -1144,7 +1144,7 @@ mod tests {
 
         let plan = cycle
             .compute(&entry)
-            .unwrap_or_else(|error| panic!("calcul : {error}"));
+            .unwrap_or_else(|error| panic!("computation : {error}"));
         assert!(plan.is_empty());
         assert!(plan.targets().is_empty());
         assert!(plan.memory_after().instances().is_empty());
@@ -1183,7 +1183,7 @@ mod tests {
         let data = DataTree::new(Arc::new(
             nos_yang::context::ContextBuilder::new()
                 .compile()
-                .unwrap_or_else(|error| panic!("schéma vide invalide : {error}")),
+                .unwrap_or_else(|error| panic!("invalid empty schema : {error}")),
         ));
         let operation = OperationService::Delete {
             instance: id("/unit:service[name='absent']"),
@@ -1276,14 +1276,14 @@ mod tests {
         }]);
         memory
             .record(&instance_a, &mut configs, &same_origin)
-            .unwrap_or_else(|error| panic!("écriture origine : {error}"));
+            .unwrap_or_else(|error| panic!("origin write : {error}"));
         memory
             .record(&instance_b, &mut configs, &other_value)
-            .unwrap_or_else(|error| panic!("écriture concurrente : {error}"));
+            .unwrap_or_else(|error| panic!("write concurrent : {error}"));
 
         let candidates = BTreeSet::from([(instance_a.clone(), "r1".to_owned(), target)]);
         let warnings = warnings_write(&candidates, &memory)
-            .unwrap_or_else(|error| panic!("avertissement : {error}"));
+            .unwrap_or_else(|error| panic!("warning : {error}"));
         assert_eq!(warnings.len(), 1);
         assert!(matches!(
             &warnings[0],
@@ -1301,7 +1301,7 @@ mod tests {
             data: &DataTree::new(Arc::new(
                 nos_yang::context::ContextBuilder::new()
                     .compile()
-                    .unwrap_or_else(|error| panic!("schéma vide invalide : {error}")),
+                    .unwrap_or_else(|error| panic!("invalid empty schema : {error}")),
             )),
             configs: &DevicesState::new(),
             memory: &ServiceMemory::new_value(),
@@ -1340,7 +1340,7 @@ mod tests {
         let data = DataTree::new(Arc::new(
             nos_yang::context::ContextBuilder::new()
                 .compile()
-                .unwrap_or_else(|error| panic!("schéma vide invalide : {error}")),
+                .unwrap_or_else(|error| panic!("invalid empty schema : {error}")),
         ));
         let configs = DevicesState::new();
         let memory = ServiceMemory::new_value();
@@ -1409,18 +1409,18 @@ mod tests {
                     )
                 })
                 .and_then(nos_yang::context::ContextBuilder::compile)
-                .unwrap_or_else(|error| panic!("schéma de service invalide : {error}")),
+                .unwrap_or_else(|error| panic!("invalid service schema : {error}")),
         );
         let data = decoder_xml(
             &schema_service,
             b"<vpn xmlns=\"urn:service\"><name>v1</name></vpn>",
             &DecodingOptions::default(),
         )
-        .unwrap_or_else(|error| panic!("données de service invalides : {error}"));
+        .unwrap_or_else(|error| panic!("invalid service data : {error}"));
         let registry = Arc::new(ServicePointRegistry::new());
         registry
             .record("p", Implementation::Callback(Arc::new(MeasureCallback)))
-            .unwrap_or_else(|error| panic!("enregistrement du rappel : {error}"));
+            .unwrap_or_else(|error| panic!("callback registration : {error}"));
         let schemas: Arc<dyn SchemasProvider> = Arc::new(SingleDeviceSchemas(schema_config));
         let cycle = CycleServices::new(registry, schemas);
         let mut configs = DevicesState::from([(
@@ -1432,7 +1432,7 @@ mod tests {
                         nos_yang::context::FormatSource::Yang,
                     )
                     .and_then(nos_yang::context::ContextBuilder::compile)
-                    .unwrap_or_else(|error| panic!("schéma d’équipement invalide : {error}")),
+                    .unwrap_or_else(|error| panic!("invalid device schema : {error}")),
             )),
         )]);
         let instance = id("/service:vpn[name='v1']");
@@ -1446,7 +1446,7 @@ mod tests {
         }]);
         memory
             .record(&instance, &mut configs, &effects_before)
-            .unwrap_or_else(|error| panic!("initialisation de la mémoire de mesure : {error}"));
+            .unwrap_or_else(|error| panic!("initialization of the measurement memory : {error}"));
         let operations = [OperationService::Modify {
             instance,
             point: "p".to_owned(),
@@ -1464,11 +1464,11 @@ mod tests {
             latest = Some(
                 cycle
                     .compute(&entry)
-                    .unwrap_or_else(|error| panic!("calcul de mesure : {error}")),
+                    .unwrap_or_else(|error| panic!("computation de mesure : {error}")),
             );
         }
         let total_time = start.elapsed();
-        let plan = latest.unwrap_or_else(|| panic!("aucun plan calculé"));
+        let plan = latest.unwrap_or_else(|| panic!("no plan computed"));
         assert_eq!(plan.operations().len(), 1);
         assert_eq!(plan.touched_devices(), BTreeSet::from(["r1".to_owned()]));
         eprintln!(
@@ -1489,7 +1489,7 @@ mod tests {
                     nos_yang::context::FormatSource::Yang,
                 )
                 .and_then(nos_yang::context::ContextBuilder::compile)
-                .unwrap_or_else(|error| panic!("schéma d’équipement invalide : {error}")),
+                .unwrap_or_else(|error| panic!("invalid device schema : {error}")),
         );
         let schema_service = Arc::new(
             nos_yang::context::ContextBuilder::new()
@@ -1504,18 +1504,18 @@ mod tests {
                     )
                 })
                 .and_then(nos_yang::context::ContextBuilder::compile)
-                .unwrap_or_else(|error| panic!("schéma de service invalide : {error}")),
+                .unwrap_or_else(|error| panic!("invalid service schema : {error}")),
         );
         let data = decoder_xml(
             &schema_service,
             b"<vpn xmlns=\"urn:service\"><name>v1</name></vpn>",
             &DecodingOptions::default(),
         )
-        .unwrap_or_else(|error| panic!("données de service invalides : {error}"));
+        .unwrap_or_else(|error| panic!("invalid service data : {error}"));
         let registry = Arc::new(ServicePointRegistry::new());
         registry
             .record("p", Implementation::Callback(Arc::new(MeasureCallback)))
-            .unwrap_or_else(|error| panic!("enregistrement du rappel : {error}"));
+            .unwrap_or_else(|error| panic!("callback registration : {error}"));
         let cycle = CycleServices::new(
             registry,
             Arc::new(MeasureSchemas(Arc::clone(&schema_config))),
@@ -1569,7 +1569,7 @@ mod tests {
                     memory
                         .record(&instance, &mut configs, &effects)
                         .unwrap_or_else(|error| {
-                            panic!("initialisation mémoire de mesure : {error}")
+                            panic!("measurement memory initialization : {error}")
                         });
                 }
 
@@ -1592,11 +1592,11 @@ mod tests {
                         latest = Some(
                             cycle
                                 .compute(&entry)
-                                .unwrap_or_else(|error| panic!("calcul de mesure : {error}")),
+                                .unwrap_or_else(|error| panic!("computation de mesure : {error}")),
                         );
                     }
                     let total_time = start.elapsed();
-                    let plan = latest.unwrap_or_else(|| panic!("aucun plan calculé"));
+                    let plan = latest.unwrap_or_else(|| panic!("no plan computed"));
                     assert_eq!(plan.operations().len(), 1);
                     assert_eq!(plan.touched_devices(), BTreeSet::from(["r1".to_owned()]));
                     let mean_ns = total_time.as_nanos() / u128::from(repetitions);
