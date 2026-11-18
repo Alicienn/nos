@@ -74,6 +74,10 @@ pub(crate) struct OutcomeRecord {
     pub(crate) previous: Vec<DeviceBlob>,
     /// The devices that failed, with a sanitized reason.
     pub(crate) failed: Vec<(String, String)>,
+    /// What each annex written by the item held before it (the memory and the data of the service
+    /// instances of a service item); `None` means the annex did not exist. The rollback writes it
+    /// back, so that a service instance does not outlive the device changes that were undone.
+    pub(crate) annexes_previous: Vec<JobAnnex>,
 }
 
 fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), String> {
@@ -180,6 +184,22 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Writes a list of annexes (count, then key and optional content of each).
+fn put_annexes(out: &mut Vec<u8>, annexes: &[JobAnnex]) -> Result<(), String> {
+    put_count(out, annexes.len())?;
+    for (key, bytes) in annexes {
+        put_bytes(out, key.as_bytes())?;
+        match bytes {
+            Some(bytes) => {
+                out.push(1);
+                put_bytes(out, bytes)?;
+            }
+            None => out.push(0),
+        }
+    }
+    Ok(())
+}
+
 impl JobRecord {
     pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
         let mut out = JOB_TAG.to_vec();
@@ -189,17 +209,7 @@ impl JobRecord {
         put_blobs(&mut out, &self.previous)?;
         // Trailing section, absent from the records written before it existed.
         if !self.annexes.is_empty() {
-            put_count(&mut out, self.annexes.len())?;
-            for (key, bytes) in &self.annexes {
-                put_bytes(&mut out, key.as_bytes())?;
-                match bytes {
-                    Some(bytes) => {
-                        out.push(1);
-                        put_bytes(&mut out, bytes)?;
-                    }
-                    None => out.push(0),
-                }
-            }
+            put_annexes(&mut out, &self.annexes)?;
         }
         Ok(out)
     }
@@ -230,6 +240,10 @@ impl OutcomeRecord {
             put_bytes(&mut out, device.as_bytes())?;
             put_bytes(&mut out, reason.as_bytes())?;
         }
+        // Trailing section, absent from the records written before it existed.
+        if !self.annexes_previous.is_empty() {
+            put_annexes(&mut out, &self.annexes_previous)?;
+        }
         Ok(out)
     }
 
@@ -242,8 +256,17 @@ impl OutcomeRecord {
             let device = reader.text()?;
             failed.push((device, reader.text()?));
         }
+        let annexes_previous = if reader.rest.is_empty() {
+            Vec::new()
+        } else {
+            reader.annexes()?
+        };
         reader.finish()?;
-        Ok(Self { previous, failed })
+        Ok(Self {
+            previous,
+            failed,
+            annexes_previous,
+        })
     }
 }
 
@@ -520,6 +543,10 @@ mod tests {
         let outcome = OutcomeRecord {
             previous: vec![("r1".to_owned(), vec![1, 2, 3])],
             failed: vec![("r2".to_owned(), "refused".to_owned())],
+            annexes_previous: vec![
+                ("service/memory/a".to_owned(), Some(vec![7])),
+                ("service/data/a".to_owned(), None),
+            ],
         };
         let bytes = outcome.encode().expect("encode");
         assert_eq!(OutcomeRecord::decode(&bytes).expect("decode"), outcome);

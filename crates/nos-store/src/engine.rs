@@ -627,13 +627,19 @@ fn initialize_annex_tables(db: &redb::Database) -> Result<(), StorageError> {
     })
 }
 
-fn verify_existing_base(
-    path: &Path,
-    options: &StoreOptions,
-) -> Result<(bool, Option<u32>), StorageError> {
-    let ro_db = redb::Builder::new()
+/// Repairs a base that was not closed cleanly, by opening it for writing and closing it again.
+///
+/// Every transaction that was committed (and so synced to disk) before the stop is kept; the one
+/// that was running is dropped. A base that cannot be repaired is reported with what to do.
+fn repair_unclean_base(path: &Path, options: &StoreOptions) -> Result<(), StorageError> {
+    tracing::warn!(
+        path = %path.display(),
+        "base not closed cleanly by the previous run; repairing it before use"
+    );
+    let started = std::time::Instant::now();
+    let db = redb::Builder::new()
         .set_cache_size(options.cache_bytes)
-        .open_read_only(path)
+        .open(path)
         .map_err(|e| match e {
             redb::DatabaseError::DatabaseAlreadyOpen => StorageError::Engine {
                 message: format!("fichier déjà ouvert ailleurs : {}", path.display()),
@@ -641,7 +647,50 @@ fn verify_existing_base(
             other => StorageError::Corrupted {
                 table: "fichier".to_owned(),
                 key: path.display().to_string(),
-                reason: format!("base redb invalide ou corrompue : {other}"),
+                reason: format!(
+                    "base redb non fermée proprement et réparation impossible : {other} ; restaurer le magasin depuis une sauvegarde ou une réplique, ou déplacer le fichier pour repartir d'un magasin vide"
+                ),
+            },
+        })?;
+    drop(db);
+    tracing::info!(
+        path = %path.display(),
+        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "base repaired"
+    );
+    Ok(())
+}
+
+fn verify_existing_base(
+    path: &Path,
+    options: &StoreOptions,
+) -> Result<(bool, Option<u32>), StorageError> {
+    let open_read_only = || {
+        redb::Builder::new()
+            .set_cache_size(options.cache_bytes)
+            .open_read_only(path)
+    };
+    let first = open_read_only();
+    // A process that died while the file was open (SIGKILL, power cut, container removed after
+    // its grace period) leaves it flagged as "not shut down cleanly". A read-only open refuses
+    // such a file with `RepairAborted` because it cannot repair it; the repair is done by a
+    // normal open, which replays nothing that was committed and drops what was not.
+    let first = match first {
+        Err(redb::DatabaseError::RepairAborted) => {
+            repair_unclean_base(path, options)?;
+            open_read_only()
+        }
+        other => other,
+    };
+    let ro_db = first
+        .map_err(|e| match e {
+            redb::DatabaseError::DatabaseAlreadyOpen => StorageError::Engine {
+                message: format!("fichier déjà ouvert ailleurs : {}", path.display()),
+            },
+            other => StorageError::Corrupted {
+                table: "fichier".to_owned(),
+                key: path.display().to_string(),
+                reason: format!("base redb invalide ou corrompue : {other} ; restaurer le magasin depuis une sauvegarde ou une réplique, ou déplacer le fichier pour repartir d'un magasin vide"),
             },
         })?;
 
@@ -872,7 +921,7 @@ impl Store {
                     other => StorageError::Corrupted {
                         table: "fichier".to_owned(),
                         key: path.display().to_string(),
-                        reason: format!("base redb invalide ou corrompue : {other}"),
+                        reason: format!("base redb invalide ou corrompue : {other} ; restaurer le magasin depuis une sauvegarde ou une réplique, ou déplacer le fichier pour repartir d'un magasin vide"),
                     },
                 })?;
             if sans_table {

@@ -72,7 +72,7 @@ steps:
   - name: "journal_du_bas_auteur"
     target: "low1_cli"
     cli_ssh: {lines: ["show commit list"], timeout_s: 60}
-    expected: {output_contains: ["by "]}
+    expected: {output_contains: ["Author", "admin"]}
   - name: "capturer_sortie_cli_sans_secret"
     target: "top_cli"
     capture_as: "captures/sortie_liste.txt"

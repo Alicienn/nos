@@ -1,6 +1,7 @@
 //! CLI interactive.
 
 pub mod analysis;
+pub mod commit_list;
 pub mod devices;
 pub mod session;
 

@@ -3364,16 +3364,16 @@ fn txn_formats_markers_j2() {
     let failure_msg = device_failure_message(id, &r1, EffectOnDevice::Unchanged);
     assert_eq!(
         failure_msg,
-        "transaction 0000000000000001 : équipement r1 : échec (effet inchange)"
+        "transaction 0000000000000001: device r1: échec (effet inchange)"
     );
     let closure = closure_device_message(id, &r1, "annulée");
     assert_eq!(
         closure,
-        "transaction 0000000000000001 : équipement r1 : clôture (annulée)"
+        "transaction 0000000000000001: device r1: clôture (annulée)"
     );
     assert_eq!(
         closure_device_message(id, &r1, "a\nb"),
-        "transaction 0000000000000001 : équipement r1 : clôture (a b)"
+        "transaction 0000000000000001: device r1: clôture (a b)"
     );
     // read: round trip, with message lines before the last one
     let lu = parse_device_message(&format!("texte\n\n{closure}"));
@@ -3515,7 +3515,7 @@ fn txn_close_unfinished_multiple_devices() {
     let log = ok(store.log(&LogFilter::default()), "journal");
     assert_eq!(
         log[0].message,
-        "transaction 0000000000000020 : équipement r1 : clôture (sync-from r1)"
+        "transaction 0000000000000020: device r1: clôture (sync-from r1)"
     );
     // r2 remains to resolve, r1 does not
     let remaining_entries = ok(multiple_unfinished_transactions(&store), "lecteur");
@@ -3545,11 +3545,11 @@ fn txn_close_unfinished_multiple_devices() {
     let log = ok(store.log(&LogFilter::default()), "journal");
     assert_eq!(
         log[1].message,
-        "transaction 0000000000000020 : équipement r2 : clôture (sync-from r2)"
+        "transaction 0000000000000020: device r2: clôture (sync-from r2)"
     );
     assert_eq!(
         log[0].message,
-        "transaction 0000000000000021 : clôture (sync-from r3)"
+        "transaction 0000000000000021: closed (sync-from r3)"
     );
     assert!(ok(multiple_unfinished_transactions(&store), "lecteur").is_empty());
 }

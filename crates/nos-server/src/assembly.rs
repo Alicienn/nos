@@ -1641,6 +1641,22 @@ impl nos_north::tls::Core for ServerCore {
         Ok(())
     }
 
+    fn manage_device_deep(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::DeviceRequest,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::DeviceResult> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self
+                .manage_internal_device_with(&identity, request, Some(true))
+                .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
     fn manage_device(
         &self,
         identity: &nos_north::tls::Identity,
@@ -1930,6 +1946,24 @@ impl LowerShared {
             applied.clear();
             previous.clear();
         }
+        // What the annexes held before this item: the rollback writes it back. (An item run again
+        // after a crash between the annex write and its result records the new values here; its
+        // rollback then leaves the annexes as they are.)
+        let annexes_previous: Vec<crate::lsa_durable::JobAnnex> =
+            if failed.is_empty() && !job.annexes.is_empty() {
+                job.annexes
+                    .iter()
+                    .map(|(key, _)| {
+                        let held = self.server.store.read_annex(key).unwrap_or_else(|error| {
+                        tracing::warn!(%key, %error, "an annex could not be read before the item");
+                        None
+                    });
+                        (key.clone(), held)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
         if failed.is_empty()
             && !job.annexes.is_empty()
             && let Err(reason) = self.write_service_annexes(&job).await
@@ -1949,6 +1983,7 @@ impl LowerShared {
                 .iter()
                 .map(|(device, reason)| (device.as_str().to_owned(), reason.clone()))
                 .collect(),
+            annexes_previous,
         };
         // A locked item keeps its job (`retry` runs it again), without the states recorded by this
         // run: they would be stale by the time the operator retries.
@@ -2745,7 +2780,8 @@ impl ServerCore {
             nos_txn::commit_queue::ErrorOption::Rollback,
             LowerPayload {
                 targets: previous,
-                annexes: Vec::new(),
+                // The service instances the item wrote go away with the device changes.
+                annexes: outcome.annexes_previous,
             },
         )
         .await
@@ -3169,6 +3205,18 @@ impl ServerCore {
         identity: &nos_north::tls::Identity,
         request: nos_north::tls::DeviceRequest,
     ) -> Result<nos_north::tls::DeviceResult, NorthError> {
+        self.manage_internal_device_with(identity, request, None)
+            .await
+    }
+
+    /// [`Self::manage_internal_device`] with the depth of a lower node check: `None` takes
+    /// `deep_by_default` of the configuration.
+    async fn manage_internal_device_with(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::DeviceRequest,
+        deep: Option<bool>,
+    ) -> Result<nos_north::tls::DeviceResult, NorthError> {
         use nos_north::tls::{AccessAction, DeviceRequest, DeviceResult};
         let target = nos_north::tls::NorthboundTarget::Device {
             id: request.device().clone(),
@@ -3209,7 +3257,7 @@ impl ServerCore {
                 )
                 .await?;
             let outcome = top
-                .run_action(action, target, &author, None)
+                .run_action(action, target, &author, deep)
                 .await
                 .map_err(|error| NorthError::Usage {
                     message: describe_failure(&error),

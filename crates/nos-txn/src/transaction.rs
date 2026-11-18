@@ -2568,13 +2568,13 @@ pub struct DeviceMark {
     pub kind: DeviceBrandKind,
 }
 
-/// `transaction <id> : équipement <eq> : échec (effect <étiquette>)` (one line). `parse_message` of J1
+/// `transaction <id>: device <eq>: échec (effect <étiquette>)` (one line). `parse_message` of J1
 /// does not recognize it.
 ///
 /// ```no_run
 /// # fn example(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
 /// let m = nos_txn::transaction::device_failure_message(id, r1, nos_txn::errors::EffectOnDevice::Unchanged);
-/// assert!(m.ends_with(" : échec (effet inchange)"));
+/// assert!(m.ends_with(": failure (effect inchange)"));
 /// # }
 /// ```
 pub fn device_failure_message(
@@ -2583,23 +2583,23 @@ pub fn device_failure_message(
     effect: EffectOnDevice,
 ) -> String {
     format!(
-        "transaction {id} : équipement {device} : échec (effet {})",
+        "transaction {id}: device {device}: failure (effect {})",
         effect.label()
     )
 }
 
-/// `transaction <id> : équipement <eq> : clusterôture (<reason>)` (one line; the line breaks
+/// `transaction <id>: device <eq>: clusterôture (<reason>)` (one line; the line breaks
 /// of `reason` become spaces).
 ///
 /// ```no_run
 /// # fn example(id: nos_txn::tracked::IdTransaction, r1: &nos_store::engine::DeviceId) {
 /// let m = nos_txn::transaction::closure_device_message(id, r1, "annulée");
-/// assert!(m.ends_with(" : clôture (annulée)"));
+/// assert!(m.ends_with(": closed (annulée)"));
 /// # }
 /// ```
 pub fn closure_device_message(id: IdTransaction, device: &DeviceId, reason: &str) -> String {
     format!(
-        "transaction {id} : équipement {device} : clôture ({})",
+        "transaction {id}: device {device}: closed ({})",
         reason.replace(['\n', '\r'], " ")
     )
 }
@@ -2612,12 +2612,12 @@ pub fn closure_device_message(id: IdTransaction, device: &DeviceId, reason: &str
 /// ```
 pub fn parse_device_message(message: &str) -> Option<DeviceMark> {
     let line = message.trim_end_matches(['\n', '\r']).rsplit('\n').next()?;
-    let (prefix, rest) = line.split_once(" : équipement ")?;
+    let (prefix, rest) = line.split_once(": device ")?;
     let id = prefix.strip_prefix("transaction ")?.parse().ok()?;
     let (eq, kind) = rest.split_once(" : ")?;
     let device = DeviceId::new(eq).ok()?;
     let kind = if let Some(s) = kind
-        .strip_prefix("échec (effet ")
+        .strip_prefix("failure (effect ")
         .and_then(|s| s.strip_suffix(')'))
     {
         DeviceBrandKind::Failure {
@@ -2625,7 +2625,7 @@ pub fn parse_device_message(message: &str) -> Option<DeviceMark> {
         }
     } else {
         let s = kind
-            .strip_prefix("clôture (")
+            .strip_prefix("closed (")
             .and_then(|s| s.strip_suffix(')'))?;
         DeviceBrandKind::Closure {
             reason: s.to_owned(),

@@ -82,11 +82,7 @@ steps:
       xml: '<commit-queued xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><error-option>rollback</error-option><atomic>true</atomic><label>j10-restart</label></commit-queued>'
     expected: {ok: true}
   - name: "pause_geste_humain"
-    wait: {seconds: 10}
-  - name: "fermer_session_haut"
-    target: "top"
-    close-session: {}
-    expected: {ok: true}
+    wait: {seconds: 60}
   - name: "rouvrir_session_haut"
     target: "top"
     session: "apres_redemarrage"

@@ -591,6 +591,11 @@ const COUNTER_KEY: &str = "compteur";
 const ELEMENT_PREFIX: &str = "element/";
 /// Magic and version of the durable element record.
 const RECORD_MAGIC: &[u8; 4] = b"LQ01";
+/// Prefix of the keys of the completed elements inside [`ELEMENT_SPACE`]: they stay readable (status,
+/// rollback) after a restart of the node.
+const DONE_PREFIX: &str = "done/";
+/// Magic and version of the durable record of a completed element.
+const DONE_MAGIC: &[u8; 4] = b"LD01";
 /// Author recorded in the top store for bookkeeping commits.
 const SYSTEM_AUTHOR: &str = "nos-txn";
 
@@ -1281,16 +1286,196 @@ fn next_id(inner: &Inner, data: &Data) -> Result<IdElement, LsaError> {
         .ok_or_else(|| invalid("identifier space exhausted"))
 }
 
-fn push_done(inner: &Inner, data: &mut Data, record: LsaCompletedElement) {
+/// Keeps `record` in memory. Returns the elements that left the retention window; their durable
+/// records are removed by [`forget_done`].
+fn push_done(inner: &Inner, data: &mut Data, record: LsaCompletedElement) -> Vec<IdElement> {
     let id = record.id;
     data.done.insert(id, record);
     data.done_order.push_back(id);
     let keep_count = inner.settings.completed_retention.max(1);
+    let mut evicted = Vec::new();
     while data.done_order.len() > keep_count {
         if let Some(old) = data.done_order.pop_front() {
             data.done.remove(&old);
+            evicted.push(old);
         }
     }
+    evicted
+}
+
+/// Removes the durable records of completed elements that left the retention window (best effort:
+/// a record that stays is dropped at the next opening).
+fn forget_done(inner: &Inner, evicted: &[IdElement]) {
+    if evicted.is_empty() {
+        return;
+    }
+    let operations = evicted
+        .iter()
+        .map(|id| Operation {
+            space: ELEMENT_SPACE.to_owned(),
+            key: done_key(*id),
+            value: None,
+            expected_version: None,
+        })
+        .collect();
+    let result = inner.store.validate_commit_with(
+        NewCommit {
+            author: SYSTEM_AUTHOR.to_owned(),
+            message: "lsa queue: forget completed elements".to_owned(),
+            timestamp: inner.now(),
+            changes: Vec::new(),
+        },
+        operations,
+    );
+    if result.is_err() {
+        tracing::warn!("lsa queue: could not remove old completed elements");
+    }
+}
+
+fn done_key(id: IdElement) -> String {
+    format!("{DONE_PREFIX}{:020}", id.0)
+}
+
+/// The operation that writes the durable record of a completed element.
+fn done_op(record: &LsaCompletedElement) -> Result<Operation, LsaError> {
+    Ok(Operation {
+        space: ELEMENT_SPACE.to_owned(),
+        key: done_key(record.id),
+        value: Some(encode_done(record)?),
+        expected_version: None,
+    })
+}
+
+fn put_failure(out: &mut Vec<u8>, failure: &LowerNodeFailure) -> Result<(), LsaError> {
+    put_field(out, failure.lower_node.as_str().as_bytes())?;
+    match &failure.device {
+        Some(device) => {
+            out.push(1);
+            put_field(out, device.as_bytes())?;
+        }
+        None => out.push(0),
+    }
+    put_field(out, failure.reason.as_bytes())
+}
+
+fn encode_done(record: &LsaCompletedElement) -> Result<Vec<u8>, LsaError> {
+    let count = |n: usize| u32::try_from(n).map_err(|_| invalid("too many lower nodes"));
+    let mut b = Vec::new();
+    b.extend_from_slice(DONE_MAGIC);
+    b.extend_from_slice(&record.id.0.to_le_bytes());
+    b.extend_from_slice(&record.finished_at.0.to_le_bytes());
+    b.extend_from_slice(&count(record.succeeded.len())?.to_le_bytes());
+    for (node, item) in &record.succeeded {
+        put_field(&mut b, node.as_str().as_bytes())?;
+        b.extend_from_slice(&item.0.to_le_bytes());
+    }
+    b.extend_from_slice(&count(record.failed.len())?.to_le_bytes());
+    for failure in record.failed.values() {
+        put_failure(&mut b, failure)?;
+    }
+    b.extend_from_slice(&count(record.rolled_back.len())?.to_le_bytes());
+    for node in &record.rolled_back {
+        put_field(&mut b, node.as_str().as_bytes())?;
+    }
+    b.extend_from_slice(&count(record.rollback_failed.len())?.to_le_bytes());
+    for failure in &record.rollback_failed {
+        put_failure(&mut b, failure)?;
+    }
+    let checksum = Sha256::digest(&b);
+    b.extend_from_slice(&checksum);
+    if b.len() > LSA_ELEMENT_MAX_BYTES {
+        return Err(invalid(
+            "completed element exceeds the maximum serialized size",
+        ));
+    }
+    Ok(b)
+}
+
+fn read_node(r: &mut Reader<'_>) -> Result<LowerNodeId, LsaError> {
+    let name = r.text(64)?;
+    let node = LowerNodeId::new(&name).map_err(|_| corrupted("invalid lower node id"))?;
+    node.to_device_id()
+        .map_err(|_| corrupted("invalid lower node id"))?;
+    Ok(node)
+}
+
+fn read_failure(r: &mut Reader<'_>) -> Result<LowerNodeFailure, LsaError> {
+    let lower_node = read_node(r)?;
+    let device = match r.u8()? {
+        0 => None,
+        1 => Some(r.text(4096)?),
+        _ => return Err(corrupted("invalid device flag")),
+    };
+    let reason = r.text(4096)?;
+    Ok(LowerNodeFailure {
+        lower_node,
+        device,
+        reason,
+    })
+}
+
+fn decode_done(bytes: &[u8]) -> Result<LsaCompletedElement, LsaError> {
+    if bytes.len() < 4 + 32 || bytes.len() > LSA_ELEMENT_MAX_BYTES {
+        return Err(corrupted("invalid record size"));
+    }
+    let (content, checksum) = bytes.split_at(bytes.len() - 32);
+    if Sha256::digest(content).as_slice() != checksum {
+        return Err(corrupted("checksum mismatch"));
+    }
+    if content.get(..4) != Some(DONE_MAGIC.as_slice()) {
+        return Err(corrupted("unknown record version"));
+    }
+    let mut r = Reader {
+        bytes: content,
+        pos: 4,
+    };
+    let id = IdElement(r.u64()?);
+    let finished_at = Timestamp(r.u64()?);
+    let mut succeeded = BTreeMap::new();
+    let n = r.u32()?;
+    if n > r.remaining() / 12 {
+        return Err(corrupted("invalid node count"));
+    }
+    for _ in 0..n {
+        let node = read_node(&mut r)?;
+        succeeded.insert(node, LowerItemId(r.u64()?));
+    }
+    let mut failed = BTreeMap::new();
+    let n = r.u32()?;
+    if n > r.remaining() / 9 {
+        return Err(corrupted("invalid failure count"));
+    }
+    for _ in 0..n {
+        let failure = read_failure(&mut r)?;
+        failed.insert(failure.lower_node.clone(), failure);
+    }
+    let mut rolled_back = Vec::new();
+    let n = r.u32()?;
+    if n > r.remaining() / 4 {
+        return Err(corrupted("invalid rollback count"));
+    }
+    for _ in 0..n {
+        rolled_back.push(read_node(&mut r)?);
+    }
+    let mut rollback_failed = Vec::new();
+    let n = r.u32()?;
+    if n > r.remaining() / 9 {
+        return Err(corrupted("invalid rollback failure count"));
+    }
+    for _ in 0..n {
+        rollback_failed.push(read_failure(&mut r)?);
+    }
+    if r.remaining() != 0 {
+        return Err(corrupted("trailing bytes"));
+    }
+    Ok(LsaCompletedElement {
+        id,
+        finished_at,
+        succeeded,
+        failed,
+        rolled_back,
+        rollback_failed,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1509,6 +1694,53 @@ async fn poll_one(
     inner.touch();
 }
 
+/// Longest wait for the rollback item of one lower node to end.
+const ROLLBACK_WAIT_MAX: Duration = Duration::from_secs(120);
+
+/// Waits until the rollback item `item` of `node` has ended, polling its status.
+///
+/// `Ok(())` when it completed (an item the lower node already forgot has ended). `Err(reason)`
+/// when it failed, is locked, cannot be asked about, or does not end within
+/// [`ROLLBACK_WAIT_MAX`].
+async fn wait_rollback_item(
+    inner: &Inner,
+    client: &dyn LowerQueueClient,
+    node: &LowerNodeId,
+    item: LowerItemId,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + ROLLBACK_WAIT_MAX;
+    loop {
+        match client.queue_item_status(node, item).await {
+            Ok(status) => match status.state {
+                LowerItemState::Completed => return Ok(()),
+                LowerItemState::Failed => {
+                    let reasons: Vec<&str> = status
+                        .failed_devices
+                        .iter()
+                        .map(|f| f.reason.as_str())
+                        .collect();
+                    return Err(if reasons.is_empty() {
+                        "rollback item failed on the lower node".to_owned()
+                    } else {
+                        sanitize(&reasons.join("; "))
+                    });
+                }
+                LowerItemState::Locked => {
+                    return Err("rollback item is locked on the lower node".to_owned());
+                }
+                LowerItemState::Waiting | LowerItemState::Executing => {}
+            },
+            Err(LowerClientError::UnknownItem { .. }) => return Ok(()),
+            Err(LowerClientError::Unreachable { .. }) => {}
+            Err(other) => return Err(client_reason(&other)),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("rollback did not end on the lower node in time".to_owned());
+        }
+        tokio::time::sleep(inner.settings.poll_interval).await;
+    }
+}
+
 /// Final step of a running element whose lower nodes all reached a terminal outcome.
 ///
 /// Returns `true` when the element finished (and left the active set).
@@ -1589,8 +1821,18 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
         for (node, item) in &succeeded {
             match client.queue_item_rollback(node, *item).await {
                 Ok(new_item) => {
-                    rolled_back.push(node.clone());
                     rollback_items.insert(node.clone(), new_item);
+                    // The lower node queues the rollback as an item of its own and answers at
+                    // once. The element must not end (and so must not be reported `failed`)
+                    // before the lower node is really back to its starting state.
+                    match wait_rollback_item(inner, client, node, new_item).await {
+                        Ok(()) => rolled_back.push(node.clone()),
+                        Err(reason) => rollback_failed.push(LowerNodeFailure {
+                            lower_node: node.clone(),
+                            device: None,
+                            reason,
+                        }),
+                    }
                 }
                 Err(error) => rollback_failed.push(LowerNodeFailure {
                     lower_node: node.clone(),
@@ -1623,6 +1865,14 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
             Mode::NotAtomic => groups.extend(entries.into_iter().map(|e| vec![e])),
         }
     }
+    let record = LsaCompletedElement {
+        id,
+        finished_at: inner.now(),
+        succeeded: succeeded.clone(),
+        failed: failed.clone(),
+        rolled_back: rolled_back.clone(),
+        rollback_failed: rollback_failed.clone(),
+    };
     let written = write_top_store(
         inner,
         id,
@@ -1630,6 +1880,7 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
         &snap.message,
         groups,
         &snap.annexes,
+        &record,
     );
 
     let mut d = inner.data();
@@ -1692,16 +1943,9 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
     let bytes = a.bytes;
     d.active.remove(&id);
     d.bytes = d.bytes.saturating_sub(bytes);
-    let record = LsaCompletedElement {
-        id,
-        finished_at: inner.now(),
-        succeeded,
-        failed,
-        rolled_back,
-        rollback_failed,
-    };
-    push_done(inner, &mut d, record);
+    let evicted = push_done(inner, &mut d, record);
     drop(d);
+    forget_done(inner, &evicted);
     inner.touch();
     true
 }
@@ -1720,12 +1964,19 @@ fn write_top_store(
     message: &str,
     groups: Vec<Vec<(DeviceId, Vec<u8>)>>,
     annexes: &[TopAnnex],
+    record: &LsaCompletedElement,
 ) -> Result<(), LsaError> {
-    let delete = || Operation {
-        space: ELEMENT_SPACE.to_owned(),
-        key: element_key(id),
-        value: None,
-        expected_version: None,
+    // The element leaves the active set and its completed record appears in the same commit.
+    let delete = || -> Result<Vec<Operation>, LsaError> {
+        Ok(vec![
+            Operation {
+                space: ELEMENT_SPACE.to_owned(),
+                key: element_key(id),
+                value: None,
+                expected_version: None,
+            },
+            done_op(record)?,
+        ])
     };
     let author = author_of(author);
     if groups.is_empty() {
@@ -1738,7 +1989,7 @@ fn write_top_store(
                     timestamp: inner.now(),
                     changes: Vec::new(),
                 },
-                vec![delete()],
+                delete()?,
             )
             .map(|_| ())
             .map_err(|_| storage_error());
@@ -1772,11 +2023,7 @@ fn write_top_store(
                 });
             }
         }
-        let operations = if index == last {
-            vec![delete()]
-        } else {
-            Vec::new()
-        };
+        let operations = if index == last { delete()? } else { Vec::new() };
         inner
             .store
             .validate_commit_with(
@@ -1997,20 +2244,42 @@ impl LsaQueue {
             data.bytes = data.bytes.saturating_add(active.bytes);
             data.active.insert(active.id, active);
         }
+        // The completed elements of the previous runs, oldest first, within the retention window.
+        let mut done_items = store
+            .list_items(ELEMENT_SPACE, DONE_PREFIX, None)
+            .map_err(|_| storage_error())?;
+        done_items.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut stale = Vec::new();
+        for (key, value) in done_items {
+            let record = decode_done(&value.bytes)?;
+            if key != done_key(record.id) {
+                return Err(corrupted("inconsistent completed element identifier"));
+            }
+            data.next = data.next.max(record.id.0);
+            data.done_order.push_back(record.id);
+            data.done.insert(record.id, record);
+        }
+        let keep_count = settings.completed_retention.max(1);
+        while data.done_order.len() > keep_count {
+            if let Some(old) = data.done_order.pop_front() {
+                data.done.remove(&old);
+                stale.push(old);
+            }
+        }
         let (change, _rx) = watch::channel(0);
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        Ok(Self {
-            inner: Arc::new(Inner {
-                store,
-                settings,
-                alarms,
-                clock: Mutex::new(clock),
-                data: Mutex::new(data),
-                change,
-                wake: Notify::new(),
-                started: AtomicBool::new(false),
-            }),
-        })
+        let inner = Arc::new(Inner {
+            store,
+            settings,
+            alarms,
+            clock: Mutex::new(clock),
+            data: Mutex::new(data),
+            change,
+            wake: Notify::new(),
+            started: AtomicBool::new(false),
+        });
+        forget_done(&inner, &stale);
+        Ok(Self { inner })
     }
 
     /// Attaches an injectable clock for deterministic timestamping and testing.
@@ -2103,6 +2372,14 @@ impl LsaQueue {
             let mut d = inner.data();
             let id = next_id(inner, &d)?;
             if plan.nodes.is_empty() {
+                let record = LsaCompletedElement {
+                    id,
+                    finished_at: inner.now(),
+                    succeeded: BTreeMap::new(),
+                    failed: BTreeMap::new(),
+                    rolled_back: Vec::new(),
+                    rollback_failed: Vec::new(),
+                };
                 inner
                     .store
                     .validate_commit_with(
@@ -2112,20 +2389,13 @@ impl LsaQueue {
                             timestamp: inner.now(),
                             changes: Vec::new(),
                         },
-                        vec![counter_op(id)],
+                        vec![counter_op(id), done_op(&record)?],
                     )
                     .map_err(|_| storage_error())?;
                 d.next = id.0;
-                let record = LsaCompletedElement {
-                    id,
-                    finished_at: inner.now(),
-                    succeeded: BTreeMap::new(),
-                    failed: BTreeMap::new(),
-                    rolled_back: Vec::new(),
-                    rollback_failed: Vec::new(),
-                };
-                push_done(inner, &mut d, record.clone());
+                let evicted = push_done(inner, &mut d, record.clone());
                 drop(d);
+                forget_done(inner, &evicted);
                 inner.touch();
                 return Ok(if options.send == Dispatch::Asynchronous {
                     LsaDepositResult::AsyncSubmitted {
@@ -2588,7 +2858,8 @@ impl LsaQueue {
     /// Rolls back a completed element by calling `queue-item-rollback` on every lower node that
     /// succeeded (never on failed lower nodes) and creating a new tracking [`IdElement`].
     ///
-    /// Only completed elements still retained in memory can be rolled back.
+    /// Only completed elements still within the retention window can be rolled back; they are kept
+    /// in the store, so this also holds after a restart of the node.
     ///
     /// # Errors
     ///
@@ -2631,6 +2902,20 @@ impl LsaQueue {
         let new_id = {
             let mut d = inner.data();
             let new_id = next_id(inner, &d)?;
+            let record = LsaCompletedElement {
+                id: new_id,
+                finished_at: inner.now(),
+                succeeded: reverted.clone(),
+                failed: BTreeMap::new(),
+                rolled_back: Vec::new(),
+                rollback_failed: failures.clone(),
+            };
+            let mut operations = vec![counter_op(new_id), done_op(&record)?];
+            if let Some(done) = d.done.get(&id) {
+                let mut updated = done.clone();
+                updated.rolled_back.extend(reverted.keys().cloned());
+                operations.push(done_op(&updated)?);
+            }
             inner
                 .store
                 .validate_commit_with(
@@ -2640,22 +2925,16 @@ impl LsaQueue {
                         timestamp: inner.now(),
                         changes: Vec::new(),
                     },
-                    vec![counter_op(new_id)],
+                    operations,
                 )
                 .map_err(|_| storage_error())?;
             d.next = new_id.0;
             if let Some(done) = d.done.get_mut(&id) {
                 done.rolled_back.extend(reverted.keys().cloned());
             }
-            let record = LsaCompletedElement {
-                id: new_id,
-                finished_at: inner.now(),
-                succeeded: reverted,
-                failed: BTreeMap::new(),
-                rolled_back: Vec::new(),
-                rollback_failed: failures.clone(),
-            };
-            push_done(inner, &mut d, record);
+            let evicted = push_done(inner, &mut d, record);
+            drop(d);
+            forget_done(inner, &evicted);
             new_id
         };
         for failure in &failures {
@@ -3161,6 +3440,117 @@ mod tests {
         assert!(id > done.id && lower_items.is_empty());
         assert_eq!(queue.completed(10).unwrap().len(), 2);
         assert!(queue.list(LsaFilter::default()).unwrap().is_empty());
+    }
+
+    fn completed_sample(id: u64) -> LsaCompletedElement {
+        LsaCompletedElement {
+            id: IdElement(id),
+            finished_at: Timestamp(77),
+            succeeded: BTreeMap::from([(node("low-1"), LowerItemId(4))]),
+            failed: BTreeMap::from([(
+                node("low-2"),
+                LowerNodeFailure {
+                    lower_node: node("low-2"),
+                    device: Some("sim-b2".to_owned()),
+                    reason: "refused".to_owned(),
+                },
+            )]),
+            rolled_back: vec![node("low-1")],
+            rollback_failed: vec![LowerNodeFailure {
+                lower_node: node("low-3"),
+                device: None,
+                reason: "locked".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn lsa_queue_completed_record_roundtrip_and_damage() {
+        let record = completed_sample(12);
+        let bytes = encode_done(&record).unwrap();
+        let back = decode_done(&bytes).unwrap();
+        assert_eq!(back.id, record.id);
+        assert_eq!(back.finished_at, record.finished_at);
+        assert_eq!(back.succeeded, record.succeeded);
+        assert_eq!(back.failed.len(), 1);
+        assert_eq!(
+            back.failed[&node("low-2")].device.as_deref(),
+            Some("sim-b2")
+        );
+        assert_eq!(back.rolled_back, record.rolled_back);
+        assert_eq!(back.rollback_failed.len(), 1);
+        assert_eq!(back.rollback_failed[0].reason, "locked");
+
+        let mut flipped = bytes.clone();
+        flipped[10] ^= 0xff;
+        assert!(matches!(
+            decode_done(&flipped),
+            Err(LsaError::Corrupted { .. })
+        ));
+        for cut in [0, 3, 35, bytes.len() / 2, bytes.len() - 1] {
+            assert!(
+                matches!(decode_done(&bytes[..cut]), Err(LsaError::Corrupted { .. })),
+                "truncated at {cut}"
+            );
+        }
+        // Right checksum, wrong version.
+        let mut body = bytes[..bytes.len() - 32].to_vec();
+        body[3] = b'9';
+        let sum = Sha256::digest(&body);
+        body.extend_from_slice(&sum);
+        assert!(matches!(
+            decode_done(&body),
+            Err(LsaError::Corrupted { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn lsa_queue_completed_elements_survive_a_reopen_within_the_retention() {
+        let store = Arc::new(Store::in_memory().unwrap());
+        let settings = LsaSettings {
+            completed_retention: 2,
+            ..LsaSettings::default()
+        };
+        let queue =
+            LsaQueue::open(Arc::clone(&store), settings.clone(), Arc::new(NoAlarm)).unwrap();
+        let empty = || LowerNodePlan {
+            transaction: IdTransaction::new(),
+            nodes: BTreeMap::new(),
+        };
+        let options = LsaOptions {
+            send: Dispatch::Synchronous,
+            mode: None,
+            error_option: None,
+            sync_timeout: None,
+            author: "author".to_owned(),
+            message: "message".to_owned(),
+            comment: String::new(),
+        };
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let LsaDepositResult::Completed(done) = queue
+                .deposit(&Refusing, empty(), options.clone())
+                .await
+                .unwrap()
+            else {
+                panic!("completed result expected");
+            };
+            ids.push(done.id);
+        }
+        drop(queue);
+        // Only the two newest are kept, in memory and in the store, after a restart.
+        let queue = LsaQueue::open(store, settings, Arc::new(NoAlarm)).unwrap();
+        assert_eq!(queue.state(ids[0]), None);
+        assert_eq!(queue.state(ids[1]), Some(LsaState::Completed));
+        assert_eq!(queue.state(ids[2]), Some(LsaState::Completed));
+        assert_eq!(queue.completed(10).unwrap().len(), 2);
+        // The numbering goes on after the last element seen.
+        let LsaDepositResult::Completed(next) =
+            queue.deposit(&Refusing, empty(), options).await.unwrap()
+        else {
+            panic!("completed result expected");
+        };
+        assert!(next.id > ids[2]);
     }
 
     #[tokio::test]

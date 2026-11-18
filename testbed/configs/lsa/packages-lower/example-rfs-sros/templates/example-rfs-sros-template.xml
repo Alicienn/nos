@@ -1,0 +1,19 @@
+<!-- Bench template written by the NOS project. The lower node writes the node
+     /configure/system/location of the module nokia-conf (namespace urn:nokia.com:sros:ns:yang:sr:conf)
+     of the device named by the instance. The SR OS announces that module: the model is downloaded from the
+     device by sync-from (get-schema), no vendor model is kept in this repository. The node is harmless
+     (a text label) and reversible (deleting the service removes it). -->
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="sros-location-rfs-p1">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device>
+      <name>{device}</name>
+      <config>
+        <configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf">
+          <system>
+            <location>{location}</location>
+          </system>
+        </configure>
+      </config>
+    </device>
+  </devices>
+</config-template>

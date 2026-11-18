@@ -1,0 +1,27 @@
+module example-rfs-sros {
+  yang-version 1.1;
+  namespace "urn:example:rfs-sros";
+  prefix rfss;
+  import nos-services-stub { prefix nss; }
+  description "Invented resource-facing service model of a lower node (J10 bench, SR OS): one instance sets the system location of one SR OS device.";
+
+  list sros-location-rfs {
+    key "name";
+    nss:servicepoint "sros-location-rfs-p1";
+    leaf name {
+      type string {
+        length "1..64";
+      }
+    }
+    leaf device {
+      type string;
+      mandatory true;
+    }
+    leaf location {
+      type string {
+        length "1..80";
+      }
+      mandatory true;
+    }
+  }
+}

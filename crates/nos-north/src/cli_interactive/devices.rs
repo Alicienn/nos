@@ -26,6 +26,9 @@ pub enum DeviceLine {
     Removal(DeviceId),
     /// An immediate action (host keys, sync-from, check-sync, compare-config).
     Action(DeviceRequest),
+    /// The deep form (`check-sync deep`, `compare-config deep`) of a check action: the devices below
+    /// a lower node are read again.
+    ActionDeep(DeviceRequest),
     /// `devices device <id> generate-profile <profile-name>`: reads the device and writes a
     /// proposed declarative profile on the server (immediate, needs the write right).
     GenerateProfile {
@@ -158,6 +161,16 @@ pub fn completer_equipements(
     }
     if sequence[0].eq_ignore_ascii_case("config") {
         return None;
+    }
+    if sequence[0].eq_ignore_ascii_case("check-sync")
+        || sequence[0].eq_ignore_ascii_case("compare-config")
+    {
+        let path_prefix = sequence.get(1).copied().unwrap_or("");
+        return Some(if sequence.len() <= 2 {
+            complete(&["deep"], path_prefix, ProposalKind::Command)
+        } else {
+            Vec::new()
+        });
     }
     if sequence[0].eq_ignore_ascii_case("ssh") {
         let path_prefix = sequence.get(1).copied().unwrap_or("");
@@ -374,9 +387,19 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
             ),
             _ => Err(usage("devices device <name> generate-profile <profile-name>")),
         },
-        "sync-from" | "check-sync" | "compare-config" if !args.is_empty() => {
-            Err(usage(&format!("devices device <name> {kind}")))
+        "check-sync" | "compare-config"
+            if matches!(args, [word] if word.eq_ignore_ascii_case("deep")) =>
+        {
+            Ok(DeviceLine::ActionDeep(if kind == "check-sync" {
+                DeviceRequest::CheckSync(ident)
+            } else {
+                DeviceRequest::CompareConfig(ident)
+            }))
         }
+        "check-sync" | "compare-config" if !args.is_empty() => {
+            Err(usage(&format!("devices device <nom> {kind} [deep]")))
+        }
+        "sync-from" if !args.is_empty() => Err(usage("devices device <nom> sync-from")),
         "sync-from" => Ok(DeviceLine::Action(DeviceRequest::SyncFrom(ident))),
         "check-sync" => Ok(DeviceLine::Action(DeviceRequest::CheckSync(ident))),
         _ => Ok(DeviceLine::Action(DeviceRequest::CompareConfig(

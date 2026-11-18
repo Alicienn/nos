@@ -47,6 +47,7 @@ use super::analysis::{
     CliCommand, CliContext, ModeCli, OutputFilter, SourceShow, complete_now, parse_line,
     targeted_device,
 };
+use super::commit_list;
 use super::devices::{self, DeviceLine, Waiting};
 use crate::netconf_server::session::{
     CliSessionFactory, SessionBytes, SessionOutput, TerminalParameters,
@@ -939,6 +940,9 @@ impl SessionCli {
             self.context.position = None;
             return (String::new(), false);
         }
+        if let Some(count) = commit_list::parse(&lower) {
+            return (self.commit_list(count).await, false);
+        }
         if lower.starts_with("show history") {
             let limit = lower
                 .split_whitespace()
@@ -1519,7 +1523,10 @@ impl SessionCli {
     async fn line_device(&mut self, analysis: Result<DeviceLine, String>) -> String {
         match analysis {
             Err(message) => format!("Error: {message}\r\n"),
-            Ok(DeviceLine::Action(request)) => match self.request_device(request).await {
+            Ok(DeviceLine::Action(request)) => match self.request_device(request, false).await {
+                Ok(text) | Err(text) => text,
+            },
+            Ok(DeviceLine::ActionDeep(request)) => match self.request_device(request, true).await {
                 Ok(text) | Err(text) => text,
             },
             Ok(DeviceLine::GenerateProfile { id, name }) => self.generate_profile(id, name).await,
@@ -1592,7 +1599,11 @@ impl SessionCli {
     }
 
     /// Permission check, then core call. `Ok`: text to write; `Err`: already formatted error text.
-    async fn request_device(&self, request: crate::tls::DeviceRequest) -> Result<String, String> {
+    async fn request_device(
+        &self,
+        request: crate::tls::DeviceRequest,
+        deep: bool,
+    ) -> Result<String, String> {
         let target = crate::tls::NorthboundTarget::Device {
             id: request.device().clone(),
             path: nos_data::path::DataPath::root(),
@@ -1604,7 +1615,12 @@ impl SessionCli {
         {
             return Err("Error: access denied\r\n".to_owned());
         }
-        match core.manage_device(&self.info.identity, request).await {
+        let outcome = if deep {
+            core.manage_device_deep(&self.info.identity, request).await
+        } else {
+            core.manage_device(&self.info.identity, request).await
+        };
+        match outcome {
             Ok(outcome) => {
                 let text = outcome.text.replace("\r\n", "\n").replace('\n', "\r\n");
                 Ok(text)
@@ -1621,7 +1637,7 @@ impl SessionCli {
         let mut done = Vec::new();
         for request in requests {
             let id = request.device().clone();
-            match self.request_device(request).await {
+            match self.request_device(request, false).await {
                 Ok(text) => {
                     output.push_str(&text);
                     done.push(id);
@@ -1670,6 +1686,33 @@ impl SessionCli {
             .await;
         output.push_str(&sequence);
         (output, close)
+    }
+
+    /// `show commit list [<n>]`: the latest commits of the store with number, date, author,
+    /// label and comment.
+    async fn commit_list(&self, count: Result<usize, String>) -> String {
+        let count = match count {
+            Ok(count) => count,
+            Err(usage) => {
+                return format!(
+                    "{usage}
+"
+                );
+            }
+        };
+        match self
+            .listeners_context
+            .core
+            .history_log(&self.info.identity, count)
+            .await
+        {
+            Ok(log) => commit_list::render(&log),
+            Err(e) => format!(
+                "Erreur : {}
+",
+                rendered_error(&e)
+            ),
+        }
     }
 
     /// `rollback configuration <n>`: `n` counts commits back from the most recent one

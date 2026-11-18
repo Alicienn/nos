@@ -1168,7 +1168,7 @@ async fn tracked_parse_message_four_formats() {
     assert!(parse_message("sync-from r1").is_none());
     assert!(parse_message("j1\n\ntransaction pas-un-identifiant").is_none());
     assert!(
-        parse_message("transaction 0000000000000001 : échec (effet inchange)\nsuite").is_none(),
+        parse_message("transaction 0000000000000001: failure (effect inchange)\nsuite").is_none(),
         "seule la dernière ligne compte"
     );
 }

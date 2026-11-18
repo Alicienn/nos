@@ -76,7 +76,7 @@ steps:
     expected: {ok: true}
   - name: "modifier_hors_bande"
     target: "sim_b1"
-    edit-config: {target: candidate, config: "fichiers/hors_bande_creer.xml", error_option: rollback-on-error}
+    edit-config: {target: candidate, config: "fichiers/hors_bande_creer.xml", error_option: stop-on-error}
     expected: {ok: true}
   - name: "valider_hors_bande"
     target: "sim_b1"

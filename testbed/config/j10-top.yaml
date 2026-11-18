@@ -52,4 +52,4 @@ lsa:
   connect_timeout_s: 10
   request_timeout_s: 60
   poll_interval_ms: 500
-  deep_by_default: false
+  deep_by_default: true
