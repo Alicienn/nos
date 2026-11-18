@@ -1946,6 +1946,25 @@ impl LowerShared {
             applied.clear();
             previous.clear();
         }
+        // What the annexes held before this item: the rollback writes it back. (An item run again
+        // after a crash between the annex write and its result records the new values here; its
+        // rollback then leaves the annexes as they are.)
+        let annexes_previous: Vec<crate::lsa_durable::JobAnnex> = if failed.is_empty()
+            && !job.annexes.is_empty()
+        {
+            job.annexes
+                .iter()
+                .map(|(key, _)| {
+                    let held = self.server.store.read_annex(key).unwrap_or_else(|error| {
+                        tracing::warn!(%key, %error, "an annex could not be read before the item");
+                        None
+                    });
+                    (key.clone(), held)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if failed.is_empty()
             && !job.annexes.is_empty()
             && let Err(reason) = self.write_service_annexes(&job).await
@@ -1965,6 +1984,7 @@ impl LowerShared {
                 .iter()
                 .map(|(device, reason)| (device.as_str().to_owned(), reason.clone()))
                 .collect(),
+            annexes_previous,
         };
         // A locked item keeps its job (`retry` runs it again), without the states recorded by this
         // run: they would be stale by the time the operator retries.
@@ -2761,7 +2781,8 @@ impl ServerCore {
             nos_txn::commit_queue::ErrorOption::Rollback,
             LowerPayload {
                 targets: previous,
-                annexes: Vec::new(),
+                // The service instances the item wrote go away with the device changes.
+                annexes: outcome.annexes_previous,
             },
         )
         .await
