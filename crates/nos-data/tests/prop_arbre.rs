@@ -605,7 +605,7 @@ proptest! {
     #[test]
     fn p09_prop_aller_retour(p in path_with(value_key_arbitrary())) {
         let t = p.to_string();
-        prop_assert_eq!(DataPath::parse(&t), Ok(p.clone()), "texte {}", t);
+        prop_assert_eq!(DataPath::parse(&t), Ok(p.clone()), "text {}", t);
     }
 
     // exigence: RFC7950-9.13-MUST-1

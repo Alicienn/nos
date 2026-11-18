@@ -1173,7 +1173,7 @@ fn b20_custom_source_one_request_per_module() {
                 "ex-biblio-sous"
             ]
             .contains(name),
-            "demande inattendue : {name}"
+            "unexpected request: {name}"
         );
     }
     // The result is usable.

@@ -304,7 +304,7 @@ fn parse_document(bytes: &[u8], expected_root: &str) -> Result<(), NorthError> {
                 if stack.pop().as_deref() != Some(e.name().as_ref()) {
                     return Err(xml_error(
                         ErrorLabel::MalformedMessage,
-                        "balises XML incompatibles",
+                        "incompatible XML tags",
                     ));
                 }
                 if stack.is_empty() {
@@ -553,7 +553,7 @@ pub fn parse_hello(bytes: &[u8]) -> Result<Hello, NorthError> {
     if depth != 0 {
         return Err(xml_error(
             ErrorLabel::MalformedMessage,
-            "hello XML incomplet",
+            "incomplete hello XML",
         ));
     }
     if !capabilities
@@ -1241,12 +1241,12 @@ impl SshAlgorithms {
             };
             if request.is_empty() {
                 return Err(NorthError::Tls {
-                    reason: "liste d'algorithmes SSH vide".to_owned(),
+                    reason: "empty SSH algorithm list".to_owned(),
                 });
             }
             if request.iter().any(|name| !current.contains(name)) {
                 return Err(NorthError::Tls {
-                    reason: "algorithme SSH non permis".to_owned(),
+                    reason: "SSH algorithm not allowed".to_owned(),
                 });
             }
             Ok(request.to_vec())
@@ -3192,11 +3192,11 @@ mod tests {
         channel
             .request_pty(true, "xterm", 80, 24, 0, 0, &[])
             .await
-            .unwrap_or_else(|error| panic!("demande du terminal CLI: {error}"));
+            .unwrap_or_else(|error| panic!("CLI terminal request: {error}"));
         channel
             .request_shell(true)
             .await
-            .unwrap_or_else(|error| panic!("demande du shell CLI: {error}"));
+            .unwrap_or_else(|error| panic!("CLI shell request: {error}"));
         let confirmation = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 match channel.wait().await {
@@ -3216,7 +3216,7 @@ mod tests {
             .list_entries()
             .into_iter()
             .find(|session| session.identity.listener == Listener::Cli)
-            .unwrap_or_else(|| panic!("session CLI absente du registre"));
+            .unwrap_or_else(|| panic!("CLI session missing from registry"));
         let administrator = Identity::new_value(
             "bob",
             Method::Password,
@@ -3225,7 +3225,7 @@ mod tests {
         );
         registry
             .request_close(session_cli.id, &administrator)
-            .unwrap_or_else(|error| panic!("demande de fermeture CLI: {error}"));
+            .unwrap_or_else(|error| panic!("CLI close request: {error}"));
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         while tokio::time::Instant::now() < end && registry.count() != 0 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3483,7 +3483,7 @@ mod tests {
             let outcome = reader.feed(&flow);
             let duration = start.elapsed();
             assert!(outcome.is_ok_and(|messages| messages.len() == 1 && messages[0] == message));
-            println!("MESURE lecteur NETCONF 16 Mio, passage {passage}: {duration:?}");
+            println!("MEASURE NETCONF reader 16 MiB, pass {passage}: {duration:?}");
         }
     }
 
@@ -3500,7 +3500,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(0))
-            .expect("session disponible");
+            .expect("session available");
         let mut closing = session.closing;
         registry.close(session.info.id);
         assert!(*closing.borrow_and_update());
@@ -3563,7 +3563,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(0))
-            .expect("session disponible");
+            .expect("session available");
         registry.close(session.info.id);
         registry.close(session.info.id);
         assert_eq!(registry.count(), 0);
@@ -3583,7 +3583,7 @@ mod tests {
     #[test]
     fn capability_hello_is_unentitled_and_compared_exactly() {
         let hello = br#"<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:a&amp;b</capability><capability>urn:ietf:params:netconf:base:1.0x</capability><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>"#;
-        let analysis = parse_hello(hello).expect("hello valide");
+        let analysis = parse_hello(hello).expect("valid hello");
         assert_eq!(analysis.capabilities[0], "urn:a&b");
         assert_eq!(analysis.capabilities.len(), 3);
         assert!(analysis.announcement("urn:ietf:params:netconf:base:1.0"));
@@ -3663,7 +3663,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(1))
-            .expect("session disponible");
+            .expect("session available");
         let processing = Arc::new(VerifiedCleanup {
             registry: registry.clone(),
             session_absent: std::sync::atomic::AtomicBool::new(false),
@@ -3697,7 +3697,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(2))
-            .expect("session disponible");
+            .expect("session available");
         let processing = Arc::new(SuspendedCleanup {
             start: std::sync::atomic::AtomicBool::new(false),
         });
@@ -3737,7 +3737,7 @@ mod tests {
         );
         let session = registry
             .open(&identity, Timestamp(3))
-            .expect("session disponible");
+            .expect("session available");
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let factory: Arc<dyn super::CliSessionFactory> = Arc::new(TestCliFactory(calls.clone()));
         let processing: Arc<dyn RpcProcessing> = Arc::new(super::CliFactoryCleanup(factory));

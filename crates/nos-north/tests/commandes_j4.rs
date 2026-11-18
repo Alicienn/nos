@@ -225,7 +225,7 @@ mod tests {
         ) -> Result<T, NorthError> {
             if self.failure_storage {
                 return Err(NorthError::Storage(Box::new(StorageError::Engine {
-                    message: "disque plein (test)".to_owned(),
+                    message: "disk full (test)".to_owned(),
                 })));
             }
             let mut g = self
@@ -567,7 +567,7 @@ mod tests {
             &engine,
         )
         .await;
-        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(code, ExitCode::Success, "errors : {errors}");
         assert_eq!(output, "alice: added\n");
         assert_eq!(errors, "");
         assert_eq!(engine.names(), vec!["alice".to_owned()]);
@@ -596,7 +596,7 @@ mod tests {
             &engine,
         )
         .await;
-        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(code, ExitCode::Success, "errors : {errors}");
         assert_eq!(output, "carol: added\n");
         assert!(engine.verified("carol", &m3));
         assert_eq!(
@@ -642,7 +642,7 @@ mod tests {
         engine.create("alice", &password("mdp"));
         engine.create("bob", &password("mdp"));
         let (code, output, errors) = launch(&["user", "delete", "alice"], "", &engine).await;
-        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(code, ExitCode::Success, "errors : {errors}");
         assert_eq!(output, "alice : supprimé\n");
         assert_eq!(errors, "");
         assert_eq!(engine.names(), vec!["bob".to_owned()]);
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(output, "");
         assert!(
             errors.starts_with("error: ") && errors.contains("alice"),
-            "erreurs : {errors}"
+            "errors : {errors}"
         );
         assert_eq!(engine.names(), vec!["bob".to_owned()]);
     }
@@ -671,10 +671,10 @@ mod tests {
             &engine,
         )
         .await;
-        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(code, ExitCode::Success, "errors : {errors}");
         assert_eq!(output, "alice : mot de passe changé\n");
         assert_eq!(errors, "");
-        assert!(!engine.verified("alice", &old), "l'ancien marche encore");
+        assert!(!engine.verified("alice", &old), "the old one still works");
         assert!(engine.verified("alice", &new));
         // Via a file.
         let file = folder.write("nouveau", &format!("{still}\n"), 0o600);
@@ -788,7 +788,7 @@ mod tests {
         for name in ["-alice", "a b", "a/b"] {
             let (code, output, errors) =
                 launch(&["user", "add", name, "--password-stdin"], &entry, &engine).await;
-            assert_eq!(code, ExitCode::Usage, "nom {name:?} : {errors}");
+            assert_eq!(code, ExitCode::Usage, "name {name:?} : {errors}");
             assert_eq!(code.value(), 2);
             assert_eq!(output, "");
             assert!(
@@ -821,7 +821,7 @@ mod tests {
             &engine,
         )
         .await;
-        assert_eq!(code, ExitCode::UnknownDevice, "doublon : {errors}");
+        assert_eq!(code, ExitCode::UnknownDevice, "duplicate : {errors}");
         assert_eq!(code.value(), 9);
         assert_eq!(output, "");
         assert!(!errors.contains(&m), "{errors}");
@@ -887,10 +887,10 @@ mod tests {
         assert_eq!(errors, "");
         // The J4 help is that of J3 (so J2 and J1), followed by `Commandes J4 :` and the 7 lines.
         assert_eq!(output, help_users());
-        assert!(output.starts_with(&help_services()), "l'aide de J3 d'abord");
+        assert!(output.starts_with(&help_services()), "J3 help first");
         assert!(output.starts_with(&help_j2()));
         let after = output.strip_prefix(&help_services()).unwrap_or("");
-        assert!(after.contains("Commandes J4 :"), "reste : {after}");
+        assert!(after.contains("Commandes J4 :"), "rest : {after}");
         let seven = [
             "nos-server [globals] user list",
             "nos-server [globals] user add <name> (--password-stdin | --password-file <file>)",
@@ -935,8 +935,8 @@ mod tests {
         for args in case {
             let (code, output, errors) = launch_bytes(&args, &entry, &engine).await;
             let (output, errors) = (
-                String::from_utf8(output).expect("sortie UTF-8"),
-                String::from_utf8(errors).expect("erreurs UTF-8"),
+                String::from_utf8(output).expect("output UTF-8"),
+                String::from_utf8(errors).expect("errors UTF-8"),
             );
             // No colour nor escape sequence; never the password nor a fingerprint.
             for text in [&output, &errors] {
@@ -979,7 +979,7 @@ mod tests {
             &engine,
         )
         .await;
-        assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
+        assert_eq!(code, ExitCode::Success, "errors : {errors}");
         assert_eq!(errors, "");
         assert!(!output.contains(&cle_a), "the key is displayed in full");
         assert_eq!(engine.keys("alice"), vec![fingerprint_key(POINT_A)]);
@@ -1081,14 +1081,14 @@ mod tests {
                 number_value: CommitNumber(1),
                 author: "alice".to_owned(),
                 timestamp: Timestamp(1_700_000_000_000),
-                message: "ajout r1".to_owned(),
+                message: "add r1".to_owned(),
                 devices: vec![id("r1")],
             },
             CommitSummary {
                 number_value: CommitNumber(2),
                 author: "bob".to_owned(),
                 timestamp: Timestamp(1_700_000_000_000),
-                message: "ajout r2".to_owned(),
+                message: "add r2".to_owned(),
                 devices: vec![id("r2")],
             },
         ];
@@ -1107,7 +1107,7 @@ mod tests {
         assert_eq!(output, "r1 : retiré (commit 7)\n");
         let (code, output, _) = launch(&["history", "--device", "r1"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
-        assert_eq!(output, "1  2023-11-14T22:13:20Z  alice  r1  ajout r1\n");
+        assert_eq!(output, "1  2023-11-14T22:13:20Z  alice  r1  add r1\n");
         // J3: `service list_entries` with no service nor package: empty output, code 0.
         let (code, output, errors) = launch(&["service", "list"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
@@ -1116,7 +1116,7 @@ mod tests {
         let (code, output, errors) = launch(&["device"], "", &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
-        assert!(errors.starts_with("error: "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "errors : {errors}");
         let (code, _, errors) = launch(&["commande-qui-n-existe-pas"], "", &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert!(errors.contains("commande-qui-n-existe-pas"), "{errors}");

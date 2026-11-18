@@ -28,7 +28,7 @@ fn notification(name: &str, time: Duration) -> SimulatedNotification {
         flow: "NETCONF".to_owned(),
         time: Some(time),
         content: NodeXml::element(Some(NS_TEST), name)
-            .with_child(NodeXml::element(Some(NS_TEST), "valeur").with_text("exemple")),
+            .with_child(NodeXml::element(Some(NS_TEST), "valeur").with_text("example")),
     }
 }
 
@@ -147,7 +147,7 @@ async fn test_sim_establish_subscription_rfc8639() -> Result<(), Box<dyn Error>>
     let sim = engine()?;
     sim.open_session(21);
     let response = sim.process_rpc(21, &rpc("<sn:establish-subscription><stream>NETCONF</stream><stream-filter><type>subtree</type><select xmlns=\"urn:exemple:test:notifications\">evenement</select></stream-filter></sn:establish-subscription>"), false, Duration::ZERO);
-    let response = response.ok_or_else(|| std::io::Error::other("RPC non reconnue"))??;
+    let response = response.ok_or_else(|| std::io::Error::other("RPC not recognized"))??;
     let id = response
         .child(Some(NS_SUBSCRIBED_NOTIFICATIONS), "id")
         .and_then(|n| n.text.as_deref());
@@ -168,7 +168,7 @@ async fn test_sim_delete_subscription_rfc8639() -> Result<(), Box<dyn Error>> {
             false,
             Duration::ZERO,
         )
-        .ok_or_else(|| std::io::Error::other("RPC non reconnue"))??;
+        .ok_or_else(|| std::io::Error::other("RPC not recognized"))??;
     let id = rep
         .child(Some(NS_SUBSCRIBED_NOTIFICATIONS), "id")
         .and_then(|n| n.text.as_deref())
@@ -197,7 +197,7 @@ async fn test_sim_kill_concurrent_subscription() -> Result<(), Box<dyn Error>> {
             false,
             Duration::ZERO,
         )
-        .ok_or_else(|| std::io::Error::other("RPC non reconnue"))??;
+        .ok_or_else(|| std::io::Error::other("RPC not recognized"))??;
     let id = rep
         .child(Some(NS_SUBSCRIBED_NOTIFICATIONS), "id")
         .and_then(|n| n.text.as_deref())

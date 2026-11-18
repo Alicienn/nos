@@ -2149,12 +2149,12 @@ mod tests {
     #[test]
     fn request_escaped_values_and_refuses_flow_name_too_long() {
         let mut d = SubscriptionRequest5277 {
-            flow: Some("alarme&<\"".to_owned()),
+            flow: Some("alarm&<\"".to_owned()),
             ..Default::default()
         };
         assert!(
             String::from_utf8(d.to_xml().unwrap_or_default())
-                .is_ok_and(|x| x.contains("alarme&amp;&lt;&quot;"))
+                .is_ok_and(|x| x.contains("alarm&amp;&lt;&quot;"))
         );
         d.flow = Some("x".repeat(FLOW_NAME_LENGTH_MAX + 1));
         assert!(matches!(
@@ -2197,6 +2197,6 @@ mod tests {
         let result = NotificationNetconf::parse("pe1", NETCONF_FLOW, &xml, &limits);
         let elapsed = start.elapsed();
         assert!(result.is_ok());
-        eprintln!("WP712 analyse taille limite release: {:?}", elapsed);
+        eprintln!("WP712 size limit analysis release: {:?}", elapsed);
     }
 }

@@ -56,7 +56,7 @@ module t-reseau {
     }
 
     fn p(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin de test")
+        DataPath::parse(text).expect("test path")
     }
 
     fn config(case: u32) -> ProptestConfig {
@@ -102,7 +102,7 @@ module t-reseau {
             any::<u64>().prop_map(GnmiScalar::UnsignedInteger),
             any::<bool>().prop_map(GnmiScalar::Boolean),
             any::<f32>()
-                .prop_filter("fini", |f| f.is_finite())
+                .prop_filter("finite", |f| f.is_finite())
                 .prop_map(|f| GnmiScalar::Floating(f64::from(f))),
             proptest::collection::vec(any::<u8>(), 0..16).prop_map(GnmiScalar::Bytes),
         ]
@@ -275,12 +275,12 @@ module t-reseau {
         #[test]
         fn z04_aller_retour_protobuf_du_plan(plan in plan()) {
             let message = MessageGnmi::WriteRequest(plan.clone());
-            let bytes = encoder_message_gnmi(&message).expect("plan représentable");
+            let bytes = encoder_message_gnmi(&message).expect("representable plan");
             let decode = decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest)
-                .expect("décodage de ce qui vient d'être encodé");
+                .expect("decoding of what was just encoded");
             assert_eq!(decode, message);
             // Deterministic encoding.
-            assert_eq!(encoder_message_gnmi(&message).expect("encodage"), bytes);
+            assert_eq!(encoder_message_gnmi(&message).expect("encoding"), bytes);
             // The displayed text of a path parses back to the same path.
             for c in plan.deletions.iter().chain(plan.updates.iter().map(|m| &m.path)) {
                 let reread = GnmiPath::parse(&c.to_string(), c.origin.clone());
@@ -295,15 +295,15 @@ module t-reseau {
             c in capabilities(),
         ) {
             let message = MessageGnmi::ReadResponse(notifications);
-            let bytes = encoder_message_gnmi(&message).expect("encodage");
+            let bytes = encoder_message_gnmi(&message).expect("encoding");
             assert_eq!(
-                decoder_message_gnmi(&bytes, GnmiMessageKind::ReadResponse).expect("décodage"),
+                decoder_message_gnmi(&bytes, GnmiMessageKind::ReadResponse).expect("decoding"),
                 message
             );
             let message = MessageGnmi::CapacitiesResponse(c);
-            let bytes = encoder_message_gnmi(&message).expect("encodage");
+            let bytes = encoder_message_gnmi(&message).expect("encoding");
             assert_eq!(
-                decoder_message_gnmi(&bytes, GnmiMessageKind::CapacitiesResponse).expect("décodage"),
+                decoder_message_gnmi(&bytes, GnmiMessageKind::CapacitiesResponse).expect("decoding"),
                 message
             );
         }
@@ -323,18 +323,18 @@ module t-reseau {
                     1 => e.add(&p("/t-reseau:vlan[nom='v21']"), Some(OperationKind::Removal), None, None),
                     2 => {
                         e.add(&p("/t-reseau:systeme"), Some(OperationKind::Replacement), None, None)
-                            .expect("racine du remplacement");
+                            .expect("root of the replacement");
                         e.add(&p("/t-reseau:systeme/nom-hote"), None, chain("pe"), None)
                     }
                     3 => e.add(&p("/t-reseau:vlan[nom='v30']/description"), None, chain("d"), None),
                     4 => e.add(&p("/t-reseau:interfaces/interface[name='eth0']/mtu"), None, Some(DataValue::Uint16(1400)), None),
                     _ => {
                         e.add(&p("/t-reseau:vlan[nom='v31']"), Some(OperationKind::Creation), None, None)
-                            .expect("racine de la création");
+                            .expect("root of the creation");
                         e.add(&p("/t-reseau:vlan[nom='v31']/description"), None, chain("c"), None)
                     }
                 }
-                .expect("édition de test");
+                .expect("test edit");
             }
             let options = OptionsProjection::new_items(GnmiOrigin::Openconfig);
             let plan = PlanSet::from_edition(&e, &options).expect("projection");
@@ -365,9 +365,9 @@ module t-reseau {
             assert_eq!(plan.is_empty(), chosen_items.is_empty());
             // What is encoded yields back the plan (the displayed plan is what is sent).
             let message = MessageGnmi::WriteRequest(plan);
-            let bytes = encoder_message_gnmi(&message).expect("encodage");
+            let bytes = encoder_message_gnmi(&message).expect("encoding");
             assert_eq!(
-                decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).expect("décodage"),
+                decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).expect("decoding"),
                 message
             );
         }

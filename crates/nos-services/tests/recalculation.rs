@@ -1,5 +1,5 @@
 //! Acceptance tests (WP318T) of the partial recalculation of services: `MoteurRecalcul::{indexer, retirer,
-//! instances_touchees, recompute}` (contrat WP302, §7 and invariants `R1`, `R2`).
+//! instances_touchees, recompute}` (contract WP302, §7 and invariants `R1`, `R2`).
 //!
 //! Written against the signatures and the documentation of the final contract, without reading `recalculation.rs`.
 //!
@@ -473,13 +473,13 @@ impl Data {
             let c = path(&format!(
                 "/{MODULE_SVC}:politiques/qos/classe[nom='{class_name}']/debit"
             ));
-            ok(a.define_leaf(&c, DataValue::Uint32(*throughput)), "classe");
+            ok(a.define_leaf(&c, DataValue::Uint32(*throughput)), "class");
         }
         for (link, throughput) in &self.links {
             let c = path(&format!("/{MODULE_SVC}:liens/lien[nom='{link}']/debit"));
             ok(
                 a.define_leaf(&c, DataValue::Uint32(*throughput)),
-                "lien global",
+                "global link",
             );
         }
         if let Some(note) = &self.note {
@@ -525,14 +525,14 @@ impl Data {
                     &path(&format!("{base}/equipement")),
                     DataValue::Chain(device.clone()),
                 ),
-                "pont",
+                "bridge",
             );
             ok(
                 a.define_leaf(
                     &path(&format!("{base}/lien")),
                     DataValue::Chain(link.clone()),
                 ),
-                "pont",
+                "bridge",
             );
         }
         for (name, device) in &self.opaque_items {
@@ -683,7 +683,7 @@ impl World {
                 BRIDGE_PROBE,
                 Implementation::Callback(Arc::new(BridgeCallback)),
             ),
-            "point pont",
+            "bridge point",
         );
         ok(
             registry.record(
@@ -832,7 +832,7 @@ fn recalculation_complete(world: &World, state: &State, after: &DataTree) -> Pla
             memory: &state.memory,
             operations: &operations,
         }),
-        "compute (recompute complet)",
+        "compute (full recompute)",
     )
 }
 
@@ -962,10 +962,10 @@ impl Bench {
         let id = identifiers();
         let initial = Arc::new(ok(
             NodeXml::parse(&format!("<data xmlns=\"{NS_NETCONF_BASE}\"/>")),
-            "config initiale",
+            "initial config",
         ));
         let mut template = ConfigSimulator::new_value(
-            "gabarit",
+            "template",
             Authentication::Password {
                 user: id.user.clone(),
                 password: id.password.clone(),
@@ -1635,7 +1635,7 @@ async fn recalculation_touched_definition_by_message_or_lock() {
         assert_eq!(
             sim.sessions_open(),
             0,
-            "{name} : session ouverte (verrou possible)"
+            "{name}: session open (lock possible)"
         );
     }
 }

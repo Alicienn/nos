@@ -145,7 +145,7 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
                 "J4"
             }
         };
-        println!("configuration {milestone} valide : {path}");
+        println!("configuration {milestone} valid : {path}");
         return Ok(0);
     }
     if arguments.iter().any(|a| a == "serve") {
@@ -1192,7 +1192,7 @@ mod tests {
             "service",
             "list",
         ]);
-        let Some((configuration, command)) = prepare_command(&options).expect("options valides")
+        let Some((configuration, command)) = prepare_command(&options).expect("valid options")
         else {
             panic!("a service command must continue startup");
         };

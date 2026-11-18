@@ -583,7 +583,7 @@ struct Bench {
 impl Bench {
     /// Starts the simulators, declares the devices and synchronizes those that must be.
     async fn create(ids: Credentials, specs: Vec<Spec>) -> &'static Bench {
-        let store = ok(Store::in_memory(), "magasin");
+        let store = ok(Store::in_memory(), "store");
         let schema = schema();
         let mut profiles = BTreeMap::new();
         for (name, target, validate) in [
@@ -595,7 +595,7 @@ impl Bench {
                 name.to_owned(),
                 ok(
                     DeviceProfile::from_yaml(&profile_yaml(name, target, validate)),
-                    "profil",
+                    "profile",
                 ),
             );
         }
@@ -641,7 +641,7 @@ impl Bench {
             if !*syncing {
                 continue;
             }
-            let id = ok(DeviceId::new(name), "identifiant");
+            let id = ok(DeviceId::new(name), "identifier");
             let eq = present(
                 ok(Inventory::on(&store).obtain(&id), "getting the device"),
                 "declared device",
@@ -657,7 +657,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "synchronisation initiale",
+                "initial sync",
             );
         }
         for sim in sims.values() {
@@ -665,7 +665,7 @@ impl Bench {
         }
         connector.openings.store(0, Ordering::SeqCst);
         let base = present(
-            ok(store.last_commit(), "dernier commit"),
+            ok(store.last_commit(), "last commit"),
             "at least one commit",
         );
         leak(Bench {
@@ -694,7 +694,7 @@ impl Bench {
     }
 
     fn id(&self, name: &str) -> DeviceId {
-        ok(DeviceId::new(name), "identifiant")
+        ok(DeviceId::new(name), "identifier")
     }
 
     fn sim(&self, name: &str) -> &SimulatorHandle {
@@ -740,7 +740,7 @@ impl Bench {
                     self.id(name),
                     ModificationTarget::Wanted(self.tree(desired)),
                 ),
-                "modifier",
+                "modify",
             );
         }
         t
@@ -756,7 +756,7 @@ impl Bench {
                 self.store.read_config(&self.id(name), &self.schema),
                 "reading the copy",
             ),
-            "copie",
+            "copy",
         )
     }
 
@@ -770,7 +770,7 @@ impl Bench {
     }
 
     fn last_commit(&self) -> Option<CommitNumber> {
-        ok(self.store.last_commit(), "dernier commit")
+        ok(self.store.last_commit(), "last commit")
     }
 
     fn log(&self) -> Vec<CommitSummary> {
@@ -903,7 +903,7 @@ impl Bench {
                 timestamp: Timestamp(DEPARTURE_MS + 500_000),
                 changes: Vec::new(),
             }),
-            "marqueur",
+            "marker",
         )
     }
 }
@@ -1354,7 +1354,7 @@ async fn wait_locks_released(bench: &'static Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench.other_locked_client(name).await,
-            "{name}: verrou jamais rendu"
+            "{name}: lock never released"
         );
     }
 }
@@ -1394,7 +1394,7 @@ async fn confirmed_launch_default_timeout() {
         assert_eq!(
             text_of(sim, "commit-confirme", "persist"),
             Some(l.token.clone()),
-            "{name}: jeton"
+            "{name}: token"
         );
         assert!(
             bench.running(name) == new_config(bench, name),
@@ -1512,7 +1512,7 @@ async fn confirmed_utc_deadline_recorded() {
 // exigence: BRIEF-TRACE-1
 #[test]
 fn confirmed_marker_wait_format() {
-    let eq = |name: &str| ok(DeviceId::new(name), "identifiant");
+    let eq = |name: &str| ok(DeviceId::new(name), "identifier");
     let id = IdTransaction::from_value(7);
     let mut brand = MarkWait {
         id,
@@ -1580,7 +1580,7 @@ async fn confirmed_expires_without_confirmation() {
     for name in ["r1", "r2"] {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name}: retour automatique"
+            "{name}: automatic return"
         );
     }
     let waits = state(bench);
@@ -1589,10 +1589,13 @@ async fn confirmed_expires_without_confirmation() {
 
     // the next command finds by read-back and closes
     let ctx = bench.ctx_new();
-    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
+    let report = ok(
+        resume_transactions(&ctx, "alice", false).await,
+        "resumption",
+    );
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
-        "transaction reprise",
+        "transaction resumption",
     );
     assert_eq!(t.reason, "expirée");
     assert!(
@@ -1628,10 +1631,13 @@ async fn confirmed_abrupt_stop_timeout_passed() {
     // abrupt stop: nothing of the process remains; the deadline passes while it is stopped
     bench.advance(seconds(700));
     let ctx = bench.ctx_new();
-    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
+    let report = ok(
+        resume_transactions(&ctx, "alice", false).await,
+        "resumption",
+    );
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
-        "transaction reprise",
+        "transaction resumption",
     );
     assert_eq!(t.reason, "expirée");
     let names: Vec<String> = t
@@ -1657,10 +1663,13 @@ async fn confirmed_device_unreachable_at_finding() {
     bench.advance(seconds(601));
     bench.limit_connections("r2", 0);
     let ctx = bench.ctx_new();
-    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
+    let report = ok(
+        resume_transactions(&ctx, "alice", false).await,
+        "resumption",
+    );
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
-        "transaction reprise",
+        "transaction resumption",
     );
     let issue = |name: &str| {
         t.devices
@@ -1689,7 +1698,10 @@ async fn confirmed_device_unreachable_at_finding() {
 
     // the device comes back: a new resume closes it
     bench.render_reachable("r2");
-    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise 2");
+    let report = ok(
+        resume_transactions(&ctx, "alice", false).await,
+        "resumption 2",
+    );
     assert!(report.transactions.iter().any(|t| t.id == l.id));
     assert!(bench.unfinished().is_empty());
     assert_eq!(closures_of(bench, l.id).len(), 2);
@@ -1713,16 +1725,22 @@ async fn confirmed_device_does_not_return_alone() {
     let l = launch(bench, &["r1", "r2"], None, None, "").await;
 
     bench.advance(seconds(601));
-    assert!(bench.running("r1") == bench.departure(), "r1 revient seul");
+    assert!(
+        bench.running("r1") == bench.departure(),
+        "r1 comes back alone"
+    );
     assert!(
         bench.running("r2") == new_config(bench, "r2"),
-        "r2 ignore son minuteur"
+        "r2 ignores its timer"
     );
     let ctx = bench.ctx_new();
-    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
+    let report = ok(
+        resume_transactions(&ctx, "alice", false).await,
+        "resumption",
+    );
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
-        "transaction reprise",
+        "transaction resumption",
     );
     let issue = |name: &str| {
         t.devices
@@ -1758,7 +1776,10 @@ async fn confirmed_resumption_manual_change_refused() {
         .sim("r1")
         .replace_config(Datastore::Running, config_of("manuelle"));
     let ctx = bench.ctx_new();
-    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
+    let report = ok(
+        resume_transactions(&ctx, "alice", false).await,
+        "resumption",
+    );
     assert!(
         report
             .manual_changes
@@ -1776,7 +1797,7 @@ async fn confirmed_resumption_manual_change_refused() {
     // with --overwrite: return to the copy
     ok(
         resume_transactions(&ctx, "alice", true).await,
-        "reprise --overwrite",
+        "resumption --overwrite",
     );
     assert!(bench.running("r1") == bench.departure());
     assert!(bench.unfinished().is_empty());
@@ -1799,10 +1820,7 @@ async fn confirmed_confirm_before_end() {
     bench.advance(seconds(100));
     restart_from_zero(bench);
     let ctx = bench.ctx_new();
-    let report = ok(
-        confirm(&ctx, None, &options_conf("alice")).await,
-        "confirmer",
-    );
+    let report = ok(confirm(&ctx, None, &options_conf("alice")).await, "confirm");
     let TransactionResult::WasApplied { version } = report.outcome else {
         panic!("Applied expected: {:?}", report.outcome);
     };
@@ -1817,7 +1835,7 @@ async fn confirmed_confirm_before_end() {
         );
         let rereading = present(
             ops.iter().rposition(|o| o == "get-config:running"),
-            "relecture",
+            "re-read",
         );
         assert!(
             conf < rereading,
@@ -1848,7 +1866,7 @@ async fn confirmed_confirm_before_end() {
         assert!(bench.running(name) == new_config(bench, name), "{name}");
         assert!(
             bench.copy(name).tree == new_config(bench, name),
-            "{name}: copie"
+            "{name}: copy"
         );
     }
 }
@@ -1910,7 +1928,7 @@ async fn confirmed_invalid_token() {
     }
     // the right token then succeeds
     options.persist_id = Some(l.token.clone());
-    let report = ok(confirm(&ctx, Some(l.id), &options).await, "confirmer");
+    let report = ok(confirm(&ctx, Some(l.id), &options).await, "confirm");
     assert!(matches!(
         report.outcome,
         TransactionResult::WasApplied { .. }
@@ -1932,12 +1950,12 @@ async fn confirmed_original_message_preserved() {
     // without message: that of the launch, the identifier, the author of the confirmation
     ok(
         confirm(&ctx, Some(t1.id), &options_conf("bob")).await,
-        "confirmer 1",
+        "confirm 1",
     );
     // with message: that one is used
     let mut options = options_conf("carole");
     options.message = Some("autre message".to_owned());
-    ok(confirm(&ctx, Some(t2.id), &options).await, "confirmer 2");
+    ok(confirm(&ctx, Some(t2.id), &options).await, "confirm 2");
 
     let commits = bench.commits_config();
     assert_eq!(commits.len(), 2, "{commits:?}");
@@ -2046,7 +2064,7 @@ async fn confirmed_explicit_cancel() {
     bench.advance(seconds(100));
     restart_from_zero(bench);
     let ctx = bench.ctx_new();
-    let report = ok(cancel(&ctx, None, &options_conf("alice")).await, "annuler");
+    let report = ok(cancel(&ctx, None, &options_conf("alice")).await, "cancel");
     assert_eq!(report.id, l.id);
     assert_eq!(report.outcome, TransactionResult::NothingToDo);
     assert_eq!(names_of(&report.devices), ["r1", "r2"]);
@@ -2113,7 +2131,7 @@ async fn confirmed_cancel_unknown() {
     let l = launch(bench, &["r1"], None, None, "").await;
     ok(
         confirm(&ctx, Some(l.id), &options_conf("alice")).await,
-        "confirmer",
+        "confirm",
     );
     restart_from_zero(bench);
     let prior = bench.commits().len();
@@ -2144,7 +2162,7 @@ async fn confirmed_extend_new_timeout() {
     let ctx = bench.ctx_new();
     let report = ok(
         extend(&ctx, None, seconds(120), &options_conf("alice")).await,
-        "prolonger",
+        "extend",
     );
     // "now" read before the first commit: 50 s after the launch
     let new_value = Timestamp(DEPARTURE_MS + 50_000 + 120_000);
@@ -2313,7 +2331,7 @@ async fn confirmed_two_waits_on_disjoint_devices() {
     let ctx = bench.ctx_new();
     ok(
         confirm(&ctx, Some(t1.id), &options_conf("alice")).await,
-        "confirmer t1",
+        "confirm t1",
     );
     assert!(bench.sim("r2").log().is_empty(), "r2 received nothing");
     let waits = state(bench);
@@ -2456,7 +2474,7 @@ async fn confirmed_stop_during_confirmation_then_replay() {
             .iter()
             .any(|c| parse_confirmation_message_in_progress(&c.message)
                 == Some((l.id, l.token.clone()))),
-        "marqueur « confirmation en cours »"
+        "marker « confirmation en cours »"
     );
     assert!(bench.commits_config().is_empty());
 
@@ -2475,7 +2493,7 @@ async fn confirmed_stop_during_confirmation_then_replay() {
         assert!(bench.running(name) == new_config(bench, name), "{name}");
         assert!(
             bench.copy(name).tree == new_config(bench, name),
-            "{name}: copie"
+            "{name}: copy"
         );
     }
     assert!(bench.unfinished().is_empty());
@@ -2492,10 +2510,13 @@ async fn confirmed_stop_during_confirmation_then_resume() {
 
     // the resume treats the interrupted confirmation as an interrupted transaction: copy
     let ctx = bench.ctx_new();
-    let report = ok(resume_transactions(&ctx, "alice", false).await, "reprise");
+    let report = ok(
+        resume_transactions(&ctx, "alice", false).await,
+        "resumption",
+    );
     let t = present(
         report.transactions.iter().find(|t| t.id == l.id),
-        "transaction reprise",
+        "transaction resumption",
     );
     assert_eq!(t.reason, "reprise : retour à la copie");
     assert_eq!(t.devices.len(), 2);
@@ -2556,7 +2577,10 @@ async fn confirmed_stop_during_launch_resumption() {
     // the process has restarted; the deadline passes; the resume brings everything back to the copy
     bench.advance(seconds(601));
     let ctx = bench.ctx_new();
-    ok(resume_transactions(&ctx, "alice", false).await, "reprise");
+    ok(
+        resume_transactions(&ctx, "alice", false).await,
+        "resumption",
+    );
     assert!(bench.unfinished().is_empty());
     assert!(state(bench).is_empty());
     assert_all_to_copy(bench, &["r1", "r2"]);

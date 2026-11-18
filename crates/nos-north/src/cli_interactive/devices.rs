@@ -224,7 +224,7 @@ pub fn is_list_line(line: &str) -> bool {
             && c.eq_ignore_ascii_case("list"))
 }
 
-/// The table of `show devices list`: name, address, port, profile and synchronisation state, one
+/// The table of `show devices list`: name, address, port, profile and sync state, one
 /// device per line, `-` for an unknown column. Lines end with `\r\n`.
 ///
 /// ```
@@ -396,9 +396,9 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
             }))
         }
         "check-sync" | "compare-config" if !args.is_empty() => {
-            Err(usage(&format!("devices device <nom> {kind} [deep]")))
+            Err(usage(&format!("devices device <name> {kind} [deep]")))
         }
-        "sync-from" if !args.is_empty() => Err(usage("devices device <nom> sync-from")),
+        "sync-from" if !args.is_empty() => Err(usage("devices device <name> sync-from")),
         "sync-from" => Ok(DeviceLine::Action(DeviceRequest::SyncFrom(ident))),
         "check-sync" => Ok(DeviceLine::Action(DeviceRequest::CheckSync(ident))),
         _ => Ok(DeviceLine::Action(DeviceRequest::CompareConfig(

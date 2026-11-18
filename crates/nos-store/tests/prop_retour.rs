@@ -390,7 +390,7 @@ proptest! {
         new
             .entry(interface.to_owned())
             .or_default()
-            .insert(leaf.to_owned(), "ecrit".to_owned());
+            .insert(leaf.to_owned(), "written".to_owned());
         prop_assume!(s.models.get(w) != Some(&new));
         s.write(&[(w.to_owned(), new)]);
         let chemin_ecrit = cur_path(&format!("{ROOT}/interface[name='{interface}']/{leaf}"));

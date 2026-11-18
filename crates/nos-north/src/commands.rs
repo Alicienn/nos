@@ -3456,8 +3456,8 @@ pub fn line_transaction(transaction: &UnfinishedTransaction) -> String {
 // nos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]
 // nos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]
 // nos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]
-// <bloc> := --device <id> <modification>...        <instant> := ISO 8601 avec fuseau (ou Z)
-// [globales J2] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <chemin>
+// <bloc> := --device <id> <modification>...        <instant> := ISO 8601 with timezone (or Z)
+// [globales J2] --prepare-timeout <s> --decision-timeout <s> --confirm-timeout <s> --parallelism <n> --lock-timeout <s> --metrics-file <path>
 // ```
 
 /// A `--device <id> <modification>...` block of a transaction: the changes to
@@ -7224,7 +7224,7 @@ mod tests {
                     "attendu « {expected} » dans « {message} »"
                 );
             }
-            other => panic!("attendu ErreurNord::Usage contenant « {expected} », obtenu {other:?}"),
+            other => panic!("expected ErreurNord::Usage contenant « {expected} », got {other:?}"),
         }
     }
 
@@ -7264,7 +7264,7 @@ mod tests {
     // exigence: BRIEF-SIG-3
     #[test]
     fn test_history_line() {
-        let id_r1 = DeviceId::new("r1").expect("id valide");
+        let id_r1 = DeviceId::new("r1").expect("valid id");
         let simple_summary = CommitSummary {
             number_value: CommitNumber(14),
             author: "alice".to_owned(),
@@ -7307,7 +7307,7 @@ mod tests {
     fn test_transaction_line() {
         let t = UnfinishedTransaction {
             id: IdTransaction::from_value(0x67a1c2d3),
-            device: DeviceId::new("r1").expect("id valide"),
+            device: DeviceId::new("r1").expect("valid id"),
             fingerprint: "0000000000000000000000000000000000000000000000000000000000000000"
                 .parse()
                 .expect("empreinte"),
@@ -7325,7 +7325,7 @@ mod tests {
     // exigence: NSO-DEVICE-COMPARE-02
     #[test]
     fn test_text_error_diff_and_device() {
-        let id = DeviceId::new("r1").expect("id valide");
+        let id = DeviceId::new("r1").expect("valid id");
         let ctx = Arc::new(
             nos_yang::context::ContextBuilder::new()
                 .compile()
@@ -7338,8 +7338,8 @@ mod tests {
             difference: Difference::empty(Arc::clone(&ctx)),
         }));
         let txt_hs = error_text(&err_hs, &[]);
-        assert!(txt_hs.contains("hors synchro"));
-        assert!(txt_hs.contains("diffère de la copie"));
+        assert!(txt_hs.contains("out of sync"));
+        assert!(txt_hs.contains("differs from the copy"));
 
         let err_verify = NorthError::Transaction(Box::new(TxnError::VerificationFailed {
             device: id.clone(),
@@ -7368,7 +7368,7 @@ mod tests {
     // exigence: NSO-DEVICE-CHECKSYNC-03
     #[test]
     fn test_text_error_unfinished_transaction() {
-        let id = DeviceId::new("r1").expect("id valide");
+        let id = DeviceId::new("r1").expect("valid id");
         let id_tx = IdTransaction::from_value(0x67a1c2d3);
         let err = NorthError::Transaction(Box::new(TxnError::UnfinishedTransaction {
             device: id.clone(),
@@ -7421,26 +7421,26 @@ mod tests {
     #[test]
     fn test_split_set() {
         assert_eq!(
-            split_set("/ex-conf:conf/description=nouvelle").expect("valide"),
+            split_set("/ex-conf:conf/description=nouvelle").expect("valid"),
             ("/ex-conf:conf/description", "nouvelle")
         );
         assert_eq!(
-            split_set("/ex-conf:conf/interface[nom='eth0=test']/mtu=1500").expect("valide"),
+            split_set("/ex-conf:conf/interface[nom='eth0=test']/mtu=1500").expect("valid"),
             ("/ex-conf:conf/interface[nom='eth0=test']/mtu", "1500")
         );
         assert_eq!(
-            split_set(r#"/ex-conf:conf/interface[nom="a=b"]/description=val=1"#).expect("valide"),
+            split_set(r#"/ex-conf:conf/interface[nom="a=b"]/description=val=1"#).expect("valid"),
             (r#"/ex-conf:conf/interface[nom="a=b"]/description"#, "val=1")
         );
         assert_eq!(
-            split_set("/ex-conf:conf/description=").expect("valide"),
+            split_set("/ex-conf:conf/description=").expect("valid"),
             ("/ex-conf:conf/description", "")
         );
         match split_set("/ex-conf:conf/description") {
             Err(NorthError::Usage { message }) => {
                 assert!(message.contains("ne contient pas de signe « = »"));
             }
-            other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
+            other => panic!("expected ErreurNord::Usage, got {other:?}"),
         }
     }
 
@@ -7449,7 +7449,7 @@ mod tests {
     fn test_parse_arguments_globals() {
         let a = |args: &[&str]| -> Vec<String> { args.iter().map(|s| (*s).to_owned()).collect() };
         let args = a(&["--data", "mon-dossier", "help"]);
-        let (glob, remains) = separate_globals(&args).expect("globales valides");
+        let (glob, remains) = separate_globals(&args).expect("valid globals");
         assert_eq!(
             glob.data.as_deref(),
             Some(std::path::Path::new("mon-dossier"))
@@ -7459,13 +7459,13 @@ mod tests {
         let args_duplicate = a(&["--data", "d1", "--data", "d2", "help"]);
         match separate_globals(&args_duplicate) {
             Err(NorthError::Usage { message }) => assert!(message.contains("donnée deux fois")),
-            other => panic!("attendu erreur doublon, obtenu {other:?}"),
+            other => panic!("expected duplicate error, got {other:?}"),
         }
 
         let args_missing = a(&["--data"]);
         match separate_globals(&args_missing) {
             Err(NorthError::Usage { message }) => assert!(message.contains("attend une valeur")),
-            other => panic!("attendu erreur valeur manquante, obtenu {other:?}"),
+            other => panic!("expected error value missing, got {other:?}"),
         }
     }
 
@@ -7517,7 +7517,7 @@ mod tests {
             "at least one change",
         );
 
-        let c_acq = parse_arguments(&a(&["device", "r1", "acknowledge"])).expect("acquitter");
+        let c_acq = parse_arguments(&a(&["device", "r1", "acknowledge"])).expect("acknowledge");
         assert!(matches!(c_acq, Command::Acknowledge { confirm: false, .. }));
 
         assert_usage(
@@ -7550,7 +7550,7 @@ mod tests {
     // exigence: BRIEF-SEC-1
     #[test]
     fn test_format_debug_commands_and_modifications() {
-        let cur_path = DataPath::parse("/ex-conf:conf/description").expect("chemin");
+        let cur_path = DataPath::parse("/ex-conf:conf/description").expect("path");
         let m1 = Modification::Define {
             path: cur_path.clone(),
             value: "secret_value".to_owned(),
@@ -8088,9 +8088,9 @@ mod tests {
         ])) {
             Err(NorthError::Transaction(e)) => match *e {
                 TxnError::InvalidFingerprint { .. } => {}
-                other => panic!("attendu EmpreinteInvalide, obtenu {other:?}"),
+                other => panic!("expected EmpreinteInvalide, got {other:?}"),
             },
-            other => panic!("attendu ErreurNord::Transaction, obtenu {other:?}"),
+            other => panic!("expected ErreurNord::Transaction, got {other:?}"),
         }
         assert_usage(
             parse_arguments(&a(&[
@@ -8183,7 +8183,7 @@ mod tests {
         use nos_data::errors::{DataError, ValidationReport};
         use nos_devices::errors::DeviceError;
 
-        let id = DeviceId::new("r1").expect("id valide");
+        let id = DeviceId::new("r1").expect("valid id");
         let id_tx = IdTransaction::from_value(1);
         let fp = "0000000000000000000000000000000000000000000000000000000000000000"
             .parse::<PlanFingerprint>()
@@ -8377,7 +8377,7 @@ mod tests {
                     "secret leaked : {message}"
                 );
             }
-            other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
+            other => panic!("expected ErreurNord::Usage, got {other:?}"),
         }
 
         let res2 = parse_arguments(&a(&["--password=secret_interdit", "devices"]));
@@ -8392,7 +8392,7 @@ mod tests {
                     "secret leaked : {message}"
                 );
             }
-            other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
+            other => panic!("expected ErreurNord::Usage, got {other:?}"),
         }
     }
 
@@ -8915,7 +8915,7 @@ mod tests {
                     "secret leaked : {message}"
                 );
             }
-            other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
+            other => panic!("expected ErreurNord::Usage, got {other:?}"),
         }
 
         let res_set = split_set("mot-de-passe-ultra-secret");
@@ -8926,7 +8926,7 @@ mod tests {
                     "secret leaked : {message}"
                 );
             }
-            other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
+            other => panic!("expected ErreurNord::Usage, got {other:?}"),
         }
     }
 
@@ -9029,8 +9029,8 @@ mod tests {
 
     #[test]
     fn j2_instant_with_offset_is_normalized_to_utc() {
-        let utc = parse_instant("2023-11-14T22:13:20Z").expect("instant valide");
-        let shifted = parse_instant("2023-11-14T23:13:20+01:00").expect("instant valide");
+        let utc = parse_instant("2023-11-14T22:13:20Z").expect("instant valid");
+        let shifted = parse_instant("2023-11-14T23:13:20+01:00").expect("instant valid");
         assert_eq!(utc, shifted);
     }
 
@@ -9051,19 +9051,19 @@ mod tests {
     #[test]
     fn j3_refuses_values_in_unknown_names_optional_keys_and_fingerprint_with_plan() {
         let error = parse_arguments_services(&a(&["service", "list", "--message=mot-de-passe"]))
-            .expect_err("option inconnue attendue");
+            .expect_err("unknown option expected");
         let text = error.to_string();
         assert!(text.contains("--message"));
         assert!(!text.contains("password"));
 
         let error = parse_arguments_services(&a(&["service", "--message=mot-de-passe"]))
-            .expect_err("sous-commande inconnue attendue");
+            .expect_err("unknown subcommand expected");
         let text = error.to_string();
         assert!(text.contains("--message"));
         assert!(!text.contains("password"));
 
         let error = parse_arguments_services(&a(&["service", "delete", "vpn", "--plan"]))
-            .expect_err("clé manquante attendue");
+            .expect_err("expected missing key");
         assert!(matches!(error, NorthError::Usage { message } if message.contains("<cle>")));
 
         let fingerprint = "0".repeat(64);
@@ -9082,7 +9082,7 @@ mod tests {
 
     #[test]
     fn j3_error_transaction_service_keeps_j2_remedy() {
-        let device = DeviceId::new("r1").expect("identifiant valide");
+        let device = DeviceId::new("r1").expect("valid identifier");
         let error = NorthError::Service(Box::new(nos_services::errors::ServiceError::Transaction(
             Box::new(TxnError::UnrecordedCopy {
                 device: device.clone(),
@@ -9128,12 +9128,12 @@ mod tests {
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
-            .expect("fichier rouvert");
+            .expect("file reopened");
         file.write_all(b"x").expect("extra byte written");
         drop(file);
         let error = read_service_file(&path).expect_err("file beyond the limit refused");
         assert!(error.to_string().contains("16 Mio"));
-        std::fs::remove_file(path).expect("fichier de test supprimé");
+        std::fs::remove_file(path).expect("test file removed");
     }
 
     #[test]
@@ -9828,7 +9828,7 @@ mod tests_j7 {
             },
             None,
         )
-        .unwrap_or_else(|_| unreachable!("configuration statique de test"));
+        .unwrap_or_else(|_| unreachable!("static test configuration"));
         (session, engine)
     }
 
@@ -9937,17 +9937,17 @@ mod tests_j7 {
             &context,
         );
         let Ok(output) = outcome else {
-            panic!("la demande autorisée doit être acceptée");
+            panic!("the authorized request must be accepted");
         };
         assert!(output.text.contains("Category: alarmes"));
         assert!(output.text.contains("alarmes lister"));
         assert!(output.text.contains("routeur-7"));
         assert!(!output.text.contains("fausse alarme"));
         let Some(json) = output.json else {
-            panic!("--json doit rendre la demande structurée");
+            panic!("--json must return the structured request");
         };
         let value: serde_json::Value = serde_json::from_str(&json)
-            .unwrap_or_else(|_| panic!("le JSON de demande doit être valide"));
+            .unwrap_or_else(|_| panic!("the request JSON must be valid"));
         assert_eq!(value["statut"], "acceptee");
         assert_eq!(value["commande"], "alarmes lister");
         assert_eq!(value["parametres"]["page"]["debut"], 4);

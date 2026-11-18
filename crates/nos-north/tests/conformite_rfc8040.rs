@@ -300,7 +300,7 @@ mod tests {
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
+            .unwrap_or_else(|e| panic!("set {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
@@ -1061,7 +1061,7 @@ mod tests {
 
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls.push(format!("valider {}", datastore.name()));
+            state.calls.push(format!("validate {}", datastore.name()));
             let outcome = match datastore {
                 Datastore::Running => validate_set(&state.running),
                 Datastore::Candidate => validate_set(&state.candidate),
@@ -1913,7 +1913,7 @@ mod tests {
         require_status(&r, 200);
         let ms = member(&value_json(&r), "modules-state")
             .cloned()
-            .unwrap_or_else(|| panic!("membre modules-state : {}", text(&r)));
+            .unwrap_or_else(|| panic!("member modules-state : {}", text(&r)));
         let modules = ms
             .get("module")
             .and_then(Value::as_array)
@@ -1932,7 +1932,7 @@ mod tests {
         v.get(name)
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .unwrap_or_else(|| panic!("membre {name} : {v}"))
+            .unwrap_or_else(|| panic!("member {name} : {v}"))
     }
 
     // ------------------------------------------------------------------ TLS and authentication (HTTPS testbench)
@@ -1947,7 +1947,7 @@ mod tests {
             let n = TLS_COUNTER.fetch_add(1, Ordering::Relaxed);
             let path =
                 std::env::temp_dir().join(format!("nos-wp422t-tls-{}-{n}", std::process::id()));
-            std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("dossier : {e}"));
+            std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("folder : {e}"));
             Folder(path)
         }
 
@@ -1956,7 +1956,7 @@ mod tests {
             let path = self.0.join(name);
             std::fs::write(&path, content).unwrap_or_else(|e| panic!("write : {e}"));
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
-                .unwrap_or_else(|e| panic!("droits : {e}"));
+                .unwrap_or_else(|e| panic!("rights : {e}"));
             path
         }
     }
@@ -2021,7 +2021,7 @@ mod tests {
         }];
         let cert = params
             .signed_by(&key, &ca.emitter)
-            .unwrap_or_else(|e| panic!("certificat : {e}"));
+            .unwrap_or_else(|e| panic!("certificate : {e}"));
         Leaf {
             pem: cert.pem(),
             der: cert.der().as_ref().to_vec(),
@@ -2087,7 +2087,7 @@ mod tests {
                         rustls::pki_types::PrivatePkcs8KeyDer::from(f.der_key.clone()),
                     ),
                 )
-                .unwrap_or_else(|e| panic!("certificat client : {e}")),
+                .unwrap_or_else(|e| panic!("client certificate : {e}")),
             None => builder.with_no_client_auth(),
         };
         Arc::new(config)
@@ -2272,7 +2272,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("listen : {e}"));
         let address = listener
             .local_addr()
-            .unwrap_or_else(|e| panic!("adresse : {e}"));
+            .unwrap_or_else(|e| panic!("address : {e}"));
         let accepting = tokio_rustls::TlsAcceptor::from(config);
         let context = Arc::clone(&bench.context);
         let auth = Arc::new(AuthTls {
@@ -2966,7 +2966,7 @@ mod tests {
         let v = value_json(&r);
         let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
+            .unwrap_or_else(|| panic!("object : {}", text(&r)));
         assert_eq!(object_value.len(), 1, "a single member : {}", text(&r));
         let errors = object_value
             .get("ietf-restconf:errors")
@@ -3190,7 +3190,7 @@ mod tests {
         let v = value_json(&r);
         let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
+            .unwrap_or_else(|| panic!("object : {}", text(&r)));
         assert_eq!(object_value.len(), 1, "a single member : {}", text(&r));
         let data = object_value
             .get("ietf-restconf:data")
@@ -4235,7 +4235,7 @@ mod tests {
         require_status(&r, 200);
         member(&value_json(&r), "top")
             .cloned()
-            .unwrap_or_else(|| panic!("membre top : {}", text(&r)))
+            .unwrap_or_else(|| panic!("member top : {}", text(&r)))
     }
 
     fn has_member(top: &Value, name: &str) -> bool {
@@ -4478,8 +4478,8 @@ mod tests {
                 received.len() >= 7,
                 "{name} : alert expected, received {received:?}"
             );
-            assert_eq!(received[0], 0x15, "{name} : enregistrement d'alerte");
-            assert_eq!(received[6], 70, "{name} : alerte protocol_version");
+            assert_eq!(received[0], 0x15, "{name} : alert record");
+            assert_eq!(received[6], 70, "{name} : alert protocol_version");
         }
     }
 
@@ -4560,8 +4560,8 @@ mod tests {
             .peer_certificates()
             .unwrap_or_else(|| panic!("no certificate presented"));
         let (_, cert) = X509Certificate::from_der(present_entries[0].as_ref())
-            .unwrap_or_else(|e| panic!("certificat illisible : {e}"));
-        assert_eq!(cert.version(), X509Version::V3, "certificat X.509v3");
+            .unwrap_or_else(|e| panic!("unreadable certificate : {e}"));
+        assert_eq!(cert.version(), X509Version::V3, "certificate X.509v3");
     }
 
     // exigence: RFC8040-2.5-MUST-1
@@ -4641,7 +4641,7 @@ mod tests {
             .core
             .history_log(&identity, 1)
             .await
-            .unwrap_or_else(|e| panic!("historique : {e:?}"))
+            .unwrap_or_else(|e| panic!("history : {e:?}"))
             .into_iter()
             .next()
             .map(|c| c.author)

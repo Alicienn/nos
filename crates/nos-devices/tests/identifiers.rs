@@ -186,7 +186,7 @@ fn is_child(test: &str) -> bool {
 /// Re-runs the test binary on `test` only. The two inherited key variables are removed;
 /// `env` sets the others.
 fn launch_child(test: &str, env: &[(&str, String)]) -> Output {
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let mut command = Command::new(exe);
     command
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
@@ -196,7 +196,7 @@ fn launch_child(test: &str, env: &[(&str, String)]) -> Output {
     for (name, value) in env {
         command.env(name, value);
     }
-    ok(command.output(), "lancement du test enfant")
+    ok(command.output(), "launch of the child test")
 }
 
 /// The child succeeded and ran exactly one test (a filter that matches nothing fails).
@@ -251,7 +251,7 @@ fn id_encrypt_then_decrypt() {
     let key = MasterKey::from_bytes(random_key());
     let r1 = id("r1");
     let user = random("u");
-    let password = random("mdp");
+    let password = random("pass");
     let digits = ok(encrypt(&user, &password, &key, &r1), "encrypt");
     // nonce ‖ (u32 length ‖ user ‖ u32 length ‖ password) ‖ tag
     assert_eq!(
@@ -300,7 +300,7 @@ fn id_secret_absent_in_plain_store() {
         };
         ok(
             inventory.modify(&r1, m, &profiles(), "alice", timestamp(2)),
-            "modifier",
+            "modify",
         );
     }
     let mut forbidden: Vec<(String, Vec<u8>)> = Vec::new();
@@ -388,7 +388,7 @@ fn id_bad_key() {
     let other = MasterKey::from_bytes(other_bytes);
     let r1 = id("r1");
     let user = random("u");
-    let password = random("mdp");
+    let password = random("pass");
     let digits = ok(encrypt(&user, &password, &key, &r1), "encrypt");
     let error = match decrypt(&digits, &other, &r1) {
         Err(e) => e,
@@ -413,7 +413,7 @@ fn id_bad_key() {
     for text in &displays {
         assert!(text.contains("r1"), "names the device: {text}");
         for forbidden in &forbidden {
-            assert!(!text.contains(forbidden.as_str()), "fuite dans : {text}");
+            assert!(!text.contains(forbidden.as_str()), "leak in : {text}");
         }
     }
 }
@@ -532,7 +532,7 @@ fn id_key_invalid() {
     let with = base64(&valid);
     assert!(with.ends_with('='));
     let without = with.trim_end_matches('=').to_owned();
-    for (name, text) in [("avec =", &with), ("sans =", &without)] {
+    for (name, text) in [("with =", &with), ("without =", &without)] {
         let key = ok(MasterKey::from_base64(text), name);
         assert!(same_key(&key, &expected_value), "{name}: same key");
     }
@@ -628,7 +628,7 @@ fn id_key_file_readable_by_all_refused() {
     // permissions 0600: accepted (starting check)
     assert!(MasterKey::from_environment().is_ok());
     let path = PathBuf::from(ok(std::env::var(MASTER_KEY_FILE_VARIABLE), "file path"));
-    let content = ok(std::fs::read_to_string(&path), "contenu");
+    let content = ok(std::fs::read_to_string(&path), "content");
     for mode in [0o640, 0o604, 0o644, 0o660, 0o666, 0o610, 0o601] {
         set_mode(&path, mode);
         match MasterKey::from_environment() {
@@ -702,7 +702,7 @@ fn id_debug_and_display_without_secret() {
     let key = MasterKey::from_bytes(key_bytes);
     let r1 = id("r1");
     let user = random("u");
-    let password = random("mdp");
+    let password = random("pass");
     let digits = ok(encrypt(&user, &password, &key, &r1), "encrypt");
     let plain = ok(decrypt(&digits, &key, &r1), "decrypt");
     let device = device_encrypted("r1", digits.clone());
@@ -807,7 +807,7 @@ fn id_traces_without_secret() {
     let key = MasterKey::from_bytes(key_bytes);
     let r1 = id("r1");
     let user = random("u");
-    let password = random("mdp");
+    let password = random("pass");
     tracing::info!("sonde-wp215t");
 
     let digits = ok(encrypt(&user, &password, &key, &r1), "encrypt");
@@ -842,7 +842,7 @@ fn id_traces_without_secret() {
     };
     let commit = ok(
         inventory.modify(&r1, m, &profiles(), "alice", timestamp(2)),
-        "modifier",
+        "modify",
     );
     assert!(commit.is_some());
     let reread = ok(inventory.obtain(&r1), "get");
@@ -855,7 +855,7 @@ fn id_traces_without_secret() {
 
     let traces = String::from_utf8_lossy(&capture.0.lock().map(|t| t.clone()).unwrap_or_default())
         .into_owned();
-    assert!(traces.contains("sonde-wp215t"), "la capture fonctionne");
+    assert!(traces.contains("sonde-wp215t"), "the capture works");
     let forbidden = [
         user,
         password,
@@ -921,7 +921,7 @@ fn id_encrypted_truncated() {
         let bytes = random_bytes(length);
         match decrypt(&EncryptedCredentials::from_bytes(bytes), &key, &r1) {
             Err(DeviceError::DecryptionImpossible { device }) => {
-                assert_eq!(device, r1, "longueur {length}");
+                assert_eq!(device, r1, "length {length}");
             }
             Err(other) => panic!("length {length}: wrong error {other:?}"),
             Ok(_) => panic!("length {length}: a bogus ciphertext was accepted"),
@@ -968,7 +968,7 @@ fn id_secret_empty() {
         match encrypt(user, password, &key, &r1) {
             Err(DeviceError::InvalidModification { field, reason, .. }) => {
                 assert_eq!(field, "identifiants");
-                assert!(!reason.contains(&too_much), "la raison recopie le secret");
+                assert!(!reason.contains(&too_much), "the reason repeats the secret");
             }
             other => panic!("1,025 bytes: InvalidModification expected, received {other:?}"),
         }

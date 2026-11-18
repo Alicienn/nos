@@ -357,7 +357,7 @@ impl std::fmt::Debug for RpcRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequeteRpc")
             .field("id", &self.id)
-            .field("methode", &self.method)
+            .field("method", &self.method)
             .finish_non_exhaustive()
     }
 }
@@ -559,11 +559,11 @@ impl std::fmt::Debug for HttpRequest {
     /// Method, path, number of headers, body size, address.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequeteHttp")
-            .field("methode", &self.method)
-            .field("chemin", &self.path)
+            .field("method", &self.method)
+            .field("path", &self.path)
             .field("en_tetes", &self.in_headers.len())
-            .field("corps", &self.body.len())
-            .field("adresse", &self.address)
+            .field("body", &self.body.len())
+            .field("address", &self.address)
             .finish()
     }
 }
@@ -621,9 +621,9 @@ impl std::fmt::Debug for HttpResponse {
     /// Status, number of headers, body size.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReponseHttp")
-            .field("statut", &self.status)
+            .field("status", &self.status)
             .field("en_tetes", &self.in_headers.len())
-            .field("corps", &self.body.len())
+            .field("body", &self.body.len())
             .finish()
     }
 }
@@ -1539,7 +1539,7 @@ async fn execute(
                         .is_some_and(|old| old != parent)
                 {
                     return (
-                        Err(app("rpc.method.failed", "contexte de trace incompatible")),
+                        Err(app("rpc.method.failed", "incompatible trace context")),
                         None,
                     );
                 }
@@ -1587,7 +1587,7 @@ async fn execute(
             let path_text = p
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| invalid_params("path requis"));
+                .ok_or_else(|| invalid_params("path required"));
             let path_text = rpc_try!(path_text);
             let schema = c.core.schema_server();
             let path_text = normalize_path(path_text, &schema);
@@ -1737,7 +1737,7 @@ async fn execute(
             let path_text = p
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| invalid_params("path requis"));
+                .ok_or_else(|| invalid_params("path required"));
             let path_text = rpc_try!(path_text);
             let schema = c.core.schema_server();
             let path_text = normalize_path(path_text, &schema);
@@ -2450,7 +2450,7 @@ async fn execute(
             let qh = p
                 .get("qh")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| invalid_params("qh requis"));
+                .ok_or_else(|| invalid_params("qh required"));
             let qh = rpc_try!(qh);
             let mut ss = state
                 .sessions
@@ -2513,7 +2513,7 @@ async fn execute(
             let qh = p
                 .get("qh")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| invalid_params("qh requis"));
+                .ok_or_else(|| invalid_params("qh required"));
             let qh = rpc_try!(qh);
             let mut ss = state
                 .sessions
@@ -2532,7 +2532,7 @@ async fn execute(
             let qh = p
                 .get("qh")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| invalid_params("qh requis"));
+                .ok_or_else(|| invalid_params("qh required"));
             let qh = rpc_try!(qh);
             let mut ss = state
                 .sessions
@@ -2560,7 +2560,7 @@ async fn execute(
                 let ns = p.get("namespace").and_then(Value::as_str).unwrap_or("");
                 let module = schema.module_by_namespace(ns).or_else(|| schema.module(ns));
                 let Some(module) = module else {
-                    return (Err(invalid_params("namespace inconnu")), None);
+                    return (Err(invalid_params("unknown namespace")), None);
                 };
                 json!(
                     schema
@@ -2581,7 +2581,7 @@ async fn execute(
             let path_text = p
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| invalid_params("path requis"));
+                .ok_or_else(|| invalid_params("path required"));
             let path_text = rpc_try!(path_text);
             let schema = c.core.schema_server();
             let path = rpc_try!(
@@ -2608,7 +2608,7 @@ async fn execute(
                         }
                     }
                 }
-                Err(_) => return (Err(invalid_params("action inconnue")), None),
+                Err(_) => return (Err(invalid_params("unknown action")), None),
             };
             match c.core.execute_operation(&ident, None, entry).await {
                 Ok(Some(out)) => {
@@ -4143,7 +4143,7 @@ module ex {
         let b = bench.connect("bob").await;
         let _exclusive = bench.trans_exclusive(&a).await;
         let holding = bench.core.holding_candidate();
-        assert!(holding.is_some(), "alice devrait tenir candidate");
+        assert!(holding.is_some(), "alice should hold candidate");
         let private_entry = bench.trans_write(&a).await;
         // `limit` under `floor`: validation fails (rule `must`).
         ok(&bench
@@ -4163,7 +4163,7 @@ module ex {
                 json!({"db":"running","mode":"read_write","conf_mode":"exclusive"}),
             )
             .await;
-        assert!(r.get("error").is_some(), "bob a pris candidate: {r}");
+        assert!(r.get("error").is_some(), "bob took candidate: {r}");
         assert_eq!(bench.core.holding_candidate(), holding);
     }
 

@@ -31,7 +31,7 @@ use nos_services::servicepoint::{
 /// Test VM: talks to the bridge through the gRPC stubs of `ncs._proto`; no NSO code. Arguments:
 /// the notes file, then options `key=value` (`key@<n>=value`: only for the nth launch, counting from 0).
 /// The behavior of a `create` comes from option `create`, or from the service path `/m-<mode>/...`.
-const SCRIPT_VM: &str = r##"# VM de test de WP612T, ecrite par les tests (jamais livree).
+const SCRIPT_VM: &str = r##"# Test VM of WP612T, written by the tests (never delivered).
 import os
 import queue
 import signal
@@ -468,16 +468,16 @@ fn env_python() -> &'static EnvPython {
             .args(["-c", code])
             .output()
             .unwrap_or_else(|e| {
-                panic!("python3 est requis par les tests du pont (environnement de test documenté) : {e}")
+                panic!("python3 is required by the bridge tests (documented test environment): {e}")
             });
         assert!(
             output.status.success(),
-            "python3 doit pouvoir importer grpcio et protobuf (action humaine : pip install --user grpcio protobuf) : {}",
+            "python3 must be able to import grpcio and protobuf (human action: pip install --user grpcio protobuf): {}",
             String::from_utf8_lossy(&output.stderr)
         );
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         let lines: Vec<&str> = text.lines().map(str::trim).collect();
-        assert!(lines.len() >= 4, "sortie inattendue de python3 : {text}");
+        assert!(lines.len() >= 4, "unexpected python3 output: {text}");
         let mut paths = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("python")];
         for l in &lines[1..] {
             let p = PathBuf::from(l);
@@ -564,8 +564,7 @@ impl Folder {
         let n = N.fetch_add(1, Ordering::SeqCst);
         let p = std::env::temp_dir().join(format!("nos612-{}-{n}-{label}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p)
-            .unwrap_or_else(|e| panic!("dossier temporaire {} : {e}", p.display()));
+        fs::create_dir_all(&p).unwrap_or_else(|e| panic!("temporary folder {}: {e}", p.display()));
         Folder(p)
     }
 }
@@ -588,9 +587,8 @@ impl Bench {
         let _ = capture();
         let folder = Folder::new(label);
         let script = folder.0.join("vm_test.py");
-        fs::write(&script, SCRIPT_VM).unwrap_or_else(|e| panic!("écriture du script : {e}"));
-        fs::create_dir_all(folder.0.join("etat"))
-            .unwrap_or_else(|e| panic!("dossier d'état : {e}"));
+        fs::write(&script, SCRIPT_VM).unwrap_or_else(|e| panic!("failed to write the script: {e}"));
+        fs::create_dir_all(folder.0.join("etat")).unwrap_or_else(|e| panic!("state folder: {e}"));
         Bench { folder, script }
     }
 
@@ -686,7 +684,7 @@ impl Bench {
             }
             assert!(
                 start.elapsed() < Duration::from_secs(30),
-                "la VM {vm} n'a pas écrit {n} note(s) « {key} » en 30 s ; notes : {:?}",
+                "VM {vm} did not write {n} note(s) « {key} » within 30 s; notes: {:?}",
                 self.notes(vm)
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -867,8 +865,8 @@ fn context(point: &str, path: &str, props: Properties, access: Arc<Spy>) -> Call
 async fn start(config: ConfigBridge) -> PythonBridge {
     match tokio::time::timeout(LIMIT, PythonBridge::start(config)).await {
         Ok(Ok(p)) => p,
-        Ok(Err(e)) => panic!("start a échoué : {e:?}"),
-        Err(_) => panic!("start bloqué plus de 30 s"),
+        Ok(Err(e)) => panic!("start failed: {e:?}"),
+        Err(_) => panic!("start blocked for more than 30 s"),
     }
 }
 
@@ -876,8 +874,8 @@ async fn launch(bridge: &PythonBridge, definition: DefinitionVm) -> IdVm {
     let name = definition.name.clone();
     match tokio::time::timeout(LIMIT, bridge.launch_vm(definition)).await {
         Ok(Ok(id)) => id,
-        Ok(Err(e)) => panic!("launch_vm({name}) a échoué : {e:?}"),
-        Err(_) => panic!("launch_vm({name}) bloqué plus de 30 s"),
+        Ok(Err(e)) => panic!("launch_vm({name}) failed: {e:?}"),
+        Err(_) => panic!("launch_vm({name}) blocked for more than 30 s"),
     }
 }
 
@@ -888,7 +886,7 @@ async fn create(
     let callback = bridge.callback_for(&ctx.point);
     match tokio::time::timeout(LIMIT, callback.create(ctx)).await {
         Ok(r) => r,
-        Err(_) => panic!("create bloqué plus de 30 s"),
+        Err(_) => panic!("create blocked for more than 30 s"),
     }
 }
 
@@ -912,7 +910,7 @@ async fn wait_status(
         }
         assert!(
             start.elapsed() < limit,
-            "la VM {vm} n'est pas {status:?} après {limit:?} : {:?}",
+            "VM {vm} is not {status:?} after {limit:?}: {:?}",
             state_of(bridge, vm)
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -942,7 +940,7 @@ async fn wait_dead(pids: &[u32], limit: Duration) {
     while pids.iter().any(|p| alive(*p)) {
         assert!(
             start.elapsed() < limit,
-            "processus encore vivants après {limit:?} : {:?}",
+            "processes still alive after {limit:?}: {:?}",
             pids.iter().filter(|p| alive(**p)).collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -963,14 +961,14 @@ fn rss_kio() -> u64 {
             l.strip_prefix("VmRSS:")
                 .and_then(|r| r.trim().trim_end_matches("kB").trim().parse().ok())
         })
-        .unwrap_or_else(|| panic!("VmRSS illisible dans /proc/self/status"))
+        .unwrap_or_else(|| panic!("VmRSS unreadable in /proc/self/status"))
 }
 
 fn memory_bounded(prior: u64) {
     let after = rss_kio();
     assert!(
         after.saturating_sub(prior) < MEMORY_BUDGET_KIO,
-        "mémoire du serveur hors budget : {prior} Kio -> {after} Kio"
+        "server memory over budget: {prior} KiB -> {after} KiB"
     );
 }
 
@@ -994,7 +992,7 @@ async fn server_responds(bridge: &PythonBridge, probe: &str) {
     .await;
     match r {
         Ok(r) => assert!(r.properties.contains(&("vm".to_owned(), probe.to_owned()))),
-        Err(e) => panic!("le serveur ne répond plus (VM témoin {probe}) : {e:?}"),
+        Err(e) => panic!("the server no longer responds (witness VM {probe}): {e:?}"),
     }
 }
 
@@ -1011,7 +1009,7 @@ async fn wait_relaunch(bench: &Bench, bridge: &PythonBridge, vm: &str, n: usize)
 fn last_error(bridge: &PythonBridge, vm: &str) -> VmError {
     state_of(bridge, vm)
         .and_then(|e| e.last_error)
-        .unwrap_or_else(|| panic!("dernière erreur attendue pour {vm}"))
+        .unwrap_or_else(|| panic!("last error expected for {vm}"))
 }
 
 fn without_control(s: &str, keep_hop: bool) -> bool {
@@ -1050,35 +1048,35 @@ async fn failure_python_exception_in_create() {
         }) => {
             assert!(
                 class_name.starts_with("ValueError"),
-                "classe : {class_name:?}"
+                "class: {class_name:?}"
             );
             assert!(class_name.len() <= 256 && without_control(&class_name, false));
-            assert!(message.contains("valeur refusee"), "message : {message:?}");
-            assert!(message.len() <= 1024, "message borné à 1 024 octets");
+            assert!(message.contains("valeur refusee"), "message: {message:?}");
+            assert!(message.len() <= 1024, "message bounded to 1,024 bytes");
             assert!(
                 without_control(&message, false),
-                "message assaini : {message:?}"
+                "message sanitized: {message:?}"
             );
-            assert!(message.ends_with('\u{2026}'), "troncature marquée");
+            assert!(message.ends_with('\u{2026}'), "truncation marked");
             assert!(
                 trace.starts_with("Traceback") && trace.contains('\n'),
                 "trace : {trace:?}"
             );
-            assert!(trace.len() <= 8192, "trace bornée à 8 192 octets");
+            assert!(trace.len() <= 8192, "trace bounded to 8,192 bytes");
             assert!(without_control(&trace, true), "trace assainie");
         }
-        other => panic!("ExceptionPython attendue : {other:?}"),
+        other => panic!("ExceptionPython expected: {other:?}"),
     }
     let r = create(
         &bridge,
         context("pt-exc", "/ok{2}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
-    assert!(r.is_ok(), "la VM sert la demande suivante : {r:?}");
+    assert!(r.is_ok(), "the VM serves the next request: {r:?}");
     assert_eq!(
         bench.pids("exc").len(),
         1,
-        "VM toujours vivante, jamais relancée"
+        "VM still alive, never relaunched"
     );
     assert!(alive(bench.pids("exc")[0]));
     server_responds(&bridge, "exc-temoin").await;
@@ -1106,13 +1104,10 @@ async fn failure_abrupt_exit_3() {
         ),
     )
     .await;
-    assert!(is_dead_vm(&r, "sortie"), "VmMorte attendue : {r:?}");
+    assert!(is_dead_vm(&r, "sortie"), "VmMorte expected: {r:?}");
     let error = last_error(&bridge, "sortie");
     assert!(error.class_name.contains("VmMorte"), "{error:?}");
-    assert!(
-        error.message.contains("code 3"),
-        "code de sortie 3 : {error:?}"
-    );
+    assert!(error.message.contains("code 3"), "exit code 3: {error:?}");
     let state = wait_relaunch(&bench, &bridge, "sortie", 1).await;
     assert!(state.relaunches >= 1);
     assert!(!alive(first));
@@ -1121,7 +1116,7 @@ async fn failure_abrupt_exit_3() {
         context("pt-sortie", "/ok{2}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
-    assert!(r.is_ok(), "VM relancée et servie : {r:?}");
+    assert!(r.is_ok(), "VM relaunched and serving: {r:?}");
     assert!(bridge.counters().relaunches >= 1);
     server_responds(&bridge, "exit-temoin").await;
     memory_bounded(prior);
@@ -1151,10 +1146,7 @@ async fn failure_signal_kill_and_abort() {
             ),
         )
         .await;
-        assert!(
-            is_dead_vm(&r, "signaux"),
-            "{mode} : VmMorte attendue : {r:?}"
-        );
+        assert!(is_dead_vm(&r, "signaux"), "{mode}: VmMorte expected: {r:?}");
         let error = last_error(&bridge, "signaux");
         assert!(error.class_name.contains("VmMorte"), "{error:?}");
         assert!(
@@ -1211,26 +1203,26 @@ async fn failure_endless_loop_request_timeout() {
     let duration = start.elapsed();
     match r {
         Err(ExternalCallbackError::TimeoutExceeded { timeout_ms }) => {
-            assert_eq!(timeout_ms, 1000, "le plus court des deux délais l'emporte")
+            assert_eq!(timeout_ms, 1000, "the shorter of the two delays wins")
         }
-        other => panic!("DelaiDepasse attendu : {other:?}"),
+        other => panic!("DelaiDepasse expected: {other:?}"),
     }
     assert!(
         duration >= Duration::from_millis(900) && duration < Duration::from_secs(5),
-        "délai de requête appliqué : {duration:?}"
+        "request delay applied: {duration:?}"
     );
     for (i, t) in others.into_iter().enumerate() {
         let r = match tokio::time::timeout(Duration::from_secs(8), t).await {
             Ok(Ok(r)) => r,
-            Ok(Err(e)) => panic!("tâche {i} : {e}"),
-            Err(_) => panic!("demande en attente {i} bloquée"),
+            Ok(Err(e)) => panic!("task {i}: {e}"),
+            Err(_) => panic!("pending request {i} blocked"),
         };
         assert!(
             is_dead_vm(&r, "boucle"),
-            "les autres demandes reçoivent VmMorte : {r:?}"
+            "the other requests receive VmMorte: {r:?}"
         );
     }
-    assert!(start.elapsed() < Duration::from_secs(9), "aucun blocage");
+    assert!(start.elapsed() < Duration::from_secs(9), "no blocking");
     wait_dead(&[first], Duration::from_secs(5)).await;
     wait_relaunch(&bench, &bridge, "boucle", 1).await;
     let r = create(
@@ -1262,21 +1254,21 @@ async fn failure_vm_never_says_hello() {
         bridge.launch_vm(bench.definition("muet", &["demarrage=muet"])),
     )
     .await
-    .unwrap_or_else(|_| panic!("launch_vm bloqué"));
+    .unwrap_or_else(|_| panic!("launch_vm blocked"));
     let duration = start.elapsed();
     match r {
         Err(CompatError::VmStartup { vm, .. }) => assert_eq!(vm, "muet"),
-        other => panic!("VmDemarrage attendu : {other:?}"),
+        other => panic!("VmDemarrage expected: {other:?}"),
     }
     assert!(
         duration >= Duration::from_millis(900) && duration < Duration::from_secs(8),
-        "délai de connexion appliqué : {duration:?}"
+        "connection delay applied: {duration:?}"
     );
     let pids = bench.pids("muet");
     assert_eq!(pids.len(), 1);
     wait_dead(&pids, Duration::from_secs(5)).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(bench.pids("muet").len(), 1, "aucune relance après EnEchec");
+    assert_eq!(bench.pids("muet").len(), 1, "no relaunch after EnEchec");
     server_responds(&bridge, "muet-temoin").await;
     memory_bounded(prior);
     bridge.stop().await;
@@ -1294,7 +1286,7 @@ async fn failure_memory_endless_vm_limit() {
         let r = bridge.launch_vm(bench.definition("mem-petit", &[])).await;
         assert!(
             matches!(r, Err(CompatError::VmStartup { .. })),
-            "256 Mio refusés : {r:?}"
+            "256 MiB refused: {r:?}"
         );
         assert!(bench.pids("mem-petit").is_empty());
         bridge.stop().await;
@@ -1322,15 +1314,15 @@ async fn failure_memory_endless_vm_limit() {
             assert_eq!(class_name, "MemoryError")
         }
         Err(ExternalCallbackError::VmDead { vm }) => assert_eq!(vm, "memoire"),
-        other => panic!("MemoryError ou VmMorte attendu : {other:?}"),
+        other => panic!("MemoryError or VmMorte expected: {other:?}"),
     }
     assert!(
         bench.notes_of("memoire", "memoire_sans_limite").is_empty(),
-        "la VM a pu dépasser sa limite de 512 Mio"
+        "the VM was able to exceed its 512 MiB limit"
     );
     for n in bench.notes_of("memoire", "memoire_erreur") {
         let mib: u64 = n[0].parse().unwrap_or(u64::MAX);
-        assert!(mib <= 512, "allocation arrêtée sous la limite : {mib} Mio");
+        assert!(mib <= 512, "allocation stopped under the limit: {mib} MiB");
     }
     server_responds(&bridge, "mem-temoin").await;
     memory_bounded(prior);
@@ -1361,10 +1353,10 @@ async fn failure_malformed_message_or_unknown_response() {
     wait_ready(&bridge, "malforme").await;
     let prior = rss_kio();
     let case = [
-        "réponse à une demande inconnue",
-        "réponse en double",
-        "octets mal formés",
-        "message énorme",
+        "response to an unknown request",
+        "duplicate response",
+        "malformed bytes",
+        "huge message",
     ];
     for (n, what) in case.iter().enumerate() {
         let r = create(
@@ -1384,7 +1376,7 @@ async fn failure_malformed_message_or_unknown_response() {
                     Err(ExternalCallbackError::Protocol { .. }
                         | ExternalCallbackError::VmDead { .. })
                 ),
-                "{what} : ProtocolePont attendu : {r:?}"
+                "{what}: ProtocolePont expected: {r:?}"
             );
         }
         let old = bench.pids("malforme")[n];
@@ -1406,7 +1398,7 @@ async fn failure_malformed_message_or_unknown_response() {
         ),
     )
     .await;
-    assert!(r.is_ok(), "VM relancée et saine : {r:?}");
+    assert!(r.is_ok(), "VM relaunched and healthy: {r:?}");
     assert!(bridge.counters().relaunches >= 4);
     server_responds(&bridge, "mal-temoin").await;
     memory_bounded(prior);
@@ -1432,7 +1424,7 @@ async fn failure_standard_output_flooded() {
         context("pt-inonde", "/i{1}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
-    assert!(r.is_ok(), "la VM inondée répond toujours : {r:?}");
+    assert!(r.is_ok(), "the flooded VM still responds: {r:?}");
     server_responds(&bridge, "inonde-temoin").await;
     bench.wait_notes("inonde", "inondation_finie", 1).await;
     let seconds = start.elapsed().as_secs() + 2;
@@ -1440,23 +1432,23 @@ async fn failure_standard_output_flooded() {
     let lines: Vec<&str> = j.lines().filter(|l| l.contains("vm:inonde:")).collect();
     assert!(
         (lines.len() as u64) <= 50 * seconds * 2,
-        "débit du journal borné : {} lignes en {seconds} s",
+        "log throughput bounded: {} lines in {seconds} s",
         lines.len()
     );
     let long = lines
         .iter()
         .find(|l| l.contains("LONGUE-AVANT-"))
-        .unwrap_or_else(|| panic!("ligne longue absente du journal"));
+        .unwrap_or_else(|| panic!("long line missing from the log"));
     assert!(
         long.contains('\u{2026}'),
-        "ligne tronquée et marquée : {long}"
+        "line truncated and marked: {long}"
     );
-    assert!(!j.contains(&"z".repeat(257)), "ligne bornée à 256 octets");
-    assert!(!j.contains(&"G".repeat(257)), "ligne géante bornée");
+    assert!(!j.contains(&"z".repeat(257)), "line bounded to 256 bytes");
+    assert!(!j.contains(&"G".repeat(257)), "giant line bounded");
     assert_eq!(
         bench.pids("inonde").len(),
         1,
-        "ni la VM ni le serveur ne se bloquent"
+        "neither the VM nor the server blocks"
     );
     memory_bounded(prior);
     bridge.stop().await;
@@ -1478,7 +1470,7 @@ async fn failure_crash_loop_at_startup() {
         bridge.launch_vm(bench.definition("crash", &["demarrage=crash"])),
     )
     .await
-    .unwrap_or_else(|_| panic!("launch_vm bloqué"));
+    .unwrap_or_else(|_| panic!("launch_vm blocked"));
     assert!(matches!(r, Err(CompatError::VmStartup { .. })), "{r:?}");
     let state = wait_status(
         &bridge,
@@ -1495,21 +1487,18 @@ async fn failure_crash_loop_at_startup() {
         .iter()
         .filter_map(|p| p.get(2).and_then(|t| t.parse().ok()))
         .collect();
-    assert_eq!(instants.len(), n, "aucune relance après EnEchec");
+    assert_eq!(instants.len(), n, "no relaunch after EnEchec");
     assert!(
         (5..=6).contains(&n),
-        "5 échecs avant EnEchec : {n} lancements"
+        "5 failures before EnEchec: {n} launches"
     );
     let total = instants[n - 1] - instants[0];
     assert!(
         total >= 3.5,
-        "relances avec attente croissante (300, 600, 1 200, 2 000 ms) : {total:.2} s"
+        "relaunches with growing waits (300, 600, 1,200, 2,000 ms): {total:.2} s"
     );
     let in_5_s = instants.iter().filter(|t| **t - instants[0] <= 5.0).count();
-    assert!(
-        in_5_s <= 6,
-        "aucune boucle folle : {in_5_s} lancements en 5 s"
-    );
+    assert!(in_5_s <= 6, "no runaway loop: {in_5_s} launches in 5 s");
     assert_eq!(
         state_of(&bridge, "crash").map(|e| e.status),
         Some(VmStatus::InFailure)
@@ -1554,9 +1543,9 @@ async fn failure_bridge_stop_without_orphaned_vm() {
         let r = match tokio::time::timeout(Duration::from_secs(10), t).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => panic!("tâche {i} : {e}"),
-            Err(_) => panic!("demande {i} pendante après l'abandon du pont"),
+            Err(_) => panic!("request {i} pending after the bridge was abandoned"),
         };
-        assert!(r.is_err(), "demande {i} close en erreur : {r:?}");
+        assert!(r.is_err(), "request {i} closed with an error: {r:?}");
     }
     assert!(start.elapsed() < Duration::from_secs(10));
     wait_dead(&pids, Duration::from_secs(5)).await;
@@ -1602,7 +1591,7 @@ async fn failure_process_children_stopped_with_vm() {
     assert_eq!(seconds.len(), 2);
     tokio::time::timeout(LIMIT, bridge.stop_vm(&id))
         .await
-        .unwrap_or_else(|_| panic!("arreter_vm bloqué"))
+        .unwrap_or_else(|_| panic!("arreter_vm blocked"))
         .unwrap_or_else(|e| panic!("{e:?}"));
     let mut all = seconds.clone();
     all.extend(bench.pids("parent"));
@@ -1638,11 +1627,11 @@ async fn failure_outage_callback_flow_during_create() {
             r,
             Err(ExternalCallbackError::VmDead { .. } | ExternalCallbackError::Protocol { .. })
         ),
-        "VmMorte ou ProtocolePont : {r:?}"
+        "VmMorte or ProtocolePont: {r:?}"
     );
     assert!(
         start.elapsed() < Duration::from_secs(8),
-        "erreur sans wait le délai de requête"
+        "error without wait: the request delay"
     );
     wait_dead(&[first], Duration::from_secs(5)).await;
     wait_relaunch(&bench, &bridge, "coupure", 1).await;
@@ -1670,19 +1659,19 @@ async fn failure_state_directory_not_writable() {
         Err(e) => assert!(
             matches!(e, CompatError::Io { .. } | CompatError::VmStartup { .. })
                 && format!("{e} {e:?}").contains(&state_name),
-            "l'erreur nomme le répertoire : {e:?}"
+            "the error names the directory: {e:?}"
         ),
         Ok(bridge) => {
             match bridge.launch_vm(bench.definition("lecture", &[])).await {
                 Err(CompatError::VmStartup { reason, .. }) => {
-                    assert!(reason.contains(&state_name), "raison : {reason}")
+                    assert!(reason.contains(&state_name), "reason: {reason}")
                 }
-                other => panic!("VmDemarrage attendu : {other:?}"),
+                other => panic!("VmDemarrage expected: {other:?}"),
             }
             bridge.stop().await;
         }
     }
-    assert!(bench.pids("lecture").is_empty(), "aucune VM lancée");
+    assert!(bench.pids("lecture").is_empty(), "no VM launched");
     assert!(!config.directory_bridge().join("lecture.sock").exists());
 
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700))
@@ -1695,7 +1684,7 @@ async fn failure_state_directory_not_writable() {
         context("pt-lecture", "/l{1}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
-    assert!(r.is_ok(), "le pont est utilisable après correction : {r:?}");
+    assert!(r.is_ok(), "the bridge is usable after the fix: {r:?}");
     bridge.stop().await;
 }
 
@@ -1714,13 +1703,13 @@ async fn failure_python_missing() {
     }
     let r = tokio::time::timeout(LIMIT, bridge.launch_vm(def))
         .await
-        .unwrap_or_else(|_| panic!("launch_vm bloqué"));
+        .unwrap_or_else(|_| panic!("launch_vm blocked"));
     match r {
         Err(CompatError::VmStartup { vm, reason }) => {
             assert_eq!(vm, "introuvable");
-            assert!(reason.contains("python3-nos-absent"), "raison : {reason}");
+            assert!(reason.contains("python3-nos-absent"), "reason: {reason}");
         }
-        other => panic!("VmDemarrage attendu : {other:?}"),
+        other => panic!("VmDemarrage expected: {other:?}"),
     }
     wait_status(
         &bridge,

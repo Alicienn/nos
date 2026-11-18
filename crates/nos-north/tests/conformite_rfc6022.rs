@@ -1369,7 +1369,7 @@ mod tests {
         None
     }
 
-    /// Reads the attributes of a tag: `(name qualifié, value)`.
+    /// Reads the attributes of a tag: `(name qualified, value)`.
     fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {
@@ -1686,7 +1686,7 @@ mod tests {
             );
             config.algorithms = SshAlgorithms::by_default()
                 .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
-                .unwrap_or_else(|e| panic!("algorithmes : {e:?}"));
+                .unwrap_or_else(|e| panic!("algorithms : {e:?}"));
             let processing: Arc<dyn RpcProcessing> =
                 Arc::clone(&bench.ops) as Arc<dyn RpcProcessing>;
             let server = start_ssh_server(
@@ -1720,7 +1720,7 @@ mod tests {
                 versions: vec![VersionBase::V1_0, VersionBase::V1_1],
             })
             .await
-            .unwrap_or_else(|e| panic!("connexion NETCONF de {user} : {e:?}"))
+            .unwrap_or_else(|e| panic!("NETCONF connection of {user} : {e:?}"))
         }
 
         async fn stop(self) {

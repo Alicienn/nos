@@ -276,7 +276,7 @@ fn expr_must_without_message() {
 fn expr_when_text_leaf() {
     // exigence: RFC7950-6.4-MUST-3
     let node = n("/ex-ex:cfg/w/grand");
-    let w: ConditionWhen = single(node.conditions_when(), "when de grand");
+    let w: ConditionWhen = single(node.conditions_when(), "when of grand");
     assert_eq!(w.constraint.text, "../mtu > 1000");
     assert!(!w.parent_context);
     assert!(w.added_nodes.is_empty());

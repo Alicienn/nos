@@ -131,7 +131,7 @@ use crate::netconf_client::Capabilities;
 use crate::netconf_transport::TransportTimeouts;
 use crate::openconfig::CurrentFunction;
 
-/// Support level displayed for a device (brief, "Produit").
+/// Support level displayed for a device (brief, "Product").
 ///
 /// YAML values: `certifie`, `simulator`, `community`.
 ///
@@ -1432,7 +1432,7 @@ impl DeviceProfile {
                     "(text)",
                     None,
                     Some("filtres_lecture"),
-                    format!("filtre {} invalide : {reason}", index + 1),
+                    format!("filter {} invalid: {reason}", index + 1),
                 )
             })?;
         }
@@ -1505,7 +1505,7 @@ impl DeviceProfile {
                                 "(text)",
                                 None,
                                 Some("transport.encodage"),
-                                format!("encodage non pris en charge : {v}"),
+                                format!("encoding not supported: {v}"),
                             ));
                         }
                     };
@@ -1730,7 +1730,7 @@ impl DeviceProfile {
                         file.display().to_string(),
                         None,
                         Some("kit_conformite.fragments"),
-                        format!("fragment illisible : {e}"),
+                        format!("unreadable fragment: {e}"),
                     )
                 })?;
                 if !canonical_form.starts_with(root) || !meta.is_file() {
@@ -2237,7 +2237,7 @@ fn convert_openconfig(
                 "(text)",
                 None,
                 Some("openconfig.deviations.fonction"),
-                format!("fonction inconnue : {}", d.function),
+                format!("unknown function: {}", d.function),
             )
         })?;
         let action = match d.action {
@@ -2822,7 +2822,7 @@ fn validate_filter(xml: &str) -> Result<(), String> {
                 }
             }
             Ok(quick_xml::events::Event::End(_)) => depth = depth.saturating_sub(1),
-            Ok(quick_xml::events::Event::DocType(_)) => return Err("DOCTYPE interdit".to_owned()),
+            Ok(quick_xml::events::Event::DocType(_)) => return Err("DOCTYPE forbidden".to_owned()),
             Ok(quick_xml::events::Event::Eof) => break,
             Ok(_) => {}
             Err(e) => return Err(format!("malformed XML: {e}")),
@@ -3048,11 +3048,11 @@ mod tests {
     fn schema_yaml_rejects_unknown_fields_and_invalid_values() {
         let case = [
             (
-                yaml("").replace("family: x", "family: x\ncouleur: bleu"),
-                "couleur",
+                yaml("").replace("family: x", "family: x\ncolour: blue"),
+                "colour",
             ),
             (
-                yaml("").replace("support_level: communautaire", "support_level: mauvais"),
+                yaml("").replace("support_level: communautaire", "support_level: bad"),
                 "niveau_support",
             ),
             (
@@ -3075,8 +3075,8 @@ mod tests {
                 "delais.connexion_s",
             ),
             (
-                yaml("").replace("modules:\n  depart", "modules:\n  inconnu: oui\n  depart"),
-                "inconnu",
+                yaml("").replace("modules:\n  depart", "modules:\n  unknown: yes\n  depart"),
+                "unknown",
             ),
         ];
         for (text, champ_attendu) in case {
@@ -3098,16 +3098,16 @@ mod tests {
     fn yaml_values_optional_out_of_set_are_explained() {
         for (text, value, permitted) in [
             (
-                yaml("").replace("modules:\n  depart", "modules:\n  source: autre\n  depart"),
-                "autre",
+                yaml("").replace("modules:\n  depart", "modules:\n  source: other\n  depart"),
+                "other",
                 "get-schema",
             ),
             (
                 yaml("").replace(
                     "target_datastore: candidate",
-                    "target_datastore: running\ndeletion: conserve",
+                    "target_datastore: running\ndeletion: keep",
                 ),
-                "conserve",
+                "keep",
                 "remove",
             ),
             (
@@ -3156,7 +3156,7 @@ mod tests {
             ModuleEntry::new_value("x-extra", None, Conformance::Implemented),
             ModuleEntry::new_value("x-types", None, Conformance::ImportOnly),
         ];
-        let mut set = ModuleSet::from_entries(entries).expect("jeu valide");
+        let mut set = ModuleSet::from_entries(entries).expect("valid set");
         profile.apply_selection(&mut set).expect("valid selection");
         assert_eq!(set.entries().len(), 1);
         assert_eq!(set.entries()[0].name, "x-conf");
@@ -3173,7 +3173,7 @@ mod tests {
             None,
             Conformance::Implemented,
         )])
-        .expect("jeu valide");
+        .expect("valid set");
         let prior = set.clone();
         assert!(profile.apply_selection(&mut set).is_err());
         assert_eq!(set.entries(), prior.entries());
@@ -3223,7 +3223,7 @@ mod tests {
     // exigence: BRIEF-PROD-3
     #[test]
     fn profile_gnmi_resolves_capacities_and_read_paths() {
-        let text = "name: profil-gnmi\nbrand: exemple\nmodel: routeur\nfamily: exemple\nsupport_level: communautaire\ntransport:\n  type: gnmi\n  read_paths: [/interfaces]\n  recognition: [openconfig-interfaces]\n  required_models: [openconfig-interfaces]\nmodules:\n  source: capacites-gnmi\n  departure: [openconfig-interfaces]\nwrite_strategy:\n  type: set-gnmi\n";
+        let text = "name: profil-gnmi\nbrand: example\nmodel: router\nfamily: example\nsupport_level: communautaire\ntransport:\n  type: gnmi\n  read_paths: [/interfaces]\n  recognition: [openconfig-interfaces]\n  required_models: [openconfig-interfaces]\nmodules:\n  source: capacites-gnmi\n  departure: [openconfig-interfaces]\nwrite_strategy:\n  type: set-gnmi\n";
         let profile = DeviceProfile::from_yaml(text).expect("valid gNMI profile");
         let capabilities = GnmiCapabilities {
             version_gnmi: "0.10.0".to_owned(),
@@ -3307,11 +3307,11 @@ mod tests {
         without_transport.extensions.transports.clear();
         assert!(without_transport.validate_structure().is_err());
         for addition in [
-            "quirks:\n  list_order: [{ path: /x, order: autre }]",
-            "quirks:\n  unsupported_operations: [autre]",
+            "quirks:\n  list_order: [{ path: /x, order: other }]",
+            "quirks:\n  unsupported_operations: [other]",
             "quirks:\n  namespaces: { '': urn:x }",
             "openconfig:\n  modules: ['']",
-            "openconfig:\n  deviations: [{ function: autre, path: /x, action: { type: ignorer }, explanation: test }]",
+            "openconfig:\n  deviations: [{ function: other, path: /x, action: { type: ignorer }, explanation: test }]",
             "openconfig:\n  deviations: [{ function: vlan, path: /x, action: { type: restreindre, min: 9, max: 1 }, explanation: test }]",
             "openconfig:\n  deviations: [{ function: vlan, path: '', action: { type: ignorer }, explanation: test }]",
         ] {
@@ -3325,7 +3325,7 @@ mod tests {
     // exigence: BRIEF-PROD-4
     #[test]
     fn gnmi_registry_handles_success_absence_and_ambiguity() {
-        let text = "name: profil-gnmi\nbrand: exemple\nmodel: routeur\nfamily: exemple\nsupport_level: communautaire\ntransport: { type: gnmi, read_paths: [/interfaces], recognition: [openconfig-*] }\nmodules: { source: capacites-gnmi, departure: [openconfig-interfaces] }\nwrite_strategy: { type: set-gnmi }\n";
+        let text = "name: profil-gnmi\nbrand: example\nmodel: router\nfamily: example\nsupport_level: communautaire\ntransport: { type: gnmi, read_paths: [/interfaces], recognition: [openconfig-*] }\nmodules: { source: capacites-gnmi, departure: [openconfig-interfaces] }\nwrite_strategy: { type: set-gnmi }\n";
         let profile = DeviceProfile::from_yaml(text).expect("valid gNMI profile");
         let caps = GnmiCapabilities {
             version_gnmi: "0.10.0".into(),
@@ -3355,7 +3355,7 @@ mod tests {
                 DeviceProfile::from_yaml(&text.replace("profil-gnmi", "second-gnmi"))
                     .expect("second profile"),
             )
-            .expect("second ajout");
+            .expect("second addition");
         assert!(registry.recognize_gnmi(&caps).is_err());
     }
 
@@ -3377,7 +3377,7 @@ mod tests {
     // exigence: BRIEF-TEST-7
     #[test]
     fn profile_j5_max_size_is_parsed() {
-        let mut text = "name: profil-max\nbrand: exemple\nmodel: routeur\nfamily: exemple\nsupport_level: communautaire\nrecognition: [urn:exemple:configuration]\nmodules:\n  departure:\n".to_owned();
+        let mut text = "name: profil-max\nbrand: example\nmodel: router\nfamily: example\nsupport_level: communautaire\nrecognition: [urn:exemple:configuration]\nmodules:\n  departure:\n".to_owned();
         let end = "target_datastore: candidate\nread_filters: ['<configuration/>']\ntransport: { type: netconf, port: 830 }\nwrite_strategy: { type: candidate-commit }\n";
         let mut index_value = 0u32;
         loop {
@@ -3420,7 +3420,7 @@ mod tests {
         const CAP: usize = 1024 * 1024;
 
         fn maximum_entry(path_prefix: &str) -> String {
-            let marker = "@nombre@";
+            let marker = "@number@";
             let mut text = yaml("").replace("brand: x", path_prefix);
             let mut aliases = String::from("read_filters: [");
             for index in 0..1_000 {
@@ -3439,10 +3439,10 @@ mod tests {
         }
 
         let variants = [
-            ("anchor on the next line", "brand: &charge\n  @nombre@"),
+            ("anchor on the next line", "brand: &charge\n  @number@"),
             (
                 "apostrophe before the anchor on the next line",
-                "brand: l'interface\nmodel: &charge\n  @nombre@",
+                "brand: router's interface\nmodel: &charge\n  @number@",
             ),
         ];
         for (name, path_prefix) in variants {
@@ -3475,7 +3475,7 @@ mod tests {
             let mut text = yaml("");
             text.push('\n');
             text.push_str(path_prefix);
-            text.push_str(&format!("charge: &charge '{huge}'\nvaleurs: ["));
+            text.push_str(&format!("charge: &charge '{huge}'\nvalues: ["));
             for i in 0..50_000 {
                 if i != 0 {
                     text.push(',');
@@ -3602,11 +3602,11 @@ valeurs_inconnues: [{values}]
     fn loading_accepts_quotes_and_yaml_block_scalars() {
         let text = yaml("")
             .replace("brand: x", "brand: l'interface")
-            .replace("model: x", "model: |\n  routeur l'interface\n  Junos");
+            .replace("model: x", "model: |\n  router's interface\n  Junos");
         let profile = DeviceProfile::from_yaml(&text)
             .expect("apostrophes and block scalars are valid YAML values");
         assert_eq!(profile.brand, "l'interface");
-        assert!(profile.model.contains("routeur l'interface"));
+        assert!(profile.model.contains("router's interface"));
     }
 
     #[test]
@@ -3615,7 +3615,7 @@ valeurs_inconnues: [{values}]
             "{}\nmodules: [}}",
             yaml("").lines().take(6).collect::<Vec<_>>().join("\n")
         );
-        let error = DeviceProfile::from_yaml(&text).expect_err("syntaxe YAML invalide");
+        let error = DeviceProfile::from_yaml(&text).expect_err("invalid YAML syntax");
         assert!(
             matches!(error, ConnectionError::InvalidProfile { line: Some(7), .. }),
             "the error must keep the line given by yaml_serde: {error}"
@@ -3629,7 +3629,7 @@ valeurs_inconnues: [{values}]
         let message = error.to_string();
         assert!(
             message.len() < 1024,
-            "message trop long : {} octets",
+            "message too long: {} bytes",
             message.len()
         );
         assert!(!message.contains(&"x".repeat(1024)));
@@ -3666,7 +3666,7 @@ valeurs_inconnues: [{values}]
             );
         }
 
-        let mut bomb = yaml("").replace("name: test", "name: !x exemple");
+        let mut bomb = yaml("").replace("name: test", "name: !x example");
         bomb = bomb.replace(
             "brand: x",
             &format!("brand: &charge '{}'", "s".repeat(500_000)),
@@ -3787,8 +3787,8 @@ valeurs_inconnues: [{values}]
         static CWD_LOCK: Mutex<()> = Mutex::new(());
         let _guard = CWD_LOCK.lock().expect("cwd lock");
         let base = std::env::temp_dir().join(format!("wp512-chemins-{}", std::process::id()));
-        let target = base.join("cible");
-        let link = base.join("lien");
+        let target = base.join("target");
+        let link = base.join("link");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(target.join("fragments")).expect("target folder creation");
         fs::create_dir_all(&link).expect("link folder creation");
@@ -3797,10 +3797,10 @@ valeurs_inconnues: [{values}]
         fs::write(target.join("profil.yaml"), &content).expect("target profile");
         #[cfg(unix)]
         std::os::unix::fs::symlink(target.join("profil.yaml"), link.join("profil.yaml"))
-            .expect("lien symbolique");
+            .expect("symbolic link");
 
-        let old_cwd = std::env::current_dir().expect("cwd actuel");
-        std::env::set_current_dir(&target).expect("changement de cwd");
+        let old_cwd = std::env::current_dir().expect("current cwd");
+        std::env::set_current_dir(&target).expect("cwd change");
         let _restoration = CwdRestoration(old_cwd);
         let relative = DeviceProfile::do_load(Path::new("profil.yaml"))
             .expect("relative kit loaded from the cwd");
@@ -3817,7 +3817,7 @@ valeurs_inconnues: [{values}]
                 ["fragments/interface.yaml"]
             );
         }
-        fs::remove_dir_all(base).expect("nettoyage");
+        fs::remove_dir_all(base).expect("cleanup");
     }
 
     // exigence: RFC6241-8.4.1-MUST-1

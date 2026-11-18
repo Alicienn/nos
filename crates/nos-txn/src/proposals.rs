@@ -323,7 +323,7 @@ fn record_proposal(
     event.details.push(details.to_owned());
     let commit = NewCommit {
         author: actor.user.clone(),
-        message: format!("proposition {}", proposal.id),
+        message: format!("proposal {}", proposal.id),
         timestamp,
         changes: vec![DeviceChange::Annex {
             key: annex_key(proposal.id),
@@ -654,7 +654,7 @@ impl FromStr for ProposalIdentifier {
     /// Strict: `p-` then exactly 16 lowercase hexadecimal digits.
     fn from_str(text: &str) -> Result<ProposalIdentifier, ProposalError> {
         let invalid = || ProposalError::InvalidPlan {
-            reason: "identifiant de proposition invalide".to_owned(),
+            reason: "invalid proposal identifier".to_owned(),
         };
         let Some(hex) = text.strip_prefix("p-") else {
             return Err(invalid());
@@ -1677,7 +1677,7 @@ mod tests {
         let fingerprint = PlanFingerprint::from_bytes([7; 32]);
         let proposal = Proposal {
             id,
-            title: "titre persistant".to_owned(),
+            title: "persistent title".to_owned(),
             author: author.clone(),
             created_on: Timestamp(123),
             status: ProposalStatus::InReview,
@@ -1720,7 +1720,7 @@ mod tests {
                 actor: author,
                 timestamp: Timestamp(126),
                 approved: false,
-                pattern: Some("motif de rejet".to_owned()),
+                pattern: Some("rejection reason".to_owned()),
                 fingerprint: Some(fingerprint),
             }],
             commit_deployment: Some(CommitNumber(9)),
@@ -1733,12 +1733,12 @@ mod tests {
         };
         assert!(annex.starts_with(b"nos-proposition-v1\0"));
         for expected in [
-            "titre persistant",
+            "persistent title",
             "regle-test",
             "reason without value",
             "test reason",
             "secret: ***",
-            "motif de rejet",
+            "rejection reason",
         ] {
             assert!(
                 annex
@@ -1889,7 +1889,7 @@ mod tests {
             rule: "regle-encode".to_owned(),
             actor: actor.clone(),
             author_plan: author.clone(),
-            justification: "raison".to_owned(),
+            justification: "reason".to_owned(),
             fingerprint_plan: fingerprint,
             timestamp: Timestamp(9),
         };
@@ -1898,7 +1898,7 @@ mod tests {
         let Ok(device) = device else { return };
         let proposal = Proposal {
             id: ProposalIdentifier::from_value(31_003),
-            title: "encodage options".to_owned(),
+            title: "encoding options".to_owned(),
             author: author.clone(),
             created_on: Timestamp(9),
             status: ProposalStatus::Approved,
@@ -1941,7 +1941,7 @@ mod tests {
                     index_value: 0,
                 }),
                 obsolete: false,
-                text: "commentaire".to_owned(),
+                text: "comment".to_owned(),
             }],
             notice: vec![Notice {
                 actor,
@@ -1992,8 +1992,8 @@ mod tests {
             }])
             .expect("valid rule"),
         );
-        let author = identity_test("auteur-derogation").expect("auteur valide");
-        let other = identity_test("autre-derogation").expect("acteur valide");
+        let author = identity_test("auteur-derogation").expect("valid author");
+        let other = identity_test("autre-derogation").expect("valid actor");
         let fingerprint = PlanFingerprint::from_bytes([8; 32]);
         let plan = PlanTransaction {
             id: crate::tracked::IdTransaction::from_value(80),
@@ -2017,7 +2017,7 @@ mod tests {
             rule: rule.to_owned(),
             actor,
             author_plan,
-            justification: "raison valable".to_owned(),
+            justification: "valid reason".to_owned(),
             fingerprint_plan,
             timestamp: Timestamp(80),
         };
@@ -2155,10 +2155,10 @@ mod tests {
             strategy: None,
         };
         assert!(matches!(
-            workflow.create(empty.clone(), author.clone(), "titre", Timestamp(1)),
+            workflow.create(empty.clone(), author.clone(), "title", Timestamp(1)),
             Err(ProposalError::InvalidPlan { .. })
         ));
-        for title in ["", "titre\ninterdit"] {
+        for title in ["", "title\nforbidden"] {
             assert!(matches!(
                 workflow.create(content.clone(), author.clone(), title, Timestamp(1)),
                 Err(ProposalError::InvalidText { .. })
@@ -2192,7 +2192,7 @@ mod tests {
             Err(ProposalError::InvalidState { .. })
         ));
         assert!(matches!(
-            workflow.reject(id, reader.clone(), "motif"),
+            workflow.reject(id, reader.clone(), "reason"),
             Err(ProposalError::InvalidState { .. })
         ));
         assert!(matches!(
@@ -2227,7 +2227,7 @@ mod tests {
             Err(ProposalError::InvalidText { .. })
         ));
         assert!(matches!(
-            workflow.reject(other_id, reader.clone(), "motif\ninterdit"),
+            workflow.reject(other_id, reader.clone(), "reason\nforbidden"),
             Err(ProposalError::InvalidText { .. })
         ));
         assert!(matches!(
@@ -2235,10 +2235,10 @@ mod tests {
                 other_id,
                 reader.clone(),
                 Some(LineRef {
-                    device: DeviceId::new("routeur-test").expect("id valide"),
+                    device: DeviceId::new("routeur-test").expect("valid id"),
                     index_value: 0,
                 }),
-                "commentaire".to_owned()
+                "comment".to_owned()
             ),
             Err(ProposalError::UnknownLine)
         ));
@@ -2269,7 +2269,7 @@ mod tests {
             rule: "regle-test".to_owned(),
             actor: actor.clone(),
             author_plan: author,
-            justification: "raison".to_owned(),
+            justification: "reason".to_owned(),
             fingerprint_plan: PlanFingerprint::from_bytes([0; 32]),
             timestamp: Timestamp(43),
         };
@@ -2278,7 +2278,7 @@ mod tests {
             Err(ProposalError::InvalidState { .. })
         ));
         assert!(matches!(
-            workflow.add_comment(id, actor, None, "texte".to_owned()),
+            workflow.add_comment(id, actor, None, "text".to_owned()),
             Err(ProposalError::InvalidState { .. })
         ));
         remove_test(&workflow, id);
@@ -2290,9 +2290,9 @@ mod tests {
         let identity =
             ActorIdentity::new_value("author-test", nos_store::audit::EntryListener::Cli)
                 .map(|a| {
-                    a.with_address(Some("192.0.2.1".parse().expect("adresse valide")))
+                    a.with_address(Some("192.0.2.1".parse().expect("valid address")))
                         .with_session("session-test")
-                        .expect("session valide")
+                        .expect("valid session")
                 })
                 .expect("valid identity");
         let mut output = Vec::new();
@@ -2434,13 +2434,13 @@ mod tests {
             .add_module_text(
                 "module wp720-cycle { yang-version 1.1; namespace \"urn:wp720:cycle\"; prefix c; container systeme { leaf nom { type string; } } }",
                 nos_yang::context::FormatSource::Yang,
-            ).expect("module YANG valide")
+            ).expect("valid YANG module")
             .compile().expect("compilable schema");
         let schema = Arc::new(schema);
         let workflow = workflow_test();
         assert!(workflow.is_some());
         let Some(workflow) = workflow else { return };
-        let device_id = DeviceId::new("routeur-cycle").expect("id valide");
+        let device_id = DeviceId::new("routeur-cycle").expect("valid id");
         let device = Device::new(
             "routeur-cycle",
             "127.0.0.1",
@@ -2475,7 +2475,7 @@ mod tests {
                 .store
                 .validate_commit(NewCommit {
                     author: "testeur".to_owned(),
-                    message: "initialisation".to_owned(),
+                    message: "initialization".to_owned(),
                     timestamp: Timestamp(1),
                     changes: vec![DeviceChange::Config {
                         device: device_id.clone(),
@@ -2488,7 +2488,7 @@ mod tests {
 
         let profile = DeviceProfile::from_yaml(
             "name: profil-cycle\nbrand: exemple\nmodel: routeur\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"wp720-cycle\"]\ntarget_datastore: running\nread_filters:\n  - '<systeme xmlns=\"urn:wp720:cycle\"/>'\n",
-        ).expect("profil valide");
+        ).expect("valid profile");
         let capabilities = Capabilities::from_uris(&[
             "urn:ietf:params:netconf:base:1.0".to_owned(),
             "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
@@ -2517,7 +2517,7 @@ mod tests {
                 modifications,
                 strategy: None,
             },
-            identity_test("auteur-cycle").expect("auteur valide"),
+            identity_test("auteur-cycle").expect("valid author"),
             "cycle-test",
             Timestamp(1),
         );
@@ -2526,14 +2526,14 @@ mod tests {
         let computed = workflow.compute_plan(
             &ctx,
             proposal.id,
-            identity_test("auteur-cycle").expect("auteur valide"),
+            identity_test("auteur-cycle").expect("valid author"),
         );
         assert!(computed.is_ok());
         let Ok(computed) = computed else { return };
         assert_eq!(computed.status, ProposalStatus::ComputedPlan);
         assert!(computed.fingerprint_content.is_some());
         let line_invalid = LineRef {
-            device: DeviceId::new("routeur-cycle").expect("id valide"),
+            device: DeviceId::new("routeur-cycle").expect("valid id"),
             index_value: usize::MAX,
         };
         assert!(matches!(
@@ -2541,7 +2541,7 @@ mod tests {
                 computed.id,
                 identity_test("reviewer-cycle").expect("valid identity"),
                 Some(line_invalid),
-                "avis".to_owned()
+                "review".to_owned()
             ),
             Err(ProposalError::UnknownLine)
         ));
@@ -2593,7 +2593,7 @@ mod tests {
         let reject_approved = workflow.reject(
             computed.id,
             identity_test("reviewer-cycle").expect("valid identity"),
-            "rejet tardif",
+            "late rejection",
         );
         assert!(matches!(
             reject_approved,

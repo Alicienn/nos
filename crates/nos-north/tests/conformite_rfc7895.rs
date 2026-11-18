@@ -81,7 +81,7 @@ mod tests {
     leaf b {
       type uint8;
       must "not(../a) or . >= ../a" {
-        error-message "b doit etre superieur ou egal a a";
+        error-message "b must be greater than or equal to a";
         error-app-tag "b-trop-petit";
       }
     }
@@ -263,7 +263,7 @@ mod tests {
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
+            .unwrap_or_else(|e| panic!("set {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
@@ -599,11 +599,7 @@ mod tests {
                     history_log: Vec::new(),
                 }),
             };
-            note_commit(
-                &mut core.acquire_lock(),
-                "systeme",
-                "configuration initiale",
-            );
+            note_commit(&mut core.acquire_lock(), "systeme", "initial configuration");
             core
         }
 
@@ -1334,7 +1330,7 @@ mod tests {
 
     fn value_json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
+            .unwrap_or_else(|e| panic!("invalid JSON body ({e}) : {}", text(r)))
     }
 
     /// The member of `v` named `name`, with or without module prefix.
@@ -1346,7 +1342,7 @@ mod tests {
     }
 
     fn require_status(r: &RestconfResponse, status: u16) {
-        assert_eq!(r.status, status, "corps : {}", text(r));
+        assert_eq!(r.status, status, "body : {}", text(r));
     }
 
     // ------------------------------------------------------------------ YANG library (RFC 8525, RFC 7895)
@@ -1370,12 +1366,12 @@ mod tests {
         require_status(&r, 200);
         let ms = member(&value_json(&r), "modules-state")
             .cloned()
-            .unwrap_or_else(|| panic!("membre modules-state : {}", text(&r)));
+            .unwrap_or_else(|| panic!("member modules-state : {}", text(&r)));
         let modules = ms
             .get("module")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_else(|| panic!("liste module : {ms}"));
+            .unwrap_or_else(|| panic!("module list : {ms}"));
         (ms, modules)
     }
 
@@ -1389,7 +1385,7 @@ mod tests {
         v.get(name)
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .unwrap_or_else(|| panic!("membre {name} : {v}"))
+            .unwrap_or_else(|| panic!("member {name} : {v}"))
     }
 
     // ------------------------------------------------------------------ requirements inventory

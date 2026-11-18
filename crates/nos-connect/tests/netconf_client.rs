@@ -713,7 +713,7 @@ mod tests {
         let a = client
             .get_config(IdDatastore::Running, Some(&first))
             .await
-            .expect("premier get-config");
+            .expect("first get-config");
         let b = client
             .get_config(IdDatastore::Running, Some(&second))
             .await
@@ -895,7 +895,7 @@ mod tests {
             "<interface nc:operation=\"create\"><name>eth9</name><mtu>1280</mtu></interface>",
             "<interface nc:operation=\"replace\"><name>eth0</name><mtu>1400</mtu></interface>",
             "<interface nc:operation=\"delete\"><name>eth1</name></interface>",
-            "<interface nc:operation=\"remove\"><name>absente</name></interface></conf>"
+            "<interface nc:operation=\"remove\"><name>absent</name></interface></conf>"
         );
         client
             .edit_config(
@@ -1343,7 +1343,7 @@ mod tests {
             .expect("session");
         assert!(client.capabilities().validate);
         let outcome = client.validate(IdDatastore::Candidate).await;
-        assert!(outcome.is_ok(), "<ok/> attendu");
+        assert!(outcome.is_ok(), "<ok/> expected");
         abandon(client);
         let observation = pair.terminate().await;
         let requests: Vec<NodeXml> = seen_messages(&observation)
@@ -1396,7 +1396,7 @@ mod tests {
             .expect("get-config");
         assert_eq!(bench.sim.sessions_open(), 1);
         let closing = client.close_session().await;
-        assert!(closing.is_ok(), "<ok/> attendu");
+        assert!(closing.is_ok(), "<ok/> expected");
         assert_eq!(
             wait_sessions(&bench.sim, 0).await,
             0,
@@ -1416,7 +1416,7 @@ mod tests {
         let mut victim = bench.open().await;
         assert_eq!(bench.sim.sessions_open(), 2);
         let outcome = killer.kill_session(victim.id_session()).await;
-        assert!(outcome.is_ok(), "<ok/> attendu");
+        assert!(outcome.is_ok(), "<ok/> expected");
         assert_eq!(wait_sessions(&bench.sim, 1).await, 1);
         let reading = tokio::time::timeout(
             Duration::from_secs(10),

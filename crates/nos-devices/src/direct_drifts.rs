@@ -144,10 +144,10 @@ impl fmt::Debug for ChangeContent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ChangeContent::Delta(c) => f.debug_tuple("Delta").field(&c.len()).finish(),
-            ChangeContent::Complete(a) => f.debug_tuple("Complet").field(&a.size()).finish(),
-            ChangeContent::Resynchronize(c) => f.debug_tuple("Resynchroniser").field(c).finish(),
+            ChangeContent::Complete(a) => f.debug_tuple("Complete").field(&a.size()).finish(),
+            ChangeContent::Resynchronize(c) => f.debug_tuple("Resynchronize").field(c).finish(),
             ChangeContent::LostSource { reason } => f
-                .debug_struct("SourcePerdue")
+                .debug_struct("LostSource")
                 .field("raison", reason)
                 .finish(),
         }
@@ -192,9 +192,9 @@ impl fmt::Debug for ExpectedValue {
     /// Without the value (it may be secret).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ExpectedValue::Absent => f.write_str("Absente"),
-            ExpectedValue::Explicit(_) => f.write_str("Explicite(…)"),
-            ExpectedValue::DefaultValue(_) => f.write_str("Defaut(…)"),
+            ExpectedValue::Absent => f.write_str("Absent"),
+            ExpectedValue::Explicit(_) => f.write_str("Explicit(…)"),
+            ExpectedValue::DefaultValue(_) => f.write_str("Default(…)"),
         }
     }
 }
@@ -1238,7 +1238,7 @@ mod tests {
                 },
                 ObservedChange {
                     path: path_b,
-                    value: Some(DataValue::Chain("observee".to_owned())),
+                    value: Some(DataValue::Chain("observed".to_owned())),
                 },
             ]),
         });

@@ -226,7 +226,7 @@ fn servicepoint_callback_rust() {
 #[test]
 fn servicepoint_conflict_recording() {
     let registry = ServicePointRegistry::new();
-    let (first, appels_premier) = TestCallback::new("premier");
+    let (first, appels_premier) = TestCallback::new("first");
     let (second, appels_second) = TestCallback::new("second");
 
     registry
@@ -245,7 +245,7 @@ fn servicepoint_conflict_recording() {
     let data = DataTree::new(ctx());
     let context = TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
     let effects = obtained.create(&context).expected();
-    assert_eq!(effects, Effects::new(vec![effect("premier")]));
+    assert_eq!(effects, Effects::new(vec![effect("first")]));
     assert_eq!(appels_premier.load(Ordering::SeqCst), 1);
     assert_eq!(appels_second.load(Ordering::SeqCst), 0);
     assert_eq!(registry.points(), vec!["p".to_owned()]);
@@ -262,7 +262,7 @@ fn servicepoint_conflict_between_template_and_callback() {
     let denial = a.record("vpn-p1", Implementation::Callback(callback));
     assert!(
         matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
-        "template puis callback : {denial:?}"
+        "template then callback: {denial:?}"
     );
     let remains = a.obtain("vpn-p1").expected();
     assert_eq!(template_name(&remains), Some("gabarits/vpn".to_owned()));
@@ -275,7 +275,7 @@ fn servicepoint_conflict_between_template_and_callback() {
     let denial = b.record_template(template_point("gabarits/vpn", "vpn-p1"));
     assert!(
         matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
-        "callback puis template : {denial:?}"
+        "callback then template: {denial:?}"
     );
     assert!(matches!(
         b.obtain("vpn-p1").expected(),
@@ -305,7 +305,7 @@ fn servicepoint_conflict_between_template_and_callback() {
     let denial = d.record_template(template_point("gabarits/second", "vpn-p1"));
     assert!(
         matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
-        "deux templates : {denial:?}"
+        "two templates: {denial:?}"
     );
     let remains = d.obtain("vpn-p1").expected();
     assert_eq!(template_name(&remains), Some("gabarits/premier".to_owned()));
@@ -322,7 +322,7 @@ fn servicepoint_point_unknown() {
     );
 
     // Same answer when the registry contains other points.
-    let (callback, _) = TestCallback::new("autre");
+    let (callback, _) = TestCallback::new("other");
     registry
         .record("present", Implementation::Callback(callback))
         .expected();
@@ -334,7 +334,7 @@ fn servicepoint_point_unknown() {
     assert!(registry.obtain("present").is_ok());
 
     // An empty name is never registered: it is returned as an unknown point.
-    let (callback, _) = TestCallback::new("vide");
+    let (callback, _) = TestCallback::new("empty");
     let denial = registry.record("", Implementation::Callback(callback));
     assert!(
         matches!(&denial, Err(ServiceError::UnknownServicePoint { point }) if point.is_empty()),
@@ -467,7 +467,7 @@ fn servicepoint_recordings_concurrent() {
         assert_eq!(
             distinct_items,
             vec![true; 8],
-            "tour {turn} : points distincts"
+            "turn {turn}: distinct points"
         );
         let mut sorted_entries = disputed.clone();
         sorted_entries.sort_unstable();
@@ -481,7 +481,7 @@ fn servicepoint_recordings_concurrent() {
         let mut expected_all: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
         expected_all.push("dispute".to_owned());
         expected_all.sort();
-        assert_eq!(registry.points(), expected_all, "tour {turn}");
+        assert_eq!(registry.points(), expected_all, "turn {turn}");
 
         // The guarded implementation is that of the winning thread.
         let kept = callback_of(registry.obtain("dispute").expected());

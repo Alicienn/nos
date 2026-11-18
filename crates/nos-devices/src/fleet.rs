@@ -131,10 +131,10 @@ impl std::fmt::Debug for DeviceResult {
     /// Sanitizes the text provided by a custom task.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InPhase => f.write_str("EnPhase"),
-            Self::Drift => f.write_str("Ecart"),
-            Self::Synced => f.write_str("Synchronise"),
-            Self::Custom(_) => f.write_str("Personnalise([details redacted])"),
+            Self::InPhase => f.write_str("InPhase"),
+            Self::Drift => f.write_str("Drift"),
+            Self::Synced => f.write_str("Synced"),
+            Self::Custom(_) => f.write_str("Custom([details redacted])"),
         }
     }
 }
@@ -1049,7 +1049,7 @@ async fn execute_device<C: Connector>(
                                         Some(&settings),
                                         &schema,
                                         &dependency_list.store,
-                                        "flotte",
+                                        "fleet",
                                         dependency_list.timestamp,
                                     )
                                     .await
@@ -1792,7 +1792,7 @@ mod tests {
                     user: "PATH".to_owned(),
                     password: "PATH".to_owned(),
                 },
-                "empreinte",
+                "fingerprint",
             )
             .expect("valid device");
             tx.add(DeviceChange::Record {
@@ -1945,9 +1945,9 @@ mod tests {
 
     #[test]
     fn debug_results_and_reports_not_reveal_details() {
-        assert_eq!(format!("{:?}", DeviceResult::InPhase), "EnPhase");
-        assert_eq!(format!("{:?}", DeviceResult::Drift), "Ecart");
-        assert_eq!(format!("{:?}", DeviceResult::Synced), "Synchronise");
+        assert_eq!(format!("{:?}", DeviceResult::InPhase), "InPhase");
+        assert_eq!(format!("{:?}", DeviceResult::Drift), "Drift");
+        assert_eq!(format!("{:?}", DeviceResult::Synced), "Synced");
         assert!(!format!("{:?}", DeviceResult::Custom("secret".to_owned())).contains("secret"));
         let output = TaskOutput {
             outcome: DeviceResult::InPhase,
@@ -1996,7 +1996,7 @@ mod tests {
                 user: "NOS_WP813_ABSENT_U".to_owned(),
                 password: "NOS_WP813_ABSENT_P".to_owned(),
             },
-            "empreinte",
+            "fingerprint",
         )
         .expect("eq");
         let store = Arc::new(Store::in_memory().expect("store"));
@@ -2216,7 +2216,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_close_error_is_reported_as_failure() {
-        let store = create_store_with_devices(1, "clos");
+        let store = create_store_with_devices(1, "closed");
         let inventory = Arc::new(Inventory::on(&store));
         let mut connector = TestDoubleConnectorTest::new(Vec::new(), Duration::ZERO);
         connector.close_error = true;

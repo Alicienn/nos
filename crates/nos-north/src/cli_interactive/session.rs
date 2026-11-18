@@ -1704,7 +1704,7 @@ impl SessionCli {
         {
             Ok(log) => commit_list::render(&log),
             Err(e) => format!(
-                "Erreur : {}
+                "Error: {}
 ",
                 rendered_error(&e)
             ),
@@ -1979,7 +1979,7 @@ impl std::fmt::Debug for SessionCli {
     /// User and mode only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionCli")
-            .field("identite", &self.info.identity)
+            .field("identity", &self.info.identity)
             .field("mode", &self.context.mode)
             .finish_non_exhaustive()
     }
@@ -2173,7 +2173,7 @@ module ex-cli {
 
         fn error<'a, T: Send + 'a>() -> FutureCore<'a, T> {
             Box::pin(std::future::ready(Err(NorthError::Usage {
-                message: "refus test".to_owned(),
+                message: "refusal test".to_owned(),
             })))
         }
 
@@ -2695,7 +2695,7 @@ module ex-cli {
             let out = bulk.receive_bytes(&payload).await;
             let duration = start.elapsed();
             eprintln!(
-                "mesure collage 1 048 577 octets: {:.3} ms",
+                "paste measure 1 048 577 bytes: {:.3} ms",
                 duration.as_secs_f64() * 1_000.0
             );
             assert!(String::from_utf8_lossy(&out.bytes).contains("paste too large"));
@@ -2830,7 +2830,7 @@ module ex-cli {
             let out = send(&mut s, b"delete ex top description\r").await;
             assert!(
                 c.g().modifications.is_empty(),
-                "sortie={out:?}, appels={:?}",
+                "output={out:?}, calls={:?}",
                 c.g().calls
             );
         }
@@ -2851,12 +2851,12 @@ module ex-cli {
             let (mut s, c) = session();
             send(&mut s, b"configure\r").await;
             send(&mut s, b"ex top\r").await;
-            send(&mut s, b"tags premier\r").await;
+            send(&mut s, b"tags first\r").await;
             let out = send(&mut s, b"tags second\r").await;
             assert_eq!(
                 c.values("/ex-cli:ex/top/tags"),
-                vec!["premier", "second"],
-                "sortie={out:?}, appels={:?}",
+                vec!["first", "second"],
+                "output={out:?}, calls={:?}",
                 c.g().calls
             );
             assert!(
@@ -2901,7 +2901,7 @@ module ex-cli {
                 "{analysis:?}"
             );
             let out = send(&mut s, b"ex top slot 1,2,99 mtu 1400\r").await;
-            assert!(out.contains("Error: refus test"), "{out}");
+            assert!(out.contains("Error: refusal test"), "{out}");
             assert_eq!(
                 c.value("/ex-cli:ex/top/slot[num='1']/mtu").as_deref(),
                 Some("1400")

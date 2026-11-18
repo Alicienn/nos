@@ -236,30 +236,34 @@ type Code = (String, &'static str, Option<&'static str>);
 
 fn code_expected(g: G) -> Code {
     match g {
-        G::Mandatory(n) => (format!("obl:{n}"), "missing-element", None),
-        G::Choice(n) => (format!("choix:{n}"), "data-missing", Some("missing-choice")),
+        G::Mandatory(n) => (format!("mand:{n}"), "missing-element", None),
+        G::Choice(n) => (
+            format!("choice:{n}"),
+            "data-missing",
+            Some("missing-choice"),
+        ),
         G::NotConfig => ("nonconfig".to_owned(), "bad-element", None),
-        G::Unknown => ("inconnu".to_owned(), "unknown-element", None),
-        G::DataValue(v) => (format!("valeur:{v}"), "invalid-value", None),
-        G::Key(n) => (format!("cle:{n}"), "missing-element", None),
+        G::Unknown => ("unknown".to_owned(), "unknown-element", None),
+        G::DataValue(v) => (format!("value:{v}"), "invalid-value", None),
+        G::Key(n) => (format!("key:{n}"), "missing-element", None),
     }
 }
 
 fn code_obtained(g: &ValidationKind) -> (String, Option<&'static str>) {
     let (code, app) = match g {
-        ValidationKind::MissingMandatory { name } => (format!("obl:{name}"), None),
+        ValidationKind::MissingMandatory { name } => (format!("mand:{name}"), None),
         ValidationKind::MissingMandatoryChoice { name } => {
-            (format!("choix:{name}"), Some("missing-choice"))
+            (format!("choice:{name}"), Some("missing-choice"))
         }
         ValidationKind::NodeNotConfig => ("nonconfig".to_owned(), None),
-        ValidationKind::NodeUnknown => ("inconnu".to_owned(), None),
-        ValidationKind::InvalidValue { value, .. } => (format!("valeur:{value}"), None),
-        ValidationKind::MissingKey { name } => (format!("cle:{name}"), None),
+        ValidationKind::NodeUnknown => ("unknown".to_owned(), None),
+        ValidationKind::InvalidValue { value, .. } => (format!("value:{value}"), None),
+        ValidationKind::MissingKey { name } => (format!("key:{name}"), None),
         // Variants added in J2 (WP201): never expected by these tests; a distinct
         // code makes the comparison fail if one of them appears. Unreachable as
         // long as the J2 variants are not merged; allowed for this arm only.
         #[allow(unreachable_patterns)]
-        other => (format!("autre:{other:?}"), None),
+        other => (format!("other:{other:?}"), None),
     };
     (code, app)
 }
@@ -313,12 +317,12 @@ fn verify(r: &ValidationReport, expected: Vec<(String, G)>, what: &str) {
 fn l01_tree_valid() {
     let mut a = tree_v();
     txt(&mut a, "/t-valid:systeme/fuseau", "Europe/Paris");
-    txt(&mut a, &format!("{}/description", i("a")), "lien amont");
+    txt(&mut a, &format!("{}/description", i("a")), "upstream link");
     txt(&mut a, &format!("{}/mtu", i("a")), "1400");
     txt(&mut a, &format!("{}/etat", i("a")), "active");
     txt(&mut a, &format!("{}/surveillance/seuil", i("a")), "7");
     txt(&mut a, &format!("{}/action", rule(10)), "accepter");
-    txt(&mut a, &format!("{}/commentaire", rule(10)), "autorise");
+    txt(&mut a, &format!("{}/commentaire", rule(10)), "allowed");
     txt(&mut a, "/t-valid:services/port-tcp", "830");
     txt(&mut a, "/t-valid:options/a1", "x");
     must_be_valid(&a, "complete tree");
@@ -559,7 +563,7 @@ fn l09_report_in_error_data() {
 fn l10_revalidate_same_schema() {
     let mut a = tree_v();
     let p = i("a");
-    txt(&mut a, &format!("{p}/description"), "lien amont");
+    txt(&mut a, &format!("{p}/description"), "upstream link");
     txt(&mut a, &format!("{p}/mtu"), "9000");
     txt(&mut a, &format!("{p}/etat"), "inactive");
     txt(&mut a, &format!("{p}/genre"), "t-donnees:ethernet");
@@ -617,7 +621,7 @@ fn tree_r1_compatible() -> DataTree {
     let mut a = tree_r1();
     txt(&mut a, &format!("{}/mtu", i("a")), "1400");
     txt(&mut a, &format!("{}/etat", i("a")), "active");
-    txt(&mut a, &format!("{}/description", i("a")), "lien amont");
+    txt(&mut a, &format!("{}/description", i("a")), "upstream link");
     a
 }
 

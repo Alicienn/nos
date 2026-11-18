@@ -532,7 +532,7 @@ fn f13_none_does_not_create_parents() {
 #[test]
 fn f14_default_replacement() {
     let mut a = empty();
-    text(&mut a, &format!("{ROOT}/nom-hote"), "ancien");
+    text(&mut a, &format!("{ROOT}/nom-hote"), "old");
     text(&mut a, &mtu_of("a"), "1400");
     text(&mut a, &format!("{}/t-aug:cout", i("a")), "7");
     create(&mut a, &r(1));

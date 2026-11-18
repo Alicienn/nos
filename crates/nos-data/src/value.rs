@@ -44,7 +44,7 @@
 //! | `Binary` | `Binary(decoded bytes)` |
 //! | `Identityref` | `Identityref(Identity)` |
 //! | `Empty` | `Empty` |
-//! | `InstanceIdentifier` | `InstanceIdentifier(path normalisé)` |
+//! | `InstanceIdentifier` | `InstanceIdentifier(normalized path)` |
 //! | `Leafref`, `Union` | never (replaced by the effective type) |
 
 use nos_yang::context::Identity;
@@ -865,7 +865,7 @@ mod tests {
         let target = node("/t-unite:racine/ref");
         let read = |t: &str| DataValue::from_lexical(target, t);
         // Keys put back in the order of `key`, canonical values.
-        let v = read("/t-unite:racine/voisin[vrf='r'][adresse='+7']").expect("valide");
+        let v = read("/t-unite:racine/voisin[vrf='r'][adresse='+7']").expect("valid");
         assert_eq!(
             v.canonical_form(),
             "/t-unite:racine/voisin[adresse='7'][vrf='r']"
@@ -899,7 +899,7 @@ mod tests {
             Err(DataError::InvalidValue { .. })
         ));
         // A value with only one kind of quote remains valid and round-trips.
-        let simple = read("/t-unite:racine/interface[nom=\"a'b\"]").expect("valide");
+        let simple = read("/t-unite:racine/interface[nom=\"a'b\"]").expect("valid");
         assert_eq!(
             simple.canonical_form(),
             "/t-unite:racine/interface[nom=\"a'b\"]"
@@ -912,11 +912,11 @@ mod tests {
         assert!(read("/t-unite:racine/interface[nom='a']/groupes[.=\"x'y\\\"z\"]").is_err());
         // Path that starts from another top-level node: kept as M1 verified it, with the
         // modules filled in.
-        let other = read("/t-unite:autre/ordonnee[id='3']/v").expect("valide");
+        let other = read("/t-unite:autre/ordonnee[id='3']/v").expect("valid");
         assert_eq!(other.canonical_form(), "/t-unite:autre/ordonnee[id='3']/v");
         let from_other = node("/t-unite:autre/cible");
         let v =
-            DataValue::from_lexical(from_other, "/t-unite:racine/regle[seq='1']").expect("valide");
+            DataValue::from_lexical(from_other, "/t-unite:racine/regle[seq='1']").expect("valid");
         assert_eq!(v.canonical_form(), "/t-unite:racine/regle[seq='1']");
         // conforms_to refuses a non-normalized path.
         let not_normalized = DataValue::InstanceIdentifier(DataPath::from_steps(vec![

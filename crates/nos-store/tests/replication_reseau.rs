@@ -155,7 +155,7 @@ fn writing(number_value: u64) -> Result<ReplicatedWrite, nos_store::errors::Stor
     Ok(ReplicatedWrite {
         commit: NewCommit {
             author: "testeur".to_owned(),
-            message: format!("changement {number_value}"),
+            message: format!("change {number_value}"),
             timestamp: Timestamp(1_800_000_000_000 + number_value),
             changes: vec![DeviceChange::Record {
                 device: nos_store::engine::DeviceId::new("routeur-test")?,

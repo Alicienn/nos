@@ -44,10 +44,10 @@ pub struct ServiceDrift {
 impl std::fmt::Debug for ServiceDrift {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EcartService")
-            .field("equipement", &self.device)
-            .field("chemin", &self.path)
-            .field("attendu", &self.expected.is_some())
-            .field("trouve", &self.found.is_some())
+            .field("device", &self.device)
+            .field("path", &self.path)
+            .field("expected", &self.expected.is_some())
+            .field("found", &self.found.is_some())
             .finish()
     }
 }
@@ -297,7 +297,7 @@ mod tests {
         let rendered = format!("{drift:?}");
         assert!(!rendered.contains("secret-expected"));
         assert!(!rendered.contains("secret-found"));
-        assert!(rendered.contains("attendu: true") && rendered.contains("trouve: true"));
+        assert!(rendered.contains("expected: true") && rendered.contains("found: true"));
     }
 
     #[test]
@@ -339,7 +339,7 @@ mod tests {
         );
         let xml = "<config xmlns=\"urn:perf\"/>";
         let config = decoder_xml(&schema_config, xml.as_bytes(), &DecodingOptions::default())
-            .unwrap_or_else(|e| panic!("config de mesure invalid : {e}"));
+            .unwrap_or_else(|e| panic!("invalid measurement config: {e}"));
         let mut configs = DevicesState::new();
         configs.insert("r1".to_owned(), config);
         let effects = (0..20_000)
@@ -358,7 +358,7 @@ mod tests {
         let mut memory = ServiceMemory::new_value();
         let instance = IdInstance::from_path(
             &DataPath::parse("/svc:item[name='perf']")
-                .unwrap_or_else(|e| panic!("instance de mesure invalid : {e}")),
+                .unwrap_or_else(|e| panic!("invalid measurement instance: {e}")),
         );
         memory
             .record(&instance, &mut configs, &Effects::new(effects))
@@ -381,7 +381,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("measurement check : {e}"));
             let duration = start.elapsed();
             eprintln!(
-                "verifier_synchro 20 000 feuilles, essai {attempt} : {} ns",
+                "verifier_synchro 20 000 leaves, attempt {attempt}: {} ns",
                 duration.as_nanos()
             );
             assert_eq!(sync, ServiceSyncState::Synced);

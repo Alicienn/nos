@@ -138,7 +138,7 @@ pub enum ValidationKind {
     /// §15.1). `path` of the error: the entry latest in document order.
     ///
     /// Format of the `message` of the [`ValidationError`] (fixed, tests may compare it):
-    /// `unicité violée : les entrées {other_entry} and {path} ont les mêmes values purpose {leaves}`,
+    /// `uniqueness violated: entries {other_entry} and {path} have the same values for {leaves}`,
     /// where `{leaves}` is the list of the paths of the clause's leaves **relative to the entry**
     /// (as written in the model, for example `serial` or `a/b`), separated by `, `. The message
     /// therefore cites both entries.
@@ -303,7 +303,7 @@ impl ValidationError {
     /// let e = ValidationError {
     ///     path: DataPath::root(),
     ///     kind: ValidationKind::NodeUnknown,
-    ///     message: "inconnu".to_owned(),
+    ///     message: "unknown".to_owned(),
     /// };
     /// assert_eq!(e.netconf_label(), "unknown-element");
     /// ```
@@ -323,7 +323,7 @@ impl ValidationError {
     /// let e = ValidationError {
     ///     path: DataPath::root(),
     ///     kind: ValidationKind::NodeUnknown,
-    ///     message: "inconnu".to_owned(),
+    ///     message: "unknown".to_owned(),
     /// };
     /// assert_eq!(e.application_label(), None);
     /// ```
@@ -677,7 +677,7 @@ pub enum DataError {
     },
 
     /// The document contains `<!DOCTYPE` (RFC 6241 §3.2).
-    #[error("déclaration de type de document interdite")]
+    #[error("document type declaration not allowed")]
     ForbiddenDoctype,
 
     /// The nesting of elements exceeds `DecodingOptions::max_depth`.

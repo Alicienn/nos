@@ -43,7 +43,7 @@ impl ServerCertVerifier for FingerprintVerifier {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::General(
-                "empreinte de certificat incorrecte".into(),
+                "incorrect certificate fingerprint".into(),
             ))
         }
     }
@@ -196,7 +196,7 @@ pub(super) async fn request(
     {
         return Err(execution(
             step,
-            "Content-Length fourni ne correspond pas au corps",
+            "Content-Length provided does not match the body",
         ));
     }
     let timeout = match step.timeout_s.as_ref() {
@@ -234,16 +234,16 @@ async fn internal_request(
     let target_name = step
         .target
         .as_deref()
-        .ok_or_else(|| execution(step, "cible HTTP absente"))?;
+        .ok_or_else(|| execution(step, "HTTP target missing"))?;
     let target = match engine.scenario.targets.get(target_name) {
         Some(Target::Http(c)) => c,
         Some(_) => {
             return Err(execution(
                 step,
-                format!("cible « {target_name} » : une cible HTTP est requise"),
+                format!("target « {target_name} » : an HTTP target is required"),
             ));
         }
-        None => return Err(execution(step, format!("cible « {target_name} » inconnue"))),
+        None => return Err(execution(step, format!("target « {target_name} » unknown"))),
     };
     let host = engine.resolve(&target.host, step)?;
     let port = engine.count_u16(&target.port, step)?;
@@ -262,7 +262,7 @@ async fn internal_request(
     })
     .await
     .map_err(|_| execution(step, "HTTPS connection timeout exceeded"))?
-    .map_err(|e| execution(step, format!("connexion TLS impossible : {e}")))?;
+    .map_err(|e| execution(step, format!("TLS connection failed: {e}")))?;
     add_automatic_headers(&mut headers, &host, port, &user, &password, body.len());
     if !request_without_injection(method, path, &headers) {
         return Err(execution(
@@ -278,18 +278,18 @@ async fn internal_request(
     stream
         .write_all(request.as_bytes())
         .await
-        .map_err(|e| execution(step, format!("envoi HTTP impossible : {e}")))?;
+        .map_err(|e| execution(step, format!("HTTP send failed: {e}")))?;
     stream
         .write_all(body)
         .await
-        .map_err(|e| execution(step, format!("envoi du corps HTTP impossible : {e}")))?;
+        .map_err(|e| execution(step, format!("HTTP body send failed: {e}")))?;
     let mut raw = Vec::new();
     let mut block = [0u8; 8192];
     loop {
         let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut block))
             .await
             .map_err(|_| execution(step, "HTTPS response timeout exceeded"))?
-            .map_err(|e| execution(step, format!("lecture HTTP impossible : {e}")))?;
+            .map_err(|e| execution(step, format!("HTTP read failed: {e}")))?;
         if n == 0 {
             break;
         }
@@ -475,7 +475,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
     };
     let mut uri = engine.resolve(path, step)?;
     if !uri.starts_with('/') {
-        return Err(execution(step, "chemin RESTCONF doit commencer par /"));
+        return Err(execution(step, "RESTCONF path must start with /"));
     }
     if !parameters.is_empty() {
         uri.push(if uri.contains('?') { '&' } else { '?' });
@@ -494,7 +494,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
                 headers.push(("Content-Type".into(), "application/yang-data+json".into()));
             }
             serde_json::to_vec(&resolve_json(v, engine, step)?)
-                .map_err(|e| execution(step, format!("corps JSON invalide : {e}")))?
+                .map_err(|e| execution(step, format!("invalid JSON body: {e}")))?
         }
         Some(HttpBody::Xml(s)) => {
             if !headers
@@ -516,10 +516,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
     {
-        return Err(execution(
-            step,
-            "Content-Type obligatoire pour un corps RESTCONF",
-        ));
+        return Err(execution(step, "Content-Type required for a RESTCONF body"));
     }
     let rep = request(engine, step, &uri, method, headers, &body).await?;
     verify(engine, step, &rep)?;
@@ -566,10 +563,7 @@ pub(super) async fn execute_parallel(
                 };
                 let mut uri = engine_ref.resolve(path, &branch_step)?;
                 if !uri.starts_with('/') {
-                    return Err(waiting(format!(
-                        "branche {} : chemin HTTP invalide",
-                        index + 1
-                    )));
+                    return Err(waiting(format!("branch {} : invalid HTTP path", index + 1)));
                 }
                 if !parameters.is_empty() {
                     uri.push(if uri.contains('?') { '&' } else { '?' });
@@ -593,7 +587,7 @@ pub(super) async fn execute_parallel(
                                 .push(("Content-Type".into(), "application/yang-data+json".into()));
                         }
                         serde_json::to_vec(&resolve_json(v, engine_ref, &branch_step)?)
-                            .map_err(|_| waiting("corps JSON de branche invalide"))?
+                            .map_err(|_| waiting("invalid JSON body in branch"))?
                     }
                     Some(HttpBody::Xml(v)) => {
                         if !headers
@@ -715,13 +709,13 @@ pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Re
         && rep.status != s
     {
         return Err(waiting(format!(
-            "attendu statut HTTP {s}, obtenu {}",
+            "expected HTTP status {s}, got {}",
             rep.status
         )));
     }
     if !a.status_among.is_empty() && !a.status_among.contains(&rep.status) {
         return Err(waiting(format!(
-            "statut HTTP {} absent de statut_parmi",
+            "HTTP status {} absent from statut_parmi",
             rep.status
         )));
     }
@@ -739,22 +733,22 @@ pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Re
     }
     if a.empty_body && !rep.body.is_empty() {
         return Err(waiting(
-            "corps HTTP non vide alors que corps_vide est attendu",
+            "HTTP body is not empty although corps_vide is expected",
         ));
     }
     if let Some(exp) = &a.json_body_contains {
         let observation: serde_json::Value =
-            serde_json::from_slice(&rep.body).map_err(|_| waiting("corps HTTP non JSON"))?;
+            serde_json::from_slice(&rep.body).map_err(|_| waiting("HTTP body is not JSON"))?;
         if !json_contains(&observation, exp) {
-            return Err(waiting("corps JSON ne contient pas la structure attendue"));
+            return Err(waiting("JSON body does not contain the expected structure"));
         }
     }
     if let Some(path) = &a.json_body_equal {
         let (txt, _) = engine.read_file(path, step)?;
         let exp: serde_json::Value = serde_json::from_str(&txt)
-            .map_err(|e| execution(step, format!("fichier JSON attendu invalide : {e}")))?;
+            .map_err(|e| execution(step, format!("invalid expected JSON file: {e}")))?;
         let observation: serde_json::Value =
-            serde_json::from_slice(&rep.body).map_err(|_| waiting("corps HTTP non JSON"))?;
+            serde_json::from_slice(&rep.body).map_err(|_| waiting("HTTP body is not JSON"))?;
         if observation != exp {
             return Err(waiting("JSON body different from the expected content"));
         }
@@ -763,9 +757,9 @@ pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Re
         let (expected, _) = engine.load_xml(source, step)?;
         let observed = String::from_utf8_lossy(&rep.body);
         let x = crate::sim_store::NodeXml::parse(&expected)
-            .map_err(|e| execution(step, format!("XML attendu invalide : {e}")))?;
+            .map_err(|e| execution(step, format!("invalid expected XML: {e}")))?;
         let y = crate::sim_store::NodeXml::parse(&observed)
-            .map_err(|e| waiting(format!("corps HTTP non XML : {e}")))?;
+            .map_err(|e| waiting(format!("HTTP body is not XML: {e}")))?;
         if x.serialize() != y.serialize() {
             return Err(waiting("XML body different from the expected one"));
         }
@@ -916,7 +910,7 @@ mod tests {
     #[test]
     fn parallel_timeout_not_transmitted_to_branches() {
         let parent = super::super::Step {
-            name: "groupe".into(),
+            name: "group".into(),
             target: None,
             session: "main".into(),
             action: super::super::Action::Parallel {
@@ -1180,7 +1174,7 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(super::json_contains(&observe, &expected));
         println!(
-            "comparaison 2 097 151 scalaires (~4 Mio JSON par tableau): {:?}",
+            "comparison 2 097 151 scalars (~4 MiB JSON per array): {:?}",
             start.elapsed()
         );
     }

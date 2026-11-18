@@ -51,7 +51,7 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 
 fn error_of<T: std::fmt::Debug>(outcome: Result<T, ConnectionError>) -> ConnectionError {
     match outcome {
-        Ok(v) => panic!("une erreur était attendue, obtenu {v:?}"),
+        Ok(v) => panic!("an error was expected, got {v:?}"),
         Err(e) => e,
     }
 }
@@ -84,14 +84,14 @@ impl Bench {
         let mut config = ConfigSimulator::new_value("sim-wp512t-muet", auth);
         config.config_initial = Some(Arc::new(ok(
             NodeXml::parse(INITIAL_CONFIG),
-            "configuration initiale",
+            "initial configuration",
         )));
         config.behaviors.outages.push(Failure {
             trigger: Trigger::Operation(operation.to_owned()),
             effect: Effect::Silent,
             repetition: Repetition::Always,
         });
-        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
+        let sim = ok(Simulator::start(config).await, "starting the simulator");
         Bench {
             sim,
             user,
@@ -111,7 +111,7 @@ impl Bench {
             NetconfConnector::per_profile(profile.clone())
                 .open(&target, None)
                 .await,
-            "ouverture de la session",
+            "opening the session",
         )
     }
 
@@ -140,7 +140,7 @@ impl Bench {
 // exigence: BRIEF-TEST-6
 #[tokio::test]
 async fn p10_failure_simulator_silent() {
-    let profile = ok(DeviceProfile::from_yaml(PROFILE), "profil inventé");
+    let profile = ok(DeviceProfile::from_yaml(PROFILE), "invented profile");
     assert_eq!(profile.timeouts.response, Duration::from_secs(1));
     assert!(matches!(
         profile.effective_write_strategy(),
@@ -148,7 +148,7 @@ async fn p10_failure_simulator_silent() {
     ));
     let bench = Bench::silent_on("edit-config").await;
     let mut session = bench.open(&profile).await;
-    ok(session.acquire_lock(IdDatastore::Candidate).await, "verrou");
+    ok(session.acquire_lock(IdDatastore::Candidate).await, "lock");
 
     let start = Instant::now();
     let e = error_of(
@@ -172,12 +172,9 @@ async fn p10_failure_simulator_silent() {
     );
     assert!(
         duration >= Duration::from_millis(900),
-        "trop tôt : {duration:?}"
+        "too early: {duration:?}"
     );
-    assert!(
-        duration < Duration::from_secs(6),
-        "trop tard : {duration:?}"
-    );
+    assert!(duration < Duration::from_secs(6), "too late: {duration:?}");
     // Write with uncertain effect; the session is abandoned, nothing else is sent.
     assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
     assert!(!session.is_usable());
@@ -192,10 +189,10 @@ async fn p10_failure_simulator_silent() {
 // exigence: BRIEF-TEST-6
 #[tokio::test]
 async fn p10b_failure_simulator_silent_at_commit() {
-    let profile = ok(DeviceProfile::from_yaml(PROFILE), "profil inventé");
+    let profile = ok(DeviceProfile::from_yaml(PROFILE), "invented profile");
     let bench = Bench::silent_on("commit").await;
     let mut session = bench.open(&profile).await;
-    ok(session.acquire_lock(IdDatastore::Candidate).await, "verrou");
+    ok(session.acquire_lock(IdDatastore::Candidate).await, "lock");
     ok(
         session
             .edit(
@@ -204,7 +201,7 @@ async fn p10b_failure_simulator_silent_at_commit() {
                 &OptionsEdition::default(),
             )
             .await,
-        "édition",
+        "edit",
     );
     let e = error_of(session.validate_candidate().await);
     assert!(

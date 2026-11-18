@@ -87,7 +87,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
         let mut value = |name: &str| {
             iter.next()
                 .cloned()
-                .ok_or_else(|| format!("{name} attend une valeur"))
+                .ok_or_else(|| format!("{name} expects a value"))
         };
         match option.as_str() {
             "--listen" => {
@@ -119,9 +119,9 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
                 let text = value("--port-base")?;
                 a.port_base = text
                     .parse()
-                    .map_err(|_| format!("port de base invalide : {text}"))?;
+                    .map_err(|_| format!("invalid base port : {text}"))?;
             }
-            other => return Err(format!("option inconnue : {other}")),
+            other => return Err(format!("unknown option : {other}")),
         }
     }
     Ok(a)
@@ -133,7 +133,7 @@ fn versions_base(text: &str) -> Result<Vec<VersionBase>, String> {
         let version = match chunk.trim() {
             "1.0" => VersionBase::V1_0,
             "1.1" => VersionBase::V1_1,
-            other => return Err(format!("version de base inconnue : {other}")),
+            other => return Err(format!("unknown base version : {other}")),
         };
         if !versions.contains(&version) {
             versions.push(version);
@@ -144,7 +144,7 @@ fn versions_base(text: &str) -> Result<Vec<VersionBase>, String> {
 
 fn read(path: &Path) -> Result<String, Failure> {
     std::fs::read_to_string(path)
-        .map_err(|e| Failure::Usage(format!("lecture de {} impossible : {e}", path.display())))
+        .map_err(|e| Failure::Usage(format!("cannot read {} : {e}", path.display())))
 }
 
 fn lire_module(path: &Path) -> Result<ModuleYang, Failure> {
@@ -471,7 +471,7 @@ mod tests {
             "module demo { namespace \"urn:example:demo\"; prefix d; revision 2026-11-16; }",
         )
         .expect("temporary module written");
-        let module = lire_module(&path).expect("module valide lu");
+        let module = lire_module(&path).expect("valid module read");
         assert_eq!(module.name, "demo");
         assert_eq!(module.namespace_names, "urn:example:demo");
         assert_eq!(module.revision, "2026-11-16");
@@ -484,7 +484,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("nos-sim-absent-{}.yang", std::process::id()));
         let error = lire_module(&path).expect_err("missing file refused");
         let Failure::Usage(message) = error else {
-            panic!("erreur d'usage attendue")
+            panic!("usage error expected")
         };
         assert!(message.contains(&path.display().to_string()));
     }
@@ -497,7 +497,7 @@ mod tests {
             .expect("temporary module written");
         let error = lire_module(&path).expect_err("missing revision refused");
         let Failure::Usage(message) = error else {
-            panic!("erreur d'usage attendue")
+            panic!("usage error expected")
         };
         assert!(message.contains("revision"));
         assert!(message.contains(&path.display().to_string()));
@@ -515,7 +515,7 @@ mod tests {
             std::fs::write(&path, source).expect("temporary module written");
             let error = lire_module(&path).expect_err("mandatory declaration refused");
             let Failure::Usage(message) = error else {
-                panic!("erreur d'usage attendue")
+                panic!("usage error expected")
             };
             assert!(message.contains(&path.display().to_string()));
             assert!(message.contains(if source.starts_with("namespace") {

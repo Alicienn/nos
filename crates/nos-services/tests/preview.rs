@@ -216,7 +216,7 @@ fn write(
     point: Option<&PlanTransaction>,
     f: PreviewFormat,
 ) -> String {
-    ok(make_preview(plan, point, f, options), "previsualiser")
+    ok(make_preview(plan, point, f, options), "preview")
 }
 
 /// `edit-config` message as the device simulator receives it: the plan payload is the
@@ -557,7 +557,7 @@ fn dryrun_format_xml() {
         assert_eq!(
             ok(
                 encoder_edition_xml(&reread_entry, &EncodingOptions::default()),
-                "encoding relu"
+                "encoding read back"
             ),
             ok(
                 encoder_edition_xml(&expected_value, &EncodingOptions::default()),
@@ -601,13 +601,13 @@ fn dry_run_with_metadata() {
     for name in ["v1", "v2"] {
         let _net = ok(
             memory.record(&instance(name), &mut configs, &effects(name)),
-            "enregistrer",
+            "save",
         );
     }
     let after = configs
         .get("r1")
         .cloned()
-        .unwrap_or_else(|| panic!("r1 disparu"));
+        .unwrap_or_else(|| panic!("r1 missing"));
     let devs: Vec<Device<'_>> = vec![("r1", &base, &after)];
     let plan = plan_service(&devs, vec![create("v1"), create("v2")], Vec::new(), memory);
 
@@ -717,15 +717,15 @@ fn dry_run_plan_empty() {
     let before_v2 = configs
         .get("r1")
         .cloned()
-        .unwrap_or_else(|| panic!("r1 disparu"));
+        .unwrap_or_else(|| panic!("r1 missing"));
     let _second = ok(
         memory.record(&instance("v2"), &mut configs, &effects),
-        "instance identique",
+        "identical instance",
     );
     let after_v2 = configs
         .get("r1")
         .cloned()
-        .unwrap_or_else(|| panic!("r1 disparu"));
+        .unwrap_or_else(|| panic!("r1 missing"));
     let devs_identical: Vec<Device<'_>> = vec![("r1", &before_v2, &after_v2)];
     let plan = plan_service(&devs_identical, vec![create("v2")], Vec::new(), memory);
     assert!(plan.is_empty() && plan.memory_modified());
@@ -860,7 +860,7 @@ fn dry_run_devices_sorted() {
         assert_eq!(
             text,
             write(&options, &plan, Some(&point_disorder), format),
-            "deux appels identiques ({format})"
+            "two identical calls ({format})"
         );
     }
     let native = write(
@@ -881,7 +881,7 @@ fn formats_from_text() {
     assert_eq!("natif".parse::<PreviewFormat>(), Ok(PreviewFormat::Native));
     assert_eq!("xml".parse::<PreviewFormat>(), Ok(PreviewFormat::Xml));
     assert_eq!("diff".parse::<PreviewFormat>(), Ok(PreviewFormat::Diff));
-    for refused in ["NATIF", "autre", ""] {
+    for refused in ["NATIF", "other", ""] {
         let error = match refused.parse::<PreviewFormat>() {
             Ok(f) => panic!("“{refused}” must not be accepted, got {f}"),
             Err(e) => e,
@@ -953,7 +953,7 @@ proptest! {
         prop_assert_eq!(received_list.len(), c.len());
 
         let options = PreviewOptions::default();
-        let native = ok(make_preview(&plan, Some(&point), PreviewFormat::Native, &options), "natif");
+        let native = ok(make_preview(&plan, Some(&point), PreviewFormat::Native, &options), "native");
         let attendu_natif = expected_native(&received_list);
         prop_assert_eq!(native.as_bytes(), attendu_natif.as_slice());
         let lines = ok(make_preview(&plan, Some(&point), PreviewFormat::Diff, &options), "diff");

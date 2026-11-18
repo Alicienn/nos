@@ -161,7 +161,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                     let a = a.map_err(|_| {
                         protocol(
                             ErrorLabel::MalformedMessage,
-                            "attribut XML invalide",
+                            "invalid XML attribute",
                             None,
                             vec![],
                         )
@@ -172,7 +172,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                         .map_err(|_| {
                             protocol(
                                 ErrorLabel::MalformedMessage,
-                                "attribut XML invalide",
+                                "invalid XML attribute",
                                 None,
                                 vec![],
                             )
@@ -328,7 +328,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                 let Some(n) = stack.pop() else {
                     return Err(protocol(
                         ErrorLabel::MalformedMessage,
-                        "fermeture XML inattendue",
+                        "unexpected XML closing",
                         None,
                         vec![],
                     ));
@@ -355,7 +355,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
     if !stack.is_empty() {
         return Err(protocol(
             ErrorLabel::MalformedMessage,
-            "document XML incomplet",
+            "incomplete XML document",
             None,
             vec![],
         ));
@@ -363,7 +363,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
     let n = root.ok_or_else(|| {
         protocol(
             ErrorLabel::MalformedMessage,
-            "document XML vide",
+            "empty XML document",
             None,
             vec![],
         )
@@ -1695,13 +1695,13 @@ fn parse_ds(s: Option<&str>) -> Result<Datastore, NorthError> {
         Some("candidate") => Ok(Datastore::Candidate),
         Some("startup") | Some("url") => Err(protocol(
             ErrorLabel::InvalidValue,
-            "datastore NETCONF non pris en charge",
+            "NETCONF datastore not supported",
             None,
             vec![],
         )),
         _ => Err(protocol(
             ErrorLabel::BadElement,
-            "datastore NETCONF invalide",
+            "invalid NETCONF datastore",
             None,
             vec![],
         )),
@@ -1730,7 +1730,7 @@ fn parse_defaults(s: Option<&str>) -> Result<Option<NetconfDefaultMode>, NorthEr
         Some("report-all-tagged") => Ok(Some(NetconfDefaultMode::ReportAllTagged)),
         Some(_) => Err(protocol(
             ErrorLabel::InvalidValue,
-            "mode with-defaults invalide",
+            "invalid with-defaults mode",
             None,
             vec![],
         )),
@@ -1815,7 +1815,7 @@ fn parse_datastore(n: &NodeXml, name: &str, message_size: usize) -> Result<Store
     } else if w.name == "source" && w.attrs.iter().any(|(k, _)| k == "url") {
         Err(protocol(
             ErrorLabel::OperationNotSupported,
-            "source url non prise en charge",
+            "url source not supported",
             None,
             vec![],
         ))
@@ -2064,7 +2064,7 @@ impl OperationsNetconf {
                     let expression = Expression::parse(expression, &prefixes).map_err(|_| {
                         protocol(
                             ErrorLabel::InvalidValue,
-                            "expression XPath invalide",
+                            "invalid XPath expression",
                             None,
                             vec![],
                         )
@@ -2187,7 +2187,7 @@ impl OperationsNetconf {
                 {
                     return Err(protocol(
                         ErrorLabel::InvalidValue,
-                        "default-operation invalide",
+                        "invalid default-operation",
                         None,
                         vec![],
                     ));
@@ -2207,7 +2207,7 @@ impl OperationsNetconf {
                 {
                     return Err(protocol(
                         ErrorLabel::InvalidValue,
-                        "test-option invalide",
+                        "invalid test-option",
                         None,
                         vec![],
                     ));
@@ -2649,7 +2649,7 @@ impl OperationsNetconf {
         let Some(rpc) = parsed else {
             return Err(protocol(
                 ErrorLabel::OperationNotSupported,
-                "RPC YANG non prise en charge",
+                "YANG RPC not supported",
                 None,
                 vec![],
             ));
@@ -2872,7 +2872,7 @@ mod tests {
             let start = std::time::Instant::now();
             let response = ops.process_rpc(rpc.as_bytes(), &session).await;
             println!(
-                "traiter_rpc {count} nœuds sous URI ietf-interfaces: {:?}",
+                "traiter_rpc {count} nodes under URI ietf-interfaces: {:?}",
                 start.elapsed()
             );
             let text = String::from_utf8_lossy(&response.xml);
@@ -3063,7 +3063,7 @@ mod tests {
         let response = ops.process_rpc(rpc, &session).await;
         let text = String::from_utf8_lossy(&response.xml);
         assert!(text.contains("<ok"), "RPC reply: {text}");
-        let received_items = received_modifications.lock().expect("verrou test");
+        let received_items = received_modifications.lock().expect("test lock");
         assert_eq!(
             received_items.len(),
             1,
@@ -3277,7 +3277,7 @@ mod tests {
         let response = ops.process_rpc(rpc_redeclare, &session).await;
         let text = String::from_utf8_lossy(&response.xml);
         assert!(text.contains("<ok"), "prefix redeclared in RPC: {text}");
-        let received_items = received_modifications.lock().expect("verrou test");
+        let received_items = received_modifications.lock().expect("test lock");
         assert_eq!(
             received_items.as_slice(),
             ["identity-base:ethernet", "identity-base:ethernet"]
@@ -3327,7 +3327,7 @@ mod tests {
 
     fn unused_error() -> NorthError {
         NorthError::Usage {
-            message: "appel inattendu du cœur de test".to_owned(),
+            message: "unexpected call to test core".to_owned(),
         }
     }
 
@@ -4110,7 +4110,7 @@ mod tests {
     fn translates_protocol_error_to_rpc_error() {
         let error = protocol(
             ErrorLabel::InvalidValue,
-            "valeur invalide",
+            "invalid value",
             Some("bad-value".into()),
             vec![],
         );
@@ -4155,7 +4155,7 @@ mod tests {
             ..
         } = request.operation
         else {
-            panic!("get-config avec filtre attendu");
+            panic!("get-config with filter expected");
         };
         assert!(filter.contains("<b"));
         assert!(filter.contains("<c"));
@@ -4165,7 +4165,7 @@ mod tests {
     #[test]
     fn rpc_parameters_separated_and_spaces_ignored() {
         let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="p"><edit-config><target><running/></target><test-option> set </test-option><error-option> rollback-on-error </error-option><config><a/></config></edit-config></rpc>"#;
-        let request = parse_rpc(rpc).expect("options NETCONF valides");
+        let request = parse_rpc(rpc).expect("valid NETCONF options");
         assert!(matches!(
             request.operation,
             OperationNetconf::EditConfig {

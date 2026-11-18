@@ -107,7 +107,7 @@ fn command_alarm_ack() {
     let denial = CommandsJ7::execute(
         CommandJ7::AlarmAcknowledge {
             key: "alarme-bleu-204".to_owned(),
-            reason: "raison de test".to_owned(),
+            reason: "test reason".to_owned(),
         },
         &forbidden_context,
     );

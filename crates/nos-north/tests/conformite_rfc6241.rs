@@ -289,12 +289,12 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("path {text}: {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
+            .unwrap_or_else(|e| panic!("set {path} = {value}: {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
@@ -733,7 +733,7 @@ mod tests {
             plans.push((
                 None,
                 compute(
-                    &device_id("serveur"),
+                    &device_id("server"),
                     &state.running.server,
                     &desired.server,
                     version,
@@ -1055,7 +1055,7 @@ mod tests {
 
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls.push(format!("valider {}", datastore.name()));
+            state.calls.push(format!("validate {}", datastore.name()));
             let outcome = match datastore {
                 Datastore::Running => validate_set(&state.running),
                 Datastore::Candidate => validate_set(&state.candidate),
@@ -1240,7 +1240,7 @@ mod tests {
                 protocol(
                     ErrorType::Application,
                     ErrorLabel::InvalidValue,
-                    "module non servi",
+                    "module not served",
                     None,
                     Vec::new(),
                 )
@@ -1526,12 +1526,12 @@ mod tests {
             } else if remains.starts_with("</") {
                 let end = remains.find('>').ok_or("closing tag not terminated")?;
                 let name = remains[2..end].trim();
-                let expected = qualified_list.pop().ok_or("fermeture orpheline")?;
+                let expected = qualified_list.pop().ok_or("orphan closing tag")?;
                 if expected != name {
                     return Err(format!("closing tag {name} for {expected}"));
                 }
                 scopes.pop();
-                let node = stack.pop().ok_or("fermeture orpheline")?;
+                let node = stack.pop().ok_or("orphan closing tag")?;
                 match stack.last_mut() {
                     Some(parent) => parent.children.push(node),
                     None => root = Some(node),
@@ -1849,7 +1849,7 @@ mod tests {
             );
             config.algorithms = SshAlgorithms::by_default()
                 .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
-                .unwrap_or_else(|e| panic!("algorithmes : {e:?}"));
+                .unwrap_or_else(|e| panic!("algorithms: {e:?}"));
             let processing: Arc<dyn RpcProcessing> =
                 Arc::clone(&bench.ops) as Arc<dyn RpcProcessing>;
             let server = start_ssh_server(
@@ -1963,7 +1963,7 @@ mod tests {
         .await
         {
             Err(_) => Err("authentication timeout".to_owned()),
-            Ok(Err(e)) => Err(format!("authentification : {e}")),
+            Ok(Err(e)) => Err(format!("authentication: {e}")),
             Ok(Ok(r)) if r.success() => Ok(handle),
             Ok(Ok(_)) => Err("authentication refused".to_owned()),
         }
@@ -1983,7 +1983,7 @@ mod tests {
             let channel = handle
                 .channel_open_session()
                 .await
-                .map_err(|e| format!("canal : {e}"))?;
+                .map_err(|e| format!("channel: {e}"))?;
             channel
                 .request_subsystem(true, "netconf")
                 .await
@@ -2205,7 +2205,7 @@ mod tests {
 
     fn value_json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
+            .unwrap_or_else(|e| panic!("invalid JSON body ({e}): {}", text(r)))
     }
 
     /// The member of `v` named `name`, with or without module prefix.
@@ -2303,7 +2303,7 @@ mod tests {
         let b = bench.session(102, "bob");
         wait_ok(
             &bench
-                .rpc(&a, &edit_top("candidate", "", "<nom>essai</nom>"))
+                .rpc(&a, &edit_top("candidate", "", "<nom>trial</nom>"))
                 .await,
         );
         wait_ok(
@@ -2324,7 +2324,7 @@ mod tests {
         assert!(bench.core.confirmation_pending());
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("essai")
+            Some("trial")
         );
         // The right persist-id, from another session: rolled back.
         wait_ok(
@@ -2346,7 +2346,7 @@ mod tests {
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
         let mut b = ssh.connect("bob").await;
-        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>essai</nom>")).await);
+        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>trial</nom>")).await);
         wait_ok(
             &rpc_ssh(
                 &mut a,
@@ -2359,7 +2359,7 @@ mod tests {
         wait_one_error(&r);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("essai")
+            Some("trial")
         );
         // The same session rolls back: restore.
         wait_ok(&rpc_ssh(&mut a, "<cancel-commit/>").await);
@@ -2376,7 +2376,7 @@ mod tests {
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
         let mut b = ssh.connect("bob").await;
-        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>essai</nom>")).await);
+        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>trial</nom>")).await);
         wait_ok(
             &rpc_ssh(
                 &mut a,
@@ -2398,7 +2398,7 @@ mod tests {
         ssh.bench.core.advance(1000);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("essai")
+            Some("trial")
         );
         ssh.stop().await;
         r
@@ -2408,7 +2408,7 @@ mod tests {
         // Without persist: server shutdown closes the sessions, the unconfirmed commit is rolled back.
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
-        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>essai</nom>")).await);
+        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>trial</nom>")).await);
         wait_ok(
             &rpc_ssh(
                 &mut a,
@@ -2418,7 +2418,7 @@ mod tests {
         );
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("essai")
+            Some("trial")
         );
         let core = Arc::clone(&ssh.bench.core);
         let folder = ssh.folder.clone();
@@ -2463,7 +2463,7 @@ mod tests {
         let a = bench.session(101, "alice");
         wait_ok(
             &bench
-                .rpc(&a, &edit_top("candidate", "", "<nom>essai</nom>"))
+                .rpc(&a, &edit_top("candidate", "", "<nom>trial</nom>"))
                 .await,
         );
         wait_ok(
@@ -2480,7 +2480,7 @@ mod tests {
         wait_ok(&r);
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("essai")
+            Some("trial")
         );
         assert_eq!(bench.core.mtu_device("sim1").as_deref(), Some("9000"));
         let applied_list = bench.core.applied_list();
@@ -2492,7 +2492,7 @@ mod tests {
         bench.core.advance(1);
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("essai")
+            Some("trial")
         );
         assert!(bench.core.confirmation_pending());
         // Three seconds in all: the deadline has passed, everything returns to the previous state.
@@ -2511,7 +2511,7 @@ mod tests {
         let ssh = SshBench::start().await;
         let mut a = ssh.connect("alice").await;
         let mut b = ssh.connect("bob").await;
-        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>essai</nom>")).await);
+        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>trial</nom>")).await);
         wait_ok(
             &rpc_ssh(
                 &mut a,
@@ -2530,7 +2530,7 @@ mod tests {
         ssh.bench.core.advance(1000);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("essai")
+            Some("trial")
         );
         assert_eq!(ssh.bench.core.returns(), 0);
         ssh.stop().await;
@@ -2541,7 +2541,7 @@ mod tests {
         let ssh = SshBench::start().await;
         // Without persist: closing the session restores the config.
         let mut a = ssh.connect("alice").await;
-        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>essai</nom>")).await);
+        wait_ok(&rpc_ssh(&mut a, &edit_top("candidate", "", "<nom>trial</nom>")).await);
         wait_ok(
             &rpc_ssh(
                 &mut a,
@@ -2551,7 +2551,7 @@ mod tests {
         );
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("essai")
+            Some("trial")
         );
         let r = a.close_session().await;
         assert!(r.is_ok(), "{r:?}");
@@ -2605,7 +2605,7 @@ mod tests {
         bench.core.refuse_device("sim2");
         wait_ok(
             &bench
-                .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
+                .rpc(&a, &edit_top("candidate", "", "<nom>draft</nom>"))
                 .await,
         );
         wait_ok(
@@ -2634,7 +2634,7 @@ mod tests {
         let a = bench.session(101, "alice");
         wait_ok(
             &bench
-                .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
+                .rpc(&a, &edit_top("candidate", "", "<nom>draft</nom>"))
                 .await,
         );
         wait_ok(
@@ -2649,7 +2649,7 @@ mod tests {
         wait_ok(&bench.rpc(&a, "<commit/>").await);
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("cand")
+            Some("draft")
         );
         assert_eq!(bench.core.mtu_device("sim1").as_deref(), Some("9000"));
         let applied_list = bench.core.applied_list();
@@ -2664,7 +2664,7 @@ mod tests {
             .await;
         assert_eq!(
             top_of(&r).text_of("nom").as_deref(),
-            Some("cand"),
+            Some("draft"),
             "{}",
             r.raw
         );
@@ -2678,7 +2678,7 @@ mod tests {
             let b = bench.session(102, "bob");
             wait_ok(
                 &bench
-                    .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
+                    .rpc(&a, &edit_top("candidate", "", "<nom>draft</nom>"))
                     .await,
             );
             // B cannot lock a modified candidate: we lock running, or have B
@@ -2701,7 +2701,7 @@ mod tests {
         let b = bench.session(102, "bob");
         wait_ok(
             &bench
-                .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
+                .rpc(&a, &edit_top("candidate", "", "<nom>draft</nom>"))
                 .await,
         );
         wait_ok(&bench.rpc(&b, &lock("running")).await);
@@ -2996,7 +2996,7 @@ mod tests {
         let mut a = ssh.connect("alice").await;
         let mut b = ssh.connect("bob").await;
         let id_b = b.id_session();
-        wait_ok(&rpc_ssh(&mut b, &edit_top("candidate", "", "<nom>essai</nom>")).await);
+        wait_ok(&rpc_ssh(&mut b, &edit_top("candidate", "", "<nom>trial</nom>")).await);
         let r = rpc_ssh(
             &mut b,
             "<commit><confirmed/><confirm-timeout>600</confirm-timeout></commit>",
@@ -3005,7 +3005,7 @@ mod tests {
         wait_ok(&r);
         assert_eq!(
             ssh.bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("essai")
+            Some("trial")
         );
         wait_ok(
             &rpc_ssh(
@@ -3085,7 +3085,7 @@ mod tests {
         // A modifies candidate: B's lock is refused.
         wait_ok(
             &bench
-                .rpc(&a, &edit_top("candidate", "", "<nom>cand</nom>"))
+                .rpc(&a, &edit_top("candidate", "", "<nom>draft</nom>"))
                 .await,
         );
         let r = bench.rpc(&b, &lock("candidate")).await;
@@ -3196,7 +3196,7 @@ mod tests {
         assert_eq!(
             top.children_names(),
             vec!["item"],
-            "un seul sous-arbre : {}",
+            "only one subtree: {}",
             r.raw
         );
         let items = top.named_children("item");
@@ -3704,7 +3704,7 @@ mod tests {
     /// A write made in an SSH session is signed with the SSH name of the session.
     async fn authors_commits(ssh: &SshBench) -> Vec<String> {
         let identity = Identity::new_value(
-            "controle",
+            "control",
             Method::Password,
             test_address(),
             Listener::Netconf,
@@ -3713,7 +3713,7 @@ mod tests {
             .core
             .history_log(&identity, 10)
             .await
-            .unwrap_or_else(|e| panic!("historique : {e:?}"))
+            .unwrap_or_else(|e| panic!("history: {e:?}"))
             .into_iter()
             .rev()
             .map(|c| c.author)
@@ -4078,7 +4078,7 @@ mod tests {
         for c in &capabilities {
             assert!(
                 c.starts_with("urn:ietf:params:") || c.starts_with("urn:nos:params:"),
-                "forme courte : {c}"
+                "short form: {c}"
             );
         }
         assert!(
@@ -4232,7 +4232,7 @@ mod tests {
     async fn rfc6241_9_must_1() {
         let ssh = SshBench::start().await;
         // Authentication available: no session without it...
-        assert!(open_ssh(ssh.port(), "alice", "faux").await.is_err());
+        assert!(open_ssh(ssh.port(), "alice", "wrong").await.is_err());
         // ... and confidentiality: SSH, with authenticated ciphers only.
         for c in SshAlgorithms::by_default().encryption() {
             assert!(c.contains("gcm") || c.contains("poly1305"), "{c}");

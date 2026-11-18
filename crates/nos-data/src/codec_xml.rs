@@ -2258,7 +2258,7 @@ fn parse_xml_flow<'s>(
 /// ```no_run
 /// use nos_data::codec_xml::{decoder_xml, DecodingOptions};
 /// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_data::errors::DataError> {
-/// let xml = br#"<reseau xmlns="urn:example:example-network"><description>coeur</description></reseau>"#;
+/// let xml = br#"<reseau xmlns="urn:example:example-network"><description>core</description></reseau>"#;
 /// let tree = decoder_xml(ctx, xml, &DecodingOptions::default())?;
 /// assert_eq!(tree.size(), 2);
 /// # Ok(()) }
@@ -3214,7 +3214,7 @@ mod tests {
         .unwrap();
         match k2 {
             Predicate::Keys(keys) => assert_eq!(keys[0].1, "l'un"),
-            _ => panic!("Cles expected"),
+            _ => panic!("Keys expected"),
         }
 
         let k3 = parse_yang_key(
@@ -3227,7 +3227,7 @@ mod tests {
         .unwrap();
         match k3 {
             Predicate::Keys(keys) => assert_eq!(keys[0].0, "nom"),
-            _ => panic!("Cles expected"),
+            _ => panic!("Keys expected"),
         }
 
         // Invalid key: missing separator
@@ -3429,7 +3429,7 @@ mod tests {
         .unwrap();
         assert!(xml_data.contains("</data>"));
 
-        // Positions Dernier, Avant and Apres with Predicat::Valeur
+        // Positions Last, Before and After with Predicate::DataValue
         let child_tag2 = DataPath::root().join(Step::new_value(
             Some("test-ed"),
             "tags",
@@ -3450,7 +3450,7 @@ mod tests {
                 },
                 NodeEdition {
                     path: child_tag2.clone(),
-                    value: Some(DataValue::Chain("avant".to_owned())),
+                    value: Some(DataValue::Chain("before".to_owned())),
                     operation: None,
                     insertion: Some(Insertion {
                         position: Position::Before(Predicate::DataValue("ref_val".to_owned())),
@@ -3459,7 +3459,7 @@ mod tests {
                 },
                 NodeEdition {
                     path: child_tag2,
-                    value: Some(DataValue::Chain("apres".to_owned())),
+                    value: Some(DataValue::Chain("after".to_owned())),
                     operation: None,
                     insertion: Some(Insertion {
                         position: Position::After(Predicate::DataValue("ref_val".to_owned())),

@@ -256,11 +256,9 @@ async fn serve_schema(
     .await
     {
         Ok(Ok(source)) => text_response(200, "application/yang", source, head),
-        Ok(Err(_)) | Err(_) => error_for(
-            request,
-            ErrorLabel::InvalidValue,
-            "source YANG indisponible",
-        ),
+        Ok(Err(_)) | Err(_) => {
+            error_for(request, ErrorLabel::InvalidValue, "YANG source unavailable")
+        }
     }
 }
 
@@ -507,7 +505,7 @@ mod tests {
 
     fn failure<T: Send + 'static>() -> FutureCore<'static, T> {
         Box::pin(std::future::ready(Err(NorthError::Usage {
-            message: "appel inattendu".into(),
+            message: "unexpected call".into(),
         })))
     }
 
@@ -690,7 +688,7 @@ mod tests {
             Listener::Restconf,
         );
         let target = NorthboundTarget::Server(nos_data::path::DataPath::root());
-        let device = DeviceId::new("sim1").expect("identifiant valide");
+        let device = DeviceId::new("sim1").expect("valid identifier");
         assert!(core.schema_device(&device).await.is_err());
         assert!(core.list_devices().await.is_err());
         assert!(
@@ -822,7 +820,7 @@ mod tests {
                 "module ex { namespace \"urn:ex\"; prefix ex; feature option; }",
                 nos_yang::context::FormatSource::Yang,
             )
-            .expect("module YANG valide")
+            .expect("valid YANG module")
             .activate_features("ex", &["option"])
             .compile()
             .expect("declared feature");

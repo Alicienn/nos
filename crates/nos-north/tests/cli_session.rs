@@ -20,7 +20,7 @@
 //!
 //! Deviations between the WP419T spec (NSO forms) and the WP402 contract
 //! (see report `wp419t.md`): the prompt is checked by its form (final `#`, `(config`
-//! in configuration), not by `nos#` nor `admin@hôte#`; `commit confirmed <n>` is read in SECONDS
+//! in configuration), not by `nos#` nor `admin@host#`; `commit confirmed <n>` is read in SECONDS
 //! (contract: `confirmed [<seconds>]`); `candidate` is shared: a conflict is a direct write to `running`
 //! during the working copy (`candidate-expired`), not two private copies; the integer
 //! range lists use `slot` (integer key) and not `item` (text key).
@@ -122,7 +122,7 @@ module ex-cli {
     fn path(text: &str) -> DataPath {
         match DataPath::parse(text) {
             Ok(c) => c,
-            Err(e) => panic!("test path invalide {text}: {e}"),
+            Err(e) => panic!("invalid test path {text}: {e}"),
         }
     }
 
@@ -1179,7 +1179,7 @@ module ex-cli {
         let config = Arc::new(client::Config::default());
         let mut handle = match client::connect(config, address, ClientSsh).await {
             Ok(h) => h,
-            Err(e) => panic!("connexion SSH impossible: {e}"),
+            Err(e) => panic!("cannot open SSH connection: {e}"),
         };
         let accepted = match handle
             .authenticate_password(user.to_owned(), password.to_owned())
@@ -1394,7 +1394,7 @@ module ex-cli {
         // Disconnect without `exit`: the client closes the connection.
         drop(channel);
         let _ = handle
-            .disconnect(russh::Disconnect::ByApplication, "coupure", "fr")
+            .disconnect(russh::Disconnect::ByApplication, "test disconnect", "fr")
             .await;
         drop(handle);
         let registry = s.bench.ctx.sessions.clone();
@@ -1730,7 +1730,7 @@ module ex-cli {
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R2"));
         assert_eq!(b.core.sends_count(), 1);
         b.core.advance(91);
-        assert_eq!(b.core.g().auto_returns, 1, "retour automatique fait");
+        assert_eq!(b.core.g().auto_returns, 1, "automatic return done");
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R1"));
         assert_eq!(b.core.g().confirmations, 0, "the CLI confirmed nothing");
         // With `commit` before the end: the configuration remains.
@@ -1828,7 +1828,7 @@ module ex-cli {
         for _ in 0..6 {
             match s.bench.ctx.sessions.open(&identity_netconf, Timestamp(0)) {
                 Ok(o) => retained.push(o),
-                Err(e) => panic!("session d'attente impossible: {e}"),
+                Err(e) => panic!("cannot open waiting session: {e}"),
             }
         }
         let Some(holder) = retained.last().map(|o| o.info.id) else {
@@ -1871,12 +1871,12 @@ module ex-cli {
             Some("1500"),
             "copy duplicates the content"
         );
-        assert!(keys(&c, "item").contains(&"a".to_owned()), "copy garde a");
+        assert!(keys(&c, "item").contains(&"a".to_owned()), "copy keeps a");
         t.line("rename ex top item b d").await;
         let c = b.core.candidate();
         assert!(
             !keys(&c, "item").contains(&"b".to_owned()),
-            "rename retire b"
+            "rename removes b"
         );
         assert_eq!(
             read(&c, "/ex-cli:ex/top/item[id='d']/mtu").as_deref(),
@@ -1954,7 +1954,7 @@ module ex-cli {
         // `revert` followed by a path: only the changes under this path are reverted.
         t.line("revert ex top item a").await;
         let c = b.core.candidate();
-        assert_eq!(read(&c, mtu_a).as_deref(), Some("1500"), "mtu revenu");
+        assert_eq!(read(&c, mtu_a).as_deref(), Some("1500"), "mtu restored");
         assert!(read(&c, descr_a).is_none(), "descr removed");
         assert_eq!(read(&c, NAME).as_deref(), Some("R2"), "the rest is kept");
         assert!(t.in_configuration());
@@ -2143,13 +2143,10 @@ module ex-cli {
             panic!("no XML in the output: {xml:?}");
         };
         assert!(xml_well_formed(&xml), "malformed XML: {xml:?}");
-        assert!(
-            xml.contains("urn:nos:test:ex-cli"),
-            "espace de noms: {xml:?}"
-        );
+        assert!(xml.contains("urn:nos:test:ex-cli"), "namespace: {xml:?}");
         assert!(
             xml.contains("<name") && xml.contains("R1"),
-            "feuille name: {xml:?}"
+            "leaf name: {xml:?}"
         );
         assert!(xml.contains("1500"));
         let json = t.command("show running-config ex top | display json").await;
@@ -2158,7 +2155,7 @@ module ex-cli {
         };
         let v: serde_json::Value = match serde_json::from_str(&json) {
             Ok(v) => v,
-            Err(e) => panic!("JSON invalide ({e}): {json:?}"),
+            Err(e) => panic!("invalid JSON ({e}): {json:?}"),
         };
         // RFC 7951: the top-level node is qualified by the module name.
         assert!(
@@ -2169,7 +2166,7 @@ module ex-cli {
         assert_eq!(
             find_it(&v, "mtu"),
             Some(&serde_json::json!(1500)),
-            "uint16 en nombre"
+            "uint16 as number"
         );
     }
 
@@ -2267,7 +2264,7 @@ module ex-cli {
         let complete = t.command("show full-configuration").await;
         let service = t.command("show configuration running").await;
         // The changes in progress: the new value, not the rest.
-        assert!(changes.contains("R2"), "changements: {changes:?}");
+        assert!(changes.contains("R2"), "changes: {changes:?}");
         assert!(!changes.contains("1500"), "only the changes: {changes:?}");
         // The complete configuration with the local changes.
         assert!(
@@ -2299,7 +2296,7 @@ module ex-cli {
         let s = t.command("show cli").await.to_lowercase();
         assert!(s.contains("132"), "screen width: {s:?}");
         assert!(s.contains("43"), "screen length: {s:?}");
-        assert!(s.contains("histor"), "historique: {s:?}");
+        assert!(s.contains("histor"), "history: {s:?}");
         assert!(
             s.contains("idle")
                 || s.contains("inactiv")
@@ -2329,7 +2326,7 @@ module ex-cli {
         t.send(&[0x01]).await;
         t.send(b"con").await;
         t.send(b"\r").await;
-        assert!(t.in_configuration(), "Ctrl-A puis saisie: configure");
+        assert!(t.in_configuration(), "Ctrl-A then typing: configure");
         t.line("exit").await;
         assert!(t.in_operational());
         // Ctrl-E: end of line.
@@ -2452,10 +2449,7 @@ module ex-cli {
         t.line("validate").await;
         // In configuration: only the configuration history is readable.
         let high = t.send(b"\x1b[A").await;
-        assert!(
-            high.contains("validate"),
-            "historique de configuration: {high:?}"
-        );
+        assert!(high.contains("validate"), "configuration history: {high:?}");
         assert!(
             !high.contains("who"),
             "the operational history is not readable here: {high:?}"
@@ -2537,7 +2531,10 @@ module ex-cli {
         let l = read_up_to(&mut c_b, TIMEOUT, |_| false).await;
         assert!(l.closed, "the targeted session must be closed");
         let registry = s.bench.ctx.sessions.clone();
-        assert!(wait(|| registry.count() == 1).await, "bob sort du registre");
+        assert!(
+            wait(|| registry.count() == 1).await,
+            "bob leaves the registry"
+        );
         let core = s.bench.core.clone();
         assert!(
             wait(|| core.lock_of(Datastore::Candidate).is_none()).await,

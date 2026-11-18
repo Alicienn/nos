@@ -602,7 +602,7 @@ struct ListOrder {
 /// Reports (in test profile) a cancellation that could not be done; the cancellation cannot
 /// return an error (the error returned to the caller is the one that caused the abort).
 fn verify_cancel<T: std::fmt::Debug>(r: Result<T, DataError>) {
-    debug_assert!(r.is_ok(), "annulation impossible : {r:?}");
+    debug_assert!(r.is_ok(), "cancellation impossible : {r:?}");
 }
 
 impl OperationInverse {
@@ -1585,7 +1585,7 @@ module t-heritage {
     fn ctx_test() -> Arc<YangContext> {
         let c = ContextBuilder::new()
             .add_module_text(YANG_TEST, FormatSource::Yang)
-            .expect("yang valide")
+            .expect("yang valid")
             .compile()
             .expect("compile");
         Arc::new(c)
@@ -1598,7 +1598,7 @@ module t-heritage {
         let mut tree = DataTree::new(Arc::clone(&c));
         let child_f = DataPath::parse("/t-heritage:c1/c2/c3/feuille").expect("path");
         tree.define_text(&child_f, "initial")
-            .expect("definir initiale");
+            .expect("define initial");
         assert_eq!(tree.size(), 4);
 
         let mut ed = Edition::new_value(Arc::clone(&c));
@@ -1617,8 +1617,8 @@ module t-heritage {
         )
         .expect("add leaf");
 
-        apply_edition(&mut tree, &ed, DefaultOperation::Merge).expect("appliquer");
-        let view_f = tree.obtain(&child_f).expect("feuille presente");
+        apply_edition(&mut tree, &ed, DefaultOperation::Merge).expect("apply");
+        let view_f = tree.obtain(&child_f).expect("leaf present");
         assert_eq!(view_f.value(), Some(&DataValue::Chain("new".to_owned())));
         assert_eq!(tree.size(), 4);
     }
@@ -1744,7 +1744,7 @@ module t-heritage {
         ));
 
         // Create on existing node
-        tree.define_text(&child_f1, "existant").unwrap();
+        tree.define_text(&child_f1, "existing").unwrap();
         let mut ed_create = Edition::new_value(Arc::clone(&c));
         ed_create
             .add(
@@ -1798,7 +1798,7 @@ module t-heritage {
         let err_cont = ed.add(
             &child_root,
             Some(OperationKind::Creation),
-            Some(DataValue::Chain("valeur".to_owned())),
+            Some(DataValue::Chain("value".to_owned())),
             None,
         );
         assert!(matches!(err_cont, Err(DataError::IncompatibleKind { .. })));
@@ -1855,13 +1855,13 @@ module t-heritage {
         let copy_before = tree.clone();
 
         // Edit with:
-        // 1. merge of root/f1 into "modifie"
+        // 1. merge of root/f1 into "modified"
         // 2. delete of a nonexistent rule (fails with DonneesManquantes)
         let mut ed = Edition::new_value(Arc::clone(&c));
         ed.add(
             &child_f1,
             Some(OperationKind::Merge),
-            Some(DataValue::Chain("modifie".to_owned())),
+            Some(DataValue::Chain("modified".to_owned())),
             None,
         )
         .unwrap();
@@ -1898,14 +1898,14 @@ module t-defauts {
     fn ctx_defaults() -> Arc<YangContext> {
         let c = ContextBuilder::new()
             .add_module_text(T_DEFAULTS, FormatSource::Yang)
-            .expect("yang valide")
+            .expect("yang valid")
             .compile()
             .expect("compile");
         Arc::new(c)
     }
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin valide")
+        DataPath::parse(text).expect("valid path")
     }
 
     /// Path and "default" mark of each node, in order (equality `==` ignores the marks).
@@ -2070,7 +2070,7 @@ module t-defauts {
                 &cur_path(&format!("/t-defauts:racine/regle[seq='{i}']")),
                 Position::Last,
             )
-            .expect("placer");
+            .expect("place");
         }
         let copy = tree.clone();
 
@@ -2078,13 +2078,10 @@ module t-defauts {
         let ed = revision_big_list(&c, false);
         let mut ok = tree.clone();
         let t0 = std::time::Instant::now();
-        apply_edition(&mut ok, &ed, DefaultOperation::Merge).expect("appliquer");
+        apply_edition(&mut ok, &ed, DefaultOperation::Merge).expect("apply");
         let duration = t0.elapsed();
         assert_eq!(ok.size(), copy.size() - 2 * 3_000);
-        assert!(
-            duration.as_secs() < 5,
-            "appliquer_edition a pris {duration:?}"
-        );
+        assert!(duration.as_secs() < 5, "apply_edition took {duration:?}");
 
         // Failure at the end: the tree (order included) is returned as it was.
         let ed = revision_big_list(&c, true);

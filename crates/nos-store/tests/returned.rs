@@ -218,7 +218,7 @@ impl Bench {
         self.versions.remove(e);
         self.models.remove(e);
         self.validate(
-            "retrait",
+            "removal",
             vec![DeviceChange::Record {
                 device: id(e),
                 record: None,
@@ -307,7 +307,7 @@ fn three_versions() -> Bench {
             model(&[
                 ("eth0", &[("description", "a2")]),
                 ("eth1", &[("mtu", "1500")]),
-                ("eth2", &[("description", "neuf")]),
+                ("eth2", &[("description", "new")]),
             ]),
         ),
         (
@@ -394,7 +394,7 @@ fn return_prepared_reverts_to_target() {
         );
     }
     // Same result on a snapshot.
-    let view = succeeded(b.store.reading(), "lecture");
+    let view = succeeded(b.store.reading(), "read");
     let p2 = succeeded(
         view.prepare_return(n(1), &everything(), &ctx()),
         "preparer_retour",
@@ -469,7 +469,7 @@ fn return_unknown_target() {
             "{scope:?} : {r:?}"
         );
     }
-    let view = succeeded(b.store.reading(), "lecture");
+    let view = succeeded(b.store.reading(), "read");
     let r = view.prepare_return(n(99), &everything(), &ctx());
     assert!(matches!(r, Err(StorageError::UnknownCommit { .. })));
     assert_eq!(b.last_commit(), Some(n(3)));
@@ -614,7 +614,7 @@ fn return_conflict_same_branch() {
     b.write(&[(
         "r1",
         model(&[
-            ("eth0", &[("description", "autre")]),
+            ("eth0", &[("description", "other")]),
             ("eth1", &[("mtu", "1400")]),
         ]),
     )]);
@@ -679,7 +679,7 @@ fn return_write_elsewhere_then_return_guard() {
     let elsewhere = model(&[
         ("eth0", &[("description", "a3")]),
         ("eth1", &[("mtu", "1400")]),
-        ("eth9", &[("description", "ecrit ailleurs")]),
+        ("eth9", &[("description", "written elsewhere")]),
     ]);
     b.write(&[("r1", elsewhere)]);
     let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "freshness");
@@ -692,7 +692,7 @@ fn return_write_elsewhere_then_return_guard() {
     let expected = model(&[
         ("eth0", &[("description", "a1")]),
         ("eth1", &[("mtu", "1500")]),
-        ("eth9", &[("description", "ecrit ailleurs")]),
+        ("eth9", &[("description", "written elsewhere")]),
     ]);
     assert_eq!(
         b.has_version("r1", v.0),
@@ -730,7 +730,7 @@ fn return_write_other_device_accepted() {
     // exigence: NSO-TXN-CONCURRENCE-02
     let mut b = three_versions();
     let p = b.prepare(1, &devices(&["r1"]));
-    b.write(&[("r2", model(&[("eth0", &[("description", "autre")])]))]);
+    b.write(&[("r2", model(&[("eth0", &[("description", "other")])]))]);
     let targets = succeeded(p.verify_freshness(&b.store, &ctx()), "freshness");
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].device, id("r1"));
@@ -853,7 +853,7 @@ fn return_incompatible_schema() {
         matches!(&r, Err(StorageError::SchemaIncompatible { device, .. }) if *device == id("r1")),
         "{r:?}"
     );
-    let view = succeeded(b.store.reading(), "lecture");
+    let view = succeeded(b.store.reading(), "read");
     let r = view.prepare_return(n(1), &devices(&["r1"]), &ctx());
     assert!(matches!(r, Err(StorageError::SchemaIncompatible { .. })));
     assert_eq!(b.last_commit(), Some(n(2)), "nothing was written");

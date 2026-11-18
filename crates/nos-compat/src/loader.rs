@@ -409,7 +409,7 @@ impl Package {
         let metadata_descriptor = match fs::metadata(&descriptor) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(descriptor_error(&descriptor, None, None, "fichier absent"));
+                return Err(descriptor_error(&descriptor, None, None, "file missing"));
             }
             Err(error) => return Err(io_error(&descriptor, error)),
         };
@@ -423,7 +423,7 @@ impl Package {
         let file = match fs::File::open(&descriptor) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(descriptor_error(&descriptor, None, None, "fichier absent"));
+                return Err(descriptor_error(&descriptor, None, None, "file missing"));
             }
             Err(e) => return Err(io_error(&descriptor, e)),
         };
@@ -435,7 +435,7 @@ impl Package {
                 &descriptor,
                 None,
                 None,
-                "taille supérieure à 1 Mio",
+                "size greater than 1 MiB",
             ));
         }
         let text = std::str::from_utf8(&content).map_err(|e| {
@@ -444,7 +444,7 @@ impl Package {
                 &descriptor,
                 Some(line),
                 Some(column),
-                "texte qui n'est pas UTF-8",
+                "text that is not UTF-8",
             )
         })?;
         let meta = parse_descriptor(text, &descriptor)?;
@@ -915,7 +915,7 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
                     file,
                     Some(line),
                     Some(column),
-                    &format!("XML mal formé : {e}"),
+                    &format!("malformed XML : {e}"),
                 ));
             }
         };
@@ -930,7 +930,7 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
                             file,
                             Some(1),
                             Some(1),
-                            "racine attendue : ncs-package",
+                            "expected root : ncs-package",
                         ));
                     }
                     root_name = Some(name.clone());
@@ -983,7 +983,7 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
                                 file,
                                 Some(line),
                                 Some(column),
-                                &format!("texte XML invalide : {err}"),
+                                &format!("invalid XML text : {err}"),
                             ));
                         }
                     }
@@ -1014,12 +1014,12 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
                         file,
                         Some(line),
                         Some(column),
-                        "balises incohérentes",
+                        "inconsistent tags",
                     ));
                 }
             }
             Event::DocType(_) => {
-                return Err(descriptor_error(file, None, None, "DOCTYPE interdit"));
+                return Err(descriptor_error(file, None, None, "DOCTYPE forbidden"));
             }
             Event::Eof => break,
             _ => {}
@@ -1031,7 +1031,7 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
             file,
             Some(line),
             Some(column),
-            "balise non fermée",
+            "tag not closed",
         ));
     }
     if root_name.is_none() {
@@ -1039,11 +1039,11 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
             file,
             Some(1),
             Some(1),
-            "racine ncs-package absente",
+            "ncs-package root missing",
         ));
     }
     if !in_name {
-        return Err(descriptor_error(file, None, None, "élément name absent"));
+        return Err(descriptor_error(file, None, None, "name element missing"));
     }
     components.retain(|c| !c.name.is_empty());
     Ok(MetaDescriptor {
@@ -1211,7 +1211,7 @@ pub struct ConfigLoader {
     /// exposed to Python (`__nos_compat__`). Default `6.1.21`, configurable.
     pub emulated_ncs_version: String,
     /// State directory: archives are extracted there (never
-    /// next to the archive), under `<état>/packages/<name-d-archive>/`. Default `nos-state`.
+    /// next to the archive), under `<state>/packages/<name-d-archive>/`. Default `nos-state`.
     pub state_directory: PathBuf,
     /// Limits for opening archives.
     pub archive_limits: ArchiveLimits,
@@ -1625,9 +1625,9 @@ impl Loader {
     /// **Archives**: refusal of absolute paths, of `..`, of **all** links (symbolic **and**
     /// hard), of special files, of `setuid`, `setgid` and `sticky` permissions, and of **duplicate
     /// entries** (same path twice). Extraction into a **temporary** folder of the state
-    /// directory (`<état>/packages/.<name>.tmp-<n>`, created fresh), files created with `create_new` (no link followed),
+    /// directory (`<state>/packages/.<name>.tmp-<n>`, created fresh), files created with `create_new` (no link followed),
     /// permissions normalized (`0644`, `0755` for folders); once the archive is fully accepted,
-    /// the temporary folder is **renamed** to `<état>/packages/<name>` (the old one is moved first, then
+    /// the temporary folder is **renamed** to `<state>/packages/<name>` (the old one is moved first, then
     /// deleted); on error, the temporary folder is deleted and nothing is published.
     ///
     /// Steps: list each entry → extract archives under the state directory
@@ -1759,7 +1759,7 @@ impl Loader {
                     });
                 }
                 report.warnings.push(format!(
-                    "retrait forcé de {name} avec {} instance(s)",
+                    "forced removal of {name} with {} instance(s)",
                     instances.len()
                 ));
             }
@@ -1804,7 +1804,7 @@ impl Loader {
                             .clone()
                             .unwrap_or_else(|| CompatError::InvalidArchive {
                                 file: p.state.origin.clone(),
-                                reason: "paquet invalide".to_owned(),
+                                reason: "invalid package".to_owned(),
                             }),
                     )
                 })
@@ -1937,7 +1937,7 @@ fn load_error(path: &Path, error: CompatError) -> LoadedPackage {
     let name = path
         .file_name()
         .and_then(|x| x.to_str())
-        .unwrap_or("inconnu")
+        .unwrap_or("unknown")
         .to_owned();
     LoadedPackage {
         state: PackageState {
@@ -2031,7 +2031,7 @@ where
         return if !dir.exists() {
             Ok(())
         } else {
-            Err(io_compat(dir, std::io::Error::other("racine inaccessible")))
+            Err(io_compat(dir, std::io::Error::other("root inaccessible")))
         };
     };
     let mut seen_items = HashSet::new();
@@ -2869,18 +2869,18 @@ impl Loader {
                     .and_then(|x| x.to_str())
                     .is_some_and(|archive_nom| archive_nom != n)
             {
-                warnings.push("nom d’archive différent du nom des métadonnées".to_owned());
+                warnings.push("archive name differs from the metadata name".to_owned());
             }
             if m.python.as_ref().is_some_and(|p| {
                 p.callback_model == crate::meta_package::CallbackModel::Multiprocessing
             }) {
-                warnings.push("multiprocessing ramené à threading".to_owned());
+                warnings.push("multiprocessing reduced to threading".to_owned());
             }
             if m.components
                 .iter()
                 .any(|c| matches!(&c.kind, crate::meta_package::ComponentKind::Upgrade(_)))
             {
-                warnings.push("composant upgrade reconnu mais non exécuté".to_owned());
+                warnings.push("upgrade component recognized but not run".to_owned());
             }
             if e.is_none() && !source.join(YANG_FOLDER).is_dir() {
                 e = Some(CompatError::YangSourceAbsent { package: n.clone() });
@@ -2972,7 +2972,7 @@ impl Loader {
             let entry = entry.map_err(|e| archive_err(file, e))?;
             let path = entry.path().map_err(|e| archive_err(file, e))?.into_owned();
             let rel = validate_archive_path(&path, self.config.archive_limits.max_depth)
-                .ok_or_else(|| archive_err_msg(file, "chemin dangereux"))?;
+                .ok_or_else(|| archive_err_msg(file, "unsafe path"))?;
             if root_archive.is_none() {
                 root_archive = rel
                     .components()
@@ -2980,7 +2980,7 @@ impl Loader {
                     .map(|c| PathBuf::from(c.as_os_str()));
             }
             if !seen.insert(rel.clone()) {
-                return Err(archive_err_msg(file, "entrée en double"));
+                return Err(archive_err_msg(file, "duplicate entry"));
             }
             count = count.saturating_add(1);
             if count > self.config.archive_limits.max_files {
@@ -2993,11 +2993,11 @@ impl Loader {
             let h = entry.header();
             let ty = h.entry_type();
             if !(ty.is_file() || ty.is_dir()) {
-                return Err(archive_err_msg(file, "lien ou fichier spécial"));
+                return Err(archive_err_msg(file, "link or special file"));
             }
             let mode = h.mode().unwrap_or(0);
             if mode & 0o7000 != 0 {
-                return Err(archive_err_msg(file, "droits spéciaux"));
+                return Err(archive_err_msg(file, "special permissions"));
             }
             let size = entry.size();
             if size > self.config.archive_limits.max_file_size {
@@ -3039,7 +3039,7 @@ impl Loader {
                 )
                 .map_err(|e| io_compat(&out, e))?;
                 if copies != size {
-                    return Err(archive_err_msg(file, "taille de fichier tronquée"));
+                    return Err(archive_err_msg(file, "file size truncated"));
                 }
             }
         }
@@ -3097,7 +3097,7 @@ mod tests {
                 .as_nanos();
             let path = std::env::temp_dir().join(format!("nos-wp312-{instant}-{n}"));
             let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("création du dossier de test");
+            fs::create_dir_all(&path).expect("creating the test folder");
             Self(path)
         }
     }
@@ -3133,14 +3133,14 @@ mod tests {
     fn templates_found_in_deep_sub_folders() {
         let temp = TempFolder::new();
         let package_dir = temp.0.join("p1");
-        fs::create_dir_all(package_dir.join("templates/a/b")).expect("création des sous-dossiers");
+        fs::create_dir_all(package_dir.join("templates/a/b")).expect("creating subfolders");
         fs::write(
             package_dir.join(DESCRIPTOR_FILE),
             "<ncs-package><name>p1</name></ncs-package>",
         )
-        .expect("écriture du descripteur");
+        .expect("writing the descriptor");
         fs::write(package_dir.join("templates/a/b/t.xml"), "<template/>")
-            .expect("écriture du template");
+            .expect("writing the template");
         let outcome = Package::do_load(&package_dir);
         assert!(matches!(outcome, Ok(ref p) if p.templates().iter().any(|t| t.name() == "a/b/t")));
     }
@@ -3267,7 +3267,7 @@ mod tests {
             ("change".to_owned(), vec![("contenu".to_owned(), 1_u64)]),
         ]);
         let Ok(report) = compare_sets(&old, &new, &prior) else {
-            panic!("la comparaison de paquets valides doit réussir");
+            panic!("comparison of valid packages must succeed");
         };
         assert_eq!(report.added_items, ["ajoute"]);
         assert_eq!(report.removed_entries, ["retire"]);
@@ -3280,7 +3280,7 @@ mod tests {
     async fn reload_detected_metadata_modification() {
         let temp = TempFolder::new();
         let package = temp.0.join("p1");
-        fs::create_dir_all(package.join("src/yang")).expect("création du dossier YANG");
+        fs::create_dir_all(package.join("src/yang")).expect("creating the YANG folder");
         let descriptor = |version: &str| {
             format!(
                 "<ncs-package xmlns=\"{}\"><name>p1</name><package-version>{version}</package-version></ncs-package>",
@@ -3288,12 +3288,12 @@ mod tests {
             )
         };
         fs::write(package.join(DESCRIPTOR_FILE), descriptor("1.0"))
-            .expect("écriture des métadonnées initiales");
+            .expect("writing the initial metadata");
         fs::write(
             package.join("src/yang/m.yang"),
             "module m { namespace \"urn:m\"; prefix m; }",
         )
-        .expect("écriture du module YANG");
+        .expect("writing the YANG module");
         let loader = Loader::new(ConfigLoader {
             state_directory: temp.0.join("etat"),
             ..ConfigLoader::default()
@@ -3301,8 +3301,7 @@ mod tests {
         let load = loader.do_load(std::slice::from_ref(&package)).await;
         assert!(matches!(load, Ok(ref e) if e.packages[0].state.status == PackageStatus::Active));
 
-        fs::write(package.join(DESCRIPTOR_FILE), descriptor("1.1"))
-            .expect("mise à jour des métadonnées");
+        fs::write(package.join(DESCRIPTOR_FILE), descriptor("1.1")).expect("updating the metadata");
         let reloading = loader.reload(&ReloadOptions::default()).await;
         assert!(matches!(
             reloading,
@@ -3314,16 +3313,16 @@ mod tests {
     #[tokio::test]
     async fn archive_limit_files_loaded_and_measured() {
         let root = std::env::current_dir()
-            .expect("répertoire courant")
+            .expect("current directory")
             .join("target/wp611-perf-archive");
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("création du dossier de mesure");
+        fs::create_dir_all(&root).expect("creating the measurement folder");
         let archive = root.join("mon-paquet-1.0.tar");
-        let file = fs::File::create(&archive).expect("création de l'archive");
+        let file = fs::File::create(&archive).expect("creating the archive");
         let mut tar = tar::Builder::new(file);
         let add = |tar: &mut tar::Builder<_>, path: &str, content: &[u8], folder: bool| {
             let mut header = tar::Header::new_gnu();
-            header.set_path(path).expect("chemin tar valide");
+            header.set_path(path).expect("valid tar path");
             header.set_size(content.len() as u64);
             header.set_mode(if folder { 0o755 } else { 0o644 });
             header.set_entry_type(if folder {
@@ -3333,7 +3332,7 @@ mod tests {
             });
             header.set_mtime(0);
             header.set_cksum();
-            tar.append(&header, content).expect("écriture entrée tar");
+            tar.append(&header, content).expect("writing tar entry");
         };
         add(&mut tar, "mon-paquet/", &[], true);
         add(
@@ -3363,8 +3362,8 @@ mod tests {
                 false,
             );
         }
-        tar.finish().expect("fin du tar");
-        tar.into_inner().expect("fermeture du tar");
+        tar.finish().expect("end of tar");
+        tar.into_inner().expect("closing the tar");
 
         let config = ConfigLoader {
             state_directory: root.join("etat"),
@@ -3375,10 +3374,10 @@ mod tests {
         let outcome = loader.do_load(std::slice::from_ref(&archive)).await;
         let elapsed = start.elapsed();
         let Ok(set) = outcome else {
-            panic!("l'archive à la limite doit être chargée : {outcome:?}");
+            panic!("the archive at the limit must be loaded : {outcome:?}");
         };
         println!(
-            "chargement archive 10000 entrées: {:.6} s",
+            "loading archive 10000 entries: {:.6} s",
             elapsed.as_secs_f64()
         );
         assert_eq!(set.packages.len(), 1);
@@ -3403,6 +3402,6 @@ mod tests {
                 ..
             }) if limit == "fichiers-archive"
         ));
-        fs::remove_dir_all(&root).expect("nettoyage du dossier de mesure");
+        fs::remove_dir_all(&root).expect("cleaning the measurement folder");
     }
 }

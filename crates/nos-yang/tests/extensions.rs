@@ -26,7 +26,7 @@ fn fixtures() -> PathBuf {
 fn read(name: &str) -> String {
     match std::fs::read_to_string(fixtures().join(name)) {
         Ok(t) => t,
-        Err(e) => panic!("fixture illisible {name} : {e}"),
+        Err(e) => panic!("unreadable fixture {name}: {e}"),
     }
 }
 
@@ -386,7 +386,7 @@ fn extension_local_prefixed() {
     let zone = node(&c, "/ex-ext-local:zone");
     let e = zone
         .extension("ex-ext-local", "marque-locale")
-        .expect("extension locale lue");
+        .expect("local extension read");
     assert_eq!(e.module(), "ex-ext-local");
     assert_eq!(e.name(), "marque-locale");
     assert_eq!(e.argument(), Some("valeur-locale"));
@@ -561,7 +561,7 @@ fn extension_with_sub_statements() {
     let zone = node(&c, "/ex-ext-sous:zone");
     let block = zone
         .extension("ex-ext-def", "bloc")
-        .expect("extension bloc lue");
+        .expect("extension bloc read");
     assert_eq!(block.argument(), Some("externe"));
     assert_eq!(
         block.sub_instructions(),
@@ -956,7 +956,7 @@ fn argument_empty_and_utf8() {
         "ex-ext-arg",
         "  leaf vide { type string; def:marque \"\"; }\n  \
          leaf accents { type string; def:marque \"Réseau privé virtuel — été ß\"; }\n  \
-         leaf espaces { type string; def:marque \"  garde  deux  espaces  \"; }\n  \
+         leaf espaces { type string; def:marque \"  keep  two  spaces  \"; }\n  \
          leaf morceaux { type string; def:marque \"ab\" + \"cd\"; }\n  \
          list point-vide { key id; ncs:servicepoint \"\"; leaf id { type string; } }",
     );
@@ -973,7 +973,7 @@ fn argument_empty_and_utf8() {
     );
     assert_eq!(
         arg("/ex-ext-arg:espaces"),
-        Some("  garde  deux  espaces  ".to_owned())
+        Some("  keep  two  spaces  ".to_owned())
     );
     assert_eq!(arg("/ex-ext-arg:morceaux"), Some("abcd".to_owned()));
     // Empty argument of a service point: `Some("")`, not `None`.
@@ -1014,7 +1014,7 @@ fn service_point_absent_outside_list_or_container() {
         // The extension remains visible without error.
         let sp = n
             .extension(MODULE_TAILF_NCS, EXTENSION_SERVICEPOINT)
-            .unwrap_or_else(|| panic!("{name} devrait garder son extension"));
+            .unwrap_or_else(|| panic!("{name} should keep its extension"));
         assert_eq!(sp.argument(), Some(argument), "{name}");
     }
     assert_eq!(by_name("simple").service_point(), None);
@@ -1071,7 +1071,7 @@ fn instruction_unprefixed_under_extension_refused() {
     let c = ctx_texts(&[conformant]);
     let m = node(&c, "/ex-ext-syn-ok:zone")
         .extension("ex-ext-def", "marque")
-        .expect("extension conforme lue");
+        .expect("conforming extension read");
     assert_eq!(
         m.instructions_yang(),
         [("description".to_owned(), Some("d".to_owned()))]

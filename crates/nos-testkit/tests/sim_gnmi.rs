@@ -599,7 +599,7 @@ mod tests {
         // Name that does not appear in the certificate.
         let bad_name = GnmiControlClient::connect(GnmiControlParameters::new(
             b.sim.address(),
-            "autre.example",
+            "other.example",
             TlsControlVerification::Authority(b.fixture.pem_authority.clone()),
         ))
         .await;
@@ -844,7 +844,7 @@ mod tests {
         // `define_failures` hot does not change the capabilities; the removed encoding is refused.
         let (code, message, _) = status(b.client.read(&get(&["system/config/hostname"])).await);
         assert_eq!(code, 12, "{message}");
-        assert!(message.to_lowercase().contains("encodage"), "{message}");
+        assert!(message.to_lowercase().contains("encoding"), "{message}");
         b.end().await;
     }
 
@@ -903,9 +903,9 @@ mod tests {
         let margin = 5_000_000_000;
         assert!(
             t >= prior - margin && t <= after + margin,
-            "{t} hors de {prior}..{after}"
+            "{t} outside of {prior}..{after}"
         );
-        assert!(t > 1_000_000_000_000_000_000, "pas en nanosecondes : {t}");
+        assert!(t > 1_000_000_000_000_000_000, "not in nanoseconds : {t}");
         b.end().await;
     }
 
@@ -1110,9 +1110,9 @@ mod tests {
         let b = Bench::new(|_| {}).await;
         for unknown in [
             "interfaces/interface[name=eth9]",
-            "interfaces/interface[name=eth0]/config/inexistant",
-            "inconnu/tout-court",
-            "interfaces/*/inexistant",
+            "interfaces/interface[name=eth0]/config/nonexistent",
+            "unknown/plain",
+            "interfaces/*/nonexistent",
         ] {
             let (code, message, _) = status(b.client.read(&get(&[unknown])).await);
             assert_eq!(code, 5, "{unknown} : {message}");
@@ -1295,7 +1295,7 @@ mod tests {
             updates: vec![
                 UpdateControl {
                     path: cur_path(&format!("{e0}/config/description")),
-                    value: ControlValue::Text("scalaire".to_string()),
+                    value: ControlValue::Text("scalar".to_string()),
                 },
                 UpdateControl {
                     path: cur_path(&format!("{e0}/config/enabled")),
@@ -1311,7 +1311,7 @@ mod tests {
         let response = b.client.write(&request).await.unwrap();
         assert_eq!(response.results.len(), 3);
         let cfg = b.data()["interfaces"]["interface"][0]["config"].clone();
-        assert_eq!(cfg["description"], json!("scalaire"));
+        assert_eq!(cfg["description"], json!("scalar"));
         assert_eq!(cfg["enabled"], json!(false));
         // A 64-bit integer is kept as a decimal string (RFC 7951, 6.1).
         assert_eq!(cfg["speed"], json!("1000000"));
@@ -1357,14 +1357,14 @@ mod tests {
         b.client
             .write(&set_update(
                 "interfaces/interface[name=eth1]/config",
-                &json!({"description": "fusion"}),
+                &json!({"description": "merge"}),
             ))
             .await
             .unwrap();
         let cfg = b.data()["interfaces"]["interface"][1]["config"].clone();
         assert_eq!(
             cfg,
-            json!({"name": "eth1", "mtu": 9000, "description": "fusion", "enabled": true})
+            json!({"name": "eth1", "mtu": 9000, "description": "merge", "enabled": true})
         );
         b.end().await;
     }
@@ -1513,7 +1513,7 @@ mod tests {
                 &json!({"name": "eth0", "mtu": 1300}),
             )],
             updates: vec![
-                update(&format!("{e0}/config/description"), &json!("valide")),
+                update(&format!("{e0}/config/description"), &json!("valid")),
                 update(&format!("{e1}/config/mtu"), &json!(99999)),
                 update(&format!("{e0}/config/enabled"), &json!(false)),
             ],
@@ -1526,7 +1526,7 @@ mod tests {
         );
         // Without `details_set_precise`, no detail: the client must not invent a rank.
         assert!(details.is_empty());
-        assert!(!message.starts_with("opération"), "{message}");
+        assert!(!message.starts_with("operation"), "{message}");
         // The store is identical down to the byte.
         assert_eq!(b.data(), prior);
         assert_eq!(serde_json::to_vec(&b.data()).unwrap(), bytes_before);
@@ -1535,7 +1535,7 @@ mod tests {
         let request = SetRequest {
             updates: vec![
                 update(&format!("{e0}/config/mtu"), &json!(1400)),
-                update(&format!("{e0}/config/inexistant"), &json!(1)),
+                update(&format!("{e0}/config/nonexistent"), &json!(1)),
             ],
             ..SetRequest::default()
         };
@@ -1571,7 +1571,7 @@ mod tests {
         };
         let (code, message, details) = status(b.client.write(&request).await);
         assert_eq!(code, 3, "{message}");
-        assert!(message.starts_with("opération 3/3 : update "), "{message}");
+        assert!(message.starts_with("operation 3/3: update "), "{message}");
         assert_eq!(details.len(), 3);
         let codes: Vec<i32> = details.iter().map(|d| d.code).collect();
         assert_eq!(codes, vec![10, 10, 3]);
@@ -1605,7 +1605,7 @@ mod tests {
         };
         let (code, message, details) = status(b.client.write(&request).await);
         assert_eq!(code, 3, "{message}");
-        assert!(message.starts_with("opération 2/3 : replace "), "{message}");
+        assert!(message.starts_with("operation 2/3: replace "), "{message}");
         let codes: Vec<i32> = details.iter().map(|d| d.code).collect();
         assert_eq!(codes, vec![10, 3, 10]);
         assert_eq!(b.data(), prior);
@@ -1621,7 +1621,7 @@ mod tests {
         let long = "x".repeat(65);
         let case: Vec<(&str, UpdateControl)> = vec![
             (
-                "mauvais genre JSON",
+                "wrong JSON type",
                 update(&format!("{e1}/config/mtu"), &json!("abc")),
             ),
             (
@@ -1642,14 +1642,14 @@ mod tests {
             ),
             (
                 "invalid boolean",
-                update(&format!("{e1}/config/enabled"), &json!("oui")),
+                update(&format!("{e1}/config/enabled"), &json!("yes")),
             ),
             (
-                "entier 64 bits en nombre JSON",
+                "64-bit integer as JSON number",
                 update(&format!("{e1}/config/speed"), &json!(1000)),
             ),
             (
-                "charge JSON corrompue",
+                "corrupted JSON payload",
                 UpdateControl {
                     path: cur_path(&format!("{e1}/config/mtu")),
                     value: ControlValue::JsonIetf(b"{not json".to_vec()),
@@ -1713,7 +1713,7 @@ mod tests {
             b.client
                 .write(&set_update(
                     "system/config/domain-name",
-                    &json!("autre.example"),
+                    &json!("other.example"),
                 ))
                 .await,
         );
@@ -1734,7 +1734,7 @@ mod tests {
             b.client
                 .write(&set_update(
                     "system/config/domain-name",
-                    &json!("autre.example"),
+                    &json!("other.example"),
                 ))
                 .await,
         );
@@ -1851,12 +1851,12 @@ mod tests {
         b.sim
             .replace_data(
                 "openconfig",
-                json!({"system": {"config": {"hostname": "autre"}}}),
+                json!({"system": {"config": {"hostname": "other"}}}),
             )
             .unwrap();
         assert_eq!(
             b.data(),
-            json!({"system": {"config": {"hostname": "autre"}}})
+            json!({"system": {"config": {"hostname": "other"}}})
         );
         assert!(b.sim.data("origine-inconnue").is_none());
         // None of this went through a `Set`: the log is empty.
@@ -1868,7 +1868,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             reread.notifications[0].updates[0].value.to_json().unwrap(),
-            json!("autre")
+            json!("other")
         );
         b.end().await;
     }
@@ -2036,7 +2036,7 @@ mod tests {
             elapsed >= Duration::from_millis(190),
             "too fast: {elapsed:?}"
         );
-        assert!(elapsed < Duration::from_secs(5), "trop lent : {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "too slow : {elapsed:?}");
         // Latency is added to each RPC.
         let t = Instant::now();
         assert!(b.client.capabilities().await.is_ok());
@@ -2046,7 +2046,7 @@ mod tests {
             b.client
                 .write(&set_update(
                     "system/config/domain-name",
-                    &json!("lent.example")
+                    &json!("slow.example")
                 ))
                 .await
                 .is_ok()
@@ -2102,7 +2102,7 @@ mod tests {
         let writing = impatient
             .write(&set_update(
                 "system/config/domain-name",
-                &json!("muet.example"),
+                &json!("mute.example"),
             ))
             .await;
         assert!(is_timeout(&writing, "set"), "{writing:?}");
@@ -2241,7 +2241,7 @@ mod tests {
         // After two normal RPCs, once only: the third fails, the fourth succeeds.
         b.sim.define_failures(vec![failure(
             GnmiTrigger::AfterRequests(2),
-            status_effect(14, "troisieme"),
+            status_effect(14, "third"),
             Repetition::Once,
         )]);
         assert!(read().await.is_ok());
@@ -2255,12 +2255,12 @@ mod tests {
         b.sim.define_failures(vec![
             failure(
                 GnmiTrigger::Always,
-                status_effect(14, "premiere"),
+                status_effect(14, "first"),
                 Repetition::Always,
             ),
             failure(
                 GnmiTrigger::Always,
-                status_effect(9, "seconde"),
+                status_effect(9, "second"),
                 Repetition::Always,
             ),
         ]);
@@ -2272,12 +2272,12 @@ mod tests {
         b.sim.define_failures(vec![
             failure(
                 GnmiTrigger::Always,
-                status_effect(14, "premiere"),
+                status_effect(14, "first"),
                 Repetition::Once,
             ),
             failure(
                 GnmiTrigger::Always,
-                status_effect(9, "seconde"),
+                status_effect(9, "second"),
                 Repetition::Always,
             ),
         ]);
@@ -2296,7 +2296,7 @@ mod tests {
         // `define_failures` resets: the counter of `AfterRequests` starts again.
         b.sim.define_failures(vec![failure(
             GnmiTrigger::AfterRequests(1),
-            status_effect(14, "deuxieme"),
+            status_effect(14, "second"),
             Repetition::Once,
         )]);
         assert!(read().await.is_ok());
@@ -2678,7 +2678,7 @@ mod tests {
                 break;
             }
         }
-        assert!(seen, "aucune notification de battement");
+        assert!(seen, "no heartbeat notification");
         flow.close().await;
         b.end().await;
     }
@@ -2874,7 +2874,7 @@ mod tests {
         b.client
             .write(&set_update(
                 "system/config/domain-name",
-                &json!("nouveau.example"),
+                &json!("new.example"),
             ))
             .await
             .unwrap();
@@ -2883,7 +2883,7 @@ mod tests {
                 leaves(&n),
                 BTreeMap::from([(
                     "/system/config/domain-name".to_string(),
-                    json!("nouveau.example")
+                    json!("new.example")
                 )])
             ),
             other => assert!(matches!(other, Occurrence::Notification(_)), "{other:?}"),
@@ -3113,7 +3113,7 @@ mod tests {
             4,
             &problem_update(
                 &problem_path("openconfig", &["system", "config", "hostname"]),
-                "\"nouveau\"",
+                "\"new\"",
             ),
         );
         raw.extend(problem_len(
@@ -3143,14 +3143,14 @@ mod tests {
             replacements: vec![],
             updates: vec![UpdateControl {
                 path: cur_path("system/config/hostname"),
-                value: ControlValue::JsonIetf(b"\"nouveau\"".to_vec()),
+                value: ControlValue::JsonIetf(b"\"new\"".to_vec()),
             }],
         };
         assert_eq!(e.request_set().unwrap(), Some(expected.clone()));
         assert_eq!(decode_set_request(&raw).unwrap(), expected);
         assert_eq!(e.request_get().unwrap(), None);
         let after = b.data();
-        assert_eq!(after["system"]["config"]["hostname"], json!("nouveau"));
+        assert_eq!(after["system"]["config"]["hostname"], json!("new"));
         assert!(after["system"]["config"].get("domain-name").is_none());
         b.end().await;
     }

@@ -97,7 +97,7 @@ fn port_closed() -> u16 {
         std::net::TcpListener::bind(("127.0.0.1", 0)),
         "reserving a port",
     );
-    ok(listen.local_addr(), "adresse locale").port()
+    ok(listen.local_addr(), "local address").port()
 }
 
 /// Value of an attribute without a namespace.
@@ -113,9 +113,9 @@ fn id_of(message: &str) -> String {
     let start =
         some(message.find("message-id="), "message-id in the request") + "message-id=".len();
     let remains = &message[start..];
-    let quote = some(remains.chars().next(), "guillemet du message-id");
+    let quote = some(remains.chars().next(), "quote of the message-id");
     let body = &remains[quote.len_utf8()..];
-    let end = some(body.find(quote), "fin du message-id");
+    let end = some(body.find(quote), "end of the message-id");
     body[..end].to_string()
 }
 
@@ -477,7 +477,7 @@ impl Fake {
             tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
             "listening of the fake server",
         );
-        let port = ok(listen.local_addr(), "adresse du faux serveur").port();
+        let port = ok(listen.local_addr(), "fake server address").port();
         let key = ok(
             russh::keys::PrivateKey::new(
                 KeypairData::Ed25519(Ed25519Keypair::from_seed(&seed())),
@@ -561,7 +561,7 @@ async fn connection_base_10() {
     );
     let response = ok(
         session.get_config(Datastore::Running, None).await,
-        "get-config en 1.0",
+        "get-config in 1.0",
     );
     assert!(response.ok);
     let requests = requests_received(&bench.sim);
@@ -589,7 +589,7 @@ async fn frames_emitted_base_11() {
     assert_eq!(session.version_base(), VersionBase::V1_1);
     let response = ok(
         session.get_config(Datastore::Running, None).await,
-        "get-config en 1.1",
+        "get-config in 1.1",
     );
     assert!(response.ok);
     let requests = requests_received(&bench.sim);
@@ -630,7 +630,7 @@ async fn hello_client_conformant() {
         received_list.first(),
         "first message received by the simulator",
     );
-    let hello = ok(NodeXml::parse(&first.xml), "<hello> du client");
+    let hello = ok(NodeXml::parse(&first.xml), "client <hello>");
     assert_eq!(hello.name, "hello");
     assert_eq!(hello.namespace_names.as_deref(), Some(NS_NETCONF_BASE));
     let capabilities = some(
@@ -746,7 +746,7 @@ async fn message_id_increasing() {
     assert_eq!(
         distinct_items.len(),
         3,
-        "trois message-id distincts attendus : {identifiers:?}"
+        "three distinct message-ids expected : {identifiers:?}"
     );
     assert!(identifiers.iter().all(|i| !i.is_empty()));
     // replies are matched to the requests actually sent
@@ -777,7 +777,7 @@ async fn message_id_incoherent() {
     .await;
     let mut session = ok(
         bound(ClientNetconf::connect(bogus.params())).await,
-        "connexion",
+        "connection",
     );
     let outcome = bound(session.rpc("<get/>")).await;
     let sent = id_of(&some(
@@ -825,7 +825,7 @@ async fn hostile_frames() {
     .await;
     let mut session = ok(
         bound(ClientNetconf::connect(bogus.params())).await,
-        "connexion",
+        "connection",
     );
     assert_eq!(session.version_base(), VersionBase::V1_1);
 
@@ -871,7 +871,7 @@ async fn frame_server_invalid() {
     .await;
     let mut session = ok(
         bound(ClientNetconf::connect(bogus.params())).await,
-        "connexion",
+        "connection",
     );
     let outcome = bound(session.rpc("<get/>")).await;
     assert!(
@@ -902,7 +902,7 @@ async fn ok_with_warning() {
     .await;
     let mut session = ok(
         bound(ClientNetconf::connect(bogus.params())).await,
-        "connexion",
+        "connection",
     );
     let response = ok(bound(session.rpc("<get/>")).await, "rpc");
     assert!(response.ok, "a warning does not make the response false");
@@ -931,7 +931,7 @@ async fn empty_response_is_ok() {
     .await;
     let mut session = ok(
         bound(ClientNetconf::connect(bogus.params())).await,
-        "connexion",
+        "connection",
     );
     let response = ok(bound(session.rpc("<get/>")).await, "rpc");
     assert!(
@@ -1058,7 +1058,7 @@ async fn rpc_error_is_not_client_error() {
     let bench = SimTest::start(|_| {}).await;
     let mut first_one = bench.session().await;
     let mut second = bench.session().await;
-    let r = ok(first_one.lock(Datastore::Running).await, "premier lock");
+    let r = ok(first_one.lock(Datastore::Running).await, "first lock");
     assert!(r.ok);
     let r = ok(
         second.lock(Datastore::Running).await,
@@ -1156,7 +1156,7 @@ async fn host_key_fingerprint() {
     params.host_key = HostKeyPolicy::Fingerprint(true_value.clone());
     let session = ok(
         bound(ClientNetconf::connect(params)).await,
-        "empreinte correcte",
+        "correct fingerprint",
     );
     assert!(session.id_session() > 0);
 
@@ -1212,7 +1212,7 @@ async fn timeout_exceeded() {
     // 1 s: the timeout applies separately to the connection and to each exchange (contract §15.7);
     // this margin avoids a false connection failure in debug, under coverage or mutation
     params.timeout = Duration::from_secs(1);
-    let mut session = ok(bound(ClientNetconf::connect(params)).await, "connexion");
+    let mut session = ok(bound(ClientNetconf::connect(params)).await, "connection");
     let start = Instant::now();
     let outcome = bound(session.rpc("<get/>")).await;
     let elapsed = start.elapsed();
@@ -1343,7 +1343,7 @@ async fn round_trip(interfaces_sent: BTreeMap<String, (u32, String)>) -> Result<
     let reread = bound(session.get_config(Datastore::Running, None))
         .await
         .map_err(|e| format!("get-config : {e:?}"))?;
-    let data = reread.data.ok_or("get-config sans <data>")?;
+    let data = reread.data.ok_or("get-config without <data>")?;
     let mut obtained: BTreeMap<String, (u32, String)> = BTreeMap::new();
     if let Some(container) = data.child(Some(NS_IF), "interfaces") {
         for interface in container.named_children(Some(NS_IF), "interface") {

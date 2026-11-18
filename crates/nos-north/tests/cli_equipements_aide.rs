@@ -77,7 +77,7 @@ fn config_device() -> DataTree {
 fn id(name: &str) -> DeviceId {
     match DeviceId::new(name) {
         Ok(i) => i,
-        Err(e) => panic!("identifiant de test invalide {name} : {e}"),
+        Err(e) => panic!("invalid test identifier {name}: {e}"),
     }
 }
 
@@ -213,7 +213,7 @@ impl Core for DeviceCore {
             if error {
                 Err(protocol_error(
                     ErrorLabel::OperationFailed,
-                    "inventaire indisponible",
+                    "inventory unavailable",
                     None,
                 ))
             } else {
@@ -638,7 +638,7 @@ async fn ceqa_aide_apres_le_nom_en_configuration_liste_champs_et_actions() {
                 "config"
             ]
         ),
-        "champs et actions attendus : {help:?}"
+        "fields and actions expected: {help:?}"
     );
 }
 
@@ -770,7 +770,7 @@ async fn ceqa_erreur_de_liste_d_equipements_n_empeche_pas_la_saisie() {
     let _ = bytes(&mut terminal, b"\x15").await;
     let sequence = bytes(&mut terminal, b"configure\r").await;
     assert!(
-        !help.contains("inventaire indisponible")
+        !help.contains("inventory unavailable")
             && !help.contains("sros1")
             && sequence.contains("configure")
             && sequence.contains("(config)#"),

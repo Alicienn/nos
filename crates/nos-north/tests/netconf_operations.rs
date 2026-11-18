@@ -214,7 +214,7 @@ mod tests {
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
+            .unwrap_or_else(|e| panic!("set {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
@@ -974,7 +974,7 @@ mod tests {
 
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls.push(format!("valider {}", datastore.name()));
+            state.calls.push(format!("validate {}", datastore.name()));
             let outcome = match datastore {
                 Datastore::Running => validate_set(&state.running),
                 Datastore::Candidate => validate_set(&state.candidate),
@@ -1646,7 +1646,7 @@ mod tests {
             );
             config.algorithms = SshAlgorithms::by_default()
                 .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
-                .unwrap_or_else(|e| panic!("algorithmes : {e:?}"));
+                .unwrap_or_else(|e| panic!("algorithms : {e:?}"));
             let processing: Arc<dyn RpcProcessing> =
                 Arc::clone(&bench.ops) as Arc<dyn RpcProcessing>;
             let server = start_ssh_server(

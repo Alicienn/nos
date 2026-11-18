@@ -461,7 +461,7 @@ impl SessionNetconf {
         let _ = self.channel.close().await;
         let _ = self
             .handle
-            .disconnect(Disconnect::ByApplication, "fin de session", "fr")
+            .disconnect(Disconnect::ByApplication, "end of session", "fr")
             .await;
         outcome
     }
@@ -516,7 +516,7 @@ pub enum ClientError {
         reason: String,
     },
     /// A frame is invalid.
-    #[error("trame invalide : {reason}")]
+    #[error("invalid frame : {reason}")]
     Frame {
         /// Cause.
         reason: String,
@@ -533,7 +533,7 @@ pub enum ClientError {
     #[error("session closed")]
     ClosedSession,
     /// A response is not valid XML.
-    #[error("XML invalide : {0}")]
+    #[error("invalid XML : {0}")]
     Xml(#[from] XmlError),
     /// The `message-id` of the response is not that of the request.
     #[error("inconsistent message-id: expected {expected}, received {received}")]
@@ -623,7 +623,7 @@ impl Decoder {
             .map(|p| p + departure);
         let Some(position) = position else {
             if self.buffer.len() > MESSAGE_SIZE_MAX + END_10.len() {
-                return Err(frame("message trop grand"));
+                return Err(frame("message too large"));
             }
             self.swept = self.buffer.len();
             return Ok(None);
@@ -666,17 +666,17 @@ impl Decoder {
                 }
                 let valid = c.is_ascii_digit() && !(digits == 0 && c == b'0');
                 if !valid || digits >= 10 {
-                    return Err(frame("taille de bloc invalide"));
+                    return Err(frame("invalid chunk size"));
                 }
                 size = size * 10 + usize::from(c - b'0');
                 digits += 1;
                 cursor += 1;
             }
             if digits == 0 || size > u32::MAX as usize {
-                return Err(frame("taille de bloc invalide"));
+                return Err(frame("invalid chunk size"));
             }
             if body.len() + size > MESSAGE_SIZE_MAX {
-                return Err(frame("message trop grand"));
+                return Err(frame("message too large"));
             }
             let block_start = cursor + 1;
             let block_end = block_start + size;
@@ -955,7 +955,7 @@ fn read_hello(xml: &str) -> Result<HelloServer, ClientError> {
         reason: e.to_string(),
     })?;
     if hello.name != "hello" || hello.namespace_names.as_deref() != Some(NS_NETCONF_BASE) {
-        return Err(hello_error("le premier message n'est pas un <hello>"));
+        return Err(hello_error("the first message is not a <hello>"));
     }
     let capabilities: Vec<String> = hello
         .child(Some(NS_NETCONF_BASE), "capabilities")
@@ -972,7 +972,7 @@ fn read_hello(xml: &str) -> Result<HelloServer, ClientError> {
         .parse::<u32>()
         .ok()
         .filter(|id| *id > 0)
-        .ok_or_else(|| hello_error("<session-id> invalide"))?;
+        .ok_or_else(|| hello_error("<session-id> invalid"))?;
     Ok(HelloServer {
         session_id,
         capabilities,
@@ -987,7 +987,7 @@ fn choose_version(
     [VersionBase::V1_1, VersionBase::V1_0]
         .into_iter()
         .find(|v| requested_items.contains(v) && capabilities.iter().any(|c| c == v.urn()))
-        .ok_or_else(|| hello_error("aucune version de base commune"))
+        .ok_or_else(|| hello_error("no common base version"))
 }
 
 fn datastore_name(ds: Datastore) -> &'static str {

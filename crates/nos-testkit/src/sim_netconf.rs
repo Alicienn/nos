@@ -323,7 +323,7 @@ pub enum FrameError {
     #[error("invalid block header")]
     InvalidHeader,
     /// The size of a chunk is invalid (zero, non-numeric, out of bounds).
-    #[error("taille de bloc invalide")]
+    #[error("invalid chunk size")]
     InvalidBlockSize,
     /// The message exceeds the maximum size.
     #[error("message too large (limit: {limit} bytes)")]
@@ -665,7 +665,7 @@ impl ConfigSimulator {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum HelloError {
     /// The message is not a well-formed `<hello>`.
-    #[error("<hello> invalide")]
+    #[error("invalid <hello>")]
     XmlInvalid,
     /// No base version in common with the server.
     #[error("no common base version")]
@@ -943,7 +943,7 @@ impl NetconfProcessor {
                 kill_session: None,
             };
         }
-        let mut error = protocol_error(TagError::MalformedMessage, "message illisible");
+        let mut error = protocol_error(TagError::MalformedMessage, "unreadable message");
         error.error_type = ErrorType::Rpc;
         self.respond(&[], Output::error(error))
     }
@@ -1189,7 +1189,7 @@ impl NetconfProcessor {
         if self.confirmed_commit_version != ConfirmedCommitVersion::V1_1 {
             return Output::error(protocol_error(
                 TagError::OperationNotSupported,
-                "<cancel-commit> exige :confirmed-commit:1.1",
+                "<cancel-commit> requires :confirmed-commit:1.1",
             ));
         }
         Output::since(lock(&self.store).cancel_commit(session, child_text(operation, "persist-id")))
@@ -1208,7 +1208,7 @@ impl NetconfProcessor {
         {
             return Output::error(protocol_error(
                 TagError::BadElement,
-                "<validate> exige <source><candidate/></source>",
+                "<validate> requires <source><candidate/></source>",
             ));
         }
         Output::since(lock(&self.store).validate_candidate_content())
@@ -1468,7 +1468,7 @@ fn element_missing(name: &str) -> RpcError {
 }
 
 fn attribute_missing() -> RpcError {
-    let mut error = protocol_error(TagError::MissingAttribute, "attribut message-id manquant");
+    let mut error = protocol_error(TagError::MissingAttribute, "missing message-id attribute");
     error.error_type = ErrorType::Rpc;
     error.severity = Severity::Error;
     error.info.push(info_base("bad-attribute", "message-id"));
@@ -1495,7 +1495,7 @@ fn datastore_of(operation: &NodeXml, parent: &str) -> Result<Datastore, RpcError
         Some("candidate") => Ok(Datastore::Candidate),
         Some(other) => Err(protocol_error(
             TagError::OperationNotSupported,
-            &format!("datastore non pris en charge : {other}"),
+            &format!("unsupported datastore : {other}"),
         )),
         None => Err(element_missing(parent)),
     }
@@ -1930,7 +1930,7 @@ pub fn log_from_yaml(text: &str) -> Result<Vec<LogMessage>, LogError> {
             let direction = match e.direction.as_str() {
                 "recu" => Direction::Received,
                 "envoye" => Direction::Sent,
-                other => return Err(error(format!("sens inconnu : {other}"))),
+                other => return Err(error(format!("unknown direction : {other}"))),
             };
             let bytes = bytes_from_hex(&e.bytes)
                 .ok_or_else(|| error(format!("bytes: invalid hexadecimal '{}'", e.bytes)))?;
@@ -1949,7 +1949,7 @@ pub fn log_from_yaml(text: &str) -> Result<Vec<LogMessage>, LogError> {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LogError {
     /// The YAML is invalid.
-    #[error("journal : YAML invalide : {message}")]
+    #[error("journal : invalid YAML : {message}")]
     Yaml {
         /// YAML parser message.
         message: String,
@@ -1976,13 +1976,13 @@ pub enum SimulatorError {
         reason: String,
     },
     /// The configuration is inconsistent.
-    #[error("configuration invalide : {reason}")]
+    #[error("invalid configuration : {reason}")]
     Configuration {
         /// What is inconsistent.
         reason: String,
     },
     /// Unexpected internal error.
-    #[error("erreur interne : {reason}")]
+    #[error("internal error : {reason}")]
     Internal {
         /// Error description.
         reason: String,
@@ -2941,7 +2941,7 @@ mod tests {
             "<hello xmlns=\"urn:x\"><capabilities><capability>{CAP_10}</capability></capabilities></hello>"
         );
         assert_eq!(p.process_hello_client(&hello), Err(HelloError::XmlInvalid));
-        let other = format!("<autre xmlns=\"{BASE}\"><capabilities/></autre>");
+        let other = format!("<other xmlns=\"{BASE}\"><capabilities/></other>");
         assert_eq!(p.process_hello_client(&other), Err(HelloError::XmlInvalid));
         let r = p.process(
             1,
@@ -2951,7 +2951,7 @@ mod tests {
         assert_eq!(tags(&response), [TagError::MissingAttribute]);
         let r = p.process(
             1,
-            &format!("<rpc xmlns=\"{BASE}\" message-id=\"1\" autre=\"2\"><get/></rpc>"),
+            &format!("<rpc xmlns=\"{BASE}\" message-id=\"1\" other=\"2\"><get/></rpc>"),
         );
         let response = NodeXml::parse(&r.xml.unwrap()).unwrap();
         assert!(response.child(Some(BASE), "data").is_some());
@@ -3015,7 +3015,7 @@ mod tests {
         let response = NodeXml::parse(&r.xml.unwrap()).unwrap();
         assert_eq!(tags(&response), [TagError::ResourceDenied]);
         assert_eq!(response.attributes.len(), 1);
-        let r = p.error_response("pas du xml", error);
+        let r = p.error_response("not xml", error);
         let response = NodeXml::parse(&r.xml.unwrap()).unwrap();
         assert!(response.attributes.is_empty());
         assert_eq!(
@@ -3023,7 +3023,7 @@ mod tests {
             "commit"
         );
         assert_eq!(operation_name("<rpc/>"), "");
-        assert_eq!(operation_name("pas du xml"), "");
+        assert_eq!(operation_name("not xml"), "");
     }
 
     // exigence: BRIEF-TEST-3
@@ -3065,12 +3065,12 @@ mod tests {
             tags(&rpc(
                 &p,
                 1,
-                &edit("<default-operation>autre</default-operation>")
+                &edit("<default-operation>other</default-operation>")
             )),
             [TagError::InvalidValue]
         );
         assert_eq!(
-            tags(&rpc(&p, 1, &edit("<error-option>autre</error-option>"))),
+            tags(&rpc(&p, 1, &edit("<error-option>other</error-option>"))),
             [TagError::InvalidValue]
         );
         assert_eq!(
@@ -3339,10 +3339,10 @@ mod tests {
         }
         assert_eq!(hex_from_bytes(&[0, 15, 255]), "000fff");
         let message =
-            log_from_yaml("- {session_id: 1, direction: ailleurs, instant_ms: 5, xml: x}")
+            log_from_yaml("- {session_id: 1, direction: elsewhere, instant_ms: 5, xml: x}")
                 .unwrap_err()
                 .to_string();
-        assert!(message.contains("sens inconnu"), "{message}");
+        assert!(message.contains("unknown direction"), "{message}");
         let message =
             log_from_yaml("- {session_id: 1, direction: recu, instant_ms: 5, xml: x, bytes: zz}")
                 .unwrap_err()
@@ -3498,7 +3498,7 @@ mod tests {
                 .success()
         );
         let mut channel = handle.channel_open_session().await.unwrap();
-        channel.request_subsystem(true, "autre").await.unwrap();
+        channel.request_subsystem(true, "other").await.unwrap();
         loop {
             let message = tokio::time::timeout(Duration::from_secs(5), channel.wait())
                 .await
@@ -3526,7 +3526,7 @@ mod tests {
         .await
         .unwrap();
         let start = Instant::now();
-        let outcome = handle.authenticate_password("u", "mauvais").await.unwrap();
+        let outcome = handle.authenticate_password("u", "wrong").await.unwrap();
         assert!(!outcome.success());
         assert!(start.elapsed() < Duration::from_millis(600));
         sim.stop().await;

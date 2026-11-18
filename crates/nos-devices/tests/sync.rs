@@ -156,14 +156,14 @@ fn in_child(test: &str) -> Result<Credentials, Output> {
             password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output = Command::new(exe)
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
         .env(VAR_CHILD, test)
         .env(VAR_USER, random("u"))
-        .env(VAR_PASSWORD, random("mdp"))
+        .env(VAR_PASSWORD, random("pass"))
         .output();
-    Err(ok(output, "lancement du test enfant"))
+    Err(ok(output, "launch of the child test"))
 }
 
 /// The child succeeded and ran exactly one test (a filter that matches nothing fails).
@@ -215,7 +215,7 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
 /// Starting config: about ten nodes.
 fn config_a() -> NodeXml {
     data(vec![conf(
-        "routeur",
+        "router",
         &[
             ("eth0", 1500),
             ("eth1", 1500),
@@ -228,7 +228,7 @@ fn config_a() -> NodeXml {
 /// Other config: `eth0` modified, `eth1` removed, `eth4` added.
 fn config_b() -> NodeXml {
     data(vec![conf(
-        "routeur",
+        "router",
         &[
             ("eth0", 9000),
             ("eth2", 9000),
@@ -327,7 +327,7 @@ struct Bench {
 impl Bench {
     /// Bench with random credentials.
     async fn new(config: NodeXml) -> Bench {
-        Bench::with(config, random("u"), random("mdp")).await
+        Bench::with(config, random("u"), random("pass")).await
     }
 
     /// Bench with these credentials, `r1` declared in the inventory.
@@ -655,7 +655,7 @@ async fn sync_replaces_copy() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_profile_roots() {
     let other = element("autre").with_child(element("x").with_text("outside profile"));
-    let bench = Bench::new(data(vec![conf("routeur", &[("eth0", 1500)]), other])).await;
+    let bench = Bench::new(data(vec![conf("router", &[("eth0", 1500)]), other])).await;
     ok(bench.syncing("alice").await, "synchronization");
 
     let received_list: Vec<String> = bench
@@ -863,7 +863,7 @@ async fn sync_unreadable_response() {
             reason: "reply without <data>".to_owned(),
         },
         ConnectionError::InvalidFrame {
-            reason: "taille de morceau nulle".to_owned(),
+            reason: "zero chunk size".to_owned(),
         },
     ];
     for broken in broken {
@@ -901,8 +901,8 @@ async fn sync_obsolete_base() {
     let writing = || {
         let mut altered = copy.clone();
         ok(
-            altered.define_text(&path("/nos-wp121t:conf/nom"), "modifie-ailleurs"),
-            "modification concurrente",
+            altered.define_text(&path("/nos-wp121t:conf/nom"), "modified-elsewhere"),
+            "concurrent modification",
         );
         let difference = ok(diff(&copy, &altered), "difference");
         let number_value = ok(
@@ -974,7 +974,7 @@ async fn sync_incompatible_schema() {
     let empty = DataTree::new(Arc::clone(&other));
     let mut full = DataTree::new(Arc::clone(&other));
     ok(
-        full.define_text(&path("/nos-wp121t:conf/nom"), "ancien"),
+        full.define_text(&path("/nos-wp121t:conf/nom"), "old"),
         "tree of the other schema",
     );
     ok(
@@ -1054,17 +1054,17 @@ async fn sync_node_out_of_schema() {
     ok(bench.syncing("alice").await, "initial synchronization");
     let prior = bench.state();
 
-    let unknown = element("inconnu").with_text("1");
+    let unknown = element("unknown").with_text("1");
     bench.sim.replace_config(
         Datastore::Running,
-        data(vec![conf("routeur", &[("eth0", 1500)]).with_child(unknown)]),
+        data(vec![conf("router", &[("eth0", 1500)]).with_child(unknown)]),
     );
     match bench.syncing("alice").await.map_err(|e| *e) {
         Err(DeviceError::Data { device, source, .. }) => {
             assert_eq!(device.as_str(), "r1");
             let path = present(source.path(), "path of the element outside the schema");
             let latest = present(path.last_step(), "last step");
-            assert_eq!(latest.name, "inconnu", "chemin : {path}");
+            assert_eq!(latest.name, "unknown", "path : {path}");
         }
         other => panic!("Data expected, received {other:?}"),
     }
@@ -1115,13 +1115,13 @@ async fn sync_unknown_device() {
 // exigence: NSO-DEVICE-SYNCFROM-01
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_big_config() {
-    let mut c = element("conf").with_child(element("nom").with_text("grand"));
+    let mut c = element("conf").with_child(element("nom").with_text("large"));
     for i in 0..12_500u32 {
         c = c.with_child(interface(&format!("if{i}"), 1500 + i % 1000));
     }
     let data = data(vec![c]);
     let lines = data.serialize_indented().lines().count();
-    assert!(lines >= 50_000, "{lines} lignes");
+    assert!(lines >= 50_000, "{lines} lines");
     let bench = Bench::new(data).await;
 
     let start = Instant::now();
@@ -1192,7 +1192,7 @@ async fn sync_first_connection_load_models() {
     let mut session = bench.session().await;
     let schema2 = ok(
         load_models(&id, &mut session, &bench.profile, &mut cache).await,
-        "second chargement",
+        "second load",
     );
     let _ = session.close().await;
     assert_eq!(get_schema_count(&bench.sim), 0, "cache full: no get-schema");
@@ -1308,7 +1308,7 @@ async fn sync_closed_session() {
     // error: the session is also closed
     bench.sim.replace_config(
         Datastore::Running,
-        data(vec![conf("routeur", &[]).with_child(element("inconnu"))]),
+        data(vec![conf("router", &[]).with_child(element("unknown"))]),
     );
     let outcome = sync_from(
         &bench.connector(),

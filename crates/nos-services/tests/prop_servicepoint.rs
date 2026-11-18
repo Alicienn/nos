@@ -354,7 +354,7 @@ proptest! {
         let creation = ok(compute(&m, &prior, vec![create()]), "creation");
         let created = next(&prior, true, &creation);
         prop_assert!(created.memory.contains(&id()));
-        let deletion = ok(compute(&m, &created, vec![delete()]), "suppression");
+        let deletion = ok(compute(&m, &created, vec![delete()]), "deletion");
         let end = next(&created, false, &deletion);
         prop_assert_eq!(end.configs, prior.configs);
         prop_assert!(end.memory.instances().is_empty());
@@ -409,7 +409,7 @@ proptest! {
     fn p03_create_is_idempotent(writes in writes()) {
         let m = world(&writes);
         let prior = initial_state();
-        let first = ok(compute(&m, &prior, vec![create()]), "premier create");
+        let first = ok(compute(&m, &prior, vec![create()]), "first create");
         let created = next(&prior, true, &first);
         // same parameters, second run of create: nothing to send
         let second = ok(compute(&m, &created, vec![modify()]), "second create");

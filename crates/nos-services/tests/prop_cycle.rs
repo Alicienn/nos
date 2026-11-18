@@ -97,9 +97,9 @@ const TEMPLATE_VPN: &str = r#"<config-template xmlns="http://tail-f.com/ns/confi
 
 /// Possible interfaces of an instance: the first two already exist in the starting config.
 const INTERFACES: [&str; 4] = ["eth0", "eth1", "svc1", "svc2"];
-const DESCRIPTIONS: [&str; 3] = ["ancienne", "fibre", "x"];
+const DESCRIPTIONS: [&str; 3] = ["old", "fiber", "x"];
 const MTUS: [u32; 2] = [1500, 9000];
-const DESC_SERVICE: [&str; 3] = ["ancienne", "vpn-a", "d2"];
+const DESC_SERVICE: [&str; 3] = ["old", "vpn-a", "d2"];
 
 // ---------------------------------------------------------------------------------------
 // Helpers (no unwrap or expect)
@@ -354,7 +354,7 @@ proptest! {
                 creation.memory_after(),
                 &[delete("v")],
             ),
-            "suppression",
+            "deletion",
         );
         prop_assert_eq!(with_targets(&after_creation, &deletion), departure);
         prop_assert!(deletion.memory_after() == &memory);
@@ -402,7 +402,7 @@ proptest! {
         let memory = ServiceMemory::new_value();
         let data = m.data(&[("va", &p1), ("vb", &p2)]);
         let operations = [create("vb"), create("va")];
-        let a = ok(m.compute(&data, &departure, &memory, &operations), "premier computation");
+        let a = ok(m.compute(&data, &departure, &memory, &operations), "first computation");
         let b = ok(m.compute(&data, &departure, &memory, &operations), "second computation");
         prop_assert_eq!(a.operations(), b.operations());
         prop_assert_eq!(a.targets(), b.targets());

@@ -177,7 +177,7 @@ impl Bench {
             },
         );
         config.modules = modules;
-        let sim = ok(Simulator::start(config).await, "simulateur");
+        let sim = ok(Simulator::start(config).await, "simulator");
         Bench {
             sim,
             user,

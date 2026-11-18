@@ -1565,7 +1565,7 @@ fn validate_type(ctx: &YangContext, t: u32, node: u32, text: &str) -> Result<Out
                         r.rank = Some(rank);
                         return Ok(r);
                     }
-                    Err(e) => reasons.push(format!("membre {rank} : {e}")),
+                    Err(e) => reasons.push(format!("member {rank} : {e}")),
                 }
             }
             Err(format!(

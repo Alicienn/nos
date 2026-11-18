@@ -1428,7 +1428,7 @@ mod tests {
         let duration = start.elapsed();
         let total: usize = files.files.values().map(Vec::len).sum();
         eprintln!(
-            "WP719 DisposeFichiers::preparer: {} chemins, {total} octets, {duration:?}",
+            "WP719 DisposeFichiers::preparer: {} paths, {total} bytes, {duration:?}",
             files.files.len()
         );
         assert_eq!(files.files.len(), EXPORT_FILES_MAX);

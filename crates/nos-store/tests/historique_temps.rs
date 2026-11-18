@@ -170,7 +170,7 @@ impl Bench {
         let folder = Folder::new(name);
         let store = succeeded(
             Store::open(&folder.base(), StoreOptions::default()),
-            "ouverture",
+            "opening",
         );
         Bench {
             store,
@@ -348,10 +348,10 @@ impl Bench {
     /// Three commits of `r1`: alice at 100, bob at 200, alice at 300.
     fn three_commits(&self) {
         self.write("alice", "one", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
-        self.write("bob", "deux", 200, &[("r1", cfg(&[("eth0", "b", "")]))]);
+        self.write("bob", "two", 200, &[("r1", cfg(&[("eth0", "b", "")]))]);
         self.write(
             "alice",
-            "trois",
+            "three",
             300,
             &[("r1", cfg(&[("eth0", "b", ""), ("eth1", "c", "")]))],
         );
@@ -551,9 +551,9 @@ fn time_version_after_last() {
 fn time_version_at_same_instant() {
     let bench = Bench::in_memory();
     bench.write("alice", "one", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
-    bench.write("alice", "deux", 200, &[("r1", cfg(&[("eth0", "b", "")]))]);
-    bench.write("bob", "trois", 200, &[("r1", cfg(&[("eth0", "c", "")]))]);
-    bench.write("bob", "quatre", 300, &[("r1", cfg(&[("eth0", "d", "")]))]);
+    bench.write("alice", "two", 200, &[("r1", cfg(&[("eth0", "b", "")]))]);
+    bench.write("bob", "three", 200, &[("r1", cfg(&[("eth0", "c", "")]))]);
+    bench.write("bob", "four", 300, &[("r1", cfg(&[("eth0", "d", "")]))]);
     on_both(&bench, |s| {
         // At equal time, the highest number wins.
         assert_eq!(va(s, 200), Some(3));
@@ -593,7 +593,7 @@ fn time_versions_between_included_bounds() {
     let bench = Bench::in_memory();
     bench.three_commits();
     // Two more commits at time 300 (bounds are counted by time, not by number).
-    bench.write("bob", "quatre", 300, &[("r1", cfg(&[("eth0", "z", "")]))]);
+    bench.write("bob", "four", 300, &[("r1", cfg(&[("eth0", "z", "")]))]);
     on_both(&bench, |s| {
         let f = |since: Option<u64>, until: Option<u64>| TimeFilter {
             since: since.map(h),
@@ -824,7 +824,7 @@ fn time_read_version_at_no_config() {
     let bench = Bench::in_memory();
     bench.write("alice", "r2", 100, &[("r2", cfg(&[("eth0", "a", "")]))]);
     bench.write("alice", "r1", 200, &[("r1", cfg(&[("eth0", "a", "")]))]);
-    bench.remove("alice", "retrait", 300, "r1");
+    bench.remove("alice", "removal", 300, "r1");
     on_both(&bench, |s| {
         let read_data = |e: &str, t: u64| succeeded(s.read_version_a(e, t), "lire_version_a");
         // Before the first commit, and before `r1` was added (a commit exists nonetheless).
@@ -855,13 +855,13 @@ fn time_history_path_creation_modification() {
     // Commit 2: another interface, the followed leaf does not move.
     bench.write(
         "bob",
-        "deux",
+        "two",
         200,
         &[("r1", cfg(&[("eth0", "a", ""), ("eth1", "x", "")]))],
     );
     bench.write(
         "alice",
-        "trois",
+        "three",
         300,
         &[("r1", cfg(&[("eth0", "b", ""), ("eth1", "x", "")]))],
     );
@@ -927,11 +927,11 @@ fn time_history_path_deletion() {
     );
     bench.write(
         "alice",
-        "deux",
+        "two",
         200,
         &[("r1", cfg(&[("eth0", "a2", "1500"), ("eth1", "b", "")]))],
     );
-    bench.write("bob", "trois", 300, &[("r1", cfg(&[("eth1", "b", "")]))]);
+    bench.write("bob", "three", 300, &[("r1", cfg(&[("eth1", "b", "")]))]);
     on_both(&bench, |s| {
         let entry = "/ex-st:conf/interface[name='eth0']";
         let l = succeeded(
@@ -979,13 +979,13 @@ fn time_history_path_descendant_count() {
     );
     bench.write(
         "alice",
-        "deux",
+        "two",
         200,
         &[("r1", cfg(&[("eth0", "b", "1500")]))],
     );
     bench.write(
         "alice",
-        "trois",
+        "three",
         300,
         &[("r1", cfg(&[("eth0", "b", "1501")]))],
     );
@@ -1025,7 +1025,7 @@ fn time_history_path_author_and_date() {
     let bench = Bench::in_memory();
     bench.write(
         "alice",
-        "premier",
+        "first",
         1_000,
         &[("r1", cfg(&[("eth0", "a", "")]))],
     );
@@ -1045,7 +1045,7 @@ fn time_history_path_author_and_date() {
         let expected: Vec<(&str, u64, &str)> = vec![
             ("alice", 3_000, "third"),
             ("bob", 2_000, "second"),
-            ("alice", 1_000, "premier"),
+            ("alice", 1_000, "first"),
         ];
         let lu: Vec<(&str, u64, &str)> = l
             .iter()
@@ -1131,7 +1131,7 @@ fn time_history_path_unknown_device() {
 fn time_history_path_device_removal() {
     let bench = Bench::in_memory();
     bench.write("alice", "one", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
-    bench.remove("bob", "deux", 200, "r1");
+    bench.remove("bob", "two", 200, "r1");
     on_both(&bench, |s| {
         // After removal, the branch fingerprint equals `None`: it is a deletion.
         let l = succeeded(
@@ -1165,7 +1165,7 @@ fn time_history_path_other_device() {
             ("r2", cfg(&[("eth0", "a", "")])),
         ],
     );
-    bench.modify_and_remove("bob", "deux", 200, ("r1", cfg(&[("eth0", "b", "")])), "r2");
+    bench.modify_and_remove("bob", "two", 200, ("r1", cfg(&[("eth0", "b", "")])), "r2");
     on_both(&bench, |s| {
         // Removal of `r2` in the same commit does not enter the history of `r1`.
         let l = succeeded(
@@ -1266,7 +1266,7 @@ fn time_metadata_reread_identical() {
 // exigence: BRIEF-TECH-8
 #[test]
 fn time_after_reopening_same_responses() {
-    let mut bench = Bench::file("reouverture");
+    let mut bench = Bench::file("reopen");
     bench.three_commits();
     let prior = summary(&bench.store);
     // The summary is not empty: it fixes the expected answers, not only their stability.
@@ -1299,7 +1299,7 @@ fn time_after_reopening_same_responses() {
     // The content read back at instant 250 is the config of commit 2.
     let read_data = succeeded(
         bench.store.read_version_a(&id("r1"), h(250), &ctx()),
-        "lire",
+        "read",
     );
     assert_eq!(read_data, Some(cfg(&[("eth0", "b", "")])));
 }
@@ -1312,16 +1312,11 @@ fn time_coherent_snapshot() {
     let view = succeeded(bench.store.reading(), "snapshot");
     let prior = summary(&view);
     // A commit written after the snapshot was taken is invisible to it.
-    bench.write(
-        "carole",
-        "quatre",
-        400,
-        &[("r1", cfg(&[("eth0", "z", "")]))],
-    );
+    bench.write("carole", "four", 400, &[("r1", cfg(&[("eth0", "z", "")]))]);
     assert_eq!(summary(&view), prior);
     assert_eq!(va(&view, 500), Some(3));
     assert_eq!(between(&view, &everything()), vec![3, 2, 1]);
-    let read_data = succeeded(view.read_version_a(&id("r1"), h(500), &ctx()), "lire");
+    let read_data = succeeded(view.read_version_a(&id("r1"), h(500), &ctx()), "read");
     assert_eq!(
         read_data,
         Some(cfg(&[("eth0", "b", ""), ("eth1", "c", "")]))
@@ -1339,7 +1334,7 @@ fn time_no_write() {
     bench.three_commits();
     let last = succeeded(bench.store.last_commit(), "dernier_commit");
     let log = succeeded(bench.store.log(&LogFilter::default()), "journal");
-    let records = succeeded(bench.store.records(), "fiches");
+    let records = succeeded(bench.store.records(), "records");
     let prior = summary(&bench.store);
     on_both(&bench, |s| {
         let _ = summary(s);
@@ -1356,7 +1351,7 @@ fn time_no_write() {
         succeeded(bench.store.log(&LogFilter::default()), "journal"),
         log
     );
-    assert_eq!(succeeded(bench.store.records(), "fiches"), records);
+    assert_eq!(succeeded(bench.store.records(), "records"), records);
     assert_eq!(summary(&bench.store), prior);
 }
 
@@ -1365,22 +1360,22 @@ fn time_no_write() {
 fn time_visible_markers() {
     let bench = Bench::in_memory();
     bench.write("alice", "real", 100, &[("r1", cfg(&[("eth0", "a", "")]))]);
-    bench.blank("systeme", "marker one", 200);
-    bench.blank("systeme", "marqueur deux", 300);
+    bench.blank("system", "marker one", 200);
+    bench.blank("system", "marker two", 300);
     bench.write("bob", "real", 400, &[("r1", cfg(&[("eth0", "b", "")]))]);
     on_both(&bench, |s| {
         // Markers are returned and counted: hiding them is the CLI's job.
         let l = succeeded(s.versions_between(&everything()), "versions_entre");
         assert_eq!(number_list(&l), vec![4, 3, 2, 1]);
         assert!(l[1].devices.is_empty() && l[2].devices.is_empty());
-        assert_eq!(l[1].message, "marqueur deux");
+        assert_eq!(l[1].message, "marker two");
         assert_eq!(va(s, 250), Some(2));
         assert_eq!(va(s, 300), Some(3));
         assert_eq!(
             between(
                 s,
                 &TimeFilter {
-                    author: Some("systeme".to_owned()),
+                    author: Some("system".to_owned()),
                     ..TimeFilter::default()
                 }
             ),
@@ -1403,7 +1398,12 @@ fn time_fingerprint_schema_version() {
     let bench = Bench::in_memory();
     bench.write("alice", "r2", 100, &[("r2", cfg(&[("eth0", "a", "")]))]);
     bench.write("alice", "r1", 200, &[("r1", cfg(&[("eth0", "a", "")]))]);
-    bench.write("alice", "r2 bis", 300, &[("r2", cfg(&[("eth0", "b", "")]))]);
+    bench.write(
+        "alice",
+        "r2 again",
+        300,
+        &[("r2", cfg(&[("eth0", "b", "")]))],
+    );
     on_both(&bench, |s| {
         let fingerprint = ctx().fingerprint();
         let schema =

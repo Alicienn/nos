@@ -2146,7 +2146,7 @@ mod tests {
             term: 0,
             commit: RecordedCommit {
                 author: "bob".to_owned(),
-                message: "retire r1".to_owned(),
+                message: "remove r1".to_owned(),
                 timestamp: Timestamp(200),
                 changes: vec![RecordedChange::Record {
                     device: eq.clone(),
@@ -2778,7 +2778,7 @@ mod tests {
                 changes: Vec::new(),
             },
         };
-        let without = encode_entry(&entry).expect("encodage historique");
+        let without = encode_entry(&entry).expect("history encoding");
         assert_eq!(
             encode_entry_with_annexes(&entry, &[]).expect("encoding without annex"),
             without
@@ -2833,7 +2833,7 @@ mod tests {
         write_u8(&mut impossible_counter_body, 0xA1);
         write_u32(&mut impossible_counter_body, 1);
         let counter_impossible =
-            frame_body(&impossible_counter_body).expect("encadrer compteur impossible");
+            frame_body(&impossible_counter_body).expect("frame impossible counter");
         assert!(matches!(
             decode_entry_with_annexes(&counter_impossible, &EmptyProvider),
             Err(StorageError::Corrupted { reason, .. })

@@ -148,7 +148,7 @@ impl Sandbox {
         } else if profile.is_empty() {
             Some("the profile is empty")
         } else if !Arc::ptr_eq(config.schema(), &schema) {
-            Some("la configuration n'utilise pas le schéma fourni")
+            Some("the configuration does not use the provided schema")
         } else {
             None
         };
@@ -228,7 +228,7 @@ impl Sandbox {
             return Err(ServiceError::InvalidDevice {
                 device: "service data view".to_owned(),
                 reason:
-                    "charger_donnees ou fournir un schéma avec avec_schema_donnees avant executer"
+                    "call charger_donnees or provide a schema with avec_schema_donnees before execute"
                         .to_owned(),
             });
         };
@@ -294,9 +294,9 @@ mod tests {
         Arc::new(
             ContextBuilder::new()
                 .add_module_text(&source, FormatSource::Yang)
-                .expect("module de test valide")
+                .expect("valid test module")
                 .compile()
-                .expect("contexte de test compilable"),
+                .expect("compilable test context"),
         )
     }
 
@@ -324,7 +324,7 @@ mod tests {
 
         sandbox
             .add_device("r1", "profil", Arc::clone(&schema), config.clone())
-            .expect("premier ajout valide");
+            .expect("first valid addition");
         assert!(matches!(
             sandbox.add_device("r1", "profil", schema, config),
             Err(ServiceError::InvalidDevice { .. })
@@ -372,7 +372,7 @@ mod tests {
         assert!(matches!(
             denial,
             Err(ServiceError::InvalidDevice { reason, .. })
-                if reason.contains("schéma")
+                if reason.contains("schema")
         ));
     }
 
@@ -389,7 +389,7 @@ mod tests {
                 if context.limits() == self.0 {
                     Err(ServiceError::CallbackFailed {
                         point: "p".to_owned(),
-                        reason: "limites transmises".to_owned(),
+                        reason: "limits passed on".to_owned(),
                     })
                 } else {
                     Ok(Effects::new(Vec::new()))
@@ -402,9 +402,9 @@ mod tests {
         let schema = Arc::new(
             ContextBuilder::new()
                 .add_module_text(source_ncs, FormatSource::Yang)
-                .expect("extension de test valide")
+                .expect("valid test extension")
                 .add_module_text(source_service, FormatSource::Yang)
-                .expect("module service valide")
+                .expect("valid service module")
                 .compile()
                 .expect("service schema compilable"),
         );
@@ -436,7 +436,7 @@ mod tests {
 
         assert!(matches!(
             sandbox.execute(&[operation]),
-            Err(ServiceError::CallbackFailed { reason, .. }) if reason == "limites transmises"
+            Err(ServiceError::CallbackFailed { reason, .. }) if reason == "limits passed on"
         ));
     }
 }

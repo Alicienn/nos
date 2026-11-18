@@ -125,7 +125,7 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
             password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
@@ -492,7 +492,7 @@ impl Bench {
         let sim_sync = start_sim(&ids, &params, Vec::new()).await;
         let sim = leak(start_sim(&ids, &params, params.outages.clone()).await);
         let store = leak(ok(Store::in_memory(), "store"));
-        let profile = ok(DeviceProfile::from_yaml(&params.profile_yaml()), "profil");
+        let profile = ok(DeviceProfile::from_yaml(&params.profile_yaml()), "profile");
         let r1 = ok(
             Device::new(
                 "r1",
@@ -531,7 +531,7 @@ impl Bench {
     }
 
     fn id(&self) -> DeviceId {
-        ok(DeviceId::new("r1"), "identifiant")
+        ok(DeviceId::new("r1"), "identifier")
     }
 
     fn timestamp(&self) -> Timestamp {
@@ -1086,7 +1086,7 @@ fn prop_error_before_connection_sends_nothing() {
                 let mut _block = None;
                 match choice {
                     // different device
-                    0 => plan.device = ok(DeviceId::new("r2"), "identifiant"),
+                    0 => plan.device = ok(DeviceId::new("r2"), "identifier"),
                     // different fingerprint
                     1 => {
                         options.fingerprint_expected = Some(PlanFingerprint::from_bytes([0xAA; 32]))

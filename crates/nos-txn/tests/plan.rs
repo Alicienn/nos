@@ -107,7 +107,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
+            Err(e) => panic!("expected a result, got error {e:?}"),
         }
     }
 }
@@ -116,7 +116,7 @@ impl<T> Expected<T> for Option<T> {
     fn expected(self) -> T {
         match self {
             Some(v) => v,
-            None => panic!("valeur attendue, obtenu None"),
+            None => panic!("expected a value, got None"),
         }
     }
 }
@@ -193,10 +193,10 @@ impl Ar {
 /// The starting stored config: `eth0` (description, mtu, enabled) and `eth1` (description).
 fn base_a(ctx: &Arc<YangContext>) -> Ar {
     Ar::new(ctx)
-        .f(&l("eth0", "description"), "ancienne")
+        .f(&l("eth0", "description"), "old")
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
-        .f(&l("eth1", "description"), "lien")
+        .f(&l("eth1", "description"), "link")
 }
 
 fn id() -> DeviceId {
@@ -308,7 +308,7 @@ fn plan(a: &DataTree, b: &DataTree, r: &EffectiveSettings) -> Plan {
 
 fn error(r: Result<Plan, TxnError>) -> TxnError {
     match r {
-        Ok(p) => panic!("plan inattendu : {p:?}"),
+        Ok(p) => panic!("unexpected plan : {p:?}"),
         Err(e) => e,
     }
 }
@@ -480,10 +480,10 @@ fn plan_empty_if_no_change() {
 fn plan_leaf_modified() {
     let c = ctx();
     let a = base_a(&c).end();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    let b = base_a(&c).f(&l("eth0", "description"), "new").end();
     let p = plan(&a, &b, &reg_candidate());
     let expected = format!(
-        r#"<interface xmlns="{NS}"><nom>eth0</nom><description>nouvelle</description></interface>"#
+        r#"<interface xmlns="{NS}"><nom>eth0</nom><description>new</description></interface>"#
     );
     assert_eq!(xml(&p), expected);
     let text = xml(&p);
@@ -512,7 +512,7 @@ fn plan_leaf_deleted() {
     let b = Ar::new(&c)
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
-        .f(&l("eth1", "description"), "lien")
+        .f(&l("eth1", "description"), "link")
         .end();
     let p = plan(&a, &b, &reg_candidate());
     let expected = format!(
@@ -527,13 +527,13 @@ fn plan_list_entry_created() {
     let c = ctx();
     let a = base_a(&c).end();
     let b = base_a(&c)
-        .f(&l("lo1", "description"), "boucle")
+        .f(&l("lo1", "description"), "loop")
         .f(&l("lo1", "mtu"), "1400")
         .f(&l("lo1", "actif"), "true")
         .end();
     let p = plan(&a, &b, &reg_candidate());
     let expected = format!(
-        r#"<interface xmlns="{NS}"><nom>lo1</nom><description>boucle</description><mtu>1400</mtu><actif>true</actif></interface>"#
+        r#"<interface xmlns="{NS}"><nom>lo1</nom><description>loop</description><mtu>1400</mtu><actif>true</actif></interface>"#
     );
     assert_eq!(xml(&p), expected);
     assert!(!xml(&p).contains("operation"));
@@ -545,7 +545,7 @@ fn plan_list_entry_deleted() {
     let c = ctx();
     let a = base_a(&c).end();
     let b = Ar::new(&c)
-        .f(&l("eth0", "description"), "ancienne")
+        .f(&l("eth0", "description"), "old")
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
         .end();
@@ -634,7 +634,7 @@ fn plan_ancestors_only() {
     }
     let a = a.end();
     let mut b = a.clone();
-    b.define_text(&p(&l("if042", "description")), "autre")
+    b.define_text(&p(&l("if042", "description")), "other")
         .expected();
     let p = plan(&a, &b, &reg_candidate());
     let text = xml(&p);
@@ -678,7 +678,7 @@ fn plan_deletion_per_profile() {
     let b = Ar::new(&c)
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
-        .f(&l("eth1", "description"), "lien")
+        .f(&l("eth1", "description"), "link")
         .end();
     let caps = capabilities(true, true, false);
 
@@ -714,7 +714,7 @@ fn plan_deletion_per_profile() {
 fn plan_candidate_steps() {
     let c = ctx();
     let a = base_a(&c).end();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    let b = base_a(&c).f(&l("eth0", "description"), "new").end();
     let p = plan(&a, &b, &reg_candidate());
     use IdDatastore::Candidate;
     use PlanStep::*;
@@ -742,7 +742,7 @@ fn plan_candidate_steps() {
 fn plan_running_steps() {
     let c = ctx();
     let a = base_a(&c).end();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    let b = base_a(&c).f(&l("eth0", "description"), "new").end();
     use IdDatastore::Running;
     use PlanStep::*;
 
@@ -771,7 +771,7 @@ fn plan_running_steps() {
 fn plan_without_validate_if_absent() {
     let c = ctx();
     let a = base_a(&c).end();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    let b = base_a(&c).f(&l("eth0", "description"), "new").end();
     // The profile requests `validate`, the capability is not announced.
     let r = settings(
         "candidate",
@@ -802,7 +802,7 @@ fn plan_without_validate_if_absent() {
 fn plan_without_lock_if_profile() {
     let c = ctx();
     let a = base_a(&c).end();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    let b = base_a(&c).f(&l("eth0", "description"), "new").end();
     let p = plan(&a, &b, &reg_running(false));
     use PlanStep::*;
     assert!(
@@ -818,7 +818,7 @@ fn plan_without_lock_if_profile() {
 fn plan_candidate_without_lock_denied() {
     let c = ctx();
     let a = base_a(&c).end();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    let b = base_a(&c).f(&l("eth0", "description"), "new").end();
     // `:candidate` announced, profile `candidate` without lock: refused, with or without `validate`.
     for validate in [true, false] {
         let r = settings(
@@ -834,7 +834,7 @@ fn plan_candidate_without_lock_denied() {
             TxnError::Device(inner) => {
                 assert!(matches!(*inner, DeviceError::IncompatibleProfile { .. }));
             }
-            other => panic!("Equipement(ProfilIncompatible) attendu, obtenu {other:?}"),
+            other => panic!("expected Equipement(ProfilIncompatible), got {other:?}"),
         }
     }
 }
@@ -844,7 +844,7 @@ fn plan_candidate_without_lock_denied() {
 fn plan_target_impossible() {
     let c = ctx();
     let a = base_a(&c).end();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    let b = base_a(&c).f(&l("eth0", "description"), "new").end();
 
     // Profile `candidate`, `<hello>` without `:candidate`: the settings themselves are refused (WP104),
     // so there is no plan.
@@ -859,7 +859,7 @@ fn plan_target_impossible() {
     .expected();
     let denial = profile.effective_settings(&capabilities(false, true, true));
     match denial {
-        Ok(r) => panic!("réglages inattendus : {r:?}"),
+        Ok(r) => panic!("unexpected settings : {r:?}"),
         Err(e) => assert!(matches!(
             e.cause(),
             ConnectionError::IncompatibleProfile { .. }
@@ -874,7 +874,7 @@ fn plan_target_impossible() {
         TxnError::Device(inner) => {
             assert!(matches!(*inner, DeviceError::IncompatibleProfile { .. }));
         }
-        other => panic!("Equipement(ProfilIncompatible) attendu, obtenu {other:?}"),
+        other => panic!("expected Equipement(ProfilIncompatible), got {other:?}"),
     }
 }
 
@@ -895,16 +895,16 @@ fn plan_target_invalid_denied() {
         Err(DataError::InvalidValue { path, .. }) => {
             assert!(path.to_string().ends_with("/mtu"));
         }
-        other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
+        other => panic!("expected ValeurInvalide, got {other:?}"),
     }
 
     // List entry without its key: refused at construction, with the path.
-    match b.define_text(&p("/t-plan:interface/description"), "sans clé") {
+    match b.define_text(&p("/t-plan:interface/description"), "without key") {
         Err(DataError::MissingKeys { path, .. })
         | Err(DataError::InvalidPredicate { path, .. }) => {
             assert!(path.to_string().contains("interface"));
         }
-        other => panic!("clé manquante attendue, obtenu {other:?}"),
+        other => panic!("expected missing key, got {other:?}"),
     }
 
     // Leaf `mandatory` absent: B builds, `compute_plan` refuses it and gives the path.
@@ -917,7 +917,7 @@ fn plan_target_invalid_denied() {
                     && matches!(&x.kind, ValidationKind::MissingMandatory { name } if name == "seuil")
             }));
         }
-        other => panic!("ValidationRefusee attendue, obtenu {other:?}"),
+        other => panic!("expected ValidationRefusee, got {other:?}"),
     }
 
     // Even when A and B are equal: invalid B remains refused (contract, §2.4).
@@ -942,7 +942,7 @@ fn plan_unknown_device() {
     ));
     match e {
         TxnError::UnknownDevice { device } => assert_eq!(device, id()),
-        other => panic!("EquipementInconnu attendu, obtenu {other:?}"),
+        other => panic!("expected EquipementInconnu, got {other:?}"),
     }
 }
 
@@ -964,7 +964,7 @@ fn plan_never_synced() {
     ));
     match e {
         TxnError::DeviceNotSynchronized { device } => assert_eq!(device, id()),
-        other => panic!("EquipementNonSynchronise attendu, obtenu {other:?}"),
+        other => panic!("expected EquipementNonSynchronise, got {other:?}"),
     }
 }
 
@@ -973,7 +973,7 @@ fn plan_never_synced() {
 fn plan_base_version() {
     let c = ctx();
     let a = base_a(&c).end();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    let b = base_a(&c).f(&l("eth0", "description"), "new").end();
     let r = reg_candidate();
 
     // `compute_plan`: the version of the supplied copy.
@@ -992,7 +992,7 @@ fn plan_base_version() {
     store
         .validate_commit(NewCommit {
             author: "testeur".to_owned(),
-            message: "copie".to_owned(),
+            message: "copy".to_owned(),
             timestamp: Timestamp(2),
             changes: vec![DeviceChange::Config {
                 device: id(),
@@ -1019,7 +1019,7 @@ fn plan_base_version() {
     e.add(
         &p(&l("eth0", "description")),
         None,
-        Some(DataValue::Chain("nouvelle".to_owned())),
+        Some(DataValue::Chain("new".to_owned())),
         None,
     )
     .expected();
@@ -1147,7 +1147,7 @@ fn plan_fingerprint_vector_v2() {
     // The computed plan has exactly the fingerprint of the `v2` format applied to its own fields.
     let c = ctx();
     let a = base_a(&c).end();
-    let b = base_a(&c).f(&l("eth0", "description"), "nouvelle").end();
+    let b = base_a(&c).f(&l("eth0", "description"), "new").end();
     for r in [reg_candidate(), reg_running(false), reg_running(true)] {
         let p = plan(&a, &b, &r);
         let hex = p.fingerprint.to_string();
@@ -1199,7 +1199,7 @@ fn plan_debug_without_configuration() {
         .end();
     let b = Ar::new(&c)
         .f(&l("eth0", "description"), "SECRET-nouveau-9ZK")
-        .f(&l("lo-SECRET-42", "description"), "SECRET-boucle")
+        .f(&l("lo-SECRET-42", "description"), "SECRET-loop")
         .end();
     let p = plan(&a, &b, &reg_candidate());
     for text in [format!("{p:?}"), format!("{p:#?}")] {
@@ -1220,23 +1220,23 @@ fn plan_display_text() {
     let c = ctx_example();
     let cur_path = |s: &str| format!("/ex-conf:conf/interface[nom='{s}']");
     let a = Ar::new(&c)
-        .f(&format!("{}/description", cur_path("eth0")), "ancienne")
+        .f(&format!("{}/description", cur_path("eth0")), "old")
         .end();
     let b = Ar::new(&c)
-        .f(&format!("{}/description", cur_path("eth0")), "nouvelle")
+        .f(&format!("{}/description", cur_path("eth0")), "new")
         .f(&format!("{}/mtu", cur_path("lo1")), "1400")
         .end();
     let r = reg_candidate();
     let p = plan(&a, &b, &r);
 
     // The native form of the §2.6 example.
-    let native = r#"<conf xmlns="urn:example:conf"><interface><nom>eth0</nom><description>nouvelle</description></interface><interface><nom>lo1</nom><mtu>1400</mtu></interface></conf>"#;
+    let native = r#"<conf xmlns="urn:example:conf"><interface><nom>eth0</nom><description>new</description></interface><interface><nom>lo1</nom><mtu>1400</mtu></interface></conf>"#;
     assert_eq!(xml(&p), native);
 
     let summary = p.summary();
     let lines: Vec<&str> = summary.lines().collect();
-    assert!(lines.contains(&format!("- {}/description = ancienne", cur_path("eth0")).as_str()));
-    assert!(lines.contains(&format!("+ {}/description = nouvelle", cur_path("eth0")).as_str()));
+    assert!(lines.contains(&format!("- {}/description = old", cur_path("eth0")).as_str()));
+    assert!(lines.contains(&format!("+ {}/description = new", cur_path("eth0")).as_str()));
     assert!(lines.contains(&format!("+ {}/mtu = 1400", cur_path("lo1")).as_str()));
 
     let expected = format!(
@@ -1262,17 +1262,17 @@ fn plan_readable_summary() {
     let c = ctx();
     let a = base_a(&c).end();
     let b = base_a(&c)
-        .f(&l("eth0", "description"), "nouvelle")
-        .f(&l("lo1", "description"), "boucle")
+        .f(&l("eth0", "description"), "new")
+        .f(&l("lo1", "description"), "loop")
         .f(&l("lo1", "mtu"), "1400")
         .end();
     let p = plan(&a, &b, &reg_candidate());
     let summary = p.summary();
     assert!(summary.ends_with('\n'));
     let lines: Vec<&str> = summary.lines().collect();
-    assert!(lines.contains(&format!("- {} = ancienne", l("eth0", "description")).as_str()));
-    assert!(lines.contains(&format!("+ {} = nouvelle", l("eth0", "description")).as_str()));
-    assert!(lines.contains(&format!("+ {} = boucle", l("lo1", "description")).as_str()));
+    assert!(lines.contains(&format!("- {} = old", l("eth0", "description")).as_str()));
+    assert!(lines.contains(&format!("+ {} = new", l("eth0", "description")).as_str()));
+    assert!(lines.contains(&format!("+ {} = loop", l("lo1", "description")).as_str()));
     assert!(lines.contains(&format!("+ {} = 1400", l("lo1", "mtu")).as_str()));
     // Each line is a `+`, a `-` or a `>`; nothing about what does not change.
     assert!(
@@ -1290,7 +1290,7 @@ fn plan_native_identical_to_bytes() {
     let c = ctx();
     let a = base_a(&c).end();
     let b = base_a(&c)
-        .f(&l("eth0", "description"), "nouvelle")
+        .f(&l("eth0", "description"), "new")
         .f(&l("lo1", "mtu"), "1400")
         .end();
     let p = plan(&a, &b, &reg_candidate());
@@ -1301,7 +1301,7 @@ fn plan_native_identical_to_bytes() {
     let text = p.display();
     let (_, native) = match text.split_once("\nnatif :\n") {
         Some(x) => x,
-        None => panic!("section natif absente de {text}"),
+        None => panic!("native section missing from {text}"),
     };
     let mut expected = p.load.clone();
     expected.push(b'\n');
@@ -1321,7 +1321,7 @@ fn plan_deterministic() {
     let c = ctx();
     let a = base_a(&c).end();
     let b = base_a(&c)
-        .f(&l("eth0", "description"), "nouvelle")
+        .f(&l("eth0", "description"), "new")
         .f(&l("lo1", "mtu"), "1400")
         .end();
     let r = reg_candidate();
@@ -1337,20 +1337,20 @@ fn plan_deterministic() {
 
     // B built in two insertion orders: same bytes, same fingerprint.
     let b1 = Ar::new(&c)
-        .f(&l("eth0", "description"), "nouvelle")
+        .f(&l("eth0", "description"), "new")
         .f(&l("eth0", "mtu"), "1400")
         .f(&l("eth0", "actif"), "true")
-        .f(&l("eth1", "description"), "lien")
+        .f(&l("eth1", "description"), "link")
         .f(&l("lo1", "mtu"), "1400")
-        .f(&l("lo1", "description"), "boucle")
+        .f(&l("lo1", "description"), "loop")
         .end();
     let b2 = Ar::new(&c)
-        .f(&l("lo1", "description"), "boucle")
+        .f(&l("lo1", "description"), "loop")
         .f(&l("lo1", "mtu"), "1400")
-        .f(&l("eth1", "description"), "lien")
+        .f(&l("eth1", "description"), "link")
         .f(&l("eth0", "actif"), "true")
         .f(&l("eth0", "mtu"), "1400")
-        .f(&l("eth0", "description"), "nouvelle")
+        .f(&l("eth0", "description"), "new")
         .end();
     let p1 = plan(&a, &b1, &r);
     let p2 = plan(&a, &b2, &r);

@@ -535,7 +535,7 @@ fn rj_gateway_transaction_buffered() {
         }),
         Err(StorageError::UnknownDevice { .. })
     ));
-    tx.validate("testeur".into(), "tampon".into(), Timestamp(1))
+    tx.validate("testeur".into(), "buffer".into(), Timestamp(1))
         .unwrap();
     assert_eq!(gateway.received_items.lock().unwrap().len(), 1);
 }

@@ -138,7 +138,7 @@ impl SchemasProvider for Schemas {
         matches!(device, "r1" | "r2").then(schema_device)
     }
     fn profile(&self, device: &str) -> Option<String> {
-        matches!(device, "r1" | "r2").then(|| "generique".to_owned())
+        matches!(device, "r1" | "r2").then(|| "generic".to_owned())
     }
     fn devices(&self) -> Vec<String> {
         vec!["r1".to_owned(), "r2".to_owned()]
@@ -229,7 +229,7 @@ fn data_service(mtu: u32, default_value: u32, devices: &[&str]) -> DataTree {
 fn config_device() -> DataTree {
     let mut a = DataTree::new(schema_device());
     ok(a.define_text(&path(MTU), "1500"), "mtu");
-    ok(a.define_text(&path(DESCRIPTION), "ancienne"), "description");
+    ok(a.define_text(&path(DESCRIPTION), "old"), "description");
     a
 }
 
@@ -237,7 +237,7 @@ fn config_device() -> DataTree {
 fn out_of_band(configs: &DevicesState, device: &str, c: &str, text: &str) -> DevicesState {
     let mut copy = configs.clone();
     match copy.get_mut(device) {
-        Some(tree) => ok(tree.define_text(&path(c), text), "changement outside bande"),
+        Some(tree) => ok(tree.define_text(&path(c), text), "out-of-band change"),
         None => panic!("device {device} missing"),
     }
     copy
@@ -496,10 +496,7 @@ fn check_sync_shared_node_overwritten_value() {
     let mut memory = ServiceMemory::new_value();
     for (name, value) in [("v1", 1400), ("v2", 9000)] {
         let effects = Effects::new(vec![effect("r1", MTU, Some(DataValue::Uint32(value)))]);
-        let _net = ok(
-            memory.record(&id(name), &mut configs, &effects),
-            "enregistrer",
-        );
+        let _net = ok(memory.record(&id(name), &mut configs, &effects), "save");
     }
     let e = entry(&data, &configs, &memory);
     let first_one = ok(verify_sync(&cycle, &e, &configs, &id("v1")), "v1");
@@ -529,7 +526,7 @@ fn check_sync_list_order_ordered_by_user_not_compared() {
     }
     let _net = ok(
         memory.record(&id("v1"), &mut configs, &Effects::new(effects)),
-        "enregistrer",
+        "save",
     );
     let e = entry(&data, &configs, &memory);
 
@@ -604,7 +601,7 @@ fn redeploy_fixes_drift() {
             &entry(&m.data, &configs_up_to_date, &m.memory),
             &id("v1"),
         ),
-        "redeployer",
+        "redeploy",
     );
     // The plan contains only the leaf that drifted.
     assert_eq!(
@@ -656,7 +653,7 @@ fn redeploy_data_read_changed() {
     );
     let plan = ok(
         redeploy(&m.cycle, &entry(&data, &m.configs, &m.memory), &id("v1")),
-        "redeployer",
+        "redeploy",
     );
     // Only the device that reads it is touched, and the new value is propagated.
     assert_eq!(
@@ -684,7 +681,7 @@ fn redeploy_without_change_empty_plan() {
     let m = world(9000, 1400, &["r1", "r2"]);
     let plan = ok(
         redeploy(&m.cycle, &entry(&m.data, &m.configs, &m.memory), &id("v1")),
-        "redeployer",
+        "redeploy",
     );
     // Empty plan: no device touched, so nothing to send to any simulator; memory identical.
     assert!(plan.is_empty());
@@ -694,7 +691,7 @@ fn redeploy_without_change_empty_plan() {
     assert_eq!(plan.memory_after(), &m.memory);
     let text = ok(
         make_preview(&plan, None, PreviewFormat::Diff, &PreviewOptions::default()),
-        "previsualiser",
+        "preview",
     );
     assert_eq!(text, "no change\n");
 }
@@ -745,7 +742,7 @@ fn redeploy_ignores_entry_operations() {
             &entry(&m.data, &configs_up_to_date, &m.memory),
             &id("v1"),
         ),
-        "redeployer",
+        "redeploy",
     );
     // `entry.operations` is ignored without error, including for the redeployed instance.
     let operations = [OperationService::Delete { instance: id("v1") }];
@@ -779,7 +776,7 @@ fn redeploy_dry_run_three_formats() {
             &entry(&m.data, &configs_up_to_date, &m.memory),
             &id("v1"),
         ),
-        "redeployer",
+        "redeploy",
     );
     let (avant_r1, apres_r1) = match (configs_up_to_date.get("r1"), plan.targets().get("r1")) {
         (Some(a), Some(b)) => (a, b),
@@ -787,12 +784,7 @@ fn redeploy_dry_run_three_formats() {
     };
     let point = plan_transaction_r1(avant_r1, apres_r1);
     let options = PreviewOptions::default();
-    let output = |f| {
-        ok(
-            make_preview(&plan, Some(&point), f, &options),
-            "previsualiser",
-        )
-    };
+    let output = |f| ok(make_preview(&plan, Some(&point), f, &options), "preview");
 
     // The three formats show the same diff: the MTU of `r1`, nothing else.
     let native = output(PreviewFormat::Native);
@@ -847,7 +839,7 @@ proptest! {
         // The service is applied: a first `redeploy`, then a second, return an empty plan.
         let first = ok(
             redeploy(&m.cycle, &entry(&m.data, &m.configs, &m.memory), &id("v1")),
-            "premier redeployer",
+            "first redeploy",
         );
         prop_assert!(first.is_empty());
         prop_assert!(first.touched_devices().is_empty());
@@ -855,7 +847,7 @@ proptest! {
         let memory = first.memory_after().clone();
         let second = ok(
             redeploy(&m.cycle, &entry(&m.data, &configs, &memory), &id("v1")),
-            "second redeployer",
+            "second redeploy",
         );
         prop_assert!(second.is_empty());
         prop_assert_eq!(second.memory_after(), &m.memory);

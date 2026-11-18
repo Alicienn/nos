@@ -196,7 +196,7 @@ impl SimTest {
         };
         ok(
             bound(ClientNetconf::connect(params)).await,
-            "connexion au simulateur",
+            "connection to the simulator",
         )
     }
 
@@ -247,7 +247,7 @@ async fn edit_candidate(session: &mut SessionNetconf, name: &str, mtu: u32) -> R
                 OptionsEdition::default(),
             )
             .await,
-        "edit-config sur candidate",
+        "edit-config on candidate",
     )
 }
 
@@ -319,7 +319,7 @@ async fn failure_step_before_response() {
     let r = a.commit().await;
     assert!(is_timeout(&r), "no response expected, got {r:?}");
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-    assert_eq!(t.sim.sessions_open(), 1, "la connexion doit rester ouverte");
+    assert_eq!(t.sim.sessions_open(), 1, "the connection must stay open");
     t.stop().await;
 }
 
@@ -335,10 +335,7 @@ async fn failure_step_once_then_normal() {
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = a.commit().await;
-    assert!(
-        is_outage(&r),
-        "le premier commit doit subir la panne : {r:?}"
-    );
+    assert!(is_outage(&r), "the first commit must hit the fault : {r:?}");
     assert_eq!(
         t.running_after(&pairs(&[("e1", "1600")])).await,
         pairs(&[("e1", "1600")])
@@ -370,7 +367,7 @@ async fn failure_step_always() {
     let r = b.commit().await;
     assert!(
         is_timeout(&r),
-        "le second commit doit aussi subir la panne : {r:?}"
+        "the second commit must also hit the fault : {r:?}"
     );
     assert_eq!(t.running(), pairs(&[("e1", "1700")]));
     t.stop().await;
@@ -496,9 +493,9 @@ fn failure_yaml_step_invalid() {
             match outcome {
                 Err(BehaviorsError::DataValue { field, .. }) => assert!(
                     field.contains(fragment),
-                    "le champ « {field} » devrait nommer « {fragment} » ({text:?})"
+                    "field « {field} » should name « {fragment} » ({text:?})"
                 ),
-                other => panic!("Valeur attendue pour {text:?}, obtenu {other:?}"),
+                other => panic!("Expected value for {text:?}, got {other:?}"),
             }
         }
     }
@@ -527,7 +524,7 @@ async fn commit_confirmed_cut(persist: Option<&str>) -> SimTest {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failure_session_cut_commit_confirmed_with_persist() {
     // Confirmed by another session with the right token: the change stays.
-    let t = commit_confirmed_cut(Some("jeton")).await;
+    let t = commit_confirmed_cut(Some("token")).await;
     assert_eq!(t.wait_sessions(0).await, 0);
     assert_eq!(
         t.running(),
@@ -535,20 +532,20 @@ async fn failure_session_cut_commit_confirmed_with_persist() {
         "persist: no rollback at the cut"
     );
     let waiting = t.sim.confirmation_pending();
-    assert_eq!(waiting.and_then(|c| c.persist), Some("jeton".to_string()));
+    assert_eq!(waiting.and_then(|c| c.persist), Some("token".to_string()));
     let mut b = t.session().await;
     let r = ok(
-        b.rpc("<commit><persist-id>jeton</persist-id></commit>")
+        b.rpc("<commit><persist-id>token</persist-id></commit>")
             .await,
         "confirmation",
     );
-    assert!(r.ok, "confirmation par persist-id : {}", r.raw);
+    assert!(r.ok, "confirmation by persist-id : {}", r.raw);
     t.sim.advance(seconds(1000));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     t.stop().await;
 
     // Not confirmed: rollback at expiry only.
-    let t = commit_confirmed_cut(Some("jeton")).await;
+    let t = commit_confirmed_cut(Some("token")).await;
     assert_eq!(t.wait_sessions(0).await, 0);
     t.sim.advance(seconds(59));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
@@ -627,7 +624,7 @@ async fn quirk_ignore_timer() {
     assert_eq!(
         t.running(),
         pairs(&[("e1", "1600")]),
-        "le minuteur ne doit jamais revenir"
+        "the timer must never come back"
     );
     assert!(t.sim.confirmation_pending().is_some());
     t.stop().await;
@@ -651,7 +648,7 @@ async fn quirk_ignore_timer() {
     assert!(config.ignore_timer);
     assert!(
         config.with_confirmed_commit && config.with_validate,
-        "les `None` ne changent rien"
+        "the `None` values change nothing"
     );
 }
 
@@ -761,7 +758,7 @@ fn on_step_does_not_count_messages() {
         e.on_step("commit", OperationStep::Received),
         Some(Effect::CutConnection)
     );
-    assert_eq!(e.on_step("autre", OperationStep::Received), None);
+    assert_eq!(e.on_step("other", OperationStep::Received), None);
     // `on_message` never triggers a `Step` fault: the first message is normal,
     // the second (`prior >= 1`) triggers `AfterMessages(1)`.
     assert_eq!(e.on_message("commit"), None);
@@ -816,7 +813,7 @@ async fn no_regression_triggers_j0() {
     .await;
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
-    let r = ok(a.commit().await, "premier commit");
+    let r = ok(a.commit().await, "first commit");
     assert!(!r.ok);
     assert_eq!(
         r.errors.iter().map(|e| e.tag).collect::<Vec<_>>(),

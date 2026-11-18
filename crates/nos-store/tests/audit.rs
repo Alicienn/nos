@@ -49,7 +49,7 @@ fn audit_redacts_unfiltered_ned_trace() {
     let m = store();
     let j = log(&m);
     let secret = "value-test-ned-72d4";
-    let mut e = event("operateur", 10, EventKind::Action);
+    let mut e = event("operator", 10, EventKind::Action);
     e.details = vec![format!("device response password {secret}\nnormal state")];
 
     let proof = j.record(&e);
@@ -244,7 +244,7 @@ fn test_audit_chain_tampering_detected() {
     let key = annex_entry_key(1);
     let mut bytes = m
         .read_annex(&key)
-        .unwrap_or_else(|e| panic!("lecture annexe : {e:?}"))
+        .unwrap_or_else(|e| panic!("annex read : {e:?}"))
         .unwrap_or_default();
     assert!(!bytes.is_empty(), "the encoded entry must exist");
     bytes[0] ^= 0x01;
@@ -364,7 +364,7 @@ fn test_audit_failure_abrupt_stop() {
     );
     let path = folder.join("audit.redb");
     let m = Arc::new(
-        Store::open(&path, StoreOptions::default()).unwrap_or_else(|e| panic!("ouverture : {e:?}")),
+        Store::open(&path, StoreOptions::default()).unwrap_or_else(|e| panic!("open : {e:?}")),
     );
     let j = log(&m);
     assert!(j.record(&event("alice", 1, EventKind::Commit)).is_ok());
@@ -513,7 +513,7 @@ fn test_audit_pages_and_users_bounded() {
 
     let page_max = j
         .list_entries(&AuditFilter::page(1_000))
-        .unwrap_or_else(|error| panic!("page maximale : {error:?}"));
+        .unwrap_or_else(|error| panic!("maximum page : {error:?}"));
     assert_eq!(page_max.len(), 3);
     assert!(page_max.windows(2).all(|w| w[0].index < w[1].index));
 
@@ -526,7 +526,7 @@ fn test_audit_pages_and_users_bounded() {
     // Orchestrator correction (2026-11-15): signature of contract WP701 (3rd pass), paginated by cursor.
     let users = j
         .users(None, 1_000)
-        .unwrap_or_else(|error| panic!("utilisateurs : {error:?}"));
+        .unwrap_or_else(|error| panic!("users : {error:?}"));
     assert_eq!(
         users.into_iter().collect::<Vec<_>>(),
         vec!["alice".to_owned(), "zoe".to_owned()],

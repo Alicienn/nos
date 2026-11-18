@@ -900,7 +900,7 @@ pub async fn extend<C: Connector>(
     if timeout < Duration::from_secs(1) || timeout > Duration::from_secs(24 * 60 * 60) {
         return Err(TxnError::InvalidToken {
             transaction: id,
-            reason: "délai de prolongation hors limites".into(),
+            reason: "extension delay out of bounds".into(),
         });
     }
     let mut waiting = select(ctx.store, ctx.clock.now(), id)?;
@@ -1012,7 +1012,7 @@ fn valid_token(token: &str) -> bool {
 fn author_empty() -> TxnError {
     TxnError::Storage(nos_store::errors::StorageError::InvalidIdentifier {
         value: String::new(),
-        reason: "l'auteur ne doit pas être vide".to_owned(),
+        reason: "the author must not be empty".to_owned(),
     })
 }
 
@@ -1020,7 +1020,7 @@ fn verify_token(id: IdTransaction, token: &str, expected: &str) -> Result<(), Tx
     if !valid_token(token) || token != expected {
         return Err(TxnError::InvalidToken {
             transaction: Some(id),
-            reason: "le jeton est invalide ou ne correspond pas à l'attente".into(),
+            reason: "the token is invalid or does not match the wait".into(),
         });
     }
     Ok(())
@@ -1118,7 +1118,7 @@ async fn rollback_confirmation<C: Connector>(
                 message: crate::transaction::closure_device_message(
                     waiting.brand.id,
                     id_device,
-                    "confirmation échouée : retour à la copie",
+                    "confirmation failed: return to the copy",
                 ),
                 timestamp: ctx.clock.now(),
                 changes: Vec::new(),
@@ -1163,7 +1163,7 @@ mod tests {
         ) -> Result<Arc<nos_yang::context::YangContext>, TxnError> {
             Err(TxnError::InvalidSettings {
                 field: "schema-test".to_owned(),
-                reason: "non utilisé".to_owned(),
+                reason: "unused".to_owned(),
             })
         }
 
@@ -1172,8 +1172,8 @@ mod tests {
             _device: &nos_devices::inventory::Device,
         ) -> Result<nos_connect::profile::EffectiveSettings, TxnError> {
             Err(TxnError::InvalidSettings {
-                field: "réglages-test".to_owned(),
-                reason: "non utilisé".to_owned(),
+                field: "settings-test".to_owned(),
+                reason: "unused".to_owned(),
             })
         }
     }
@@ -1181,7 +1181,7 @@ mod tests {
     // exigence: NSO-TXN-CONFIRME-05
     #[tokio::test]
     async fn extend_accepts_minimal_timeout_of_one_second() {
-        let store = Store::in_memory().expect("magasin mémoire");
+        let store = Store::in_memory().expect("in-memory store");
         let connector = nos_connect::netconf_client::NetconfConnector::new();
         let locks = crate::locks::LockManager::new();
         let provider = UnusedProvider;
@@ -1212,9 +1212,9 @@ mod tests {
     // exigence: BRIEF-TRACE-1
     #[test]
     fn confirmation_state_closes_after_device_closure() {
-        let store = Store::in_memory().expect("magasin mémoire");
+        let store = Store::in_memory().expect("in-memory store");
         let id = IdTransaction::from_value(217);
-        let device = DeviceId::new("r1").expect("id valide");
+        let device = DeviceId::new("r1").expect("valid id");
         let brand = MarkWait {
             id,
             until: Timestamp(1_700_000_090_000),
@@ -1229,10 +1229,10 @@ mod tests {
                 timestamp: Timestamp(1_700_000_000_000),
                 changes: Vec::new(),
             })
-            .expect("marqueur d'attente écrit");
+            .expect("wait marker written");
         assert_eq!(
             confirmations_state(&store, Timestamp(1_700_000_000_001))
-                .expect("état")
+                .expect("state")
                 .len(),
             1
         );
@@ -1244,10 +1244,10 @@ mod tests {
                 timestamp: Timestamp(1_700_000_000_002),
                 changes: Vec::new(),
             })
-            .expect("clôture écrite");
+            .expect("closure written");
         assert!(
             confirmations_state(&store, Timestamp(1_700_000_000_003))
-                .expect("état")
+                .expect("state")
                 .is_empty()
         );
     }
@@ -1255,13 +1255,13 @@ mod tests {
     // exigence: BRIEF-TEST-6
     #[test]
     fn selection_after_lock_observed_confirmation_already_terminated() {
-        let store = Store::in_memory().expect("magasin mémoire");
+        let store = Store::in_memory().expect("in-memory store");
         let id = IdTransaction::from_value(218);
         let brand = MarkWait {
             id,
             until: Timestamp(1_700_000_090_000),
             token: "persist-218".to_owned(),
-            devices: vec![DeviceId::new("r1").expect("id valide")],
+            devices: vec![DeviceId::new("r1").expect("valid id")],
             message: String::new(),
         };
         store
@@ -1271,7 +1271,7 @@ mod tests {
                 timestamp: Timestamp(1_700_000_000_000),
                 changes: Vec::new(),
             })
-            .expect("attente écrite");
+            .expect("wait written");
         assert!(select(&store, Timestamp(1_700_000_000_001), Some(id)).is_ok());
         store
             .validate_commit(NewCommit {
@@ -1280,7 +1280,7 @@ mod tests {
                 timestamp: Timestamp(1_700_000_000_002),
                 changes: Vec::new(),
             })
-            .expect("confirmation concurrente écrite");
+            .expect("concurrent confirmation written");
         assert!(matches!(
             select(&store, Timestamp(1_700_000_000_003), Some(id)),
             Err(TxnError::UnknownConfirmation { .. })
@@ -1291,7 +1291,7 @@ mod tests {
     #[test]
     fn denial_of_obsolete_base_is_certain_store_failure() {
         let error = TxnError::Storage(nos_store::errors::StorageError::BaseObsolete {
-            device: DeviceId::new("r1").expect("id valide"),
+            device: DeviceId::new("r1").expect("valid id"),
             expected_value: Some(CommitNumber(1)),
             present: Some(CommitNumber(2)),
         });
@@ -1310,7 +1310,7 @@ mod tests {
                 password: password.to_owned(),
             },
         );
-        let sim = Simulator::start(config).await.expect("simulateur démarré");
+        let sim = Simulator::start(config).await.expect("simulator started");
         let mut target = SshTarget::new_value(
             "127.0.0.1",
             user,
@@ -1319,36 +1319,33 @@ mod tests {
         );
         target.port = sim.address().port();
         let connector = nos_connect::netconf_client::NetconfConnector::new();
-        let mut session = connector
-            .open(&target, None)
-            .await
-            .expect("session ouverte");
+        let mut session = connector.open(&target, None).await.expect("session opened");
         session
             .confirmed_commit(Duration::from_secs(30), Some("persist-r1"))
             .await
-            .expect("commit confirmé en attente");
-        session.close().await.expect("session fermée");
+            .expect("confirmed commit pending");
+        session.close().await.expect("session closed");
 
         assert!(cancel_pending_commit(&connector, &target, "persist-r1").await);
 
         let mut session = connector
             .open(&target, None)
             .await
-            .expect("session rouverte");
+            .expect("session reopened");
         session
             .confirmed_commit(Duration::from_secs(30), Some("persist-r1-confirmed"))
             .await
-            .expect("seconde attente confirmée");
-        session.close().await.expect("session fermée");
+            .expect("second wait confirmed");
+        session.close().await.expect("session closed");
         let mut session = connector
             .open(&target, None)
             .await
-            .expect("session rouverte");
+            .expect("session reopened");
         session
             .confirm_commit(Some("persist-r1-confirmed"))
             .await
-            .expect("confirmation du commit");
-        session.close().await.expect("session fermée");
+            .expect("commit confirmation");
+        session.close().await.expect("session closed");
         assert!(!cancel_pending_commit(&connector, &target, "persist-r1-confirmed").await);
         let mut absent_target = SshTarget::new_value(
             "127.0.0.1",
@@ -1368,10 +1365,10 @@ mod tests {
             until: Timestamp(1_700_000_090_000),
             token: "jeton-42_a".to_owned(),
             devices: vec![
-                DeviceId::new("r1").expect("id valide"),
-                DeviceId::new("r2").expect("id valide"),
+                DeviceId::new("r1").expect("valid id"),
+                DeviceId::new("r2").expect("valid id"),
             ],
-            message: "ligne 1\nligne 2".to_owned(),
+            message: "line 1\nline 2".to_owned(),
         };
         let text = wait_message(&brand);
         assert_eq!(parse_wait_message(&text), Some(brand));
@@ -1415,7 +1412,7 @@ mod tests {
     fn parsers_markers_reject_invalid_formats() {
         for text in [
             "",
-            "sans préfixe",
+            "without prefix",
             "transaction 0000000000000001 sans marqueur",
             "transaction id-invalide : attente (jusqu'à 3, jeton t, équipements r1)",
             "transaction 0000000000000001 : attente (jusqu'à x, jeton t, équipements r1)",
@@ -1427,12 +1424,12 @@ mod tests {
             "transaction 0000000000000001 : attente (jusqu'à 3, jeton t, équipements mauvais id)",
             "transaction 0000000000000001 : attente (jusqu'à 3, jeton t, équipements r2,r1)",
         ] {
-            assert!(parse_wait_message(text).is_none(), "accepté: {text}");
+            assert!(parse_wait_message(text).is_none(), "accepted: {text}");
         }
 
         for text in [
             "",
-            "sans préfixe",
+            "without prefix",
             "transaction 0000000000000001 sans marqueur",
             "transaction id-invalide : confirmation en cours (jeton t)",
             "transaction 0000000000000001 : confirmation en cours (jeton t",
@@ -1441,7 +1438,7 @@ mod tests {
         ] {
             assert!(
                 parse_confirmation_message_in_progress(text).is_none(),
-                "accepté: {text}"
+                "accepted: {text}"
             );
         }
     }
@@ -1449,13 +1446,13 @@ mod tests {
     // exigence: BRIEF-TRACE-1
     #[test]
     fn confirmation_state_recognizes_in_progress_marker_and_global_closure() {
-        let store = Store::in_memory().expect("magasin mémoire");
+        let store = Store::in_memory().expect("in-memory store");
         let id = IdTransaction::from_value(219);
         let brand = MarkWait {
             id,
             until: Timestamp(1_700_000_090_000),
             token: "persist-219".to_owned(),
-            devices: vec![DeviceId::new("r1").expect("id valide")],
+            devices: vec![DeviceId::new("r1").expect("valid id")],
             message: String::new(),
         };
         let timestamp = Timestamp(1_700_000_000_000);
@@ -1466,7 +1463,7 @@ mod tests {
                 timestamp,
                 changes: Vec::new(),
             })
-            .expect("attente écrite");
+            .expect("wait written");
         store
             .validate_commit(NewCommit {
                 author: "alice".to_owned(),
@@ -1474,9 +1471,9 @@ mod tests {
                 timestamp,
                 changes: Vec::new(),
             })
-            .expect("marqueur étranger écrit");
+            .expect("foreign marker written");
         assert_eq!(
-            confirmations_state(&store, timestamp).expect("état")[0].state,
+            confirmations_state(&store, timestamp).expect("state")[0].state,
             ConfirmationState::Waiting
         );
         store
@@ -1486,9 +1483,9 @@ mod tests {
                 timestamp,
                 changes: Vec::new(),
             })
-            .expect("confirmation en cours écrite");
+            .expect("in-progress confirmation written");
         assert_eq!(
-            confirmations_state(&store, timestamp).expect("état")[0].state,
+            confirmations_state(&store, timestamp).expect("state")[0].state,
             ConfirmationState::InConfirmation
         );
         store
@@ -1498,10 +1495,10 @@ mod tests {
                 timestamp,
                 changes: Vec::new(),
             })
-            .expect("clôture globale écrite");
+            .expect("global closure written");
         assert!(
             confirmations_state(&store, timestamp)
-                .expect("état")
+                .expect("state")
                 .is_empty()
         );
     }

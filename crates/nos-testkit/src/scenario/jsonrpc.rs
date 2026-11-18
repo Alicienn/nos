@@ -123,7 +123,7 @@ async fn verify_jsonrpc(
         if let Some(err) = &a.error_type
             && value.pointer("/error/type").and_then(Value::as_str) != Some(err)
         {
-            return Err(waiting(format!("erreur JSON-RPC type {err} attendue")));
+            return Err(waiting(format!("expected JSON-RPC error type {err}")));
         }
         if let Some(exp) = &a.result_contains
             && !contains(value.get("result").unwrap_or(&Value::Null), exp)
@@ -276,15 +276,15 @@ mod tests {
             rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
-        .expect("versions TLS disponibles")
+        .expect("available TLS versions")
         .with_no_client_auth()
         .with_single_cert(vec![certificate.der().clone()], key)
-        .expect("configuration TLS du serveur valide");
+        .expect("valid server TLS configuration");
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("test listener opened");
-        let port = listener.local_addr().expect("adresse locale lue").port();
+        let port = listener.local_addr().expect("local address read").port();
         let server = tokio::spawn(async move {
             let (flow, _) = listener.accept().await.expect("client accepted");
             let mut tls = acceptor.accept(flow).await.expect("TLS accepted");
@@ -323,7 +323,7 @@ mod tests {
             folder: folder.clone(),
         };
         let step = super::super::Step {
-            name: "appel".into(),
+            name: "call".into(),
             target: Some("http".into()),
             session: "main".into(),
             action: super::Action::Jsonrpc {
@@ -351,7 +351,7 @@ mod tests {
                 reason,
                 ..
             })) => panic!("JSON-RPC step failed: {reason}"),
-            Err(super::super::Failure::Fatal(_)) => panic!("erreur JSON-RPC fatale"),
+            Err(super::super::Failure::Fatal(_)) => panic!("fatal JSON-RPC error"),
         }
         server.await.expect("server finished");
         assert_eq!(

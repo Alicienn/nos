@@ -221,7 +221,7 @@ impl Bench {
         let mut config = ConfigSimulator::new_value("sim-wp512t", auth);
         config.config_initial = Some(Arc::new(ok(
             NodeXml::parse(INITIAL_CONFIG),
-            "configuration initiale",
+            "initial configuration",
         )));
         config.manual_clock = true;
         setting(&mut config);
@@ -1106,7 +1106,7 @@ fn p12_transports_declared_and_order() {
     assert_eq!(list.transports_by_priority().len(), 1);
     match list.transport_principal() {
         ProfileTransport::Netconf(n) => assert_eq!(n.port, 2022),
-        other => panic!("NETCONF attendu, obtenu {other:?}"),
+        other => panic!("NETCONF expected, got {other:?}"),
     }
     // A NETCONF port is 830 when not given.
     let without_port = profile_inline(&yaml(

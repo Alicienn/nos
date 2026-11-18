@@ -1800,7 +1800,7 @@ mod tests {
     #[test]
     fn parse_yang_simple() {
         let (a, sub) = yang(
-            "module m { // commentaire\n  namespace \"urn:m\"; prefix m;\n  import t { prefix t; revision-date 2024-01-10; }\n  import u { prefix u; }\n  include s;\n  /* bloc */ revision 2023-01-01; revision 2024-02-03 { description \"x\"; }\n  container c { leaf f { type string; } }\n}\n",
+            "module m { // comment\n  namespace \"urn:m\"; prefix m;\n  import t { prefix t; revision-date 2024-01-10; }\n  import u { prefix u; }\n  include s;\n  /* block */ revision 2023-01-01; revision 2024-02-03 { description \"x\"; }\n  container c { leaf f { type string; } }\n}\n",
         )
         .unwrap();
         assert!(!sub);
@@ -1857,14 +1857,14 @@ mod tests {
             other => panic!("Syntax expected: {other:?}"),
         };
         assert_eq!(line(""), None);
-        assert_eq!(line("  \n // seulement un commentaire\n"), None);
+        assert_eq!(line("  \n // only a comment\n"), None);
         assert_eq!(
             line("module m {\n  namespace \"urn:m\";\n  prefix m;\n}\n}\n"),
             Some(5)
         );
         assert_eq!(line("module m {\n  prefix m;\n"), Some(1));
         assert_eq!(line("module m {\n  prefix \"m;\n}\n"), Some(2));
-        assert_eq!(line("module m {\n  /* ouvert\n}\n"), Some(2));
+        assert_eq!(line("module m {\n  /* open\n}\n"), Some(2));
         assert_eq!(line("module m {\n  prefix 'm;\n}\n"), Some(2));
         assert_eq!(line("container c { }\n"), Some(1));
         assert_eq!(line("module m { } module n { }"), Some(1));
@@ -1972,7 +1972,7 @@ mod tests {
         assert_eq!(c.texts().len(), 1);
         assert_eq!(c.requests().len(), 1);
         // Different text for the same name@revision.
-        let other = format!("{text} // variante");
+        let other = format!("{text} // variant");
         match c.add_module_text(&other, FormatSource::Yang) {
             Err(YangError::Compilation {
                 module, message, ..
@@ -2167,7 +2167,7 @@ mod tests {
     #[test]
     fn comments_glued_to_statements() {
         let (a, _) =
-            yang("/*a*/module m {\n/* c */ import t { prefix t; }//fin\ninclude s;\n}").unwrap();
+            yang("/*a*/module m {\n/* c */ import t { prefix t; }//end\ninclude s;\n}").unwrap();
         let names: Vec<&str> = a.dependencies.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["t", "s"]);
         match yang("module m {\n/* c */ prefix 'x;\n}") {

@@ -555,13 +555,13 @@ defaults_mode: explicit
                 vec![format!("{NS}?module={MODULE}&revision=2024-01-01")];
             config.config_initial = Some(Arc::new(config_sim("old")));
             config.behaviors.outages = outages;
-            let sim = Simulator::start(config).await.expect("simulateur");
+            let sim = Simulator::start(config).await.expect("simulator");
 
-            let profile = DeviceProfile::from_yaml(&yaml_profile(response_s)).expect("profil");
+            let profile = DeviceProfile::from_yaml(&yaml_profile(response_s)).expect("profile");
             let folder = Folder(std::env::temp_dir().join(format!("wp125t-cache-{}", random())));
             let counter = Arc::new(AtomicUsize::new(0));
             let engine = BenchEngine {
-                store: Store::in_memory().expect("magasin"),
+                store: Store::in_memory().expect("store"),
                 connector: AccountConnector {
                     internal: NetconfConnector::per_profile(profile.clone()),
                     counter: Arc::clone(&counter),
@@ -575,7 +575,7 @@ defaults_mode: explicit
                 sim,
                 engine,
                 counter,
-                id: DeviceId::new("r1").expect("identifiant"),
+                id: DeviceId::new("r1").expect("identifier"),
                 secret: val_p,
                 variable_user: nom_u,
                 variable_password: nom_p,
@@ -683,7 +683,7 @@ defaults_mode: explicit
                 .expect("reading the copy")
                 .expect("copy present");
             desired
-                .define_text(&DataPath::parse(DESC_ETH0).expect("chemin"), description)
+                .define_text(&DataPath::parse(DESC_ETH0).expect("path"), description)
                 .expect("value");
             self.engine
                 .compute_plan(&self.id, ModificationTarget::Wanted(desired))
@@ -819,7 +819,7 @@ defaults_mode: explicit
             "--var-password",
             "NOS_R1_P",
         ]))
-        .expect("commande valide");
+        .expect("valid command");
         assert!(matches!(ok, Command::Add { .. }));
         assert!(!format!("{ok:?}").contains("NOS_R1_P"));
     }
@@ -919,7 +919,7 @@ defaults_mode: explicit
     async fn cmd_plan_displayed_native_and_summary() {
         let bench = Bench::ready().await;
         let reference = bench.plan_reference("new").await;
-        let native = String::from_utf8(reference.native().to_vec()).expect("natif en UTF-8");
+        let native = String::from_utf8(reference.native().to_vec()).expect("native in UTF-8");
         let s = bench
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "new")])
             .await;
@@ -1289,7 +1289,7 @@ defaults_mode: explicit
             .lines()
             .filter(|l| l.contains("clôture"))
             .collect();
-        assert_eq!(closures.len(), 2, "historique : {}", history_view.out);
+        assert_eq!(closures.len(), 2, "history : {}", history_view.out);
         for l in closures {
             assert!(l.contains("sync-from r1"), "line: {l}");
         }
@@ -1384,7 +1384,7 @@ defaults_mode: explicit
                 !l.contains(" : début (")
                     && !l.contains(" : échec (")
                     && !l.contains(" : clôture ("),
-                "marqueur visible : {l}"
+                "visible marker : {l}"
             );
         }
         let line_application = lines
@@ -1395,7 +1395,7 @@ defaults_mode: explicit
         assert!(fields.len() >= 5, "line: {line_application}");
         assert!(
             fields[1].ends_with('Z') && fields[1].contains('T'),
-            "heure : {}",
+            "time : {}",
             fields[1]
         );
         assert_eq!(fields[2], "alice");

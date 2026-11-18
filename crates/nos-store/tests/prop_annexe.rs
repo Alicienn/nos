@@ -57,7 +57,7 @@ fn id(text: &str) -> DeviceId {
 fn tree(host: &str) -> DataTree {
     let mut a = DataTree::new(ctx());
     let c = succeeded(DataPath::parse("/t-annexe:systeme/nom-hote"), "path");
-    succeeded(a.define_text(&c, host), "feuille");
+    succeeded(a.define_text(&c, host), "leaf");
     a
 }
 
@@ -107,7 +107,7 @@ fn change_annex() -> impl Strategy<Value = (usize, Option<Vec<u8>>)> {
 fn read(m: &Store) -> BTreeMap<String, Vec<u8>> {
     let mut seen = BTreeMap::new();
     for key in succeeded(m.annex_keys(""), "keys") {
-        if let Some(bytes) = succeeded(m.read_annex(&key), "lecture") {
+        if let Some(bytes) = succeeded(m.read_annex(&key), "read") {
             seen.insert(key, bytes);
         }
     }
@@ -159,7 +159,7 @@ proptest! {
                 }
             }
             for key in KEYS {
-                prop_assert_eq!(succeeded(m.read_annex(key), "lecture"), model.get(key).cloned());
+                prop_assert_eq!(succeeded(m.read_annex(key), "read"), model.get(key).cloned());
             }
             prop_assert_eq!(read(&m), model.clone());
         }
@@ -195,7 +195,7 @@ proptest! {
             },
         };
         let schemas = ctx();
-        let bytes = succeeded(encode_entry_with_annexes(&entry, &annexes), "encodage");
+        let bytes = succeeded(encode_entry_with_annexes(&entry, &annexes), "encoding");
         let (reread_entry, annexes_relues) = succeeded(decode_entry_with_annexes(&bytes, &schemas), "decoding");
         prop_assert_eq!(&reread_entry, &entry);
         prop_assert_eq!(&annexes_relues, &annexes);
@@ -215,7 +215,7 @@ proptest! {
         let list: Vec<DeviceChange> = prior.iter().map(|(c, o)| annex(*c, o)).collect();
         succeeded(m.validate_commit(commit(list)), "starting annexes");
         let etat_avant = read(&m);
-        let dernier_avant = succeeded(m.last_commit(), "dernier");
+        let dernier_avant = succeeded(m.last_commit(), "last");
 
         let empty = DataTree::new(ctx());
         let mut list: Vec<DeviceChange> = during.iter().map(|(c, o)| annex(*c, o)).collect();
@@ -244,6 +244,6 @@ proptest! {
         );
         prop_assert!(refus_attendu);
         prop_assert_eq!(read(&m), etat_avant);
-        prop_assert_eq!(succeeded(m.last_commit(), "dernier"), dernier_avant);
+        prop_assert_eq!(succeeded(m.last_commit(), "last"), dernier_avant);
     }
 }

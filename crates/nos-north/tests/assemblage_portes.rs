@@ -97,8 +97,8 @@ module ex {
 
     /// A free TCP port on 127.0.0.1 (returned immediately: it can be reused by the assembly).
     fn port_free() -> u16 {
-        let listen = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port libre");
-        listen.local_addr().expect("adresse locale").port()
+        let listen = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("free port");
+        listen.local_addr().expect("local address").port()
     }
 
     fn address(port: u16) -> SocketAddr {
@@ -166,7 +166,7 @@ module ex {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-                .expect("droits 0600");
+                .expect("0600 permissions");
         }
     }
 
@@ -519,7 +519,7 @@ module ex {
         let folder = Folder::new();
         // TLS server certificate (self-signed, valid for "localhost").
         let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
-            .expect("certificat de test");
+            .expect("test certificate");
         let path_cert = folder.file("serveur.pem");
         let key_path = folder.file("serveur.cle");
         write_private(&path_cert, ck.cert.pem().as_bytes());
@@ -670,7 +670,7 @@ module ex {
         let tcp = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("TCP connection to the HTTPS gate");
-        let name = rustls::pki_types::ServerName::try_from("localhost").expect("nom du serveur");
+        let name = rustls::pki_types::ServerName::try_from("localhost").expect("server name");
         let mut flow = connector.connect(name, tcp).await.expect("TLS handshake");
         let mut text =
             format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
@@ -822,7 +822,7 @@ module ex {
         async fn close(self) {
             let _ = self
                 .handle
-                .disconnect(Disconnect::ByApplication, "fin du test", "fr")
+                .disconnect(Disconnect::ByApplication, "end of test", "fr")
                 .await;
         }
     }
@@ -1160,7 +1160,7 @@ module ex {
         let port = server.local_address().port();
         let mut flow = TcpStream::connect(("127.0.0.1", port))
             .await
-            .expect("connexion TCP");
+            .expect("TCP connection");
         let request = "GET /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n\
                        GET /restconf/data HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic YWxpY2U6eA==\r\n\r\n";
         let _ = flow.write_all(request.as_bytes()).await;
@@ -1236,7 +1236,7 @@ module ex {
             &[],
         )
         .await;
-        assert_eq!(root.status, 200, "GET racine: {}", root.body);
+        assert_eq!(root.status, 200, "GET root: {}", root.body);
         for expected in [
             "ietf-restconf:restconf",
             "data",
@@ -1290,7 +1290,7 @@ module ex {
         assert_eq!(
             b.core.reads_config(),
             0,
-            "discovery does not go through donnees"
+            "discovery does not go through data"
         );
         server.stop().await;
     }
@@ -1498,8 +1498,8 @@ module ex {
         let mut channel = handle
             .channel_open_session()
             .await
-            .expect("canal de session");
-        channel.request_shell(true).await.expect("demande de shell");
+            .expect("session channel");
+        channel.request_shell(true).await.expect("shell request");
         assert!(
             request_denied(&mut channel).await,
             "shell refused on the NETCONF port"
@@ -1507,18 +1507,18 @@ module ex {
         let mut channel = handle
             .channel_open_session()
             .await
-            .expect("canal de session");
+            .expect("session channel");
         channel
             .exec(true, "show version")
             .await
-            .expect("demande d'exec");
+            .expect("exec request");
         assert!(
             request_denied(&mut channel).await,
             "exec refused on the NETCONF port"
         );
         assert_eq!(b.core.operations(), 0, "nothing was executed");
         let _ = handle
-            .disconnect(Disconnect::ByApplication, "fin du test", "fr")
+            .disconnect(Disconnect::ByApplication, "end of test", "fr")
             .await;
         server.stop().await;
     }
@@ -1572,7 +1572,7 @@ module ex {
             b.core.terminated_items().contains(&id2)
         })
         .await;
-        wait("registre vide after outage", || {
+        wait("empty registry after outage", || {
             b.context.sessions.count() == 0
         })
         .await;
@@ -1647,7 +1647,7 @@ module ex {
         let server = cli_started(&b).await;
         let port = server.local_address().port();
         let mut t = terminal(port).await.expect("session CLI");
-        t.read_until("nos# ").await.expect("invite");
+        t.read_until("nos# ").await.expect("prompt");
         let opened_items = b.context.sessions.list_entries();
         assert_eq!(opened_items.len(), 1, "one session open");
         let id = opened_items[0].id;
@@ -1657,7 +1657,7 @@ module ex {
             b.core.terminated_items().contains(&id)
         })
         .await;
-        wait("registre vide after exit", || {
+        wait("empty registry after exit", || {
             b.context.sessions.count() == 0
         })
         .await;
@@ -1682,11 +1682,11 @@ module ex {
             server_netconf.local_address().port(),
             server_cli.local_address().port(),
         );
-        assert_ne!(port_netconf, port_cli, "deux ports distincts");
+        assert_ne!(port_netconf, port_cli, "two distinct ports");
 
         let mut netconf = netconf_ok(port_netconf).await;
         let mut t = terminal(port_cli).await.expect("session CLI");
-        t.read_until("nos# ").await.expect("invite");
+        t.read_until("nos# ").await.expect("prompt");
         assert_eq!(
             b.context.sessions.count(),
             2,
@@ -1767,7 +1767,7 @@ module ex {
         let lock = session.lock(DatastoreClient::Running).await.expect("lock");
         assert!(lock.ok, "lock accepted: {}", lock.raw);
         let mut t = terminal(cli_a.port()).await.expect("session CLI");
-        t.read_until("nos# ").await.expect("invite");
+        t.read_until("nos# ").await.expect("prompt");
         assert_eq!(b.context.sessions.count(), 2);
         let id_cli = b
             .context
@@ -1804,7 +1804,7 @@ module ex {
         })
         .await;
         assert!(b.core.locks().is_empty(), "the locks are released");
-        wait("registre vide", || b.context.sessions.count() == 0).await;
+        wait("empty registry", || b.context.sessions.count() == 0).await;
     }
 
     // S-02: a listener without its encryption material (certificate, private key or host key missing)
@@ -1821,7 +1821,7 @@ module ex {
         let mut without_key = b.tls.clone();
         without_key.private_key = absent.clone();
         for (what, tls) in [
-            ("certificat", without_certificate),
+            ("certificate", without_certificate),
             ("private key", without_key),
         ] {
             let port = port_free();
@@ -1856,7 +1856,7 @@ module ex {
             assert!(is_tls(&r), "CLI with {what}: Tls error expected");
             assert!(
                 TcpStream::connect(config.address).await.is_err(),
-                "no listening on la CLI with {what}"
+                "no listening on the CLI with {what}"
             );
         }
 
@@ -1960,7 +1960,7 @@ module ex {
 
         let mut first_one = netconf_ok(port).await;
         let second = netconf_ok(port).await;
-        assert_eq!(b.context.sessions.count(), 2, "deux sessions ouvertes");
+        assert_eq!(b.context.sessions.count(), 2, "two open sessions");
         let too_many = netconf(port, USER, PASSWORD).await;
         assert!(too_many.is_err(), "the third session is refused");
         assert_eq!(

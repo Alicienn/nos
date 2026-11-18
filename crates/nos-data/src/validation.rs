@@ -266,8 +266,8 @@ fn verify_node_mandatory(
 /// use nos_data::validation::{validate, OptionsValidation};
 /// # fn example(a: &nos_data::tree::DataTree) {
 /// match validate(a, &OptionsValidation::default()) {
-///     Ok(()) => println!("valide"),
-///     Err(report) => println!("{} erreur(s)", report.errors.len()),
+///     Ok(()) => println!("valid"),
+///     Err(report) => println!("{} error(s)", report.errors.len()),
 /// }
 /// # }
 /// ```
@@ -1190,7 +1190,7 @@ fn verify_recursive_bound(
 /// use nos_data::validation::{validate_complete, OptionsValidationComplete};
 /// # fn example(a: &nos_data::tree::DataTree) {
 /// match validate_complete(a, &OptionsValidationComplete::default()) {
-///     Ok(()) => println!("valide"),
+///     Ok(()) => println!("valid"),
 ///     Err(report) => println!("{report}"),
 /// }
 /// # }
@@ -1239,7 +1239,7 @@ pub fn validate_complete(
                             app_model_label: constraint.application_label.clone(),
                         },
                         message: constraint.error_message.clone().unwrap_or_else(|| {
-                            format!("must '{}' faux sur {}", constraint.text, path)
+                            format!("must '{}' false on {}", constraint.text, path)
                         }),
                     }),
                     Err(reason) => errors.push(expression_error(path.clone(), reason)),
@@ -1418,7 +1418,7 @@ pub fn apply_deletions(
                 return Err(ValidationReport {
                     errors: vec![expression_error(
                         p,
-                        "suppression automatique impossible".to_owned(),
+                        "automatic removal impossible".to_owned(),
                     )],
                 });
             }
@@ -1637,8 +1637,8 @@ mod tests {
         "#;
         let b = ContextBuilder::new()
             .add_module_text(YANG, FormatSource::Yang)
-            .expect("module cible");
-        let target = b.compile().expect("compilation cible");
+            .expect("target module");
+        let target = b.compile().expect("target compilation");
         let path = DataPath::from_steps(vec![Step::simple(Some("autre-module"), "racine")]);
         assert!(matches!(
             find_node_in_schema(&target, &path),
@@ -1669,8 +1669,8 @@ mod tests {
         let source = Arc::new(b_source.compile().expect("compilation source"));
         let b_target = ContextBuilder::new()
             .add_module_text(TARGET, FormatSource::Yang)
-            .expect("module cible");
-        let target = Arc::new(b_target.compile().expect("compilation cible"));
+            .expect("target module");
+        let target = Arc::new(b_target.compile().expect("target compilation"));
         let mut tree = DataTree::new(source);
         tree.define_text(
             &DataPath::parse("/test-ancetre:racine/retire/detail").unwrap(),
@@ -1732,8 +1732,8 @@ mod tests {
         let source = Arc::new(b_source.compile().expect("compilation source"));
         let b_target = ContextBuilder::new()
             .add_module_text(TARGET, FormatSource::Yang)
-            .expect("cible");
-        let target = Arc::new(b_target.compile().expect("compilation cible"));
+            .expect("target");
+        let target = Arc::new(b_target.compile().expect("target compilation"));
         let mut tree = DataTree::new(source);
         tree.define_text(
             &DataPath::parse("/test-reconstr:racine/simple/valeur").unwrap(),
@@ -1785,7 +1785,7 @@ mod tests {
         let context = Arc::new(
             ContextBuilder::new()
                 .add_module_text(SOURCE, FormatSource::Yang)
-                .expect("module de mesure")
+                .expect("measure module")
                 .compile()
                 .expect("measure model compilation"),
         );
@@ -1794,18 +1794,18 @@ mod tests {
             let path = DataPath::parse(&format!(
                 "/test-mesure-validation:config/item[id='{id}']/valeur"
             ))
-            .expect("chemin de mesure");
+            .expect("measure path");
             prior
-                .define_text(&path, "valeur")
-                .expect("insertion de mesure");
+                .define_text(&path, "value")
+                .expect("measure insertion");
         }
         assert_eq!(prior.size(), 150_001);
         let mut after = prior.clone();
         let touch = DataPath::parse("/test-mesure-validation:config/item[id='0']/valeur")
             .expect("modified path");
         after
-            .define_text(&touch, "modifiee")
-            .expect("modification de mesure");
+            .define_text(&touch, "modified")
+            .expect("measure modification");
         let difference = crate::diff::diff(&prior, &after).expect("measure difference");
         let options = OptionsValidationComplete::default();
 

@@ -275,7 +275,7 @@ fn vc_must_on_list_context_by_entry() {
     let mut a = base();
     add_entry(&mut a, "eth1", None, None);
     txt(&mut a, &format!("{}/mtu", i("eth1")), "100");
-    let r = report_of(complete(&a), "eth1 viole");
+    let r = report_of(complete(&a), "eth1 violated");
     assert_eq!(summary(&r), expected(&[(&i("eth1"), "must")]));
 }
 
@@ -444,7 +444,7 @@ fn vc_when_circular_dependency_invalid_model() {
     // The removals also refuse the cycle, and the tree stays intact (atomic).
     let prior = a.clone();
     let start = Instant::now();
-    let s = report_of(apply_deletions(&mut a, &options()), "suppressions");
+    let s = report_of(apply_deletions(&mut a, &options()), "deletions");
     assert!(start.elapsed() < Duration::from_secs(1), "no loop");
     assert!(s.errors.iter().all(|e| kind_name(&e.kind) == "expression"));
     assert!(a == prior, "tree unchanged after an error");
@@ -492,7 +492,7 @@ fn vc_deletions_when() {
     let throughput = format!("{}/debit", i("eth0"));
     assert!(complete(&a).is_err(), "false when before the removals");
 
-    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "deletions");
     assert_eq!(removed_entries, vec![cur_path(&throughput)]);
     assert!(a.obtain(&cur_path(&throughput)).is_none());
     assert_eq!(complete(&a), Ok(()));
@@ -507,7 +507,7 @@ fn vc_deletions_cascade() {
     txt(&mut a, &format!("{}/mtu", i("eth0")), "900");
 
     // `throughput` leaves, then the `when` of `opt` (`../throughput`) becomes false: `opt` leaves with its `x`.
-    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "deletions");
     assert_eq!(
         removed_entries,
         vec![
@@ -529,7 +529,7 @@ fn vc_deletions_empty_container_rendered() {
     let mut a = base();
     txt(&mut a, "/ex-vc:conf/plafond", "3");
     txt(&mut a, "/ex-vc:conf/grp/g", "v");
-    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "deletions");
     assert_eq!(
         removed_entries,
         vec![cur_path("/ex-vc:conf/grp"), cur_path("/ex-vc:conf/grp/g")]
@@ -554,7 +554,7 @@ fn vc_deletions_choice_other_case() {
     // The edited tree is valid; the removals have nothing to remove and change nothing.
     assert_eq!(complete(&a), Ok(()));
     let prior = a.clone();
-    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "deletions");
     assert_eq!(removed_entries, Vec::<DataPath>::new());
     assert!(a == prior);
 }
@@ -575,7 +575,7 @@ fn vc_deletions_when_on_case() {
             (&format!("{}/tcp2", i("eth0")), "when")
         ])
     );
-    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "suppressions");
+    let removed_entries = succeeded(apply_deletions(&mut a, &options()), "deletions");
     assert_eq!(
         removed_entries,
         vec![
@@ -616,7 +616,7 @@ fn vc_deletions_deactivated() {
     assert_eq!(removed_entries, Vec::<DataPath>::new());
     assert!(a == prior, "nothing is removed");
     // The false `when` remains a validation error.
-    let r = report_of(validate_complete(&a, &without), "when faux");
+    let r = report_of(validate_complete(&a, &without), "when false");
     assert_eq!(
         summary(&r),
         expected(&[(&format!("{}/debit", i("eth0")), "when")])
@@ -1120,7 +1120,7 @@ fn vc_regression_validate_j1() {
         expected(&[(&i("eth0"), "must"), (&i("eth3"), "choice")])
     );
     for e in &j1.errors {
-        assert!(j2.errors.contains(e), "J1 inclus : {e:?}");
+        assert!(j2.errors.contains(e), "J1 included: {e:?}");
     }
 }
 
@@ -1229,7 +1229,7 @@ fn vc_partial_documented_precondition() {
     created(&mut b, "/ex-vc:conf/tag[.='t']");
     let _x = difference(&a, &b);
 
-    let r = report_of(complete(&b), "arbre complet");
+    let r = report_of(complete(&b), "full tree");
     assert_eq!(summary(&r), expected(&[(&i("eth9"), "must")]));
 }
 

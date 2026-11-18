@@ -81,7 +81,7 @@
 //! ```
 //!
 //! Target `running` without lock: `(hello) get-config edit-config(running, charge) get-config
-//! close-session`. Avec lock : `lock(running)` prior le first `get-config`, `unlock(running)`
+//! close-session`. With lock: `lock(running)` before the first `get-config`, `unlock(running)`
 //! after the re-read.
 //!
 //! # Effect point and cleanup
@@ -314,7 +314,7 @@ impl std::fmt::Debug for SentMessage {
 /// chronology is read in the spans `tracing`).
 ///
 /// On `Applied`, `sent` is, in order: the `<hello>` (`None`), one message per step of the plan
-/// (`Some(étape)`), with the re-read (`None`) inserted right after the effect-point step and before
+/// (`Some(step)`), with the re-read (`None`) inserted right after the effect-point step and before
 /// the `Unlock`, then `close-session` (`None`). On `NothingToDo`: empty.
 ///
 /// ```no_run
@@ -453,14 +453,14 @@ fn emit_error_tracked(
             step = %step,
             effect = %effect.label(),
             error_tag = %t,
-            "échec de l'étape {step}"
+            "step {step} failed"
         );
     } else {
         tracing::error!(
             device = %device,
             step = %step,
             effect = %effect.label(),
-            "échec de l'étape {step}"
+            "step {step} failed"
         );
     }
 }
@@ -479,7 +479,7 @@ fn write_closure_failure(
         changes: Vec::new(),
     };
     if let Err(e) = store.validate_commit(commit) {
-        tracing::warn!("impossible d'enregistrer le marqueur d'échec : {e}");
+        tracing::warn!("could not record the failure marker: {e}");
     }
 }
 
@@ -555,7 +555,7 @@ impl Drop for DropGuard {
                 device = %self.device,
                 step = %self.step,
                 effect = "incertain",
-                "futur abandonné après le point d'effet"
+                "future abandoned after the effect point"
             );
         }
     }
@@ -597,7 +597,7 @@ async fn execute_cleanup<S: DeviceSession>(
             Ok(()) => Ok(()),
             Err(e) => {
                 span.in_scope(|| {
-                    tracing::warn!("échec de l'étape de nettoyage {step_name} : {e}");
+                    tracing::warn!("cleanup step {step_name} failed: {e}");
                 });
                 Err(e.to_string())
             }
@@ -736,7 +736,7 @@ async fn apply_plan_internal<C: Connector>(
         if options.author.is_empty() {
             let err = TxnError::Storage(StorageError::InvalidIdentifier {
                 value: String::new(),
-                reason: "l'auteur ne doit pas être vide".to_owned(),
+                reason: "the author must not be empty".to_owned(),
             });
             emit_error_tracked(
                 &plan.device,
@@ -1071,9 +1071,9 @@ async fn apply_plan_internal<C: Connector>(
                 }
                 Err(e) => {
                     span.in_scope(|| {
-                        tracing::warn!("échec du déverrouillage après relecture : {e}");
+                        tracing::warn!("unlock failed after re-read: {e}");
                     });
-                    warnings.push(format!("déverrouillage impossible : {e}"));
+                    warnings.push(format!("unlock impossible: {e}"));
                     chronology.push(TrackedEvent {
                         step: step_name,
                         start,
@@ -1321,7 +1321,7 @@ async fn apply_plan_internal<C: Connector>(
     // 12. Session closing
     observer.define_step(None);
     if let Err(e) = session.close().await {
-        tracing::warn!("impossible de fermer la session NETCONF : {e}");
+        tracing::warn!("could not close the NETCONF session: {e}");
     }
 
     // 13. Comparison with the desired config
@@ -1332,7 +1332,7 @@ async fn apply_plan_internal<C: Connector>(
                 device: plan.device.clone(),
                 source: Box::new(DeviceError::InventoryInvalid {
                     reason: format!(
-                        "équipement {} : relecture manquante après le point d'effet",
+                        "device {}: re-read missing after the effect point",
                         plan.device
                     ),
                 }),
@@ -1702,7 +1702,7 @@ pub async fn prepare_device<C: Connector>(
                 return Err(Box::new(DeviceOperationFailure {
                     error: TxnError::InvalidSettings {
                         field: "parallelisme".into(),
-                        reason: "sémaphore de préparation fermé".into(),
+                        reason: "preparation semaphore closed".into(),
                     },
                     state: DeviceState::Intact,
                     session: None,
@@ -1994,7 +1994,7 @@ pub async fn prepare_device<C: Connector>(
                     return Err(Box::new(DeviceOperationFailure {
                         error: TxnError::InvalidSettings {
                             field: "parallelisme".into(),
-                            reason: "sémaphore de préparation fermé".into(),
+                            reason: "preparation semaphore closed".into(),
                         },
                         state,
                         session: Some(session),
@@ -2634,7 +2634,7 @@ async fn confirm_by_token_with_target<C: Connector>(
                         device: parameters.device.id.clone(),
                         source: Box::new(DeviceError::InventoryInvalid {
                             reason:
-                                "confirmation déjà effectuée mais la cible relue ne correspond pas"
+                                "confirmation already done but the re-read target does not match"
                                     .into(),
                         }),
                     })
@@ -2725,6 +2725,8 @@ fn rpc_no_operation_pending_on_apply(error: &ConnectionError) -> bool {
             message.contains("aucune opération en attente")
                 || message.contains("aucun commit confirmé n'est en attente")
                 || message.contains("persist-id fourni sans confirmation en attente")
+                || message.contains("persist-id given without a pending confirmation")
+                || message.contains("no confirmed commit is pending")
                 || message.contains("no confirmed commit pending")
                 || message.contains("no confirmed commit in progress")
         })
@@ -3113,7 +3115,7 @@ mod tests {
         });
         let mut ready = prepare_device(&connector, &params)
             .await
-            .unwrap_or_else(|e| panic!("la préparation candidate doit réussir: {}", e.error));
+            .unwrap_or_else(|e| panic!("the candidate preparation must succeed: {}", e.error));
         assert_eq!(ready.state, DeviceState::ProvisionalCommit);
         confirm_device(&mut ready, &params).await.unwrap();
         assert_eq!(ready.state, DeviceState::Confirmed);
@@ -3437,7 +3439,7 @@ mod tests {
             );
             assert!(
                 output.status.success(),
-                "le scénario enfant échoue : {text}"
+                "the child scenario failed : {text}"
             );
             return;
         }
@@ -3474,7 +3476,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&error, TxnError::UnverifiedApplication { .. }),
-            "erreur inattendue pour le plan sans relecture: {error}"
+            "unexpected error for the plan without re-read: {error}"
         );
 
         let mut schema_incoherent = plan_template(schema.clone());
@@ -3493,7 +3495,7 @@ mod tests {
         .unwrap_err();
         assert!(
             matches!(&error, TxnError::UnverifiedApplication { .. }),
-            "erreur inattendue pour le schéma incohérent: {error}"
+            "unexpected error for the inconsistent schema: {error}"
         );
 
         let store_old_schema = Store::in_memory().unwrap();
@@ -3722,7 +3724,7 @@ mod tests {
         assert!(debug_msg.contains("Candidate"));
         assert!(
             !debug_msg.contains(secret),
-            "le contenu de la config ne doit pas être affiché dans Debug"
+            "the config content must not be shown in Debug"
         );
 
         let rep = ApplicationReport {
@@ -3737,7 +3739,7 @@ mod tests {
         assert!(debug_report.contains("NothingToDo"));
         assert!(
             !debug_report.contains(secret),
-            "le contenu de la config ne doit pas être affiché dans Debug du rapport"
+            "the config content must not be shown in the report's Debug output"
         );
     }
 
@@ -3912,7 +3914,7 @@ mod tests {
         store
             .validate_commit(NewCommit {
                 author: "init".into(),
-                message: "creation équipement".into(),
+                message: "device creation".into(),
                 timestamp: Timestamp(1),
                 changes: vec![
                     DeviceChange::Record {
@@ -4008,7 +4010,7 @@ mod tests {
         let span = create_step_span(&tracing::Span::none(), "etape-inconnue");
         assert!(
             span.is_disabled(),
-            "sans abonné, un span créé reste désactivé"
+            "without a subscriber, a created span stays disabled"
         );
     }
 
@@ -4023,7 +4025,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(
             !first_one.is_finished(),
-            "la première arrivée attend la seconde"
+            "the first arrival waits for the second"
         );
         assert!(barrier.wait().await);
         assert!(first_one.await.unwrap());
@@ -4032,7 +4034,7 @@ mod tests {
         failed.fail();
         assert!(
             !failed.wait().await,
-            "un échec libère la barrière sans l'ouvrir"
+            "a failure releases the barrier without opening it"
         );
     }
 }

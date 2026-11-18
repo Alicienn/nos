@@ -1275,7 +1275,7 @@ async fn effect_error_rpc() -> Res<()> {
     let mut ssh = Ssh::open(sim.address(), &id).await?;
 
     let (_, response) = ssh
-        .rpc_response(&edit_config("candidate", "candidat"))
+        .rpc_response(&edit_config("candidate", "candidate"))
         .await?;
     assert!(is_ok(&response), "edit-config on candidate: <ok/> expected");
 
@@ -1295,7 +1295,7 @@ async fn effect_error_rpc() -> Res<()> {
     );
     assert_eq!(
         system_name(&sim.config(Datastore::Candidate)).as_deref(),
-        Some("candidat")
+        Some("candidate")
     );
     // An untargeted operation stays normal.
     let (_, response) = ssh.rpc_response(GET_CONFIG).await?;
@@ -1332,7 +1332,7 @@ async fn effect_timeout() -> Res<()> {
 
     // An untargeted operation is not delayed.
     let start = Instant::now();
-    let (_, response) = ssh.rpc_response(&edit_config("running", "rapide")).await?;
+    let (_, response) = ssh.rpc_response(&edit_config("running", "fast")).await?;
     assert!(is_ok(&response));
     assert!(
         start.elapsed() < ms(300),
@@ -1409,7 +1409,7 @@ async fn quirk_prefix() -> Res<()> {
     let (sim, id) = start(behaviors).await?;
     let mut ssh = Ssh::open(sim.address(), &id).await?;
 
-    for body in [GET_CONFIG.to_string(), edit_config("running", "prefixe")] {
+    for body in [GET_CONFIG.to_string(), edit_config("running", "prefix")] {
         let identifier = ssh.send_rpc(&body).await?;
         let text = wait(ssh.read(Duration::from_secs(10)).await, &body)?;
         let start = text.trim_start();
@@ -1454,7 +1454,7 @@ async fn quirk_attributes() -> Res<()> {
     for body in [
         GET_CONFIG.to_string(),
         "<get/>".to_string(),
-        edit_config("running", "attributs"),
+        edit_config("running", "attributes"),
     ] {
         let (identifier, response) = ssh.rpc_response(&body).await?;
         assert_eq!(response.name, "rpc-reply");
@@ -1513,7 +1513,7 @@ async fn injection_error_chosen_operation() -> Res<()> {
 
     // `edit-config`: normal.
     let (identifier, response) = ssh
-        .rpc_response(&edit_config("candidate", "injecte"))
+        .rpc_response(&edit_config("candidate", "injected"))
         .await?;
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
     assert!(is_ok(&response), "edit-config must succeed");
@@ -1532,7 +1532,7 @@ async fn injection_error_chosen_operation() -> Res<()> {
     assert!(is_ok(&response), "the second commit must succeed");
     assert_eq!(
         system_name(&sim.config(Datastore::Running)).as_deref(),
-        Some("injecte")
+        Some("injected")
     );
     sim.stop().await;
     Ok(())

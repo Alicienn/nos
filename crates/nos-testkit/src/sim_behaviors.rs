@@ -472,8 +472,8 @@ impl Behaviors {
         if value.is_null() {
             return Ok((Behaviors::default(), QuirksJ2::default()));
         }
-        let root = table(&value, "(racine)")?;
-        verify_keys(root, "(racine)", &["graine", "latence", "pannes", "quirks"])?;
+        let root = table(&value, "(root)")?;
+        verify_keys(root, "(root)", &["graine", "latence", "pannes", "quirks"])?;
         let mut behaviors = Behaviors::default();
         if let Some(v) = root.get("graine") {
             behaviors.seed = integer(v, "graine")?;
@@ -554,8 +554,8 @@ impl Behaviors {
         if value.is_null() {
             return Ok(Behaviors::default());
         }
-        let root = table(&value, "(racine)")?;
-        verify_keys(root, "(racine)", &["graine", "latence", "pannes", "quirks"])?;
+        let root = table(&value, "(root)")?;
+        verify_keys(root, "(root)", &["graine", "latence", "pannes", "quirks"])?;
         let mut outcome = Behaviors::default();
         if let Some(v) = root.get("graine") {
             outcome.seed = integer(v, "graine")?;
@@ -1148,7 +1148,7 @@ mod tests {
     fn yaml_value_errors() {
         let case = [
             ("autre: 1\n", "autre"),
-            ("[1, 2]\n", "racine"),
+            ("[1, 2]\n", "root"),
             ("graine: -1\n", "graine"),
             ("graine: abc\n", "graine"),
             ("latence: 3\n", "latence"),
@@ -1244,7 +1244,7 @@ mod tests {
             let lines = config.serialize_indented().lines().count();
             assert!(
                 lines >= target.min(7) && lines <= target + 9,
-                "cible {target} : {lines}"
+                "target {target} : {lines}"
             );
             assert_eq!(schema.lists.len(), 1);
             if target <= 1 {
@@ -1271,7 +1271,7 @@ mod tests {
                 1 | 2 => target + 3 - (target - 4) % 6,
                 _ => target,
             };
-            assert_eq!(lines, expected, "cible {target}");
+            assert_eq!(lines, expected, "target {target}");
         }
     }
 
@@ -1304,7 +1304,7 @@ mod tests {
                 .iter()
                 .map(|e| e.children.len())
                 .collect();
-            assert_eq!(f, expected, "cible {target}");
+            assert_eq!(f, expected, "target {target}");
         }
     }
 

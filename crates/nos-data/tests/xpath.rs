@@ -141,7 +141,7 @@ fn fill_entry(a: &mut DataTree, name: &str) {
         }
         _ => {
             txt(a, &format!("{base}/mtu"), "500");
-            txt(a, &format!("{base}/desc"), "boucle");
+            txt(a, &format!("{base}/desc"), "loop");
         }
     }
 }
@@ -338,7 +338,7 @@ fn xpath_document_order_deterministic() {
             assert_eq!(
                 nodes(&c, "//xp:interface/xp:name"),
                 expected,
-                "ordre {order:?}"
+                "order {order:?}"
             );
         }
     }
@@ -977,11 +977,11 @@ fn xpath_string_container() {
     // Concatenation, in document order, of the canonical forms of the descendant leaves.
     assert_eq!(
         chain(&c, "string(/xp:interfaces/xp:interface[3])"),
-        "lo500boucle"
+        "lo500loop"
     );
     assert_eq!(
         chain(&c, "string(/xp:interfaces/xp:interface[xp:name='lo'])"),
-        "lo500boucle"
+        "lo500loop"
     );
     // Several nodes: the value of the first.
     assert_eq!(chain(&c, "string(//xp:mtu)"), "1500");
@@ -1114,7 +1114,7 @@ fn xpath_absent_context() {
         error(&c, "../xp:mtu"),
         XPathError::NodeUnknown { .. }
     ));
-    let x = succeeded(parse("/xp:interfaces"), "analyse");
+    let x = succeeded(parse("/xp:interfaces"), "analysis");
     assert!(matches!(
         x.evaluate_nodes(&c),
         Err(XPathError::NodeUnknown { .. })
@@ -1290,7 +1290,7 @@ fn xpath_step_limit() {
         steps: 1000,
         ..XPathLimits::default()
     });
-    let x = succeeded(parse("count(/xp:interfaces/xp:interface)"), "analyse");
+    let x = succeeded(parse("count(/xp:interfaces/xp:interface)"), "analysis");
     for _ in 0..10_000 {
         assert_eq!(
             succeeded(x.evaluate(&tight), "evaluation"),
@@ -1382,7 +1382,7 @@ fn xpath_syntax_invalid_position() {
                 position: p,
                 reason,
             }) => {
-                assert_eq!(p, position, "position de l'erreur de {text:?}");
+                assert_eq!(p, position, "error position for {text:?}");
                 assert!(!reason.is_empty(), "empty reason for {text:?}");
             }
             other => panic!("{text:?} : Syntax expected, got {other:?}"),
@@ -1437,10 +1437,10 @@ impl XPathFunction for Described {
         let mut types = Vec::new();
         for v in arguments {
             types.push(match v {
-                XPathValue::Nodes(n) => format!("noeuds:{}", n.len()),
-                XPathValue::Chain(s) => format!("chaine:{s}"),
-                XPathValue::Count(n) => format!("nombre:{n}"),
-                XPathValue::Boolean(b) => format!("booleen:{b}"),
+                XPathValue::Nodes(n) => format!("nodes:{}", n.len()),
+                XPathValue::Chain(s) => format!("string:{s}"),
+                XPathValue::Count(n) => format!("number:{n}"),
+                XPathValue::Boolean(b) => format!("boolean:{b}"),
             });
         }
         Ok(XPathValue::Chain(format!(
@@ -1487,7 +1487,7 @@ fn xpath_external_function_recorded() {
     let d = ctx(&a, &e("eth0")).with_function("decrit", Arc::new(Described));
     assert_eq!(
         chain(&d, "decrit(1 + 1, 'a', //xp:mtu, 1 = 1)"),
-        "nombre:2,chaine:a,noeuds:3,booleen:true | /ex-xp:interfaces/interface[name='eth0']"
+        "number:2,string:a,nodes:3,boolean:true | /ex-xp:interfaces/interface[name='eth0']"
     );
     assert_eq!(
         chain(&d, "decrit()"),
@@ -1559,11 +1559,11 @@ fn xpath_evaluate_boolean_and_nodes() {
             .unwrap_or(false)
     );
     // `evaluate_nodes`: a node set, otherwise `Type`.
-    let x = succeeded(parse("//xp:interface"), "analyse");
+    let x = succeeded(parse("//xp:interface"), "analysis");
     assert_eq!(succeeded(x.evaluate_nodes(&c), "evaluate_nodes").len(), 3);
-    let n = succeeded(parse("1 + 1"), "analyse");
+    let n = succeeded(parse("1 + 1"), "analysis");
     assert!(matches!(n.evaluate_nodes(&c), Err(XPathError::Type { .. })));
-    let s = succeeded(parse("'a'"), "analyse");
+    let s = succeeded(parse("'a'"), "analysis");
     assert!(matches!(s.evaluate_nodes(&c), Err(XPathError::Type { .. })));
 }
 
@@ -2017,7 +2017,7 @@ fn xpath_regression_flat_depth() {
     };
     let x = succeeded(
         Expression::parse_with_limits(&nested_items, &prefixes(), &large),
-        "analyse profonde",
+        "deep analysis",
     );
     assert_eq!(
         x.evaluate(&c),
@@ -2251,11 +2251,11 @@ fn xpath_review2_list_entry_string_value() {
     let cs = ctx(&s, "");
     assert_eq!(
         chain(&cs, "string(/xp:interfaces/interface[3])"),
-        "lo500boucle"
+        "lo500loop"
     );
     assert_eq!(
         count(&cs, "string-length(/xp:interfaces/interface[3])"),
-        11.0
+        9.0
     );
 }
 

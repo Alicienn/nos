@@ -157,7 +157,7 @@ struct Folder(PathBuf);
 impl Folder {
     fn new() -> Folder {
         let path = std::env::temp_dir().join(random("nos-415t-"));
-        ok(std::fs::create_dir_all(&path), "dossier temporaire");
+        ok(std::fs::create_dir_all(&path), "temporary directory");
         Folder(path)
     }
 }
@@ -678,7 +678,7 @@ async fn open_ssh(
     )
     .await
     .map_err(|_| "connection timeout".to_owned())?;
-    let mut handle = connection.map_err(|e| format!("connexion : {e}"))?;
+    let mut handle = connection.map_err(|e| format!("connection: {e}"))?;
     let outcome = match identifier {
         Identifier::Password(password) => {
             tokio::time::timeout(
@@ -697,7 +697,7 @@ async fn open_ssh(
     };
     match outcome {
         Err(_) => Err("authentication timeout".to_owned()),
-        Ok(Err(e)) => Err(format!("authentification : {e}")),
+        Ok(Err(e)) => Err(format!("authentication: {e}")),
         Ok(Ok(r)) if r.success() => Ok(handle),
         Ok(Ok(_)) => Err("authentication refused".to_owned()),
     }
@@ -858,7 +858,7 @@ impl Dialog {
 
     /// Session open up to the subsystem, without reading or sending any `hello`.
     async fn without_client_hello(bench: &Bench, name: &str) -> Raw {
-        let handle = ok(bench.ssh(name).await, "connexion SSH");
+        let handle = ok(bench.ssh(name).await, "SSH connection");
         ok(Raw::sub_system_netconf(handle).await, "netconf subsystem")
     }
 
@@ -943,14 +943,14 @@ async fn ssh_sub_system_netconf_opens_session() {
 async fn ssh_shell_exec_and_sub_system_unknown_rejected() {
     let bench = Bench::start().await;
     for request in ["shell", "exec", "sftp"] {
-        let handle = ok(bench.ssh("alice").await, "connexion SSH");
+        let handle = ok(bench.ssh("alice").await, "SSH connection");
         let channel = ok(handle.channel_open_session().await, "opening the channel");
         match request {
-            "shell" => ok(channel.request_shell(true).await, "demande shell"),
-            "exec" => ok(channel.exec(true, "show version").await, "demande exec"),
+            "shell" => ok(channel.request_shell(true).await, "shell request"),
+            "exec" => ok(channel.exec(true, "show version").await, "exec request"),
             _ => ok(
                 channel.request_subsystem(true, "sftp").await,
-                "demande sftp",
+                "sftp request",
             ),
         }
         let mut raw = Raw::around(handle, channel);
@@ -1087,7 +1087,7 @@ async fn ssh_identity_stable_during_session() {
     let calls = bench.auth.calls();
     let call = some(
         calls.iter().find(|a| a.name == "alice"),
-        "appel d'authentification",
+        "authentication call",
     );
     assert_eq!(call.address, IpAddr::from([127, 0, 0, 1]));
     assert_eq!(call.listener, Listener::Netconf);
@@ -1172,11 +1172,7 @@ async fn ssh_algorithms_authorized_accepted() {
             ..Preferred::default()
         };
         let outcome = open_ssh(bench.port, "alice", &password, Some(prefs)).await;
-        assert!(
-            outcome.is_ok(),
-            "chiffrement {digit:?} : {:?}",
-            outcome.err()
-        );
+        assert!(outcome.is_ok(), "cipher {digit:?}: {:?}", outcome.err());
     }
     bench.stop().await;
 }
@@ -1309,7 +1305,7 @@ async fn hello_capabilities_in_uri_complete() {
             c.starts_with("urn:ietf:params:") || c.starts_with("urn:nos:params:"),
             "capability that is not a full URI: {c}"
         );
-        assert!(!c.starts_with(':'), "forme courte interdite : {c}");
+        assert!(!c.starts_with(':'), "short form forbidden: {c}");
     }
     assert!(
         capabilities
@@ -1596,7 +1592,7 @@ async fn frames_chunk_invalid_closes_channel() {
     let case: [(&str, &[u8]); 7] = [
         ("size 0", b"\n#0\n"),
         ("size starting with 0", b"\n#05\nabcde\n##\n"),
-        ("taille > 4294967295", b"\n#4294967296\n"),
+        ("size > 4294967295", b"\n#4294967296\n"),
         ("header without final newline", b"\n#12x"),
         ("empty size", b"\n#\n"),
         ("negative size", b"\n#-5\n"),
@@ -1839,7 +1835,7 @@ async fn doctype_refused_message() {
     for message in &case {
         let start = Instant::now();
         let (_fin, received) = message_denial(&bench, ALL_ITEMS, message.as_bytes()).await;
-        assert!(!received.contains("root:"), "fichier lu : {received}");
+        assert!(!received.contains("root:"), "file read: {received}");
         assert!(
             start.elapsed() < Duration::from_secs(20),
             "expanded entities?"
@@ -2047,7 +2043,7 @@ fn hello_server_built_with_session_id_and_uri() {
 #[test]
 fn parse_hello_accepted_and_refused() {
     let good = hello_client(&[BASE10, BASE11, "urn:example:inconnue"], None);
-    let h = ok(parse_hello(good.as_bytes()), "hello valide");
+    let h = ok(parse_hello(good.as_bytes()), "valid hello");
     assert!(h.announcement(BASE10) && h.announcement(BASE11));
     assert!(h.announcement("urn:example:inconnue"));
     assert_eq!(h.id_session, None);
@@ -2117,7 +2113,7 @@ fn reader_1_0_split_into_arbitrary_packets() {
     }
     assert_eq!(messages, vec![b"<a/>".to_vec(), b"<b>]]&gt;</b>".to_vec()]);
     let mut in_block = FrameReader::new(VersionBase::V1_0, 1024);
-    assert_eq!(ok(in_block.feed(flow), "en bloc"), messages);
+    assert_eq!(ok(in_block.feed(flow), "in one block"), messages);
 }
 
 // exigence: BRIEF-TEST-1

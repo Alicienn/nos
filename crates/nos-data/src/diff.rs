@@ -196,7 +196,7 @@ pub struct DiffSummary {
 /// ```no_run
 /// # fn example(a: &nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
 /// let d = nos_data::diff::diff(a, b)?;
-/// println!("{} changement(s)", d.changes().len());
+/// println!("{} change(s)", d.changes().len());
 /// # Ok(()) }
 /// ```
 #[derive(Debug, Clone)]
@@ -2045,7 +2045,7 @@ impl EditBuilder {
                 instances.extend(g1);
                 instances.extend(g2_final);
             } else if matches!(schema.kind(), NodeKind::List | NodeKind::LeavesList) {
-                // System-ordered list: sorted by key / value (Valeur order)
+                // System-ordered list: sorted by key / value (Value order)
                 instances.sort_by(|a, b| {
                     let ca = key_sort_edition(a, *schema);
                     let cb = key_sort_edition(b, *schema);
@@ -2128,7 +2128,7 @@ module t-diff {
     fn test_ctx() -> Arc<YangContext> {
         let ctx = ContextBuilder::new()
             .add_module_text(YANG_TEST, FormatSource::Yang)
-            .expect("module valide")
+            .expect("module valid")
             .compile()
             .expect("compilation");
         Arc::new(ctx)
@@ -2193,7 +2193,7 @@ module t-donnees {
     fn t_data_ctx() -> Arc<YangContext> {
         let ctx = ContextBuilder::new()
             .add_module_text(T_DATA, FormatSource::Yang)
-            .expect("module valide")
+            .expect("module valid")
             .compile()
             .expect("compilation");
         Arc::new(ctx)
@@ -2377,7 +2377,7 @@ module t-donnees {
                 },
             }],
         )
-        .expect("diff valide");
+        .expect("diff valid");
         assert_eq!(
             diff_ok.summary(),
             DiffSummary {
@@ -2442,7 +2442,7 @@ module t-donnees {
         let t0 = std::time::Instant::now();
         let d = diff(&a, &b).unwrap();
         let duration = t0.elapsed();
-        assert!(duration.as_secs() < 2, "diff a pris {:?}", duration);
+        assert!(duration.as_secs() < 2, "diff took {:?}", duration);
 
         let mut has_copy = a.clone();
         apply(&mut has_copy, &d).unwrap();
@@ -2524,7 +2524,7 @@ module t-donnees {
         b.place(&child_r2, Position::Last).unwrap();
         let sa_r2 = b.sub_tree(&child_r2).unwrap();
 
-        // Forged diff: Cree rule[2] with Avant([seq='2']) (self-reference)
+        // Forged diff: Created rule[2] with Avant([seq='2']) (self-reference)
         let d = Difference {
             schema: ctx,
             changes: vec![Change {
@@ -2725,14 +2725,14 @@ module t-premier {
     fn t_first_ctx() -> Arc<YangContext> {
         let ctx = ContextBuilder::new()
             .add_module_text(T_FIRST, FormatSource::Yang)
-            .expect("module valide")
+            .expect("module valid")
             .compile()
             .expect("compilation");
         Arc::new(ctx)
     }
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin valide")
+        DataPath::parse(text).expect("path valid")
     }
 
     fn key_id(id: u32) -> Predicate {
@@ -2808,7 +2808,7 @@ module t-premier {
         let mut v: Vec<u32> = plsc
             .iter()
             .map(|p| match p {
-                Predicate::DataValue(s) => s.parse().expect("entier"),
+                Predicate::DataValue(s) => s.parse().expect("integer"),
                 _ => u32::MAX,
             })
             .collect();
@@ -2848,7 +2848,7 @@ module t-premier {
         let b = [3u32, 1, 2, 4];
         let commons: Vec<CommonEntry> = b
             .iter()
-            .map(|k| entry(*k, a.iter().position(|x| x == k).expect("commun")))
+            .map(|k| entry(*k, a.iter().position(|x| x == k).expect("common")))
             .collect();
         assert_eq!(keys_of(&find_plsc(&commons)), vec![1, 3]);
 
@@ -2857,10 +2857,10 @@ module t-premier {
         let mut ta = DataTree::new(ctx.clone());
         let mut tb = DataTree::new(ctx);
         for k in a {
-            ta.place(&rule(k), Position::Last).expect("placer");
+            ta.place(&rule(k), Position::Last).expect("place");
         }
         for k in b {
-            tb.place(&rule(k), Position::Last).expect("placer");
+            tb.place(&rule(k), Position::Last).expect("place");
         }
         let d = diff(&ta, &tb).expect("diff");
         let moved: Vec<DataPath> = d
@@ -2872,7 +2872,7 @@ module t-premier {
         assert_eq!(moved, vec![rule(2), rule(4)]);
         assert_eq!(d.inverse(), diff(&tb, &ta).expect("diff inverse"));
         let mut c = ta.clone();
-        apply(&mut c, &d).expect("appliquer");
+        apply(&mut c, &d).expect("apply");
         assert_eq!(c, tb);
     }
 
@@ -2914,7 +2914,7 @@ module t-premier {
         let ctx = t_data_ctx();
         let mut a = DataTree::new(ctx);
         for i in 0..10_000u32 {
-            a.place(&rule(i), Position::Last).expect("placer");
+            a.place(&rule(i), Position::Last).expect("place");
         }
         let mut b = a.clone();
         for k in 0..30u32 {
@@ -2927,7 +2927,7 @@ module t-premier {
                     (i + 2).to_string(),
                 )])),
             )
-            .expect("placer");
+            .expect("place");
         }
         let t0 = std::time::Instant::now();
         let d = diff(&a, &b).expect("diff");
@@ -2941,9 +2941,9 @@ module t-premier {
             assert_eq!(d.changes()[k as usize].path, rule(i + 1));
         }
         let mut c = a.clone();
-        apply(&mut c, &d).expect("appliquer");
+        apply(&mut c, &d).expect("apply");
         assert_eq!(c, b);
-        assert!(duration.as_secs() < 2, "diff a pris {duration:?}");
+        assert!(duration.as_secs() < 2, "diff took {duration:?}");
     }
 
     fn two_crossed_creations(ctx: &Arc<YangContext>) -> Vec<Change> {
@@ -2954,7 +2954,7 @@ module t-premier {
                     &cur_path(&format!("/t-premier:boite/liste[id='{i}']")),
                     Position::Last,
                 )
-                .expect("placer");
+                .expect("place");
         }
         [(10u32, 11u32), (11, 10)]
             .into_iter()
@@ -2983,7 +2983,7 @@ module t-premier {
                 &cur_path(&format!("/t-premier:boite/liste[id='{i}']")),
                 Position::Last,
             )
-            .expect("placer");
+            .expect("place");
         }
         let copy = a.clone();
         let mut changes = vec![
@@ -3027,7 +3027,7 @@ module t-premier {
         a.define_default(&mtu, DataValue::Uint16(1500))
             .expect("default");
         a.place(&cur_path("/t-premier:boite/liste[id='1']"), Position::Last)
-            .expect("placer");
+            .expect("place");
         let copy = a.clone();
         let mut changes = vec![Change {
             path: mtu.clone(),
@@ -3056,12 +3056,12 @@ module t-premier {
         let ctx = t_first_ctx();
         let mut a = DataTree::new(ctx.clone());
         a.place(&cur_path("/t-premier:top[id='1']"), Position::Last)
-            .expect("placer");
+            .expect("place");
         let mut b = DataTree::new(ctx);
         b.place(&cur_path("/t-premier:top[id='2']"), Position::Last)
-            .expect("placer");
+            .expect("place");
         b.place(&cur_path("/t-premier:top[id='1']"), Position::Last)
-            .expect("placer");
+            .expect("place");
         let d = diff(&a, &b).expect("diff");
         apply(&mut a, &d).expect("apply at the first level");
         assert_eq!(a, b);
@@ -3112,7 +3112,7 @@ module t-premier {
                     &cur_path(&format!("/t-premier:boite/entree[id='{i}']")),
                     Position::Last,
                 )
-                .expect("placer");
+                .expect("place");
             }
             let mut b = a.clone();
             for i in n..2 * n {
@@ -3120,12 +3120,12 @@ module t-premier {
                     &cur_path(&format!("/t-premier:boite/entree[id='{i}']")),
                     Position::Last,
                 )
-                .expect("placer");
+                .expect("place");
             }
             let d = diff(&a, &b).expect("diff");
             assert_eq!(d.summary().created_items, n as usize);
             let t0 = std::time::Instant::now();
-            apply(&mut a, &d).expect("appliquer");
+            apply(&mut a, &d).expect("apply");
             let duration = t0.elapsed();
             assert_eq!(a, b);
             duration
@@ -3136,6 +3136,6 @@ module t-premier {
             big < small * 10,
             "growth too strong: {small:?} for 2,000, {big:?} for 8,000"
         );
-        assert!(big.as_secs() < 10, "appliquer a pris {big:?}");
+        assert!(big.as_secs() < 10, "apply took {big:?}");
     }
 }

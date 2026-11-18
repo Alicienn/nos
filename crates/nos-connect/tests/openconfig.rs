@@ -296,7 +296,7 @@ read_filters:
                 .add_module_text(text, FormatSource::Yang)
                 .expect("module de test");
         }
-        Arc::new(c.compile().expect("compilation du schéma de test"))
+        Arc::new(c.compile().expect("compiling the test schema"))
     }
 
     /// Complete schema of the four functions.
@@ -319,7 +319,7 @@ read_filters:
         modules: &[&str],
         deviations: Vec<DeviationOpenconfig>,
     ) -> DeviceProfile {
-        let mut p = DeviceProfile::from_yaml(PROFILE_J1).expect("profil de test");
+        let mut p = DeviceProfile::from_yaml(PROFILE_J1).expect("test profile");
         p.name = name.to_owned();
         p.extensions.openconfig = Some(OpenconfigParameters {
             modules: modules.iter().map(|m| (*m).to_owned()).collect(),
@@ -338,7 +338,7 @@ read_filters:
 
     /// Profile without a `openconfig` section (like Nokia SR OS).
     fn profile_without_openconfig() -> DeviceProfile {
-        let mut p = DeviceProfile::from_yaml(PROFILE_J1).expect("profil de test");
+        let mut p = DeviceProfile::from_yaml(PROFILE_J1).expect("test profile");
         p.name = "exemple-natif".to_owned();
         p
     }
@@ -352,13 +352,13 @@ read_filters:
             function,
             path: path.to_owned(),
             action,
-            explanation: "écart inventé pour le test".to_owned(),
+            explanation: "invented gap for the test".to_owned(),
         }
     }
 
     fn error_of<T: std::fmt::Debug>(r: Result<T, ConnectionError>) -> ConnectionError {
         match r {
-            Ok(v) => panic!("succès inattendu : {v:?}"),
+            Ok(v) => panic!("unexpected success: {v:?}"),
             Err(e) => e,
         }
     }
@@ -442,7 +442,7 @@ read_filters:
     fn interface() -> IntentionInterface {
         IntentionInterface {
             name: "Ethernet1".to_owned(),
-            description: Some("lien vers le coeur".to_owned()),
+            description: Some("link to the core".to_owned()),
             active: true,
             mtu: Some(1500),
             sub_interfaces: vec![SubInterface {
@@ -505,7 +505,7 @@ read_filters:
             if let Some(v) = view.value() {
                 match edition.add(&path, None, Some(v.clone()), None) {
                     Ok(()) | Err(DataError::DuplicatedItem { .. }) => {}
-                    Err(e) => panic!("édition de {path} : {e}"),
+                    Err(e) => panic!("edit of {path}: {e}"),
                 }
             }
         }
@@ -696,7 +696,7 @@ read_filters:
         assert_eq!(value_of(&f, &[IF1, "/name"]), Some("Ethernet1"));
         assert_eq!(
             value_of(&f, &[IF1, "/config/description"]),
-            Some("lien vers le coeur")
+            Some("link to the core")
         );
         assert_eq!(value_of(&f, &[IF1, "/config/enabled"]), Some("true"));
         assert_eq!(value_of(&f, &[IF1, "/config/mtu"]), Some("1500"));
@@ -869,7 +869,7 @@ read_filters:
         let fc = leaves(&build(&c, &i));
         let mut expected = fa.clone();
         let removes = expected.remove(&join(&[IF1, "/config/description"]));
-        assert_eq!(removes.as_deref(), Some("lien vers le coeur"));
+        assert_eq!(removes.as_deref(), Some("link to the core"));
         assert_eq!(fc, expected);
         // The other three functions do not change for this profile.
         for other in [
@@ -932,7 +932,7 @@ read_filters:
                 assert!(reason.contains("4096"), "{reason}");
                 assert!(reason.contains("4094"), "{reason}");
             }
-            other => panic!("autre erreur : {other:?}"),
+            other => panic!("other error: {other:?}"),
         }
         // MTU 100000.
         let mut i = interface();
@@ -949,7 +949,7 @@ read_filters:
                 assert!(reason.contains("100000"), "{reason}");
                 assert!(reason.contains("65535"), "{reason}");
             }
-            other => panic!("autre erreur : {other:?}"),
+            other => panic!("other error: {other:?}"),
         }
         // The bounds themselves pass.
         for id in [1u16, 4094] {
@@ -1181,7 +1181,7 @@ read_filters:
                     assert!(c.contains(field), "{c} / {field}");
                     assert!(!reason.is_empty());
                 }
-                other => panic!("attendu IntentionInvalide({field}) : {other:?}"),
+                other => panic!("expected IntentionInvalide({field}): {other:?}"),
             }
         }
         // The valid bounds.
@@ -1558,7 +1558,7 @@ read_filters:
         ]);
         let i = Intention::Interface(interface());
         let standard = build(&profile_complete("exemple-a"), &i);
-        let step = apply_deviations(&p, CurrentFunction::Interfaces, standard).expect("déviations");
+        let step = apply_deviations(&p, CurrentFunction::Interfaces, standard).expect("deviations");
         assert_eq!(step, build(&p, &i));
         // Without deviation: identity.
         let without = profile_complete("exemple-b");
@@ -1607,7 +1607,7 @@ read_filters:
         assert_eq!(value_of(&f, &[IF1, "/config/enabled"]), Some("true"));
         assert_eq!(
             value_of(&f, &[IF1, "/config/description"]),
-            Some("lien vers le coeur")
+            Some("link to the core")
         );
     }
 
@@ -1678,7 +1678,7 @@ read_filters:
             // NETCONF: the fragment goes through XML (content of `<config>`) and is re-read identically.
             let xml = encoder_xml(&fragment, &EncodingOptions::default());
             let reread = decoder_xml(&context(), xml.as_bytes(), &DecodingOptions::default())
-                .expect("XML relu");
+                .expect("XML re-read");
             assert_eq!(reread, fragment, "{:?}", i.function());
             // gNMI: the same data becomes `update`, nothing else, all with origin `openconfig`.
             let plan = PlanSet::from_edition(
@@ -1709,8 +1709,8 @@ read_filters:
         .expect("plan gNMI");
         // The encoded `SetRequest` decodes into an equal plan: what is displayed is what is sent.
         let bytes =
-            encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encodage");
-        let decode = decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).expect("décodage");
+            encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encoding");
+        let decode = decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).expect("decoding");
         assert_eq!(decode, MessageGnmi::WriteRequest(plan.clone()));
         // The text of the plan: one line per operation, in send order.
         let text = plan.describe(Some(&context()), &MaskedValues::by_default());
@@ -1719,8 +1719,8 @@ read_filters:
         assert!(lines.iter().all(|l| l.starts_with("update ")), "{text}");
         // NETCONF: the XML sent is re-read as the tree of the plan (same fragment).
         let xml = encoder_xml(&fragment, &EncodingOptions::default());
-        let reread =
-            decoder_xml(&context(), xml.as_bytes(), &DecodingOptions::default()).expect("XML relu");
+        let reread = decoder_xml(&context(), xml.as_bytes(), &DecodingOptions::default())
+            .expect("XML re-read");
         assert_eq!(reread, fragment);
     }
 
@@ -1742,17 +1742,17 @@ read_filters:
             &revision_from(&fragment),
             DefaultOperation::Merge,
         )
-        .expect("ajout");
+        .expect("addition");
         assert_ne!(departure, reference);
         // Removal of the interface entry from the fragment: back to the starting configuration.
         let entry =
             DataPath::parse("/openconfig-interfaces:interfaces/interface[name='Ethernet1']")
-                .expect("chemin");
+                .expect("path");
         let mut removal = Edition::new_value(ctx);
         removal
             .add(&entry, Some(OperationKind::Removal), None, None)
-            .expect("retrait");
-        apply_edition(&mut departure, &removal, DefaultOperation::Merge).expect("suppression");
+            .expect("removal");
+        apply_edition(&mut departure, &removal, DefaultOperation::Merge).expect("deletion");
         assert_eq!(departure, reference);
         // gNMI: the same removal is a `delete` of the entry's path, nothing else.
         let plan = PlanSet::from_edition(

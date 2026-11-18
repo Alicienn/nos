@@ -1409,7 +1409,7 @@ mod tests {
         assert_eq!(m.children[2].children.len(), 1);
         assert_eq!(m.children[2].children[0].word, "d");
         // A fake comment inside a string cuts nothing.
-        let u = parse("module m { a \"http://x\"; }").expect("lisible");
+        let u = parse("module m { a \"http://x\"; }").expect("readable");
         assert_eq!(u.children[0].argument, Some("http://x".to_owned()));
     }
 
@@ -1748,7 +1748,7 @@ mod tests {
             .add_module_text(DEF, FormatSource::Yang)
             .and_then(|b| b.add_module_text(&m, FormatSource::Yang))
             .and_then(ContextBuilder::compile)
-            .expect("modules valides")
+            .expect("valid modules")
     }
 
     // exigence: BRIEF-TEST-1

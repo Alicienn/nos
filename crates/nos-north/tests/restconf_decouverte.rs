@@ -408,7 +408,7 @@ module ex-extra {
         let ms = v
             .get("ietf-yang-library:modules-state")
             .cloned()
-            .expect("membre ietf-yang-library:modules-state");
+            .expect("member ietf-yang-library:modules-state");
         let modules = ms
             .get("module")
             .and_then(Value::as_array)
@@ -424,7 +424,7 @@ module ex-extra {
         json(&rep)
             .get("ietf-yang-library:yang-library")
             .cloned()
-            .expect("membre ietf-yang-library:yang-library")
+            .expect("member ietf-yang-library:yang-library")
     }
 
     fn named_entry<'a>(modules: &'a [Value], name: &str) -> Option<&'a Value> {
@@ -455,10 +455,10 @@ module ex-extra {
         assert_eq!(
             t.matches("rel=\"restconf\"").count(),
             1,
-            "un seul lien restconf : {t}"
+            "only one restconf link : {t}"
         );
         assert!(t.contains("href=\"/restconf\""), "{t}");
-        assert_eq!(t.matches("<Link ").count(), 1, "un seul lien : {t}");
+        assert_eq!(t.matches("<Link ").count(), 1, "exactly one link: {t}");
     }
 
     // exigence: RFC8040-3.3-MUST-1
@@ -472,7 +472,7 @@ module ex-extra {
         let api = v
             .get("ietf-restconf:restconf")
             .and_then(Value::as_object)
-            .expect("nom de premier niveau ietf-restconf:restconf");
+            .expect("top-level name ietf-restconf:restconf");
         assert!(api.contains_key("data"), "{api:?}");
         assert!(api.contains_key("operations"), "{api:?}");
         assert_eq!(
@@ -497,9 +497,9 @@ module ex-extra {
         let rep = read(&b, "/restconf/yang-library-version").await;
         assert_eq!(rep.status, 200, "{}", text(&rep));
         let v = json(&rep);
-        let o = v.as_object().expect("objet JSON");
+        let o = v.as_object().expect("JSON object");
         assert_eq!(o.len(), 1, "{o:?}");
-        let (name, value) = o.iter().next().expect("un membre");
+        let (name, value) = o.iter().next().expect("one member");
         assert!(name.ends_with("yang-library-version"), "{name}");
         assert_eq!(value, &Value::from("2019-01-04"));
         assert_eq!(VERSION_YANG_LIBRARY, "2019-01-04");
@@ -620,9 +620,9 @@ module ex-extra {
             .get("module-set")
             .and_then(Value::as_array)
             .expect("module-set");
-        assert_eq!(sets.len(), 1, "un module-set : {sets:?}");
+        assert_eq!(sets.len(), 1, "one module-set: {sets:?}");
         let schemas = yl.get("schema").and_then(Value::as_array).expect("schema");
-        assert_eq!(schemas.len(), 1, "un schema : {schemas:?}");
+        assert_eq!(schemas.len(), 1, "one schema: {schemas:?}");
         let schema_name = schemas[0]
             .get("name")
             .and_then(Value::as_str)
@@ -818,7 +818,7 @@ module ex-extra {
         let url = ops
             .get("schema")
             .and_then(Value::as_str)
-            .expect("feuille schema de ex-ops");
+            .expect("schema leaf of ex-ops");
         let rep = discovery::process(&b.context, &get(&url_path(url), "application/yang")).await;
         assert_eq!(rep.status, 200, "{url} : {}", text(&rep));
         assert!(

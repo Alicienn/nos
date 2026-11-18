@@ -1013,10 +1013,10 @@ impl nos_north::tls::Core for ServerCore {
                 }
                 let mut message = options.message.clone();
                 if let Some(comment) = &options.comment {
-                    message.push_str(&format!(" commentaire {comment}"));
+                    message.push_str(&format!(" comment {comment}"));
                 }
                 if let Some(label) = &options.label {
-                    message.push_str(&format!(" etiquette {label}"));
+                    message.push_str(&format!(" label {label}"));
                 }
                 let report = self
                     .server
@@ -1451,7 +1451,7 @@ impl nos_north::tls::Core for ServerCore {
                 .confirm_transaction(
                     None,
                     persist_id.as_deref(),
-                    Some(&format!("{} confirmer", identity.listener.name())),
+                    Some(&format!("{} confirm", identity.listener.name())),
                     &identity.name,
                 )
                 .await?;
@@ -3455,7 +3455,7 @@ impl Server {
         );
         let mut text = format!("{id} : proposed profile written to {}\n", file.display());
         for warning in &proposal.warnings {
-            text.push_str(&format!("avertissement : {warning}\n"));
+            text.push_str(&format!("warning : {warning}\n"));
         }
         text.push_str(&format!(
             "next step : review and complete the file, then add {} to registre.yaml with level: communautaire ; the server must admit profiles marked communautaire\n",
@@ -5988,10 +5988,7 @@ fn load_services(
                                 .find(|(_, templates)| templates.len() != 1)
                             {
                                 let reason = format!("template {name} missing or ambiguous");
-                                eprintln!(
-                                    "avertissement : substitut {} : {reason}",
-                                    file.display()
-                                );
+                                eprintln!("warning : substitute {} : {reason}", file.display());
                                 tracing::warn!(error = %reason, "substitute callback not registered");
                             } else {
                                 let templates =
@@ -6006,16 +6003,13 @@ fn load_services(
                                     Implementation::Callback(callback),
                                 ) {
                                     let reason = error.to_string();
-                                    eprintln!(
-                                        "avertissement : substitut {} : {reason}",
-                                        file.display()
-                                    );
+                                    eprintln!("warning : substitute {} : {reason}", file.display());
                                     tracing::warn!(error = %reason, "substitute callback not registered");
                                 }
                             }
                         }
                         Err(reason) => {
-                            eprintln!("avertissement : substitut {reason}");
+                            eprintln!("warning : substitute {reason}");
                             tracing::warn!(error = %reason, "service substitute ignored");
                         }
                     }
@@ -6032,7 +6026,7 @@ fn load_services(
     if !processed_substitute && let Some(file) = configuration.substitute.as_deref() {
         match validate_substitute(file) {
             Err(reason) => {
-                eprintln!("avertissement : substitut {reason}");
+                eprintln!("warning : substitute {reason}");
                 tracing::warn!(error = %reason, "service substitute ignored");
             }
             Ok(substitute) => {
@@ -6040,7 +6034,7 @@ fn load_services(
                     "template {} not found because no package was loaded",
                     substitute.rules[0].template
                 );
-                eprintln!("avertissement : substitut {} : {reason}", file.display());
+                eprintln!("warning : substitute {} : {reason}", file.display());
                 tracing::warn!(error = %reason, "substitute callback not registered");
             }
         }
@@ -6123,7 +6117,7 @@ impl ServiceCallback for CallbackFromSubstitute {
                     .map(|(_, template)| template)
                     .ok_or_else(|| nos_services::errors::ServiceError::CallbackFailed {
                         point: self.substitute.service_point.clone(),
-                        reason: format!("template {} introuvable", rule.template),
+                        reason: format!("template {} not found", rule.template),
                     })?;
                 let output = template.apply(&template_context).map_err(|e| {
                     nos_services::errors::ServiceError::CallbackFailed {
@@ -6197,7 +6191,7 @@ fn validate_substitute(file: &Path) -> Result<Substitute, String> {
         ));
     }
     if substitute.rules.is_empty() {
-        return Err(format!("{} : the regles list is empty", file.display()));
+        return Err(format!("{} : the rules list is empty", file.display()));
     }
     let prefixes = Prefixes::new();
     for rule in &substitute.rules {
@@ -6850,7 +6844,7 @@ impl Engine for Server {
         std::env::var("USER")
             .ok()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "inconnu".to_owned())
+            .unwrap_or_else(|| "unknown".to_owned())
     }
 
     fn list_devices(
@@ -7275,7 +7269,7 @@ impl TransactionsEngine for Server {
             .find(|state| persist_id.is_none_or(|token| state.brand.token == token))
             .map(|state| state.brand.id);
         let message_text =
-            identifier.map(|id| format!("{} [transaction {id}]", message.unwrap_or("confirmer")));
+            identifier.map(|id| format!("{} [transaction {id}]", message.unwrap_or("confirm")));
         let mut options = OptionsConfirmation::new_items(author);
         options.persist_id = persist_id.map(str::to_owned);
         options.message = message_text;
@@ -7290,7 +7284,7 @@ impl TransactionsEngine for Server {
         persist_id: Option<&str>,
         author: &str,
     ) -> Result<ConfirmationReport, NorthError> {
-        self.cancel_transaction_with_message(id, persist_id, "annuler confirmation", author)
+        self.cancel_transaction_with_message(id, persist_id, "cancel confirmation", author)
             .await
     }
     fn transaction_states(
@@ -8455,7 +8449,7 @@ fn adapt_result_guards_cluster(
     match outcome {
         Ok(()) => Ok(()),
         Err(crate::cluster::ClusterError::LeaderStep { known_leader }) => {
-            let leader = known_leader.unwrap_or_else(|| "inconnu".to_owned());
+            let leader = known_leader.unwrap_or_else(|| "unknown".to_owned());
             Err(NorthError::Protocol {
                 error_type: nos_north::errors::ErrorType::Application,
                 label: nos_north::errors::ErrorLabel::OperationFailed,
@@ -8493,7 +8487,7 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
         .with_context(|| format!("protecting control folder {}", parent.display()))?;
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(path)
-            .with_context(|| format!("retrait de l'ancienne socket {}", path.display()))?,
+            .with_context(|| format!("removing the old socket {}", path.display()))?,
         Ok(_) => anyhow::bail!("the control path exists and is not a socket"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
@@ -8840,7 +8834,7 @@ mod tests {
 
         assert_eq!(
             restconf.address,
-            "127.0.0.2:18443".parse().expect("adresse valide")
+            "127.0.0.2:18443".parse().expect("valid address")
         );
         assert_eq!(restconf.port, 18443);
         let _ = std::fs::remove_dir_all(folder);
@@ -8870,7 +8864,7 @@ mod tests {
         let admitted = load_server_profiles_with_levels(&root, true, &levels)
             .expect("profile loaded with admission");
         let refused =
-            load_server_profiles_with_levels(&root, false, &levels).expect("chargement poursuivi");
+            load_server_profiles_with_levels(&root, false, &levels).expect("loading continued");
 
         assert!(admitted.obtain("profil-test").is_some());
         assert!(refused.obtain("profil-test").is_none());
@@ -8887,7 +8881,7 @@ mod tests {
             "version: 1\nservice_point: vpn-service\nrules: [{profile: nokia-sros, template: vpn-template, devices: \"/device\"}]\n",
         )
         .expect("valid substitute written");
-        let substitute = validate_substitute(&valid).expect("substitut local valide");
+        let substitute = validate_substitute(&valid).expect("valid local substitute");
         assert_eq!(substitute.version, 1);
 
         let unknown = root.join("inconnu.yaml");
@@ -9364,7 +9358,7 @@ mod tests {
         let source_module =
             nos_north::tls::Core::source_module(&*core, "nokia-conf", Some("2025-10-01"))
                 .await
-                .expect("texte YANG connu rendu");
+                .expect("known YANG text returned");
         assert_eq!(
             source_module,
             nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST
@@ -9377,7 +9371,7 @@ mod tests {
             nos_north::tls::ListenerLimits::default(),
         ));
         let port_free = std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("port RESTCONF disponible")
+            .expect("RESTCONF port available")
             .local_addr()
             .expect("port address available")
             .port();
@@ -9496,7 +9490,7 @@ mod tests {
             .lines()
             .last()
             .and_then(|line| line.strip_prefix("transaction "))
-            .expect("marqueur de transaction en fin de message");
+            .expect("transaction marker at end of message");
         assert_eq!(
             restconf_entry.message.matches(transaction_marker).count(),
             1,
@@ -9520,13 +9514,13 @@ mod tests {
         let identity_listener = nos_north::tls::Identity::new_value(
             "porte-test",
             nos_north::tls::Method::Password,
-            "127.0.0.1".parse().expect("IP valide"),
+            "127.0.0.1".parse().expect("valid IP"),
             nos_north::tls::Listener::Restconf,
         );
         let identity = nos_north::tls::Identity::new_value(
             "porte-test",
             nos_north::tls::Method::Password,
-            "127.0.0.1".parse().expect("IP valide"),
+            "127.0.0.1".parse().expect("valid IP"),
             nos_north::tls::Listener::Netconf,
         )
         .with_session(7);
@@ -9579,7 +9573,7 @@ mod tests {
         let identity_other_session = nos_north::tls::Identity::new_value(
             "autre-session",
             nos_north::tls::Method::Password,
-            "127.0.0.1".parse().expect("IP valide"),
+            "127.0.0.1".parse().expect("valid IP"),
             nos_north::tls::Listener::Netconf,
         )
         .with_session(8);
@@ -9603,7 +9597,7 @@ mod tests {
         .expect("bounded concurrent candidate edit");
         assert!(
             String::from_utf8_lossy(&modification_denial.xml).contains("lock-denied"),
-            "verrou NETCONF candidate : {}",
+            "NETCONF candidate lock : {}",
             String::from_utf8_lossy(&modification_denial.xml)
         );
         let plan_locked = nos_north::tls::Core::prepare_candidate_plan(&*core, &session.identity)
@@ -9706,7 +9700,7 @@ mod tests {
         .expect("bounded candidate get-config");
         assert!(
             String::from_utf8_lossy(&candidate_response.xml).contains("candidate-j4-423"),
-            "discard-changes remet candidate au niveau de running : {}",
+            "discard-changes resets candidate to the running level : {}",
             String::from_utf8_lossy(&candidate_response.xml)
         );
         let edit_expired = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="7"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>candidate-perime-j4-423</name></system></configure></config></edit-config></rpc>"#;
@@ -9823,7 +9817,7 @@ mod tests {
         let metrics = folder.join("metriques.prom");
         crate::observability::write_service_metrics(&metrics, &BTreeMap::new())
             .expect("metrics exposed");
-        let exposition = std::fs::read_to_string(metrics).expect("exposition relue");
+        let exposition = std::fs::read_to_string(metrics).expect("exposition reread");
         assert!(
             exposition.contains("nos_requests_total{gate=\"restconf\",outcome=\"success\"}"),
             "RESTCONF counter missing: {exposition}"
@@ -10090,7 +10084,7 @@ mod tests {
             profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let server = Server::open(&config).expect("magasin neuf ouvert");
+        let server = Server::open(&config).expect("new store opened");
         let list = server.list_devices().await.expect("inventory listed");
         assert!(list.is_empty());
 
@@ -10123,7 +10117,7 @@ mod tests {
             substitute: None,
             ..Configuration::default()
         };
-        let server = Server::open(&config).expect("magasin neuf ouvert");
+        let server = Server::open(&config).expect("new store opened");
         assert!(
             server
                 .memory_service()
@@ -10271,7 +10265,7 @@ mod tests {
                     nos_services::preview::FormatModifications::Cli
                 )
                 .await
-                .expect("modifications lues")
+                .expect("changes read")
                 .is_empty()
         );
         assert!(matches!(
@@ -10351,7 +10345,7 @@ mod tests {
             profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let server = Server::open(&config).expect("magasin neuf ouvert");
+        let server = Server::open(&config).expect("new store opened");
         let mut output = Vec::new();
         let mut errors = Vec::new();
         let code = execute_j2(
@@ -10415,7 +10409,7 @@ mod tests {
         };
 
         let server = Server::open(&config).expect("server opening");
-        let id_r1 = DeviceId::new("r1").expect("id r1 valide");
+        let id_r1 = DeviceId::new("r1").expect("valid id r1");
 
         // 1. Adding device r1
         let (code, out, _err) = execute_without_secret(
@@ -10455,8 +10449,8 @@ mod tests {
         assert_eq!(code, ExitCode::Success, "err: {err}");
         assert!(out.contains("r1 : modèles chargés"));
 
-        let ctx1 = server.models(&id_r1).await.expect("contexte 1");
-        let ctx2 = server.models(&id_r1).await.expect("contexte 2");
+        let ctx1 = server.models(&id_r1).await.expect("context 1");
+        let ctx2 = server.models(&id_r1).await.expect("context 2");
         assert!(
             Arc::ptr_eq(&ctx1, &ctx2),
             "the compiled ContexteYang must be reused as long as the fingerprint does not change"
@@ -10474,7 +10468,7 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert!(out.contains("<name>sr-initial</name>"));
 
-        // 6. plan (offline, including on a new Serveur instance)
+        // 6. plan (offline, including on a new Server instance)
         drop(server);
         let serveur2 = Server::open(&config).expect("reopening server");
         let (code, texte_plan, err) = execute_without_secret(
@@ -10502,7 +10496,7 @@ mod tests {
                 "--set",
                 "/nokia-conf:configure/system/name=sr-modifie",
                 "--message",
-                "renommer systeme",
+                "rename system",
             ],
             &serveur2,
             &secret,
@@ -10526,13 +10520,13 @@ mod tests {
         let (code, texte_hist, _err) =
             execute_without_secret(&["history"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Success);
-        assert!(texte_hist.contains("renommer systeme"));
+        assert!(texte_hist.contains("rename system"));
 
         let last = serveur2
             .store
             .last_commit()
             .expect("reading last commit")
-            .expect("au moins un commit");
+            .expect("at least one commit");
         let number_str = last.0.to_string();
         let (code, texte_detail, err) = execute_without_secret(
             &["history", &number_str, "--device", "r1"],
@@ -10541,7 +10535,7 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
-        assert!(texte_detail.contains("renommer systeme"));
+        assert!(texte_detail.contains("rename system"));
         assert!(texte_detail.contains("sr-modifie"));
 
         // 10. Induced drift: out-of-band change on the simulator, then check-sync and compare-config
@@ -10586,8 +10580,8 @@ mod tests {
         };
 
         let server = Server::open(&config).expect("server opening");
-        let id_r1 = DeviceId::new("r1").expect("id r1 valide");
-        let id_r2 = DeviceId::new("r2").expect("id r2 valide");
+        let id_r1 = DeviceId::new("r1").expect("valid id r1");
+        let id_r2 = DeviceId::new("r2").expect("valid id r2");
 
         for id in ["r1", "r2"] {
             let (code, _out, err) = execute_without_secret(
@@ -10625,8 +10619,8 @@ mod tests {
         // takes the `by_fingerprint.get(&fp)` branch (without double locking).
         drop(server);
         let server_cold = Server::open(&config).expect("cold reopening");
-        let ctx_r1 = server_cold.models(&id_r1).await.expect("modeles r1");
-        let ctx_r2 = server_cold.models(&id_r2).await.expect("modeles r2");
+        let ctx_r1 = server_cold.models(&id_r1).await.expect("models r1");
+        let ctx_r2 = server_cold.models(&id_r2).await.expect("models r2");
         assert!(
             Arc::ptr_eq(&ctx_r1, &ctx_r2),
             "r1 and r2 share the same Arc<ContexteYang> instance"
@@ -10690,11 +10684,11 @@ mod tests {
         };
 
         let server = Server::open(&config).expect("server opening");
-        let id_r1 = DeviceId::new("r1").expect("id r1 valide");
+        let id_r1 = DeviceId::new("r1").expect("valid id r1");
         let eq = Device {
             id: id_r1.clone(),
             host: "127.0.0.1".to_owned(),
-            port: port.parse().expect("port valide"),
+            port: port.parse().expect("valid port"),
             profile: "nokia-sros".to_owned(),
             identifiers: nos_devices::inventory::CredentialsSource::Environment {
                 user: var_u.to_owned(),
@@ -10703,11 +10697,11 @@ mod tests {
             fingerprint_host,
             capabilities: Vec::new(),
         };
-        server.add_device(eq, "alice").await.expect("ajout r1");
+        server.add_device(eq, "alice").await.expect("add r1");
         let ctx_initial = server
             .load_models(&id_r1, "alice")
             .await
-            .expect("chargement initial");
+            .expect("initial loading");
         assert!(server.schema_device_path(&id_r1).exists());
 
         // A new revision of `nokia-conf` is dropped into the cache and into the
@@ -10724,7 +10718,7 @@ mod tests {
         let new_caps: Vec<String> = Inventory::on(&server.store)
             .obtain(&id_r1)
             .expect("reading r1")
-            .expect("r1 existe")
+            .expect("r1 exists")
             .capabilities
             .into_iter()
             .map(|c| c.replace("revision=2025-10-01", "revision=2025-11-01"))
@@ -10745,7 +10739,7 @@ mod tests {
 
         // A failed removal (unknown device) returns an error, while the
         // successful removal of r1 does delete its schema file `<id>.xml`.
-        let id_unknown = DeviceId::new("inconnu").expect("id valide");
+        let id_unknown = DeviceId::new("inconnu").expect("valid id");
         assert!(server.remove_device(&id_unknown, "alice").await.is_err());
         assert!(server.schema_device_path(&id_r1).exists());
 
@@ -10783,11 +10777,11 @@ mod tests {
         };
 
         let server = Server::open(&config).expect("server opening");
-        let id_r1 = DeviceId::new("r1").expect("id r1 valide");
+        let id_r1 = DeviceId::new("r1").expect("valid id r1");
         let eq = Device {
             id: id_r1.clone(),
             host: "127.0.0.1".to_owned(),
-            port: port.parse().expect("port valide"),
+            port: port.parse().expect("valid port"),
             profile: "nokia-sros".to_owned(),
             identifiers: nos_devices::inventory::CredentialsSource::Environment {
                 user: var_u.to_owned(),
@@ -10796,7 +10790,7 @@ mod tests {
             fingerprint_host,
             capabilities: Vec::new(),
         };
-        server.add_device(eq, "alice").await.expect("ajout r1");
+        server.add_device(eq, "alice").await.expect("add r1");
 
         // First synchronization to establish the reference copy.
         let r1 = server
@@ -11152,7 +11146,7 @@ mod tests {
                     r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>equip-{rank}-initial</name><contact>contact-initial</contact></system></configure></data>"#
                 );
                 config_sim.config_initial = Some(Arc::new(
-                    NodeXml::parse(&xml_init).expect("xml initial valide"),
+                    NodeXml::parse(&xml_init).expect("valid initial xml"),
                 ));
                 let simulator = Simulator::start(config_sim)
                     .await
@@ -11212,7 +11206,7 @@ mod tests {
             Identity::new_value(
                 "porte-test",
                 Method::Password,
-                "127.0.0.1".parse().expect("IP valide"),
+                "127.0.0.1".parse().expect("valid IP"),
                 Listener::Netconf,
             )
             .with_session(session)
@@ -11354,12 +11348,12 @@ mod tests {
                 assert_eq!(
                     candidate(&post.core, &id, "name").await,
                     Some(format!("nom-{turn}")),
-                    "tour {turn} : the change to `name` is lost"
+                    "turn {turn} : the change to `name` is lost"
                 );
                 assert_eq!(
                     candidate(&post.core, &id, "contact").await,
                     Some(format!("contact-{turn}")),
-                    "tour {turn} : the change to `contact` is lost"
+                    "turn {turn} : the change to `contact` is lost"
                 );
             }
             end(post);
@@ -11426,27 +11420,27 @@ mod tests {
                 );
                 cancellation
                     .expect("cancellation task finished")
-                    .expect("annulation");
+                    .expect("cancellation");
                 match commit.expect("commit task finished") {
                     Ok(_) => expected = value,
                     Err(error) => assert!(
                         is_candidate_expired(&error),
-                        "tour {turn} : refus inattendu {error:?}"
+                        "turn {turn} : unexpected refusal {error:?}"
                     ),
                 }
                 assert!(
                     candidate_empty(&post.core),
-                    "tour {turn} : a candidate entry is resurrected"
+                    "turn {turn} : a candidate entry is resurrected"
                 );
                 assert_eq!(
                     running(&post.server, &id, "name").await,
                     Some(expected.clone()),
-                    "tour {turn} : running must reflect the outcome of the commit"
+                    "turn {turn} : running must reflect the outcome of the commit"
                 );
                 assert_eq!(
                     candidate(&post.core, &id, "name").await,
                     Some(expected.clone()),
-                    "tour {turn} : the re-read candidate must equal running"
+                    "turn {turn} : the re-read candidate must equal running"
                 );
                 Core::cancel_candidate(&*post.core, &session)
                     .await
@@ -11623,7 +11617,7 @@ mod tests {
                 .expect("confirmed commit with persist");
             Core::session_terminated(core, 31)
                 .await
-                .expect("fin de session");
+                .expect("end of session");
             let state = Core::confirmation_state(core)
                 .await
                 .expect("state read")
@@ -11673,7 +11667,7 @@ mod tests {
             );
             Core::session_terminated(core, 33)
                 .await
-                .expect("fin de session");
+                .expect("end of session");
             assert!(
                 Core::confirmation_state(core)
                     .await
@@ -11724,7 +11718,7 @@ mod tests {
                 .server
                 .transaction_states()
                 .await
-                .expect("transactions lues");
+                .expect("transactions read");
             assert!(
                 in_progress.iter().any(|t| t.brand.id == outcome.transaction
                     && t.state == nos_txn::confirmed::ConfirmationState::Waiting),
@@ -11815,7 +11809,7 @@ mod tests {
         password: &str,
     ) -> nos_north::tls::DeviceRequest {
         nos_north::tls::DeviceRequest::Declare(nos_north::tls::NorthDeviceRecord {
-            id: DeviceId::new(name).expect("nom valide"),
+            id: DeviceId::new(name).expect("valid name"),
             address: Some("127.0.0.1".to_owned()),
             port: Some(port),
             profile: Some("nokia-sros".to_owned()),
@@ -11855,7 +11849,7 @@ mod tests {
         );
         let core = ServerCore::new(Arc::clone(&server), schema_server);
         let alice = identity_cli_test("alice");
-        let id = DeviceId::new("sros1").expect("nom valide");
+        let id = DeviceId::new("sros1").expect("valid name");
 
         let addition = core
             .manage_device(
@@ -11874,7 +11868,7 @@ mod tests {
             .manage_device(
                 &alice,
                 DeviceRequest::Declare(nos_north::tls::NorthDeviceRecord {
-                    id: DeviceId::new("sros2").expect("nom valide"),
+                    id: DeviceId::new("sros2").expect("valid name"),
                     address: Some("127.0.0.1".to_owned()),
                     port: None,
                     profile: None,
@@ -11957,7 +11951,7 @@ mod tests {
         let removal = core
             .manage_device(&alice, DeviceRequest::Remove(id.clone()))
             .await
-            .expect("retrait");
+            .expect("removal");
         assert!(removal.text.contains("sros1 : removed"), "{removal:?}");
         assert!(
             Inventory::on(&server.store)
@@ -11988,7 +11982,7 @@ mod tests {
         let policy: yaml_serde::Value = yaml_serde::from_str(
             "cmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: deny-sync, groups: [lecteurs], command: [devices, device, '*', sync-from], access: exec, action: deny}]\n",
         )
-        .expect("YAML de politique valide");
+        .expect("valid policy YAML");
         let nacm =
             crate::nacm_equipements::NacmEquipements::from_yaml(&policy).expect("compiled policy");
         let core = ServerCore::new(Arc::clone(&server), schema).avec_nacm_equipements(nacm);
@@ -12089,7 +12083,7 @@ mod tests {
             core = core.avec_nacm_equipements(nacm);
         }
         let alice = identity_cli_test("alice");
-        let id = DeviceId::new("sros1").expect("nom valide");
+        let id = DeviceId::new("sros1").expect("valid name");
         core.manage_device(
             &alice,
             cli_test_record(
@@ -12161,14 +12155,14 @@ mod tests {
         assert!(!server.profiles_dir.join("registre.yaml").exists());
 
         // Second call: refused, file unchanged; with overwrite: accepted.
-        std::fs::write(&file, "# marqueur\n").expect("marker written");
+        std::fs::write(&file, "# marker\n").expect("marker written");
         let second = core
             .generer_profil(&alice, &id, &profile_options("mon-profil", false))
             .await;
         assert!(second.is_err(), "second call refused");
         assert_eq!(
             std::fs::read_to_string(&file).expect("file re-read"),
-            "# marqueur\n"
+            "# marker\n"
         );
         core.generer_profil(&alice, &id, &profile_options("mon-profil", true))
             .await
@@ -12214,7 +12208,7 @@ mod tests {
         let policy: yaml_serde::Value = yaml_serde::from_str(
             "cmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: deny-gen, groups: [lecteurs], command: [devices, device, '*', generate-profile], access: exec, action: deny}]\n",
         )
-        .expect("YAML de politique valide");
+        .expect("valid policy YAML");
         let nacm =
             crate::nacm_equipements::NacmEquipements::from_yaml(&policy).expect("compiled policy");
         let (folder, server, core, id, simulator) =

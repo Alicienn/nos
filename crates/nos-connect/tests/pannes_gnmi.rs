@@ -60,7 +60,7 @@ module t-reseau {
         ($text:expr) => {
             ControlValue::JsonIetf($text.as_bytes().to_vec())
                 .to_json()
-                .expect("JSON de test valide")
+                .expect("valid test JSON")
         };
     }
 
@@ -80,7 +80,7 @@ module t-reseau {
     fn error<T: std::fmt::Debug>(outcome: Result<T, ConnectionError>) -> ConnectionError {
         match outcome {
             Err(e) => e,
-            Ok(v) => panic!("une erreur était attendue, obtenu {v:?}"),
+            Ok(v) => panic!("an error was expected, got {v:?}"),
         }
     }
 
@@ -147,7 +147,7 @@ module t-reseau {
             "openconfig".to_owned(),
             jv!(r#"{"systeme":{"nom-hote":"pe1"},"vlan":[{"nom":"v20"},{"nom":"v21"}]}"#),
         );
-        let sim = GnmiSimulator::start(c).await.expect("simulateur");
+        let sim = GnmiSimulator::start(c).await.expect("simulator");
         Bench { sim, tls }
     }
 
@@ -331,7 +331,7 @@ module t-reseau {
                             .unwrap_or_default();
                         Ok(Response::new(rep))
                     }
-                    _ => Err(Status::unimplemented("non géré par le faux serveur")),
+                    _ => Err(Status::unimplemented("not handled by the fake server")),
                 }
             })
         }
@@ -380,14 +380,14 @@ module t-reseau {
 
     async fn fake_server() -> Fake {
         let tls = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS");
-        let reserve = std::net::TcpListener::bind("127.0.0.1:0").expect("port libre");
-        let port = reserve.local_addr().expect("adresse").port();
+        let reserve = std::net::TcpListener::bind("127.0.0.1:0").expect("free port");
+        let port = reserve.local_addr().expect("address").port();
         drop(reserve);
         let state = Arc::new(FakeState::default());
         let identity = Identity::from_pem(&tls.certificate_pem, tls.private_key_pem.value());
         let server = Server::builder()
             .tls_config(ServerTlsConfig::new().identity(identity))
-            .expect("configuration TLS du faux serveur")
+            .expect("TLS configuration of the fake server")
             .add_service(FakeGnmi {
                 state: state.clone(),
             });
@@ -417,7 +417,7 @@ module t-reseau {
     async fn client_false(f: &Fake) -> ClientGnmi {
         ClientGnmi::connect(params_port(&f.tls, f.port, timeouts(10, 20)))
             .await
-            .expect("connexion au faux serveur")
+            .expect("connection to the fake server")
     }
 
     // ================================================================== simulator
@@ -428,7 +428,7 @@ module t-reseau {
         let b = bench().await;
         let mut client = ClientGnmi::connect(params(&b, timeouts(10, 1)))
             .await
-            .expect("connexion")
+            .expect("connection")
             .with_schema(ctx());
         b.sim.define_failures(vec![failure(
             RpcGnmi::Get,
@@ -454,12 +454,12 @@ module t-reseau {
         assert_eq!(operation(&e), "get", "{e:?}");
         match e.cause() {
             ConnectionError::TimeoutExceeded { operation, .. } => assert_eq!(operation, "get"),
-            other => panic!("DelaiDepasse attendue, obtenu {other:?}"),
+            other => panic!("DelaiDepasse expected, got {other:?}"),
         }
         // The configured timeout (1 s) is respected: neither immediately nor never.
         assert!(elapsed >= Duration::from_millis(800), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
-        assert!(heartbeats.load(Ordering::SeqCst) >= 10, "exécuteur gelé");
+        assert!(heartbeats.load(Ordering::SeqCst) >= 10, "frozen executor");
         // A read writes nothing.
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
     }
@@ -492,7 +492,7 @@ module t-reseau {
         let b = bench().await;
         let mut client = ClientGnmi::connect(params(&b, timeouts(10, 20)))
             .await
-            .expect("connexion");
+            .expect("connection");
         // The simulator applies the transaction, then cuts the connection before the reply.
         b.sim.define_failures(vec![failure(
             RpcGnmi::Set,
@@ -505,12 +505,12 @@ module t-reseau {
             ConnectionError::GnmiStatus { details, .. } => {
                 assert!(details.contains("résultat incertain"), "{details}");
             }
-            other => panic!("GnmiStatut attendue, obtenu {other:?}"),
+            other => panic!("GnmiStatut expected, got {other:?}"),
         }
         assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
         assert!(!client.is_usable());
         // The change did take place: the result had to be re-read, not replayed.
-        let data = b.sim.data("openconfig").expect("données");
+        let data = b.sim.data("openconfig").expect("data");
         assert_eq!(data["systeme"]["nom-hote"], "pe2");
         // No retry: one `Set`, and any later call is refused without sending anything.
         let next = error(client.apply(&plan_simple()).await);
@@ -539,7 +539,7 @@ module t-reseau {
         let b = bench().await;
         let mut client = ClientGnmi::connect(params(&b, timeouts(10, 1)))
             .await
-            .expect("connexion");
+            .expect("connection");
         b.sim.define_failures(vec![failure(
             RpcGnmi::Set,
             GnmiEffect::Silent,
@@ -551,7 +551,7 @@ module t-reseau {
         assert_eq!(operation(&e), "set", "{e:?}");
         match e.cause() {
             ConnectionError::TimeoutExceeded { operation, .. } => assert_eq!(operation, "set"),
-            other => panic!("DelaiDepasse attendue, obtenu {other:?}"),
+            other => panic!("DelaiDepasse expected, got {other:?}"),
         }
         assert!(elapsed >= Duration::from_millis(800), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
@@ -572,13 +572,13 @@ module t-reseau {
         let b = bench().await;
         let mut client = ClientGnmi::connect(params(&b, timeouts(10, 20)))
             .await
-            .expect("connexion");
+            .expect("connection");
         // Deliberate lie of the simulator: "INVALID_ARGUMENT" although everything is applied.
         b.sim.define_failures(vec![failure(
             RpcGnmi::Set,
             GnmiEffect::StatusAfterApplication {
                 code: 3,
-                message: "refusé".to_owned(),
+                message: "refused".to_owned(),
             },
             Repetition::Once,
         )]);
@@ -590,7 +590,7 @@ module t-reseau {
         );
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         // This is why M4 re-reads the device: here the configuration changed despite the refusal.
-        let data = b.sim.data("openconfig").expect("données");
+        let data = b.sim.data("openconfig").expect("data");
         assert_eq!(data["systeme"]["nom-hote"], "pe2");
         assert_eq!(b.sim.counter_requests(RpcGnmi::Set), 1);
     }
@@ -601,12 +601,12 @@ module t-reseau {
         let b = bench().await;
         let mut client = ClientGnmi::connect(params(&b, timeouts(10, 20)))
             .await
-            .expect("connexion");
+            .expect("connection");
         b.sim.define_failures(vec![failure(
             RpcGnmi::Set,
             GnmiEffect::Status {
                 code: 7,
-                message: "interdit".to_owned(),
+                message: "forbidden".to_owned(),
             },
             Repetition::Once,
         )]);
@@ -661,7 +661,7 @@ module t-reseau {
         let b = bench().await;
         let mut client = ClientGnmi::connect(params(&b, timeouts(10, 5)))
             .await
-            .expect("connexion")
+            .expect("connection")
             .with_schema(ctx());
         b.sim.define_failures(vec![failure(
             RpcGnmi::Get,
@@ -694,9 +694,9 @@ module t-reseau {
         )]);
         let mut client = ClientGnmi::connect(params(&b, timeouts(10, 20)))
             .await
-            .expect("connexion");
+            .expect("connection");
         let start = Instant::now();
-        let r = client.apply(&plan_simple()).await.expect("Set lent");
+        let r = client.apply(&plan_simple()).await.expect("slow Set");
         assert!(start.elapsed() >= Duration::from_millis(1400));
         assert_eq!(r.operations.len(), 1);
         assert!(client.is_usable());
@@ -708,7 +708,7 @@ module t-reseau {
         )]);
         let mut pressed = ClientGnmi::connect(params(&b, timeouts(10, 1)))
             .await
-            .expect("connexion");
+            .expect("connection");
         let e = error(pressed.apply(&plan_simple()).await);
         assert!(
             matches!(e.cause(), ConnectionError::TimeoutExceeded { .. }),
@@ -723,12 +723,12 @@ module t-reseau {
     #[tokio::test]
     async fn f10_fake_server_coherent_response_accepted() {
         let f = fake_server().await;
-        *f.state.set_response.lock().expect("verrou") = set_response(&[1, 3]);
+        *f.state.set_response.lock().expect("lock") = set_response(&[1, 3]);
         let mut client = client_false(&f).await;
-        let r = client.apply(&plan_two()).await.expect("réponse cohérente");
+        let r = client.apply(&plan_two()).await.expect("coherent response");
         assert_eq!(r.operations.len(), 2);
         // The fake server received exactly one `SetRequest`.
-        assert_eq!(f.state.sets_received.lock().expect("verrou").len(), 1);
+        assert_eq!(f.state.sets_received.lock().expect("lock").len(), 1);
         assert!(client.is_usable());
     }
 
@@ -738,25 +738,25 @@ module t-reseau {
         // Two-operation plan: one result, or three, or none.
         for operations in [vec![1u64], vec![1, 3, 3], vec![]] {
             let f = fake_server().await;
-            *f.state.set_response.lock().expect("verrou") = set_response(&operations);
+            *f.state.set_response.lock().expect("lock") = set_response(&operations);
             let mut client = client_false(&f).await;
             let e = error(client.apply(&plan_two()).await);
             assert_eq!(operation(&e), "set", "{e:?}");
             assert!(
                 matches!(e.cause(), ConnectionError::InvalidSetResponse { .. }),
-                "{} résultat(s) : {e:?}",
+                "{} result(s): {e:?}",
                 operations.len()
             );
             // The request left: the effect is uncertain, the session is unusable, no replay.
             assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
             assert!(!client.is_usable());
-            assert_eq!(f.state.sets_received.lock().expect("verrou").len(), 1);
+            assert_eq!(f.state.sets_received.lock().expect("lock").len(), 1);
             let next = error(client.apply(&plan_two()).await);
             assert!(
                 matches!(next.cause(), ConnectionError::ClosedSession),
                 "{next:?}"
             );
-            assert_eq!(f.state.sets_received.lock().expect("verrou").len(), 1);
+            assert_eq!(f.state.sets_received.lock().expect("lock").len(), 1);
         }
     }
 
@@ -765,7 +765,7 @@ module t-reseau {
     async fn f12_set_response_incoherent_result_order() {
         // The plan is `delete` then `update`; the reply says `update` then `delete`.
         let f = fake_server().await;
-        *f.state.set_response.lock().expect("verrou") = set_response(&[3, 1]);
+        *f.state.set_response.lock().expect("lock") = set_response(&[3, 1]);
         let mut client = client_false(&f).await;
         let e = error(client.apply(&plan_two()).await);
         assert!(
@@ -785,7 +785,7 @@ module t-reseau {
             vec![0x12u8, 0x05, 0x01],
         ] {
             let f = fake_server().await;
-            *f.state.set_response.lock().expect("verrou") = bytes.clone();
+            *f.state.set_response.lock().expect("lock") = bytes.clone();
             let mut client = client_false(&f).await;
             let e = error(client.apply(&plan_two()).await);
             // After sending, an unreadable reply is `InvalidSetResponse` (never `InvalidGnmiResponse`).
@@ -809,7 +809,7 @@ module t-reseau {
             &b"{\"inconnu\":1}"[..],
         ] {
             let f = fake_server().await;
-            *f.state.get_response.lock().expect("verrou") = get_response(json);
+            *f.state.get_response.lock().expect("lock") = get_response(json);
             let mut client = client_false(&f).await.with_schema(ctx());
             let e = error(client.read(&paths, GnmiDataType::Config).await);
             assert_eq!(operation(&e), "get", "{e:?}");
@@ -820,7 +820,7 @@ module t-reseau {
         }
         // Unreadable protobuf.
         let f = fake_server().await;
-        *f.state.get_response.lock().expect("verrou") = vec![0x0a, 0xff, 0xff, 0xff, 0xff, 0x0f];
+        *f.state.get_response.lock().expect("lock") = vec![0x0a, 0xff, 0xff, 0xff, 0xff, 0x0f];
         let mut client = client_false(&f).await.with_schema(ctx());
         let e = error(client.read(&paths, GnmiDataType::Config).await);
         assert!(
@@ -829,12 +829,12 @@ module t-reseau {
         );
         // Valid reply: the read passes, and the requested encoding is indeed `JSON_IETF`.
         let f = fake_server().await;
-        *f.state.get_response.lock().expect("verrou") = get_response(b"{\"nom-hote\":\"pe1\"}");
+        *f.state.get_response.lock().expect("lock") = get_response(b"{\"nom-hote\":\"pe1\"}");
         let mut client = client_false(&f).await.with_schema(ctx());
         let a = client
             .read(&paths, GnmiDataType::Config)
             .await
-            .expect("réponse valide");
+            .expect("valid response");
         assert!(a.size() > 0);
         assert_eq!(
             client.capabilities_negotiated().encodings,

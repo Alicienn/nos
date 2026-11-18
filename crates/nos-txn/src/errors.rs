@@ -257,7 +257,7 @@ pub enum TxnError {
     /// differs from the guarded copy (change made outside the tool, `NSO-TXN-HORSBANDE-01`). Nothing
     /// was sent; the usual cleanup (`unlock`) took place. `difference` goes from the copy to
     /// the device (`+`: on the device only). Remedy: `sync-from`, then recompute the plan.
-    #[error("équipement {device} : hors synchro, l'équipement diffère de la copie ({} changement(s)) ; rien n'a été envoyé, lancer sync-from puis recalculer le plan", .difference.changes().len())]
+    #[error("device {device}: out of sync, the device differs from the copy ({} change(s)); nothing was sent, run sync-from then recompute the plan", .difference.changes().len())]
     OutOfSync {
         /// Device concerned.
         device: DeviceId,
@@ -620,8 +620,8 @@ impl std::fmt::Debug for CommitQueueError {
                 .field("equipements", devices)
                 .finish(),
             Self::TimeoutExceeded { id } => f.debug_tuple("DelaiDepasse").field(id).finish(),
-            Self::CorruptQueue { .. } => f.write_str("FileCorrompue([cause expurgée])"),
-            Self::Transaction(_) => f.write_str("Transaction([détails expurgés])"),
+            Self::CorruptQueue { .. } => f.write_str("FileCorrompue([cause redacted])"),
+            Self::Transaction(_) => f.write_str("Transaction([details redacted])"),
             Self::FullQueue {
                 elements,
                 limit_items,
@@ -1468,7 +1468,7 @@ mod tests {
                 severity: RpcSeverity::Error,
                 label_app: None,
                 path: None,
-                message: Some("erreur".to_owned()),
+                message: Some("error".to_owned()),
                 info: Vec::new(),
             }],
         };
@@ -1488,13 +1488,13 @@ mod tests {
         };
         let outage = ConnectionError::Network {
             host: "r1".to_owned(),
-            message: "coupure".to_owned(),
+            message: "outage".to_owned(),
         };
         let capability = ConnectionError::AbsentCapability {
             capability: "candidate".to_owned(),
         };
         let denied = ConnectionError::DeniedOperation {
-            reason: "refusee".to_owned(),
+            reason: "refused".to_owned(),
         };
         let is_closed = ConnectionError::ClosedSession;
 
@@ -1594,7 +1594,7 @@ mod tests {
             device: r1.clone(),
             base: CommitNumber(1),
             source: Box::new(StorageError::Engine {
-                message: "erreur".to_owned(),
+                message: "error".to_owned(),
             }),
         };
         assert!(!e_engine.copy_certainly_unchanged());

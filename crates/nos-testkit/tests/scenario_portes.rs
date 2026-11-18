@@ -1649,7 +1649,7 @@ async fn step_restconf_basic_without_secret_in_report() {
         // wrong password: 401 and no secret in the failure message
         let bogus = random("faux-");
         let text = bench.text("authority: ca.pem", &steps);
-        let scenario = ok(Scenario::parse(&text, bench.tmp.path()), "analyse");
+        let scenario = ok(Scenario::parse(&text, bench.tmp.path()), "parse");
         let denial = scenario.execute(&options(&bench.captures, &bogus)).await;
         let message = require_failure(&denial, "lire", "wrong password");
         assert!(message.contains("401"), "obtained status : {message}");
@@ -1822,7 +1822,7 @@ async fn step_jsonrpc_session_cookie() {
             ),
         ]
         .concat();
-        require_success(&bench.play(&steps).await, "deux sessions, deux cookies");
+        require_success(&bench.play(&steps).await, "two sessions, two cookies");
         let log = bench.server.log();
         assert_eq!(log.len(), 4);
         for request in &log {
@@ -2252,7 +2252,7 @@ async fn step_cli_ssh_password_never_written() {
             vec![bench.password.clone()],
             "SSH authentication uses the target's password"
         );
-        without_secret(&all_text(&outcome), &[&bench.password], "rapport");
+        without_secret(&all_text(&outcome), &[&bench.password], "report");
         let capture = ok(
             std::fs::read_to_string(bench.captures.join("cli").join("sortie.txt")),
             "captured output",
@@ -2632,7 +2632,7 @@ fn verify_valid_scenario_accepted() {
     }
     let scenario = ok(
         Scenario::do_load(&valid_items.join("portes_valides.yaml")),
-        "chargement",
+        "loading",
     );
     assert_eq!(
         scenario.targets.len(),
@@ -2771,7 +2771,7 @@ fn debug_targets_masked() {
 
     for (case, scenario) in [("reference", &with_reference), ("literal", &with_literal)] {
         for name in ["nos", "cli"] {
-            let target = some(scenario.targets.get(name), "cible");
+            let target = some(scenario.targets.get(name), "target");
             let output = format!("{target:?}");
             assert!(
                 output.contains("***"),

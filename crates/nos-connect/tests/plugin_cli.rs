@@ -33,7 +33,7 @@ use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 // Tools
 // ---------------------------------------------------------------------------------------------
 
-const PROMPT: &str = "routeur#";
+const PROMPT: &str = "router#";
 const PAGE: &str = "--More--";
 const NAME: &str = "routeur-test";
 
@@ -792,11 +792,11 @@ fn e04_rejection_duplicate_plugin() {
 fn e05_rejection_plugin_name_not_identifier() {
     let bad = [
         String::new(),
-        "Majuscule".to_owned(),
+        "Uppercase".to_owned(),
         "with space".to_owned(),
         "a/b".to_owned(),
         "a.b".to_owned(),
-        "tiret\n".to_owned(),
+        "dash\n".to_owned(),
         "é".to_owned(),
         "x".repeat(65),
     ];
@@ -924,7 +924,7 @@ fn l04_output_cleaned_without_echo_nor_ansi() {
     let mut bench = Bench::simple();
     bench.set(|e| {
         e.raw = Some(
-            b"afficher configuration\r\n\x1b[1mhostname r1\x1b[0m\r\n\x07description\tlink\x00-north\r\nrouteur#"
+            b"afficher configuration\r\n\x1b[1mhostname r1\x1b[0m\r\n\x07description\tlink\x00-north\r\nrouter#"
                 .to_vec(),
         );
     });

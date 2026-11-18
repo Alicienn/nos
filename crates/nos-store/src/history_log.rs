@@ -140,7 +140,7 @@ impl Store {
     /// # use nos_store::engine::{Store, CommitNumber};
     /// # fn example(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// if let Some(detail) = store.detail_commit(CommitNumber(1), schemas)? {
-    ///     println!("{} changements", detail.changes.len());
+    ///     println!("{} changes", detail.changes.len());
     /// }
     /// # Ok(()) }
     /// ```
@@ -1620,7 +1620,7 @@ module t-unit-perf {
         // Commit 1 : r1 initial
         let mut a1 = DataTree::new(Arc::clone(&ctx));
         a1.define_text(
-            &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("ch"),
+            &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("path"),
             "r1-v1",
         )
         .expect("set");
@@ -1659,7 +1659,7 @@ module t-unit-perf {
         // Commit 2: change to r1
         let mut a2 = a1.clone();
         a2.define_text(
-            &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("ch"),
+            &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("path"),
             "r1-v2",
         )
         .expect("set");
@@ -1680,7 +1680,7 @@ module t-unit-perf {
         // Commit 3: commit where only r2 changes (inventory record of r2)
         m.validate_commit(NewCommit {
             author: "charlie".to_owned(),
-            message: "c3 r2 seul".to_owned(),
+            message: "c3 r2 only".to_owned(),
             timestamp: Timestamp(300),
             changes: vec![DeviceChange::Record {
                 device: id_r2.clone(),
@@ -1718,8 +1718,8 @@ module t-unit-perf {
         // Commit 5: new config change on r1
         let mut a3 = a2.clone();
         a3.define_text(
-            &DataPath::parse("/t-unit-histo:systeme/description").expect("ch"),
-            "routeur principal",
+            &DataPath::parse("/t-unit-histo:systeme/description").expect("path"),
+            "main router",
         )
         .expect("set");
         let d3 = diff(&a2, &a3).expect("diff");
@@ -1992,7 +1992,7 @@ module t-unit-perf {
         let mut a1_r1 = DataTree::new(Arc::clone(&ctx1));
         a1_r1
             .define_text(
-                &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("ch"),
+                &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("path"),
                 "r1-c1",
             )
             .expect("set");
@@ -2020,7 +2020,7 @@ module t-unit-perf {
         let mut a2_r1 = a1_r1.clone();
         a2_r1
             .define_text(
-                &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("ch"),
+                &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("path"),
                 "r1-c2",
             )
             .expect("set");
@@ -2062,7 +2062,7 @@ module t-unit-perf {
         let mut a3_r1 = a2_r1.clone();
         a3_r1
             .define_text(
-                &DataPath::parse("/t-unit-histo:systeme/description").expect("ch"),
+                &DataPath::parse("/t-unit-histo:systeme/description").expect("path"),
                 "desc-r1-c3",
             )
             .expect("set");
@@ -2193,10 +2193,10 @@ module t-unit-perf {
         let id_r1 = DeviceId::new("r1").expect("id");
 
         {
-            let m = Store::open(&path, StoreOptions::default()).expect("creer");
+            let m = Store::open(&path, StoreOptions::default()).expect("create");
             let mut a1 = DataTree::new(Arc::clone(&ctx));
             a1.define_text(
-                &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("ch"),
+                &DataPath::parse("/t-unit-histo:systeme/nom-hote").expect("path"),
                 "r1-init",
             )
             .expect("set");
@@ -2221,7 +2221,7 @@ module t-unit-perf {
             .expect("c1");
         }
 
-        // Test A: empty value in versions -> Corrompu
+        // Test A: empty value in versions -> corrupted
         {
             let raw_db = redb::Database::open(&path).expect("open raw");
             let write_tx = raw_db.begin_write().expect("tx");
@@ -2247,7 +2247,7 @@ module t-unit-perf {
             );
         }
 
-        // Test B: unknown tag 4 in versions -> Corrompu
+        // Test B: unknown tag 4 in versions -> corrupted
         {
             let raw_db = redb::Database::open(&path).expect("open raw");
             let write_tx = raw_db.begin_write().expect("tx");
@@ -2393,7 +2393,7 @@ module t-unit-perf {
                     &DataPath::parse(&format!("{base}/statut")).expect("ch"),
                     "actif",
                 )
-                .expect("set statut");
+                .expect("set status");
         }
         println!("TAILLE_ARBRE_R2500 = {}", a_2500.size());
 
@@ -2465,14 +2465,14 @@ module t-unit-perf {
                     &DataPath::parse(&format!("{base}/statut")).expect("ch"),
                     "actif",
                 )
-                .expect("set statut");
+                .expect("set status");
         }
         println!("TAILLE_ARBRE_R12500_A1 = {}", a_12500.size());
 
         let d1_12500 = diff(&DataTree::new(Arc::clone(&ctx)), &a_12500).expect("diff");
         m.validate_commit(NewCommit {
             author: "admin".to_owned(),
-            message: "commit 12500 interfaces / 50000 feuilles".to_owned(),
+            message: "commit 12500 interfaces / 50000 leaves".to_owned(),
             timestamp: Timestamp(200),
             changes: vec![
                 DeviceChange::Record {
@@ -2500,12 +2500,12 @@ module t-unit-perf {
                     .expect("ch"),
                     "maintenance",
                 )
-                .expect("set statut mod");
+                .expect("set status mod");
         }
         let d2_12500 = diff(&a_12500, &a_12500_v2).expect("diff");
         m.validate_commit(NewCommit {
             author: "admin".to_owned(),
-            message: "commit modif delta r12500".to_owned(),
+            message: "commit change delta r12500".to_owned(),
             timestamp: Timestamp(300),
             changes: vec![DeviceChange::Config {
                 device: id_r12500.clone(),

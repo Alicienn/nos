@@ -113,7 +113,7 @@ mod tests {
     }
 
     fn not_expected() -> NorthError {
-        usage("appel non prévu par ces tests")
+        usage("call not expected by these tests")
     }
 
     /// Text returned by `get-modifications` depending on the options (prepared, distinct for each case).
@@ -508,7 +508,7 @@ mod tests {
                 },
                 PackageState {
                     name: "casse".to_owned(),
-                    error: Some("descripteur illisible".to_owned()),
+                    error: Some("unreadable descriptor".to_owned()),
                 },
             ],
         }
@@ -666,7 +666,7 @@ mod tests {
             m.contains("native") && m.contains("xml") && m.contains("diff"),
             "message : {m}"
         );
-        assert!(!m.contains("zzz-inconnu"), "valeur recopiée : {m}");
+        assert!(!m.contains("zzz-inconnu"), "value echoed back : {m}");
         // The same rules for `modify`, `delete` and `re-deploy`.
         for args in [
             vec![
@@ -726,7 +726,7 @@ mod tests {
         let with_file = parse(&["service", "delete", "p1", "c1", "--file", "f.xml"]);
         let m = message_usage(with_file).unwrap_or_default();
         assert!(m.contains("--file"), "message : {m}");
-        assert!(!m.contains("f.xml"), "valeur recopiée : {m}");
+        assert!(!m.contains("f.xml"), "value echoed back : {m}");
         let without_key = parse(&["service", "delete", "p1"]);
         assert!(matches!(without_key, Err(NorthError::Usage { .. })));
     }
@@ -771,7 +771,7 @@ mod tests {
         let fingerprint = parse(&["service", "re-deploy", "p1", "c1", "--fingerprint", &hex]);
         let m = message_usage(fingerprint).unwrap_or_default();
         assert!(m.contains("--fingerprint"), "message : {m}");
-        assert!(!m.contains(&hex), "valeur recopiée : {m}");
+        assert!(!m.contains(&hex), "value echoed back : {m}");
         let file = parse(&["service", "re-deploy", "p1", "c1", "--file", "f.xml"]);
         assert!(matches!(file, Err(NorthError::Usage { .. })));
     }
@@ -872,7 +872,7 @@ mod tests {
         ]))
         .unwrap_or_default();
         assert!(m.contains("--bidon"), "message : {m}");
-        assert!(!m.contains("valeur-secrete"), "valeur recopiée : {m}");
+        assert!(!m.contains("valeur-secrete"), "value echoed back : {m}");
         // Option given twice: named, none of the values repeated.
         let m = message_usage(parse(&[
             "service",
@@ -887,7 +887,7 @@ mod tests {
         assert!(m.contains("--file"), "message : {m}");
         assert!(
             !m.contains("premier.xml") && !m.contains("second.xml"),
-            "valeur recopiée : {m}"
+            "value echoed back : {m}"
         );
         // Missing value.
         let m = message_usage(parse(&["service", "create", "p1", "--file"])).unwrap_or_default();
@@ -912,7 +912,7 @@ mod tests {
             let args = a(&["service", "delete", "p1", "c1", "--bidon", &value]);
             let m = message_usage(parse_arguments_services(&args)).unwrap_or_default();
             prop_assert!(m.contains("--bidon"), "message : {}", m);
-            prop_assert!(!m.contains(&value), "valeur recopiée : {}", m);
+            prop_assert!(!m.contains(&value), "value echoed back : {}", m);
         }
     }
 
@@ -927,7 +927,7 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert_eq!(
             output,
-            "point acl-p2\n  a1\npoint vpn-p1\n  v1\n  v2\npaquet casse : error: descripteur illisible\npaquet l3vpn : ok\n"
+            "point acl-p2\n  a1\npoint vpn-p1\n  v1\n  v2\npaquet casse : error: unreadable descriptor\npaquet l3vpn : ok\n"
         );
         assert_eq!(errors, "");
         assert_eq!(engine.calls(), vec![Call::Enumerate]);
@@ -1038,11 +1038,11 @@ mod tests {
         // The plan first, as is; then the `appliqué : ...` line and one line per device.
         let remains = output.strip_prefix(NATIVE_TEXT).unwrap_or("");
         let lines: Vec<&str> = remains.lines().collect();
-        assert_eq!(lines.len(), 3, "sortie : {output}");
+        assert_eq!(lines.len(), 3, "output : {output}");
         assert!(
             lines[0].starts_with("appliqué : service vpn-p1")
                 && lines[0].ends_with("(version 14 ; 2 équipement(s))"),
-            "ligne : {}",
+            "line : {}",
             lines[0]
         );
         assert_eq!(lines[1], "r1 : appliqué");
@@ -1112,9 +1112,9 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert!(
             output.contains("(no version ; 0 équipement(s))"),
-            "sortie : {output}"
+            "output : {output}"
         );
-        assert!(!output.contains(" : appliqué\n"), "sortie : {output}");
+        assert!(!output.contains(" : appliqué\n"), "output : {output}");
     }
 
     #[tokio::test]
@@ -1133,8 +1133,8 @@ mod tests {
         // Different fingerprint: code 5, nothing is announced as applied, the plan stays displayed.
         assert_eq!(code, ExitCode::ExpiredPlan);
         assert_eq!(output, NATIVE_TEXT);
-        assert!(errors.starts_with("error: "), "erreurs : {errors}");
-        assert!(!output.contains("appliqué"), "sortie : {output}");
+        assert!(errors.starts_with("error: "), "errors : {errors}");
+        assert!(!output.contains("appliqué"), "output : {output}");
     }
 
     #[tokio::test]
@@ -1222,7 +1222,7 @@ mod tests {
         let (code, output, errors) = launch(&["service", "delete", "vpn-p1", "v9"], &engine).await;
         assert_eq!(code, ExitCode::UnknownDevice);
         assert_eq!(output, "");
-        assert!(errors.starts_with("error: "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "errors : {errors}");
         assert_eq!(engine.applications_count(), 0);
     }
 
@@ -1330,7 +1330,7 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert!(
             output.starts_with("aucun changement\n"),
-            "sortie : {output}"
+            "output : {output}"
         );
         assert_eq!(engine.applications_count(), 1);
     }
@@ -1492,7 +1492,7 @@ mod tests {
         assert_eq!(code, ExitCode::ValidationDenied);
         assert_ne!(code, ExitCode::Drift);
         assert_eq!(output, "");
-        assert!(errors.contains("t.xml:12:7"), "erreurs : {errors}");
+        assert!(errors.contains("t.xml:12:7"), "errors : {errors}");
         assert_eq!(engine.applications_count(), 0);
         // Invalid data: the faulty path is in the message, code 7.
         let engine = TestEngine::new().with_error(|| {
@@ -1507,7 +1507,7 @@ mod tests {
         assert_eq!(code, ExitCode::ValidationDenied);
         assert_eq!(output, "");
         assert!(errors.contains("inconnu"), "erreurs : {errors}");
-        assert!(errors.starts_with("error: "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "errors : {errors}");
     }
 
     /// The 16 variants of `ServiceError`, with the expected code (contract §9.4).
@@ -1576,7 +1576,7 @@ mod tests {
             8 => (
                 "MemoireCorrompue",
                 service(ServiceError::CorruptedMemory {
-                    reason: "en-tête illisible".to_owned(),
+                    reason: "unreadable header".to_owned(),
                 }),
                 6,
             ),
@@ -1591,7 +1591,7 @@ mod tests {
                 "RappelEchoue",
                 service(ServiceError::CallbackFailed {
                     point: "vpn-p1".to_owned(),
-                    reason: "refus".to_owned(),
+                    reason: "refusal".to_owned(),
                 }),
                 7,
             ),
@@ -1605,7 +1605,7 @@ mod tests {
             12 => (
                 "StockageMemoire",
                 service(ServiceError::MemoryStorage {
-                    reason: "disque plein".to_owned(),
+                    reason: "disk full".to_owned(),
                 }),
                 6,
             ),
@@ -1649,15 +1649,15 @@ mod tests {
             let engine = TestEngine::new()
                 .with_error(move || number_error(n).map(|t| t.1).unwrap_or_else(not_expected));
             let (code, output, errors) = launch(&["service", "list"], &engine).await;
-            assert_eq!(code.value(), expected, "variante {name} (lister)");
-            assert_eq!(output, "", "variante {name}");
-            assert!(errors.starts_with("error: "), "variante {name} : {errors}");
+            assert_eq!(code.value(), expected, "variant {name} (list)");
+            assert_eq!(output, "", "variant {name}");
+            assert!(errors.starts_with("error: "), "variant {name} : {errors}");
             let engine = TestEngine::new()
                 .with_error(move || number_error(n).map(|t| t.1).unwrap_or_else(not_expected));
             let (code, output, _) =
                 launch(&["service", "delete", "vpn-p1", "v1", "--plan"], &engine).await;
-            assert_eq!(code.value(), expected, "variante {name} (delete)");
-            assert_eq!(output, "", "variante {name}");
+            assert_eq!(code.value(), expected, "variant {name} (delete)");
+            assert_eq!(output, "", "variant {name}");
         }
         assert_eq!(views, 16);
         assert!(number_error(16).is_none());
@@ -1699,17 +1699,17 @@ mod tests {
             launch(&["service", "create", "vpn-p1", "--file", &absent], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
-        assert!(errors.starts_with("error: "), "erreurs : {errors}");
-        assert!(errors.contains("absent.xml"), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "errors : {errors}");
+        assert!(errors.contains("absent.xml"), "errors : {errors}");
         assert_eq!(engine.calls(), Vec::<Call>::new());
         // The three cases of contract §9.2 returned by the engine.
         let f = path_text(&folder.write("v2.xml", DATA_V1).unwrap());
         let case: [ErrorCase; 3] = [
             (
                 "cle",
-                || usage("la clé du fichier ne correspond pas à c1"),
+                || usage("the file key does not match c1"),
                 2,
-                "la clé du fichier ne correspond pas",
+                "the file key does not match",
             ),
             (
                 "xml",
@@ -1725,9 +1725,9 @@ mod tests {
             ),
             (
                 "plusieurs-cles",
-                || usage("liste à plusieurs clés non prise en charge"),
+                || usage("list with several keys not supported"),
                 2,
-                "plusieurs clés",
+                "several keys",
             ),
         ];
         for (name, factory, expected, extracted) in case {
@@ -1737,13 +1737,13 @@ mod tests {
                 &engine,
             )
             .await;
-            assert_eq!(code.value(), expected, "cas {name}");
-            assert_eq!(output, "", "cas {name}");
-            assert!(errors.starts_with("error: "), "cas {name} : {errors}");
-            assert!(errors.contains(extracted), "cas {name} : {errors}");
+            assert_eq!(code.value(), expected, "case {name}");
+            assert_eq!(output, "", "case {name}");
+            assert!(errors.starts_with("error: "), "case {name} : {errors}");
+            assert!(errors.contains(extracted), "case {name} : {errors}");
             // The file data is never repeated.
-            assert!(!errors.contains("<endpoint>"), "cas {name} : {errors}");
-            assert_eq!(engine.applications_count(), 0, "cas {name}");
+            assert!(!errors.contains("<endpoint>"), "case {name} : {errors}");
+            assert_eq!(engine.applications_count(), 0, "case {name}");
         }
     }
 
@@ -1764,9 +1764,9 @@ mod tests {
             launch(&["service", "create", "vpn-p1", "--file", &f], &engine).await;
         assert_eq!(code, ExitCode::ValidationDenied);
         assert_eq!(output, "");
-        assert!(errors.contains("t.xml:12:7"), "erreurs : {errors}");
-        assert!(errors.contains("frobnicate"), "erreurs : {errors}");
-        assert!(errors.starts_with("error: "), "erreurs : {errors}");
+        assert!(errors.contains("t.xml:12:7"), "errors : {errors}");
+        assert!(errors.contains("frobnicate"), "errors : {errors}");
+        assert!(errors.starts_with("error: "), "errors : {errors}");
     }
 
     #[tokio::test]
@@ -1835,7 +1835,7 @@ mod tests {
             });
             let (code, output, errors) = launch_bytes(args, &engine).await;
             assert_eq!(code, ExitCode::UnknownDevice, "{args:?}");
-            assert!(output.is_empty(), "{args:?} : sortie standard non vide");
+            assert!(output.is_empty(), "{args:?} : standard output not empty");
             let text = String::from_utf8_lossy(&errors).into_owned();
             assert!(text.starts_with("error: "), "{args:?} : {text}");
             assert!(text.ends_with('\n'), "{args:?} : {text}");
@@ -1882,10 +1882,10 @@ mod tests {
         assert_eq!(output, help_services());
         assert!(
             output.starts_with(&help_j2()),
-            "l'aide de J2 doit venir d'abord"
+            "the J2 help must come first"
         );
         let remains = output.strip_prefix(&help_j2()).unwrap_or("");
-        assert!(remains.contains("Commandes J3 :"), "reste : {remains}");
+        assert!(remains.contains("Commandes J3 :"), "rest : {remains}");
         let seven = [
             "nos-server [globals] service list",
             "nos-server [globals] service create <point> --file <data.xml> [--plan [--format native|xml|diff]] [--meta-data] [--fingerprint <hex>] [--message <text>] [--author <name>]",
@@ -1899,7 +1899,7 @@ mod tests {
         for line in seven {
             assert!(
                 after_title.lines().any(|l| l.trim() == line),
-                "ligne manquante : {line}"
+                "missing line : {line}"
             );
         }
         // `--help` and `-h` return the same help; the J1 commands remain there.
@@ -1939,14 +1939,14 @@ mod tests {
                 number_value: CommitNumber(1),
                 author: "alice".to_owned(),
                 timestamp: Timestamp(1_700_000_000_000),
-                message: "ajout r1".to_owned(),
+                message: "add r1".to_owned(),
                 devices: vec![id("r1")],
             },
             CommitSummary {
                 number_value: CommitNumber(2),
                 author: "bob".to_owned(),
                 timestamp: Timestamp(1_700_000_000_000),
-                message: "ajout r2".to_owned(),
+                message: "add r2".to_owned(),
                 devices: vec![id("r2")],
             },
         ];
@@ -1966,17 +1966,17 @@ mod tests {
         // `history_log --device r1` shows only the commits that touch r1.
         let (code, output, _) = launch(&["history", "--device", "r1"], &engine).await;
         assert_eq!(code, ExitCode::Success);
-        assert_eq!(output, "1  2023-11-14T22:13:20Z  alice  r1  ajout r1\n");
+        assert_eq!(output, "1  2023-11-14T22:13:20Z  alice  r1  add r1\n");
         // J1 usage errors: code 2, on the error output.
         let (code, output, errors) = launch(&["device"], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
-        assert!(errors.starts_with("error: "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "errors : {errors}");
         let (code, _, errors) = launch(&["commande-qui-n-existe-pas"], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert!(
             errors.contains("commande-qui-n-existe-pas"),
-            "erreurs : {errors}"
+            "errors : {errors}"
         );
         // No J1 command calls the service engine.
         assert_eq!(engine.calls(), Vec::<Call>::new());

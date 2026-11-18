@@ -220,16 +220,16 @@ fn bytes_j1() -> Vec<u8> {
 fn annex_same_commit_as_config() {
     let m = store();
     let mut changes = initial_values("pe1", "pe1");
-    changes.push(annex("services.memoire", b"memoire"));
+    changes.push(annex("services.memory", b"memory"));
     let n = write(&m, changes);
-    assert_eq!(succeeded(m.last_commit(), "dernier"), Some(n));
+    assert_eq!(succeeded(m.last_commit(), "last"), Some(n));
     let config = succeeded(m.read_config(&id("pe1"), &ctx()), "config");
     assert_eq!(config.map(|c| c.version), Some(n));
     assert_eq!(
-        succeeded(m.commit_number_annex("services.memoire"), "number"),
+        succeeded(m.commit_number_annex("services.memory"), "number"),
         Some(n)
     );
-    assert_eq!(read(&m, "services.memoire"), Some(b"memoire".to_vec()));
+    assert_eq!(read(&m, "services.memory"), Some(b"memory".to_vec()));
 }
 
 // exigence: BRIEF-TECH-7
@@ -317,8 +317,8 @@ fn annex_bytes_empty_distinct_from_absent() {
 fn annex_one_mebibyte_round_trip() {
     let m = store();
     let bulk: Vec<u8> = (0..1_048_576u32).map(|i| (i % 251) as u8).collect();
-    write(&m, vec![annex("gros", &bulk)]);
-    assert_eq!(read(&m, "gros"), Some(bulk));
+    write(&m, vec![annex("big", &bulk)]);
+    assert_eq!(read(&m, "big"), Some(bulk));
 }
 
 // exigence: NSO-TXN-ATOMIQUE-09
@@ -340,7 +340,7 @@ fn annex_atomic_if_next_change_fails() {
     );
     assert!(matches!(e, StorageError::BaseObsolete { .. }), "{e:?}");
     assert_eq!(read(&m, "k"), None);
-    assert_eq!(succeeded(m.last_commit(), "dernier"), Some(n1));
+    assert_eq!(succeeded(m.last_commit(), "last"), Some(n1));
 }
 
 // exigence: BRIEF-TECH-7
@@ -351,7 +351,7 @@ fn annex_snapshot_does_not_see_later_commit() {
     let view = succeeded(m.reading(), "snapshot");
     write(&m, vec![annex("k", b"apres")]);
     assert_eq!(
-        succeeded(view.read_annex("k"), "vue"),
+        succeeded(view.read_annex("k"), "view"),
         Some(b"before".to_vec())
     );
     assert_eq!(read(&m, "k"), Some(b"apres".to_vec()));
@@ -382,12 +382,12 @@ fn annex_multiple_in_commit_order_preserved() {
 fn annex_write_transaction_abandoned_writes_nothing() {
     let m = store();
     let mut tx = succeeded(m.writing(), "write transaction");
-    succeeded(tx.add(annex("k", b"v")), "ajout");
+    succeeded(tx.add(annex("k", b"v")), "add");
     let e = error(tx.add(annex("", b"v")), "empty key");
     assert!(is_key_invalid(&e), "{e:?}");
     tx.abandon();
     assert_eq!(read(&m, "k"), None);
-    assert_eq!(succeeded(m.last_commit(), "dernier"), None);
+    assert_eq!(succeeded(m.last_commit(), "last"), None);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -404,7 +404,7 @@ fn annex_key_invalid_refused() {
         let e = error(m.validate_commit(commit(vec![annex(key, b"v")])), "commit");
         assert!(is_key_invalid(&e), "{key:?} : {e:?}");
     }
-    assert_eq!(succeeded(m.last_commit(), "dernier"), None);
+    assert_eq!(succeeded(m.last_commit(), "last"), None);
     assert!(succeeded(m.annex_keys(""), "keys").is_empty());
 }
 
@@ -514,7 +514,7 @@ fn annex_absent_from_devices_and_records() {
         succeeded(m.devices(), "devices"),
         vec![id("pe1"), id("pe2")]
     );
-    let records = succeeded(m.records(), "fiches");
+    let records = succeeded(m.records(), "records");
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].0, id("pe1"));
     assert_eq!(records[1].0, id("pe2"));
@@ -546,7 +546,7 @@ fn annex_persists_after_reopening() {
     assert_eq!(succeeded(m.commit_number_annex("k"), "number"), Some(n2));
     let config = succeeded(m.read_config(&id("pe1"), &ctx()), "config");
     assert_eq!(config.map(|c| c.version), Some(n1));
-    assert_eq!(succeeded(m.last_commit(), "dernier"), Some(n2));
+    assert_eq!(succeeded(m.last_commit(), "last"), Some(n2));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -594,7 +594,7 @@ fn annex_visible_in_commit_detail() {
     assert_eq!(
         succeeded(
             m.commit_annexes(CommitNumber(n.0 + 1), &schemas),
-            "inexistant"
+            "nonexistent"
         ),
         None
     );
@@ -607,7 +607,7 @@ fn annex_log_round_trip_and_bytes_j1() {
     let e = entry_j1();
     // (a) without annex: exactly the J1 bytes
     let j1 = bytes_j1();
-    assert_eq!(succeeded(encode_entry(&e), "encodage J1"), j1);
+    assert_eq!(succeeded(encode_entry(&e), "encoding J1"), j1);
     assert_eq!(
         succeeded(encode_entry_with_annexes(&e, &[]), "no annex"),
         j1
@@ -666,7 +666,7 @@ fn annex_reconstruction_from_log() {
         let annexes = RecordedAnnex::from_commit(&new);
         succeeded(
             state.apply_with_annexes(&entry, &annexes, &schemas),
-            "rejeu",
+            "replay",
         );
         assert_eq!(n.0, i as u64 + 1);
         for key in ["a", "b"] {

@@ -160,7 +160,7 @@ fn lmp_device_matches_a_prefix_pattern() {
             "{name} must not be placed"
         );
     }
-    // A name outside every motif is not placed.
+    // A name outside every pattern is not placed.
     let other = dev(&format!("other{}", random()));
     assert!(matches!(
         map.lower_node_for(&other),

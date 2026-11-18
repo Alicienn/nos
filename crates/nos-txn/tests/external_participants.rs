@@ -139,7 +139,7 @@ fn leak<T>(value: T) -> &'static T {
 async fn guarded<F: Future>(future: F) -> F::Output {
     match tokio::time::timeout(Duration::from_secs(30), future).await {
         Ok(output) => output,
-        Err(_) => panic!("l'événement attendu n'est jamais arrivé"),
+        Err(_) => panic!("the expected event never arrived"),
     }
 }
 
@@ -162,19 +162,19 @@ fn local_credentials() -> Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
             .env(VAR_CHILD, test)
             .env(VAR_USER, random("u"))
-            .env(VAR_PASSWORD, random("mdp"))
+            .env(VAR_PASSWORD, random("pwd"))
             .output(),
-        "lancement du test enfant",
+        "starting the child test",
     );
     let text = format!(
         "{}\n{}",
@@ -183,7 +183,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{text}"
+        "the child test {test} failed:\n{text}"
     );
     None
 }
@@ -191,21 +191,21 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
 fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
+        Ok(report) => panic!("a failure was expected, got {report:?}"),
     }
 }
 
 fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
-        Err(e) => panic!("un succès était attendu, reçu {e:?}"),
+        Err(e) => panic!("a success was expected, got {e:?}"),
     }
 }
 
 fn version_of(report: &TransactionReport) -> CommitNumber {
     match &report.outcome {
         TransactionResult::WasApplied { version } => *version,
-        other => panic!("WasApplied attendu, obtenu {other:?}"),
+        other => panic!("WasApplied expected, got {other:?}"),
     }
 }
 
@@ -218,7 +218,7 @@ fn device_failure(error: &TxnError) -> (String, String, EffectOnDevice) {
             effect,
             ..
         } => (device.to_string(), step.clone(), *effect),
-        other => panic!("DeviceFailure attendu, obtenu {other:?}"),
+        other => panic!("DeviceFailure expected, got {other:?}"),
     }
 }
 
@@ -259,8 +259,8 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
 
 fn config_departure() -> NodeXml {
     data(vec![conf(&[
-        ("eth0", "ancienne", 1500),
-        ("eth1", "fibre", 1500),
+        ("eth0", "old", 1500),
+        ("eth1", "fiber", 1500),
     ])])
 }
 
@@ -268,7 +268,7 @@ fn config_departure() -> NodeXml {
 fn config_of(description: &str) -> NodeXml {
     data(vec![conf(&[
         ("eth0", description, 1500),
-        ("eth1", "fibre", 1500),
+        ("eth1", "fiber", 1500),
     ])])
 }
 
@@ -277,7 +277,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
@@ -292,12 +292,12 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config",
+        "config decoding",
     )
 }
 
 fn same(a: &DataTree, b: &DataTree) -> bool {
-    ok(diff(a, b), "différence").is_empty()
+    ok(diff(a, b), "difference").is_empty()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -380,7 +380,7 @@ impl Connector for BenchConnector {
             Some(connector) => connector.open(target, observer).await,
             None => Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "aucun équipement NETCONF à ce port (test)".to_owned(),
+                message: "no NETCONF device on this port (test)".to_owned(),
             }),
         }
     }
@@ -624,7 +624,7 @@ impl ExternalParticipant for Fake {
                 if behavior.fail_prepare {
                     return Err(ExternalTxnError::ExternalPrepareFailed {
                         device: self.device.clone(),
-                        reason: "refusé pour le test".to_owned(),
+                        reason: "refused for the test".to_owned(),
                     });
                 }
             }
@@ -662,7 +662,7 @@ impl ExternalParticipant for Fake {
             if let Some(effect) = behavior.fail_commit {
                 return Err(ExternalTxnError::ExternalCommitFailed {
                     device: self.device.clone(),
-                    reason: "refusé pour le test".to_owned(),
+                    reason: "refused for the test".to_owned(),
                     effect,
                 });
             }
@@ -696,7 +696,7 @@ impl ExternalParticipant for Fake {
             match self.behavior().fail_revert {
                 Some(effect) => Err(ExternalTxnError::ExternalRevertFailed {
                     device: self.device.clone(),
-                    reason: "refusé pour le test".to_owned(),
+                    reason: "refused for the test".to_owned(),
                     effect,
                 }),
                 None => Ok(()),
@@ -739,7 +739,7 @@ impl NetconfSpec {
             trigger: Trigger::Operation("edit-config".to_owned()),
             effect: Effect::RpcError {
                 tag: TagError::InvalidValue,
-                message: "refusé pour le test".to_owned(),
+                message: "refused for the test".to_owned(),
             },
             repetition: Repetition::Once,
         }];
@@ -775,7 +775,7 @@ async fn start_sim(ids: &Credentials, spec: &NetconfSpec) -> SimulatorHandle {
         },
     );
     cfg.config_initial = Some(Arc::new(config_departure()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "light schema");
     cfg.modules = vec![ModuleYang {
         name: MODULE_NAME.to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -784,12 +784,12 @@ async fn start_sim(ids: &Credentials, spec: &NetconfSpec) -> SimulatorHandle {
     }];
     cfg.manual_clock = true;
     cfg.behaviors.outages = spec.outages.clone();
-    ok(Simulator::start(cfg).await, "démarrage du simulateur")
+    ok(Simulator::start(cfg).await, "starting the simulator")
 }
 
 fn operation_name(xml: &str) -> String {
     let Ok(root) = NodeXml::parse(xml) else {
-        return "illisible".to_owned();
+        return "unreadable".to_owned();
     };
     if root.name == "hello" {
         return "hello".to_owned();
@@ -846,13 +846,13 @@ impl Bench {
         netconf: Vec<NetconfSpec>,
         externals: Vec<ExternalSpec>,
     ) -> &'static Bench {
-        let store = ok(Store::in_memory(), "magasin");
+        let store = ok(Store::in_memory(), "store");
         let schema = schema();
         let mut profiles = BTreeMap::new();
         for name in [NETCONF_PROFILE, ADAPTER_PROFILE] {
             profiles.insert(
                 name.to_owned(),
-                ok(DeviceProfile::from_yaml(&profile_yaml(name)), "profil"),
+                ok(DeviceProfile::from_yaml(&profile_yaml(name)), "profile"),
             );
         }
         let profile_names: Vec<String> = profiles.keys().cloned().collect();
@@ -876,12 +876,12 @@ impl Bench {
                     credentials(),
                     &sim.fingerprint_host_key(),
                 ),
-                "équipement",
+                "device",
             )
             .with_port(port);
             ok(
                 Inventory::on(&store).add(device, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
-                "déclaration de l'équipement",
+                "device declaration",
             );
             sims.insert(spec.name.clone(), sim);
         }
@@ -891,10 +891,10 @@ impl Bench {
             retained_items: Mutex::new(BTreeMap::new()),
         };
         for (i, spec) in netconf.iter().enumerate() {
-            let id = ok(DeviceId::new(&spec.name), "identifiant");
+            let id = ok(DeviceId::new(&spec.name), "identifier");
             let device = present(
-                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
-                "équipement déclaré",
+                ok(Inventory::on(&store).obtain(&id), "obtain the device"),
+                "device declared",
             );
             ok(
                 sync_from(
@@ -907,7 +907,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "synchronisation initiale",
+                "initial sync",
             );
         }
         let departure = tree_of(&schema, &config_departure());
@@ -918,7 +918,7 @@ impl Bench {
         let registry = Arc::new(InMemoryParticipantRegistry::new());
         let mut fakes = BTreeMap::new();
         for (i, spec) in externals.iter().enumerate() {
-            let id = ok(DeviceId::new(&spec.name), "identifiant");
+            let id = ok(DeviceId::new(&spec.name), "identifier");
             let device = ok(
                 Device::new(
                     &spec.name,
@@ -927,7 +927,7 @@ impl Bench {
                     credentials(),
                     &random("fp"),
                 ),
-                "équipement externe",
+                "external device",
             )
             .with_capabilities(
                 ADAPTER_CAPABILITIES
@@ -942,21 +942,21 @@ impl Bench {
                     "alice",
                     Timestamp(DEPARTURE_MS + 100 + i as u64),
                 ),
-                "déclaration de l'équipement externe",
+                "external device declaration",
             );
             let empty = DataTree::new(Arc::clone(&schema));
             ok(
                 store.validate_commit(NewCommit {
                     author: "alice".to_owned(),
-                    message: "copie de départ".to_owned(),
+                    message: "starting copy".to_owned(),
                     timestamp: Timestamp(DEPARTURE_MS + 200 + i as u64),
                     changes: vec![DeviceChange::Config {
                         device: id.clone(),
                         base: None,
-                        difference: ok(diff(&empty, &departure), "différence de départ"),
+                        difference: ok(diff(&empty, &departure), "starting difference"),
                     }],
                 }),
-                "copie de départ de l'équipement externe",
+                "starting copy of the external device",
             );
             let fake = Arc::new(Fake {
                 device: id,
@@ -981,8 +981,8 @@ impl Bench {
             sim.clear_log();
         }
         let base = present(
-            ok(store.last_commit(), "dernier commit"),
-            "au moins un commit",
+            ok(store.last_commit(), "last commit"),
+            "at least one commit",
         );
         let bench = leak(Bench {
             sims,
@@ -1006,20 +1006,20 @@ impl Bench {
     }
 
     fn id(&self, name: &str) -> DeviceId {
-        ok(DeviceId::new(name), "identifiant")
+        ok(DeviceId::new(name), "identifier")
     }
 
     fn fake(&self, name: &str) -> &Arc<Fake> {
         match self.fakes.get(name) {
             Some(f) => f,
-            None => panic!("participant {name} inconnu"),
+            None => panic!("unknown participant {name}"),
         }
     }
 
     fn sim(&self, name: &str) -> &SimulatorHandle {
         match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("simulateur {name} inconnu"),
+            None => panic!("unknown simulator {name}"),
         }
     }
 
@@ -1051,23 +1051,23 @@ impl Bench {
                     self.id(name),
                     ModificationTarget::Wanted(self.tree(desired)),
                 ),
-                "modifier",
+                "modify",
             );
         }
         t
     }
 
     fn options(&self) -> OptionsTransaction {
-        OptionsTransaction::new_items("alice", "deploy externe")
+        OptionsTransaction::new_items("alice", "deploy external")
     }
 
     fn copy(&self, name: &str) -> ConfigStored {
         present(
             ok(
                 self.store.read_config(&self.id(name), &self.schema),
-                "lire la copie",
+                "read the copy",
             ),
-            "copie",
+            "copy",
         )
     }
 
@@ -1111,26 +1111,26 @@ impl Bench {
                 timestamp: Timestamp(DEPARTURE_MS + 500_000),
                 changes: Vec::new(),
             }),
-            "marqueur",
+            "marker",
         )
     }
 
     /// Changes the stored copy of a device (a write made elsewhere, after planning).
     fn bump_copy(&self, name: &str) -> CommitNumber {
         let stored = self.copy(name);
-        let wanted = self.tree(&config_of(&random("autre")));
+        let wanted = self.tree(&config_of(&random("other")));
         ok(
             self.store.validate_commit(NewCommit {
                 author: "bob".to_owned(),
-                message: "écriture ailleurs".to_owned(),
+                message: "write elsewhere".to_owned(),
                 timestamp: Timestamp(DEPARTURE_MS + 600_000),
                 changes: vec![DeviceChange::Config {
                     device: self.id(name),
                     base: Some(stored.version),
-                    difference: ok(diff(&stored.tree, &wanted), "différence"),
+                    difference: ok(diff(&stored.tree, &wanted), "difference"),
                 }],
             }),
-            "écriture concurrente",
+            "concurrent write",
         )
     }
 
@@ -1164,7 +1164,7 @@ fn section(display: &str, device: &str) -> String {
 fn positions(display: &str, texts: &[String]) -> Vec<usize> {
     texts
         .iter()
-        .map(|t| present(display.find(t.as_str()), &format!("texte {t} dans le plan")))
+        .map(|t| present(display.find(t.as_str()), &format!("text {t} in the plan")))
         .collect()
 }
 
@@ -1186,9 +1186,9 @@ async fn ext_only_external_participant_commits_and_updates_the_store_copy() {
     assert_eq!(report.devices, vec![bench.id(&e1)]);
     assert!(same(&bench.copy(&e1).tree, &bench.tree(&desired)));
     assert_eq!(bench.copy(&e1).version, version);
-    assert_eq!(bench.commits_config().len(), 1, "un seul commit de config");
+    assert_eq!(bench.commits_config().len(), 1, "a single config commit");
     assert_eq!(bench.journal.flow(&e1), ["prepare", "commit"]);
-    assert_eq!(bench.openings(), 0, "aucune connexion NETCONF");
+    assert_eq!(bench.openings(), 0, "no NETCONF connection");
 }
 
 // exigence: NSO-TXN-ATOMIQUE-01
@@ -1214,7 +1214,7 @@ async fn ext_mixed_netconf_and_external_give_one_final_store_commit() {
 
     let version = version_of(&report);
     let commits = bench.commits_config();
-    assert_eq!(commits.len(), 1, "un seul commit final");
+    assert_eq!(commits.len(), 1, "a single final commit");
     assert_eq!(commits[0].number_value, version);
     assert!(commits[0].devices.contains(&bench.id(&n1)));
     assert!(commits[0].devices.contains(&bench.id(&e1)));
@@ -1266,7 +1266,7 @@ async fn ext_prepare_failure_of_an_external_aborts_everything_and_leaves_the_sto
         !ops_of(bench.sim(&n1))
             .iter()
             .any(|o| o == "commit-confirmation"),
-        "le NETCONF n'est jamais confirmé"
+        "the NETCONF is never confirmed"
     );
     assert!(same(&bench.running(&n1), &bench.departure()));
     assert!(bench.commits_config().is_empty());
@@ -1350,7 +1350,7 @@ async fn ext_commit_failure_of_an_external_reverts_the_committed_ones_and_the_ne
     assert_eq!(bench.journal.flow(&e1), ["prepare", "commit", "revert"]);
     assert!(
         !bench.journal.has(&e2, "revert"),
-        "e2 n'a rien appliqué : rien à défaire"
+        "e2 applied nothing: nothing to undo"
     );
     assert!(same(&bench.running(&n1), &bench.departure()));
     assert!(same(&bench.copy(&e1).tree, &bench.departure()));
@@ -1388,17 +1388,17 @@ async fn ext_failing_revert_reports_abandon_incomplete_naming_the_devices() {
             ..
         } => {
             assert_eq!(*transaction, txn.id());
-            assert!(devices.contains(&bench.id(&e1)), "e1 doit être nommé");
-            assert!(!devices.contains(&bench.id(&e2)), "e2 est sûr");
+            assert!(devices.contains(&bench.id(&e1)), "e1 must be named");
+            assert!(!devices.contains(&bench.id(&e2)), "e2 is safe");
         }
-        other => panic!("IncompleteAbandon attendu, obtenu {other:?}"),
+        other => panic!("IncompleteAbandon expected, got {other:?}"),
     }
     assert_eq!(bench.journal.flow(&e1), ["prepare", "commit", "revert"]);
     let open = ok(
         unfinished_transactions(&bench.store, Some(&bench.id(&e1))),
-        "transactions à résoudre",
+        "transactions to resolve",
     );
-    assert_eq!(open.len(), 1, "le marqueur de e1 reste ouvert (Uncertain)");
+    assert_eq!(open.len(), 1, "e1's marker stays open (Uncertain)");
     assert!(bench.commits_config().is_empty());
 }
 
@@ -1457,7 +1457,7 @@ async fn ext_commit_order_runs_the_hardest_to_undo_last() {
             .iter()
             .filter(|e| e.call.kind() == "commit")
             .all(|e| e.seen.netconf_committed),
-        "le NETCONF est validé avant tout externe"
+        "the NETCONF is validated before any external"
     );
 }
 
@@ -1485,9 +1485,9 @@ async fn ext_best_effort_participant_is_refused_unless_allowed() {
     match &error {
         TxnError::InvalidSettings { field, reason } => {
             assert_eq!(field, "allow_best_effort");
-            assert!(reason.contains(&e2), "l'équipement fautif est nommé");
+            assert!(reason.contains(&e2), "the faulty device is named");
         }
-        other => panic!("InvalidSettings(allow_best_effort) attendu, obtenu {other:?}"),
+        other => panic!("InvalidSettings(allow_best_effort) expected, got {other:?}"),
     }
     assert!(!bench.journal.any_of(&["prepare", "commit"]));
     assert!(bench.commits_config().is_empty());
@@ -1521,7 +1521,7 @@ async fn ext_report_marks_the_guarantee_of_each_external_device() {
         let text = section(&display, name);
         assert!(
             text.contains(&guarantee.report_label()),
-            "{name} : garantie {} absente de sa section :\n{text}",
+            "{name}: guarantee {} missing from its section:\n{text}",
             guarantee.report_label()
         );
     }
@@ -1556,15 +1556,12 @@ async fn ext_dry_run_plan_contains_the_native_plan_of_externals_verbatim() {
     let found = positions(&display, &texts);
     assert!(
         found.windows(2).all(|w| w[0] < w[1]),
-        "étapes natives dans l'ordre, équipements triés :\n{display}"
+        "native steps in order, devices sorted:\n{display}"
     );
     for name in [&e1, &e2] {
         let text = section(&display, name);
         for step in bench.fake(name).texts() {
-            assert!(
-                text.contains(&step),
-                "{name} : étape {step} dans sa section"
-            );
+            assert!(text.contains(&step), "{name}: step {step} in its section");
         }
     }
 }
@@ -1580,7 +1577,7 @@ async fn ext_what_is_committed_equals_what_the_plan_showed() {
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let again = ok(txn.schedule(&ctx, &options), "second plan");
-    assert_eq!(plan.fingerprint, again.fingerprint, "empreinte stable");
+    assert_eq!(plan.fingerprint, again.fingerprint, "stable fingerprint");
 
     let shown = plan.display();
     let mut confirmed = options.clone();
@@ -1598,7 +1595,7 @@ async fn ext_what_is_committed_equals_what_the_plan_showed() {
         .collect();
     assert_eq!(committed, vec![bench.fake(&e1).texts()]);
     for step in &committed[0] {
-        assert!(shown.contains(step), "le plan affiché contient {step}");
+        assert!(shown.contains(step), "the displayed plan contains {step}");
     }
     let expected_changes = ok(diff(&bench.departure(), &bench.tree(&desired)), "diff")
         .changes()
@@ -1632,17 +1629,14 @@ async fn ext_dry_run_never_calls_commit_on_an_external() {
     let events = bench.journal.all();
     assert!(
         events.iter().any(|e| e.call.kind() == "dry_prepare"),
-        "le plan natif vient d'une préparation à blanc"
+        "the native plan comes from a dry-run preparation"
     );
     assert!(
         !bench
             .journal
             .any_of(&["prepare", "commit", "abort", "revert"])
     );
-    assert!(
-        bench.commits().is_empty(),
-        "aucun commit, pas même un marqueur"
-    );
+    assert!(bench.commits().is_empty(), "no commit, not even a marker");
     assert!(same(&bench.copy(&e1).tree, &bench.departure()));
 }
 
@@ -1673,9 +1667,9 @@ async fn ext_participants_are_called_in_a_deterministic_order() {
         succeeded(outcome);
 
         names.sort();
-        assert_eq!(bench.journal.order_of("prepare"), names, "préparation");
+        assert_eq!(bench.journal.order_of("prepare"), names, "preparation");
         assert_eq!(bench.journal.order_of("commit"), names, "validation");
-        assert_eq!(bench.journal.order_of("check_sync"), names, "synchro");
+        assert_eq!(bench.journal.order_of("check_sync"), names, "sync");
     }
 }
 
@@ -1694,13 +1688,10 @@ async fn ext_fine_locks_cover_external_devices_and_are_released_on_every_path() 
             .all()
             .into_iter()
             .find(|e| e.call.kind() == "prepare"),
-        "préparation",
+        "preparation",
     );
-    assert!(
-        prepare.seen.locks.contains(&e1),
-        "verrou tenu pendant prepare"
-    );
-    assert!(bench.locks.state().is_empty(), "verrous rendus (succès)");
+    assert!(prepare.seen.locks.contains(&e1), "lock held during prepare");
+    assert!(bench.locks.state().is_empty(), "locks released (success)");
 
     // failure
     let e2 = device_name("eb");
@@ -1711,7 +1702,7 @@ async fn ext_fine_locks_cover_external_devices_and_are_released_on_every_path() 
     let txn = bench.transaction(&[(&e2, config_of(&random("desc")))]);
     let (_, outcome) = bench.run(&txn).await;
     let _ = failure(outcome);
-    assert!(bench.locks.state().is_empty(), "verrous rendus (échec)");
+    assert!(bench.locks.state().is_empty(), "locks released (failure)");
 
     // cancellation of the future while a participant prepares
     let e3 = device_name("ec");
@@ -1723,19 +1714,19 @@ async fn ext_fine_locks_cover_external_devices_and_are_released_on_every_path() 
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let mut apply = Box::pin(txn.apply(&ctx, &plan, &options));
     tokio::select! {
-        _ = &mut apply => panic!("l'application ne peut pas se terminer"),
+        _ = &mut apply => panic!("the apply cannot complete"),
         () = guarded(bench.journal.wait_for(|events| {
             events.iter().any(|e| e.call.kind() == "prepare")
         })) => {}
     }
     assert!(
         !bench.locks.state().is_empty(),
-        "verrou tenu avant l'annulation"
+        "lock held before cancellation"
     );
     drop(apply);
     assert!(
         bench.locks.state().is_empty(),
-        "verrous rendus (annulation)"
+        "locks released (cancellation)"
     );
 }
 
@@ -1754,14 +1745,14 @@ async fn ext_version_conflict_on_an_external_copy_is_refused() {
     let error = failure(txn.apply(&ctx, &plan, &options).await);
     match &error {
         TxnError::TransactionConflict { device, .. } => assert_eq!(device, &bench.id(&e1)),
-        other => panic!("TransactionConflict attendu, obtenu {other:?}"),
+        other => panic!("TransactionConflict expected, got {other:?}"),
     }
     assert!(!bench.journal.any_of(&["prepare", "commit"]));
-    assert_eq!(bench.commits().len(), before, "aucun commit de plus");
+    assert_eq!(bench.commits().len(), before, "no extra commit");
     assert!(bench.locks.state().is_empty());
 
     // a new plan on the fresh copy goes through to the participant
-    let fresh = ok(txn.schedule(&ctx, &options), "nouveau plan");
+    let fresh = ok(txn.schedule(&ctx, &options), "new plan");
     let report = succeeded(txn.apply(&ctx, &fresh, &options).await);
     assert!(matches!(
         report.outcome,
@@ -1797,7 +1788,7 @@ async fn ext_future_cancellation_aborts_prepared_externals() {
         })
     };
     tokio::select! {
-        _ = &mut apply => panic!("l'application ne peut pas se terminer"),
+        _ = &mut apply => panic!("the apply cannot complete"),
         () = guarded(bench.journal.wait_for(both_started)) => {}
     }
     drop(apply);
@@ -1845,7 +1836,7 @@ async fn ext_start_and_close_markers_are_written_for_external_devices() {
     {
         assert!(
             e.seen.unfinished >= 1,
-            "{} : marqueur de début écrit avant tout envoi",
+            "{}: start marker written before any send",
             e.device
         );
     }
@@ -1855,9 +1846,9 @@ async fn ext_start_and_close_markers_are_written_for_external_devices() {
         .into_iter()
         .filter(|c| c.message.contains(&id))
         .count();
-    assert!(marked >= 2, "début et clôture écrits : {marked} commit(s)");
-    let open = ok(unfinished_transactions(&bench.store, None), "à résoudre");
-    assert!(open.is_empty(), "tout est clos après un abandon propre");
+    assert!(marked >= 2, "start and close written : {marked} commit(s)");
+    let open = ok(unfinished_transactions(&bench.store, None), "to resolve");
+    assert!(open.is_empty(), "everything is closed after a clean abort");
     assert!(bench.commits_config().is_empty());
 }
 
@@ -1884,10 +1875,10 @@ async fn ext_unfinished_transaction_blocks_a_new_one_on_the_same_external_device
             assert_eq!(device, &bench.id(&e1));
             assert_eq!(*transaction, former);
         }
-        other => panic!("UnfinishedTransaction attendu, obtenu {other:?}"),
+        other => panic!("UnfinishedTransaction expected, got {other:?}"),
     }
     assert!(!bench.journal.any_of(&["prepare", "commit"]));
-    assert_eq!(bench.commits().len(), before, "aucun commit de plus");
+    assert_eq!(bench.commits().len(), before, "no extra commit");
 
     // the explicit closure lifts the refusal
     let closures = ok(
@@ -1934,11 +1925,11 @@ async fn ext_out_of_sync_external_device_refuses_the_transaction() {
             assert_eq!(step, "check_sync");
             assert_eq!(effect, EffectOnDevice::Unchanged);
         }
-        other => panic!("OutOfSync attendu, obtenu {other:?}"),
+        other => panic!("OutOfSync expected, got {other:?}"),
     }
     assert!(
         !bench.journal.any_of(&["prepare", "commit"]),
-        "rien préparé"
+        "nothing prepared"
     );
     assert!(bench.commits_config().is_empty());
     assert!(bench.locks.state().is_empty());
@@ -1962,7 +1953,7 @@ async fn ext_confirmed_mode_is_refused_when_an_external_device_cannot_confirm() 
         TxnError::UnsupportedConfirmation { devices } => {
             assert!(devices.contains(&bench.id(&e1)));
         }
-        other => panic!("UnsupportedConfirmation attendu, obtenu {other:?}"),
+        other => panic!("UnsupportedConfirmation expected, got {other:?}"),
     }
     assert!(!bench.journal.any_of(&["prepare", "commit"]));
     assert!(bench.commits().is_empty());
@@ -1983,13 +1974,13 @@ async fn ext_fingerprint_annex_is_written_in_the_final_commit() {
     let report = succeeded(outcome);
 
     let key = format!("adapter/fingerprint/{e1}");
-    let stored = ok(bench.store.read_annex(&key), "lecture de l'annexe");
+    let stored = ok(bench.store.read_annex(&key), "annex read");
     assert_eq!(stored, Some(fingerprint.into_bytes()));
     let version = version_of(&report);
     assert_eq!(
-        ok(bench.store.commit_number_annex(&key), "commit de l'annexe"),
+        ok(bench.store.commit_number_annex(&key), "annex commit"),
         Some(version),
-        "annexe et copie dans le même commit"
+        "annex and copy in the same commit"
     );
     assert_eq!(bench.copy(&e1).version, version);
     assert_eq!(bench.commits_config().len(), 1);
@@ -2005,15 +1996,15 @@ async fn ext_plan_is_empty_for_an_external_device_with_no_change() {
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
-    assert!(plan.is_empty(), "aucune différence : plan vide");
+    assert!(plan.is_empty(), "no difference: empty plan");
     let report = succeeded(txn.apply(&ctx, &plan, &options).await);
     assert_eq!(report.outcome, TransactionResult::NothingToDo);
     assert!(
         bench.journal.all().is_empty(),
-        "aucun appel au participant : {:?}",
+        "no call to the participant : {:?}",
         bench.journal.all()
     );
-    assert!(bench.commits().is_empty(), "ni commit ni marqueur");
+    assert!(bench.commits().is_empty(), "neither commit nor marker");
 
     // next to a changed external device: the unchanged one is never called
     let e2 = device_name("eb");
@@ -2037,7 +2028,7 @@ async fn ext_plan_is_empty_for_an_external_device_with_no_change() {
     ));
     assert!(
         bench.journal.all().iter().all(|e| e.device == e3),
-        "e2 n'est jamais appelé : {:?}",
+        "e2 is never called : {:?}",
         bench.journal.all()
     );
     assert_eq!(bench.journal.flow(&e3), ["prepare", "commit"]);
@@ -2062,13 +2053,13 @@ async fn ext_participant_registry_missing_device_is_a_planning_error() {
 
     let error = match txn.schedule(&ctx, &bench.options()) {
         Err(e) => e,
-        Ok(plan) => panic!("erreur de planification attendue, plan obtenu {plan:?}"),
+        Ok(plan) => panic!("planning error expected, plan got {plan:?}"),
     };
     assert!(
         error.to_string().contains(&e1),
-        "l'équipement sans participant est nommé : {error}"
+        "the device without a participant is named : {error}"
     );
-    assert_eq!(bench.openings(), 0, "aucune connexion");
+    assert_eq!(bench.openings(), 0, "no connection");
     assert!(bench.journal.all().is_empty());
     assert!(bench.commits().is_empty());
 }

@@ -28,7 +28,7 @@ fn tm_module_twenty_mib_accepted() {
         .add_module_text(&text, FormatSource::Yang)
         .and_then(ContextBuilder::compile);
     let context = context.expect("a valid 20 MiB YANG module must compile");
-    assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a");
+    assert_eq!(context.node("/m:a").expect("node /m:a present").name(), "a");
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-04
@@ -57,7 +57,7 @@ fn tm_module_exactly_64_mib_accepted_or_refused_without_panic() {
         .add_module_text(&text, FormatSource::Yang)
         .and_then(ContextBuilder::compile);
     match outcome {
-        Ok(context) => assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a"),
+        Ok(context) => assert_eq!(context.node("/m:a").expect("node /m:a present").name(), "a"),
         Err(YangError::Syntax { message, .. }) => assert!(
             !message.contains("67108864") && !message.contains("maximum size"),
             "the exact module must not be refused for its size: {message}"
