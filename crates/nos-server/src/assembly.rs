@@ -1949,22 +1949,21 @@ impl LowerShared {
         // What the annexes held before this item: the rollback writes it back. (An item run again
         // after a crash between the annex write and its result records the new values here; its
         // rollback then leaves the annexes as they are.)
-        let annexes_previous: Vec<crate::lsa_durable::JobAnnex> = if failed.is_empty()
-            && !job.annexes.is_empty()
-        {
-            job.annexes
-                .iter()
-                .map(|(key, _)| {
-                    let held = self.server.store.read_annex(key).unwrap_or_else(|error| {
+        let annexes_previous: Vec<crate::lsa_durable::JobAnnex> =
+            if failed.is_empty() && !job.annexes.is_empty() {
+                job.annexes
+                    .iter()
+                    .map(|(key, _)| {
+                        let held = self.server.store.read_annex(key).unwrap_or_else(|error| {
                         tracing::warn!(%key, %error, "an annex could not be read before the item");
                         None
                     });
-                    (key.clone(), held)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+                        (key.clone(), held)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
         if failed.is_empty()
             && !job.annexes.is_empty()
             && let Err(reason) = self.write_service_annexes(&job).await
