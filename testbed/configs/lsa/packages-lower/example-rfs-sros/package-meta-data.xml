@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Bench package written by the NOS project. Invented content: the resource-facing
+     service of a lower node that writes one harmless, reversible node of an SR OS router (the
+     system location). Only the element names and the namespace of the metadata are reused. -->
+<ncs-package xmlns="http://tail-f.com/ns/ncs-packages">
+  <name>example-rfs-sros</name>
+  <package-version>1.0</package-version>
+  <description>Invented resource-facing service of a lower node for an SR OS device (J10 bench, SR OS).</description>
+  <ncs-min-version>6.1</ncs-min-version>
+</ncs-package>

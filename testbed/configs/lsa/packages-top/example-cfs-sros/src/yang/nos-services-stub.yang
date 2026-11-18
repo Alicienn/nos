@@ -1,0 +1,7 @@
+module nos-services-stub {
+  yang-version 1.1;
+  namespace "urn:nos:params:xml:ns:yang:nos-services-stub";
+  prefix nss;
+  description "Minimal invented stub of the project: only defines the servicepoint extension.";
+  extension servicepoint { argument name; }
+}

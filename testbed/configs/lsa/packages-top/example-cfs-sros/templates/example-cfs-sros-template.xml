@@ -1,0 +1,17 @@
+<!-- Bench template written by the NOS project. Invented content: the top node writes the lower
+     service model under the lower node device. The variables LOWER_NODE and LOWER_INSTANCE_KEY are bound
+     by the LSA dispatcher (contract WP1001, section 4). -->
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="sros-location-cfs-p1">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device>
+      <name>{$LOWER_NODE}</name>
+      <config>
+        <sros-location-rfs xmlns="urn:example:rfs-sros">
+          <name>{$LOWER_INSTANCE_KEY}</name>
+          <device>{device}</device>
+          <location>{location}</location>
+        </sros-location-rfs>
+      </config>
+    </device>
+  </devices>
+</config-template>

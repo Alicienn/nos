@@ -18,6 +18,7 @@ acquire_lock: true
 validate_before_commit: true
 read_filters:
   - '<vlan-rfs xmlns="urn:example:rfs-vlan"/>'
+  - '<sros-location-rfs xmlns="urn:example:rfs-sros"/>'
 write_strategy:
   type: candidate-commit
   confirmed_commit:
