@@ -27,7 +27,7 @@ fn tm_module_twenty_mib_accepted() {
     let context = ContextBuilder::new()
         .add_module_text(&text, FormatSource::Yang)
         .and_then(ContextBuilder::compile);
-    let context = context.expect("un module YANG valide de 20 Mio doit compiler");
+    let context = context.expect("a valid 20 MiB YANG module must compile");
     assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a");
 }
 
@@ -42,10 +42,10 @@ fn tm_module_beyond_64_mib_refused() {
         Err(YangError::Syntax { message, .. }) => {
             assert!(
                 message.contains("67108864"),
-                "message sans plafond attendu : {message}"
+                "message without limit expected: {message}"
             );
         }
-        other => panic!("Syntaxe avec le plafond de 67108864 octets attendue, obtenu {other:?}"),
+        other => panic!("Syntax with the 67108864-byte limit expected, got {other:?}"),
     }
 }
 
@@ -59,12 +59,12 @@ fn tm_module_exactly_64_mib_accepted_or_refused_without_panic() {
     match outcome {
         Ok(context) => assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a"),
         Err(YangError::Syntax { message, .. }) => assert!(
-            !message.contains("67108864") && !message.contains("taille maximale"),
-            "le module exact ne doit pas être refusé pour sa taille : {message}"
+            !message.contains("67108864") && !message.contains("maximum size"),
+            "the exact module must not be refused for its size: {message}"
         ),
         Err(error) => assert!(
-            !error.to_string().contains("taille maximale"),
-            "le module exact ne doit pas être refusé pour sa taille : {error}"
+            !error.to_string().contains("maximum size"),
+            "the exact module must not be refused for its size: {error}"
         ),
     }
 }

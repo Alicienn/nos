@@ -45,60 +45,60 @@ module ex {
   prefix ex;
 
   container ex {
-    description "Racine de l'exemple.";
+    description "Root of the example.";
     container top {
-      description "Conteneur principal.";
-      leaf name { type string; description "Nom du top. Deuxième phrase ignorée."; }
-      leaf note { type string; description "Note libre."; }
-      leaf description { type string; description "Texte libre."; }
-      leaf actif { type empty; description "Drapeau d'activité."; }
+      description "Main container.";
+      leaf name { type string; description "Name of the top. Second sentence ignored."; }
+      leaf note { type string; description "Free note."; }
+      leaf description { type string; description "Free text."; }
+      leaf actif { type empty; description "Activity flag."; }
       leaf verbeux { type boolean; description "Mode bavard."; }
-      leaf priorite { type uint8; description "Priorité de 0 à 255."; }
+      leaf priorite { type uint8; description "Priority from 0 to 255."; }
       leaf mode {
         type enumeration { enum normal; enum maintenance; enum arret; }
-        description "Mode de marche.";
+        description "Operating mode.";
       }
-      leaf-list tags { type string; description "Étiquettes."; }
+      leaf-list tags { type string; description "Tags."; }
       choice adresse {
-        leaf ip { type string; description "Adresse IP."; }
-        leaf hote { type string; description "Nom d'hôte."; }
+        leaf ip { type string; description "IP address."; }
+        leaf hote { type string; description "Host name."; }
       }
       list item {
         key "nom";
-        description "Éléments nommés.";
-        leaf nom { type string; description "Nom de l'élément."; }
-        leaf mtu { type uint16; description "Taille maximale."; }
+        description "Named elements.";
+        leaf nom { type string; description "Name of the element."; }
+        leaf mtu { type uint16; description "Maximum size."; }
         leaf actif { type empty; description "Actif."; }
-        leaf description { type string; description "Texte libre."; }
+        leaf description { type string; description "Free text."; }
         action redemarrer {
-          description "Redémarre l'élément.";
-          input { leaf delai { type uint8; description "Délai en secondes."; } }
+          description "Restarts the element.";
+          input { leaf delai { type uint8; description "Delay in seconds."; } }
           output { leaf accepte { type boolean; } }
         }
       }
       list lien {
         key "de vers";
-        description "Liens entre deux éléments.";
-        leaf de { type string; description "Origine."; }
+        description "Links between two elements.";
+        leaf de { type string; description "Origin."; }
         leaf vers { type string; description "Destination."; }
-        leaf cout { type uint32; description "Coût."; }
+        leaf cout { type uint32; description "Cost."; }
       }
       list port {
         key "id";
-        description "Ports numérotés.";
-        leaf id { type uint32; description "Numéro."; }
-        leaf mtu { type uint16; description "Taille maximale."; }
+        description "Numbered ports.";
+        leaf id { type uint32; description "Number."; }
+        leaf mtu { type uint16; description "Maximum size."; }
       }
       container etat {
         config false;
-        description "État opérationnel.";
-        leaf compteur { type uint32; description "Compteur."; }
+        description "Operational state.";
+        leaf compteur { type uint32; description "Counter."; }
       }
     }
   }
   container commun {
-    description "Racine partagée (module ex).";
-    leaf v1 { type string; description "Valeur 1."; }
+    description "Shared root (module ex).";
+    leaf v1 { type string; description "Value 1."; }
   }
 }
 "#;
@@ -110,12 +110,12 @@ module aut {
   prefix aut;
 
   container commun {
-    description "Racine partagée (module aut).";
-    leaf v2 { type string; description "Valeur 2."; }
+    description "Shared root (module aut).";
+    leaf v2 { type string; description "Value 2."; }
   }
   container zone {
-    description "Zone unique.";
-    leaf x { type uint8; description "Valeur x."; }
+    description "Single zone.";
+    leaf x { type uint8; description "Value x."; }
   }
 }
 "#;
@@ -127,12 +127,12 @@ module ncs {
   prefix ncs;
 
   container devices {
-    description "Équipements.";
+    description "Devices.";
     list device {
       key "name";
-      description "Un équipement.";
-      leaf name { type string; description "Nom de l'équipement."; }
-      leaf comment { type string; description "Commentaire."; }
+      description "A device.";
+      leaf name { type string; description "Name of the device."; }
+      leaf comment { type string; description "Comment."; }
     }
   }
 }
@@ -148,9 +148,9 @@ module eq {
     description "Interfaces.";
     list interface {
       key "name";
-      description "Une interface.";
-      leaf name { type string; description "Nom."; }
-      leaf mtu { type uint16; description "Taille maximale."; }
+      description "An interface.";
+      leaf name { type string; description "Name."; }
+      leaf mtu { type uint16; description "Maximum size."; }
     }
   }
 }
@@ -165,7 +165,7 @@ module eq {
                 .and_then(|b| b.add_module_text(YANG_AUT, FormatSource::Yang))
                 .and_then(|b| b.add_module_text(YANG_NCS, FormatSource::Yang))
                 .and_then(ContextBuilder::compile)
-                .expect("schéma d'exemple du serveur")
+                .expect("example server schema")
         })
     }
 
@@ -176,7 +176,7 @@ module eq {
             ContextBuilder::new()
                 .add_module_text(YANG_DEV, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .expect("schéma d'exemple de l'équipement")
+                .expect("example device schema")
         })
     }
 
@@ -195,7 +195,7 @@ module eq {
     fn server_path(text: &str) -> DataPath {
         DataPath::parse(text)
             .and_then(|c| c.resolve(server()).map(|(n, _)| n))
-            .expect("chemin d'exemple du serveur")
+            .expect("example server path")
     }
 
     fn target(text: &str) -> NorthboundTarget {
@@ -213,14 +213,14 @@ module eq {
     fn ok(line: &str, ctx: &CliContext) -> CliCommand {
         match analysis(line, ctx) {
             Ok(c) => c,
-            Err(e) => panic!("la ligne {line:?} devrait être acceptée : {e}"),
+            Err(e) => panic!("line {line:?} should be accepted: {e}"),
         }
     }
 
     fn err(line: &str, ctx: &CliContext) -> AnalysisError {
         match analysis(line, ctx) {
             Err(e) => e,
-            Ok(c) => panic!("la ligne {line:?} devrait être refusée, obtenu {c:?}"),
+            Ok(c) => panic!("line {line:?} should be rejected, got {c:?}"),
         }
     }
 
@@ -240,7 +240,7 @@ module eq {
                 filters,
                 ..
             } => (*source, target.clone(), filters.clone()),
-            other => panic!("un show était attendu, obtenu {other:?}"),
+            other => panic!("a show was expected, obtenu {other:?}"),
         }
     }
 
@@ -255,7 +255,7 @@ module eq {
             CliCommand::Define { target, value } => {
                 format!("{} {}", target.path(), value.clone().unwrap_or_default())
             }
-            other => panic!("un Definir était attendu, obtenu {other:?}"),
+            other => panic!("a Define was expected, obtenu {other:?}"),
         }
     }
 
@@ -402,12 +402,12 @@ module eq {
         // exigence: NSO-CLI-CONFIG-01
         let line = "ex top mode bleu";
         let e = err(line, &cfg());
-        assert_eq!(e.position, line.find("bleu").expect("mot"));
+        assert_eq!(e.position, line.find("bleu").expect("word"));
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
         for v in ["arret", "maintenance", "normal"] {
             assert!(
                 e.expected_all.iter().any(|a| a == v),
-                "{v} absent : {:?}",
+                "{v} missing: {:?}",
                 e.expected_all
             );
         }
@@ -423,7 +423,7 @@ module eq {
         // exigence: NSO-CLI-CONFIG-01
         let line = "ex top priorite 300";
         let e = err(line, &cfg());
-        assert_eq!(e.position, line.find("300").expect("mot"));
+        assert_eq!(e.position, line.find("300").expect("word"));
         let e = err("ex top priorite -1", &cfg());
         assert_eq!(e.position, "ex top priorite ".len());
         let e = err("ex top priorite abc", &cfg());
@@ -443,7 +443,7 @@ module eq {
         // exigence: NSO-CLI-CONFIG-01
         let line = "ex top inconnu";
         let e = err(line, &cfg());
-        assert_eq!(e.position, line.find("inconnu").expect("mot"));
+        assert_eq!(e.position, line.find("inconnu").expect("word"));
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
         assert!(
             e.expected_all.iter().any(|a| a == "name"),
@@ -456,7 +456,7 @@ module eq {
         // Unknown word after a list key.
         let line = "ex top item a bidule 1";
         let e = err(line, &cfg());
-        assert_eq!(e.position, line.find("bidule").expect("mot"));
+        assert_eq!(e.position, line.find("bidule").expect("word"));
     }
 
     #[test]
@@ -545,7 +545,7 @@ module eq {
         // exigence: NSO-CLI-MODE-04
         let line = "ex top etat compteur 3";
         let e = err(line, &cfg());
-        assert_eq!(e.position, line.find("etat").expect("mot"));
+        assert_eq!(e.position, line.find("etat").expect("word"));
         // The container alone is rejected too, and so is the deletion of state data.
         assert!(analysis("ex top etat", &cfg()).is_err());
         assert!(analysis("no ex top etat", &cfg()).is_err());
@@ -696,7 +696,7 @@ module eq {
             CliCommand::Show { source, limit, .. } => {
                 assert_eq!((source, limit), (SourceShow::History, Some(5)));
             }
-            other => panic!("un show était attendu : {other:?}"),
+            other => panic!("a show was expected : {other:?}"),
         }
         assert_eq!(ok("exit", &o), CliCommand::Exit);
         assert_eq!(ok("quit", &o), CliCommand::Exit);
@@ -722,7 +722,10 @@ module eq {
         assert_eq!(path, Some(target("/ex:ex/top/item[nom='a']")));
         // A node that does not exist: error at this word.
         let line = "show ex top bidule";
-        assert_eq!(err(line, &op()).position, line.find("bidule").expect("mot"));
+        assert_eq!(
+            err(line, &op()).position,
+            line.find("bidule").expect("word")
+        );
     }
 
     #[test]
@@ -734,11 +737,11 @@ module eq {
         // The action input is validated by its type (`uint8`), at the value position.
         let line = "ex top item a redemarrer delai 300";
         let e = err(line, &op());
-        assert_eq!(e.position, line.find("300").expect("mot"));
+        assert_eq!(e.position, line.find("300").expect("word"));
         // An unknown input.
         let line = "ex top item a redemarrer bidule 1";
         let e = err(line, &op());
-        assert_eq!(e.position, line.find("bidule").expect("mot"));
+        assert_eq!(e.position, line.find("bidule").expect("word"));
         // An action on an entry without a key: error.
         assert!(analysis("ex top item redemarrer", &op()).is_err());
     }
@@ -760,8 +763,8 @@ module eq {
     fn parse_quotes() {
         // exigence: NSO-CLI-COMPLETION-05, NSO-CLI-ECHAPPEMENT-01
         assert_eq!(
-            ok("ex top description \"deux mots\"", &cfg()),
-            define("/ex:ex/top/description", Some("deux mots"))
+            ok("ex top description \"two words\"", &cfg()),
+            define("/ex:ex/top/description", Some("two words"))
         );
         // Multiple spaces within quotes are kept.
         assert_eq!(
@@ -770,8 +773,8 @@ module eq {
         );
         // Single quotes.
         assert_eq!(
-            ok("ex top description 'deux mots'", &cfg()),
-            define("/ex:ex/top/description", Some("deux mots"))
+            ok("ex top description 'two words'", &cfg()),
+            define("/ex:ex/top/description", Some("two words"))
         );
         // Empty string.
         assert_eq!(
@@ -789,12 +792,12 @@ module eq {
     fn parse_escaped_space() {
         // exigence: NSO-CLI-COMPLETION-05
         assert_eq!(
-            ok("ex top description deux\\ mots", &cfg()),
-            define("/ex:ex/top/description", Some("deux mots"))
+            ok("ex top description two\\ words", &cfg()),
+            define("/ex:ex/top/description", Some("two words"))
         );
         assert_eq!(
-            ok("ex top description deux\\ mots", &cfg()),
-            ok("ex top description \"deux mots\"", &cfg())
+            ok("ex top description two\\ words", &cfg()),
+            ok("ex top description \"two words\"", &cfg())
         );
     }
 
@@ -802,7 +805,7 @@ module eq {
     fn parse_unclosed_quote() {
         // exigence: NSO-CLI-ECHAPPEMENT-01
         let t = Instant::now();
-        let line = "ex top description \"deux mots";
+        let line = "ex top description \"two words";
         let e = err(line, &cfg());
         assert!(e.position <= line.len());
         assert!(analysis("ex top description 'deux", &cfg()).is_err());
@@ -814,13 +817,13 @@ module eq {
     #[test]
     fn parse_comment_exclamation_point() {
         // exigence: NSO-CLI-ANNOTATION-01
-        assert_eq!(ok("! une remarque", &cfg()), CliCommand::Empty);
+        assert_eq!(ok("! a remark", &cfg()), CliCommand::Empty);
         assert_eq!(ok("!", &cfg()), CliCommand::Empty);
         assert_eq!(ok("! ex top name R1", &cfg()), CliCommand::Empty);
-        assert_eq!(ok("! une remarque", &op()), CliCommand::Empty);
+        assert_eq!(ok("! a remark", &op()), CliCommand::Empty);
         // Text after `!` outside quotes is ignored.
         assert_eq!(
-            ok("ex top name R1 ! ceci est ignoré {[|", &cfg()),
+            ok("ex top name R1 ! this is ignored {[|", &cfg()),
             define("/ex:ex/top/name", Some("R1"))
         );
         // Within quotes, `!` is an ordinary character.
@@ -848,7 +851,7 @@ module eq {
     fn parse_comment_slash_star() {
         // exigence: NSO-CLI-ANNOTATION-02
         assert_eq!(
-            ok("ex top /* une note */ name R1", &cfg()),
+            ok("ex top /* a note */ name R1", &cfg()),
             define("/ex:ex/top/name", Some("R1"))
         );
         assert_eq!(
@@ -857,7 +860,7 @@ module eq {
         );
         // Unclosed: error, without blocking.
         let t = Instant::now();
-        let line = "ex top /* jamais fermé name R1";
+        let line = "ex top /* never closed name R1";
         let e = err(line, &cfg());
         assert!(e.position <= line.len());
         assert!(t.elapsed() < BOUND);
@@ -959,7 +962,7 @@ module eq {
         // exigence: NSO-CLI-PIPE-01
         let line = "show running-config | bidule";
         let e = err(line, &op());
-        assert_eq!(e.position, line.find("bidule").expect("mot"));
+        assert_eq!(e.position, line.find("bidule").expect("word"));
         assert!(is_sorted(&e.expected_all), "{:?}", e.expected_all);
         assert!(
             e.expected_all.iter().any(|a| a == "count"),
@@ -1048,7 +1051,7 @@ module eq {
             let t = Instant::now();
             let line = format!("show running-config | include \"{pattern}\"");
             let _ = analysis(&line, &op());
-            assert!(t.elapsed() < BOUND, "{line} : trop long");
+            assert!(t.elapsed() < BOUND, "{line} : too long");
         }
         // A long pattern to parse does not block either.
         let t = Instant::now();
@@ -1229,19 +1232,19 @@ module eq {
         );
         for prop in &p {
             assert_eq!(prop.kind, ProposalKind::Node, "{}", prop.text);
-            assert!(prop.help.is_some(), "{} sans aide", prop.text);
+            assert!(prop.help.is_some(), "{} without help", prop.text);
         }
         // The description is the first sentence of that of the model.
         let name = p.iter().find(|x| x.text == "name").expect("name");
         let help = name.help.clone().expect("aide");
-        assert!(help.starts_with("Nom du top"), "{help}");
-        assert!(!help.contains("Deuxième"), "{help}");
+        assert!(help.starts_with("Name of the top"), "{help}");
+        assert!(!help.contains("Second"), "{help}");
         let item = p.iter().find(|x| x.text == "item").expect("item");
         assert!(
             item.help
                 .clone()
                 .expect("aide")
-                .starts_with("Éléments nommés")
+                .starts_with("Named elements")
         );
         // `state` (config false) is not proposed in configuration, it is in `show`.
         assert!(!texts(&p).iter().any(|t| t == "etat"));
@@ -1270,7 +1273,7 @@ module eq {
         // key is expected, so no child node is proposed, and the indication of a key to enter
         // is present.
         let p = propose("ex top item ", &cfg());
-        assert!(!p.is_empty(), "aucune indication de clé");
+        assert!(!p.is_empty(), "no key hint");
         let t = texts(&p);
         assert!(!t.iter().any(|x| x == "mtu" || x == "description"), "{t:?}");
         // Same thing for a list with two keys, before the second key.
@@ -1321,21 +1324,21 @@ module eq {
         let list = propose("ex top ", &cfg());
         assert_eq!(propose("ex top ?", &cfg()), list);
         for prop in &list {
-            assert!(prop.help.is_some(), "{} sans aide", prop.text);
+            assert!(prop.help.is_some(), "{} without help", prop.text);
         }
         // When a value is expected, the expected type is given in the help.
         let p = propose("ex top priorite ", &cfg());
-        assert!(!p.is_empty(), "aucune aide pour une valeur attendue");
+        assert!(!p.is_empty(), "no help for an expected value");
         let everything = complete_text(&p);
         assert!(
             everything.contains("uint8"),
-            "type attendu absent : {everything}"
+            "expected type missing: {everything}"
         );
         let p = propose("ex top item a mtu ", &cfg());
         let everything = complete_text(&p);
         assert!(
             everything.contains("uint16"),
-            "type attendu absent : {everything}"
+            "expected type missing: {everything}"
         );
     }
 
@@ -1345,11 +1348,11 @@ module eq {
         let p = propose("", &op());
         let t = texts(&p);
         for command in ["configure", "show", "exit", "help"] {
-            assert!(t.iter().any(|x| x == command), "{command} absent : {t:?}");
+            assert!(t.iter().any(|x| x == command), "{command} missing: {t:?}");
         }
         // Configuration commands are not proposed in operational mode.
         for command in ["commit", "abort", "validate"] {
-            assert!(!t.iter().any(|x| x == command), "{command} présent : {t:?}");
+            assert!(!t.iter().any(|x| x == command), "{command} present: {t:?}");
         }
         let command_kind = |text: &str| {
             p.iter()
@@ -1370,7 +1373,7 @@ module eq {
         for command in [
             "commit", "abort", "validate", "top", "exit", "end", "no", "show",
         ] {
-            assert!(t.iter().any(|x| x == command), "{command} absent : {t:?}");
+            assert!(t.iter().any(|x| x == command), "{command} missing: {t:?}");
         }
     }
 
@@ -1415,7 +1418,7 @@ module eq {
         let line = "devices device r1 config interfaces interface eth0 mtu 1500";
         let expected_path = DataPath::parse("/eq:interfaces/interface[name='eth0']/mtu")
             .and_then(|c| c.resolve(device()).map(|(n, _)| n))
-            .expect("chemin de l'équipement");
+            .expect("device path");
         assert_eq!(
             parse_line(line, &cfg(), server(), Some(device())),
             Ok(CliCommand::Define {
@@ -1453,8 +1456,8 @@ module eq {
         assert!(parse_line("ex top name R1", &in_r1, server(), Some(device())).is_err());
         // An out-of-range value in the device schema: rejected at the value position.
         let line = "interfaces interface eth0 mtu 70000";
-        let e = parse_line(line, &in_r1, server(), Some(device())).expect_err("hors plage");
-        assert_eq!(e.position, line.find("70000").expect("mot"));
+        let e = parse_line(line, &in_r1, server(), Some(device())).expect_err("out of range");
+        assert_eq!(e.position, line.find("70000").expect("word"));
     }
 
     // ------------------------------------------------------------------ robustness
@@ -1525,18 +1528,18 @@ module eq {
             let schema_dev = if equipement_present { Some(device()) } else { None };
             let t = Instant::now();
             if let Err(e) = parse_line(&line, &context, server(), schema_dev) {
-                prop_assert!(e.position <= line.len(), "position {} hors ligne", e.position);
-                prop_assert!(line.is_char_boundary(e.position), "position hors frontière");
-                prop_assert!(is_sorted(&e.expected_all), "attendus non triés : {:?}", e.expected_all);
+                prop_assert!(e.position <= line.len(), "position {} outside the line", e.position);
+                prop_assert!(line.is_char_boundary(e.position), "position outside the boundary");
+                prop_assert!(is_sorted(&e.expected_all), "expected words not sorted: {:?}", e.expected_all);
             }
             let proposals = complete_now(&line, &context, server(), schema_dev);
             let mut unique_constraints = texts(&proposals);
             unique_constraints.sort();
             let prior = unique_constraints.len();
             unique_constraints.dedup();
-            prop_assert!(unique_constraints.len() == prior, "doublons dans les propositions");
+            prop_assert!(unique_constraints.len() == prior, "duplicates in the proposals");
             let _ = targeted_device(&line, &context);
-            prop_assert!(t.elapsed() < BOUND, "trop long : {:?}", t.elapsed());
+            prop_assert!(t.elapsed() < BOUND, "too long : {:?}", t.elapsed());
         }
     }
 
@@ -1554,7 +1557,7 @@ module eq {
         // Completion on a huge line: returns without panic and without taking long.
         let _ = complete_now(&long_word, &cfg(), server(), None);
         let _ = targeted_device(&long_word, &cfg());
-        assert!(t.elapsed() < BOUND, "trop long : {:?}", t.elapsed());
+        assert!(t.elapsed() < BOUND, "too long : {:?}", t.elapsed());
         // A line of reasonable size remains accepted.
         assert!(analysis(&format!("ex top name {}", "x".repeat(1000)), &cfg()).is_ok());
     }

@@ -221,7 +221,7 @@ async fn process_http(
     let Some(method) = request::HttpMethod::from_text(parts.method.as_str()) else {
         let mut response = http_error(
             NorthError::Usage {
-                message: "méthode HTTP non prise en charge".into(),
+                message: "HTTP method not supported".into(),
             },
             405,
         );
@@ -292,7 +292,7 @@ async fn process_http(
     } else {
         let mut r = data::error_response(
             &NorthError::Usage {
-                message: "chemin RESTCONF inconnu".into(),
+                message: "unknown RESTCONF path".into(),
             },
             SituationHttp::General,
             data::BodyFormat::Json,
@@ -453,10 +453,10 @@ pub async fn start_https(
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|e| NorthError::Tls {
-            reason: format!("restconf : impossible d'écouter sur {address} : {e}"),
+            reason: format!("restconf: cannot listen on {address}: {e}"),
         })?;
     let address = listener.local_addr().map_err(|e| NorthError::Tls {
-        reason: format!("restconf : adresse d'écoute indisponible : {e}"),
+        reason: format!("restconf: listen address unavailable: {e}"),
     })?;
     let app = router(context.clone());
     let max_connections = Arc::new(tokio::sync::Semaphore::new(
@@ -659,7 +659,7 @@ mod tests {
     fn unexpected_error<T: Send + 'static>() -> FutureCore<'static, T> {
         Box::pin(async {
             Err(NorthError::Usage {
-                message: "appel inattendu dans le test RESTCONF".to_owned(),
+                message: "unexpected call in the RESTCONF test".to_owned(),
             })
         })
     }
@@ -795,7 +795,7 @@ mod tests {
                 ))
             } else {
                 Err(NorthError::Authentication {
-                    reason: "refusé".to_owned(),
+                    reason: "refused".to_owned(),
                 })
             }
         }
@@ -807,7 +807,7 @@ mod tests {
             _: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "refusé".to_owned(),
+                reason: "refused".to_owned(),
             })
         }
         fn identity_from_certificate(
@@ -817,7 +817,7 @@ mod tests {
             _: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "refusé".to_owned(),
+                reason: "refused".to_owned(),
             })
         }
     }
@@ -844,16 +844,15 @@ mod tests {
             std::env::temp_dir().join(format!("{identifier}.pem")),
             std::env::temp_dir().join(format!("{identifier}.key")),
         ];
-        std::fs::write(&paths[0], certificate.cert.pem()).expect("écrire certificat test");
-        std::fs::write(&paths[1], certificate.signing_key.serialize_pem())
-            .expect("écrire clé test");
+        std::fs::write(&paths[0], certificate.cert.pem()).expect("write test certificate");
+        std::fs::write(&paths[1], certificate.signing_key.serialize_pem()).expect("write test key");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&paths[0], std::fs::Permissions::from_mode(0o600))
                 .expect("permissions certificat");
             std::fs::set_permissions(&paths[1], std::fs::Permissions::from_mode(0o600))
-                .expect("permissions clé");
+                .expect("key permissions");
         }
         let limits = ListenerLimits {
             headers_read_timeout: Duration::from_millis(200),
@@ -862,7 +861,7 @@ mod tests {
         let schema = Arc::new(
             nos_yang::context::ContextBuilder::new()
                 .compile()
-                .expect("schéma test"),
+                .expect("test schema"),
         );
         let context = Arc::new(ListenersContext::new(
             Arc::new(HttpTestCore { schema }),
@@ -875,7 +874,7 @@ mod tests {
             context,
         )
         .await
-        .expect("démarrer HTTPS");
+        .expect("start HTTPS");
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(certificate.cert.der().clone())
@@ -906,16 +905,16 @@ mod tests {
             .client
             .connect(name, socket)
             .await
-            .expect("TLS établi");
-        flow.write_all(b"POST /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nContent-Length: 16777216\r\n\r\n").await.expect("envoyer en-têtes POST");
+            .expect("TLS established");
+        flow.write_all(b"POST /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nContent-Length: 16777216\r\n\r\n").await.expect("send POST headers");
         let mut response = [0u8; 512];
         let size = tokio::time::timeout(Duration::from_secs(2), flow.read(&mut response))
             .await
-            .expect("réponse avant corps")
-            .expect("lecture réponse");
+            .expect("response before body")
+            .expect("reading response");
         assert!(
             std::str::from_utf8(&response[..size])
-                .expect("réponse HTTP UTF-8")
+                .expect("HTTP response UTF-8")
                 .starts_with("HTTP/1.1 405")
         );
 
@@ -928,7 +927,7 @@ mod tests {
             .client
             .connect(name, socket)
             .await
-            .expect("TLS établi");
+            .expect("TLS established");
         flow.write_all(
             b"GET /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
@@ -936,11 +935,11 @@ mod tests {
         .expect("envoyer GET public");
         let size = tokio::time::timeout(Duration::from_secs(2), flow.read(&mut response))
             .await
-            .expect("réponse GET")
-            .expect("lecture réponse");
+            .expect("GET response")
+            .expect("reading response");
         assert!(
             std::str::from_utf8(&response[..size])
-                .expect("réponse HTTP UTF-8")
+                .expect("HTTP response UTF-8")
                 .starts_with("HTTP/1.1 200")
         );
         bench.server.stop().await;
@@ -954,7 +953,7 @@ mod tests {
         let schema = Arc::new(
             nos_yang::context::ContextBuilder::new()
                 .compile()
-                .expect("schéma test"),
+                .expect("test schema"),
         );
         let core = HttpTestCore {
             schema: schema.clone(),
@@ -966,7 +965,7 @@ mod tests {
             Listener::Restconf,
         );
         let target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
-        let device = nos_store::engine::DeviceId::new("r1").expect("équipement test");
+        let device = nos_store::engine::DeviceId::new("r1").expect("test device");
         assert!(
             core.schema_server()
                 .fingerprint()
@@ -1052,7 +1051,7 @@ mod tests {
         assert_eq!(flow.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
         flow.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
             .await
-            .expect("préface et SETTINGS h2");
+            .expect("preface and SETTINGS h2");
         let mut data = [0u8; 1024];
         let mut closed = false;
         let start = tokio::time::Instant::now();
@@ -1068,11 +1067,14 @@ mod tests {
             }
         })
         .await
-        .expect("fermeture h2 après délai de ping");
-        assert!(closed, "le serveur doit fermer le pair h2 sans ACK au ping");
+        .expect("h2 closure after ping timeout");
+        assert!(
+            closed,
+            "the server must close the h2 peer without ACK to the ping"
+        );
         assert!(
             start.elapsed() >= Duration::from_millis(300),
-            "le serveur a fermé avant le délai keep-alive configuré"
+            "the server closed before the configured keep-alive timeout"
         );
         bench.server.stop().await;
         for path in &bench.paths {

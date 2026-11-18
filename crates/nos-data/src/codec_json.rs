@@ -73,7 +73,7 @@
 //!   only member `"ietf-restconf:data"` (RFC 8040 appendix B.3.3). `decoder_json` with `Data`
 //!   accepts both forms (bare document, or only the member `ietf-restconf:data`
 //!   that contains it). `encode_json_target` never writes the envelope.
-//! - `identityref`: always qualified (`module:identité`), even when the identity is that of the
+//! - `identityref`: always qualified (`module:identity`), even when the identity is that of the
 //!   module of the leaf; the decoder also accepts the simple name in that case.
 //! - `instance-identifier`: the first step and every step that changes module carry `module:`; the
 //!   other steps are simple; the same rule applies to the names of predicates
@@ -313,7 +313,7 @@ impl<'a> JsonParser<'a> {
         if p.pos != bytes.len() {
             return Err(ParseJsonError::Malformed(
                 p.pos,
-                "données après la valeur JSON".to_owned(),
+                "data after the JSON value".to_owned(),
             ));
         }
         Ok(value)
@@ -336,7 +336,7 @@ impl<'a> JsonParser<'a> {
         let Some(&b) = self.bytes.get(self.pos) else {
             return Err(ParseJsonError::Malformed(
                 self.pos,
-                "valeur attendue".to_owned(),
+                "value expected".to_owned(),
             ));
         };
         if self.values >= self.max_values {
@@ -364,7 +364,7 @@ impl<'a> JsonParser<'a> {
                             return Err(ParseJsonError::Duplicate(key, parents.clone()));
                         }
                         self.ws();
-                        self.wait_byte(b':', "':' attendu après le nom")?;
+                        self.wait_byte(b':', "':' expected after the name")?;
                         parents.push(key.clone());
                         let value = self.value(depth, parents)?;
                         parents.pop();
@@ -373,11 +373,11 @@ impl<'a> JsonParser<'a> {
                         if self.consume(b'}') {
                             break;
                         }
-                        self.wait_byte(b',', "',' ou '}' attendu")?;
+                        self.wait_byte(b',', "',' or '}' expected")?;
                         if self.bytes.get(self.pos) == Some(&b'}') {
                             return Err(ParseJsonError::Malformed(
                                 self.pos,
-                                "virgule finale interdite".to_owned(),
+                                "trailing comma not allowed".to_owned(),
                             ));
                         }
                     }
@@ -394,11 +394,11 @@ impl<'a> JsonParser<'a> {
                         if self.consume(b']') {
                             break;
                         }
-                        self.wait_byte(b',', "',' ou ']' attendu")?;
+                        self.wait_byte(b',', "',' or ']' expected")?;
                         if self.bytes.get(self.pos) == Some(&b']') {
                             return Err(ParseJsonError::Malformed(
                                 self.pos,
-                                "virgule finale interdite".to_owned(),
+                                "trailing comma not allowed".to_owned(),
                             ));
                         }
                     }
@@ -412,7 +412,7 @@ impl<'a> JsonParser<'a> {
             b'-' | b'0'..=b'9' => self.count(),
             _ => Err(ParseJsonError::Malformed(
                 self.pos,
-                "valeur JSON invalide".to_owned(),
+                "invalid JSON value".to_owned(),
             )),
         }
     }
@@ -442,24 +442,24 @@ impl<'a> JsonParser<'a> {
         } else {
             Err(ParseJsonError::Malformed(
                 self.pos,
-                "littéral JSON invalide".to_owned(),
+                "invalid JSON literal".to_owned(),
             ))
         }
     }
     fn chain(&mut self) -> Result<String, ParseJsonError> {
-        self.wait_byte(b'"', "chaîne attendue")?;
+        self.wait_byte(b'"', "string expected")?;
         let mut out = String::new();
         let mut segment = self.pos;
         loop {
             let b = *self.bytes.get(self.pos).ok_or_else(|| {
-                ParseJsonError::Malformed(self.pos, "chaîne non terminée".to_owned())
+                ParseJsonError::Malformed(self.pos, "unterminated string".to_owned())
             })?;
             match b {
                 b'"' => {
                     let s = std::str::from_utf8(&self.bytes[segment..self.pos]).map_err(|e| {
                         ParseJsonError::Malformed(
                             segment + e.valid_up_to(),
-                            "UTF-8 invalide".to_owned(),
+                            "invalid UTF-8".to_owned(),
                         )
                     })?;
                     out.push_str(s);
@@ -470,13 +470,13 @@ impl<'a> JsonParser<'a> {
                     let s = std::str::from_utf8(&self.bytes[segment..self.pos]).map_err(|e| {
                         ParseJsonError::Malformed(
                             segment + e.valid_up_to(),
-                            "UTF-8 invalide".to_owned(),
+                            "invalid UTF-8".to_owned(),
                         )
                     })?;
                     out.push_str(s);
                     self.pos += 1;
                     let esc = *self.bytes.get(self.pos).ok_or_else(|| {
-                        ParseJsonError::Malformed(self.pos, "échappement incomplet".to_owned())
+                        ParseJsonError::Malformed(self.pos, "incomplete escape".to_owned())
                     })?;
                     self.pos += 1;
                     match esc {
@@ -494,7 +494,7 @@ impl<'a> JsonParser<'a> {
                                 if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
                                     return Err(ParseJsonError::Malformed(
                                         self.pos,
-                                        "paire de substitution incomplète".to_owned(),
+                                        "incomplete surrogate pair".to_owned(),
                                     ));
                                 }
                                 self.pos += 2;
@@ -502,7 +502,7 @@ impl<'a> JsonParser<'a> {
                                 if !(0xDC00..=0xDFFF).contains(&second) {
                                     return Err(ParseJsonError::Malformed(
                                         self.pos - 4,
-                                        "paire de substitution invalide".to_owned(),
+                                        "invalid surrogate pair".to_owned(),
                                     ));
                                 }
                                 0x10000
@@ -511,22 +511,19 @@ impl<'a> JsonParser<'a> {
                             } else if (0xDC00..=0xDFFF).contains(&first) {
                                 return Err(ParseJsonError::Malformed(
                                     self.pos - 4,
-                                    "substitut isolé".to_owned(),
+                                    "isolated surrogate".to_owned(),
                                 ));
                             } else {
                                 first as u32
                             };
                             out.push(char::from_u32(scalar).ok_or_else(|| {
-                                ParseJsonError::Malformed(
-                                    self.pos,
-                                    "point de code invalide".to_owned(),
-                                )
+                                ParseJsonError::Malformed(self.pos, "invalid code point".to_owned())
                             })?);
                         }
                         _ => {
                             return Err(ParseJsonError::Malformed(
                                 self.pos - 1,
-                                "échappement JSON invalide".to_owned(),
+                                "invalid JSON escape".to_owned(),
                             ));
                         }
                     }
@@ -535,7 +532,7 @@ impl<'a> JsonParser<'a> {
                 0..=0x1f => {
                     return Err(ParseJsonError::Malformed(
                         self.pos,
-                        "caractère de contrôle non échappé".to_owned(),
+                        "unescaped control character".to_owned(),
                     ));
                 }
                 _ => self.pos += 1,
@@ -546,7 +543,7 @@ impl<'a> JsonParser<'a> {
         let mut n = 0u16;
         for _ in 0..4 {
             let b = *self.bytes.get(self.pos).ok_or_else(|| {
-                ParseJsonError::Malformed(self.pos, "échappement unicode incomplet".to_owned())
+                ParseJsonError::Malformed(self.pos, "incomplete unicode escape".to_owned())
             })?;
             self.pos += 1;
             let d = match b {
@@ -556,7 +553,7 @@ impl<'a> JsonParser<'a> {
                 _ => {
                     return Err(ParseJsonError::Malformed(
                         self.pos - 1,
-                        "chiffre hexadécimal attendu".to_owned(),
+                        "hexadecimal digit expected".to_owned(),
                     ));
                 }
             };
@@ -573,7 +570,7 @@ impl<'a> JsonParser<'a> {
                 if self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
                     return Err(ParseJsonError::Malformed(
                         self.pos,
-                        "zéro initial interdit".to_owned(),
+                        "leading zero not allowed".to_owned(),
                     ));
                 }
             }
@@ -586,7 +583,7 @@ impl<'a> JsonParser<'a> {
             _ => {
                 return Err(ParseJsonError::Malformed(
                     self.pos,
-                    "chiffre attendu".to_owned(),
+                    "digit expected".to_owned(),
                 ));
             }
         }
@@ -598,7 +595,7 @@ impl<'a> JsonParser<'a> {
             if before == self.pos {
                 return Err(ParseJsonError::Malformed(
                     self.pos,
-                    "chiffre attendu après le point".to_owned(),
+                    "digit expected after the point".to_owned(),
                 ));
             }
         }
@@ -622,12 +619,12 @@ impl<'a> JsonParser<'a> {
             if before == self.pos {
                 return Err(ParseJsonError::Malformed(
                     self.pos,
-                    "exposant incomplet".to_owned(),
+                    "incomplete exponent".to_owned(),
                 ));
             }
         }
         let number = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|e| {
-            ParseJsonError::Malformed(start + e.valid_up_to(), "nombre UTF-8 invalide".to_owned())
+            ParseJsonError::Malformed(start + e.valid_up_to(), "invalid UTF-8 number".to_owned())
         })?;
         Ok(JsonValue::Number(Cow::Borrowed(number)))
     }
@@ -923,7 +920,7 @@ pub fn decode_json_detailed(
     let Some(obj) = root.as_object() else {
         return Err(root_object_error(
             text,
-            "la valeur JSON de premier niveau doit être un objet",
+            "the top-level JSON value must be an object",
         ));
     };
     if matches!(context, JsonDecodingContext::Data)
@@ -932,7 +929,7 @@ pub fn decode_json_detailed(
     {
         return Err(kind(
             &DataPath::root(),
-            "l'envelope ietf-restconf:data doit être le seul membre de premier niveau",
+            "the ietf-restconf:data envelope must be the only top-level member",
         ));
     }
     let wrapped = matches!(context, JsonDecodingContext::Data)
@@ -955,13 +952,13 @@ pub fn decode_json_detailed(
     ) {
         return Err(kind(
             &DataPath::root(),
-            "ce contexte exige decoder_operation_json",
+            "this context requires decoder_operation_json",
         ));
     }
     let Some(data) = document.as_object() else {
         return Err(root_object_error(
             text,
-            "la valeur JSON de premier niveau doit être un objet",
+            "the top-level JSON value must be an object",
         ));
     };
     let mut tree = DataTree::new(schema.clone());
@@ -1014,7 +1011,7 @@ pub fn decode_json_detailed(
                     NodeKind::LeavesList => {
                         let tags = value
                             .as_array()
-                            .ok_or_else(|| kind(&path, "tableau de métadonnées attendu"))?;
+                            .ok_or_else(|| kind(&path, "metadata array expected"))?;
                         for tag in tags {
                             if !tag.is_null() {
                                 verify_meta_extra(tag, &path, options, &mut ignored_fields)?;
@@ -1022,7 +1019,7 @@ pub fn decode_json_detailed(
                         }
                         root_marks.push((sibling, value.clone(), false));
                     }
-                    _ => return Err(kind(&path, "métadonnée sur ce genre non prise en charge")),
+                    _ => return Err(kind(&path, "metadata on this kind is not supported")),
                 }
                 continue;
             }
@@ -1110,11 +1107,11 @@ pub fn decode_json_detailed(
                 .ok_or_else(|| DataError::UnknownPath { path: path.clone() })?;
             let tags = mark
                 .as_array()
-                .ok_or_else(|| kind(&path, "tableau parallèle de métadonnées attendu"))?;
+                .ok_or_else(|| kind(&path, "parallel metadata array expected"))?;
             if values.len() != tags.len() {
                 return Err(kind(
                     &path,
-                    "longueurs des tableaux de métadonnées et de valeurs différentes",
+                    "metadata and value arrays have different lengths",
                 ));
             }
             for (value, tag) in values.iter().zip(tags) {
@@ -1146,17 +1143,17 @@ fn wrap_context<'a>(
         _ => return Ok(doc),
     };
     let JsonValue::Object(current) = doc else {
-        return Err(kind(&DataPath::root(), "objet JSON attendu"));
+        return Err(kind(&DataPath::root(), "JSON object expected"));
     };
     if current.len() != 1 {
         return Err(kind(
             &DataPath::root(),
-            "un seul membre est attendu dans ce contexte",
+            "exactly one member is expected in this context",
         ));
     }
     let (received, value) = match current.into_iter().next() {
         Some(x) => x,
-        None => return Err(kind(&DataPath::root(), "un membre est attendu")),
+        None => return Err(kind(&DataPath::root(), "a member is expected")),
     };
     let (modu, local) = received
         .split_once(':')
@@ -1165,7 +1162,7 @@ fn wrap_context<'a>(
         })?;
     let steps = path.steps();
     if resource && steps.is_empty() {
-        return Err(kind(path, "le chemin racine ne désigne aucun nœud"));
+        return Err(kind(path, "the root path designates no node"));
     }
     let target_index = if resource {
         steps.len() - 1
@@ -1204,16 +1201,16 @@ fn wrap_context<'a>(
         Some(NodeKind::List | NodeKind::LeavesList)
     ) {
         let Some(items) = value.as_array() else {
-            return Err(kind(path, "tableau requis pour une liste"));
+            return Err(kind(path, "array required for a list"));
         };
         if items.len() != 1 {
-            return Err(kind(path, "une seule entrée est requise dans ce contexte"));
+            return Err(kind(path, "exactly one entry is required in this context"));
         }
         if resource && let Predicate::Keys(expected) = &steps[steps.len() - 1].predicate {
             let item = items
                 .first()
                 .and_then(JsonValue::as_object)
-                .ok_or_else(|| kind(path, "entrée de liste objet attendue"))?;
+                .ok_or_else(|| kind(path, "list entry object expected"))?;
             for (k, v) in expected {
                 let list = ctx
                     .node(&schema_path(steps, steps.len() - 1))
@@ -1242,8 +1239,8 @@ fn wrap_context<'a>(
                         path: path.clone(),
                         value: item
                             .get(k)
-                            .map_or_else(|| "<absent>".to_owned(), value_short),
-                        reason: format!("la clé {k} diffère du chemin de ressource"),
+                            .map_or_else(|| "<missing>".to_owned(), value_short),
+                        reason: format!("key {k} differs from the resource path"),
                         label_app: None,
                     });
                 }
@@ -1255,14 +1252,14 @@ fn wrap_context<'a>(
                 .map_err(|_| DataError::UnknownPath { path: path.clone() })?;
             let received = items
                 .first()
-                .ok_or_else(|| kind(path, "valeur de liste de feuilles absente"))?;
+                .ok_or_else(|| kind(path, "leaf-list value missing"))?;
             let actual = scalar(ctx, typed, received, path)?.canonical_form();
             let expected_canonical = DataValue::from_lexical(typed, expected)?.canonical_form();
             if actual != expected_canonical {
                 return Err(DataError::InvalidValue {
                     path: path.clone(),
                     value: value_short(received),
-                    reason: "la valeur diffère du chemin de ressource".to_owned(),
+                    reason: "the value differs from the resource path".to_owned(),
                     label_app: None,
                 });
             }
@@ -1277,7 +1274,7 @@ fn wrap_context<'a>(
             return Err(DataError::InvalidValue {
                 path: path.clone(),
                 value: value_short(&value),
-                reason: "la valeur diffère du chemin de ressource".to_owned(),
+                reason: "the value differs from the resource path".to_owned(),
                 label_app: None,
             });
         }
@@ -1285,7 +1282,7 @@ fn wrap_context<'a>(
     if !resource && value.as_object().is_some_and(JsonObject::is_empty) {
         return Err(DataError::MissingKeys {
             path: path.clone(),
-            keys: vec!["entrée du corps".to_owned()],
+            keys: vec!["body entry".to_owned()],
         });
     }
     let mut wrapped = JsonValue::Object(JsonObject::from_entries(vec![(received, value)]));
@@ -1546,18 +1543,18 @@ pub fn decoder_operation_json(
         JsonDecodingContext::OperationEntry(p) => (p, OperationDirection::Entry),
         JsonDecodingContext::OperationOutput(p) => (p, OperationDirection::Output),
         _ => {
-            return Err(kind(&DataPath::root(), "contexte d'opération attendu"));
+            return Err(kind(&DataPath::root(), "operation context expected"));
         }
     };
     let text = prepare_json(bytes, options)?;
     let value = parse_json(text, options)?;
-    let obj = value.as_object().ok_or_else(|| {
-        root_object_error(text, "la valeur JSON de premier niveau doit être un objet")
-    })?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| root_object_error(text, "the top-level JSON value must be an object"))?;
     if obj.len() != 1 {
         return Err(kind(
             &DataPath::root(),
-            "un seul membre d'opération est requis",
+            "exactly one operation member is required",
         ));
     }
     let operation_schema = schema
@@ -1579,7 +1576,7 @@ pub fn decoder_operation_json(
         "output"
     };
     let Some((k, body)) = obj.iter().next() else {
-        return Err(kind(operation, "membre d'opération absent"));
+        return Err(kind(operation, "operation member missing"));
     };
     if k != &format!("{}:{name}", operation_schema.module()) {
         return Err(DataError::UnknownPath {
@@ -1593,7 +1590,7 @@ pub fn decoder_operation_json(
         })?;
     let body_object = body
         .as_object()
-        .ok_or_else(|| kind(operation, "objet input/output attendu"))?;
+        .ok_or_else(|| kind(operation, "input/output object expected"))?;
     let mut nodes = Vec::new();
     let mut consumed = HashSet::new();
     for (key, value) in body_object {
@@ -1655,24 +1652,21 @@ pub fn decoder_notification_json(
 ) -> Result<Vec<NodeOperation>, DataError> {
     let text = prepare_json(bytes, options)?;
     let value = parse_json(text, options)?;
-    let obj = value.as_object().ok_or_else(|| {
-        root_object_error(text, "la valeur JSON de premier niveau doit être un objet")
-    })?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| root_object_error(text, "the top-level JSON value must be an object"))?;
     if obj.len() != 1 {
         return Err(kind(
             &DataPath::root(),
-            "un seul membre de notification est requis",
+            "exactly one notification member is required",
         ));
     }
     let Some((key, body)) = obj.iter().next() else {
-        return Err(kind(&DataPath::root(), "membre de notification absent"));
+        return Err(kind(&DataPath::root(), "notification member missing"));
     };
-    let (module, local) = key.split_once(':').ok_or_else(|| {
-        kind(
-            &DataPath::root(),
-            "le nom de la notification doit être qualifié",
-        )
-    })?;
+    let (module, local) = key
+        .split_once(':')
+        .ok_or_else(|| kind(&DataPath::root(), "the notification name must be qualified"))?;
     let unknown = || DataError::UnknownPath {
         path: DataPath::root().join(Step::simple(Some(module), local)),
     };
@@ -1685,7 +1679,7 @@ pub fn decoder_notification_json(
     let path = DataPath::root().join(Step::simple(Some(notification.module()), local));
     let body_object = body
         .as_object()
-        .ok_or_else(|| kind(&path, "objet de notification attendu"))?;
+        .ok_or_else(|| kind(&path, "notification object expected"))?;
     let mut nodes = Vec::new();
     let mut consumed = HashSet::new();
     for (name, value) in body_object {
@@ -1782,7 +1776,7 @@ fn decode_operation_nodes(
         NodeKind::LeavesList => {
             let arr = v
                 .as_array()
-                .ok_or_else(|| kind(&cur_path, "tableau attendu"))?;
+                .ok_or_else(|| kind(&cur_path, "array expected"))?;
             let mut nodes = Vec::new();
             let mut seen_values = HashSet::new();
             for x in arr {
@@ -1802,13 +1796,13 @@ fn decode_operation_nodes(
         NodeKind::List => {
             let arr = v
                 .as_array()
-                .ok_or_else(|| kind(&cur_path, "tableau attendu"))?;
+                .ok_or_else(|| kind(&cur_path, "array expected"))?;
             let mut out = Vec::new();
             let mut seen_entries = HashSet::new();
             for item in arr {
                 let obj = item
                     .as_object()
-                    .ok_or_else(|| kind(&cur_path, "entrée de liste objet attendue"))?;
+                    .ok_or_else(|| kind(&cur_path, "list entry object expected"))?;
                 let mut keys = Vec::new();
                 for key in n.keys() {
                     if obj.get(key.name()).is_some()
@@ -1884,7 +1878,7 @@ fn decode_operation_nodes(
         NodeKind::Container { .. } | NodeKind::Entry | NodeKind::Output => {
             let obj = v
                 .as_object()
-                .ok_or_else(|| kind(&cur_path, "objet attendu"))?;
+                .ok_or_else(|| kind(&cur_path, "object expected"))?;
             let mut children = Vec::new();
             let mut seen_children = HashSet::new();
             for (k, x) in obj {
@@ -1920,7 +1914,7 @@ fn decode_operation_nodes(
                 children,
             }])
         }
-        _ => Err(kind(&cur_path, "genre d'opération non pris en charge")),
+        _ => Err(kind(&cur_path, "operation kind not supported")),
     }
 }
 fn operation_node_json(
@@ -2181,7 +2175,7 @@ fn decode_node(
     match n.kind() {
         NodeKind::Container { .. } => {
             let Some(obj) = v.as_object() else {
-                return Err(kind(&cur_path, "objet attendu"));
+                return Err(kind(&cur_path, "object expected"));
             };
             if obj.is_empty() && matches!(n.kind(), NodeKind::Container { presence: true }) {
                 a.create(&cur_path)?;
@@ -2262,7 +2256,7 @@ fn decode_node(
                     match sibling.kind() {
                         NodeKind::Leaf => {
                             if !x.is_object() {
-                                return Err(kind(&cur_path, "objet de métadonnées attendu"));
+                                return Err(kind(&cur_path, "metadata object expected"));
                             }
                             verify_meta_extra(x, &sibling_path, o, ign)?;
                             if let Some(flag) = x
@@ -2283,14 +2277,14 @@ fn decode_node(
                         }
                         NodeKind::LeavesList => {
                             let Some(items) = x.as_array() else {
-                                return Err(kind(&cur_path, "tableau de métadonnées attendu"));
+                                return Err(kind(&cur_path, "metadata array expected"));
                             };
                             for item in items {
                                 if !item.is_null() {
                                     if !item.is_object() {
                                         return Err(kind(
                                             &cur_path,
-                                            "élément de métadonnées ni null ni objet",
+                                            "metadata element neither null nor object",
                                         ));
                                     }
                                     verify_meta_extra(item, &sibling_path, o, ign)?;
@@ -2308,10 +2302,7 @@ fn decode_node(
                             ));
                         }
                         _ => {
-                            return Err(kind(
-                                &cur_path,
-                                "métadonnée sur ce genre non prise en charge",
-                            ));
+                            return Err(kind(&cur_path, "metadata on this kind is not supported"));
                         }
                     }
                     continue;
@@ -2370,14 +2361,14 @@ fn decode_node(
                 } else if child.kind() == NodeKind::LeavesList {
                     let values = value
                         .as_array()
-                        .ok_or_else(|| kind(&cur_path, "tableau attendu"))?;
-                    let tags = mark.as_array().ok_or_else(|| {
-                        kind(&cur_path, "tableau parallèle de métadonnées attendu")
-                    })?;
+                        .ok_or_else(|| kind(&cur_path, "array expected"))?;
+                    let tags = mark
+                        .as_array()
+                        .ok_or_else(|| kind(&cur_path, "parallel metadata array expected"))?;
                     if values.len() != tags.len() {
                         return Err(kind(
                             &cur_path,
-                            "longueurs des tableaux de métadonnées et de valeurs différentes",
+                            "metadata and value arrays have different lengths",
                         ));
                     }
                     for (value, tag) in values.iter().zip(tags) {
@@ -2398,11 +2389,11 @@ fn decode_node(
         }
         NodeKind::List => {
             let Some(arr) = v.as_array() else {
-                return Err(kind(&cur_path, "tableau attendu pour une liste"));
+                return Err(kind(&cur_path, "array expected for a list"));
             };
             for item in arr {
                 let Some(obj) = item.as_object() else {
-                    return Err(kind(&cur_path, "entrée de liste objet attendue"));
+                    return Err(kind(&cur_path, "list entry object expected"));
                 };
                 let mut keyvals = Vec::new();
                 for k in n.keys() {
@@ -2501,20 +2492,20 @@ fn decode_node(
                             }
                         }
                         NodeKind::LeavesList => {
-                            let tags = meta.as_array().ok_or_else(|| {
-                                kind(&entry, "tableau parallèle de métadonnées attendu")
-                            })?;
+                            let tags = meta
+                                .as_array()
+                                .ok_or_else(|| kind(&entry, "parallel metadata array expected"))?;
                             let data = obj
                                 .get(child.name())
                                 .or_else(|| {
                                     obj.get(&format!("{}:{}", child.module(), child.name()))
                                 })
                                 .and_then(JsonValue::as_array)
-                                .ok_or_else(|| kind(&entry, "tableau de valeurs attendu"))?;
+                                .ok_or_else(|| kind(&entry, "value array expected"))?;
                             if tags.len() != data.len() {
                                 return Err(kind(
                                     &entry,
-                                    "longueurs des tableaux de métadonnées et de valeurs différentes",
+                                    "metadata and value arrays have different lengths",
                                 ));
                             }
                             for tag in tags {
@@ -2524,7 +2515,7 @@ fn decode_node(
                                 if !tag.is_object() {
                                     return Err(kind(
                                         &entry,
-                                        "élément de métadonnées ni null ni objet",
+                                        "metadata element neither null nor object",
                                     ));
                                 }
                                 let mut ignored_metadata = Vec::new();
@@ -2543,7 +2534,7 @@ fn decode_node(
                             }
                             entry_list_marks.push((child.id(), tags.clone()));
                         }
-                        _ => return Err(kind(&entry, "métadonnée sur un genre incompatible")),
+                        _ => return Err(kind(&entry, "metadata on an incompatible kind")),
                     }
                 }
                 for (k, x) in obj {
@@ -2671,7 +2662,7 @@ fn decode_node(
         }
         NodeKind::LeavesList => {
             let Some(arr) = v.as_array() else {
-                return Err(kind(&cur_path, "tableau attendu"));
+                return Err(kind(&cur_path, "array expected"));
             };
             for x in arr {
                 let val = scalar(a.schema(), n, x, &cur_path)?;
@@ -2698,12 +2689,12 @@ fn decode_node(
                         .as_ref()
                         .is_none_or(|t| t.kind() != TypeKind::Bits))
             {
-                return Err(kind(&cur_path, "une valeur JSON scalaire est attendue"));
+                return Err(kind(&cur_path, "a scalar JSON value is expected"));
             }
             let val = scalar(a.schema(), n, v, &cur_path)?;
             a.define_leaf(&cur_path, val)?
         }
-        _ => return Err(kind(&cur_path, "genre YANG non pris en charge")),
+        _ => return Err(kind(&cur_path, "YANG kind not supported")),
     }
     Ok(())
 }
@@ -2715,7 +2706,7 @@ fn kind(c: &DataPath, r: &str) -> DataError {
 }
 fn metadata_flag(v: &JsonValue, path: &DataPath, attribute: &str) -> Result<bool, DataError> {
     let Some(meta) = v.as_object() else {
-        return Err(kind(path, "objet de métadonnées attendu"));
+        return Err(kind(path, "metadata object expected"));
     };
     let Some(flag) = meta.get("ietf-netconf-with-defaults:default") else {
         return Err(DataError::UnknownAttribute {
@@ -2729,7 +2720,7 @@ fn metadata_flag_value(flag: &JsonValue, path: &DataPath) -> Result<bool, DataEr
     flag.as_bool().ok_or_else(|| DataError::InvalidValue {
         path: path.clone(),
         value: value_short(flag),
-        reason: "default doit être un booléen JSON".to_owned(),
+        reason: "default must be a JSON boolean".to_owned(),
         label_app: None,
     })
 }
@@ -2748,7 +2739,7 @@ fn verify_default_value(
         Err(DataError::InvalidValue {
             path: path.clone(),
             value: value.canonical_form(),
-            reason: "la valeur marquée n'est pas un défaut effectif".to_owned(),
+            reason: "the marked value is not an effective default".to_owned(),
             label_app: None,
         })
     }
@@ -2839,7 +2830,7 @@ fn scalar(
             return Err(DataError::InvalidValue {
                 path: c.clone(),
                 value: value_short(v),
-                reason: "forme JSON incompatible avec le type YANG".to_owned(),
+                reason: "JSON form incompatible with the YANG type".to_owned(),
                 label_app: None,
             });
         }
@@ -2881,7 +2872,7 @@ fn scalar_union(
             return Err(DataError::InvalidValue {
                 path: c.clone(),
                 value: value_short(v),
-                reason: "forme JSON incompatible avec l'union".to_owned(),
+                reason: "JSON form incompatible with the union".to_owned(),
                 label_app: None,
             });
         }
@@ -2954,7 +2945,7 @@ fn scalar_union(
     Err(DataError::InvalidValue {
         path: c.clone(),
         value: value_short(v),
-        reason: "aucun membre de l'union ne valide cette forme JSON".to_owned(),
+        reason: "no member of the union accepts this JSON form".to_owned(),
         label_app: None,
     })
 }
@@ -3239,11 +3230,11 @@ mod tests {
         }"#;
         let builder = ContextBuilder::new()
             .add_module_text(yang, FormatSource::Yang)
-            .unwrap_or_else(|e| panic!("modèle de test invalide: {e}"));
+            .unwrap_or_else(|e| panic!("invalid test model: {e}"));
         Arc::new(
             builder
                 .compile()
-                .unwrap_or_else(|e| panic!("compilation de test invalide: {e}")),
+                .unwrap_or_else(|e| panic!("invalid test compilation: {e}")),
         )
     }
 
@@ -3294,7 +3285,7 @@ mod tests {
             Err(super::ParseJsonError::Duplicate(_, _))
         ));
         let controls = JsonParser::parse(br#""\"\\\/\b\f\n\r\t\u0061""#, 256)
-            .expect("échappements JSON simples et Unicode BMP");
+            .expect("simple JSON escapes and BMP Unicode");
         assert_eq!(
             controls,
             JsonValue::String("\"\\/\u{8}\u{c}\n\r\ta".to_owned())
@@ -3311,7 +3302,7 @@ mod tests {
         // exigence: BRIEF-TEST-1
         let value = JsonParser::parse(br#"{"z":18446744073709551615,"a":1.2300}"#, 256)
             .unwrap_or(JsonValue::Null);
-        let object = value.as_object().expect("objet produit par l'analyseur");
+        let object = value.as_object().expect("object produced by the parser");
         assert_eq!(
             object
                 .iter()
@@ -3440,21 +3431,21 @@ mod tests {
             &JsonDecodingContext::Data,
             &options,
         )
-        .unwrap_or_else(|e| panic!("document d'ordre invalide: {e}"));
+        .unwrap_or_else(|e| panic!("invalid order document: {e}"));
         assert_eq!(
             ignored.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
             vec!["inconnu-z", "", "@echappe", "inconnu-a"]
         );
 
-        let path = DataPath::parse("/ordre:op")
-            .unwrap_or_else(|e| panic!("chemin d'opération invalide: {e}"));
+        let path =
+            DataPath::parse("/ordre:op").unwrap_or_else(|e| panic!("invalid operation path: {e}"));
         let operation = decoder_operation_json(
             &schema,
             br#"{"ordre:input":{"inconnu":"x","first":"a","deep":{"inner":{"value":"d"}},"second":"b"}}"#,
             &JsonDecodingContext::OperationEntry(path),
             &options,
         )
-        .unwrap_or_else(|e| panic!("entrée d'opération invalide: {e}"));
+        .unwrap_or_else(|e| panic!("invalid operation input: {e}"));
         let names = operation
             .nodes
             .iter()
@@ -3474,7 +3465,7 @@ mod tests {
                 ..super::JsonEncodingOptions::default()
             },
         )
-        .unwrap_or_else(|e| panic!("encodage d'opération invalide: {e}"));
+        .unwrap_or_else(|e| panic!("invalid operation encoding: {e}"));
         assert_eq!(
             encoded,
             "{\n  \"ordre:input\": {\n    \"first\": \"a\",\n    \"deep\": {\n      \"inner\": {\n        \"value\": \"d\"\n      }\n    },\n    \"second\": \"b\"\n  }\n}"
@@ -3528,7 +3519,7 @@ mod tests {
                 Err(DataError::DuplicatedItem { .. })
             ));
         }
-        let path = DataPath::parse("/ordre:op").expect("chemin d'opération valide");
+        let path = DataPath::parse("/ordre:op").expect("valid operation path");
         for json in [
             br#"{"ordre:input":{"deep":{"inner":{"value":"a","ordre:value":"b"}}}}"#.as_slice(),
             br#"{"ordre:input":{"deep":{"inner":{"entry":[{"id":"a","descr":"x","ordre:descr":"y"}]}}}}"#,
@@ -3544,13 +3535,13 @@ mod tests {
     #[test]
     fn operations_group_recursively_and_indent_arrays() {
         let schema = schema_order();
-        let path = DataPath::parse("/ordre:op").expect("chemin d'opération valide");
+        let path = DataPath::parse("/ordre:op").expect("valid operation path");
         let tree = decoder_operation_json(
             &schema,
             br#"{"ordre:input":{"deep":{"inner":{"entry":[{"id":"a","descr":"A"},{"id":"b","descr":"B"}]}}}}"#,
             &JsonDecodingContext::OperationEntry(path),
             &JsonDecodingOptions::default(),
-        ).expect("tableau de liste imbriquée valide");
+        ).expect("valid nested list array");
         let text = encoder_operation_json(
             &tree,
             &JsonEncodingOptions {
@@ -3558,7 +3549,7 @@ mod tests {
                 ..JsonEncodingOptions::default()
             },
         )
-        .expect("encodage d'opération");
+        .expect("operation encoding");
         assert!(text.contains("\"entry\": [\n"));
         assert_eq!(text.matches("\"id\":").count(), 2);
         let reparsed = decoder_operation_json(
@@ -3567,15 +3558,15 @@ mod tests {
             &JsonDecodingContext::OperationEntry(tree.operation.clone()),
             &JsonDecodingOptions::default(),
         )
-        .expect("sortie réanalysable");
+        .expect("re-parsable output");
         assert_eq!(reparsed.nodes, tree.nodes);
     }
 
     #[test]
     fn operation_errors_and_options_ignore_cover_invalid_forms() {
         let schema = schema_order();
-        let op = DataPath::parse("/ordre:op").expect("chemin rpc");
-        let root = DataPath::parse("/ordre:root").expect("chemin conteneur");
+        let op = DataPath::parse("/ordre:op").expect("rpc path");
+        let root = DataPath::parse("/ordre:root").expect("container path");
         let opts = JsonDecodingOptions::default();
         for (body, context) in [
             (
@@ -3659,7 +3650,7 @@ mod tests {
             )
             .is_err()
         );
-        let output = DataPath::parse("/ordre:op").expect("chemin rpc sortie");
+        let output = DataPath::parse("/ordre:op").expect("rpc output path");
         assert!(
             decoder_operation_json(
                 &schema,
@@ -3683,8 +3674,8 @@ mod tests {
             &JsonDecodingContext::Data,
             &JsonDecodingOptions::default(),
         )
-        .expect("arbre racine");
-        let missing = DataPath::parse("/ordre:unknown").expect("chemin absent");
+        .expect("root tree");
+        let missing = DataPath::parse("/ordre:unknown").expect("missing path");
         assert!(encode_json_target(&tree, &missing, &JsonEncodingOptions::default()).is_err());
         let reduced = encoder_json(
             &tree,
@@ -3712,7 +3703,7 @@ mod tests {
             &JsonDecodingContext::Data,
             &options,
         )
-        .expect("membres inconnus ignorés");
+        .expect("unknown members ignored");
         assert_eq!(ignored.len(), 4);
         assert_eq!(
             ignored.iter().map(|x| x.is_attribute).collect::<Vec<_>>(),
@@ -3756,7 +3747,7 @@ mod tests {
         };
         let input = br#"{"@ordre:defaulted":{"ietf-netconf-with-defaults:default":true},"ordre:defaulted":"x","@ordre:root-tags":[null],"ordre:root-tags":["tag"],"ordre:root":{"items":[{"k":1,"@ll":[null,{"ietf-netconf-with-defaults:default":true}],"ll":["a","b"]}]}}"#;
         let (tree, _) = decode_json_detailed(&schema, input, &JsonDecodingContext::Data, &options)
-            .expect("métadonnées RFC 7952");
+            .expect("RFC 7952 metadata");
         let output = encoder_json(
             &tree,
             &JsonEncodingOptions {
@@ -3799,7 +3790,7 @@ mod tests {
     #[test]
     fn path_canonizes_keys_and_rejects_missing_key() {
         let schema = schema_order();
-        let path = DataPath::parse("/ordre:root/items[k='01']").expect("chemin numérique");
+        let path = DataPath::parse("/ordre:root/items[k='01']").expect("numeric path");
         let body = br#"{"ordre:items":[{"k":1,"descr":"x"}]}"#;
         let canonical_result = decode_json_detailed(
             &schema,
@@ -3824,7 +3815,7 @@ mod tests {
     fn contexts_resource_child_and_predicate_leaf_list() {
         let schema = schema_order();
         let options = JsonDecodingOptions::default();
-        let root = DataPath::parse("/ordre:root").expect("chemin racine");
+        let root = DataPath::parse("/ordre:root").expect("root path");
         let full = br#"{"ordre:root":{"ok":2}}"#;
         assert!(
             decode_json_detailed(
@@ -3856,7 +3847,7 @@ mod tests {
             .is_ok()
         );
 
-        let target = DataPath::parse("/ordre:root-tags[.='tag']").expect("cible leaf-list");
+        let target = DataPath::parse("/ordre:root-tags[.='tag']").expect("leaf-list target");
         assert!(
             decode_json_detailed(
                 &schema,
@@ -3916,15 +3907,15 @@ mod tests {
             &JsonDecodingContext::Data,
             &JsonDecodingOptions::default(),
         )
-        .expect_err("objet racine exigé");
-        let path = DataPath::parse("/ordre:op").expect("chemin d'opération");
+        .expect_err("root object required");
+        let path = DataPath::parse("/ordre:op").expect("operation path");
         let op_error = decoder_operation_json(
             &schema,
             bytes,
             &JsonDecodingContext::OperationEntry(path),
             &JsonDecodingOptions::default(),
         )
-        .expect_err("objet racine exigé");
+        .expect_err("root object required");
         assert_eq!(data_error, op_error);
         assert!(matches!(
             data_error,
@@ -3954,7 +3945,7 @@ mod tests {
                 huge,
                 "{separator}{{\"name\":\"edge-router-{index:06}\",\"management\":\"2001:db8::{index:x}\",\"description\":\"uplink-port-{index:06}-site-paris\"}}"
             )
-            .expect("écriture dans la chaîne de test");
+            .expect("write into the test string");
             if huge.len().saturating_add(2) > limit_bytes {
                 huge.truncate(before_entry);
                 break;
@@ -3965,7 +3956,7 @@ mod tests {
         assert_eq!(huge.len(), limit_bytes);
         let start = std::time::Instant::now();
         let outcome = parse_json(&huge, &JsonDecodingOptions::default());
-        println!("analyse JSON réaliste de 16 Mio: {:?}", start.elapsed());
+        println!("realistic 16 MiB JSON parse: {:?}", start.elapsed());
         assert!(outcome.is_ok());
         let too_many_values = format!("[{}0]", "0,".repeat(1_000_000));
         assert!(matches!(
@@ -3982,11 +3973,11 @@ mod tests {
             &JsonDecodingContext::Data,
             &JsonDecodingOptions::default(),
         )
-        .expect_err("type invalide");
+        .expect_err("invalid type");
         if let DataError::InvalidValue { value, .. } = error {
             assert!(value.chars().count() <= 101);
         } else {
-            panic!("erreur de valeur attendue: {error}");
+            panic!("value error expected: {error}");
         }
         let array_leaf = br#"{"ordre:root":{"ok":[]}}"#;
         assert!(matches!(
@@ -4009,16 +4000,16 @@ mod tests {
             &JsonDecodingContext::Data,
             &JsonDecodingOptions::default(),
         )
-        .expect("conteneur vide")
+        .expect("empty container")
         .0;
-        let path = DataPath::parse("/ordre:defaulted").expect("chemin cible");
+        let path = DataPath::parse("/ordre:defaulted").expect("target path");
         let options = JsonEncodingOptions {
             defaults_mode: DefaultMode::ReportAll,
             indentation: Some(2),
             ..JsonEncodingOptions::default()
         };
         let rendered =
-            encode_json_target(&empty, &path, &options).expect("cible avec valeur par défaut");
+            encode_json_target(&empty, &path, &options).expect("target with default value");
         assert!(rendered.starts_with("{\n  \"ordre:defaulted\": \"x\"\n}"));
         let ignore = JsonDecodingOptions {
             unknown_fields: Unknowns::Ignore,
@@ -4031,7 +4022,7 @@ mod tests {
             &JsonDecodingContext::Data,
             &ignore,
         )
-        .expect("métadonnée inconnue ignorée");
+        .expect("unknown metadata ignored");
         assert_eq!(ignored.len(), 1);
         assert!(ignored[0].is_attribute);
     }
@@ -4043,8 +4034,8 @@ mod tests {
         let bool_json = br#"{"ordre:root":{"choice":true}}"#;
         let (tree, _) =
             decode_json_detailed(&schema, bool_json, &JsonDecodingContext::Data, &options)
-                .expect("booléen d'union");
-        let bool_path = DataPath::parse("/ordre:root/choice").expect("chemin choice");
+                .expect("union boolean");
+        let bool_path = DataPath::parse("/ordre:root/choice").expect("choice path");
         assert_eq!(
             tree.obtain(&bool_path).and_then(|v| v.value()).cloned(),
             Some(crate::value::DataValue::Boolean(true))
@@ -4053,13 +4044,13 @@ mod tests {
         let string_json = br#"{"ordre:root":{"choice":"abc"}}"#;
         let (tree, _) =
             decode_json_detailed(&schema, string_json, &JsonDecodingContext::Data, &options)
-                .expect("membre string valide");
+                .expect("valid string member");
         assert_eq!(
             tree.obtain(&bool_path).and_then(|v| v.value()).cloned(),
             Some(crate::value::DataValue::Chain("abc".to_owned()))
         );
         let numeric_union_path =
-            DataPath::parse("/ordre:root/numeric-choice").expect("chemin numeric-choice");
+            DataPath::parse("/ordre:root/numeric-choice").expect("numeric-choice path");
         for (document, expected) in [
             (
                 br#"{"ordre:root":{"numeric-choice":42}}"#.as_slice(),
@@ -4072,7 +4063,7 @@ mod tests {
         ] {
             let (tree, _) =
                 decode_json_detailed(&schema, document, &JsonDecodingContext::Data, &options)
-                    .expect("forme JSON choisit le membre correspondant de l'union");
+                    .expect("JSON form selects the matching member of the union");
             assert_eq!(
                 tree.obtain(&numeric_union_path)
                     .and_then(|node| node.value())
@@ -4088,7 +4079,7 @@ mod tests {
 
         let decimal = br#"{"ordre:root":{"decimal-choice":"1.25"}}"#;
         let (_, _) = decode_json_detailed(&schema, decimal, &JsonDecodingContext::Data, &options)
-            .expect("decimal64 en chaîne");
+            .expect("decimal64 as string");
         let numeric_decimal = br#"{"ordre:root":{"decimal-choice":1.25}}"#;
         assert!(matches!(
             decode_json_detailed(
@@ -4104,7 +4095,7 @@ mod tests {
     #[test]
     fn json_operations_truncated_are_syntax_errors() {
         let schema = schema_order();
-        let operation = DataPath::parse("/ordre:op").expect("chemin de RPC valide");
+        let operation = DataPath::parse("/ordre:op").expect("valid RPC path");
         for body in [
             b"[".as_slice(),
             b"{".as_slice(),
@@ -4126,7 +4117,7 @@ mod tests {
     #[test]
     fn operation_json_beyond_size_limit_refused() {
         let schema = schema_order();
-        let operation = DataPath::parse("/ordre:op").expect("chemin de RPC valide");
+        let operation = DataPath::parse("/ordre:op").expect("valid RPC path");
         let options = JsonDecodingOptions {
             max_size: 2,
             ..JsonDecodingOptions::default()

@@ -77,7 +77,7 @@ fn validate_non_config(view: NodeView<'_>, errors: &mut Vec<ValidationError>) {
             path: view.path(),
             kind: ValidationKind::NodeNotConfig,
             message: format!(
-                "le nœud '{}' est config false et interdit en portée Config",
+                "node '{}' is config false and forbidden in Config scope",
                 view.name()
             ),
         });
@@ -133,7 +133,7 @@ fn verify_node_mandatory(
                                 name: schema_node.name().to_owned(),
                             },
                             message: format!(
-                                "feuille obligatoire '{}' manquante sous {}",
+                                "mandatory leaf '{}' missing under {}",
                                 schema_node.name(),
                                 parent_data_path
                             ),
@@ -160,7 +160,7 @@ fn verify_node_mandatory(
                                 name: schema_node.name().to_owned(),
                             },
                             message: format!(
-                                "choix obligatoire '{}' sans cas sous {}",
+                                "mandatory choice '{}' without case under {}",
                                 schema_node.name(),
                                 parent_data_path
                             ),
@@ -365,12 +365,12 @@ fn data_error_to_validation_error(
                 value,
                 reason: reason.clone(),
             },
-            message: format!("valeur invalide pour {node_path} : {reason}"),
+            message: format!("invalid value for {node_path}: {reason}"),
         },
         DataError::UnknownPath { path } => ValidationError {
             path,
             kind: ValidationKind::NodeUnknown,
-            message: format!("le nœud '{node_path}' n'existe pas dans le nouveau schéma"),
+            message: format!("node '{node_path}' does not exist in the new schema"),
         },
         DataError::MissingKeys { path, keys } => {
             let first_key = keys.first().cloned().unwrap_or_default();
@@ -378,13 +378,13 @@ fn data_error_to_validation_error(
             ValidationError {
                 path,
                 kind: ValidationKind::MissingKey { name: first_key },
-                message: format!("clé(s) manquante(s) [{keys_str}] pour {node_path}"),
+                message: format!("missing key(s) [{keys_str}] for {node_path}"),
             }
         }
         DataError::NodeNotConfig { path } => ValidationError {
             path,
             kind: ValidationKind::NodeNotConfig,
-            message: format!("le nœud '{node_path}' est non-config"),
+            message: format!("node '{node_path}' is config false"),
         },
         other => {
             let cur_path = other.path().cloned().unwrap_or_else(|| node_path.clone());
@@ -396,7 +396,7 @@ fn data_error_to_validation_error(
             ValidationError {
                 path: cur_path,
                 kind,
-                message: format!("erreur lors de la reconstruction de {node_path} : {msg}"),
+                message: format!("error while rebuilding {node_path}: {msg}"),
             }
         }
     }
@@ -421,7 +421,7 @@ fn data_error_to_validation_error(
 /// use nos_data::validation::revalidate_in;
 /// # fn example(a: &nos_data::tree::DataTree, target: &std::sync::Arc<nos_yang::context::YangContext>) {
 /// match revalidate_in(a, target) {
-///     Ok(new) => println!("{} nœuds", new.size()),
+///     Ok(new) => println!("{} nodes", new.size()),
 ///     Err(report) => println!("{report}"),
 /// }
 /// # }
@@ -486,7 +486,7 @@ pub fn revalidate_in(
                 errors.push(ValidationError {
                     path: path.clone(),
                     kind: ValidationKind::NodeUnknown,
-                    message: format!("le nœud '{path}' n'existe pas dans le nouveau schéma"),
+                    message: format!("node '{path}' does not exist in the new schema"),
                 });
                 unknown_paths.insert(path.clone());
                 continue;
@@ -499,7 +499,7 @@ pub fn revalidate_in(
                 path: path.clone(),
                 kind: ValidationKind::NodeNotConfig,
                 message: format!(
-                    "le nœud '{path}' est devenu config false et est interdit en portée Config"
+                    "node '{path}' became config false and is forbidden in Config scope"
                 ),
             });
             non_config_paths.insert(path.clone());
@@ -528,7 +528,7 @@ pub fn revalidate_in(
                             name: cle_cible.name().to_owned(),
                         },
                         message: format!(
-                            "la clé '{}' est manquante pour l'entrée {}",
+                            "the key '{}' is missing for the entry {}",
                             cle_cible.name(),
                             path
                         ),
@@ -551,7 +551,7 @@ pub fn revalidate_in(
                         value: txt.clone(),
                         reason: reason.clone(),
                     },
-                    message: format!("la valeur '{txt}' n'est pas valide pour {path} : {reason}"),
+                    message: format!("the value '{txt}' is not valid for {path}: {reason}"),
                 });
             }
         }
@@ -704,7 +704,7 @@ fn expression_error(path: DataPath, reason: String) -> ValidationError {
         kind: ValidationKind::InvalidExpression {
             reason: reason.clone(),
         },
-        message: format!("expression du modèle invalide : {reason}"),
+        message: format!("invalid model expression: {reason}"),
     }
 }
 
@@ -774,7 +774,7 @@ fn evaluate_whens(
     for path in &cyclic {
         errors.push(expression_error(
             path.clone(),
-            "dépendance circulaire entre expressions when".to_owned(),
+            "circular dependency between when expressions".to_owned(),
         ));
         results.insert(path.clone(), true);
     }
@@ -832,7 +832,7 @@ fn evaluate_whens(
             for (path, _) in next_items.drain(..) {
                 errors.push(expression_error(
                     path.clone(),
-                    "dépendance circulaire entre expressions when".to_owned(),
+                    "circular dependency between when expressions".to_owned(),
                 ));
                 results.insert(path, true);
             }
@@ -876,7 +876,7 @@ fn verify_leafref(
     let Some(text) = ty.leafref_path() else {
         errors.push(expression_error(
             path.clone(),
-            "path leafref absent du schéma compilé".to_owned(),
+            "leafref path missing from the compiled schema".to_owned(),
         ));
         return;
     };
@@ -904,7 +904,7 @@ fn verify_leafref(
                         value: canonical_form.clone(),
                     },
                     message: format!(
-                        "la valeur leafref '{canonical_form}' de {path} ne désigne aucune instance"
+                        "the leafref value '{canonical_form}' of {path} designates no instance"
                     ),
                 });
             }
@@ -990,7 +990,7 @@ fn verify_unique(
             for (_, (first_one, duplicates)) in groups {
                 for (path, leaves) in duplicates.into_iter().skip(1) {
                     let names = clause.join(", ");
-                    errors.push(ValidationError { path: path.clone(), kind: ValidationKind::NonUniqueValue { other_entry: first_one.clone(), leaves: leaves.clone() }, message: format!("unicité violée : les entrées {first_one} et {path} ont les mêmes valeurs pour {names}") });
+                    errors.push(ValidationError { path: path.clone(), kind: ValidationKind::NonUniqueValue { other_entry: first_one.clone(), leaves: leaves.clone() }, message: format!("uniqueness violated: entries {first_one} and {path} have the same values for {names}") });
                 }
             }
         }
@@ -1094,7 +1094,7 @@ fn verify_recursive_bound(
                         found: n,
                     },
                     message: format!(
-                        "la liste '{}' sous {} contient {n} élément(s), minimum {}",
+                        "the list '{}' under {} contains {n} element(s), minimum {}",
                         schema.name(),
                         parent,
                         schema.min_elements()
@@ -1112,7 +1112,7 @@ fn verify_recursive_bound(
                         found: n,
                     },
                     message: format!(
-                        "la liste '{}' sous {} contient {n} élément(s), maximum {max}",
+                        "the list '{}' under {} contains {n} element(s), maximum {max}",
                         schema.name(),
                         parent
                     ),
@@ -1220,7 +1220,7 @@ pub fn validate_complete(
                         expression: when.constraint.text.clone(),
                     },
                     message: format!(
-                        "le nœud {path} est présent alors que when '{}' est faux",
+                        "node {path} is present although when '{}' is false",
                         when.constraint.text
                     ),
                 });
@@ -1283,8 +1283,8 @@ pub fn validate_complete(
 /// `tree` is the **final** tree (after the diff). **Precondition**: the tree before the
 /// diff was valid in the sense of [`validate_complete`] with the same options (not verified;
 /// if it is false, old violations are not reported). **Guarantee** (invariant
-/// V6): under the precondition, the result is identical to that of `valider_complet(arbre,
-/// options)` : même `Ok`, or the same report.
+/// V6): under the precondition, the result is identical to that of `validate_complete(tree,
+/// options)`: same `Ok`, or the same report.
 ///
 /// What is revalidated: the paths of `Difference::touched_paths`, their ancestors, the sibling nodes
 /// that share a list or a `choice` with a touched path (`unique`,
@@ -1319,7 +1319,7 @@ pub fn validate_modifications(
                     expected: tree.fingerprint_schema(),
                     found: difference.fingerprint_schema(),
                 },
-                message: "la différence et l'arbre utilisent des schémas différents".to_owned(),
+                message: "the difference and the tree use different schemas".to_owned(),
             }],
         });
     }
@@ -1434,7 +1434,7 @@ pub fn apply_deletions(
     Err(ValidationReport {
         errors: vec![expression_error(
             DataPath::root(),
-            "la suppression des nœuds conditionnels n'atteint pas de point fixe".to_owned(),
+            "removal of conditional nodes does not reach a fixed point".to_owned(),
         )],
     })
 }
@@ -1477,7 +1477,7 @@ mod tests {
         let ctx = ctx_test();
         let a = DataTree::new(ctx);
         let res = validate(&a, &OptionsValidation::default());
-        assert!(res.is_err(), "arbre vide doit avoir des erreurs");
+        assert!(res.is_err(), "empty tree must have errors");
         let r = match res {
             Err(rep) => rep,
             Ok(_) => unreachable!(),
@@ -1496,7 +1496,7 @@ mod tests {
         let mut a = DataTree::new(ctx);
         a.define_text(
             &DataPath::parse("/test-val:config-root/nom").unwrap(),
-            "serveur",
+            "server",
         )
         .unwrap();
         a.define_text(
@@ -1536,10 +1536,10 @@ mod tests {
         let a = DataTree::new(ctx);
         if let Err(rep) = validate(&a, &OptionsValidation::default()) {
             for w in rep.errors.windows(2) {
-                assert!(w[0] < w[1], "le rapport doit être strictement trié");
+                assert!(w[0] < w[1], "the report must be strictly sorted");
             }
         } else {
-            panic!("devrait échouer");
+            panic!("should have failed");
         }
     }
 
@@ -1559,7 +1559,7 @@ mod tests {
         let res = revalidate_in(&a, &ctx);
         assert!(
             res.is_err(),
-            "revalider_dans doit valider en portée Config même si les empreintes sont identiques"
+            "revalidate_in must validate in Config scope even if the fingerprints are identical"
         );
     }
 
@@ -1617,8 +1617,8 @@ mod tests {
         "#;
         let b = ContextBuilder::new()
             .add_module_text(YANG, FormatSource::Yang)
-            .expect("module état");
-        let ctx = Arc::new(b.compile().expect("compilation état"));
+            .expect("state module");
+        let ctx = Arc::new(b.compile().expect("state compilation"));
         let tree = DataTree::new(ctx);
         let outcome = validate(&tree, &OptionsValidation { scope: Scope::All });
         assert!(outcome.is_err());
@@ -1684,7 +1684,7 @@ mod tests {
         .unwrap();
         let report = match revalidate_in(&tree, &target) {
             Err(r) => r,
-            Ok(_) => panic!("la revalidation doit échouer"),
+            Ok(_) => panic!("revalidation must fail"),
         };
         assert_eq!(report.errors.len(), 2);
         assert!(
@@ -1787,7 +1787,7 @@ mod tests {
                 .add_module_text(SOURCE, FormatSource::Yang)
                 .expect("module de mesure")
                 .compile()
-                .expect("compilation du modèle de mesure"),
+                .expect("measure model compilation"),
         );
         let mut prior = DataTree::new(context);
         for id in 0..50_000 {
@@ -1802,11 +1802,11 @@ mod tests {
         assert_eq!(prior.size(), 150_001);
         let mut after = prior.clone();
         let touch = DataPath::parse("/test-mesure-validation:config/item[id='0']/valeur")
-            .expect("chemin modifié");
+            .expect("modified path");
         after
             .define_text(&touch, "modifiee")
             .expect("modification de mesure");
-        let difference = crate::diff::diff(&prior, &after).expect("différence de mesure");
+        let difference = crate::diff::diff(&prior, &after).expect("measure difference");
         let options = OptionsValidationComplete::default();
 
         let start = std::time::Instant::now();
@@ -1818,7 +1818,7 @@ mod tests {
 
         assert_eq!(complete_result, partial_result);
         println!(
-            "validation 50 000 entrées : complète={duration_complete:?}, partielle={partial_duration:?}, rapport={:.2}x",
+            "validation 50,000 entries: complete={duration_complete:?}, partial={partial_duration:?}, ratio={:.2}x",
             duration_complete.as_secs_f64() / partial_duration.as_secs_f64()
         );
     }

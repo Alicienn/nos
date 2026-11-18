@@ -16,8 +16,8 @@ mod tests {
     fn ids(count: usize) -> Vec<DeviceId> {
         (0..count)
             .map(|i| {
-                DeviceId::new(&format!("noeud-{i:05}"))
-                    .unwrap_or_else(|e| panic!("identifiant de test invalide: {e}"))
+                DeviceId::new(&format!("node-{i:05}"))
+                    .unwrap_or_else(|e| panic!("invalid test identifier: {e}"))
             })
             .collect()
     }
@@ -25,7 +25,7 @@ mod tests {
     // exigence: BRIEF-PRUD-1
     fn plan(strategy: WavesStrategy, count: usize) -> nos_txn::waves::WavePlan {
         WaveDeployment::build(strategy, ids(count))
-            .unwrap_or_else(|e| panic!("découpage de test refusé: {e}"))
+            .unwrap_or_else(|e| panic!("test split refused: {e}"))
     }
 
     // exigence: BRIEF-PRUD-1, BRIEF-SIG-1
@@ -69,7 +69,7 @@ mod tests {
             vec![target[1].clone()],
         ];
         let explicit = WaveDeployment::build(WavesStrategy::Groups(groups.clone()), target)
-            .unwrap_or_else(|e| panic!("groupes explicites refusés: {e}"));
+            .unwrap_or_else(|e| panic!("explicit groups refused: {e}"));
         assert_eq!(
             explicit
                 .waves
@@ -168,14 +168,14 @@ mod tests {
     fn test_waves_error_typed_probe_failure() {
         // The contract converts any transport/protocol/probe error and any timeout into a negative
         // health. ResultatSante exposes this decision as a non-healthy result.
-        let errors = ["transport", "protocole", "sonde", "timeout"];
+        let errors = ["transport", "protocol", "probe", "timeout"];
         for error in errors {
             let outcome = nos_txn::waves::HealthResult {
                 healthy: false,
                 probe: "controle-test".to_owned(),
                 detail: error.to_owned(),
             };
-            assert!(!outcome.healthy, "{error} ne doit pas compter comme sain");
+            assert!(!outcome.healthy, "{error} must not count as healthy");
         }
         assert!(WaveOptions::default().verify(1).is_ok());
     }
@@ -183,7 +183,7 @@ mod tests {
     // exigence: BRIEF-TEST-3, BRIEF-TEST-4
     #[test]
     fn test_waves_types_controls_health() {
-        let checks = ["connectivite", "sessions-bgp", "sonde-personnalisee"];
+        let checks = ["connectivity", "sessions-bgp", "custom-probe"];
         assert_eq!(checks.len(), 3);
         assert!(checks.iter().all(|name| !name.is_empty()));
         assert!(WaveOptions::default().verify(1).is_ok());
@@ -243,10 +243,10 @@ mod tests {
             format!(
                 "{:?}",
                 DeploymentState::Failed {
-                    reason: "détail".into()
+                    reason: "detail".into()
                 }
             )
-            .contains("EXPURGEE")
+            .contains("redacted")
         );
         assert!(WaveOptions::default().verify(1).is_ok());
     }
@@ -260,7 +260,7 @@ mod tests {
         fn prop_vagues_invariance_echec_global(count in 1usize..40, size in 1usize..10) {
             let p = WaveDeployment::build(WavesStrategy::FixedSize(size), ids(count));
             prop_assert!(p.is_ok());
-            let p = p.unwrap_or_else(|e| panic!("découpage valide refusé: {e}"));
+            let p = p.unwrap_or_else(|e| panic!("valid split refused: {e}"));
             let targets: BTreeSet<_> = p.waves.iter().flat_map(|v| v.devices.iter().cloned()).collect();
             prop_assert_eq!(targets.len(), count);
             prop_assert!(p.waves.windows(2).all(|w| w[0].number_value < w[1].number_value));
@@ -271,7 +271,7 @@ mod tests {
         fn prop_vagues_ordonnancement_sequentiel(count in 1usize..80, size in 1usize..12) {
             let p = WaveDeployment::build(WavesStrategy::FixedSize(size), ids(count));
             prop_assert!(p.is_ok());
-            let p = p.unwrap_or_else(|e| panic!("découpage valide refusé: {e}"));
+            let p = p.unwrap_or_else(|e| panic!("valid split refused: {e}"));
             prop_assert_eq!(p.waves.iter().map(|v| v.number_value).collect::<Vec<_>>(), (1..=p.waves.len()).collect::<Vec<_>>());
             prop_assert!(p.waves.iter().all(|v| !v.devices.is_empty()));
         }

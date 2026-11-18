@@ -1,5 +1,5 @@
 //! JSON-RPC API compatible with NSO (contract of WP402,
-//! J4): a single URL `/jsonrpc` (and `/jsonrpc/<n'importe what>`, not interpreted:
+//! J4): a single URL `/jsonrpc` (and `/jsonrpc/<anything>`, not interpreted:
 //! `NSO-NB-JSONRPC-01`), JSON-RPC 2.0, session cookie `sessionid` (`NSO-NB-JSONRPC-23`).
 //!
 //! # Session lifecycle
@@ -10,7 +10,7 @@
 //!    success: a session is opened in the `SessionRegistry` (unique number shared with NETCONF
 //!    and the CLI, at most `sessions_jsonrpc_max`) and a random 256-bit token (32 bytes, encoded
 //!    in hexadecimal) is returned in `Set-Cookie: sessionid=<token>; HttpOnly; Secure;
-//!    SameSite=Strict; Path=/`. Denial : error d'application `rpc.method.failed`. Every request must
+//!    SameSite=Strict; Path=/`. Denial: application error `rpc.method.failed`. Every request must
 //!    carry `Content-Type: application/json` (otherwise `415`): a form from another site therefore
 //!    cannot trigger a call.
 //! 3. **Requests**: each request (or batch) carries the cookie; the session counts its requests (at most
@@ -259,7 +259,7 @@ impl RpcMethod {
     /// use nos_north::jsonrpc::RpcMethod;
     ///
     /// assert_eq!(RpcMethod::from_name("login"), Some(RpcMethod::Login));
-    /// assert_eq!(RpcMethod::from_name("inconnue"), None);
+    /// assert_eq!(RpcMethod::from_name("unknown"), None);
     /// ```
     pub fn from_name(name: &str) -> Option<RpcMethod> {
         RpcMethod::ALL_ITEMS
@@ -304,7 +304,7 @@ impl JsonRpcError {
         JsonRpcError {
             code: -32601,
             type_: String::new(),
-            message: format!("méthode inconnue : {name}"),
+            message: format!("unknown method: {name}"),
             data: serde_json::Value::Null,
         }
     }
@@ -314,7 +314,7 @@ impl JsonRpcError {
     /// ```
     /// use nos_north::jsonrpc::JsonRpcError;
     ///
-    /// let e = JsonRpcError::application("session.invalid_sessionid", "session inconnue");
+    /// let e = JsonRpcError::application("session.invalid_sessionid", "unknown session");
     /// assert_eq!(e.code, -32000);
     /// ```
     pub fn application(type_: &str, message: &str) -> JsonRpcError {
@@ -382,13 +382,13 @@ fn parse_requests_with_batch(body: &[u8]) -> Result<(Vec<ReadRequest>, bool), Js
     if body.len() > 16 * 1024 * 1024 {
         return Err(JsonRpcError::application(
             "rpc.request.too_big",
-            "le corps JSON-RPC dépasse la limite",
+            "the JSON-RPC body exceeds the limit",
         ));
     }
     let value: Value = serde_json::from_slice(body).map_err(|_| JsonRpcError {
         code: -32700,
         type_: "rpc.request.parse_error".into(),
-        message: "JSON mal formé".into(),
+        message: "malformed JSON".into(),
         data: Value::Null,
     })?;
     let batch = value.is_array();
@@ -397,13 +397,13 @@ fn parse_requests_with_batch(body: &[u8]) -> Result<(Vec<ReadRequest>, bool), Js
             return Err(standard_error(
                 -32600,
                 "rpc.request.invalid",
-                "un lot JSON-RPC ne peut pas être vide",
+                "a JSON-RPC batch cannot be empty",
             ));
         }
         Value::Array(v) if v.len() > 128 => {
             return Err(JsonRpcError::application(
                 "rpc.request.too_big",
-                "le lot JSON-RPC contient trop d'éléments",
+                "the JSON-RPC batch contains too many elements",
             ));
         }
         Value::Array(v) => v,
@@ -429,7 +429,7 @@ fn read_request(v: Value) -> ReadRequest {
             standard_error(
                 -32600,
                 "rpc.request.invalid",
-                "la requête doit être un objet",
+                "the request must be an object",
             ),
         ));
     };
@@ -444,14 +444,14 @@ fn read_request(v: Value) -> ReadRequest {
             standard_error(
                 -32600,
                 "rpc.request.invalid",
-                "version ou identifiant JSON-RPC invalide",
+                "invalid JSON-RPC version or identifier",
             ),
         ));
     }
     let Some(name) = o.get("method").and_then(Value::as_str) else {
         return Err((
             id,
-            standard_error(-32600, "rpc.request.invalid", "method doit être une chaîne"),
+            standard_error(-32600, "rpc.request.invalid", "method must be a string"),
         ));
     };
     let Some(method) = RpcMethod::from_name(if name == "get_trans_changes" {
@@ -476,7 +476,7 @@ fn read_request(v: Value) -> ReadRequest {
             standard_error(
                 -32602,
                 "rpc.method.invalid_params",
-                "params doit être un objet ou null",
+                "params must be an object or null",
             ),
         ));
     }
@@ -517,7 +517,7 @@ fn read_request(v: Value) -> ReadRequest {
             let mut e = standard_error(
                 -32602,
                 "rpc.method.unexpected_params",
-                "paramètre inattendu",
+                "unexpected parameter",
             );
             e.data = json!({"param":extra});
             return Err((id, e));
@@ -855,7 +855,7 @@ pub async fn process(
     }
     if request.body.len() > context.limits.message_max_size {
         return response(
-            json!({"jsonrpc":"2.0","id":null,"error":json_error(&JsonRpcError::application("rpc.request.too_big","corps trop volumineux"))}),
+            json!({"jsonrpc":"2.0","id":null,"error":json_error(&JsonRpcError::application("rpc.request.too_big","body too large"))}),
             headers,
             413,
         );
@@ -900,13 +900,16 @@ pub async fn process(
                         (
                             Err(app(
                                 "rpc.request.too_big",
-                                "la limite de réponse du lot est dépassée",
+                                "the batch response limit is exceeded",
                             )),
                             None,
                         )
                     } else {
                         (
-                            Err(app("rpc.method.failed", "un seul login est permis par lot")),
+                            Err(app(
+                                "rpc.method.failed",
+                                "only one login is allowed per batch",
+                            )),
                             None,
                         )
                     }
@@ -925,7 +928,7 @@ pub async fn process(
         };
         let advanced_before = advanced_before_item;
         let mut response = if too_huge {
-            json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "la limite de réponse du lot est dépassée"))})
+            json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "the batch response limit is exceeded"))})
         } else {
             match outcome {
                 Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
@@ -947,7 +950,7 @@ pub async fn process(
             // The response of this item is replaced by `too_big`: no request advances.
             advanced.truncate(advanced_before);
             let rejected_size = response_size;
-            response = json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "la limite de réponse du lot est dépassée"))});
+            response = json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "the batch response limit is exceeded"))});
             response_size = serde_json::to_vec(&response).map_or(usize::MAX, |bytes| bytes.len());
             response_sizes = response_sizes
                 .saturating_sub(separator)
@@ -970,7 +973,7 @@ pub async fn process(
     let mut body = if batch {
         Value::Array(responses)
     } else {
-        responses.into_iter().next().unwrap_or_else(|| json!({"jsonrpc":"2.0","id":null,"error":json_error(&standard_error(-32600,"rpc.request.invalid","requête vide"))}))
+        responses.into_iter().next().unwrap_or_else(|| json!({"jsonrpc":"2.0","id":null,"error":json_error(&standard_error(-32600,"rpc.request.invalid","empty request"))}))
     };
     let mut replaced_entry = false;
     if serde_json::to_vec(&body)
@@ -981,7 +984,7 @@ pub async fn process(
             body = json!([]);
         } else {
             let id = body.get("id").cloned().unwrap_or(Value::Null);
-            body = json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "la réponse dépasse la taille maximale"))});
+            body = json!({"jsonrpc":"2.0","id":id,"error":json_error(&app("rpc.request.too_big", "the response exceeds the maximum size"))});
             if serde_json::to_vec(&body)
                 .map_or(true, |bytes| bytes.len() > context.limits.max_response_size)
             {
@@ -1048,7 +1051,7 @@ async fn execute(
         let user = p.get("user").and_then(Value::as_str);
         let passwd = p.get("passwd").and_then(Value::as_str);
         let (Some(user), Some(passwd)) = (user, passwd) else {
-            return (Err(invalid_params("user et passwd sont requis")), None);
+            return (Err(invalid_params("user and passwd are required")), None);
         };
         let ident = c.authenticator.verify_password(
             user,
@@ -1058,7 +1061,7 @@ async fn execute(
         );
         let Ok(ident) = ident else {
             return (
-                Err(app("rpc.method.failed", "authentification refusée")),
+                Err(app("rpc.method.failed", "authentication refused")),
                 None,
             );
         };
@@ -1069,7 +1072,7 @@ async fn execute(
             .is_err()
         {
             return (
-                Err(app("rpc.method.failed", "source aléatoire indisponible")),
+                Err(app("rpc.method.failed", "random source unavailable")),
                 None,
             );
         }
@@ -1078,7 +1081,7 @@ async fn execute(
             use std::fmt::Write as _;
             if write!(&mut token, "{byte:02x}").is_err() {
                 return (
-                    Err(app("rpc.method.failed", "authentification refusée")),
+                    Err(app("rpc.method.failed", "authentication refused")),
                     None,
                 );
             }
@@ -1086,12 +1089,12 @@ async fn execute(
         let opening = c
             .sessions
             .open(&ident, timestamp())
-            .map_err(|_| app("session.overload", "limite de sessions atteinte"));
+            .map_err(|_| app("session.overload", "session limit reached"));
         let Ok(opened) = opening else {
             return (
                 Err(opening
                     .err()
-                    .unwrap_or_else(|| app("session.overload", "limite de sessions atteinte"))),
+                    .unwrap_or_else(|| app("session.overload", "session limit reached"))),
                 None,
             );
         };
@@ -1101,10 +1104,7 @@ async fn execute(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if s.len() >= c.limits.sessions_jsonrpc_max {
             c.sessions.close(opened.info.id);
-            return (
-                Err(app("session.overload", "limite de sessions atteinte")),
-                None,
-            );
+            return (Err(app("session.overload", "session limit reached")), None);
         }
         s.insert(
             token.clone(),
@@ -1130,7 +1130,7 @@ async fn execute(
         return (
             Err(app(
                 "session.invalid_sessionid",
-                "session inconnue ou expirée",
+                "unknown or expired session",
             )),
             None,
         );
@@ -1138,10 +1138,7 @@ async fn execute(
     let cookie = cookies.first().map(|v| (*v).to_owned());
     let Some(cookie) = cookie else {
         return (
-            Err(app(
-                "session.missing_sessionid",
-                "cookie sessionid manquant",
-            )),
+            Err(app("session.missing_sessionid", "sessionid cookie missing")),
             None,
         );
     };
@@ -1167,7 +1164,7 @@ async fn execute(
         return (
             Err(app(
                 "session.invalid_sessionid",
-                "session inconnue ou expirée",
+                "unknown or expired session",
             )),
             None,
         );
@@ -1175,12 +1172,12 @@ async fn execute(
     if expire {
         c.sessions.close(sid);
         if c.core.session_terminated(sid).await.is_err() {
-            tracing::warn!("échec de clôture de session JSON-RPC expirée");
+            tracing::warn!("failed to close expired JSON-RPC session");
         }
         return (
             Err(app(
                 "session.invalid_sessionid",
-                "session inconnue ou expirée",
+                "unknown or expired session",
             )),
             None,
         );
@@ -1201,10 +1198,7 @@ async fn execute(
         )
     {
         return (
-            Err(app(
-                "session.overload",
-                "limite de requêtes de session atteinte",
-            )),
+            Err(app("session.overload", "session request limit reached")),
             None,
         );
     }
@@ -1218,7 +1212,7 @@ async fn execute(
         return (
             Err(app(
                 "session.invalid_sessionid",
-                "session inconnue ou expirée",
+                "unknown or expired session",
             )),
             None,
         );
@@ -1271,7 +1265,7 @@ async fn execute(
                 .remove(&cookie);
             c.sessions.close(sid);
             if c.core.session_terminated(sid).await.is_err() {
-                tracing::warn!("échec de clôture de session JSON-RPC");
+                tracing::warn!("failed to close JSON-RPC session");
             }
             return (
                 Ok(json!({})),
@@ -1307,13 +1301,13 @@ async fn execute(
                     )
                     .is_ok();
             if other_targets && !authorized {
-                return (Err(app("rpc.method.access_denied", "accès refusé")), None);
+                return (Err(app("rpc.method.access_denied", "access denied")), None);
             }
             for id in ids {
                 if id != sid {
                     c.sessions.close(id);
                     if c.core.session_terminated(id).await.is_err() {
-                        tracing::warn!("échec de clôture de session JSON-RPC ciblée");
+                        tracing::warn!("failed to close the targeted JSON-RPC session");
                     }
                     let mut ss = state
                         .sessions
@@ -1328,16 +1322,10 @@ async fn execute(
             let db = match p.get("db").and_then(Value::as_str).unwrap_or("running") {
                 "running" => crate::tls::Datastore::Running,
                 "candidate" => {
-                    return (
-                        Err(invalid_params("db candidate n'est pas pris en charge")),
-                        None,
-                    );
+                    return (Err(invalid_params("db candidate is not supported")), None);
                 }
                 _ => {
-                    return (
-                        Err(invalid_params("db doit être running ou candidate")),
-                        None,
-                    );
+                    return (Err(invalid_params("db must be running or candidate")), None);
                 }
             };
             let mode = p.get("mode").and_then(Value::as_str).unwrap_or("read");
@@ -1348,7 +1336,7 @@ async fn execute(
             if !["read", "read_write"].contains(&mode)
                 || !["private", "shared", "exclusive"].contains(&conf)
             {
-                return (Err(invalid_params("mode ou conf_mode invalide")), None);
+                return (Err(invalid_params("invalid mode or conf_mode")), None);
             };
             if state
                 .sessions
@@ -1363,19 +1351,16 @@ async fn execute(
                 })
             {
                 return (
-                    Err(app("session.overload", "trop de transactions logiques")),
+                    Err(app("session.overload", "too many logical transactions")),
                     None,
                 );
             };
             let confirmation = match c.core.confirmation_state().await {
                 Ok(value) => value,
                 Err(_) => {
-                    tracing::warn!("échec de lecture de l'état de confirmation");
+                    tracing::warn!("failed to read the confirmation state");
                     return (
-                        Err(app(
-                            "rpc.method.failed",
-                            "état de confirmation indisponible",
-                        )),
+                        Err(app("rpc.method.failed", "confirmation state unavailable")),
                         None,
                     );
                 }
@@ -1384,7 +1369,7 @@ async fn execute(
                 return (
                     Err(app(
                         "trans.confirmed_commit_in_progress",
-                        "un commit confirmé est en cours",
+                        "a confirmed commit is in progress",
                     )),
                     None,
                 );
@@ -1396,7 +1381,7 @@ async fn execute(
                     return (
                         Err(app(
                             "session.invalid_sessionid",
-                            "session fermée pendant new_trans",
+                            "session closed during new_trans",
                         )),
                         None,
                     );
@@ -1432,12 +1417,12 @@ async fn execute(
                         .await
                         .is_err()
                 {
-                    tracing::warn!("échec de libération du verrou après fermeture de session");
+                    tracing::warn!("failed to release the lock after session closing");
                 }
                 return (
                     Err(app(
                         "session.invalid_sessionid",
-                        "session fermée pendant new_trans",
+                        "session closed during new_trans",
                     )),
                     None,
                 );
@@ -1460,13 +1445,13 @@ async fn execute(
                             .await
                             .is_err()
                     {
-                        tracing::warn!("échec de libération du verrou après lecture de base");
+                        tracing::warn!("failed to release the lock after reading the base");
                     }
                     if other.is_err() {
-                        tracing::warn!("échec de lecture de base JSON-RPC");
+                        tracing::warn!("failed to read the JSON-RPC base");
                     }
                     return (
-                        Err(app("rpc.method.failed", "lecture de configuration refusée")),
+                        Err(app("rpc.method.failed", "configuration read refused")),
                         None,
                     );
                 }
@@ -1522,15 +1507,15 @@ async fn execute(
                         .await
                         .is_err()
                 {
-                    tracing::warn!("échec de libération du verrou après insertion refusée");
+                    tracing::warn!("failed to release the lock after insertion refused");
                 }
                 let error = if insertion.is_none() {
                     app(
                         "session.invalid_sessionid",
-                        "session fermée pendant new_trans",
+                        "session closed during new_trans",
                     )
                 } else {
-                    app("session.overload", "trop de transactions logiques")
+                    app("session.overload", "too many logical transactions")
                 };
                 return (Err(error), None);
             }
@@ -1562,7 +1547,7 @@ async fn execute(
                     ss.get(&cookie)
                         .and_then(|s| s.transactions.get(&th))
                         .map(|t| Ok(json!({"changes":t.changes})))
-                        .unwrap_or_else(|| Err(invalid_params("transaction inconnue"))),
+                        .unwrap_or_else(|| Err(invalid_params("unknown transaction"))),
                     None,
                 );
             }
@@ -1583,7 +1568,7 @@ async fn execute(
                 .get_mut(&cookie)
                 .and_then(|s| s.transactions.get_mut(&th))
             else {
-                return (Err(invalid_params("transaction inconnue")), None);
+                return (Err(invalid_params("unknown transaction")), None);
             };
             if r.method == RpcMethod::SetTransComment {
                 t.comment = p.get("comment").and_then(Value::as_str).map(str::to_owned)
@@ -1607,7 +1592,7 @@ async fn execute(
             let schema = c.core.schema_server();
             let path_text = normalize_path(path_text, &schema);
             let path =
-                rpc_try!(DataPath::parse(&path_text).map_err(|_| invalid_params("path invalide")));
+                rpc_try!(DataPath::parse(&path_text).map_err(|_| invalid_params("invalid path")));
             let ss = state
                 .sessions
                 .lock()
@@ -1617,7 +1602,7 @@ async fn execute(
                 .and_then(|s| s.transactions.get(&th))
                 .map(|t| t.current.clone())
             else {
-                return (Err(invalid_params("transaction inconnue")), None);
+                return (Err(invalid_params("unknown transaction")), None);
             };
             drop(ss);
             let keys_schema = schema
@@ -1670,7 +1655,7 @@ async fn execute(
                     if r.method == RpcMethod::Exists {
                         Ok(json!({"exists":false}))
                     } else {
-                        Err(app("data.not_found", "donnée absente"))
+                        Err(app("data.not_found", "data absent"))
                     },
                     None,
                 );
@@ -1688,7 +1673,7 @@ async fn execute(
                         for leaf in leaves.iter().filter_map(Value::as_str) {
                             let cp = rpc_try!(
                                 DataPath::parse(&format!("{path}/{leaf}"))
-                                    .map_err(|_| invalid_params("leaf invalide"))
+                                    .map_err(|_| invalid_params("invalid leaf"))
                             );
                             let value = tree
                                 .obtain(&cp)
@@ -1744,7 +1729,7 @@ async fn execute(
                     }
                     Ok(json!({"keys":all_keys,"total_count":all_keys.len()}))
                 }
-                _ => Err(invalid_params("méthode invalide")),
+                _ => Err(invalid_params("invalid method")),
             }
         }
         RpcMethod::SetValue | RpcMethod::Create | RpcMethod::Delete => {
@@ -1757,7 +1742,7 @@ async fn execute(
             let schema = c.core.schema_server();
             let path_text = normalize_path(path_text, &schema);
             let path =
-                rpc_try!(DataPath::parse(&path_text).map_err(|_| invalid_params("path invalide")));
+                rpc_try!(DataPath::parse(&path_text).map_err(|_| invalid_params("invalid path")));
             let mut ss = state
                 .sessions
                 .lock()
@@ -1766,11 +1751,11 @@ async fn execute(
                 .get_mut(&cookie)
                 .and_then(|s| s.transactions.get_mut(&th))
             else {
-                return (Err(invalid_params("transaction inconnue")), None);
+                return (Err(invalid_params("unknown transaction")), None);
             };
             if transaction_read_only(&t.mode) {
                 return (
-                    Err(app("rpc.method.failed", "transaction en lecture seule")),
+                    Err(app("rpc.method.failed", "transaction is read-only")),
                     None,
                 );
             };
@@ -1778,13 +1763,16 @@ async fn execute(
                 return (
                     Err(app(
                         "session.overload",
-                        "trop de modifications dans la transaction",
+                        "too many changes in the transaction",
                     )),
                     None,
                 );
             }
             if t.commit_in_progress {
-                return (Err(app("trans.conflict", "commit déjà en cours")), None);
+                return (
+                    Err(app("trans.conflict", "commit already in progress")),
+                    None,
+                );
             }
             let dry = p.get("dryrun").and_then(Value::as_bool).unwrap_or(false);
             let value = p.get("value").cloned().unwrap_or(Value::Null);
@@ -1808,17 +1796,17 @@ async fn execute(
                 .get_mut(&cookie)
                 .and_then(|s| s.transactions.get_mut(&th))
             else {
-                return (Err(invalid_params("transaction inconnue")), None);
+                return (Err(invalid_params("unknown transaction")), None);
             };
             t.revisions_in_progress = t.revisions_in_progress.saturating_sub(1);
             if t.version != version {
                 return (
-                    Err(app("trans.conflict", "transaction modifiée concurremment")),
+                    Err(app("trans.conflict", "transaction modified concurrently")),
                     None,
                 );
             }
             if edit_result.is_err() {
-                tracing::warn!("édition JSON-RPC refusée");
+                tracing::warn!("JSON-RPC edit refused");
                 return (
                     Err(app(
                         if r.method == RpcMethod::Create {
@@ -1828,7 +1816,7 @@ async fn execute(
                         } else {
                             "rpc.method.failed"
                         },
-                        "édition refusée",
+                        "edit refused",
                     )),
                     None,
                 );
@@ -1852,16 +1840,16 @@ async fn execute(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(session) = ss.get_mut(&cookie) else {
-                    return (Err(invalid_params("transaction inconnue")), None);
+                    return (Err(invalid_params("unknown transaction")), None);
                 };
                 let Some(in_progress) = session.transactions.get(&th) else {
-                    return (Err(invalid_params("transaction inconnue")), None);
+                    return (Err(invalid_params("unknown transaction")), None);
                 };
                 if in_progress.commit_in_progress {
-                    return (Err(app("trans.conflict", "commit en cours")), None);
+                    return (Err(app("trans.conflict", "commit in progress")), None);
                 }
                 let Some(tx) = session.transactions.remove(&th) else {
-                    return (Err(invalid_params("transaction inconnue")), None);
+                    return (Err(invalid_params("unknown transaction")), None);
                 };
                 let last = tx.lock_candidate
                     && !session
@@ -1877,7 +1865,7 @@ async fn execute(
                     .await
                     .is_err()
             {
-                tracing::warn!("échec de libération du verrou JSON-RPC");
+                tracing::warn!("failed to release the JSON-RPC lock");
             }
             Ok(json!({}))
         }
@@ -1903,14 +1891,14 @@ async fn execute(
                 (snapshot, held)
             };
             let Some(t) = t else {
-                return (Err(invalid_params("transaction inconnue")), None);
+                return (Err(invalid_params("unknown transaction")), None);
             };
             let version = t.version;
             if transaction_read_only(&t.mode) {
                 return (
                     Err(app(
                         "rpc.method.failed",
-                        "validate_commit refusé en lecture seule",
+                        "validate_commit refused in read-only mode",
                     )),
                     None,
                 );
@@ -1918,8 +1906,8 @@ async fn execute(
             let target = match modification_target_parts(&t.base, &t.current) {
                 Ok(target) => target,
                 Err(_) => {
-                    tracing::warn!("échec de construction de l'édition JSON-RPC");
-                    return (Err(app("trans.validation_failed", "édition refusée")), None);
+                    tracing::warn!("failed to build the JSON-RPC edit");
+                    return (Err(app("trans.validation_failed", "edit refused")), None);
                 }
             };
             let lock_was_owned = verrou_deja_detenu_session;
@@ -1938,12 +1926,12 @@ async fn execute(
                         .await
                         .is_err()
                 {
-                    tracing::warn!("échec de libération du verrou après fermeture de session");
+                    tracing::warn!("failed to release the lock after session closing");
                 }
                 return (
                     Err(app(
                         "session.invalid_sessionid",
-                        "session fermée pendant la validation",
+                        "session closed during validation",
                     )),
                     None,
                 );
@@ -1965,12 +1953,12 @@ async fn execute(
                         .await
                         .is_err()
                 {
-                    tracing::warn!("échec de libération du verrou après fermeture de session");
+                    tracing::warn!("failed to release the lock after session closing");
                 }
                 return (
                     Err(app(
                         "session.invalid_sessionid",
-                        "session fermée pendant la validation",
+                        "session closed during validation",
                     )),
                     None,
                 );
@@ -2007,13 +1995,13 @@ async fn execute(
                                 .is_err()
                         {
                             tracing::warn!(
-                                "échec de libération du verrou après modification concurrente"
+                                "failed to release the lock after concurrent modification"
                             );
                         }
                         return (
                             Err(app(
                                 "trans.conflict",
-                                "transaction modifiée pendant la validation",
+                                "transaction modified during validation",
                             )),
                             None,
                         );
@@ -2032,7 +2020,7 @@ async fn execute(
                             .find(|(k, _)| k.eq_ignore_ascii_case("traceparent"))
                             .and_then(|(_, v)| trace_id(v));
                         if let Some(trace) = tx.trace.as_deref() {
-                            tracing::info!(trace_id=%trace,"transaction JSON-RPC validée");
+                            tracing::info!(trace_id=%trace,"JSON-RPC transaction validated");
                         }
                     }
                     Ok(json!({"valid":true,"plan":pl.fingerprint.to_string()}))
@@ -2044,7 +2032,7 @@ async fn execute(
                             .await
                             .is_err()
                     {
-                        tracing::warn!("échec de libération du verrou après validation refusée");
+                        tracing::warn!("failed to release the lock after validation refused");
                     }
                     if let Some(tx) = state
                         .sessions
@@ -2076,11 +2064,11 @@ async fn execute(
                 .and_then(|s| s.transactions.get(&th))
                 .map(TransactionCommitSnapshot::from);
             let Some(t) = t else {
-                return (Err(invalid_params("transaction inconnue")), None);
+                return (Err(invalid_params("unknown transaction")), None);
             };
             if transaction_read_only(&t.mode) {
                 return (
-                    Err(app("rpc.method.failed", "commit refusé en lecture seule")),
+                    Err(app("rpc.method.failed", "commit refused in read-only mode")),
                     None,
                 );
             }
@@ -2088,7 +2076,7 @@ async fn execute(
                 return (
                     Err(app(
                         "rpc.method.failed",
-                        "validate_commit doit réussir avant commit",
+                        "validate_commit must succeed before commit",
                     )),
                     None,
                 );
@@ -2101,7 +2089,7 @@ async fn execute(
                 return (
                     Err(app(
                         "rpc.method.failed",
-                        "les options de commit doivent correspondre à validate_commit",
+                        "the commit options must match validate_commit",
                     )),
                     None,
                 );
@@ -2109,8 +2097,8 @@ async fn execute(
             let target = match modification_target_parts(&t.base, &t.current) {
                 Ok(target) => target,
                 Err(_) => {
-                    tracing::warn!("échec de construction de l'édition JSON-RPC");
-                    return (Err(app("trans.validation_failed", "édition refusée")), None);
+                    tracing::warn!("failed to build the JSON-RPC edit");
+                    return (Err(app("trans.validation_failed", "edit refused")), None);
                 }
             };
             let mut plan = match c
@@ -2126,8 +2114,8 @@ async fn execute(
             {
                 Ok(x) => x,
                 Err(_) => {
-                    tracing::warn!("échec de recalcul du plan JSON-RPC");
-                    return (Err(app("trans.validation_failed", "plan refusé")), None);
+                    tracing::warn!("failed to recompute the JSON-RPC plan");
+                    return (Err(app("trans.validation_failed", "plan refused")), None);
                 }
             };
             if no_networking {
@@ -2137,7 +2125,7 @@ async fn execute(
                 return (
                     Err(app(
                         "trans.conflict",
-                        "le plan a changé depuis validate_commit",
+                        "the plan changed since validate_commit",
                     )),
                     None,
                 );
@@ -2162,17 +2150,14 @@ async fn execute(
             {
                 if now.as_ref() != Some(&t.base) {
                     return (
-                        Err(app("trans.conflict", "running a changé depuis new_trans")),
+                        Err(app("trans.conflict", "running changed since new_trans")),
                         None,
                     );
                 }
             } else {
-                tracing::warn!("échec de lecture de base avant commit JSON-RPC");
+                tracing::warn!("failed to read the base before JSON-RPC commit");
                 return (
-                    Err(app(
-                        "trans.conflict",
-                        "lecture de base impossible avant commit",
-                    )),
+                    Err(app("trans.conflict", "base read impossible before commit")),
                     None,
                 );
             }
@@ -2195,13 +2180,13 @@ async fn execute(
                     .and_then(|session| session.transactions.get_mut(&th))
                 else {
                     return (
-                        Err(app("trans.conflict", "transaction fermée pendant commit")),
+                        Err(app("trans.conflict", "transaction closed during commit")),
                         None,
                     );
                 };
                 if current.version != t.version || current.revisions_in_progress != 0 {
                     return (
-                        Err(app("trans.conflict", "transaction modifiée pendant commit")),
+                        Err(app("trans.conflict", "transaction modified during commit")),
                         None,
                     );
                 }
@@ -2224,19 +2209,19 @@ async fn execute(
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let Some(session) = ss.get_mut(&cookie) else {
                             return (
-                                Err(app("trans.conflict", "transaction fermée pendant commit")),
+                                Err(app("trans.conflict", "transaction closed during commit")),
                                 None,
                             );
                         };
                         let Some(current) = session.transactions.get(&th) else {
                             return (
-                                Err(app("trans.conflict", "transaction fermée pendant commit")),
+                                Err(app("trans.conflict", "transaction closed during commit")),
                                 None,
                             );
                         };
                         if current.version != t.version {
                             return (
-                                Err(app("trans.conflict", "transaction modifiée pendant commit")),
+                                Err(app("trans.conflict", "transaction modified during commit")),
                                 None,
                             );
                         }
@@ -2257,7 +2242,7 @@ async fn execute(
                             .await
                             .is_err()
                     {
-                        tracing::warn!("échec de libération du verrou JSON-RPC");
+                        tracing::warn!("failed to release the JSON-RPC lock");
                     }
                     Ok(json!({"transaction_id":res.transaction.to_string()}))
                 }
@@ -2268,12 +2253,9 @@ async fn execute(
             let confirmation = match c.core.confirmation_state().await {
                 Ok(value) => value,
                 Err(_) => {
-                    tracing::warn!("échec de lecture de l'état de confirmation");
+                    tracing::warn!("failed to read the confirmation state");
                     return (
-                        Err(app(
-                            "rpc.method.failed",
-                            "état de confirmation indisponible",
-                        )),
+                        Err(app("rpc.method.failed", "confirmation state unavailable")),
                         None,
                     );
                 }
@@ -2282,7 +2264,7 @@ async fn execute(
                 .as_ref()
                 .is_some_and(|value| !confirmation_authorized(&ident.name, &value.user))
             {
-                return (Err(app("rpc.method.access_denied", "accès refusé")), None);
+                return (Err(app("rpc.method.access_denied", "access denied")), None);
             }
             let result = if r.method == RpcMethod::ConfirmCommit {
                 c.core.confirm(&ident, None).await
@@ -2303,7 +2285,7 @@ async fn execute(
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let Some(session) = ss.get(&cookie) else {
-                            return (Err(invalid_params("transaction inconnue")), None);
+                            return (Err(invalid_params("unknown transaction")), None);
                         };
                         let own = session
                             .transactions
@@ -2316,7 +2298,7 @@ async fn execute(
                         (own, own && !others)
                     };
                     if !owns_lock {
-                        Err(invalid_params("transaction inconnue"))
+                        Err(invalid_params("unknown transaction"))
                     } else {
                         let result = if last_holder {
                             c.core
@@ -2366,7 +2348,7 @@ async fn execute(
                 "all" => Ok(
                     json!({"user":u["user"],"models":m["models"],"version":v["version"],"capabilities":cap}),
                 ),
-                _ => Err(invalid_params("opération de réglage inconnue")),
+                _ => Err(invalid_params("unknown setting operation")),
             }
         }
         RpcMethod::Query | RpcMethod::StartQuery => {
@@ -2380,7 +2362,7 @@ async fn execute(
                     Err(param_error(
                         "rpc.method.missing_params",
                         "xpath_expr",
-                        "xpath_expr ou path requis",
+                        "xpath_expr or path required",
                     )),
                     None,
                 );
@@ -2395,17 +2377,14 @@ async fn execute(
                     .get(&cookie)
                     .is_some_and(|session| session.queries.len() >= OPEN_REQUESTS_MAX)
             {
-                return (
-                    Err(app("session.overload", "trop de requêtes ouvertes")),
-                    None,
-                );
+                return (Err(app("session.overload", "too many open requests")), None);
             }
             let Some(tree) = ss
                 .get(&cookie)
                 .and_then(|s| s.transactions.get(&th))
                 .map(|tx| tx.current.clone())
             else {
-                return (Err(invalid_params("transaction inconnue")), None);
+                return (Err(invalid_params("unknown transaction")), None);
             };
             drop(ss);
             let limit = query_limit(p.get("limit").and_then(Value::as_u64));
@@ -2431,7 +2410,7 @@ async fn execute(
                     return (
                         Err(app(
                             "rpc.request.too_big",
-                            "résultat de requête trop volumineux ou invalide",
+                            "query result too large or invalid",
                         )),
                         None,
                     );
@@ -2452,10 +2431,7 @@ async fn execute(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(s) = ss.get_mut(&cookie) {
                 if s.queries.len() >= OPEN_REQUESTS_MAX {
-                    return (
-                        Err(app("session.overload", "trop de requêtes ouvertes")),
-                        None,
-                    );
+                    return (Err(app("session.overload", "too many open requests")), None);
                 }
                 s.queries.insert(
                     qh,
@@ -2481,7 +2457,7 @@ async fn execute(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(s) = ss.get_mut(&cookie) else {
-                return (Err(invalid_params("session inconnue")), None);
+                return (Err(invalid_params("unknown session")), None);
             };
             let Some((th, rows, pos, chunk, truncated)) = s.queries.get(&qh).map(|query| {
                 (
@@ -2492,11 +2468,11 @@ async fn execute(
                     query.truncated,
                 )
             }) else {
-                return (Err(invalid_params("requête inconnue")), None);
+                return (Err(invalid_params("unknown request")), None);
             };
             if !s.transactions.contains_key(&th) {
                 s.queries.remove(&qh);
-                return (Err(invalid_params("transaction supprimée")), None);
+                return (Err(invalid_params("transaction deleted")), None);
             }
             drop(ss);
             // An advance already decided earlier in the same batch counts as the current position.
@@ -2519,10 +2495,7 @@ async fn execute(
             }
             if end == pos && pos < rows.len() {
                 return (
-                    Err(app(
-                        "rpc.request.too_big",
-                        "résultat de requête trop volumineux",
-                    )),
+                    Err(app("rpc.request.too_big", "query result too large")),
                     None,
                 );
             }
@@ -2552,7 +2525,7 @@ async fn execute(
                     q.position = 0;
                     Ok(json!({}))
                 }
-                None => Err(invalid_params("requête inconnue")),
+                None => Err(invalid_params("unknown request")),
             }
         }
         RpcMethod::StopQuery => {
@@ -2573,14 +2546,14 @@ async fn execute(
                 advanced.retain(|advance| !(advance.cookie == cookie && advance.qh == qh));
                 Ok(json!({}))
             } else {
-                Err(invalid_params("requête inconnue"))
+                Err(invalid_params("unknown request"))
             }
         }
         RpcMethod::GetSchema => {
             let schema = c.core.schema_server();
             let data = if let Some(path_text) = p.get("path").and_then(Value::as_str) {
                 let Ok(node) = schema.node(path_text) else {
-                    return (Err(invalid_params("path ou namespace requis")), None);
+                    return (Err(invalid_params("path or namespace required")), None);
                 };
                 json!([schema_node_json(node)])
             } else if p.get("namespace").is_some() {
@@ -2598,7 +2571,7 @@ async fn execute(
                         .collect::<Vec<_>>()
                 )
             } else {
-                return (Err(invalid_params("path ou namespace requis")), None);
+                return (Err(invalid_params("path or namespace required")), None);
             };
             Ok(
                 json!({"meta":{"namespace":p.get("namespace").cloned().unwrap_or(Value::Null)},"data":data}),
@@ -2613,7 +2586,7 @@ async fn execute(
             let schema = c.core.schema_server();
             let path = rpc_try!(
                 DataPath::parse(&normalize_path(path_text, &schema))
-                    .map_err(|_| invalid_params("path invalide"))
+                    .map_err(|_| invalid_params("invalid path"))
             );
             let action_path = schema_path_without_predicates(&normalize_path(path_text, &schema));
             let operation_schema = schema.node(&action_path);
@@ -2631,7 +2604,7 @@ async fn execute(
                     ) {
                         Ok(input) => input,
                         Err(_) => {
-                            return (Err(invalid_params("paramètres d'action invalides")), None);
+                            return (Err(invalid_params("invalid action parameters")), None);
                         }
                     }
                 }
@@ -2642,8 +2615,8 @@ async fn execute(
                     match encoder_operation_json(&out, &JsonEncodingOptions::default()) {
                         Ok(result) => serde_json::from_str::<Value>(&result)
                             .map(|result| json!({"result":result}))
-                            .map_err(|_| app("rpc.method.failed", "sortie d'action invalide")),
-                        Err(_) => Err(app("rpc.method.failed", "sortie d'action invalide")),
+                            .map_err(|_| app("rpc.method.failed", "invalid action output")),
+                        Err(_) => Err(app("rpc.method.failed", "invalid action output")),
                     }
                 }
                 Ok(None) => Ok(json!({"result":{}})),
@@ -2672,7 +2645,7 @@ async fn guard_lock(
 fn response_too_large() -> JsonRpcError {
     app(
         "rpc.request.too_big",
-        "la réponse dépasse la taille maximale",
+        "the response exceeds the maximum size",
     )
 }
 
@@ -2789,7 +2762,7 @@ fn modify_tree_rpc(
                         return Err(nos_data::errors::DataError::InvalidValue {
                             path: path.clone(),
                             value: value.to_string(),
-                            reason: "valeur JSON".into(),
+                            reason: "JSON value".into(),
                             label_app: None,
                         });
                     };
@@ -2798,7 +2771,7 @@ fn modify_tree_rpc(
                         return Err(nos_data::errors::DataError::InvalidValue {
                             path: path.clone(),
                             value: value.to_string(),
-                            reason: "valeur de prédicat non représentable".into(),
+                            reason: "predicate value not representable".into(),
                             label_app: None,
                         });
                     }
@@ -2807,7 +2780,7 @@ fn modify_tree_rpc(
                             .map_err(|_| nos_data::errors::DataError::InvalidValue {
                                 path: path.clone(),
                                 value: value.to_string(),
-                                reason: "prédicat invalide".into(),
+                                reason: "invalid predicate".into(),
                                 label_app: None,
                             })?;
                     tree.define_text(&keyed, text)?;
@@ -2889,7 +2862,7 @@ async fn purge_expired_sessions(context: &ListenersContext, state: &JsonRpcState
     for session in removed_items {
         context.sessions.close(session.id);
         if context.core.session_terminated(session.id).await.is_err() {
-            tracing::warn!("échec de clôture de session JSON-RPC purgée");
+            tracing::warn!("failed to close purged JSON-RPC session");
         }
     }
 }
@@ -2941,12 +2914,12 @@ fn parse_commit_options(p: &Value) -> Result<(bool, bool, Option<u64>), JsonRpcE
     let flags = match p.get("flags") {
         None => Vec::new(),
         Some(Value::Array(values)) if values.iter().all(Value::is_string) => values.clone(),
-        Some(_) => return Err(invalid_params("flags doit être un tableau de chaînes")),
+        Some(_) => return Err(invalid_params("flags must be an array of strings")),
     };
     let timeout = match p.get("timeout") {
         None => None,
         Some(value) => match value.as_u64() {
-            Some(0) | None => return Err(invalid_params("timeout doit être un entier positif")),
+            Some(0) | None => return Err(invalid_params("timeout must be a positive integer")),
             Some(seconds) => Some(seconds.min(86400)),
         },
     };
@@ -2954,7 +2927,7 @@ fn parse_commit_options(p: &Value) -> Result<(bool, bool, Option<u64>), JsonRpcE
         .iter()
         .any(|x| !matches!(x.as_str(), Some("dry-run=xml" | "no-networking")))
     {
-        return Err(invalid_params("drapeau de commit non pris en charge"));
+        return Err(invalid_params("commit flag not supported"));
     }
     Ok((
         flags.iter().any(|x| x == "dry-run=xml"),
@@ -2982,28 +2955,28 @@ fn core_error(e: crate::errors::NorthError) -> JsonRpcError {
             .filter(|(k, _)| k == "session-id")
             .filter_map(|(_, v)| v.parse::<u32>().ok())
             .collect::<Vec<_>>();
-        let mut rpc = app("db.locked", "verrou détenu par une autre session");
+        let mut rpc = app("db.locked", "lock held by another session");
         rpc.data = json!({"sessions":if sessions.is_empty(){vec![1u32]}else{sessions}});
         return rpc;
     }
-    tracing::warn!("opération du cœur refusée");
-    app("rpc.method.failed", "opération refusée")
+    tracing::warn!("core operation refused");
+    app("rpc.method.failed", "operation refused")
 }
 
 fn validation_error(e: crate::errors::NorthError) -> JsonRpcError {
     if let crate::errors::NorthError::Transaction(txn) = &e
         && let nos_txn::errors::TxnError::ValidationDenied(report) = txn.as_ref()
     {
-        let errors=report.errors.iter().map(|x|json!({"paths":[x.path.to_string()],"message":"la donnée ne respecte pas une contrainte YANG","tag":x.netconf_label()})).collect::<Vec<_>>();
+        let errors=report.errors.iter().map(|x|json!({"paths":[x.path.to_string()],"message":"the data does not respect a YANG constraint","tag":x.netconf_label()})).collect::<Vec<_>>();
         let mut rpc = app(
             "trans.validation_failed",
-            "la configuration ne respecte pas le schéma",
+            "the configuration does not respect the schema",
         );
         rpc.data = json!({"errors":errors});
         return rpc;
     }
-    tracing::warn!("validation du cœur refusée");
-    app("trans.validation_failed", "validation refusée")
+    tracing::warn!("core validation refused");
+    app("trans.validation_failed", "validation refused")
 }
 
 fn th_param(p: &Value) -> Result<u64, JsonRpcError> {
@@ -3011,13 +2984,13 @@ fn th_param(p: &Value) -> Result<u64, JsonRpcError> {
         None => Err(param_error(
             "rpc.method.missing_params",
             "th",
-            "th est requis",
+            "th is required",
         )),
         Some(v) => v.as_u64().ok_or_else(|| {
             param_error(
                 "rpc.method.invalid_params_type",
                 "th",
-                "th doit être un entier positif",
+                "th must be a positive integer",
             )
         }),
     }
@@ -3261,7 +3234,7 @@ mod tests {
     fn batch_is_parsed_once_and_refused_before_processing() {
         let (reads, batch) =
             parse_requests_with_batch(br#"[{"jsonrpc":"2.0","id":1,"method":"logout"}]"#)
-                .expect("JSON valide");
+                .expect("valid JSON");
         assert!(batch);
         assert_eq!(reads.len(), 1);
         let too_many = format!(
@@ -3286,7 +3259,7 @@ mod tests {
     // exigence: NSO-NB-JSONRPC-02
     #[test]
     fn method_refused_with_jsonrpc_not_found_code() {
-        let error = missing_method("méthode-test");
+        let error = missing_method("method-test");
         assert_eq!(error.code, -32601);
         assert_eq!(error.type_, "rpc.method.not_found");
     }
@@ -3326,12 +3299,12 @@ mod tests {
     // exigence: NSO-NB-JSONRPC-14
     #[test]
     fn list_entry_is_recognized_without_rendering_paths_as_text() {
-        let prefix = nos_data::path::DataPath::parse("/m:top/item").expect("chemin valide");
-        let row = nos_data::path::DataPath::parse("/m:top/item[id='a']").expect("chemin valide");
+        let prefix = nos_data::path::DataPath::parse("/m:top/item").expect("valid path");
+        let row = nos_data::path::DataPath::parse("/m:top/item[id='a']").expect("valid path");
         assert!(is_list_entry(&prefix, &row));
         assert!(!is_list_entry(
             &prefix,
-            &nos_data::path::DataPath::parse("/m:top/item/id").expect("chemin valide")
+            &nos_data::path::DataPath::parse("/m:top/item/id").expect("valid path")
         ));
     }
 
@@ -3523,7 +3496,7 @@ module ex {
     leaf floor { type uint16; }
     leaf limit {
       type uint16 { range "1..65535"; }
-      must ". >= ../floor" { error-message "limit sous floor"; }
+      must ". >= ../floor" { error-message "limit under floor"; }
     }
     leaf-list tag { type string; ordered-by user; }
     list item {
@@ -3537,7 +3510,7 @@ module ex {
 "#;
 
     fn path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("chemin de test valide")
+        DataPath::parse(text).expect("test path valid")
     }
 
     /// Text of the note of entry `i<n>`: 100 characters, distinct from one entry to another.
@@ -3551,7 +3524,7 @@ module ex {
         a.define_text(&path("/ex:top/floor"), "10").expect("floor");
         for n in 1..=4 {
             let entry = format!("/ex:top/item[id='i{n}']");
-            a.create(&path(&entry)).expect("entrée");
+            a.create(&path(&entry)).expect("entry");
             a.define_text(&path(&format!("{entry}/note")), &note(n))
                 .expect("note");
         }
@@ -3611,8 +3584,8 @@ module ex {
         fn new() -> TestCore {
             let builder = ContextBuilder::new()
                 .add_module_text(MODEL, FormatSource::Yang)
-                .expect("le module ex se lit");
-            let schema = Arc::new(builder.compile().expect("le module ex se compile"));
+                .expect("the module ex can be read");
+            let schema = Arc::new(builder.compile().expect("the module ex compiles"));
             let running = tree_initial(&schema);
             TestCore {
                 schema,
@@ -3630,7 +3603,7 @@ module ex {
         }
 
         fn state(&self) -> MutexGuard<'_, CoreState> {
-            self.state.lock().expect("verrou du cœur de test")
+            self.state.lock().expect("test core lock")
         }
 
         fn running_text(&self, text_path: &str) -> Option<String> {
@@ -3786,7 +3759,7 @@ module ex {
                 let Some(session) = identity.session else {
                     return Err(protocol_error(
                         ErrorLabel::OperationFailed,
-                        "session exigée",
+                        "session required",
                     ));
                 };
                 if e.locks
@@ -3795,7 +3768,7 @@ module ex {
                 {
                     return Err(protocol_error(
                         ErrorLabel::LockDenied,
-                        "verrou tenu par une autre session",
+                        "lock held by another session",
                     ));
                 }
                 e.locks.insert(
@@ -3823,7 +3796,7 @@ module ex {
             } else {
                 Err(protocol_error(
                     ErrorLabel::OperationFailed,
-                    "verrou non tenu par cette session",
+                    "lock not held by this session",
                 ))
             };
             Box::pin(std::future::ready(outcome))
@@ -3950,7 +3923,7 @@ module ex {
                     listener,
                 )),
                 _ => Err(NorthError::Authentication {
-                    reason: "refusé".to_owned(),
+                    reason: "refused".to_owned(),
                 }),
             }
         }
@@ -3963,7 +3936,7 @@ module ex {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "clés non gérées".to_owned(),
+                reason: "keys not managed".to_owned(),
             })
         }
 
@@ -3974,7 +3947,7 @@ module ex {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "certificats non gérés".to_owned(),
+                reason: "certificates not managed".to_owned(),
             })
         }
     }
@@ -4057,13 +4030,13 @@ module ex {
             let password = self.password.get(name).cloned().unwrap_or_default();
             let body = json!({"jsonrpc":"2.0","id":1,"method":"login","params":{"user":name,"passwd":password}});
             let (http, json) = self.post(None, &body).await;
-            assert!(json.get("result").is_some(), "login refusé : {json}");
+            assert!(json.get("result").is_some(), "login refused: {json}");
             http.in_headers
                 .iter()
                 .filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie"))
                 .find_map(|(_, v)| v.strip_prefix("sessionid="))
                 .map(|remains| remains.split(';').next().unwrap_or("").to_owned())
-                .expect("login sans cookie sessionid")
+                .expect("login without sessionid cookie")
         }
 
         async fn new_trans(&self, cookie: &str, params: Value) -> u64 {
@@ -4101,21 +4074,21 @@ module ex {
     fn ok(v: &Value) -> &Value {
         match v.get("result") {
             Some(r) => r,
-            None => panic!("résultat attendu, reçu : {v}"),
+            None => panic!("expected result, got: {v}"),
         }
     }
 
     fn error_type(v: &Value) -> &str {
         match v.get("error") {
             Some(e) => e["type"].as_str().unwrap_or(""),
-            None => panic!("erreur attendue, reçu : {v}"),
+            None => panic!("expected error, got: {v}"),
         }
     }
 
     fn th_of(v: &Value) -> u64 {
         match ok(v)["th"].as_u64() {
             Some(th) => th,
-            None => panic!("th attendu, reçu : {v}"),
+            None => panic!("expected th, got: {v}"),
         }
     }
 
@@ -4148,7 +4121,7 @@ module ex {
         assert_eq!(ok(&r)["changes"], json!([]));
         ok(&bench.validate(&c, th).await);
         ok(&bench.rpc(&c, "commit", json!({"th": th})).await);
-        assert!(bench.core.tag_values().is_empty(), "arbre modifié");
+        assert!(bench.core.tag_values().is_empty(), "tree modified");
 
         // A value containing `'` is accepted end to end.
         let th = bench.trans_write(&c).await;
@@ -4179,7 +4152,7 @@ module ex {
         let failure = bench.validate(&a, private_entry).await;
         assert!(
             failure.get("error").is_some(),
-            "validation attendue en échec"
+            "validation expected to fail"
         );
         // The lock of the exclusive transaction still holds: bob cannot take it.
         assert_eq!(bench.core.holding_candidate(), holding);
@@ -4190,7 +4163,7 @@ module ex {
                 json!({"db":"running","mode":"read_write","conf_mode":"exclusive"}),
             )
             .await;
-        assert!(r.get("error").is_some(), "bob a pris candidate : {r}");
+        assert!(r.get("error").is_some(), "bob a pris candidate: {r}");
         assert_eq!(bench.core.holding_candidate(), holding);
     }
 
@@ -4205,7 +4178,7 @@ module ex {
         // A `set_value` arrives AFTER validation.
         ok(&bench.set_value(&c, th, "/ex:top/floor", json!("20")).await);
         let r = bench.rpc(&c, "commit", json!({"th": th})).await;
-        assert!(r.get("error").is_some(), "commit non refusé : {r}");
+        assert!(r.get("error").is_some(), "commit not refused: {r}");
         assert_eq!(bench.core.call_count("appliquer_plan"), 0);
         assert_eq!(
             bench.core.running_text("/ex:top/name").as_deref(),
@@ -4245,7 +4218,7 @@ module ex {
                 .ctx
                 .sessions
                 .open(&identity, Timestamp(0))
-                .expect("session du registre");
+                .expect("registry session");
         }
         let rt = runtime();
         let mut destroyed = 0usize;
@@ -4269,7 +4242,7 @@ module ex {
                 // This request triggers the purge of the state.
                 let r = rt.block_on(turn.rpc(&principal, "get_trans", json!({})));
                 assert!(r.get("result").is_some(), "{r}");
-                logins.join().expect("thread des logins")
+                logins.join().expect("logins thread")
             });
             for cookie in cookies {
                 let r = rt.block_on(turn.rpc(&cookie, "get_trans", json!({})));
@@ -4278,7 +4251,7 @@ module ex {
                 }
             }
         }
-        assert_eq!(destroyed, 0, "des sessions fraîches ont été purgées");
+        assert_eq!(destroyed, 0, "fresh sessions were purged");
     }
 
     // exigence: NSO-NB-JSONRPC-23
@@ -4318,7 +4291,7 @@ module ex {
         tokio::pin!(commit);
         tokio::select! {
             () = bench.core.apply_start.notified() => {}
-            r = &mut commit => panic!("commit terminé trop tôt : {r}"),
+            r = &mut commit => panic!("commit finished too early: {r}"),
         }
         // The commit is in progress in the core: the transaction cannot be deleted.
         let r = bench.rpc(&c, "delete_trans", json!({"th": th})).await;
@@ -4347,7 +4320,7 @@ module ex {
             bench.rpc(&c, "commit", json!({"th": th})),
         )
         .await;
-        assert!(abandoned.is_err(), "le commit aurait dû rester bloqué");
+        assert!(abandoned.is_err(), "the commit should have stayed blocked");
         assert_eq!(bench.core.call_count("appliquer_plan"), 0);
         // The "commit in progress" flag has been cleared: the write is accepted.
         ok(&bench.set_value(&c, th, "/ex:top/floor", json!("20")).await);
@@ -4396,7 +4369,7 @@ module ex {
             .await;
         match ok(&r)["qh"].as_u64() {
             Some(qh) => qh,
-            None => panic!("qh attendu : {r}"),
+            None => panic!("expected qh: {r}"),
         }
     }
 
@@ -4449,7 +4422,7 @@ module ex {
         assert_eq!(
             received_items.len(),
             4,
-            "des lignes ont été perdues : {received_items:?}"
+            "rows were lost: {received_items:?}"
         );
     }
 
@@ -4495,7 +4468,7 @@ module ex {
             "jsonrpc":"2.0","id":2,
             "error":super::json_error(&super::app(
                 "rpc.request.too_big",
-                "la limite de réponse du lot est dépassée",
+                "the batch response limit is exceeded",
             )),
         }));
         let (received_items, response) =
@@ -4504,7 +4477,7 @@ module ex {
         assert_eq!(
             received_items.len(),
             4,
-            "des lignes ont été perdues : {received_items:?}"
+            "rows were lost: {received_items:?}"
         );
         // 2. The whole batch exceeds the cap: it is replaced by `[]`, nothing is sent, and
         //    no position advances.
@@ -4513,7 +4486,7 @@ module ex {
         assert_eq!(
             received_items.len(),
             4,
-            "des lignes ont été perdues : {received_items:?}"
+            "rows were lost: {received_items:?}"
         );
     }
 

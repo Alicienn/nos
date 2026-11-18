@@ -162,7 +162,7 @@ mod tests {
         }
         assert!(
             found_items.len() == 2,
-            "il faut deux variables d'environnement parmi {candidates:?} pour authentifier le simulateur"
+            "two environment variables are needed among {candidates:?} to authenticate the simulator"
         );
         let b = found_items.remove(1);
         let a = found_items.remove(0);
@@ -229,7 +229,7 @@ defaults_mode: {mode}
 
             let profile_name = format!("ecarts-{mode}");
             let profile =
-                DeviceProfile::from_yaml(&yaml_profile(&profile_name, mode)).expect("profil");
+                DeviceProfile::from_yaml(&yaml_profile(&profile_name, mode)).expect("profile");
             let eq = Device::new(
                 ID,
                 "127.0.0.1",
@@ -240,11 +240,11 @@ defaults_mode: {mode}
                 },
                 &sim.fingerprint_host_key(),
             )
-            .expect("équipement")
+            .expect("device")
             .with_port(sim.address().port());
             let id = eq.id.clone();
 
-            let store = Store::in_memory().expect("magasin");
+            let store = Store::in_memory().expect("store");
             Inventory::on(&store)
                 .add(
                     eq.clone(),
@@ -252,7 +252,7 @@ defaults_mode: {mode}
                     "testeur",
                     Timestamp(1_700_000_000_000),
                 )
-                .expect("ajout à l'inventaire");
+                .expect("added to the inventory");
 
             let connector = NetconfConnector::per_profile(profile.clone());
             let folder = Folder(std::env::temp_dir().join(format!("wp122t-cache-{}", random())));
@@ -261,7 +261,7 @@ defaults_mode: {mode}
             let mut session = connector.open(&target, None).await.expect("session");
             let schema = load_models(&id, &mut session, &profile, &mut cache)
                 .await
-                .expect("modèles");
+                .expect("models");
             session.close().await.expect("fermeture");
 
             let mut bench = Bench {
@@ -327,7 +327,7 @@ defaults_mode: {mode}
     #[tokio::test]
     async fn drift_none_in_phase() {
         let bench = Bench::start("explicit", base(), true).await;
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::InPhase);
         assert!(report.in_phase());
         assert!(report.difference.is_empty());
@@ -346,7 +346,7 @@ defaults_mode: {mode}
         children[0] = leaf("description", "changee");
         bench.change_device(data(children, "n0"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::Drift);
         assert!(!report.in_phase());
         let changes = report.sorted_changes();
@@ -357,7 +357,7 @@ defaults_mode: {mode}
                 assert_eq!(prior.canonical_form(), "initiale");
                 assert_eq!(after.canonical_form(), "changee");
             }
-            _ => panic!("une valeur modifiée était attendue"),
+            _ => panic!("a modified value was expected"),
         }
     }
 
@@ -369,7 +369,7 @@ defaults_mode: {mode}
         children.push(container("options", vec![leaf("niveau", "3")]));
         bench.change_device(data(children, "n0"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::Drift);
         let changes = report.sorted_changes();
         assert_eq!(changes.len(), 1);
@@ -388,7 +388,7 @@ defaults_mode: {mode}
         children.remove(0); // the leaf `description`
         bench.change_device(data(children, "n0"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::Drift);
         let changes = report.sorted_changes();
         assert_eq!(changes.len(), 1);
@@ -408,7 +408,7 @@ defaults_mode: {mode}
         children.push(interface("e3", "300"));
         bench.change_device(data(children, "n0"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::Drift);
         let summary = report.difference.summary();
         assert_eq!(summary.created_items, 1);
@@ -435,8 +435,8 @@ defaults_mode: {mode}
         children[1] = leaf("description", "changee");
         bench.change_device(data(children, "n0"));
 
-        let first = bench.verify().await.expect("première vérification");
-        let second = bench.verify().await.expect("seconde vérification");
+        let first = bench.verify().await.expect("first verification");
+        let second = bench.verify().await.expect("second verification");
         assert_eq!(first.state, SyncState::Drift);
         let list = first.sorted_changes();
         assert_eq!(list.len(), 3);
@@ -468,7 +468,7 @@ defaults_mode: {mode}
         ];
         bench.change_device(data(children, "n0"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::InPhase);
         assert!(report.difference.is_empty());
         assert!(report.text().is_empty());
@@ -488,7 +488,7 @@ defaults_mode: {mode}
         ];
         bench.change_device(data(children, "n0"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::Drift);
         let summary = report.difference.summary();
         assert!(summary.moved >= 1);
@@ -518,7 +518,7 @@ defaults_mode: {mode}
         // ... and the device, in `trim`, no longer returns it.
         bench.change_device(base());
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::InPhase);
         assert!(report.difference.is_empty());
         assert!(report.text().is_empty());
@@ -536,7 +536,7 @@ defaults_mode: {mode}
         children.insert(1, leaf("mtu", "1500"));
         bench.change_device(data(children, "n0"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::InPhase);
         assert!(report.difference.is_empty());
         assert!(report.text().is_empty());
@@ -553,7 +553,7 @@ defaults_mode: {mode}
         let bench = Bench::start("explicit", data(children, "n0"), true).await;
         bench.change_device(base());
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::Drift);
         let changes = report.sorted_changes();
         assert_eq!(changes.len(), 1);
@@ -568,7 +568,7 @@ defaults_mode: {mode}
         // Only the root `out-profile` changes: it is not among the profile's roots.
         bench.change_device(data(base_children(), "autre-note"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::InPhase);
         assert!(report.difference.is_empty());
         assert!(report.text().is_empty());
@@ -581,21 +581,21 @@ defaults_mode: {mode}
         let prior = bench
             .store
             .read_config(&bench.id, &bench.schema)
-            .expect("lecture de la copie")
-            .expect("copie présente");
+            .expect("reading the copy")
+            .expect("copy present");
         let commit_before = bench.store.last_commit().expect("dernier commit");
         let mut children = base_children();
         children[0] = leaf("description", "changee");
         bench.change_device(data(children, "n0"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         assert_eq!(report.state, SyncState::Drift);
 
         let after = bench
             .store
             .read_config(&bench.id, &bench.schema)
-            .expect("lecture de la copie")
-            .expect("copie présente");
+            .expect("reading the copy")
+            .expect("copy present");
         assert_eq!(after.version, prior.version);
         assert!(after.tree == prior.tree);
         assert_eq!(
@@ -615,8 +615,8 @@ defaults_mode: {mode}
             Err(DeviceError::Connection { device, .. }) => {
                 assert_eq!(device.as_str(), ID);
             }
-            Err(_) => panic!("une erreur de connexion était attendue"),
-            Ok(_) => panic!("un équipement injoignable ne doit jamais être « en phase »"),
+            Err(_) => panic!("a connection error was expected"),
+            Ok(_) => panic!("an unreachable device must never be « in phase »"),
         }
     }
 
@@ -627,7 +627,7 @@ defaults_mode: {mode}
         bench.sim().clear_log();
         let commit_before = bench.store.last_commit().expect("dernier commit");
 
-        let report = bench.verify().await.expect("l'état est rendu en Ok");
+        let report = bench.verify().await.expect("the state is returned as Ok");
         assert_eq!(report.state, SyncState::NeverSynced);
         assert!(!report.in_phase());
         // Never a complete "drift": the difference is empty.
@@ -648,7 +648,7 @@ defaults_mode: {mode}
         let bench = Bench::start("explicit", base(), true).await;
         bench.sim().clear_log();
         let mut unknown = bench.eq.clone();
-        unknown.id = DeviceId::new("ecart-inconnu").expect("nom valide");
+        unknown.id = DeviceId::new("ecart-inconnu").expect("valid name");
 
         let outcome = verify_drifts(
             &bench.connector,
@@ -662,8 +662,8 @@ defaults_mode: {mode}
             Err(DeviceError::UnknownDevice { id }) => {
                 assert_eq!(id.as_str(), "ecart-inconnu");
             }
-            Err(_) => panic!("EquipementInconnu était attendue"),
-            Ok(_) => panic!("un équipement hors inventaire ne peut pas avoir de rapport"),
+            Err(_) => panic!("UnknownDevice was expected"),
+            Ok(_) => panic!("a device outside the inventory cannot have a report"),
         }
         assert!(bench.sim().log().is_empty());
     }
@@ -676,7 +676,7 @@ defaults_mode: {mode}
         children[0] = leaf("description", "changee");
         bench.change_device(data(children, "n0"));
 
-        let report = bench.verify().await.expect("vérification");
+        let report = bench.verify().await.expect("verification");
         // `-`: value in the copy; `+`: value on the device, as `compare-config`.
         assert_eq!(
             report.text(),

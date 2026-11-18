@@ -371,7 +371,7 @@ pub fn proposer_profil(
                 Some(b) => b,
                 None => {
                     warnings.push(
-                        "brand (marque) could not be deduced from the capabilities: replace `inconnue`"
+                        "brand could not be deduced from the capabilities: replace `inconnue`"
                             .to_owned(),
                     );
                     UNKNOWN_BRAND.to_owned()
@@ -409,10 +409,10 @@ pub fn proposer_profil(
     });
     match &known_root {
         Some((root, _)) => warnings.push(format!(
-            "read_filters (filtre de lecture) reads the whole `{root}` tree: check it and narrow it down if needed"
+            "read_filters (read filter) reads the whole `{root}` tree: check it and narrow it down if needed"
         )),
         None => warnings.push(
-            "read_filters (filtre de lecture) is a placeholder: complete it with the subtrees to read"
+            "read_filters (read filter) is a placeholder: complete it with the subtrees to read"
                 .to_owned(),
         ),
     }

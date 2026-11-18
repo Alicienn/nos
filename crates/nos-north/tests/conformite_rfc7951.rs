@@ -81,7 +81,7 @@ mod tests {
     leaf b {
       type uint8;
       must "not(../a) or . >= ../a" {
-        error-message "b doit etre superieur ou egal a a";
+        error-message "b must be greater than or equal to a";
         error-app-tag "b-trop-petit";
       }
     }
@@ -226,18 +226,18 @@ mod tests {
             .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(EXAMPLE_DEV_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
-            .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
+            .unwrap_or_else(|e| panic!("server schema: {e:?}"));
         if let Some(text) = supplement {
             c = c
                 .add_module_text(text, FormatSource::Yang)
-                .unwrap_or_else(|e| panic!("module supplémentaire : {e:?}"));
+                .unwrap_or_else(|e| panic!("additional module: {e:?}"));
             if text.contains("feature extra-fn") {
                 c = c.activate_features("ex-extra", &["extra-fn"]);
             }
         }
         Arc::new(
             c.compile()
-                .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}")),
+                .unwrap_or_else(|e| panic!("server schema: {e:?}")),
         )
     }
 
@@ -247,7 +247,7 @@ mod tests {
             let device = ContextBuilder::new()
                 .add_module_text(DEVICE_YANG, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
+                .unwrap_or_else(|e| panic!("device schema: {e:?}"));
             Schemas {
                 server: compile_server(None),
                 device: Arc::new(device),
@@ -258,17 +258,17 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("path \"{text}\": {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
+            .unwrap_or_else(|e| panic!("set {path} = {value}: {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
         tree.create(&cur_path(path))
-            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
+            .unwrap_or_else(|e| panic!("create {path}: {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
@@ -278,9 +278,9 @@ mod tests {
 
     /// Initial content of `running` on the server.
     fn populate_server(a: &mut DataTree) {
-        set(a, "/ex:top/nom", "coeur");
-        create_node(a, "/ex:top/tags[.='rouge']");
-        create_node(a, "/ex:top/tags[.='vert']");
+        set(a, "/ex:top/nom", "core");
+        create_node(a, "/ex:top/tags[.='red']");
+        create_node(a, "/ex:top/tags[.='green']");
         set(a, "/ex:top/a", "1");
         set(a, "/ex:top/b", "2");
         set(a, "/ex:top/item[name='eth0']/mtu", "1500");
@@ -288,7 +288,7 @@ mod tests {
         set(a, "/ex:top/item[name='eth1']/mtu", "9000");
         set(a, "/ex:top/item[name='eth1']/desc", "peer");
         set(a, "/ex:top/item[name='eth2']/mtu", "1500");
-        set(a, "/ex:top/item[name='eth2']/desc", "autre");
+        set(a, "/ex:top/item[name='eth2']/desc", "other");
         set(a, "/ex:top/groupe/membre[id='m1']/val", "v1");
         set(a, "/ex:top/groupe/membre[id='m2']/val", "v2");
         set(a, "/ex:top/paire[k1='a'][k2='b']/val", "ab");
@@ -298,10 +298,10 @@ mod tests {
         set(a, "/ex:top/simple[id='a']/valeur", "va");
         set(a, "/ex:top/simple[id='a']/note", "na");
         set(a, "/ex:top/simple[id='b']/valeur", "vb");
-        set(a, "/ex:top/simple[id='a,b']/valeur", "virgule");
-        set(a, "/ex:top/simple[id='a/b']/valeur", "barre");
+        set(a, "/ex:top/simple[id='a,b']/valeur", "comma");
+        set(a, "/ex:top/simple[id='a/b']/valeur", "slash");
         set(a, "/ex:top/simple[id='x%41']/valeur", "pct");
-        set(a, "/ex:top/ex-aug:bonus", "valeur-bonus");
+        set(a, "/ex:top/ex-aug:bonus", "bonus-value");
         create_node(a, "/ex:top/tags[.='a/b']");
         create_node(a, "/ncs:devices/device[name='sim1']");
         create_node(a, "/ncs:devices/device[name='sim2']");
@@ -327,7 +327,7 @@ mod tests {
     }
 
     fn device_id(name: &str) -> DeviceId {
-        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
+        DeviceId::new(name).unwrap_or_else(|e| panic!("device {name}: {e:?}"))
     }
 
     fn test_settings() -> EffectiveSettings {
@@ -547,7 +547,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "le datastore est verrouillé par une autre session",
+                    "the datastore is locked by another session",
                     None,
                     in_progress_by(v.session),
                 ));
@@ -560,7 +560,7 @@ mod tests {
         if let Some(c) = state.confirmation.take() {
             state.running = c.prior;
             state.version_running += 1;
-            note_commit(state, "systeme", "retour arrière");
+            note_commit(state, "system", "rollback");
             state.returns += 1;
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
@@ -604,11 +604,7 @@ mod tests {
                     history_log: Vec::new(),
                 }),
             };
-            note_commit(
-                &mut core.acquire_lock(),
-                "systeme",
-                "configuration initiale",
-            );
+            note_commit(&mut core.acquire_lock(), "system", "initial configuration");
             core
         }
 
@@ -700,7 +696,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "running a changé depuis la synchronisation de candidate",
+                    "running changed since the candidate was synchronized",
                     Some("candidate-perime"),
                     Vec::new(),
                 ));
@@ -718,11 +714,11 @@ mod tests {
             let mut state = self.acquire_lock();
             state.calls.push("apply_plan".to_owned());
             let Some(prepare) = state.last.take() else {
-                return usage("appliquer_plan sans preparer_plan");
+                return usage("apply_plan without prepare_plan");
             };
             verify_write(&state, identity, prepare.from_candidate)?;
             if prepare.fingerprint != plan.fingerprint {
-                return usage("le plan appliqué n'est pas celui qui a été préparé");
+                return usage("the applied plan is not the one that was prepared");
             }
             if options.without_effect {
                 return Ok(NorthboundCommitResult {
@@ -746,7 +742,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    &format!("l'équipement {refused} a refusé la modification"),
+                    &format!("device {refused} refused the change"),
                     None,
                     Vec::new(),
                 ));
@@ -802,7 +798,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "aucun commit confirmé en attente",
+                    "no confirmed commit pending",
                     None,
                     Vec::new(),
                 ));
@@ -822,7 +818,7 @@ mod tests {
                     return Err(protocol(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
-                        "le commit confirmé n'a pas de persist",
+                        "the confirmed commit has no persist",
                         None,
                         Vec::new(),
                     ));
@@ -832,7 +828,7 @@ mod tests {
                         return Err(protocol(
                             ErrorType::Application,
                             ErrorLabel::OperationFailed,
-                            "seule la session du commit confirmé peut le confirmer",
+                            "only the session of the confirmed commit can confirm it",
                             None,
                             Vec::new(),
                         ));
@@ -949,7 +945,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate est verrouillé par une autre session",
+                    "candidate is locked by another session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -982,7 +978,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate est verrouillé par une autre session",
+                    "candidate is locked by another session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1005,7 +1001,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "une transaction est en cours",
+                    "a transaction is in progress",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1014,7 +1010,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "verrou déjà tenu",
+                    "lock already held",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1025,7 +1021,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "candidate contient des changements d'une autre session",
+                    "candidate contains changes from another session",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1057,7 +1053,7 @@ mod tests {
             Box::pin(ready(Err(protocol(
                 ErrorType::Protocol,
                 ErrorLabel::OperationFailed,
-                "verrou non tenu par cette session",
+                "lock not held by this session",
                 None,
                 Vec::new(),
             ))))
@@ -1130,14 +1126,14 @@ mod tests {
                 "/ex:echouer" => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "panne simulée",
+                    "simulated failure",
                     Some("panne-test"),
                     Vec::new(),
                 )),
                 _ => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationNotSupported,
-                    "opération inconnue",
+                    "unknown operation",
                     None,
                     Vec::new(),
                 )),
@@ -1150,7 +1146,7 @@ mod tests {
                 protocol(
                     ErrorType::Application,
                     ErrorLabel::InvalidValue,
-                    "module non servi",
+                    "module not served",
                     None,
                     Vec::new(),
                 )
@@ -1220,7 +1216,7 @@ mod tests {
                 ))
             } else {
                 Err(NorthError::Authentication {
-                    reason: "refusé".to_owned(),
+                    reason: "refused".to_owned(),
                 })
             }
         }
@@ -1233,7 +1229,7 @@ mod tests {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "refusé".to_owned(),
+                reason: "refused".to_owned(),
             })
         }
 
@@ -1244,7 +1240,7 @@ mod tests {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "refusé".to_owned(),
+                reason: "refused".to_owned(),
             })
         }
     }
@@ -1368,7 +1364,7 @@ mod tests {
 
     fn value_json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
+            .unwrap_or_else(|e| panic!("invalid JSON body ({e}): {}", text(r)))
     }
 
     /// The member of `v` named `name`, with or without module prefix.
@@ -1402,7 +1398,7 @@ mod tests {
             .and_then(|e| e.as_array())
             .and_then(|a| a.first())
             .cloned()
-            .unwrap_or_else(|| panic!("pas de corps d'erreur : {}", text(r)))
+            .unwrap_or_else(|| panic!("no error body: {}", text(r)))
     }
 
     fn label(r: &RestconfResponse) -> String {
@@ -1414,7 +1410,7 @@ mod tests {
     }
 
     fn require_status(r: &RestconfResponse, status: u16) {
-        assert_eq!(r.status, status, "corps : {}", text(r));
+        assert_eq!(r.status, status, "body: {}", text(r));
     }
 
     // ------------------------------------------------------------------ requirements inventory
@@ -1472,7 +1468,7 @@ mod tests {
             .into_iter()
             .filter(|id| !cites.contains(id))
             .collect();
-        assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
+        assert!(missing_list.is_empty(), "MUST not cited: {missing_list:?}");
     }
 
     // ================================================================== RFC 7951
@@ -1483,7 +1479,7 @@ mod tests {
         require_status(&r, 200);
         member(&value_json(&r), "top")
             .cloned()
-            .unwrap_or_else(|| panic!("membre top : {}", text(&r)))
+            .unwrap_or_else(|| panic!("top member: {}", text(&r)))
     }
 
     /// `PUT /restconf/data/example:top` of a JSON body; returns the response.
@@ -1504,12 +1500,12 @@ mod tests {
             r#"{"ex:top":{"no m":"x"}}"#,
         ] {
             let r = replace_top(&bench, body).await;
-            assert_eq!(r.status, 400, "{body} : {}", text(&r));
+            assert_eq!(r.status, 400, "{body}: {}", text(&r));
             assert_eq!(bench.core.commit_count(), prior, "{body}");
         }
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
-            Some("coeur")
+            Some("core")
         );
         // A well-formed name is accepted.
         let r = replace_top(&bench, r#"{"ex:top":{"nom":"x"}}"#).await;
@@ -1526,11 +1522,11 @@ mod tests {
         let body = value_json(&r);
         assert!(
             body.get("ex:top").is_some(),
-            "premier niveau qualifié : {body}"
+            "first level qualified: {body}"
         );
         assert!(
             body["ex:top"].get("ex-aug:bonus").is_some(),
-            "changement de module qualifié : {body}"
+            "module change qualified: {body}"
         );
         // Input: an unqualified name at the first level, or at module change, is refused.
         let r = replace_top(&bench, r#"{"top":{"nom":"x"}}"#).await;
@@ -1550,7 +1546,7 @@ mod tests {
     async fn rfc7951_4_must_3() {
         let bench = Bench::new();
         let top = read_top(&bench).await;
-        let object_value = top.as_object().expect("objet top");
+        let object_value = top.as_object().expect("top object");
         // Same module as the parent: simple name, without prefix.
         assert!(object_value.contains_key("nom"), "{top}");
         assert!(object_value.contains_key("item"), "{top}");
@@ -1560,10 +1556,10 @@ mod tests {
                 .keys()
                 .filter(|k| k.contains(':'))
                 .all(|k| k == "ex-aug:bonus"),
-            "seuls les membres d'un autre module sont qualifiés : {top}"
+            "only members of another module are qualified: {top}"
         );
         // In list entries too.
-        let item = top["item"][0].as_object().expect("entrée de liste");
+        let item = top["item"][0].as_object().expect("list entry");
         assert!(item.keys().all(|k| !k.contains(':')), "{item:?}");
         // Input: the simple name is accepted.
         let r = replace_top(&bench, r#"{"ex:top":{"nom":"simple"}}"#).await;
@@ -1595,10 +1591,7 @@ mod tests {
         );
         // The response declares UTF-8 (or has no other character set).
         let r = bench.send(get("/restconf/data/ex:top")).await;
-        assert!(
-            std::str::from_utf8(&r.body).is_ok(),
-            "réponse en UTF-8 valide"
-        );
+        assert!(std::str::from_utf8(&r.body).is_ok(), "valid UTF-8 response");
     }
 
     // exigence: RFC7951-5.3-MUST-1
@@ -1632,11 +1625,11 @@ mod tests {
         let top = read_top(&bench).await;
         let ids: Vec<&str> = top["ordre"]
             .as_array()
-            .expect("liste ordre")
+            .expect("ordre list")
             .iter()
             .filter_map(|e| e["id"].as_str())
             .collect();
-        assert_eq!(ids, vec!["y", "z", "x"], "ordre conservé : {top}");
+        assert_eq!(ids, vec!["y", "z", "x"], "order kept: {top}");
         // A system-ordered list does not have this guarantee: the list `item` remains readable.
         let r = bench.send(get("/restconf/data/ex:top/ordre")).await;
         require_status(&r, 200);
@@ -1702,14 +1695,14 @@ mod tests {
         let r = replace_top(&bench, r#"{"ex:top":{"u":42}}"#).await;
         require_status(&r, 204);
         let top = read_top(&bench).await;
-        assert_eq!(top["u"], serde_json::json!(42), "nombre : {top}");
+        assert_eq!(top["u"], serde_json::json!(42), "number: {top}");
         let r = replace_top(&bench, r#"{"ex:top":{"u":"42"}}"#).await;
         require_status(&r, 204);
         let top = read_top(&bench).await;
-        assert_eq!(top["u"], serde_json::json!("42"), "chaîne : {top}");
-        let r = replace_top(&bench, r#"{"ex:top":{"u":"texte"}}"#).await;
+        assert_eq!(top["u"], serde_json::json!("42"), "string: {top}");
+        let r = replace_top(&bench, r#"{"ex:top":{"u":"text"}}"#).await;
         require_status(&r, 204);
-        assert_eq!(read_top(&bench).await["u"], serde_json::json!("texte"));
+        assert_eq!(read_top(&bench).await["u"], serde_json::json!("text"));
         // A boolean fits no member.
         let r = replace_top(&bench, r#"{"ex:top":{"u":true}}"#).await;
         assert_eq!(r.status, 400, "{}", text(&r));

@@ -33,12 +33,12 @@ fn tree() -> DataTree {
         ContextBuilder::new().add_module_text(MODULE, FormatSource::Yang),
         "module",
     );
-    let mut a = DataTree::new(Arc::new(ok(b.compile(), "schéma")));
+    let mut a = DataTree::new(Arc::new(ok(b.compile(), "schema")));
     for (name, vlan) in [("s1", "100"), ("s2", "200")] {
         let base = format!("/ex-ctx:services/service[nom='{name}']");
-        let path = ok(DataPath::parse(&format!("{base}/vlan")), "chemin");
-        let path = ok(path.resolve(a.schema()), "résolution").0;
-        ok(a.define_text(&path, vlan), "valeur");
+        let path = ok(DataPath::parse(&format!("{base}/vlan")), "path");
+        let path = ok(path.resolve(a.schema()), "resolution").0;
+        ok(a.define_text(&path, vlan), "value");
     }
     a
 }
@@ -46,9 +46,9 @@ fn tree() -> DataTree {
 fn instance(a: &DataTree, name: &str) -> DataPath {
     let raw = ok(
         DataPath::parse(&format!("/ex-ctx:services/service[nom='{name}']")),
-        "chemin de l'instance",
+        "instance path",
     );
-    ok(raw.resolve(a.schema()), "résolution").0
+    ok(raw.resolve(a.schema()), "resolution").0
 }
 
 fn evaluate(a: &DataTree, departure: &DataPath, text: &str) -> XPathValue {
@@ -62,14 +62,14 @@ fn evaluate(a: &DataTree, departure: &DataPath, text: &str) -> XPathValue {
 fn chain(a: &DataTree, departure: &DataPath, text: &str) -> String {
     match evaluate(a, departure, text) {
         XPathValue::Chain(s) => s,
-        other => panic!("{text} : chaîne attendue, reçu {other:?}"),
+        other => panic!("{text} : string expected, got {other:?}"),
     }
 }
 
 fn nodes(a: &DataTree, departure: &DataPath, text: &str) -> Vec<String> {
     match evaluate(a, departure, text) {
         XPathValue::Nodes(n) => n.iter().map(ToString::to_string).collect(),
-        other => panic!("{text} : ensemble de nœuds attendu, reçu {other:?}"),
+        other => panic!("{text} : node set expected, got {other:?}"),
     }
 }
 
@@ -83,12 +83,12 @@ fn start_context_is_given_node() {
         assert_eq!(
             nodes(&a, &departure, "."),
             vec![departure.to_string()],
-            "« . » désigne le nœud donné ({name})"
+            "'.' designates the given node ({name})"
         );
         assert_eq!(
             nodes(&a, &departure, "current()"),
             vec![departure.to_string()],
-            "current() désigne le nœud donné ({name})"
+            "current() designates the given node ({name})"
         );
         // A relative path starts from this node: it reads the leaves of this instance, not those of another one.
         assert_eq!(chain(&a, &departure, "string(nom)"), name);

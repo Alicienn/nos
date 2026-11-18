@@ -63,7 +63,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
+            Err(e) => panic!("result expected, got error {e:?}"),
         }
     }
 }
@@ -308,7 +308,7 @@ fn minimal(nodes: &[NodeEdition], na: &DataTree, count: &DataTree) -> Result<(),
             if !is_key {
                 let va = na.obtain(&n.path).and_then(|x| x.value().cloned());
                 let vb = count.obtain(&n.path).and_then(|x| x.value().cloned());
-                prop_assert!(va != vb, "feuille inchangée envoyée : {} = {v:?}", n.path);
+                prop_assert!(va != vb, "unchanged leaf sent : {} = {v:?}", n.path);
             }
         }
         minimal(&n.children, na, count)?;

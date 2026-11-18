@@ -92,19 +92,19 @@ pub fn validate_name(name: &str) -> Result<(), NorthError> {
         })
     };
     if name.is_empty() {
-        return denial("nom vide");
+        return denial("empty name");
     }
     if name.chars().count() > NAME_MAX {
-        return denial("nom de plus de 64 caractères");
+        return denial("name longer than 64 characters");
     }
     if name.starts_with('-') {
-        return denial("nom commençant par un tiret");
+        return denial("name starting with a dash");
     }
     if !name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
     {
-        return denial("caractère permis : lettres, chiffres, point, tiret bas, tiret");
+        return denial("allowed characters: letters, digits, dot, underscore, dash");
     }
     Ok(())
 }
@@ -125,12 +125,12 @@ pub fn validate_name(name: &str) -> Result<(), NorthError> {
 pub fn validate_password(password: &str) -> Result<(), NorthError> {
     if password.is_empty() {
         return Err(NorthError::InvalidUserName {
-            reason: "mot de passe vide".to_owned(),
+            reason: "empty password".to_owned(),
         });
     }
     if password.len() > PASSWORD_MAX {
         return Err(NorthError::InvalidUserName {
-            reason: "mot de passe de plus de 1 024 octets".to_owned(),
+            reason: "password longer than 1,024 bytes".to_owned(),
         });
     }
     Ok(())
@@ -213,11 +213,11 @@ impl UserBase {
                 if mode & 0o022 != 0 {
                     return Err(io_reason(
                         path,
-                        "base utilisateurs modifiable par le groupe ou les autres",
+                        "user database writable by the group or others",
                     ));
                 }
                 if mode & 0o044 != 0 {
-                    tracing::warn!(path = %path.display(), "base utilisateurs lisible par le groupe ou les autres");
+                    tracing::warn!(path = %path.display(), "user database readable by the group or others");
                 }
             }
             base.do_load()?;
@@ -232,7 +232,7 @@ impl UserBase {
         };
         let meta = fs::metadata(path).map_err(|e| io_error(path, e))?;
         if meta.len() > 4 * 1024 * 1024 {
-            return Err(io_reason(path, "base utilisateurs supérieure à 4 Mio"));
+            return Err(io_reason(path, "user database larger than 4 MiB"));
         }
         let file = File::open(path).map_err(|e| io_error(path, e))?;
         let mut bytes = Vec::new();
@@ -254,35 +254,35 @@ impl UserBase {
         let lines = object_value
             .get("utilisateurs")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| io_reason(path, "liste d'utilisateurs corrompue"))?;
+            .ok_or_else(|| io_reason(path, "corrupted user list"))?;
         let mut users = BTreeMap::new();
         for line in lines {
             let name = line
                 .get("nom")
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| io_reason(path, "nom utilisateur absent"))?;
+                .ok_or_else(|| io_reason(path, "user name missing"))?;
             validate_name(name)
-                .map_err(|_| io_reason(path, "nom utilisateur invalide dans la base"))?;
+                .map_err(|_| io_reason(path, "invalid user name in the database"))?;
             let fingerprint = line
                 .get("empreinte")
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| io_reason(path, "empreinte absente dans la base"))?;
+                .ok_or_else(|| io_reason(path, "fingerprint missing from the database"))?;
             verify_phc_load(fingerprint)
-                .map_err(|_| io_reason(path, "empreinte corrompue dans la base"))?;
+                .map_err(|_| io_reason(path, "corrupted fingerprint in the database"))?;
             let json_keys = line
                 .get("cles")
                 .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| io_reason(path, "clés corrompues dans la base"))?;
+                .ok_or_else(|| io_reason(path, "corrupted keys in the database"))?;
             if json_keys.len() > 256 {
-                return Err(io_reason(path, "trop de clés dans la base"));
+                return Err(io_reason(path, "too many keys in the database"));
             }
             let mut keys = Vec::new();
             for key in json_keys {
                 let text = key
                     .as_str()
-                    .ok_or_else(|| io_reason(path, "clé corrompue dans la base"))?;
+                    .ok_or_else(|| io_reason(path, "corrupted key in the database"))?;
                 parse_key(text)
-                    .map_err(|_| io_reason(path, "clé publique corrompue dans la base"))?;
+                    .map_err(|_| io_reason(path, "corrupted public key in the database"))?;
                 keys.push(text.to_owned());
             }
             if users
@@ -295,7 +295,7 @@ impl UserBase {
                 )
                 .is_some()
             {
-                return Err(io_reason(path, "nom utilisateur dupliqué dans la base"));
+                return Err(io_reason(path, "duplicate user name in the database"));
             }
         }
         self.users = users;
@@ -367,7 +367,7 @@ impl UserBase {
             )
             .collect();
         let bytes = serde_json::to_vec(&serde_json::json!({"version":1,"utilisateurs":lines}))
-            .map_err(|_| io_reason(path, "encodage de la base utilisateurs impossible"))?;
+            .map_err(|_| io_reason(path, "cannot encode the user database"))?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -458,7 +458,7 @@ impl UserBase {
     /// Verifies a `argon2id` fingerprint, with dummy cost for an unknown name.
     pub fn verify_fingerprint(fingerprint: Option<&str>, password: &str) -> bool {
         let fictitious =
-            FAKE_FINGERPRINT.get_or_init(|| compute_hash("valeur-factice-pour-cout-constant").ok());
+            FAKE_FINGERPRINT.get_or_init(|| compute_hash("dummy-value-for-constant-cost").ok());
         let Some(fictitious) = fictitious.as_deref() else {
             return false;
         };
@@ -489,7 +489,7 @@ impl UserBase {
     /// Adds a valid SSH public key to the account.
     pub fn add_public_key(&mut self, name: &str, openssh_key: &str) -> Result<(), NorthError> {
         let canonical_form = canonize_key(openssh_key).map_err(|_| NorthError::Usage {
-            message: "clé publique SSH invalide".to_owned(),
+            message: "invalid SSH public key".to_owned(),
         })?;
         self.modify(|us| {
             let u = us.get_mut(name).ok_or_else(|| NorthError::UnknownUser {
@@ -513,7 +513,7 @@ impl UserBase {
                 .retain(|c| fingerprint_key(c).as_deref() != Some(fingerprint));
             if prior == u.keys.len() {
                 return Err(NorthError::Usage {
-                    message: "empreinte de clé publique absente".to_owned(),
+                    message: "public key fingerprint missing".to_owned(),
                 });
             }
             Ok(())
@@ -626,13 +626,13 @@ fn compute_hash(password: &str) -> Result<String, NorthError> {
         Some(32),
     )
     .map_err(|_| NorthError::InvalidUserName {
-        reason: "paramètres argon2 invalides".to_owned(),
+        reason: "invalid argon2 parameters".to_owned(),
     })?;
     argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
         .hash_password(password.as_bytes())
         .map(|h| h.to_string())
         .map_err(|_| NorthError::InvalidUserName {
-            reason: "hachage du mot de passe impossible".to_owned(),
+            reason: "cannot hash the password".to_owned(),
         })
 }
 fn parse_key(line: &str) -> Result<russh::keys::PublicKey, ()> {
@@ -732,7 +732,7 @@ impl LocalAuthenticator {
             Err(e) => {
                 tracing::error!(
                     error = %e,
-                    "authentificateur local non initialisé : tous les mots de passe seront refusés"
+                    "local authenticator not initialized: all passwords will be refused"
                 );
                 Self::not_initialized(base, rules, cache_duration, computations_concurrent)
             }
@@ -748,7 +748,7 @@ impl LocalAuthenticator {
     ) -> Result<LocalAuthenticator, NorthError> {
         let mut cached_key = [0u8; 32];
         fill_random(Path::new("/dev/urandom"), &mut cached_key)?;
-        let fingerprint_fake = compute_hash("valeur-factice-pour-cout-constant")?;
+        let fingerprint_fake = compute_hash("dummy-value-for-constant-cost")?;
         let _ = FAKE_FINGERPRINT.set(Some(fingerprint_fake.clone()));
         Ok(LocalAuthenticator {
             base,
@@ -1006,14 +1006,14 @@ impl Authenticator for LocalAuthenticator {
 }
 fn auth_denial() -> NorthError {
     NorthError::Authentication {
-        reason: "identifiants refusés".to_owned(),
+        reason: "credentials refused".to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     // A users file modifiable by other accounts is refused at load.
-    // exigence: BRIEF-SEC-1
+    // requirement: BRIEF-SEC-1
     #[cfg(unix)]
     #[test]
     fn base_editable_by_others_refused() {
@@ -1030,13 +1030,13 @@ mod tests {
         assert!(fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).is_ok());
         let outcome = UserBase::open(&path);
         let _ = fs::remove_dir_all(&folder);
-        assert!(outcome.is_err(), "base en 0666 acceptée");
+        assert!(outcome.is_err(), "0666 database accepted");
     }
 
     use super::*;
 
     // The name combines an atomic sequence and eight bytes from the system generator.
-    // exigence: NSO-OPS-AAA-02
+    // requirement: NSO-OPS-AAA-02
     #[test]
     fn writing_cleans_temporary_and_generates_unique_names() {
         let folder = std::env::temp_dir().join(format!(
@@ -1060,7 +1060,7 @@ mod tests {
     }
 
     // Each expiry also removes its FIFO entry; the cache stays bounded after a long series.
-    // exigence: NSO-OPS-AAA-03
+    // requirement: NSO-OPS-AAA-03
     #[test]
     fn ten_thousand_expirations_keep_table_and_queue_coherent() {
         let mut cache = (HashMap::new(), VecDeque::new());
@@ -1076,7 +1076,7 @@ mod tests {
     }
 
     // The constructor prepares the dummy fingerprint before any verification.
-    // exigence: BRIEF-TECH-13
+    // requirement: BRIEF-TECH-13
     #[test]
     fn builder_precomputes_dummy_argon2id_fingerprint() {
         let auth = LocalAuthenticator::try_new(
@@ -1092,7 +1092,7 @@ mod tests {
     }
 
     // A missing entropy source returns an error instead of a null key.
-    // exigence: BRIEF-SEC-5
+    // requirement: BRIEF-SEC-5
     #[test]
     fn random_failure_is_propagated() {
         let mut key = [0u8; 32];
@@ -1102,7 +1102,7 @@ mod tests {
     }
 
     // The reread instant remains valid even if the step back cannot be represented.
-    // exigence: NSO-OPS-AAA-01
+    // requirement: NSO-OPS-AAA-01
     #[test]
     fn initial_reread_instant_is_bounded() {
         let now = Instant::now();
@@ -1110,7 +1110,7 @@ mod tests {
     }
 
     // Loading refuses a different algorithm or parameters that are too costly.
-    // exigence: BRIEF-TECH-13
+    // requirement: BRIEF-TECH-13
     #[test]
     fn loading_rejects_algorithm_and_phc_parameters_out_of_bounds() {
         let valid = compute_hash("test-parametres-phc").unwrap();
@@ -1122,7 +1122,7 @@ mod tests {
     }
 
     // The explicit length separates the name / password boundaries.
-    // exigence: NSO-OPS-AAA-03
+    // requirement: NSO-OPS-AAA-03
     #[test]
     fn fingerprint_cache_prefix_length_of_name() {
         let auth = LocalAuthenticator::try_new(
@@ -1156,6 +1156,6 @@ mod tests {
         let fingerprint = compute_hash(&password);
         let duration = start.elapsed();
         assert!(fingerprint.is_ok());
-        eprintln!("WP425 hachage Argon2id pour {PASSWORD_MAX} octets en release : {duration:?}");
+        eprintln!("WP425 Argon2id hashing for {PASSWORD_MAX} bytes in release: {duration:?}");
     }
 }

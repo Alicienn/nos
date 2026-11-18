@@ -83,7 +83,7 @@ mod tests {
     const NS_MONITORING: &str = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
     const NS_EXAMPLE: &str = "urn:nos:ex422";
 
-    const PASSWORD: &str = "mdp-test-wp422t";
+    const PASSWORD: &str = "test-password-wp422t";
     const URI_WITH_DEFAULTS: &str = "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode=explicit&also-supported=report-all,trim,report-all-tagged";
 
     // ------------------------------------------------------------------ sample YANG models (written by the project)
@@ -112,7 +112,7 @@ mod tests {
     leaf b {
       type uint8;
       must "not(../a) or . >= ../a" {
-        error-message "b doit etre superieur ou egal a a";
+        error-message "b must be greater than or equal to a";
         error-app-tag "b-trop-petit";
       }
     }
@@ -257,18 +257,18 @@ mod tests {
             .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(EXAMPLE_DEV_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
-            .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
+            .unwrap_or_else(|e| panic!("server schema: {e:?}"));
         if let Some(text) = supplement {
             c = c
                 .add_module_text(text, FormatSource::Yang)
-                .unwrap_or_else(|e| panic!("module supplémentaire : {e:?}"));
+                .unwrap_or_else(|e| panic!("additional module: {e:?}"));
             if text.contains("feature extra-fn") {
                 c = c.activate_features("ex-extra", &["extra-fn"]);
             }
         }
         Arc::new(
             c.compile()
-                .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}")),
+                .unwrap_or_else(|e| panic!("server schema: {e:?}")),
         )
     }
 
@@ -278,7 +278,7 @@ mod tests {
             let device = ContextBuilder::new()
                 .add_module_text(DEVICE_YANG, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
+                .unwrap_or_else(|e| panic!("device schema: {e:?}"));
             Schemas {
                 server: compile_server(None),
                 device: Arc::new(device),
@@ -289,17 +289,17 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("path « {text} »: {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
+            .unwrap_or_else(|e| panic!("poser {path} = {value}: {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
         tree.create(&cur_path(path))
-            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
+            .unwrap_or_else(|e| panic!("create {path}: {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
@@ -309,7 +309,7 @@ mod tests {
 
     /// Initial content of `running` on the server.
     fn populate_server(a: &mut DataTree) {
-        set(a, "/ex:top/nom", "coeur");
+        set(a, "/ex:top/nom", "core");
         create_node(a, "/ex:top/tags[.='rouge']");
         create_node(a, "/ex:top/tags[.='vert']");
         set(a, "/ex:top/a", "1");
@@ -319,7 +319,7 @@ mod tests {
         set(a, "/ex:top/item[name='eth1']/mtu", "9000");
         set(a, "/ex:top/item[name='eth1']/desc", "peer");
         set(a, "/ex:top/item[name='eth2']/mtu", "1500");
-        set(a, "/ex:top/item[name='eth2']/desc", "autre");
+        set(a, "/ex:top/item[name='eth2']/desc", "other");
         set(a, "/ex:top/groupe/membre[id='m1']/val", "v1");
         set(a, "/ex:top/groupe/membre[id='m2']/val", "v2");
         set(a, "/ex:top/paire[k1='a'][k2='b']/val", "ab");
@@ -329,10 +329,10 @@ mod tests {
         set(a, "/ex:top/simple[id='a']/valeur", "va");
         set(a, "/ex:top/simple[id='a']/note", "na");
         set(a, "/ex:top/simple[id='b']/valeur", "vb");
-        set(a, "/ex:top/simple[id='a,b']/valeur", "virgule");
-        set(a, "/ex:top/simple[id='a/b']/valeur", "barre");
+        set(a, "/ex:top/simple[id='a,b']/valeur", "comma");
+        set(a, "/ex:top/simple[id='a/b']/valeur", "slash");
         set(a, "/ex:top/simple[id='x%41']/valeur", "pct");
-        set(a, "/ex:top/ex-aug:bonus", "valeur-bonus");
+        set(a, "/ex:top/ex-aug:bonus", "bonus-value");
         create_node(a, "/ex:top/tags[.='a/b']");
         create_node(a, "/ncs:devices/device[name='sim1']");
         create_node(a, "/ncs:devices/device[name='sim2']");
@@ -358,7 +358,7 @@ mod tests {
     }
 
     fn device_id(name: &str) -> DeviceId {
-        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
+        DeviceId::new(name).unwrap_or_else(|e| panic!("device {name}: {e:?}"))
     }
 
     fn test_settings() -> EffectiveSettings {
@@ -578,7 +578,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "le datastore est verrouillé par une autre session",
+                    "the datastore is locked by another session",
                     None,
                     in_progress_by(v.session),
                 ));
@@ -591,7 +591,7 @@ mod tests {
         if let Some(c) = state.confirmation.take() {
             state.running = c.prior;
             state.version_running += 1;
-            note_commit(state, "systeme", "retour arrière");
+            note_commit(state, "system", "rollback");
             state.returns += 1;
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
@@ -635,11 +635,7 @@ mod tests {
                     history_log: Vec::new(),
                 }),
             };
-            note_commit(
-                &mut core.acquire_lock(),
-                "systeme",
-                "configuration initiale",
-            );
+            note_commit(&mut core.acquire_lock(), "system", "configuration initiale");
             core
         }
 
@@ -662,7 +658,7 @@ mod tests {
             let mut state = self.acquire_lock();
             set(&mut state.running.server, path, value);
             state.version_running += 1;
-            note_commit(&mut state, "autre", "écriture directe");
+            note_commit(&mut state, "other", "direct write");
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
                 state.base_candidate = state.version_running;
@@ -739,7 +735,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "running a changé depuis la synchronisation de candidate",
+                    "running changed since the candidate sync",
                     Some("candidate-perime"),
                     Vec::new(),
                 ));
@@ -757,11 +753,11 @@ mod tests {
             let mut state = self.acquire_lock();
             state.calls.push("apply_plan".to_owned());
             let Some(prepare) = state.last.take() else {
-                return usage("appliquer_plan sans preparer_plan");
+                return usage("appliquer_plan without preparer_plan");
             };
             verify_write(&state, identity, prepare.from_candidate)?;
             if prepare.fingerprint != plan.fingerprint {
-                return usage("le plan appliqué n'est pas celui qui a été préparé");
+                return usage("the applied plan is not the one prepared");
             }
             if options.without_effect {
                 return Ok(NorthboundCommitResult {
@@ -785,7 +781,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    &format!("l'équipement {refused} a refusé la modification"),
+                    &format!("the device {refused} refused the change"),
                     None,
                     Vec::new(),
                 ));
@@ -841,7 +837,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "aucun commit confirmé en attente",
+                    "no confirmed commit pending",
                     None,
                     Vec::new(),
                 ));
@@ -861,7 +857,7 @@ mod tests {
                     return Err(protocol(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
-                        "le commit confirmé n'a pas de persist",
+                        "the confirmed commit has no persist",
                         None,
                         Vec::new(),
                     ));
@@ -871,7 +867,7 @@ mod tests {
                         return Err(protocol(
                             ErrorType::Application,
                             ErrorLabel::OperationFailed,
-                            "seule la session du commit confirmé peut le confirmer",
+                            "only the session of the confirmed commit can confirm it",
                             None,
                             Vec::new(),
                         ));
@@ -988,7 +984,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate est verrouillé par une autre session",
+                    "candidate is locked by another session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1021,7 +1017,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate est verrouillé par une autre session",
+                    "candidate is locked by another session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1034,7 +1030,7 @@ mod tests {
 
         fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let Some(session) = identity.session else {
-                return Box::pin(ready(usage("session exigée")));
+                return Box::pin(ready(usage("session required")));
             };
             let mut state = self.acquire_lock();
             state
@@ -1044,7 +1040,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "une transaction est en cours",
+                    "a transaction is in progress",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1053,7 +1049,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "verrou déjà tenu",
+                    "lock already held",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1064,7 +1060,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "candidate contient des changements d'une autre session",
+                    "candidate contains changes from another session",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1096,7 +1092,7 @@ mod tests {
             Box::pin(ready(Err(protocol(
                 ErrorType::Protocol,
                 ErrorLabel::OperationFailed,
-                "verrou non tenu par cette session",
+                "lock not held by this session",
                 None,
                 Vec::new(),
             ))))
@@ -1169,14 +1165,14 @@ mod tests {
                 "/ex:echouer" => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "panne simulée",
+                    "simulated failure",
                     Some("panne-test"),
                     Vec::new(),
                 )),
                 _ => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationNotSupported,
-                    "opération inconnue",
+                    "unknown operation",
                     None,
                     Vec::new(),
                 )),
@@ -1189,7 +1185,7 @@ mod tests {
                 protocol(
                     ErrorType::Application,
                     ErrorLabel::InvalidValue,
-                    "module non servi",
+                    "module not served",
                     None,
                     Vec::new(),
                 )
@@ -1259,7 +1255,7 @@ mod tests {
                 ))
             } else {
                 Err(NorthError::Authentication {
-                    reason: "refusé".to_owned(),
+                    reason: "refused".to_owned(),
                 })
             }
         }
@@ -1272,7 +1268,7 @@ mod tests {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "refusé".to_owned(),
+                reason: "refused".to_owned(),
             })
         }
 
@@ -1283,7 +1279,7 @@ mod tests {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "refusé".to_owned(),
+                reason: "refused".to_owned(),
             })
         }
     }
@@ -1419,7 +1415,7 @@ mod tests {
         None
     }
 
-    /// Reads the attributes of a tag: `(name qualifié, value)`.
+    /// Reads the attributes of a tag: `(qualified name, value)`.
     fn read_attributes(mut s: &str) -> Result<Vec<(String, String)>, String> {
         let mut attrs = Vec::new();
         loop {
@@ -1429,18 +1425,18 @@ mod tests {
             }
             let equal = s
                 .find('=')
-                .ok_or_else(|| format!("attribut sans « = » : {s}"))?;
+                .ok_or_else(|| format!("attribute without « = »: {s}"))?;
             let name = s[..equal].trim().to_owned();
             let after = s[equal + 1..].trim_start();
             let quote = after
                 .chars()
                 .next()
                 .filter(|c| *c == '"' || *c == '\'')
-                .ok_or_else(|| format!("valeur d'attribut sans guillemet : {s}"))?;
+                .ok_or_else(|| format!("attribute value without quote: {s}"))?;
             let body = &after[1..];
             let end = body
                 .find(quote)
-                .ok_or_else(|| format!("valeur d'attribut non fermée : {s}"))?;
+                .ok_or_else(|| format!("attribute value not closed: {s}"))?;
             attrs.push((name, decode_entities(&body[..end])));
             s = &body[end + 1..];
         }
@@ -1456,23 +1452,23 @@ mod tests {
         while i < text.len() {
             let remains = &text[i..];
             if remains.starts_with("<?") {
-                let end = remains.find("?>").ok_or("instruction non fermée")?;
+                let end = remains.find("?>").ok_or("instruction not closed")?;
                 i += end + 2;
             } else if remains.starts_with("<!--") {
-                let end = remains.find("-->").ok_or("commentaire non fermé")?;
+                let end = remains.find("-->").ok_or("comment not closed")?;
                 i += end + 3;
             } else if remains.starts_with("<![CDATA[") {
-                let end = remains.find("]]>").ok_or("CDATA non fermé")?;
+                let end = remains.find("]]>").ok_or("CDATA not closed")?;
                 if let Some(n) = stack.last_mut() {
                     n.text.push_str(&remains[9..end]);
                 }
                 i += end + 3;
             } else if remains.starts_with("</") {
-                let end = remains.find('>').ok_or("balise fermante non terminée")?;
+                let end = remains.find('>').ok_or("closing tag not terminated")?;
                 let name = remains[2..end].trim();
                 let expected = qualified_list.pop().ok_or("fermeture orpheline")?;
                 if expected != name {
-                    return Err(format!("balise fermante {name} pour {expected}"));
+                    return Err(format!("closing tag {name} for {expected}"));
                 }
                 scopes.pop();
                 let node = stack.pop().ok_or("fermeture orpheline")?;
@@ -1482,7 +1478,7 @@ mod tests {
                 }
                 i += end + 1;
             } else if remains.starts_with('<') {
-                let end = end_of_tag(remains).ok_or("balise non terminée")?;
+                let end = end_of_tag(remains).ok_or("tag not terminated")?;
                 let mut content = &remains[1..end];
                 let auto = content.ends_with('/');
                 if auto {
@@ -1540,9 +1536,9 @@ mod tests {
             }
         }
         if !stack.is_empty() {
-            return Err("élément non fermé".to_owned());
+            return Err("element not closed".to_owned());
         }
-        root.ok_or_else(|| "aucun élément".to_owned())
+        root.ok_or_else(|| "no element".to_owned())
     }
 
     /// A server response read.
@@ -1554,7 +1550,7 @@ mod tests {
     impl Rep {
         fn from_text(raw: &str) -> Rep {
             let root =
-                parse_xml(raw).unwrap_or_else(|e| panic!("réponse XML illisible ({e}) : {raw}"));
+                parse_xml(raw).unwrap_or_else(|e| panic!("XML response unreadable ({e}): {raw}"));
             Rep {
                 raw: raw.to_owned(),
                 root,
@@ -1581,39 +1577,35 @@ mod tests {
     }
 
     fn wait_ok(r: &Rep) {
-        assert!(r.is_ok(), "réponse <ok/> attendue : {}", r.raw);
+        assert!(r.is_ok(), "<ok/> response expected: {}", r.raw);
     }
 
     fn wait_error(r: &Rep, tags: &[&str]) {
         let tag = r.tag();
         assert!(
             tag.as_deref().is_some_and(|t| tags.contains(&t)),
-            "rpc-error {tags:?} attendue : {}",
+            "rpc-error {tags:?} expected: {}",
             r.raw
         );
-        assert!(
-            r.data().is_none(),
-            "aucune donnée avec une erreur : {}",
-            r.raw
-        );
+        assert!(r.data().is_none(), "no data with an error: {}", r.raw);
     }
 
     fn wait_one_error(r: &Rep) {
-        assert!(!r.errors().is_empty(), "rpc-error attendue : {}", r.raw);
-        assert!(!r.is_ok(), "pas de <ok/> avec une erreur : {}", r.raw);
+        assert!(!r.errors().is_empty(), "rpc-error expected: {}", r.raw);
+        assert!(!r.is_ok(), "no <ok/> with an error: {}", r.raw);
     }
 
     /// The `<data>` of the response, or test failure.
     fn data_of(r: &Rep) -> &Node {
         r.data()
-            .unwrap_or_else(|| panic!("<data> attendu : {}", r.raw))
+            .unwrap_or_else(|| panic!("<data> expected: {}", r.raw))
     }
 
     /// The `top` element of the server in `<data>`.
     fn top_of(r: &Rep) -> &Node {
         data_of(r)
             .child("top")
-            .unwrap_or_else(|| panic!("<top> attendu : {}", r.raw))
+            .unwrap_or_else(|| panic!("<top> expected: {}", r.raw))
     }
     // ------------------------------------------------------------------ the bench
 
@@ -1681,7 +1673,7 @@ mod tests {
             assert_eq!(
                 rep.root.attribute("", "message-id"),
                 Some(id.to_string().as_str()),
-                "le rpc-reply recopie le message-id : {text}"
+                "the rpc-reply copies the message-id: {text}"
             );
             rep
         }
@@ -1734,7 +1726,7 @@ mod tests {
             f.debug_struct("BancSsh")
                 .field("banc", &self.bench)
                 .field("serveur", &self.server)
-                .field("dossier", &self.folder)
+                .field("folder", &self.folder)
                 .finish()
         }
     }
@@ -1747,15 +1739,15 @@ mod tests {
             std::process::id(),
             FOLDERS.fetch_add(1, Ordering::SeqCst)
         ));
-        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("dossier de clé : {e}"));
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("key folder: {e}"));
         let pair = Ed25519Keypair::from_seed(&[7_u8; 32]);
         let key = PrivateKey::new(KeypairData::Ed25519(pair), "wp422t")
-            .unwrap_or_else(|e| panic!("clé d'hôte : {e}"));
+            .unwrap_or_else(|e| panic!("host key: {e}"));
         let text = key
             .to_openssh(LineEnding::LF)
-            .unwrap_or_else(|e| panic!("clé d'hôte au format OpenSSH : {e}"));
+            .unwrap_or_else(|e| panic!("host key in OpenSSH format: {e}"));
         let path = folder.join("hote_ed25519");
-        std::fs::write(&path, text.as_bytes()).unwrap_or_else(|e| panic!("écriture : {e}"));
+        std::fs::write(&path, text.as_bytes()).unwrap_or_else(|e| panic!("writing: {e}"));
         (folder, path)
     }
 
@@ -1776,7 +1768,7 @@ mod tests {
             );
             config.algorithms = SshAlgorithms::by_default()
                 .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
-                .unwrap_or_else(|e| panic!("algorithmes : {e:?}"));
+                .unwrap_or_else(|e| panic!("algorithmes: {e:?}"));
             let processing: Arc<dyn RpcProcessing> =
                 Arc::clone(&bench.ops) as Arc<dyn RpcProcessing>;
             let server = start_ssh_server(
@@ -1787,7 +1779,7 @@ mod tests {
                 &bench.context.limits,
             )
             .await
-            .unwrap_or_else(|e| panic!("démarrage du serveur SSH : {e:?}"));
+            .unwrap_or_else(|e| panic!("start of the SSH server: {e:?}"));
             SshBench {
                 bench,
                 server,
@@ -1810,7 +1802,7 @@ mod tests {
                 versions: vec![VersionBase::V1_0, VersionBase::V1_1],
             })
             .await
-            .unwrap_or_else(|e| panic!("connexion NETCONF de {user} : {e:?}"))
+            .unwrap_or_else(|e| panic!("connexion NETCONF de {user}: {e:?}"))
         }
 
         async fn stop(self) {
@@ -1823,7 +1815,7 @@ mod tests {
         let r = s
             .rpc(content)
             .await
-            .unwrap_or_else(|e| panic!("échange NETCONF : {e:?}"));
+            .unwrap_or_else(|e| panic!("NETCONF exchange: {e:?}"));
         Rep::from_text(&r.raw)
     }
 
@@ -1835,7 +1827,7 @@ mod tests {
             "{}/../../connaissances/exigences/rfc/RFC{number_value}.md",
             env!("CARGO_MANIFEST_DIR")
         );
-        let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
+        let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let path_prefix = format!("RFC{number_value}-");
         let mut ids: Vec<String> = content
             .lines()
@@ -1853,7 +1845,7 @@ mod tests {
     /// Identifiers cited in the test file by the citation comments.
     fn file_quotes(name: &str) -> BTreeSet<String> {
         let path = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
-        let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path} : {e}"));
+        let content = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let mut cites = BTreeSet::new();
         for line in content.lines() {
             let Some(remains) = line.trim_start().strip_prefix("//") else {
@@ -1882,7 +1874,7 @@ mod tests {
             .into_iter()
             .filter(|id| !cites.contains(id))
             .collect();
-        assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
+        assert!(missing_list.is_empty(), "MUST not cited: {missing_list:?}");
     }
 
     // ================================================================== RFC 6243
@@ -2052,7 +2044,7 @@ mod tests {
             assert_ne!(
                 bench.core.value_running("/ex:top/niveau").as_deref(),
                 Some("8"),
-                "default=\"{lexical}\" remet le défaut"
+                "default=\"{lexical}\" restores the default"
             );
         }
         // A value that is not an XML boolean is refused.
@@ -2075,11 +2067,11 @@ mod tests {
         let capabilities = a.capabilities_server().to_vec();
         assert!(
             capabilities.iter().any(|c| c == URI_WITH_DEFAULTS),
-            "capacité with-defaults dans le hello : {capabilities:?}"
+            "with-defaults capability in hello: {capabilities:?}"
         );
         assert!(
             URI_WITH_DEFAULTS.contains("basic-mode=explicit"),
-            "un seul mode de base annoncé"
+            "only one base mode announced"
         );
         // The capabilities of the contract are all announced, in the hello too.
         for expected_value in capabilities_announced("x")
@@ -2088,7 +2080,7 @@ mod tests {
         {
             assert!(
                 capabilities.iter().any(|c| c == expected_value),
-                "{expected_value} absente du hello"
+                "{expected_value} missing from hello"
             );
         }
         // Module `ietf-netconf-with-defaults` is announced (schema list) and implemented (served).
@@ -2098,7 +2090,7 @@ mod tests {
             schemas
                 .iter()
                 .any(|(id, _)| id == "ietf-netconf-with-defaults"),
-            "module with-defaults dans les schémas : {schemas:?}"
+            "with-defaults module in the schemas: {schemas:?}"
         );
         let r = rpc_ssh(
             &mut a,
@@ -2140,7 +2132,7 @@ mod tests {
         assert_eq!(
             bench.core.value_running("/ex:top/niveau").as_deref(),
             Some("5"),
-            "trim n'est pas appliqué à une copie"
+            "trim is not applied to a copy"
         );
         // An unsupported value is likewise ignored (the parameter is not read).
         wait_ok(
@@ -2233,7 +2225,7 @@ mod tests {
             .await;
         let state = top_of(&r)
             .child("etat")
-            .unwrap_or_else(|| panic!("état attendu : {}", r.raw));
+            .unwrap_or_else(|| panic!("state expected: {}", r.raw));
         assert_eq!(state.text_of("mode").as_deref(), Some("auto"), "{}", r.raw);
         r
     }
@@ -2312,16 +2304,16 @@ mod tests {
         assert_eq!(
             top.text_of("niveau").as_deref(),
             Some("5"),
-            "tous les nœuds : {}",
+            "all nodes: {}",
             r.raw
         );
-        assert_eq!(top.text_of("nom").as_deref(), Some("coeur"));
+        assert_eq!(top.text_of("nom").as_deref(), Some("core"));
         assert!(
             data_of(&r)
                 .descendants("niveau")
                 .iter()
                 .all(|n| n.attribute(NS_WD, "default").is_none()),
-            "pas de marque en report-all : {}",
+            "no mark in report-all: {}",
             r.raw
         );
         // The parameter is accepted for each supported mode.
@@ -2329,7 +2321,7 @@ mod tests {
             let r = bench
                 .rpc(&a, &get_config_defaults(mode, &filter_top("<nom/>")))
                 .await;
-            assert!(r.errors().is_empty(), "mode {mode} : {}", r.raw);
+            assert!(r.errors().is_empty(), "mode {mode}: {}", r.raw);
         }
         r
     }
@@ -2345,12 +2337,12 @@ mod tests {
         assert!(r.errors().is_empty(), "{}", r.raw);
         let level = top_of(&r)
             .child("niveau")
-            .unwrap_or_else(|| panic!("niveau attendu : {}", r.raw));
+            .unwrap_or_else(|| panic!("level expected: {}", r.raw));
         assert_eq!(level.net_text(), "5", "{}", r.raw);
         let brand = level.attribute(NS_WD, "default");
         assert!(
             matches!(brand, Some("true" | "1")),
-            "default=\"true\" attendu ({brand:?}) : {}",
+            "default=\"true\" expected ({brand:?}): {}",
             r.raw
         );
         // Written by the client: no mark.
@@ -2360,7 +2352,7 @@ mod tests {
             .await;
         let level = top_of(&r)
             .child("niveau")
-            .unwrap_or_else(|| panic!("niveau attendu : {}", r.raw));
+            .unwrap_or_else(|| panic!("level expected: {}", r.raw));
         assert_eq!(level.attribute(NS_WD, "default"), None, "{}", r.raw);
         // The attribute is accepted on input.
         let r = bench
@@ -2388,7 +2380,7 @@ mod tests {
         let r2 = bench.rpc(&a, &explicit).await;
         assert!(r2.errors().is_empty(), "{}", r2.raw);
         assert!(top_of(&r2).child("niveau").is_none(), "{}", r2.raw);
-        assert_eq!(top_of(&r2).text_of("nom").as_deref(), Some("coeur"));
+        assert_eq!(top_of(&r2).text_of("nom").as_deref(), Some("core"));
         // Written by the client with its default value, it is reported without a parameter.
         bench.core.set_running("/ex:top/niveau", "5");
         let r = bench.rpc(&a, &get_config("running", &filter)).await;
@@ -2416,10 +2408,10 @@ mod tests {
         let top = top_of(&r);
         assert!(
             top.child("niveau").is_none(),
-            "aucun nœud égal à son défaut : {}",
+            "no node equal to its default: {}",
             r.raw
         );
-        assert_eq!(top.text_of("nom").as_deref(), Some("coeur"));
+        assert_eq!(top.text_of("nom").as_deref(), Some("core"));
         // A value different from the default is reported.
         bench.core.set_running("/ex:top/niveau", "8");
         let r = bench
@@ -2446,7 +2438,7 @@ mod tests {
         let state = top_of(&r).child("etat");
         assert!(
             state.is_some_and(|e| e.child("mode").is_none()),
-            "état au défaut retiré : {}",
+            "state at default removed: {}",
             r.raw
         );
         assert_eq!(

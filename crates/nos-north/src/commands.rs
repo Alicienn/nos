@@ -448,7 +448,7 @@ pub trait ClusterEngine {
 pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
     let usage = || NorthError::Usage {
         message: format!(
-            "arguments invalides pour {}",
+            "invalid arguments for {}",
             args.first().map_or("commande J8", String::as_str)
         ),
     };
@@ -683,7 +683,7 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
 
 fn error_j8() -> NorthError {
     NorthError::Usage {
-        message: "commande J8 non disponible".to_owned(),
+        message: "J8 command not available".to_owned(),
     }
 }
 
@@ -1006,7 +1006,7 @@ fn role_text(r: nos_store::replication::Role) -> &'static str {
         nos_store::replication::Role::Follower => "follower",
         nos_store::replication::Role::Candidate => "candidate",
         nos_store::replication::Role::Learner => "learner",
-        nos_store::replication::Role::Deactivated => "désactivé",
+        nos_store::replication::Role::Deactivated => "deactivated",
     }
 }
 fn log_text(e: nos_store::replication::LogState) -> &'static str {
@@ -1021,7 +1021,7 @@ fn option_text(e: &ErrorOption) -> &'static str {
     match e {
         ErrorOption::Continue => "continuer",
         ErrorOption::Rollback => "retour arrière",
-        ErrorOption::Stop => "arrêter",
+        ErrorOption::Stop => "stop",
     }
 }
 fn summary_text(e: &UpdateSummary) -> String {
@@ -1444,7 +1444,7 @@ pub trait Engine {
         author: &str,
     ) -> impl Future<Output = Result<SyncReport, NorthError>> + Send;
 
-    /// `close_transactions_unfinished(store, id, author, timestamp du engine, reason)`: returns
+    /// `close_transactions_unfinished(store, id, author, timestamp of the engine, reason)`: returns
     /// the numbers of the closing commits written (empty: nothing to close). No connection.
     fn close_transactions(
         &self,
@@ -1908,8 +1908,7 @@ fn parse_cmd_plan(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErr
     }
     if modifications.is_empty() {
         return Err(NorthError::Usage {
-            message: "plan : au moins une modification est nécessaire (--set, --delete ou --file)"
-                .to_owned(),
+            message: "plan: at least one change is required (--set, --delete or --file)".to_owned(),
         });
     }
     Ok(Command::Plan {
@@ -1964,9 +1963,8 @@ fn parse_cmd_apply(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthEr
     }
     if modifications.is_empty() {
         return Err(NorthError::Usage {
-            message:
-                "appliquer : au moins une modification est nécessaire (--set, --delete ou --file)"
-                    .to_owned(),
+            message: "apply: at least one change is required (--set, --delete or --file)"
+                .to_owned(),
         });
     }
     Ok(Command::Apply {
@@ -2218,9 +2216,9 @@ pub fn parse_arguments(args: &[String]) -> Result<Command, NorthError> {
 pub fn help() -> String {
     r#"nos-server : gestion de configuration d'équipements réseau
 
-Usage : nos-server [options globales] <commande> [arguments]
+Usage: nos-server [global options] <command> [arguments]
 
-Options globales (avant la commande) :
+Global options (before the command):
   --config <fichier>          Fichier de configuration du serveur
   --data <dossier>         Dossier des données (magasin)
   --schema-cache <dossier>   Dossier de cache des schémas YANG
@@ -2252,7 +2250,7 @@ Exemples :
   nos-server device r1 show-config
   nos-server device r1 plan --set "/ex-conf:conf/description=nouvelle"
   nos-server device r1 apply --set "/ex-conf:conf/description=nouvelle"
-  nos-server device r1 acknowledge --confirm --reason "vérification manuelle"
+  nos-server device r1 acknowledge --confirm --reason "manual check"
   nos-server history --device r1
 "#
     .to_owned()
@@ -2380,7 +2378,7 @@ fn format_commit_detail(
             } => {
                 let base_str = match base {
                     Some(b) => format!("base {b}"),
-                    None => "sans base".to_owned(),
+                    None => "no baseline".to_owned(),
                 };
                 let r = difference.summary();
                 out.push_str(&format!(
@@ -2426,7 +2424,7 @@ fn format_commit_detail(
                 out.push('\n');
             }
             _ => {
-                out.push_str(" aucune\n");
+                out.push_str(" none\n");
             }
         }
     }
@@ -3894,7 +3892,7 @@ fn parse_blocks(
             }
             "--set" | "--delete" | "--file" => {
                 if blocks.is_empty() {
-                    return Err(usage("une modification doit suivre --device"));
+                    return Err(usage("a change must follow --device"));
                 }
                 let opt = args[*i].clone();
                 let val = read_j2(args, i, &opt)?.to_owned();
@@ -3903,7 +3901,7 @@ fn parse_blocks(
                         let split = position_equal_outside_predicate(&val)
                             .ok_or_else(|| usage("--set attend <chemin>=<valeur>"))?;
                         let path = DataPath::parse(&val[..split])
-                            .map_err(|e| usage(format!("chemin de --set invalide : {e}")))?;
+                            .map_err(|e| usage(format!("invalid path for --set : {e}")))?;
                         Modification::Define {
                             path,
                             value: val[split + 1..].to_owned(),
@@ -3911,7 +3909,7 @@ fn parse_blocks(
                     }
                     "--delete" => Modification::Delete {
                         path: DataPath::parse(&val)
-                            .map_err(|e| usage(format!("chemin de --delete invalide : {e}")))?,
+                            .map_err(|e| usage(format!("invalid path for --delete : {e}")))?,
                     },
                     _ => Modification::File(PathBuf::from(val)),
                 };
@@ -3934,7 +3932,7 @@ fn parse_blocks(
         }
     }
     if blocks.is_empty() {
-        return Err(usage("au moins un bloc --device est nécessaire"));
+        return Err(usage("at least one --device block is required"));
     }
     if blocks.iter().any(|b| b.modifications.is_empty()) {
         return Err(usage("chaque bloc --device doit contenir une modification"));
@@ -4058,7 +4056,7 @@ fn parse_show_j2(id: DeviceId, args: &[String]) -> Result<CommandJ2, NorthError>
             }
             v => {
                 if path.is_some() {
-                    return Err(usage("show-config accepte un seul chemin"));
+                    return Err(usage("show-config accepts a single path"));
                 }
                 path =
                     Some(DataPath::parse(v).map_err(|e| usage(format!("chemin invalide : {e}")))?);
@@ -4088,7 +4086,7 @@ fn parse_history_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
         let opt = args[i].as_str();
         if opt == "--markers" {
             if markers {
-                return Err(usage("--markers est donné deux fois"));
+                return Err(usage("--markers given twice"));
             }
             markers = true;
             i += 1;
@@ -4098,33 +4096,33 @@ fn parse_history_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
         match opt {
             "--since" => {
                 if since.is_some() {
-                    return Err(usage("--since est donné deux fois"));
+                    return Err(usage("--since given twice"));
                 }
                 since = Some(parse_instant(v)?);
             }
             "--until" => {
                 if until.is_some() {
-                    return Err(usage("--until est donné deux fois"));
+                    return Err(usage("--until given twice"));
                 }
                 until = Some(parse_instant(v)?);
             }
             "--device" => {
                 if device.is_some() {
-                    return Err(usage("--device est donné deux fois"));
+                    return Err(usage("--device given twice"));
                 }
                 device = Some(id_arg(v)?);
             }
             "--author" => singleton(&mut author, v, opt)?,
             "--path" => {
                 if path.is_some() {
-                    return Err(usage("--path est donné deux fois"));
+                    return Err(usage("--path given twice"));
                 }
                 path =
                     Some(DataPath::parse(v).map_err(|e| usage(format!("chemin invalide : {e}")))?);
             }
             "--limit" => {
                 if limit.is_some() {
-                    return Err(usage("--limit est donné deux fois"));
+                    return Err(usage("--limit given twice"));
                 }
                 let n = v
                     .parse::<usize>()
@@ -4171,7 +4169,7 @@ fn parse_return_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
             }
             "--plan" => {
                 if plan {
-                    return Err(usage("--plan est donné deux fois"));
+                    return Err(usage("--plan given twice"));
                 }
                 plan = true;
                 i += 1;
@@ -4228,7 +4226,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                     }
                     "--set" | "--delete" | "--file" => {
                         if blocks.is_empty() {
-                            return Err(usage("une modification doit suivre --device"));
+                            return Err(usage("a change must follow --device"));
                         }
                         let opt = rest[i].clone();
                         let value = read_j2(rest, &mut i, &opt)?.to_owned();
@@ -4236,9 +4234,8 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                             "--set" => {
                                 let p = position_equal_outside_predicate(&value)
                                     .ok_or_else(|| usage("--set attend <chemin>=<valeur>"))?;
-                                let path = DataPath::parse(&value[..p]).map_err(|e| {
-                                    usage(format!("chemin de --set invalide : {e}"))
-                                })?;
+                                let path = DataPath::parse(&value[..p])
+                                    .map_err(|e| usage(format!("invalid path for --set : {e}")))?;
                                 Modification::Define {
                                     path,
                                     value: value[p + 1..].to_owned(),
@@ -4246,7 +4243,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                             }
                             "--delete" => Modification::Delete {
                                 path: DataPath::parse(&value).map_err(|e| {
-                                    usage(format!("chemin de --delete invalide : {e}"))
+                                    usage(format!("invalid path for --delete : {e}"))
                                 })?,
                             },
                             _ => Modification::File(PathBuf::from(value)),
@@ -4318,7 +4315,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                 }
             }
             if blocks.is_empty() {
-                return Err(usage("au moins un bloc --device est nécessaire"));
+                return Err(usage("at least one --device block is required"));
             }
             if blocks.iter().any(|b| b.modifications.is_empty()) {
                 return Err(usage("chaque bloc --device doit contenir une modification"));
@@ -4368,7 +4365,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                 }
             }
             if sub == "cancel" && message.is_some() {
-                return Err(usage("--message n'est pas autorisée avec annuler"));
+                return Err(usage("--message is not allowed with cancel"));
             }
             if sub == "confirm" {
                 Ok(CommandJ2::TransactionConfirm {
@@ -4412,7 +4409,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
                     }
                     "--overwrite" => {
                         if overwrite {
-                            return Err(usage("--overwrite est donné deux fois"));
+                            return Err(usage("--overwrite given twice"));
                         }
                         overwrite = true;
                         i += 1;
@@ -5083,7 +5080,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                         if tree.obtain(&cur_path).is_none() {
                             return failure(
                                 errors,
-                                usage(format!("chemin {cur_path} inconnu pour {id}")),
+                                usage(format!("path {cur_path} unknown for {id}")),
                             );
                         }
                         tree.extract(&[cur_path])
@@ -6115,7 +6112,7 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
             let version = report
                 .version
                 .map(|v| format!("version {v}"))
-                .unwrap_or_else(|| "aucune version".to_owned());
+                .unwrap_or_else(|| "no version".to_owned());
             let key_text = key.map(|c| format!(" {c}")).unwrap_or_default();
             let _ = writeln!(
                 output,
@@ -6535,7 +6532,7 @@ fn read_password<I: Read + ?Sized>(
                     }
                     Err(e) => {
                         return Err(NorthError::Io {
-                            path: PathBuf::from("entrée standard"),
+                            path: PathBuf::from("standard input"),
                             message: e.to_string(),
                         });
                     }
@@ -6561,7 +6558,7 @@ fn read_password<I: Read + ?Sized>(
         bytes.pop();
     }
     let text = String::from_utf8(bytes).map_err(|_| NorthError::InvalidUserName {
-        reason: "mot de passe non UTF-8".to_owned(),
+        reason: "password not UTF-8".to_owned(),
     })?;
     crate::users::validate_password(&text)?;
     Ok(text)
@@ -6812,7 +6809,7 @@ pub struct VmSummary {
     pub relaunches: u32,
     /// Packages of the VM.
     pub packages: Vec<String>,
-    /// `<class_name or type> (<détail>)`, already formatted, without trace.
+    /// `<class_name or type> (<detail>)`, already formatted, without trace.
     pub last_error: Option<String>,
     /// Components.
     pub components: Vec<VmComponentSummary>,
@@ -6825,7 +6822,7 @@ pub struct VmSummary {
 /// error, not a report). `nos-server` (WP618) implements it.
 ///
 /// An engine without a daemon (isolated process)
-/// answers `packages reload` and `python state` with `NorthError::Packages { reason: "server non démarré" }` (the "execution
+/// answers `packages reload` and `python state` with `NorthError::Packages { reason: "server not started" }` (the "execution
 /// mode" question of the WP601 proposal).
 ///
 /// ```no_run
@@ -7349,8 +7346,8 @@ mod tests {
             difference: Difference::empty(Arc::clone(&ctx)),
         }));
         let txt_verify = error_text(&err_verify, &[]);
-        assert!(txt_verify.contains("vérification échouée"));
-        assert!(txt_verify.contains("la relecture diffère de la config voulue"));
+        assert!(txt_verify.contains("verification failed"));
+        assert!(txt_verify.contains("the re-read differs from the wanted config"));
 
         // DeviceFailure with step
         let conn_err = Box::new(nos_connect::errors::ConnectionError::Network {
@@ -7517,7 +7514,7 @@ mod tests {
 
         assert_usage(
             parse_arguments(&a(&["device", "r1", "plan"])),
-            "au moins une modification",
+            "at least one change",
         );
 
         let c_acq = parse_arguments(&a(&["device", "r1", "acknowledge"])).expect("acquitter");
@@ -7618,12 +7615,15 @@ mod tests {
         ];
         for c in cmds {
             let s = format!("{c:?}");
-            assert!(!s.contains("secret_value"), "secret dans debug : {s}");
-            assert!(!s.contains("SECRET_U"), "nom var u dans debug : {s}");
-            assert!(!s.contains("SECRET_P"), "nom var p dans debug : {s}");
-            assert!(!s.contains("raison_secrete"), "raison dans debug : {s}");
-            assert!(!s.contains("message_secret"), "message dans debug : {s}");
-            assert!(!s.contains("auteur_secret"), "auteur dans debug : {s}");
+            assert!(!s.contains("secret_value"), "secret in debug : {s}");
+            assert!(!s.contains("SECRET_U"), "user variable name in debug : {s}");
+            assert!(
+                !s.contains("SECRET_P"),
+                "password variable name in debug : {s}"
+            );
+            assert!(!s.contains("raison_secrete"), "reason in debug : {s}");
+            assert!(!s.contains("message_secret"), "message in debug : {s}");
+            assert!(!s.contains("auteur_secret"), "author in debug : {s}");
             if let Command::Plan { .. } | Command::Apply { .. } = c {
                 assert!(s.contains("***"), "masquage attendu dans {s}");
             }
@@ -8064,7 +8064,7 @@ mod tests {
 
         assert_usage(
             parse_arguments(&a(&["device", "r1", "apply"])),
-            "au moins une modification",
+            "at least one change",
         );
         assert_usage(
             parse_arguments(&a(&[
@@ -8374,7 +8374,7 @@ mod tests {
                 );
                 assert!(
                     !message.contains("secret_interdit"),
-                    "secret divulgué : {message}"
+                    "secret leaked : {message}"
                 );
             }
             other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
@@ -8389,7 +8389,7 @@ mod tests {
                 );
                 assert!(
                     !message.contains("secret_interdit"),
-                    "secret divulgué : {message}"
+                    "secret leaked : {message}"
                 );
             }
             other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
@@ -8609,7 +8609,7 @@ mod tests {
                 res
             } else {
                 Err(NorthError::Usage {
-                    message: "non supporté en test simple".to_owned(),
+                    message: "not supported in simple test".to_owned(),
                 })
             }
         }
@@ -8627,7 +8627,7 @@ mod tests {
                 res
             } else {
                 Err(NorthError::Usage {
-                    message: "non supporté en test simple".to_owned(),
+                    message: "not supported in simple test".to_owned(),
                 })
             }
         }
@@ -8811,7 +8811,7 @@ mod tests {
 
         assert_eq!(code, ExitCode::ExpiredPlan);
         let err_str = String::from_utf8_lossy(&err);
-        assert!(err_str.contains("empreinte"));
+        assert!(err_str.contains("fingerprint"));
         assert_eq!(engine.state.lock().expect("lock").apply_plan_calls.len(), 1);
     }
 
@@ -8849,7 +8849,7 @@ mod tests {
         assert_eq!(code, ExitCode::Storage);
         let err_str = String::from_utf8_lossy(&err);
         assert!(err_str.contains("error:"));
-        assert!(err_str.contains("stockage"));
+        assert!(err_str.contains("storage"));
     }
 
     // exigence: NSO-DEVICE-SYNCFROM-03
@@ -8912,7 +8912,7 @@ mod tests {
                 );
                 assert!(
                     !message.contains("supersecret123"),
-                    "secret divulgué : {message}"
+                    "secret leaked : {message}"
                 );
             }
             other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
@@ -8923,7 +8923,7 @@ mod tests {
             Err(NorthError::Usage { message }) => {
                 assert!(
                     !message.contains("mot-de-passe-ultra-secret"),
-                    "secret divulgué : {message}"
+                    "secret leaked : {message}"
                 );
             }
             other => panic!("attendu ErreurNord::Usage, obtenu {other:?}"),
@@ -9076,7 +9076,7 @@ mod tests {
             "--fingerprint",
             &fingerprint,
         ]))
-        .expect_err("combinaison plan/empreinte refusée");
+        .expect_err("plan/fingerprint combination refused");
         assert!(matches!(error, NorthError::Usage { message } if message.contains("incompatible")));
     }
 
@@ -9113,25 +9113,25 @@ mod tests {
             "target/wp322-fichier-limite-{}.xml",
             std::process::id()
         ));
-        std::fs::create_dir_all("target").expect("dossier de build présent");
-        let mut file = std::fs::File::create(&path).expect("fichier de mesure créé");
+        std::fs::create_dir_all("target").expect("build folder present");
+        let mut file = std::fs::File::create(&path).expect("measurement file created");
         file.write_all(&vec![b'x'; LIMIT])
-            .expect("fixture de 16 Mio écrite");
+            .expect("16 MiB fixture written");
         drop(file);
 
         let start = std::time::Instant::now();
-        let content = read_service_file(&path).expect("limite acceptée");
+        let content = read_service_file(&path).expect("limit accepted");
         let duration = start.elapsed();
-        eprintln!("WP322 lecture de 16 Mio en release : {duration:?}");
+        eprintln!("WP322 read of 16 MiB in release : {duration:?}");
         assert_eq!(content.len(), LIMIT);
 
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .expect("fichier rouvert");
-        file.write_all(b"x").expect("octet surnuméraire écrit");
+        file.write_all(b"x").expect("extra byte written");
         drop(file);
-        let error = read_service_file(&path).expect_err("fichier au-delà de la limite refusé");
+        let error = read_service_file(&path).expect_err("file beyond the limit refused");
         assert!(error.to_string().contains("16 Mio"));
         std::fs::remove_file(path).expect("fichier de test supprimé");
     }
@@ -9503,7 +9503,7 @@ impl CommandsJ7 {
         let json_request = serde_json::to_string(&json_request)
             .map_err(|_| crate::errors::CommandErrorJ7::Execution)?;
         let text = format!(
-            "Demande acceptée\nCatégorie : {category}\nCommande : {}\nParamètres : {}",
+            "Request accepted\nCategory: {category}\nCommand: {}\nParameters: {}",
             command_name_j7(&command),
             serde_json::to_string(&parameters)
                 .map_err(|_| crate::errors::CommandErrorJ7::Execution)?
@@ -9756,7 +9756,7 @@ fn command_name_j7(command: &CommandJ7) -> &'static str {
         CommandJ7::WavePause { .. } => "deploiement pause",
         CommandJ7::WaveResume { .. } => "deploiement reprendre",
         CommandJ7::WaveCancel { .. } => "deploiement annuler",
-        CommandJ7::HistoryWho { .. } => "historique qui",
+        CommandJ7::HistoryWho { .. } => "history who",
         CommandJ7::ProposalCreate { .. } => "proposition creer",
         CommandJ7::ProposalPlan { .. } => "proposition plan",
         CommandJ7::ProposalComment { .. } => "proposition commenter",
@@ -9807,7 +9807,7 @@ mod tests_j7 {
         fn response(&self) -> Result<CommandOutput, CommandErrorJ7> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(CommandOutput {
-                text: "résultat délégué".to_owned(),
+                text: "delegated result".to_owned(),
                 json: None,
             })
         }
@@ -9849,7 +9849,7 @@ mod tests_j7 {
             CommandsJ7::execute_with_delegated(CommandJ7::AuditVerify, &context, &delegated);
         assert_eq!(
             outcome.map(|output| output.text),
-            Ok("résultat délégué".to_owned())
+            Ok("delegated result".to_owned())
         );
         assert_eq!(delegated.0.load(Ordering::SeqCst), 1);
     }
@@ -9939,7 +9939,7 @@ mod tests_j7 {
         let Ok(output) = outcome else {
             panic!("la demande autorisée doit être acceptée");
         };
-        assert!(output.text.contains("Catégorie : alarmes"));
+        assert!(output.text.contains("Category: alarmes"));
         assert!(output.text.contains("alarmes lister"));
         assert!(output.text.contains("routeur-7"));
         assert!(!output.text.contains("fausse alarme"));

@@ -41,7 +41,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
+            Err(e) => panic!("expected result, got error {e:?}"),
         }
     }
 }
@@ -196,7 +196,7 @@ fn servicepoint_recording_template_only() {
 #[test]
 fn servicepoint_callback_rust() {
     let registry = ServicePointRegistry::new();
-    let (callback, calls) = TestCallback::new("fait");
+    let (callback, calls) = TestCallback::new("done");
     registry
         .record("p", Implementation::Callback(callback))
         .expected();
@@ -204,15 +204,18 @@ fn servicepoint_callback_rust() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let obtained = callback_of(registry.obtain("p").expected());
-    assert!(obtained.is_some(), "un rappel enregistré revient en rappel");
+    assert!(
+        obtained.is_some(),
+        "a registered callback returns as callback"
+    );
     let Some(obtained) = obtained else { return };
 
     let data = DataTree::new(ctx());
     let context = TemplateContext::new(&data, p("/t-vide:racine"), Arc::new(WithoutDevice));
     let effects = obtained.create(&context).expected();
 
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "invoqué une seule fois");
-    assert_eq!(effects, Effects::new(vec![effect("fait")]));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "invoked only once");
+    assert_eq!(effects, Effects::new(vec![effect("done")]));
     assert_eq!(effects.effects().len(), 1);
     // By default a callback depends on "everything".
     assert_eq!(obtained.dependencies(), vec!["/".to_owned()]);
@@ -232,7 +235,7 @@ fn servicepoint_conflict_recording() {
     let denial = registry.record("p", Implementation::Callback(second));
     assert!(
         matches!(&denial, Err(e) if point_already(e, "p")),
-        "PointServiceDejaEnregistre attendu, obtenu {denial:?}"
+        "PointServiceDejaEnregistre expected, got {denial:?}"
     );
 
     // The first one stays in place: it is the one that answers.
@@ -255,24 +258,24 @@ fn servicepoint_conflict_between_template_and_callback() {
     let a = ServicePointRegistry::new();
     a.record_template(template_point("gabarits/vpn", "vpn-p1"))
         .expected();
-    let (callback, _) = TestCallback::new("rappel");
+    let (callback, _) = TestCallback::new("callback");
     let denial = a.record("vpn-p1", Implementation::Callback(callback));
     assert!(
         matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
-        "template puis rappel : {denial:?}"
+        "template puis callback : {denial:?}"
     );
     let remains = a.obtain("vpn-p1").expected();
     assert_eq!(template_name(&remains), Some("gabarits/vpn".to_owned()));
 
     // A callback first, then a template (by `record_template`).
     let b = ServicePointRegistry::new();
-    let (callback, _) = TestCallback::new("rappel");
+    let (callback, _) = TestCallback::new("callback");
     b.record("vpn-p1", Implementation::Callback(callback))
         .expected();
     let denial = b.record_template(template_point("gabarits/vpn", "vpn-p1"));
     assert!(
         matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
-        "rappel puis template : {denial:?}"
+        "callback puis template : {denial:?}"
     );
     assert!(matches!(
         b.obtain("vpn-p1").expected(),
@@ -281,14 +284,14 @@ fn servicepoint_conflict_between_template_and_callback() {
 
     // A callback first, then a template alone given directly to `record`.
     let c = ServicePointRegistry::new();
-    let (callback, _) = TestCallback::new("rappel");
+    let (callback, _) = TestCallback::new("callback");
     c.record("vpn-p1", Implementation::Callback(callback))
         .expected();
     let t = Arc::new(template_point("gabarits/vpn", "vpn-p1"));
     let denial = c.record("vpn-p1", Implementation::OnlyTemplate(t));
     assert!(
         matches!(&denial, Err(e) if point_already(e, "vpn-p1")),
-        "rappel puis template seul : {denial:?}"
+        "callback then template alone : {denial:?}"
     );
     assert!(matches!(
         c.obtain("vpn-p1").expected(),
@@ -315,7 +318,7 @@ fn servicepoint_point_unknown() {
     let empty = registry.obtain("absent");
     assert!(
         matches!(&empty, Err(ServiceError::UnknownServicePoint { point }) if point == "absent"),
-        "registre vide : {empty:?}"
+        "empty registry : {empty:?}"
     );
 
     // Same answer when the registry contains other points.
@@ -326,7 +329,7 @@ fn servicepoint_point_unknown() {
     let other = registry.obtain("absent");
     assert!(
         matches!(&other, Err(ServiceError::UnknownServicePoint { point }) if point == "absent"),
-        "registre non vide : {other:?}"
+        "non-empty registry : {other:?}"
     );
     assert!(registry.obtain("present").is_ok());
 
@@ -335,7 +338,7 @@ fn servicepoint_point_unknown() {
     let denial = registry.record("", Implementation::Callback(callback));
     assert!(
         matches!(&denial, Err(ServiceError::UnknownServicePoint { point }) if point.is_empty()),
-        "nom vide : {denial:?}"
+        "empty name : {denial:?}"
     );
     assert_eq!(registry.points(), vec!["present".to_owned()]);
 }
@@ -377,9 +380,9 @@ fn servicepoint_template_without_attribute_rejected() {
     let denial = registry.record_template(template("gabarits/sans-point", ""));
     assert!(
         matches!(&denial, Err(e) if root_invalid(e)),
-        "Template(RacineInvalide) attendu, obtenu {denial:?}"
+        "Template(RacineInvalide) expected, got {denial:?}"
     );
-    assert!(registry.points().is_empty(), "rien n'est enregistré");
+    assert!(registry.points().is_empty(), "nothing is registered");
 }
 
 // exigence: NSO-TEMPLATE-STRUCTURE-07
@@ -392,9 +395,9 @@ fn servicepoint_template_callback_type_rejected() {
     ));
     assert!(
         matches!(&denial, Err(e) if cbtype_unsupported(e)),
-        "InstructionNonSupportee(cbtype) attendu, obtenu {denial:?}"
+        "InstructionNonSupportee(cbtype) expected, got {denial:?}"
     );
-    assert!(registry.points().is_empty(), "rien n'est enregistré");
+    assert!(registry.points().is_empty(), "nothing is registered");
 
     // The callback type error takes precedence over the conflict error: the point is already taken.
     registry
@@ -406,7 +409,7 @@ fn servicepoint_template_callback_type_rejected() {
     ));
     assert!(
         matches!(&denial, Err(e) if cbtype_unsupported(e)),
-        "le type de rappel est vérifié avant le conflit : {denial:?}"
+        "the callback type is checked before the conflict : {denial:?}"
     );
     let remains = registry.obtain("vpn-p9").expected();
     assert_eq!(template_name(&remains), Some("gabarits/vpn".to_owned()));
@@ -471,7 +474,7 @@ fn servicepoint_recordings_concurrent() {
         assert_eq!(
             sorted_entries,
             vec![1, 2],
-            "tour {turn} : exactement un fil réussit, l'autre reçoit PointServiceDejaEnregistre"
+            "turn {turn} : exactly one thread succeeds, the other receives PointServiceDejaEnregistre"
         );
 
         // The eight distinct points and the disputed point are there, sorted.

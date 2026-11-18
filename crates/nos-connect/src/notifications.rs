@@ -356,14 +356,14 @@ impl SubscriptionRequest5277 {
             .is_some_and(|end| self.start.is_none_or(|start| end <= start))
         {
             return Err(NotificationError::InvalidRequest {
-                reason: "stopTime exige un startTime antérieur".to_owned(),
+                reason: "stopTime requires an earlier startTime".to_owned(),
             });
         }
         if let Some(flow) = &self.flow
             && (flow.is_empty() || flow.len() > FLOW_NAME_LENGTH_MAX)
         {
             return Err(NotificationError::InvalidRequest {
-                reason: "nom de flux vide ou trop long".to_owned(),
+                reason: "stream name empty or too long".to_owned(),
             });
         }
         Ok(())
@@ -603,7 +603,7 @@ impl NotificationNetconf {
                 Ok(Event::Start(e)) => {
                     depth += 1;
                     if depth > limits.xml_max_depth {
-                        return Err(invalid("profondeur XML dépassée"));
+                        return Err(invalid("XML depth exceeded"));
                     }
                     let name = e.local_name();
                     if depth == 1 {
@@ -616,7 +616,7 @@ impl NotificationNetconf {
                         }
                         root &= namespace.as_deref() == Some(NOTIFICATION_SPACE);
                         if !root {
-                            return Err(invalid("racine notification attendue"));
+                            return Err(invalid("notification root expected"));
                         }
                     } else if depth == 2 && name.as_ref() == "eventTime" {
                         child_count += 1;
@@ -629,7 +629,7 @@ impl NotificationNetconf {
                 Ok(Event::Empty(e)) => {
                     let name = e.local_name();
                     if depth == 1 && name.as_ref() == "eventTime" {
-                        return Err(invalid("eventTime vide"));
+                        return Err(invalid("empty eventTime"));
                     }
                     if depth == 1 {
                         child_count += 1;
@@ -640,7 +640,7 @@ impl NotificationNetconf {
                 Ok(Event::Text(t)) if in_time => {
                     event_time.push_str(
                         &quick_xml::escape::unescape(t.as_ref())
-                            .map_err(|_| invalid("texte eventTime invalide"))?,
+                            .map_err(|_| invalid("invalid eventTime text"))?,
                     );
                 }
                 Ok(Event::End(e)) => {
@@ -654,23 +654,22 @@ impl NotificationNetconf {
                 }
                 Ok(Event::Eof) => break,
                 Ok(_) => {}
-                Err(_) => return Err(invalid("XML mal formé")),
+                Err(_) => return Err(invalid("malformed XML")),
             }
         }
         if !root || event_time.is_empty() {
-            return Err(invalid("eventTime absent"));
+            return Err(invalid("eventTime missing"));
         }
         let time = DateTime::parse(&event_time)?;
         if child_count != 2 || content_start.is_none() {
-            return Err(invalid("un eventTime et un contenu sont requis"));
+            return Err(invalid("one eventTime and one content are required"));
         }
-        let start = content_start.ok_or_else(|| invalid("contenu absent"))?;
+        let start = content_start.ok_or_else(|| invalid("content missing"))?;
         let end = content_end.unwrap_or(bytes.len()).min(bytes.len());
         let payload = bytes
             .get(start..end)
-            .ok_or_else(|| invalid("contenu XML invalide"))?;
-        let (ns, name) =
-            root_payload(payload).ok_or_else(|| invalid("élément de contenu invalide"))?;
+            .ok_or_else(|| invalid("invalid XML content"))?;
+        let (ns, name) = root_payload(payload).ok_or_else(|| invalid("invalid content element"))?;
         Ok(NotificationNetconf {
             device: cap(device, 128),
             flow: cap(flow, FLOW_NAME_LENGTH_MAX),
@@ -1349,7 +1348,7 @@ impl DurableReceiver {
                 .is_some_and(|m| self.attempts > m)
             {
                 return Some(NotificationEvent::Abandoned {
-                    reason: "limite de tentatives atteinte".to_owned(),
+                    reason: "retry limit reached".to_owned(),
                 });
             }
             let mult = self
@@ -1556,7 +1555,7 @@ impl NotificationsFlow {
         self._limits.verify()?;
         if name.is_empty() || name.len() > FLOW_NAME_LENGTH_MAX {
             return Err(NotificationError::InvalidRequest {
-                reason: "nom de flux vide ou trop long".to_owned(),
+                reason: "stream name empty or too long".to_owned(),
             });
         }
         let mut s = self
@@ -1595,7 +1594,7 @@ impl NotificationsFlow {
         request.verify()?;
         if matches!(request.filter, Some(Filter::XPath(_))) {
             return Err(NotificationError::InvalidRequest {
-                reason: "XPath non pris en charge par le répartiteur local".to_owned(),
+                reason: "XPath not supported by the local dispatcher".to_owned(),
             });
         }
         let flow = request.flow.unwrap_or_else(|| NETCONF_FLOW.to_owned());
@@ -1611,12 +1610,12 @@ impl NotificationsFlow {
         {
             return Err(NotificationError::AccessDenied {
                 flow,
-                reason: "règle d'accès".to_owned(),
+                reason: "access rule".to_owned(),
             });
         }
         if s.subscribers.len() >= self._limits.max_subscribers {
             return Err(NotificationError::LimitReached {
-                what: "abonnés".to_owned(),
+                what: "subscribers".to_owned(),
                 limit: self._limits.max_subscribers,
             });
         }
@@ -1632,7 +1631,7 @@ impl NotificationsFlow {
                     || bytes.saturating_add(size) > self._limits.queue_max_bytes
                 {
                     return Err(NotificationError::LimitReached {
-                        what: "file de rejeu".to_owned(),
+                        what: "replay queue".to_owned(),
                         limit: self._limits.capability_queue,
                     });
                 }
@@ -1675,7 +1674,7 @@ impl NotificationsFlow {
             || notification.content.len() > self._limits.max_notification_size
         {
             return Err(NotificationError::Encoding {
-                reason: "contenu vide ou supérieur à la borne".to_owned(),
+                reason: "content empty or above the bound".to_owned(),
             });
         }
         let mut s = self

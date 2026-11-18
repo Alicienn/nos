@@ -53,7 +53,7 @@ module ex-ex {
     container m1 {
       leaf mtu { type uint32; }
       must "mtu >= 576" {
-        error-message "mtu trop petit";
+        error-message "mtu too small";
         error-app-tag "mtu-min";
       }
     }
@@ -172,7 +172,7 @@ module ex-dev {
 
   deviation "/xx:cfg/xx:dv" {
     deviate add {
-      must "xx:extra > 0" { error-message "extra requis"; }
+      must "xx:extra > 0" { error-message "extra required"; }
     }
   }
   deviation "/xx:cfg/xx:dv2" {
@@ -190,12 +190,12 @@ fn build(with_deviation: bool) -> YangContext {
     for t in texts {
         c = match c.add_module_text(t, FormatSource::Yang) {
             Ok(c) => c,
-            Err(e) => panic!("module de test refusé : {e}"),
+            Err(e) => panic!("test module refused: {e}"),
         };
     }
     match c.compile() {
         Ok(c) => c,
-        Err(e) => panic!("compilation du contexte de test impossible : {e}"),
+        Err(e) => panic!("test context compilation failed: {e}"),
     }
 }
 
@@ -207,7 +207,7 @@ fn ctx() -> &'static YangContext {
 fn n_in<'c>(c: &'c YangContext, path: &str) -> NodeSchema<'c> {
     match c.node(path) {
         Ok(x) => x,
-        Err(e) => panic!("nœud {path} introuvable : {e}"),
+        Err(e) => panic!("node {path} not found: {e}"),
     }
 }
 
@@ -226,13 +226,13 @@ fn a(table: &[(String, String)], path_prefix: &str, module: &str) -> bool {
 fn pattern(expression: &str, inverse: bool, text: &str) -> bool {
     match ctx().pattern_matches(expression, inverse, text) {
         Ok(b) => b,
-        Err(e) => panic!("motif {expression} refusé : {e}"),
+        Err(e) => panic!("pattern {expression} refused: {e}"),
     }
 }
 
 fn single<T>(mut v: Vec<T>, what: &str) -> T {
     if v.len() != 1 {
-        panic!("{what} : un élément attendu, {} trouvés", v.len());
+        panic!("{what}: one element expected, {} found", v.len());
     }
     v.remove(0)
 }
@@ -246,7 +246,7 @@ fn expr_must_text_and_message() {
     // exigence: RFC7950-7.5.3-MUST-1
     let c = single(n("/ex-ex:cfg/m1").must_constraints(), "must de m1");
     assert_eq!(c.text, "mtu >= 576");
-    assert_eq!(c.error_message.as_deref(), Some("mtu trop petit"));
+    assert_eq!(c.error_message.as_deref(), Some("mtu too small"));
     assert_eq!(c.application_label.as_deref(), Some("mtu-min"));
     assert_eq!(c.module_definition, "ex-ex");
 }
@@ -293,7 +293,7 @@ fn expr_when_of_uses_and_augment() {
     let g2 = n("/ex-ex:cfg/wu/g2");
     let added_items = vec![g1.schema_path(), g2.schema_path()];
     for g in [g1, g2] {
-        let w = single(g.conditions_when(), "when du uses");
+        let w = single(g.conditions_when(), "when of the uses");
         assert_eq!(w.constraint.text, "mtu > 5");
         assert!(w.parent_context);
         assert_eq!(w.added_nodes, added_items);
@@ -316,7 +316,7 @@ fn expr_when_child_of_case() {
     let cb = n("/ex-ex:cfg/ch/cb");
     let added_items = vec![ca.schema_path(), cb.schema_path()];
     for f in [ca, cb] {
-        let w = single(f.conditions_when(), "when du case");
+        let w = single(f.conditions_when(), "when of the case");
         assert_eq!(w.constraint.text, "mtu > 1");
         assert!(w.parent_context);
         assert_eq!(w.added_nodes, added_items);
@@ -331,7 +331,7 @@ fn expr_when_child_of_case() {
     let db1 = n("/ex-ex:cfg/ch/db1");
     let choice = vec![dx.schema_path(), db1.schema_path()];
     for f in [dx, db1] {
-        let w = single(f.conditions_when(), "when du choice");
+        let w = single(f.conditions_when(), "when of the choice");
         assert_eq!(w.constraint.text, "mtu > 2");
         assert!(w.parent_context);
         assert_eq!(w.added_nodes, choice);
@@ -415,7 +415,7 @@ fn expr_deviation_adds_must() {
 
     let added = n_in(with, "/ex-ex:cfg/dv").must_constraints();
     assert_eq!(texts(&added), ["base > 0", "xx:extra > 0"]);
-    assert_eq!(added[1].error_message.as_deref(), Some("extra requis"));
+    assert_eq!(added[1].error_message.as_deref(), Some("extra required"));
     assert_eq!(added[1].module_definition, "ex-dev");
     assert_eq!(
         texts(&n_in(&without, "/ex-ex:cfg/dv").must_constraints()),
@@ -468,7 +468,7 @@ fn expr_leafref_no_regression() {
     let lr = n("/ex-ex:cfg/w/lr");
     let t = match lr.leaf_type() {
         Some(t) => t,
-        None => panic!("lr n'a pas de type"),
+        None => panic!("lr has no type"),
     };
     assert_eq!(t.leafref_path().as_deref(), Some("../mtu"));
     assert_eq!(t.leafref_target(), Some(n("/ex-ex:cfg/w/mtu")));
@@ -481,7 +481,7 @@ fn expr_context_leafref() {
     // exigence: RFC7950-6.4-MUST-2
     let type_of = |path: &str| match n(path).leaf_type() {
         Some(t) => t,
-        None => panic!("{path} n'a pas de type"),
+        None => panic!("{path} has no type"),
     };
 
     // Written in a `grouping` of ex-ex, used by ex-ey: prefixes of the original module.
@@ -489,7 +489,7 @@ fn expr_context_leafref() {
     assert_eq!(t.leafref_path().as_deref(), Some("/x:valeur"));
     let (module, table) = match t.leafref_context() {
         Some(x) => x,
-        None => panic!("contexte du leafref absent"),
+        None => panic!("leafref context missing"),
     };
     assert_eq!(module, "ex-ex");
     assert!(a(&table, "x", "ex-lib"));
@@ -499,7 +499,7 @@ fn expr_context_leafref() {
     // Written in ex-ey itself.
     let (module, table) = match type_of("/ex-ey:util/propre").leafref_context() {
         Some(x) => x,
-        None => panic!("contexte du leafref absent"),
+        None => panic!("leafref context missing"),
     };
     assert_eq!(module, "ex-ey");
     assert!(a(&table, "x", "ex-autre"));
@@ -592,7 +592,7 @@ fn expr_concurrent_read() {
             }));
         }
         for f in son {
-            assert!(f.join().is_ok(), "un fil de lecture a paniqué");
+            assert!(f.join().is_ok(), "a read thread panicked");
         }
     });
 }

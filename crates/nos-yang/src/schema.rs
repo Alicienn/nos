@@ -523,7 +523,7 @@ impl<'c> NodeSchema<'c> {
     }
 
     /// The `(choice, case)` that **directly** contain this node, the innermost.
-    /// For a `Case`: `(son choice, lui-même)`. `None` if the parent of the node is not a `Case`.
+    /// For a `Case`: `(its choice, itself)`. `None` if the parent of the node is not a `Case`.
     ///
     /// ```no_run
     /// # fn example(vlan: nos_yang::schema::NodeSchema<'_>) {
@@ -862,7 +862,7 @@ impl<'c> NodeSchema<'c> {
     /// ```no_run
     /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// let m = n.must_constraints();
-    /// assert_eq!(m[0].error_message.as_deref(), Some("mtu trop petit"));
+    /// assert_eq!(m[0].error_message.as_deref(), Some("mtu too small"));
     /// # }
     /// ```
     pub fn must_constraints(&self) -> Vec<XPathConstraint> {
@@ -1076,13 +1076,13 @@ pub(crate) struct Schema {
     index: HashMap<(u32, String), u32>,
     /// Identities: for each, its directly derived identities.
     identities: BTreeMap<Identity, Vec<Identity>>,
-    /// `(module who définit, name local)` of the extension to the ranks of the nodes that carry it,
+    /// `(module that defines it, local name)` of the extension to the ranks of the nodes that carry it,
     /// in ascending order (built once, by [`Schema::finalize`]).
     index_ext: BTreeMap<(String, String), Vec<u32>>,
     /// Extension instances, sorted by node rank: only the nodes that carry them appear
     /// (a node without an extension costs nothing).
     extensions: Vec<(u32, Box<[UsageExtension]>)>,
-    /// `(module, révision)` to the `extension` that the module declares.
+    /// `(module, revision)` to the `extension` that the module declares.
     definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
 }
 
@@ -1203,7 +1203,7 @@ impl Schema {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// The `extension` declared by the module `(name, révision)`.
+    /// The `extension` declared by the module `(name, revision)`.
     pub(crate) fn definitions(
         &self,
         module: &str,
@@ -1364,7 +1364,7 @@ impl<'c> NodeSchema<'c> {
         };
         let Some(t) = self.d().type_ else {
             return Err(invalid(
-                "le nœud n'est ni une feuille ni une liste de feuilles".to_owned(),
+                "the node is neither a leaf nor a leaf-list".to_owned(),
             ));
         };
         verify_text(text).map_err(invalid)?;
@@ -1409,22 +1409,22 @@ type Step<'a> = (Option<&'a str>, &'a str);
 fn analyze_path(path: &str) -> Result<Vec<Step<'_>>, String> {
     if path.len() > PATH_MAX_LENGTH {
         return Err(format!(
-            "le chemin dépasse la longueur maximale de {PATH_MAX_LENGTH} octets"
+            "the path exceeds the maximum length of {PATH_MAX_LENGTH} bytes"
         ));
     }
     if path.is_empty() {
-        return Err("le chemin est vide".to_owned());
+        return Err("the path is empty".to_owned());
     }
     let Some(remains) = path.strip_prefix('/') else {
-        return Err("le chemin doit commencer par « / » (chemin relatif refusé)".to_owned());
+        return Err("the path must start with « / » (relative path refused)".to_owned());
     };
     if remains.is_empty() {
-        return Err("le chemin « / » ne désigne aucun nœud".to_owned());
+        return Err("the path « / » designates no node".to_owned());
     }
     let mut step = Vec::new();
     for (rank, segment) in remains.split('/').enumerate() {
         if segment.is_empty() {
-            return Err("pas vide dans le chemin (« // » ou « / » final)".to_owned());
+            return Err("empty step in the path (« // » or trailing « / »)".to_owned());
         }
         let (module, name) = match segment.split_once(':') {
             Some((m, n)) => (Some(m), n),
@@ -1432,17 +1432,17 @@ fn analyze_path(path: &str) -> Result<Vec<Step<'_>>, String> {
         };
         if rank == 0 && module.is_none() {
             return Err(format!(
-                "le premier pas « {segment} » doit porter le nom du module"
+                "the first step « {segment} » must carry the module name"
             ));
         }
         if let Some(m) = module
             && !is_identifier(m)
         {
-            return Err(format!("nom de module mal formé dans le pas « {segment} »"));
+            return Err(format!("malformed module name in step « {segment} »"));
         }
         if !is_identifier(name) {
             return Err(format!(
-                "identifiant mal formé dans le pas « {segment} » (espace, prédicat, joker ou point refusés)"
+                "malformed identifier in step « {segment} » (space, predicate, wildcard or dot refused)"
             ));
         }
         step.push((module, name));
@@ -1466,12 +1466,12 @@ pub(crate) fn character_xml_valid(c: char) -> bool {
 fn verify_text(text: &str) -> Result<(), String> {
     if text.len() > VALUE_SIZE_MAX {
         return Err(format!(
-            "la valeur dépasse la taille maximale de {VALUE_SIZE_MAX} octets"
+            "the value exceeds the maximum size of {VALUE_SIZE_MAX} bytes"
         ));
     }
     if let Some(c) = text.chars().find(|&c| !character_xml_valid(c)) {
         return Err(format!(
-            "caractère interdit en XML 1.0 (U+{:04X}) dans la valeur",
+            "character not allowed in XML 1.0 (U+{:04X}) in the value",
             u32::from(c)
         ));
     }
@@ -1516,7 +1516,7 @@ fn validate_type(ctx: &YangContext, t: u32, node: u32, text: &str) -> Result<Out
             let length = text.chars().count();
             if !in_ranges(length as i128, &dt.lengths) {
                 return Err(format!(
-                    "longueur {length} caractères hors des longueurs permises {}",
+                    "length {length} characters outside the allowed lengths {}",
                     describe_ranges(&dt.lengths)
                 ));
             }
@@ -1528,13 +1528,13 @@ fn validate_type(ctx: &YangContext, t: u32, node: u32, text: &str) -> Result<Out
         }
         TypeKind::Boolean => match text {
             "true" | "false" => Ok(Outcome::simple(text.to_owned(), dt.kind)),
-            _ => Err("un booléen vaut exactement « true » ou « false »".to_owned()),
+            _ => Err("a boolean is exactly « true » or « false »".to_owned()),
         },
         TypeKind::Enumeration => {
             if dt.enums.iter().any(|(name, _)| name == text) {
                 Ok(Outcome::simple(text.to_owned(), dt.kind))
             } else {
-                Err("nom d'énumération inconnu".to_owned())
+                Err("unknown enumeration name".to_owned())
             }
         }
         TypeKind::Bits => validate_bits(text, &dt.bits).map(|s| Outcome::simple(s, dt.kind)),
@@ -1543,7 +1543,7 @@ fn validate_type(ctx: &YangContext, t: u32, node: u32, text: &str) -> Result<Out
             if text.is_empty() {
                 Ok(Outcome::simple(String::new(), dt.kind))
             } else {
-                Err("une valeur de type empty est la chaîne vide".to_owned())
+                Err("a value of type empty is the empty string".to_owned())
             }
         }
         TypeKind::Identityref => {
@@ -1555,7 +1555,7 @@ fn validate_type(ctx: &YangContext, t: u32, node: u32, text: &str) -> Result<Out
         }
         TypeKind::Leafref => match dt.real {
             Some(r) => validate_type(ctx, r, node, text),
-            None => Err("type réel du leafref inconnu".to_owned()),
+            None => Err("actual type of the leafref unknown".to_owned()),
         },
         TypeKind::Union => {
             let mut reasons = Vec::new();
@@ -1569,7 +1569,7 @@ fn validate_type(ctx: &YangContext, t: u32, node: u32, text: &str) -> Result<Out
                 }
             }
             Err(format!(
-                "aucun membre de l'union n'accepte la valeur ({})",
+                "no member of the union accepts the value ({})",
                 reasons.join(" ; ")
             ))
         }
@@ -1639,27 +1639,27 @@ fn bounds_integer(kind: TypeKind) -> (i128, i128) {
 fn validate_integer(kind: TypeKind, text: &str, ranges: &[Range]) -> Result<String, String> {
     let (negative, digits) = separate_sign(text);
     if !only_digits(digits) {
-        return Err("un entier s'écrit [+-]?[0-9]+ (décimal, sans espace)".to_owned());
+        return Err("an integer is written [+-]?[0-9]+ (decimal, no spaces)".to_owned());
     }
     let significant = digits.trim_start_matches('0');
     if significant.len() > 39 {
-        return Err("entier hors des bornes du type".to_owned());
+        return Err("integer out of the type's bounds".to_owned());
     }
     let absolute: i128 = if significant.is_empty() {
         0
     } else {
         significant
             .parse()
-            .map_err(|_| "entier hors des bornes du type".to_owned())?
+            .map_err(|_| "integer out of the type's bounds".to_owned())?
     };
     let v = if negative { -absolute } else { absolute };
     let (min, max) = bounds_integer(kind);
     if v < min || v > max {
-        return Err(format!("entier hors des bornes du type [{min}..{max}]"));
+        return Err(format!("integer out of the type's bounds [{min}..{max}]"));
     }
     if !in_ranges(v, ranges) {
         return Err(format!(
-            "entier hors des plages permises {}",
+            "integer outside the allowed ranges {}",
             describe_ranges(ranges)
         ));
     }
@@ -1669,7 +1669,7 @@ fn validate_integer(kind: TypeKind, text: &str, ranges: &[Range]) -> Result<Stri
 /// `decimal64`: `[+-]?[0-9]+(\.[0-9]+)?`, at most `digits` significant decimal digits.
 fn validate_decimal(digits: u8, text: &str, ranges: &[Range]) -> Result<String, String> {
     if digits == 0 || digits > 18 {
-        return Err("fraction-digits hors de 1..18".to_owned());
+        return Err("fraction-digits outside 1..18".to_owned());
     }
     let n = usize::from(digits);
     let (negative, remains) = separate_sign(text);
@@ -1679,15 +1679,15 @@ fn validate_decimal(digits: u8, text: &str, ranges: &[Range]) -> Result<String, 
     };
     let form_ok = only_digits(integer) && (!remains.contains('.') || only_digits(fraction));
     if !form_ok {
-        return Err("un decimal64 s'écrit [+-]?[0-9]+(\\.[0-9]+)?".to_owned());
+        return Err("a decimal64 is written [+-]?[0-9]+(\\.[0-9]+)?".to_owned());
     }
     let fraction = fraction.trim_end_matches('0');
     if fraction.len() > n {
-        return Err(format!("plus de {n} décimales significatives"));
+        return Err(format!("more than {n} significant decimals"));
     }
     let integer = integer.trim_start_matches('0');
     if integer.len() + n > 38 {
-        return Err("decimal64 hors des bornes".to_owned());
+        return Err("decimal64 out of bounds".to_owned());
     }
     let assemble = format!("{integer}{fraction}{}", "0".repeat(n - fraction.len()));
     let absolute: i128 = if assemble.is_empty() {
@@ -1695,15 +1695,15 @@ fn validate_decimal(digits: u8, text: &str, ranges: &[Range]) -> Result<String, 
     } else {
         assemble
             .parse()
-            .map_err(|_| "decimal64 hors des bornes".to_owned())?
+            .map_err(|_| "decimal64 out of bounds".to_owned())?
     };
     let v = if negative { -absolute } else { absolute };
     if v < i128::from(i64::MIN) || v > i128::from(i64::MAX) {
-        return Err("decimal64 hors des bornes de i64 mis à l'échelle".to_owned());
+        return Err("decimal64 out of the i64 bounds once scaled".to_owned());
     }
     if !in_ranges(v, ranges) {
         return Err(format!(
-            "decimal64 hors des plages permises {}",
+            "decimal64 outside the allowed ranges {}",
             describe_ranges(ranges)
         ));
     }
@@ -1725,10 +1725,10 @@ fn validate_bits(text: &str, bits: &[(String, u32)]) -> Result<String, String> {
     let mut chosen_items: Vec<&(String, u32)> = Vec::new();
     for word in text.split(is_ascii_space).filter(|m| !m.is_empty()) {
         let Some(b) = bits.iter().find(|(name, _)| name == word) else {
-            return Err(format!("bit inconnu « {word} »"));
+            return Err(format!("unknown bit « {word} »"));
         };
         if chosen_items.iter().any(|(name, _)| name == word) {
-            return Err(format!("bit « {word} » répété"));
+            return Err(format!("bit « {word} » repeated"));
         }
         chosen_items.push(b);
     }
@@ -1753,18 +1753,18 @@ fn validate_binary(text: &str, lengths: &[Range]) -> Result<String, String> {
     let s: String = text.chars().filter(|&c| !is_ascii_space(c)).collect();
     let bytes = s.as_bytes();
     if !bytes.len().is_multiple_of(4) {
-        return Err("base64 invalide : la longueur n'est pas un multiple de 4".to_owned());
+        return Err("invalid base64: length is not a multiple of 4".to_owned());
     }
     let filling = bytes.iter().rev().take_while(|&&b| b == b'=').count();
     if filling > 2 {
-        return Err("base64 invalide : trop de caractères de remplissage".to_owned());
+        return Err("invalid base64: too many padding characters".to_owned());
     }
     let data = &bytes[..bytes.len() - filling];
     let mut values = Vec::with_capacity(data.len());
     for &b in data {
         match value_base64(b) {
             Some(v) => values.push(v),
-            None => return Err("base64 invalide : caractère hors de l'alphabet".to_owned()),
+            None => return Err("invalid base64: character outside the alphabet".to_owned()),
         }
     }
     let bits_null = match filling {
@@ -1773,19 +1773,19 @@ fn validate_binary(text: &str, lengths: &[Range]) -> Result<String, String> {
         _ => Some(0),
     };
     if bits_null != Some(0) {
-        return Err("base64 invalide : bits de remplissage non nuls".to_owned());
+        return Err("invalid base64: padding bits not zero".to_owned());
     }
     let decoded = bytes.len() / 4 * 3 - filling;
     if !in_ranges(decoded as i128, lengths) {
         return Err(format!(
-            "longueur décodée {decoded} octets hors des longueurs permises {}",
+            "decoded length {decoded} bytes outside the allowed lengths {}",
             describe_ranges(lengths)
         ));
     }
     Ok(s)
 }
 
-/// `identityref`: `module:identité` strictly derived from all the bases.
+/// `identityref`: `module:identity` strictly derived from all the bases.
 fn validate_identity(
     schema: &Schema,
     dt: &TypeData,
@@ -1798,12 +1798,12 @@ fn validate_identity(
     };
     let id = Identity::new_value(module, name);
     if !schema.identity_exists(&id) {
-        return Err(format!("identité inconnue « {module}:{name} »"));
+        return Err(format!("unknown identity « {module}:{name} »"));
     }
     for base in &dt.bases {
         if !schema.is_derived(base, &id) {
             return Err(format!(
-                "l'identité {id} n'est pas dérivée strictement de la base {base}"
+                "identity {id} is not strictly derived from base {base}"
             ));
         }
     }
@@ -1844,7 +1844,7 @@ fn skip_predicate(s: &str) -> Result<&str, String> {
         }
     }
     let Some(end) = end else {
-        return Err("prédicat non fermé dans l'instance-identifier".to_owned());
+        return Err("unclosed predicate in the instance-identifier".to_owned());
     };
     let content = inner[..end].trim();
     let valid = if only_digits(content) {
@@ -1860,7 +1860,7 @@ fn skip_predicate(s: &str) -> Result<&str, String> {
         key_ok && value_ok
     };
     if !valid {
-        return Err(format!("prédicat invalide « [{content}] »"));
+        return Err(format!("invalid predicate « [{content}] »"));
     }
     Ok(&inner[end + 1..])
 }
@@ -1868,23 +1868,23 @@ fn skip_predicate(s: &str) -> Result<&str, String> {
 /// `instance-identifier`: RFC 7950 §9.13 syntax, each step designates a schema node.
 fn validate_instance(schema: &Schema, text: &str) -> Result<(), String> {
     if !text.starts_with('/') {
-        return Err("un instance-identifier commence par « / »".to_owned());
+        return Err("an instance-identifier starts with « / »".to_owned());
     }
     let mut remains = text;
     let mut current: Option<u32> = None;
     while let Some(after) = remains.strip_prefix('/') {
         let Some(((module, name), sequence)) = read_step_instance(after) else {
-            return Err("pas mal formé dans l'instance-identifier".to_owned());
+            return Err("malformed step in the instance-identifier".to_owned());
         };
         let module = match (module, current) {
             (Some(m), _) => m,
             (None, Some(c)) => schema.nodes[c as usize].module.as_str(),
             (None, None) => {
-                return Err("le premier pas doit porter le nom du module".to_owned());
+                return Err("the first step must carry the module name".to_owned());
             }
         };
         let Some(n) = schema.lookup_child(current, module, name) else {
-            return Err(format!("nœud de schéma inconnu « {module}:{name} »"));
+            return Err(format!("unknown schema node « {module}:{name} »"));
         };
         current = Some(n);
         remains = sequence;
@@ -1895,7 +1895,7 @@ fn validate_instance(schema: &Schema, text: &str) -> Result<(), String> {
     if remains.is_empty() && current.is_some() {
         Ok(())
     } else {
-        Err("caractères inattendus dans l'instance-identifier".to_owned())
+        Err("unexpected characters in the instance-identifier".to_owned())
     }
 }
 
@@ -2047,7 +2047,7 @@ mod tests {
         assert_eq!(validate_bits(" zeta\tmu\n", &b).unwrap(), "zeta mu");
         assert!(validate_bits("zeta zeta", &b).is_err());
         assert!(validate_bits("inconnu", &b).is_err());
-        assert!(validate_bits("zeta inconnu", &b).is_err());
+        assert!(validate_bits("zeta unknown", &b).is_err());
     }
 
     #[test]

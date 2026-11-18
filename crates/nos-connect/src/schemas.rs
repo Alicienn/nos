@@ -113,7 +113,7 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
 
     if text.contains("<!DOCTYPE") {
         return Err(ConnectionError::XmlInvalid {
-            reason: "déclaration <!DOCTYPE interdite".to_owned(),
+            reason: "<!DOCTYPE declaration forbidden".to_owned(),
         });
     }
 
@@ -154,7 +154,7 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                 if in_schema {
                     let dec = quick_xml::escape::unescape(e.as_ref()).map_err(|err| {
                         ConnectionError::XmlInvalid {
-                            reason: format!("entité XML invalide : {err}"),
+                            reason: format!("invalid XML entity: {err}"),
                         }
                     })?;
                     ongoing_text.push_str(&dec);
@@ -165,7 +165,7 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                     let ref_str = format!("&{};", r.as_ref());
                     let s = quick_xml::escape::unescape(&ref_str).map_err(|err| {
                         ConnectionError::XmlInvalid {
-                            reason: format!("entité XML invalide : {err}"),
+                            reason: format!("invalid XML entity: {err}"),
                         }
                     })?;
                     ongoing_text.push_str(&s);
@@ -177,15 +177,15 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                 if name == "schema" {
                     in_schema = false;
                     let id = id_opt.take().ok_or_else(|| ConnectionError::XmlInvalid {
-                        reason: "élément <identifier> manquant dans <schema>".to_owned(),
+                        reason: "<identifier> element missing in <schema>".to_owned(),
                     })?;
                     let format = format_opt
                         .take()
                         .ok_or_else(|| ConnectionError::XmlInvalid {
-                            reason: "élément <format> manquant dans <schema>".to_owned(),
+                            reason: "<format> element missing in <schema>".to_owned(),
                         })?;
                     let space = ns_opt.take().ok_or_else(|| ConnectionError::XmlInvalid {
-                        reason: "élément <namespace> manquant dans <schema>".to_owned(),
+                        reason: "<namespace> element missing in <schema>".to_owned(),
                     })?;
 
                     list.push(RemoteSchema {
@@ -274,14 +274,14 @@ pub async fn read_library<S: DeviceSession>(session: &mut S) -> Result<ModuleSet
                             break;
                         }
                         Err(e) => {
-                            tracing::debug!("échec décodage bibliotheque {attempt}: {e}");
+                            tracing::debug!("library decoding failed for {attempt}: {e}");
                         }
                     }
                 }
             }
             Err(e) => {
                 if let ConnectionError::Rpc { .. } = e.cause() {
-                    tracing::debug!("erreur RPC lors de la lecture de {attempt}: {e}");
+                    tracing::debug!("RPC error while reading {attempt}: {e}");
                 } else {
                     return Err(e);
                 }
@@ -357,7 +357,7 @@ impl CacheSchemas {
         for e in set.entries() {
             if already_seen.len() >= MODULE_CAP {
                 return Err(ConnectionError::DeniedOperation {
-                    reason: format!("plafond du nombre de modules ({MODULE_CAP}) dépassé"),
+                    reason: format!("module count limit ({MODULE_CAP}) exceeded"),
                 });
             }
             validate_name_and_revision(&e.name, e.revision.as_deref())?;
@@ -367,7 +367,7 @@ impl CacheSchemas {
             for (sm_nom, sm_rev) in &e.sub_modules {
                 if already_seen.len() >= MODULE_CAP {
                     return Err(ConnectionError::DeniedOperation {
-                        reason: format!("plafond du nombre de modules ({MODULE_CAP}) dépassé"),
+                        reason: format!("module count limit ({MODULE_CAP}) exceeded"),
                     });
                 }
                 validate_name_and_revision(sm_nom, sm_rev.as_deref())?;
@@ -422,7 +422,7 @@ impl CacheSchemas {
                 if analysis.name != name {
                     return Err(ConnectionError::Schema(YangError::InvalidLibrary {
                         reason: format!(
-                            "nom de module attendu '{}', trouvé '{}'",
+                            "expected module name '{}', found '{}'",
                             name, analysis.name
                         ),
                     }));
@@ -434,7 +434,7 @@ impl CacheSchemas {
                 if rev_different {
                     return Err(ConnectionError::Schema(YangError::InvalidLibrary {
                         reason: format!(
-                            "révision attendue '{}', trouvée '{}'",
+                            "expected revision '{}', found '{}'",
                             revision.as_deref().unwrap_or_default(),
                             analysis.revision.as_deref().unwrap_or_default()
                         ),
@@ -476,7 +476,7 @@ impl CacheSchemas {
                 if already_seen.insert((dependency_name.clone(), dependency_revision.clone())) {
                     if already_seen.len() > MODULE_CAP {
                         return Err(ConnectionError::DeniedOperation {
-                            reason: format!("plafond du nombre de modules ({MODULE_CAP}) dépassé"),
+                            reason: format!("module count limit ({MODULE_CAP}) exceeded"),
                         });
                     }
                     validate_name_and_revision(&dependency_name, dependency_revision.as_deref())?;
@@ -525,7 +525,7 @@ fn validate_name_and_revision(name: &str, revision: Option<&str>) -> Result<(), 
     }
     if let Some(r) = revision.filter(|r| !is_revision(r)) {
         return Err(ConnectionError::Schema(YangError::InvalidLibrary {
-            reason: format!("révision invalide (attendu AAAA-MM-JJ) : '{r}'"),
+            reason: format!("invalid revision (expected YYYY-MM-DD): '{r}'"),
         }));
     }
     Ok(())
@@ -711,7 +711,7 @@ fn read_source(
         return Err(YangError::Syntax {
             module: module_name,
             line: None,
-            message: "déclaration <!DOCTYPE interdite dans un fichier YIN".to_owned(),
+            message: "<!DOCTYPE declaration forbidden in a YIN file".to_owned(),
         });
     }
 
@@ -759,7 +759,7 @@ mod tests {
         assert!(!s_yin.is_yang());
 
         let s_other = RemoteSchema {
-            format: "autre".to_owned(),
+            format: "other".to_owned(),
             ..s_yang
         };
         assert!(!s_other.is_yang());
@@ -786,7 +786,7 @@ mod tests {
     fn cached_file_name_without_revision() {
         let name = "ex-simple";
         let rev: Option<&str> = None;
-        validate_name_and_revision(name, rev).expect("nom valide");
+        validate_name_and_revision(name, rev).expect("valid name");
         let file_name = match rev {
             Some(r) => format!("{name}@{r}.yang"),
             None => format!("{name}.yang"),
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(file_name, "ex-simple.yang");
 
         let rev_with = Some("2024-01-01");
-        validate_name_and_revision(name, rev_with).expect("nom et rev valides");
+        validate_name_and_revision(name, rev_with).expect("valid name and revision");
         let file_name_with = match rev_with {
             Some(r) => format!("{name}@{r}.yang"),
             None => format!("{name}.yang"),
@@ -810,7 +810,7 @@ mod tests {
         let res = CacheSchemas::new(path_in_repository.clone());
         assert!(
             matches!(res, Err(ConnectionError::CacheInRepository { path }) if path == path_in_repository),
-            "un chemin relatif pointant dans le dépôt doit être rejeté"
+            "a relative path pointing into the repository must be rejected"
         );
     }
 
@@ -834,7 +834,7 @@ mod tests {
         let (txt, fmt) = cache
             .module_text("mod-a", Some("2024-01-01"))
             .unwrap()
-            .expect("trouve");
+            .expect("found");
         assert_eq!(txt, mod_a_content);
         assert_eq!(fmt, FormatSource::Yang);
 
@@ -844,7 +844,7 @@ mod tests {
         let (txt, fmt) = cache
             .module_text("mod-b", Some("2024-02-01"))
             .unwrap()
-            .expect("trouve yin");
+            .expect("found yin");
         assert_eq!(txt, mod_b_yin);
         assert_eq!(fmt, FormatSource::Yin);
 
@@ -854,7 +854,7 @@ mod tests {
         let (txt, fmt) = cache
             .module_text("mod-c", Some("2024-03-01"))
             .unwrap()
-            .expect("trouve fallback");
+            .expect("found fallback");
         assert_eq!(txt, mod_c_content);
         assert_eq!(fmt, FormatSource::Yang);
         // Requests another revision on mod-c -> not found
@@ -871,7 +871,7 @@ mod tests {
         let (txt, _) = cache
             .module_text("mod-d", None)
             .unwrap()
-            .expect("plus recente");
+            .expect("most recent");
         assert_eq!(txt, mod_new);
 
         // 6. Without requested revision (None): YANG preference over YIN at equal revision
@@ -882,7 +882,7 @@ mod tests {
         let (txt, fmt) = cache
             .module_text("mod-e", None)
             .unwrap()
-            .expect("prefere yang");
+            .expect("prefers yang");
         assert_eq!(txt, mod_e_yang);
         assert_eq!(fmt, FormatSource::Yang);
 
@@ -892,7 +892,7 @@ mod tests {
         let (txt, _) = cache
             .module_text("mod-f", None)
             .unwrap()
-            .expect("rabat nom.yang");
+            .expect("fallback name.yang");
         assert_eq!(txt, mod_f_content);
 
         // 8. File with invalid UTF-8
@@ -1004,7 +1004,7 @@ mod tests {
 
         let text = download_schema(&mut session, "mod-a", Some("2024-01-01"))
             .await
-            .expect("telecharger");
+            .expect("download");
         assert!(text.contains("module mod-a"));
 
         // Other methods of the SessionEquipement trait on MockSession
@@ -1185,7 +1185,7 @@ mod tests {
 
         let set = read_library(&mut session)
             .await
-            .expect("repli modules-state réussi");
+            .expect("modules-state fallback succeeded");
         assert!(set.entries().iter().any(|e| e.name == "mod-fallback"));
     }
 
@@ -1222,7 +1222,7 @@ mod tests {
         let res = cache.fill(&mut session, &set).await;
         assert!(
             matches!(res, Err(ConnectionError::DeniedOperation { .. })),
-            "doit refuser le dépassement du nombre maximal de modules"
+            "must refuse exceeding the maximum number of modules"
         );
     }
 
@@ -1260,7 +1260,7 @@ mod tests {
         let res = cache.fill(&mut session, &set).await;
         assert!(
             matches!(res, Err(ConnectionError::MessageTooBig { limit }) if limit == BYTES_CAP),
-            "doit refuser le dépassement de taille totale de modules"
+            "must refuse exceeding the total module size"
         );
     }
 }

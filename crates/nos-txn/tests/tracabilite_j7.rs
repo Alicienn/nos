@@ -34,11 +34,11 @@ fn schema_test() -> Arc<YangContext> {
     let builder = ContextBuilder::new();
     let builder = match builder.add_module_text(MODULE_TEST, FormatSource::Yang) {
         Ok(builder) => builder,
-        Err(error) => panic!("module YANG de test refusé: {error}"),
+        Err(error) => panic!("test YANG module refused: {error}"),
     };
     match builder.compile() {
         Ok(schema) => Arc::new(schema),
-        Err(error) => panic!("compilation du module YANG de test refusée: {error}"),
+        Err(error) => panic!("compilation of test YANG module refused: {error}"),
     }
 }
 
@@ -49,10 +49,10 @@ fn configuration(shutdown: bool) -> DataTree {
         "/wp726-tracabilite:system/interface[name='mgmt']/shutdown",
     ) {
         Ok(path) => path,
-        Err(error) => panic!("chemin de management invalide: {error}"),
+        Err(error) => panic!("invalid management path: {error}"),
     };
     if let Err(error) = tree.define_text(&path, &shutdown.to_string()) {
-        panic!("configuration de management invalide: {error}");
+        panic!("invalid management configuration: {error}");
     }
     tree
 }
@@ -64,13 +64,13 @@ fn plan_standard_blocks_management_interface_outage() {
     let desired = configuration(true);
     let difference = match diff(&base, &desired) {
         Ok(difference) => difference,
-        Err(error) => panic!("différence de configuration impossible: {error}"),
+        Err(error) => panic!("configuration difference impossible: {error}"),
     };
     assert_eq!(difference.changes().len(), 1);
 
     let device = match DeviceId::new("edge-wp726") {
         Ok(device) => device,
-        Err(error) => panic!("identifiant d'équipement invalide: {error}"),
+        Err(error) => panic!("invalid device identifier: {error}"),
     };
     let plan = Plan {
         id: IdTransaction::from_value(1),

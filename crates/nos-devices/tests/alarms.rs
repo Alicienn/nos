@@ -20,14 +20,14 @@ macro_rules! assert_result_equal {
     ($outcome:expr, Ok($expected:expr)) => {
         match $outcome {
             Ok(value) => assert_eq!(value, $expected),
-            Err(error) => panic!("résultat en erreur: {error}"),
+            Err(error) => panic!("result in error: {error}"),
         }
     };
 }
 
 // exigence: BRIEF-PROD-10
 fn id(name: &str) -> DeviceId {
-    DeviceId::new(name).unwrap_or_else(|e| panic!("identifiant de test invalide: {e}"))
+    DeviceId::new(name).unwrap_or_else(|e| panic!("invalid test identifier: {e}"))
 }
 
 // exigence: BRIEF-PROD-10
@@ -76,11 +76,11 @@ fn test_alarm_raise_new() {
     let outcome = t.raise(signal(
         k.clone(),
         AlarmSeverity::Minor,
-        "lien indisponible",
+        "link unavailable",
         10,
     ));
     assert_result_equal!(outcome, Ok(LiftResult::New));
-    let alarm = t.obtain(&k).expect("alarme créée");
+    let alarm = t.obtain(&k).expect("alarm created");
     assert!(!alarm.is_erased);
     assert_eq!(alarm.last_severity, AlarmSeverity::Minor);
     assert_eq!(alarm.history_log.len(), 1);
@@ -95,14 +95,14 @@ fn test_alarm_transition_severity() {
     let t = table();
     let k = key("routeur-b", "temperature");
     assert_result_equal!(
-        t.raise(signal(k.clone(), AlarmSeverity::Minor, "chaud", 1)),
+        t.raise(signal(k.clone(), AlarmSeverity::Minor, "hot", 1)),
         Ok(LiftResult::New)
     );
     assert_result_equal!(
-        t.raise(signal(k.clone(), AlarmSeverity::Major, "très chaud", 2)),
+        t.raise(signal(k.clone(), AlarmSeverity::Major, "very hot", 2)),
         Ok(LiftResult::ModifiedSeverity)
     );
-    let alarm = t.obtain(&k).expect("alarme conservée");
+    let alarm = t.obtain(&k).expect("alarm kept");
     assert_eq!(alarm.last_severity, AlarmSeverity::Major);
     assert_eq!(alarm.history_log.len(), 2);
     assert!(alarm.history_log[0].event_time < alarm.history_log[1].event_time);
@@ -116,16 +116,16 @@ fn test_alarm_specific_problem_distinct() {
     let a = key("routeur-c", "port-1");
     let b = key("routeur-c", "port-2");
     assert_result_equal!(
-        t.raise(signal(a.clone(), AlarmSeverity::Major, "panne", 1)),
+        t.raise(signal(a.clone(), AlarmSeverity::Major, "outage", 1)),
         Ok(LiftResult::New)
     );
     assert_result_equal!(
-        t.raise(signal(b.clone(), AlarmSeverity::Major, "panne", 2)),
+        t.raise(signal(b.clone(), AlarmSeverity::Major, "outage", 2)),
         Ok(LiftResult::New)
     );
     let list = t
         .list_entries(AlarmFilter::default())
-        .expect("liste disponible");
+        .expect("list available");
     assert_eq!(list.len(), 2);
     assert_ne!(list[0].key, list[1].key);
     assert!(t.obtain(&a).is_some() && t.obtain(&b).is_some());
@@ -139,14 +139,14 @@ fn test_alarm_erase() {
     let t = table();
     let k = key("routeur-d", "perte-paquet");
     assert_result_equal!(
-        t.raise(signal(k.clone(), AlarmSeverity::Critical, "perte", 3)),
+        t.raise(signal(k.clone(), AlarmSeverity::Critical, "loss", 3)),
         Ok(LiftResult::New)
     );
     assert_result_equal!(
-        t.erase(&k, DateTime::from_nanos(4), "service rétabli"),
+        t.erase(&k, DateTime::from_nanos(4), "service restored"),
         Ok(true)
     );
-    let alarm = t.obtain(&k).expect("alarme effacée gardée");
+    let alarm = t.obtain(&k).expect("cleared alarm kept");
     assert!(alarm.is_erased);
     assert_eq!(alarm.last_severity, AlarmSeverity::Critical);
     assert_eq!(
@@ -155,7 +155,7 @@ fn test_alarm_erase() {
     );
     assert_eq!(
         t.list_entries(AlarmFilter::default())
-            .expect("liste disponible")
+            .expect("list available")
             .len(),
         1
     );
@@ -168,15 +168,15 @@ fn test_alarm_reappearance_after_erasure() {
     let t = table();
     let k = key("routeur-e", "tunnel");
     assert_result_equal!(
-        t.raise(signal(k.clone(), AlarmSeverity::Minor, "perte", 1)),
+        t.raise(signal(k.clone(), AlarmSeverity::Minor, "loss", 1)),
         Ok(LiftResult::New)
     );
-    assert_result_equal!(t.erase(&k, DateTime::from_nanos(2), "rétabli"), Ok(true));
+    assert_result_equal!(t.erase(&k, DateTime::from_nanos(2), "restored"), Ok(true));
     assert_result_equal!(
-        t.raise(signal(k.clone(), AlarmSeverity::Major, "nouvelle perte", 3)),
+        t.raise(signal(k.clone(), AlarmSeverity::Major, "new loss", 3)),
         Ok(LiftResult::Reappeared)
     );
-    let alarm = t.obtain(&k).expect("alarme réapparue conservée");
+    let alarm = t.obtain(&k).expect("reappeared alarm kept");
     assert!(!alarm.is_erased);
     assert_eq!(alarm.last_severity, AlarmSeverity::Major);
     assert_eq!(alarm.history_log.len(), 3);
@@ -188,21 +188,16 @@ fn test_alarm_reappearance_after_erasure() {
 #[test]
 fn test_alarm_operator_processing() {
     let t = table();
-    let k = key("routeur-f", "batterie");
+    let k = key("routeur-f", "battery");
     assert_result_equal!(
-        t.raise(signal(
-            k.clone(),
-            AlarmSeverity::Major,
-            "batterie faible",
-            1
-        )),
+        t.raise(signal(k.clone(), AlarmSeverity::Major, "low battery", 1)),
         Ok(LiftResult::New)
     );
     assert_result_equal!(
-        t.erase(&k, DateTime::from_nanos(2), "source rétablie"),
+        t.erase(&k, DateTime::from_nanos(2), "source restored"),
         Ok(true)
     );
-    let alarm = t.obtain(&k).expect("alarme disponible");
+    let alarm = t.obtain(&k).expect("alarm available");
     assert!(alarm.is_erased);
     assert_eq!(alarm.last_severity, AlarmSeverity::Major);
     assert!(alarm.processing.is_none());
@@ -216,8 +211,8 @@ fn test_alarm_operator_processing() {
 #[test]
 fn test_alarm_purge_criteria() {
     let t = table();
-    let former = key("routeur-g", "ancienne");
-    let recent_alarm = key("routeur-g", "recente");
+    let former = key("routeur-g", "former");
+    let recent_alarm = key("routeur-g", "recent");
     let active = key("routeur-g", "active");
     assert_result_equal!(
         t.raise(signal(former.clone(), AlarmSeverity::Minor, "a", 10)),
@@ -253,7 +248,7 @@ fn test_alarm_compress_history() {
         history_max: 8,
         ..AlarmSettings::by_default()
     });
-    let k = key("routeur-h", "charge");
+    let k = key("routeur-h", "load");
     for n in 0..4 {
         let severity = if n % 2 == 0 {
             AlarmSeverity::Minor
@@ -261,12 +256,12 @@ fn test_alarm_compress_history() {
             AlarmSeverity::Major
         };
         assert!(
-            t.raise(signal(k.clone(), severity, &format!("état-{n}"), n))
+            t.raise(signal(k.clone(), severity, &format!("state-{n}"), n))
                 .is_ok()
         );
     }
     assert_result_equal!(t.compress(AlarmFilter::default()), Ok(3));
-    let alarm = t.obtain(&k).expect("alarme conservée");
+    let alarm = t.obtain(&k).expect("alarm kept");
     assert_eq!(alarm.history_log.len(), 1);
     assert_eq!(alarm.history_log[0].event_time, DateTime::from_nanos(3));
 }
@@ -278,11 +273,11 @@ fn test_alarm_filter_xpath() {
     let k1 = key("routeur-i", "incident-1");
     let k2 = key("routeur-j", "incident-2");
     assert!(
-        t.raise(signal(k1, AlarmSeverity::Critical, "critique", 1))
+        t.raise(signal(k1, AlarmSeverity::Critical, "critical", 1))
             .is_ok()
     );
     assert!(
-        t.raise(signal(k2, AlarmSeverity::Minor, "mineure", 2))
+        t.raise(signal(k2, AlarmSeverity::Minor, "minor", 2))
             .is_ok()
     );
     // The contract requires the XPath projection schema, which is absent from the repository in this clone.
@@ -302,8 +297,8 @@ fn test_alarm_filter_xpath() {
 async fn test_alarm_filter_types_silence() {
     let t = table();
     t.set_silent_types(vec![AlarmType::LostSubscription]);
-    let mut rx = t.subscribe().expect("abonnement créé");
-    let k = key("routeur-k", "flux");
+    let mut rx = t.subscribe().expect("subscription created");
+    let k = key("routeur-k", "flow");
     assert_result_equal!(
         t.raise(signal(
             AlarmKey {
@@ -311,7 +306,7 @@ async fn test_alarm_filter_types_silence() {
                 ..k.clone()
             },
             AlarmSeverity::Warning,
-            "flux perdu",
+            "flow lost",
             1
         )),
         Ok(LiftResult::New)
@@ -326,7 +321,7 @@ async fn test_alarm_filter_types_silence() {
     let outcome = tokio::time::timeout(Duration::from_secs(3), rx.receive()).await;
     assert!(
         outcome.is_err(),
-        "un type silencieux ne doit pas notifier l'abonné"
+        "a silent type must not notify the subscriber"
     );
 }
 
@@ -347,7 +342,7 @@ fn test_alarm_source_connection_failure() {
     let k = device_key(&device, AlarmType::LostConnection);
     assert!(t.obtain(&k).is_some_and(|a| !a.is_erased));
     assert_result_equal!(
-        t.erase(&k, DateTime::from_nanos(8), "connexion rétablie"),
+        t.erase(&k, DateTime::from_nanos(8), "connection restored"),
         Ok(true)
     );
     assert!(t.obtain(&k).is_some_and(|a| a.is_erased));
@@ -376,17 +371,17 @@ fn test_alarm_source_out_of_sync() {
     assert_result_equal!(t.raise(source), Ok(LiftResult::New));
     let k = device_key(&device, AlarmType::OutOfSync);
     assert!(t.obtain(&k).is_some_and(|a| !a.is_erased));
-    assert_result_equal!(t.erase(&k, DateTime::from_nanos(11), "aligné"), Ok(true));
+    assert_result_equal!(t.erase(&k, DateTime::from_nanos(11), "aligned"), Ok(true));
 }
 
 // exigence: BRIEF-PROD-10
 #[test]
 fn test_alarm_source_subscription_lost() {
     let device = id("routeur-n");
-    let source = signal_subscription_lost(&device, "flux interrompu", DateTime::from_nanos(12));
+    let source = signal_subscription_lost(&device, "flow interrupted", DateTime::from_nanos(12));
     assert_eq!(source.key, device_key(&device, AlarmType::LostSubscription));
     assert_eq!(source.severity, AlarmSeverity::Warning);
-    assert_eq!(source.text, "flux interrompu");
+    assert_eq!(source.text, "flow interrupted");
     assert_result_equal!(table().raise(source), Ok(LiftResult::New));
 }
 
@@ -397,7 +392,7 @@ fn test_alarm_history_bounded() {
         history_max: 5,
         ..AlarmSettings::by_default()
     });
-    let k = key("routeur-o", "rafale");
+    let k = key("routeur-o", "burst");
     for n in 0..1000 {
         let severity = if n % 2 == 0 {
             AlarmSeverity::Minor
@@ -409,7 +404,7 @@ fn test_alarm_history_bounded() {
                 .is_ok()
         );
     }
-    let history_log = &t.obtain(&k).expect("alarme conservée").history_log;
+    let history_log = &t.obtain(&k).expect("alarm kept").history_log;
     assert_eq!(history_log.len(), 5);
     assert_eq!(history_log.back().map(|h| h.event_time.nanos()), Some(999));
 }
@@ -417,19 +412,19 @@ fn test_alarm_history_bounded() {
 // exigence: BRIEF-TEST-6
 #[test]
 fn test_alarm_persistence_restart() {
-    let store = Arc::new(Store::in_memory().expect("magasin mémoire créé"));
+    let store = Arc::new(Store::in_memory().expect("in-memory store created"));
     let t =
-        AlarmTable::open(Arc::clone(&store), AlarmSettings::by_default()).expect("table ouverte");
-    let k = key("routeur-p", "redemarrage");
+        AlarmTable::open(Arc::clone(&store), AlarmSettings::by_default()).expect("table opened");
+    let k = key("routeur-p", "restart");
     assert_result_equal!(
-        t.raise(signal(k.clone(), AlarmSeverity::Major, "alerte", 21)),
+        t.raise(signal(k.clone(), AlarmSeverity::Major, "alert", 21)),
         Ok(LiftResult::New)
     );
-    assert_result_equal!(t.erase(&k, DateTime::from_nanos(22), "résolu"), Ok(true));
+    assert_result_equal!(t.erase(&k, DateTime::from_nanos(22), "resolved"), Ok(true));
     assert_result_equal!(t.persist(), Ok(1));
-    let resumption = AlarmTable::open(store, AlarmSettings::by_default())
-        .expect("table relue après redémarrage");
-    let reread_entry = resumption.obtain(&k).expect("alarme persistée relue");
+    let resumption =
+        AlarmTable::open(store, AlarmSettings::by_default()).expect("table reread after restart");
+    let reread_entry = resumption.obtain(&k).expect("persisted alarm reread");
     assert!(reread_entry.is_erased);
     assert_eq!(reread_entry.last_severity, AlarmSeverity::Major);
     assert_eq!(reread_entry.history_log.len(), 2);
@@ -438,16 +433,16 @@ fn test_alarm_persistence_restart() {
 // exigence: BRIEF-TEST-6
 #[tokio::test]
 async fn test_alarm_persistence_resumption_timeout() {
-    let store = Arc::new(Store::in_memory().expect("magasin mémoire créé"));
+    let store = Arc::new(Store::in_memory().expect("in-memory store created"));
     let table = Arc::new(
-        AlarmTable::open(Arc::clone(&store), AlarmSettings::by_default()).expect("table ouverte"),
+        AlarmTable::open(Arc::clone(&store), AlarmSettings::by_default()).expect("table opened"),
     );
-    let k = key("routeur-r", "reprise-delai");
+    let k = key("routeur-r", "resumption-delay");
     assert_result_equal!(
         table.raise(signal(
             k.clone(),
             AlarmSeverity::Major,
-            "changement à persister",
+            "change to persist",
             41,
         )),
         Ok(LiftResult::New)
@@ -457,12 +452,12 @@ async fn test_alarm_persistence_resumption_timeout() {
     let persistence = tokio::task::spawn_blocking(move || table_for_persistence.persist());
     let outcome = tokio::time::timeout(Duration::from_secs(1), persistence)
         .await
-        .expect("la persistance répond dans la seconde")
-        .expect("tâche de persistance terminée");
+        .expect("persistence responds within a second")
+        .expect("persistence task finished");
     assert_result_equal!(outcome, Ok(1));
 
     let resumption = AlarmTable::open(store, AlarmSettings::by_default())
-        .expect("table relue après persistance");
+        .expect("table reread after persistence");
     assert!(resumption.obtain(&k).is_some_and(|alarm| !alarm.is_erased));
 }
 
@@ -471,23 +466,23 @@ async fn test_alarm_persistence_resumption_timeout() {
 #[tokio::test]
 async fn test_alarm_flow_events_order() {
     let t = table();
-    let mut rx = t.subscribe().expect("abonnement créé");
-    let k = key("routeur-q", "ordre");
+    let mut rx = t.subscribe().expect("subscription created");
+    let k = key("routeur-q", "order");
     assert_result_equal!(
         t.raise(signal(k.clone(), AlarmSeverity::Minor, "initial", 30)),
         Ok(LiftResult::New)
     );
     assert_result_equal!(
-        t.raise(signal(k.clone(), AlarmSeverity::Major, "aggravé", 31)),
+        t.raise(signal(k.clone(), AlarmSeverity::Major, "aggravated", 31)),
         Ok(LiftResult::ModifiedSeverity)
     );
-    assert_result_equal!(t.erase(&k, DateTime::from_nanos(32), "résolu"), Ok(true));
+    assert_result_equal!(t.erase(&k, DateTime::from_nanos(32), "resolved"), Ok(true));
     let mut number_list = Vec::new();
     let mut kinds = Vec::new();
     for _ in 0..3 {
         match tokio::time::timeout(Duration::from_secs(3), rx.receive())
             .await
-            .expect("événement avant délai")
+            .expect("event before timeout")
         {
             Some(AlarmEvent::Change {
                 number_value, kind, ..
@@ -495,7 +490,7 @@ async fn test_alarm_flow_events_order() {
                 number_list.push(number_value);
                 kinds.push(kind);
             }
-            other => panic!("changement d'alarme attendu, reçu {other:?}"),
+            other => panic!("alarm change expected, received {other:?}"),
         }
     }
     assert!(number_list.windows(2).all(|w| w[0] < w[1]));
@@ -515,12 +510,12 @@ fn test_alarm_storm_10k_devices() {
     let t = table();
     let start = Instant::now();
     for n in 0..10_000 {
-        let name = format!("equipement-{n:05}");
+        let name = format!("device-{n:05}");
         assert_result_equal!(
             t.raise(signal(
-                key(&name, "connexion"),
+                key(&name, "connection"),
                 AlarmSeverity::Major,
-                "hors ligne",
+                "offline",
                 n
             )),
             Ok(LiftResult::New)
@@ -528,11 +523,11 @@ fn test_alarm_storm_10k_devices() {
     }
     assert!(
         start.elapsed() < Duration::from_secs(5),
-        "la tempête doit rester sous cinq secondes"
+        "the storm must stay under five seconds"
     );
     assert_eq!(
         t.list_entries(AlarmFilter::default())
-            .expect("table lisible")
+            .expect("table readable")
             .len(),
         10_000
     );

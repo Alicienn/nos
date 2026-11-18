@@ -40,9 +40,9 @@ pub fn parse(lower: &str) -> Option<Result<usize, String>> {
         [] => Ok(COUNT_DEFAULT),
         [count] => match count.parse::<usize>() {
             Ok(n) if n >= 1 => Ok(n.min(COUNT_MAX)),
-            _ => Err("usage : show commit list [<nombre de commits ≥ 1>]".to_owned()),
+            _ => Err("usage: show commit list [<number of commits ≥ 1>]".to_owned()),
         },
-        _ => Err("usage : show commit list [<nombre de commits ≥ 1>]".to_owned()),
+        _ => Err("usage: show commit list [<number of commits ≥ 1>]".to_owned()),
     })
 }
 
@@ -118,11 +118,11 @@ fn printable(text: &str) -> String {
 /// ```
 /// use nos_north::cli_interactive::commit_list::render;
 ///
-/// assert!(render(&[]).contains("Aucun commit"));
+/// assert!(render(&[]).contains("No commit"));
 /// ```
 pub fn render(commits: &[CommitSummary]) -> String {
     if commits.is_empty() {
-        return "Aucun commit.\r\n".to_owned();
+        return "No commit.\r\n".to_owned();
     }
     let rows: Vec<[String; 5]> = commits
         .iter()

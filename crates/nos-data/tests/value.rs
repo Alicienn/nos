@@ -34,7 +34,7 @@ module t-donnees {
       leaf cle-publique { type binary; }
       leaf-list groupes { type string; ordered-by user; }
       leaf-list etiquettes { type string; }
-      container surveillance { presence "surveillance active";
+      container surveillance { presence "active monitoring";
         leaf seuil { type uint8; mandatory true; } leaf periode { type uint16; default 30; } }
       container compteurs { config false; leaf entrees { type uint64; } }
       choice mode { default acces;
@@ -83,7 +83,7 @@ fn ctx() -> Arc<YangContext> {
             "module t-donnees",
         );
         let b = succeeded(b.add_module_text(T_AUG, FormatSource::Yang), "module t-aug");
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -109,11 +109,11 @@ fn refused(path: &str, text: &str) {
             label_app,
             ..
         }) => {
-            assert_eq!(c.to_string(), path, "chemin d'erreur pour {text:?}");
+            assert_eq!(c.to_string(), path, "error path for {text:?}");
             assert_eq!(value, text);
             assert_eq!(label_app, None);
         }
-        other => panic!("« {text} » devait être refusé par ValeurInvalide, obtenu {other:?}"),
+        other => panic!("'{text}' should be refused by ValeurInvalide, got {other:?}"),
     }
 }
 
@@ -269,7 +269,7 @@ fn v05_boolean() {
     assert_eq!(accepted(active, "false"), DataValue::Boolean(false));
     assert_eq!(DataValue::Boolean(true).canonical_form(), "true");
     assert_eq!(DataValue::Boolean(false).canonical_form(), "false");
-    for text in ["1", "0", "TRUE", "True", "vrai", "", " true"] {
+    for text in ["1", "0", "TRUE", "True", "yes", "", " true"] {
         refused(active, text);
     }
 }
@@ -286,7 +286,7 @@ fn v06_enumeration() {
         DataValue::Enumeration("inactive".to_owned())
     );
     refused(state, "Active");
-    refused(state, "autre");
+    refused(state, "other");
     refused(state, "");
 }
 
@@ -405,12 +405,12 @@ fn v13_instance_identifier() {
     assert_eq!(v.canonical_form(), text);
     match &v {
         DataValue::InstanceIdentifier(c) => assert_eq!(c.to_string(), text),
-        other => panic!("variante inattendue : {other:?}"),
+        other => panic!("unexpected variant: {other:?}"),
     }
     // Missing list key: refusal (by M1 or by the path resolution).
     match read(target, "/t-donnees:racine/interface") {
         Err(DataError::InvalidValue { .. } | DataError::MissingKeys { .. }) => {}
-        other => panic!("une clé manquante devait être refusée, obtenu {other:?}"),
+        other => panic!("a missing key should be refused, got {other:?}"),
     }
 }
 
@@ -449,7 +449,7 @@ fn v14_equality_and_order() {
     ] {
         match denied.conforms_to(mtu) {
             Err(DataError::InvalidValue { .. }) => {}
-            other => panic!("{denied:?} devait être refusée pour mtu, obtenu {other:?}"),
+            other => panic!("{denied:?} should be refused for mtu, got {other:?}"),
         }
     }
     let weight = node(&c, WEIGHT);

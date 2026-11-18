@@ -155,7 +155,7 @@ impl std::fmt::Debug for ItemQueue {
         f.debug_struct("ElementFile")
             .field("id", &self.id)
             .field("equipements", &self.changes.len())
-            .field("contenu", &"[expurgé]")
+            .field("contenu", &"[redacted]")
             .finish()
     }
 }
@@ -166,8 +166,8 @@ impl std::fmt::Debug for QueueChange {
         f.debug_struct("ChangementFile")
             .field("base", &self.base)
             .field("octets_difference", &self.difference_encoded.len())
-            .field("charge", &"[expurgée]")
-            .field("empreinte_plan", &"[expurgée]")
+            .field("charge", &"[redacted]")
+            .field("empreinte_plan", &"[redacted]")
             .finish()
     }
 }
@@ -195,7 +195,7 @@ impl std::fmt::Debug for ItemState {
         match self {
             Self::Waiting { wait } => f.debug_struct("EnAttente").field("attend", wait).finish(),
             Self::InProgress => f.write_str("EnCours"),
-            Self::Locked { .. } => f.write_str("Verrouille([cause expurgée])"),
+            Self::Locked { .. } => f.write_str("Verrouille([redacted cause])"),
         }
     }
 }
@@ -216,7 +216,7 @@ impl std::fmt::Debug for TransientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ErreurPassagere")
             .field("equipement", &self.device)
-            .field("raison", &"[expurgée]")
+            .field("raison", &"[redacted]")
             .field("depuis", &self.since)
             .finish()
     }
@@ -370,7 +370,7 @@ fn keep<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn storage_error() -> CommitQueueError {
     CommitQueueError::CorruptQueue {
-        reason: "écriture ou lecture auxiliaire impossible".to_owned(),
+        reason: "auxiliary read or write impossible".to_owned(),
     }
 }
 
@@ -447,12 +447,12 @@ fn read_u32(b: &[u8], p: &mut usize) -> Result<usize, CommitQueueError> {
     let end = p
         .checked_add(4)
         .ok_or_else(|| CommitQueueError::CorruptQueue {
-            reason: "offset invalide".to_owned(),
+            reason: "invalid offset".to_owned(),
         })?;
     let s = b
         .get(*p..end)
         .ok_or_else(|| CommitQueueError::CorruptQueue {
-            reason: "enregistrement tronqué".to_owned(),
+            reason: "truncated record".to_owned(),
         })?;
     *p = end;
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
@@ -462,12 +462,12 @@ fn read_u64(b: &[u8], p: &mut usize) -> Result<u64, CommitQueueError> {
     let end = p
         .checked_add(8)
         .ok_or_else(|| CommitQueueError::CorruptQueue {
-            reason: "offset invalide".to_owned(),
+            reason: "invalid offset".to_owned(),
         })?;
     let s = b
         .get(*p..end)
         .ok_or_else(|| CommitQueueError::CorruptQueue {
-            reason: "enregistrement tronqué".to_owned(),
+            reason: "truncated record".to_owned(),
         })?;
     *p = end;
     let mut n = [0; 8];
@@ -484,18 +484,18 @@ fn read_field<'a>(
     let remaining = b.len().saturating_sub(*p);
     if n > maximum || n > remaining {
         return Err(CommitQueueError::CorruptQueue {
-            reason: "longueur d'enregistrement invalide".to_owned(),
+            reason: "invalid record length".to_owned(),
         });
     }
     let end = p
         .checked_add(n)
         .ok_or_else(|| CommitQueueError::CorruptQueue {
-            reason: "offset invalide".to_owned(),
+            reason: "invalid offset".to_owned(),
         })?;
     let s = b
         .get(*p..end)
         .ok_or_else(|| CommitQueueError::CorruptQueue {
-            reason: "enregistrement tronqué".to_owned(),
+            reason: "truncated record".to_owned(),
         })?;
     *p = end;
     Ok(s)
@@ -503,26 +503,26 @@ fn read_field<'a>(
 
 fn read_text(b: &[u8], p: &mut usize, max: usize) -> Result<String, CommitQueueError> {
     String::from_utf8(read_field(b, p, max)?.to_vec()).map_err(|_| CommitQueueError::CorruptQueue {
-        reason: "texte UTF-8 invalide".to_owned(),
+        reason: "invalid UTF-8 text".to_owned(),
     })
 }
 
 fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
     if bytes.len() < 4 + 8 * 3 + 2 + 1 + 1 + 4 + 4 + 4 + 32 || bytes.len() > ITEM_BYTES_MAX {
         return Err(CommitQueueError::CorruptQueue {
-            reason: "taille d'élément invalide".to_owned(),
+            reason: "invalid element size".to_owned(),
         });
     }
     let (content, checksum) = bytes.split_at(bytes.len() - 32);
     if sha2::Sha256::digest(content).as_slice() != checksum {
         return Err(CommitQueueError::CorruptQueue {
-            reason: "somme de contrôle invalide".to_owned(),
+            reason: "invalid checksum".to_owned(),
         });
     }
     let mut p = 0;
     if content.get(..4) != Some(b"FC01") {
         return Err(CommitQueueError::CorruptQueue {
-            reason: "version inconnue".to_owned(),
+            reason: "unknown version".to_owned(),
         });
     }
     p += 4;
@@ -534,7 +534,7 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
         Some(1) => Mode::NotAtomic,
         _ => {
             return Err(CommitQueueError::CorruptQueue {
-                reason: "mode invalide".to_owned(),
+                reason: "invalid mode".to_owned(),
             });
         }
     };
@@ -545,7 +545,7 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
         Some(2) => ErrorOption::Stop,
         _ => {
             return Err(CommitQueueError::CorruptQueue {
-                reason: "option d'erreur invalide".to_owned(),
+                reason: "invalid error option".to_owned(),
             });
         }
     };
@@ -553,7 +553,7 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
     let tag_state = *content
         .get(p)
         .ok_or_else(|| CommitQueueError::CorruptQueue {
-            reason: "état absent".to_owned(),
+            reason: "state missing".to_owned(),
         })?;
     p += 1;
     let reason = read_text(content, &mut p, 4096)?;
@@ -562,7 +562,7 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
         Some(1) => true,
         _ => {
             return Err(CommitQueueError::CorruptQueue {
-                reason: "drapeau invalide".to_owned(),
+                reason: "invalid flag".to_owned(),
             });
         }
     };
@@ -572,14 +572,14 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
     let n = read_u32(content, &mut p)?;
     if n > DEVICES_ITEM_MAX || n > content.len().saturating_sub(p) / 4 {
         return Err(CommitQueueError::CorruptQueue {
-            reason: "nombre d'équipements invalide".to_owned(),
+            reason: "invalid number of devices".to_owned(),
         });
     }
     let mut changes = BTreeMap::new();
     for _ in 0..n {
         let eq = DeviceId::new(&read_text(content, &mut p, 64)?).map_err(|_| {
             CommitQueueError::CorruptQueue {
-                reason: "identifiant invalide".to_owned(),
+                reason: "invalid identifier".to_owned(),
             }
         })?;
         let base = read_u64(content, &mut p)?;
@@ -588,12 +588,12 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
         let end = p
             .checked_add(32)
             .ok_or_else(|| CommitQueueError::CorruptQueue {
-                reason: "offset invalide".to_owned(),
+                reason: "invalid offset".to_owned(),
             })?;
         let raw = content
             .get(p..end)
             .ok_or_else(|| CommitQueueError::CorruptQueue {
-                reason: "empreinte tronquée".to_owned(),
+                reason: "truncated fingerprint".to_owned(),
             })?;
         let mut fingerprint = [0; 32];
         fingerprint.copy_from_slice(raw);
@@ -610,7 +610,7 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
     }
     if p != content.len() {
         return Err(CommitQueueError::CorruptQueue {
-            reason: "octets en trop".to_owned(),
+            reason: "extra bytes".to_owned(),
         });
     }
     let state = match tag_state {
@@ -619,7 +619,7 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
         2 => ItemState::Locked { reason },
         _ => {
             return Err(CommitQueueError::CorruptQueue {
-                reason: "état inconnu".to_owned(),
+                reason: "unknown state".to_owned(),
             });
         }
     };
@@ -646,7 +646,7 @@ fn persist_item(inner: &QueueState, e: &InternalItem) -> Result<(), CommitQueueE
         .validate_commit_with(
             nos_store::engine::NewCommit {
                 author: "nos-txn".to_owned(),
-                message: format!("file : élément {:020}", e.element.id.0),
+                message: format!("file : element {:020}", e.element.id.0),
                 timestamp: now(),
                 changes: Vec::new(),
             },
@@ -682,7 +682,7 @@ fn persist_creation(inner: &QueueState, e: &InternalItem) -> Result<(), CommitQu
         .validate_commit_with(
             nos_store::engine::NewCommit {
                 author: "nos-txn".to_owned(),
-                message: format!("file : élément {:020}", e.element.id.0),
+                message: format!("file : element {:020}", e.element.id.0),
                 timestamp: now(),
                 changes: Vec::new(),
             },
@@ -731,7 +731,7 @@ impl CommitQueue {
         {
             if v.bytes.len() != 8 {
                 return Err(CommitQueueError::CorruptQueue {
-                    reason: "compteur invalide".to_owned(),
+                    reason: "invalid counter".to_owned(),
                 });
             }
             let mut raw = [0; 8];
@@ -743,13 +743,13 @@ impl CommitQueue {
             .map_err(|_| storage_error())?;
         if items.len() > 10_000 {
             return Err(CommitQueueError::CorruptQueue {
-                reason: "trop d'éléments actifs".to_owned(),
+                reason: "too many active elements".to_owned(),
             });
         }
         for (key, value) in items {
             if key.len() != "element/".len() + 20 {
                 return Err(CommitQueueError::CorruptQueue {
-                    reason: "clé d'élément invalide".to_owned(),
+                    reason: "invalid element key".to_owned(),
                 });
             }
             let internal = decoder_element(&value.bytes)?;
@@ -757,7 +757,7 @@ impl CommitQueue {
                 || data.active_items.contains_key(&internal.element.id)
             {
                 return Err(CommitQueueError::CorruptQueue {
-                    reason: "identifiant d'élément incohérent".to_owned(),
+                    reason: "inconsistent element identifier".to_owned(),
                 });
             }
             data.next = data.next.max(internal.element.id.0);
@@ -827,7 +827,7 @@ impl CommitQueue {
                 id,
                 transaction: plan.id,
                 author: "file".to_owned(),
-                message: "plan de transaction".to_owned(),
+                message: "transaction plan".to_owned(),
                 deposited_at: now(),
                 mode: options.mode.unwrap_or(self.inner.settings.default_mode),
                 option_error: options
@@ -944,7 +944,7 @@ impl CommitQueue {
                 return Err(CommitQueueError::InProgressItem { id });
             }
             e.state = ItemState::Locked {
-                reason: "verrou opérateur".to_owned(),
+                reason: "operator lock".to_owned(),
             };
             Ok(())
         })
@@ -956,7 +956,7 @@ impl CommitQueue {
             if !matches!(e.state, ItemState::Locked { .. }) {
                 return Err(CommitQueueError::LockedItem {
                     id,
-                    reason: "élément non verrouillé".to_owned(),
+                    reason: "item not locked".to_owned(),
                 });
             }
             e.state = ItemState::Waiting { wait: Vec::new() };
@@ -1066,8 +1066,8 @@ impl CommitQueue {
         let element = ItemQueue {
             id,
             transaction: IdTransaction::from_value(id.0),
-            author: "operateur".to_owned(),
-            message: "verrou de file".to_owned(),
+            author: "operator".to_owned(),
+            message: "queue lock".to_owned(),
             deposited_at: now(),
             mode: Mode::NotAtomic,
             option_error: ErrorOption::Stop,
@@ -1079,7 +1079,7 @@ impl CommitQueue {
                 ItemState::InProgress
             } else {
                 ItemState::Locked {
-                    reason: "verrou opérateur".to_owned(),
+                    reason: "operator lock".to_owned(),
                 }
             },
             lock_fake: true,
@@ -1205,7 +1205,7 @@ impl CommitQueue {
                             let _ = inner.store.validate_commit_with(
                                 nos_store::engine::NewCommit {
                                     author: "nos-txn".to_owned(),
-                                    message: "file : élément terminé".to_owned(),
+                                    message: "file : element completed".to_owned(),
                                     timestamp: now(),
                                     changes: Vec::new(),
                                 },
@@ -1220,7 +1220,7 @@ impl CommitQueue {
                         }
                         Err(_) => {
                             copy.state = ItemState::Locked {
-                                reason: "échec d'exécution".to_owned(),
+                                reason: "execution failed".to_owned(),
                             };
                             let _ = persist_item(&inner, &copy);
                             keep(&inner.data).active_items.insert(id, copy);
@@ -1228,7 +1228,7 @@ impl CommitQueue {
                                 AlarmQueue::Unsuccessful,
                                 id,
                                 None,
-                                "échec d'exécution de l'élément",
+                                "element execution failed",
                             );
                             inner.change.notify_one();
                         }
@@ -1258,7 +1258,7 @@ impl CommitQueue {
                     ItemState::InProgress => {
                         modify_internal(&self.inner, id, |x| {
                             x.state = ItemState::Locked {
-                                reason: "résultat à réconcilier".to_owned(),
+                                reason: "result to reconcile".to_owned(),
                             };
                             Ok(())
                         })?;
@@ -1306,7 +1306,7 @@ fn remove_internal(inner: &Arc<QueueState>, id: IdElement) -> Result<(), CommitQ
         .validate_commit_with(
             nos_store::engine::NewCommit {
                 author: "nos-txn".to_owned(),
-                message: "file : élément supprimé".to_owned(),
+                message: "file : element deleted".to_owned(),
                 timestamp: now(),
                 changes: Vec::new(),
             },
@@ -1499,8 +1499,8 @@ mod tests {
             failed_items: vec![(DeviceId::new("r1").unwrap(), "secret".to_owned())],
         };
         assert!(format!("{:?}", IdElement(3)).contains('3'));
-        assert!(format!("{:?}", internal.element).contains("expurgé"));
-        assert!(format!("{:?}", change).contains("expurgée"));
+        assert!(format!("{:?}", internal.element).contains("redacted"));
+        assert!(format!("{:?}", change).contains("redacted"));
         assert!(
             format!(
                 "{:?}",
@@ -1518,7 +1518,7 @@ mod tests {
                     reason: "secret".to_owned()
                 }
             )
-            .contains("expurgée")
+            .contains("redacted")
         );
         assert!(
             format!(
@@ -1529,7 +1529,7 @@ mod tests {
                     since: Timestamp(1)
                 }
             )
-            .contains("expurgée")
+            .contains("redacted")
         );
         assert!(!format!("{terminated:?}").contains("secret"));
         assert!(format!("{:?}", WaitResult::Timeout).contains("Timeout"));
@@ -1643,7 +1643,7 @@ mod tests {
         assert_eq!(
             reopened_state(&reopened, id),
             Some(ItemState::Locked {
-                reason: "verrou opérateur".to_owned()
+                reason: "operator lock".to_owned()
             })
         );
         let sequence = reopened
@@ -1725,7 +1725,7 @@ mod tests {
             .await;
         let id = match result {
             Ok(Deposition::Identifier(id)) => id,
-            _ => panic!("dépôt asynchrone attendu"),
+            _ => panic!("asynchronous submission expected"),
         };
         assert!(file.detail(id).unwrap().is_some());
         let error = file
@@ -1769,7 +1769,7 @@ mod tests {
             .await
         {
             Ok(Deposition::Identifier(id)) => id,
-            _ => panic!("identifiant de dépôt attendu"),
+            _ => panic!("submission identifier expected"),
         };
         let handle = file.start(Arc::new(TestExecutor)).unwrap();
         let outcome = file.wait(id, Some(Duration::from_secs(2))).await;

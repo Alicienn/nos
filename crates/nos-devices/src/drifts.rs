@@ -183,7 +183,7 @@ impl DriftReport {
     ///   `presence`): `+ <path>`;
     /// - `Deleted`: same rule with `-`;
     /// - `Moved`: `> <path> : <prior> -> <after>` where the position is written `first`, `last`,
-    ///   `prior <entrée>` or `after <entrée>` (`<entrée>`: the predicate as in a path, for
+    ///   `prior <entry>` or `after <entry>` (`<entry>`: the predicate as in a path, for
     ///   example `[id='3']`).
     ///
     /// `+`: present on the device only; `-`: present in the kept copy only
@@ -340,7 +340,7 @@ fn write_sub_tree(output: &mut String, signed: &str, root_path: &DataPath, sub_t
 ///
 /// # Errors
 ///
-/// `DataError::SchemaDifferent { expected: fingerprint de kept, found: fingerprint de read_data }`
+/// `DataError::SchemaDifferent { expected: fingerprint of kept, found: fingerprint of read_data }`
 /// if the two trees do not have the same schema fingerprint (checked before any work). The function
 /// does not know the device: it returns the error of `nos-data` as is; `verify_drifts`
 /// files it under [`DeviceError::Data`].
@@ -453,7 +453,7 @@ async fn verify_drifts_with_copy<S: DeviceSession>(
             if s != arg {
                 tracing::warn!(
                     device = %eq.id,
-                    "les réglages effectifs de la session diffèrent de l'argument"
+                    "the effective settings of the session differ from the argument"
                 );
             }
             s.clone()
@@ -463,7 +463,7 @@ async fn verify_drifts_with_copy<S: DeviceSession>(
         (None, None) => {
             return Err(DeviceError::IncompatibleProfile {
                 device: eq.id.clone(),
-                reason: "aucun réglage disponible pour cet équipement".to_owned(),
+                reason: "no settings available for this device".to_owned(),
             });
         }
     };
@@ -600,7 +600,7 @@ pub async fn verify_drifts<C: Connector>(
         tracing::warn!(
             device = %eq.id,
             error = %e,
-            "échec de la fermeture de la session après vérification d'écarts"
+            "failed to close the session after drift verification"
         );
     }
 
@@ -641,7 +641,7 @@ mod tests {
   }
 
   container conteneur-presence {
-    presence "activé";
+    presence "activated";
     leaf niveau { type uint8; }
   }
 
@@ -819,23 +819,23 @@ mod tests {
     fn normalization_default_container_without_presence() {
         let ctx = context();
         let mut a = DataTree::new(Arc::clone(&ctx));
-        let child_name = DataPath::parse("/test-ecarts:params/nom").expect("chemin");
+        let child_name = DataPath::parse("/test-ecarts:params/nom").expect("path");
         a.define_leaf(&child_name, DataValue::Chain("routeur".to_owned()))
-            .expect("définition");
-        let child_mtu = DataPath::parse("/test-ecarts:params/mtu").expect("chemin");
+            .expect("definition");
+        let child_mtu = DataPath::parse("/test-ecarts:params/mtu").expect("path");
         a.define_leaf(&child_mtu, DataValue::Uint16(1500))
-            .expect("définition");
+            .expect("definition");
 
         let mut b = DataTree::new(Arc::clone(&ctx));
         b.define_leaf(&child_name, DataValue::Chain("routeur".to_owned()))
-            .expect("définition");
+            .expect("definition");
 
-        // In Reduire mode: the leaf at its default value counts as absent
-        let diff_reduce = compare(&a, &b, DefaultMode::Reduce).expect("comparer");
+        // In Reduce mode: the leaf at its default value counts as absent
+        let diff_reduce = compare(&a, &b, DefaultMode::Reduce).expect("compare");
         assert!(diff_reduce.is_empty());
 
-        // In Explicite mode: presence counts
-        let diff_explicit = compare(&a, &b, DefaultMode::Explicit).expect("comparer");
+        // In Explicit mode: presence counts
+        let diff_explicit = compare(&a, &b, DefaultMode::Explicit).expect("compare");
         assert_eq!(diff_explicit.changes().len(), 1);
         assert_eq!(diff_explicit.changes()[0].path, child_mtu);
     }
@@ -848,21 +848,21 @@ mod tests {
         let ctx = context();
         let mut a = DataTree::new(Arc::clone(&ctx));
         let child_throughput =
-            DataPath::parse("/test-ecarts:interface[nom='eth0']/debit").expect("chemin");
+            DataPath::parse("/test-ecarts:interface[nom='eth0']/debit").expect("path");
         a.define_leaf(&child_throughput, DataValue::Uint32(1000))
-            .expect("définition");
+            .expect("definition");
 
         let mut b = DataTree::new(Arc::clone(&ctx));
-        let child_name = DataPath::parse("/test-ecarts:interface[nom='eth0']/nom").expect("chemin");
+        let child_name = DataPath::parse("/test-ecarts:interface[nom='eth0']/nom").expect("path");
         b.define_leaf(&child_name, DataValue::Chain("eth0".to_owned()))
-            .expect("définition");
+            .expect("definition");
 
-        // In Reduire mode: debit = 1000 is removed, only the key remains on both sides -> in sync
-        let diff_reduce = compare(&a, &b, DefaultMode::Reduce).expect("comparer");
+        // In Reduce mode: debit = 1000 is removed, only the key remains on both sides -> in sync
+        let diff_reduce = compare(&a, &b, DefaultMode::Reduce).expect("compare");
         assert!(diff_reduce.is_empty());
 
-        // In Explicite mode: debit = 1000 is present in a, absent from b -> drift
-        let diff_explicit = compare(&a, &b, DefaultMode::Explicit).expect("comparer");
+        // In Explicit mode: debit = 1000 is present in a, absent from b -> drift
+        let diff_explicit = compare(&a, &b, DefaultMode::Explicit).expect("compare");
         assert_eq!(diff_explicit.changes().len(), 1);
         assert_eq!(diff_explicit.changes()[0].path, child_throughput);
     }
@@ -874,18 +874,18 @@ mod tests {
     fn normalization_default_choice_default_case() {
         let ctx = context();
         let mut a = DataTree::new(Arc::clone(&ctx));
-        let child_v4 = DataPath::parse("/test-ecarts:adresse-v4").expect("chemin");
+        let child_v4 = DataPath::parse("/test-ecarts:adresse-v4").expect("path");
         a.define_leaf(&child_v4, DataValue::Chain("0.0.0.0".to_owned()))
-            .expect("définition");
+            .expect("definition");
 
         let b = DataTree::new(Arc::clone(&ctx));
 
-        // In Reduire mode: the default-case leaf equal to its default is removed
-        let diff_reduce = compare(&a, &b, DefaultMode::Reduce).expect("comparer");
+        // In Reduce mode: the default-case leaf equal to its default is removed
+        let diff_reduce = compare(&a, &b, DefaultMode::Reduce).expect("compare");
         assert!(diff_reduce.is_empty());
 
-        // In Explicite mode: present in a, absent from b
-        let diff_explicit = compare(&a, &b, DefaultMode::Explicit).expect("comparer");
+        // In Explicit mode: present in a, absent from b
+        let diff_explicit = compare(&a, &b, DefaultMode::Explicit).expect("compare");
         assert_eq!(diff_explicit.changes().len(), 1);
         assert_eq!(diff_explicit.changes()[0].path, child_v4);
     }
@@ -897,11 +897,11 @@ mod tests {
         let mut a = DataTree::new(Arc::clone(&ctx));
         let mut b = DataTree::new(Arc::clone(&ctx));
 
-        let child_name = DataPath::parse("/test-ecarts:params/nom").expect("chemin");
+        let child_name = DataPath::parse("/test-ecarts:params/nom").expect("path");
         a.define_leaf(&child_name, DataValue::Chain("ancien".to_owned()))
-            .expect("définition");
+            .expect("definition");
         b.define_leaf(&child_name, DataValue::Chain("nouveau".to_owned()))
-            .expect("définition");
+            .expect("definition");
 
         let d = diff(&a, &b).expect("diff");
         let report = DriftReport {
@@ -924,9 +924,9 @@ mod tests {
         let mut b = DataTree::new(Arc::clone(&ctx));
 
         let child_throughput =
-            DataPath::parse("/test-ecarts:interface[nom='eth0']/debit").expect("chemin");
+            DataPath::parse("/test-ecarts:interface[nom='eth0']/debit").expect("path");
         b.define_leaf(&child_throughput, DataValue::Uint32(500))
-            .expect("définition");
+            .expect("definition");
 
         let drift_created = diff(&a, &b).expect("diff");
         let report_created = DriftReport {
@@ -958,7 +958,7 @@ mod tests {
         let a = DataTree::new(Arc::clone(&ctx));
         let mut b = DataTree::new(Arc::clone(&ctx));
 
-        let child_content = DataPath::parse("/test-ecarts:conteneur-presence").expect("chemin");
+        let child_content = DataPath::parse("/test-ecarts:conteneur-presence").expect("path");
         b.create(&child_content).expect("presence");
 
         let d = diff(&a, &b).expect("diff");
@@ -994,7 +994,7 @@ mod tests {
         let yang2 = r#"module test-autre { yang-version 1.1; namespace "urn:autre"; prefix ta; container c { leaf x { type string; } } }"#;
         let constructeur2 = ContextBuilder::new()
             .add_module_text(yang2, FormatSource::Yang)
-            .expect("syntaxe");
+            .expect("syntax");
         let ctx2 = Arc::new(constructeur2.compile().expect("compilation"));
 
         let a = DataTree::new(ctx1);
@@ -1007,7 +1007,7 @@ mod tests {
     // exigence: NSO-DEVICE-CHECKSYNC-06
     #[tokio::test]
     async fn verify_drifts_on_unknown_session() {
-        let store = Store::in_memory().expect("magasin");
+        let store = Store::in_memory().expect("store");
         let ctx = context();
         let mut session = SessionMock::new(Vec::new());
         let eq = Device::new(
@@ -1020,7 +1020,7 @@ mod tests {
             },
             "SHA256:abc",
         )
-        .expect("équipement");
+        .expect("device");
 
         let res = verify_drifts_on_session(&mut session, &eq, None, &ctx, &store).await;
         assert!(matches!(res, Err(DeviceError::UnknownDevice { .. })));
@@ -1029,7 +1029,7 @@ mod tests {
     // exigence: NSO-DEVICE-CHECKSYNC-04
     #[tokio::test]
     async fn verify_drifts_on_session_never_synced() {
-        let store = Store::in_memory().expect("magasin");
+        let store = Store::in_memory().expect("store");
         let ctx = context();
         let mut session = SessionMock::new(Vec::new());
         let eq = Device::new(
@@ -1042,7 +1042,7 @@ mod tests {
             },
             "SHA256:abc",
         )
-        .expect("équipement");
+        .expect("device");
 
         Inventory::on(&store)
             .add(
@@ -1051,11 +1051,11 @@ mod tests {
                 "alice",
                 Timestamp(100),
             )
-            .expect("ajouter");
+            .expect("add");
 
         let report = verify_drifts_on_session(&mut session, &eq, None, &ctx, &store)
             .await
-            .expect("succès");
+            .expect("success");
         assert_eq!(report.state, SyncState::NeverSynced);
         assert!(report.difference.is_empty());
         assert!(report.version_reference.is_none());
@@ -1064,7 +1064,7 @@ mod tests {
     // exigence: NSO-DEVICE-CHECKSYNC-03
     #[tokio::test]
     async fn verify_drifts_on_session_without_settings() {
-        let store = Store::in_memory().expect("magasin");
+        let store = Store::in_memory().expect("store");
         let ctx = context();
         let mut session = SessionMock::new(Vec::new());
         let eq = Device::new(
@@ -1077,7 +1077,7 @@ mod tests {
             },
             "SHA256:abc",
         )
-        .expect("équipement");
+        .expect("device");
 
         Inventory::on(&store)
             .add(
@@ -1086,7 +1086,7 @@ mod tests {
                 "alice",
                 Timestamp(100),
             )
-            .expect("ajouter");
+            .expect("add");
 
         let tree = DataTree::new(Arc::clone(&ctx));
         let diff_empty = diff(&tree, &tree).expect("diff");
@@ -1097,10 +1097,10 @@ mod tests {
             difference: diff_empty,
         })
         .expect("config");
-        tx.validate("alice".to_owned(), "synchro".to_owned(), Timestamp(101))
+        tx.validate("alice".to_owned(), "sync".to_owned(), Timestamp(101))
             .expect("commit");
 
-        // session.reglages() is None and the reglages argument is None -> ProfilIncompatible
+        // session.settings() is None and the settings argument is None -> IncompatibleProfile
         let res = verify_drifts_on_session(&mut session, &eq, None, &ctx, &store).await;
         assert!(matches!(res, Err(DeviceError::IncompatibleProfile { .. })));
     }
@@ -1109,7 +1109,7 @@ mod tests {
     // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn verify_drifts_on_session_different_settings_session_priority() {
-        let store = Store::in_memory().expect("magasin");
+        let store = Store::in_memory().expect("store");
         let ctx = context();
         let reglages1 = test_settings();
         let mut reglages2 = test_settings();
@@ -1128,7 +1128,7 @@ mod tests {
             },
             "SHA256:abc",
         )
-        .expect("équipement");
+        .expect("device");
 
         Inventory::on(&store)
             .add(
@@ -1137,7 +1137,7 @@ mod tests {
                 "alice",
                 Timestamp(100),
             )
-            .expect("ajouter");
+            .expect("add");
 
         let tree = DataTree::new(Arc::clone(&ctx));
         let diff_empty = diff(&tree, &tree).expect("diff");
@@ -1148,12 +1148,12 @@ mod tests {
             difference: diff_empty,
         })
         .expect("config");
-        tx.validate("alice".to_owned(), "synchro".to_owned(), Timestamp(101))
+        tx.validate("alice".to_owned(), "sync".to_owned(), Timestamp(101))
             .expect("commit");
 
         let report = verify_drifts_on_session(&mut session, &eq, Some(&reglages2), &ctx, &store)
             .await
-            .expect("succès");
+            .expect("success");
         assert_eq!(report.state, SyncState::InPhase);
     }
 
@@ -1161,7 +1161,7 @@ mod tests {
     // exigence: BRIEF-TEST-1
     #[tokio::test]
     async fn verify_drifts_connector_close_error_does_not_block() {
-        let store = Store::in_memory().expect("magasin");
+        let store = Store::in_memory().expect("store");
         let ctx = context();
         let settings = test_settings();
 
@@ -1175,7 +1175,7 @@ mod tests {
             },
             "SHA256:abc",
         )
-        .expect("équipement");
+        .expect("device");
 
         Inventory::on(&store)
             .add(
@@ -1184,7 +1184,7 @@ mod tests {
                 "alice",
                 Timestamp(100),
             )
-            .expect("ajouter");
+            .expect("add");
 
         let tree = DataTree::new(Arc::clone(&ctx));
         let diff_empty = diff(&tree, &tree).expect("diff");
@@ -1195,7 +1195,7 @@ mod tests {
             difference: diff_empty,
         })
         .expect("config");
-        tx.validate("alice".to_owned(), "synchro".to_owned(), Timestamp(101))
+        tx.validate("alice".to_owned(), "sync".to_owned(), Timestamp(101))
             .expect("commit");
 
         let session = SessionMock {
@@ -1211,7 +1211,7 @@ mod tests {
 
         let report = verify_drifts(&connector, &eq, Some(&settings), &ctx, &store)
             .await
-            .expect("succès malgré l'échec de fermeture");
+            .expect("success despite close failure");
         assert_eq!(report.state, SyncState::InPhase);
     }
 
@@ -1299,7 +1299,7 @@ mod tests {
     // exigence: NSO-DEVICE-CHECKSYNC-03
     #[tokio::test]
     async fn verify_drifts_unique_snapshot_version_rendered_equal_compared() {
-        let store = Arc::new(Store::in_memory().expect("magasin"));
+        let store = Arc::new(Store::in_memory().expect("store"));
         let ctx = context();
         let settings = test_settings();
 
@@ -1313,7 +1313,7 @@ mod tests {
             },
             "SHA256:abc",
         )
-        .expect("équipement");
+        .expect("device");
 
         Inventory::on(&store)
             .add(
@@ -1322,10 +1322,10 @@ mod tests {
                 "alice",
                 Timestamp(100),
             )
-            .expect("ajouter");
+            .expect("add");
 
         // Commit 1 (version 1): initial configuration with name = "initial"
-        let child_name = DataPath::parse("/test-ecarts:params/nom").expect("chemin");
+        let child_name = DataPath::parse("/test-ecarts:params/nom").expect("path");
         let mut tree_v1 = DataTree::new(Arc::clone(&ctx));
         tree_v1
             .define_leaf(&child_name, DataValue::Chain("initial".to_owned()))
@@ -1342,7 +1342,7 @@ mod tests {
         let commit1 = tx1
             .validate(
                 "alice".to_owned(),
-                "commit initial".to_owned(),
+                "initial commit".to_owned(),
                 Timestamp(101),
             )
             .expect("commit 1");
@@ -1361,7 +1361,7 @@ mod tests {
             action_read: Some(Box::new(move || {
                 let mut tree_v2 = DataTree::new(Arc::clone(&ctx_clone));
                 let child_name_concurrent =
-                    DataPath::parse("/test-ecarts:params/nom").expect("chemin");
+                    DataPath::parse("/test-ecarts:params/nom").expect("path");
                 tree_v2
                     .define_leaf(
                         &child_name_concurrent,
@@ -1383,10 +1383,10 @@ mod tests {
                     base: Some(commit1_number),
                     difference: diff_v2,
                 })
-                .expect("config concurrent");
+                .expect("concurrent config");
                 tx2.validate(
                     "bob".to_owned(),
-                    "commit concurrent".to_owned(),
+                    "concurrent commit".to_owned(),
                     Timestamp(102),
                 )
                 .expect("commit 2");
@@ -1401,7 +1401,7 @@ mod tests {
         // If the store had been reread afterwards, it would have compared with "concurrent" (version 2) and found a drift!
         let report = verify_drifts_on_session(&mut session, &eq, None, &ctx, &store)
             .await
-            .expect("succès");
+            .expect("success");
 
         assert_eq!(report.version_reference, Some(commit1));
         assert_eq!(report.state, SyncState::InPhase);

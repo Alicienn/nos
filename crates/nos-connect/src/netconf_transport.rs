@@ -177,15 +177,13 @@ fn parse_header(bytes: &[u8]) -> Result<Option<Header>, ConnectionError> {
         return Ok(None);
     };
     if first != b'\n' {
-        return Err(invalid_frame(
-            "en-tête de morceau attendu (LF initial absent)",
-        ));
+        return Err(invalid_frame("chunk header expected (initial LF missing)"));
     }
     let Some(&hash) = bytes.get(1) else {
         return Ok(None);
     };
     if hash != b'#' {
-        return Err(invalid_frame("en-tête de morceau attendu (« # » absent)"));
+        return Err(invalid_frame("chunk header expected ('#' missing)"));
     }
     let Some(&start) = bytes.get(2) else {
         return Ok(None);
@@ -194,12 +192,12 @@ fn parse_header(bytes: &[u8]) -> Result<Option<Header>, ConnectionError> {
         return match bytes.get(3) {
             None => Ok(None),
             Some(b'\n') => Ok(Some(Header::End)),
-            Some(_) => Err(invalid_frame("fin de message mal formée après « ## »")),
+            Some(_) => Err(invalid_frame("malformed end of message after '##'")),
         };
     }
     if !(b'1'..=b'9').contains(&start) {
         return Err(invalid_frame(
-            "taille de morceau invalide (chiffre 1 à 9 attendu, ni zéro initial ni taille nulle)",
+            "invalid chunk size (digit 1 to 9 expected, no leading zero and no zero size)",
         ));
     }
     let mut size = u64::from(start - b'0');
@@ -217,14 +215,12 @@ fn parse_header(bytes: &[u8]) -> Result<Option<Header>, ConnectionError> {
                 size = size * 10 + u64::from(byte - b'0');
                 if size > CHUNK_MAX {
                     return Err(invalid_frame(
-                        "taille de morceau supérieure à 4294967295 (ou de plus de 10 chiffres)",
+                        "chunk size above 4294967295 (or more than 10 digits)",
                     ));
                 }
             }
             _ => {
-                return Err(invalid_frame(
-                    "caractère invalide dans la taille d'un morceau",
-                ));
+                return Err(invalid_frame("invalid character in chunk size"));
             }
         }
     }
@@ -404,7 +400,7 @@ impl FrameDecoder {
             return;
         }
         if self.middle_of_message() {
-            self.fail(invalid_frame("changement de mode au milieu d'un message"));
+            self.fail(invalid_frame("mode change in the middle of a message"));
             return;
         }
         self.mode = mode;
@@ -443,7 +439,7 @@ impl FrameDecoder {
             return Err(error.clone());
         }
         if self.middle_of_message_strict() {
-            Err(invalid_frame("flux terminé au milieu d'un message"))
+            Err(invalid_frame("stream ended in the middle of a message"))
         } else {
             Ok(())
         }
@@ -557,7 +553,7 @@ impl FrameDecoder {
                         None => return Ok(None),
                         Some(Header::End) => {
                             if first {
-                                return Err(invalid_frame("fin de message sans aucun morceau"));
+                                return Err(invalid_frame("end of message without any chunk"));
                             }
                             self.pos += 4;
                             self.state = ChunksState::Header { first: true };
@@ -715,7 +711,7 @@ impl fmt::Display for Secret {
 /// Authentication method for the device. `Debug` shows no secret.
 ///
 /// In J1 only `Password` is implemented (WP118); `Key` is accepted by the type but returns
-/// `Ssh { message: "authentication by key non available" }` until a WP implements it.
+/// `Ssh { message: "key authentication not available" }` until a WP implements it.
 ///
 /// ```
 /// use nos_connect::netconf_transport::{Authentication, Secret};
@@ -1163,7 +1159,7 @@ where
         let mode = self.decoder.mode();
         if mode == FrameMode::EndOfMessage && contains_separator(message) {
             return Err(invalid_frame(
-                "le message contient la séquence de fin de message",
+                "the message contains the end-of-message sequence",
             ));
         }
         let frame = encode_frame(message, mode);
@@ -1183,7 +1179,7 @@ where
                 message: error.to_string(),
             }),
             Ok(Ok(())) => {
-                tracing::debug!(device = %self.name, bytes = frame.len(), "trame envoyée");
+                tracing::debug!(device = %self.name, bytes = frame.len(), "frame sent");
                 Ok(())
             }
         }
@@ -1194,7 +1190,7 @@ where
         let mut reading = vec![0u8; READ_SIZE];
         loop {
             if let Some(message) = self.decoder.next()? {
-                tracing::debug!(device = %self.name, bytes = message.len(), "message reçu");
+                tracing::debug!(device = %self.name, bytes = message.len(), "message received");
                 return Ok(message);
             }
             match tokio::time::timeout(duration, self.flow.read(&mut reading)).await {
@@ -1334,12 +1330,12 @@ fn read_known_hosts(
                 "@revoked" => revoked_entry = true,
                 "@cert-authority" => {
                     return Err(ssh(format!(
-                        "known_hosts ligne {number_value} : les entrées @cert-authority ne sont pas prises en charge"
+                        "known_hosts line {number_value}: @cert-authority entries are not supported"
                     )));
                 }
                 other => {
                     return Err(ssh(format!(
-                        "known_hosts ligne {number_value} : marqueur {other} inconnu"
+                        "known_hosts line {number_value}: unknown marker {other}"
                     )));
                 }
             }
@@ -1350,7 +1346,7 @@ fn read_known_hosts(
         }
         if hosts.starts_with('|') {
             return Err(ssh(format!(
-                "known_hosts ligne {number_value} : les entrées d'hôte hachées ne sont pas prises en charge"
+                "known_hosts line {number_value}: hashed host entries are not supported"
             )));
         }
         let (Some(type_cle), Some(base64)) = (fields.next(), fields.next()) else {
@@ -1361,7 +1357,7 @@ fn read_known_hosts(
         }
         let key = PublicKey::from_openssh(&format!("{type_cle} {base64}")).map_err(|e| {
             ssh(format!(
-                "known_hosts ligne {number_value} : clé illisible ({e})"
+                "known_hosts line {number_value}: unreadable key ({e})"
             ))
         })?;
         entries.push(KnownEntry {
@@ -1381,7 +1377,7 @@ async fn prepare_policy(target: &SshTarget, address: &str) -> Result<Policy, Con
             } else {
                 Err(ConnectionError::Ssh {
                     host: address.to_owned(),
-                    message: "empreinte attendue mal formée (SHA256: et 43 caractères base64)"
+                    message: "expected fingerprint malformed (SHA256: and 43 base64 characters)"
                         .to_owned(),
                 })
             }
@@ -1424,7 +1420,7 @@ impl russh::client::Handler for ClientManager {
             PublicKeyOrCertificate::PublicKey { key, .. } => self.policy.verify(&self.address, key),
             PublicKeyOrCertificate::Certificate(_) => Err(ConnectionError::Ssh {
                 host: self.address.clone(),
-                message: "les certificats d'hôte ne sont pas pris en charge".to_owned(),
+                message: "host certificates are not supported".to_owned(),
             }),
         };
         match verdict {
@@ -1461,7 +1457,7 @@ async fn establish(
             message: e.to_string(),
         })?;
     if let Err(error) = socket.set_nodelay(true) {
-        tracing::debug!(device = %address, %error, "TCP_NODELAY non appliqué");
+        tracing::debug!(device = %address, %error, "TCP_NODELAY not applied");
     }
     let denial: SharedDenial = Arc::new(Mutex::new(None));
     let manager = ClientManager {
@@ -1477,7 +1473,7 @@ async fn establish(
     if let Some(error) = note_denial(&denial) {
         return Err(error);
     }
-    tracing::debug!(device = %address, "clé d'hôte vérifiée");
+    tracing::debug!(device = %address, "host key verified");
     let authenticated = session
         .authenticate_password(target.user.clone(), password.expose().to_owned())
         .await
@@ -1499,19 +1495,19 @@ async fn establish(
             Some(russh::ChannelMsg::Failure) => {
                 return Err(ConnectionError::Ssh {
                     host: address.to_owned(),
-                    message: "le sous-système netconf a été refusé".to_owned(),
+                    message: "the netconf subsystem was refused".to_owned(),
                 });
             }
             Some(_) => {}
             None => {
                 return Err(ConnectionError::Ssh {
                     host: address.to_owned(),
-                    message: "canal fermé avant l'ouverture du sous-système netconf".to_owned(),
+                    message: "channel closed before the netconf subsystem was opened".to_owned(),
                 });
             }
         }
     }
-    tracing::debug!(device = %address, "sous-système netconf ouvert");
+    tracing::debug!(device = %address, "netconf subsystem opened");
     Ok(SshFlow {
         channel: channel.into_stream(),
         session: Some(session),
@@ -1528,7 +1524,7 @@ async fn open_ssh(
     let Authentication::Password(password) = &target.authentication else {
         return Err(ConnectionError::Ssh {
             host: address.to_owned(),
-            message: "authentification par clé non disponible".to_owned(),
+            message: "key authentication not available".to_owned(),
         });
     };
     let policy = prepare_policy(target, address).await?;
@@ -1633,7 +1629,7 @@ mod tests {
                     parse_header(with_zero.as_bytes()),
                     Err(ConnectionError::InvalidFrame { .. })
                 ),
-                "zéro initial accepté pour {digits} chiffres"
+                "leading zero accepted for {digits} digits"
             );
         }
     }
@@ -1807,7 +1803,7 @@ mod tests {
     #[test]
     fn known_hosts_rules() {
         let Some(key) = test_key() else {
-            panic!("clé de test non construite");
+            panic!("test key not built");
         };
         let openssh = key.to_openssh().unwrap_or_default();
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
@@ -1815,7 +1811,7 @@ mod tests {
 
         // Entry with port: kept; entry without brackets (port 22): ignored.
         let text = format!(
-            "# commentaire\n\n[198.51.100.7]:830,autre {openssh}\n198.51.100.7 {openssh}\n[198.51.100.8]:830 {openssh}\n"
+            "# comment\n\n[198.51.100.7]:830,other {openssh}\n198.51.100.7 {openssh}\n[198.51.100.8]:830 {openssh}\n"
         );
         let entries = read_known_hosts(&text, pattern, "h").unwrap_or_default();
         assert_eq!(entries.len(), 1);
@@ -1830,7 +1826,7 @@ mod tests {
         let hashed = read_known_hosts(&format!("|1|aaaa|bbbb {openssh}\n"), pattern, "h");
         assert!(
             matches!(hashed, Err(ConnectionError::Ssh { ref message, .. })
-            if message.contains("hachées"))
+            if message.contains("hashed"))
         );
         let authority = read_known_hosts(
             &format!("@cert-authority {pattern} {openssh}\n"),
@@ -1841,18 +1837,18 @@ mod tests {
             matches!(authority, Err(ConnectionError::Ssh { ref message, .. })
             if message.contains("cert-authority"))
         );
-        let unknown = read_known_hosts(&format!("@autre {pattern} {openssh}\n"), pattern, "h");
+        let unknown = read_known_hosts(&format!("@other {pattern} {openssh}\n"), pattern, "h");
         assert!(matches!(unknown, Err(ConnectionError::Ssh { .. })));
 
         // Unreadable key on an entry that targets the target: error; elsewhere: ignored.
         let unreadable = read_known_hosts(&format!("{pattern} ssh-ed25519 !!!\n"), pattern, "h");
         assert!(matches!(unreadable, Err(ConnectionError::Ssh { .. })));
-        let elsewhere = read_known_hosts("[autre]:830 ssh-ed25519 !!!\n", pattern, "h");
+        let elsewhere = read_known_hosts("[other]:830 ssh-ed25519 !!!\n", pattern, "h");
         assert!(matches!(elsewhere, Ok(ref e) if e.is_empty()));
         // Host name case ignored.
         let letter_case = read_known_hosts(
-            &format!("[HOTE.EXEMPLE]:830 {openssh}\n"),
-            "[hote.exemple]:830",
+            &format!("[HOST.EXAMPLE]:830 {openssh}\n"),
+            "[host.example]:830",
             "h",
         );
         assert!(matches!(letter_case, Ok(ref e) if e.len() == 1));
@@ -1862,7 +1858,7 @@ mod tests {
     #[test]
     fn policy_compares_fingerprints() {
         let Some(key) = test_key() else {
-            panic!("clé de test non construite");
+            panic!("test key not built");
         };
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         let other = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned();
@@ -1923,7 +1919,7 @@ mod tests {
         let malformed = TransportNetconf::connect_ssh(&target, short_timeouts()).await;
         assert!(matches!(
             malformed.err().as_ref().map(ConnectionError::cause),
-            Some(ConnectionError::Ssh { message, .. }) if message.contains("mal formée")
+            Some(ConnectionError::Ssh { message, .. }) if message.contains("malformed")
         ));
         target.verification = HostVerification::KnownFile("/nos-inexistant/known_hosts".into());
         let unreadable = TransportNetconf::connect_ssh(&target, short_timeouts()).await;
@@ -1942,7 +1938,7 @@ mod tests {
         let error = by_key.err();
         assert!(matches!(
             error.as_ref().map(ConnectionError::cause),
-            Some(ConnectionError::Ssh { message, .. }) if message.contains("clé non disponible")
+            Some(ConnectionError::Ssh { message, .. }) if message.contains("not available")
         ));
         assert!(matches!(
             error,

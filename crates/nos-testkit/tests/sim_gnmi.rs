@@ -38,7 +38,7 @@ mod tests {
     use tokio::net::TcpStream;
 
     const T0: i64 = 1_700_000_000_123_456_789;
-    const PWD: &str = "mdp-de-test-7f3a91c2";
+    const PWD: &str = "password-test-7f3a91c2";
 
     // ------------------------------------------------------------------------------------
     // Factories: certificates, schema, data, configuration
@@ -392,7 +392,7 @@ mod tests {
             }) => (code, message, set_results),
             other => (
                 -1,
-                format!("statut gRPC attendu, obtenu {other:?}"),
+                format!("gRPC status expected, got {other:?}"),
                 Vec::new(),
             ),
         }
@@ -570,11 +570,11 @@ mod tests {
         // HTTP/2 in plaintext (gRPC preface without TLS): refused, never a plaintext response.
         let (refused, received) =
             refuse_in_plain(b.sim.address(), b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await;
-        assert!(refused, "le serveur a répondu en clair : {received:?}");
+        assert!(refused, "the server answered in plaintext: {received:?}");
         // HTTP/1.1 in plaintext: same.
         let (refused, received) =
             refuse_in_plain(b.sim.address(), b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await;
-        assert!(refused, "le serveur a répondu en clair : {received:?}");
+        assert!(refused, "the server answered in plaintext: {received:?}");
         assert!(!received.starts_with(b"HTTP"));
 
         // The simulator remains usable after these attempts, and keeps only the TLS connection.
@@ -617,7 +617,7 @@ mod tests {
         // Fingerprint: the right one passes (the name is not checked), another one is refused.
         let correct = GnmiControlClient::connect(GnmiControlParameters::new(
             b.sim.address(),
-            "nom-sans-importance",
+            "name-does-not-matter",
             TlsControlVerification::Fingerprint(b.fixture.fingerprint_sha256.clone()),
         ))
         .await
@@ -710,7 +710,7 @@ mod tests {
         let mut buffer = [0u8; 16];
         let lu = tokio::time::timeout(Duration::from_secs(6), tcp.read(&mut buffer)).await;
         let closed = matches!(lu, Ok(Ok(0)) | Ok(Err(_)));
-        assert!(closed, "la connexion muette n'a pas été fermée : {lu:?}");
+        assert!(closed, "the silent connection was not closed: {lu:?}");
         // The service remains available.
         assert!(b.client.capabilities().await.is_ok());
         b.end().await;
@@ -742,7 +742,7 @@ mod tests {
         // Wrong password, wrong user: same code and same message (we do not say
         // which of the two fields is wrong).
         let wrong_password = b
-            .client_with(|p| p.with_credentials("alice", SecretGnmi::new("pas-le-bon-mdp")))
+            .client_with(|p| p.with_credentials("alice", SecretGnmi::new("not-the-right-password")))
             .await
             .unwrap();
         let (c4, m_mdp, _) = status(wrong_password.capabilities().await);
@@ -811,8 +811,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn c01_capabilities_conformant() {
         let models = vec![
-            model("test-interfaces", "Organisation de test A", "1.2.3"),
-            model("test-systeme", "Organisation de test B", "2024-01-15"),
+            model("test-interfaces", "Test organization A", "1.2.3"),
+            model("test-systeme", "Test organization B", "2024-01-15"),
         ];
         let b = Bench::new(|c| c.models = models.clone()).await;
         let capabilities: ControlCapabilities = b.client.capabilities().await.unwrap();
@@ -830,7 +830,7 @@ mod tests {
     // exigence: BRIEF-BANC-2, gNMI-spec-3.2-MUST-1
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn c02_capabilities_dynamic() {
-        let models = vec![model("marque-x-routage", "Fabricant imaginaire", "0.9.1")];
+        let models = vec![model("brand-x-routing", "Imaginary vendor", "0.9.1")];
         let b = Bench::new(|c| {
             c.models = models.clone();
             c.gnmi_version = "0.7.0".to_string();
@@ -1136,7 +1136,7 @@ mod tests {
         let b = Bench::new(|c| c.limits.max_paths = 4).await;
         let case: Vec<(&str, GetRequest)> = vec![
             (
-                "élément sans nom",
+                "element without name",
                 GetRequest {
                     paths: vec![ControlPath {
                         origin: Some("openconfig".to_string()),
@@ -1146,7 +1146,7 @@ mod tests {
                 },
             ),
             (
-                "clé sans nom",
+                "key without name",
                 GetRequest {
                     paths: vec![ControlPath {
                         origin: Some("openconfig".to_string()),
@@ -1156,7 +1156,7 @@ mod tests {
                 },
             ),
             (
-                "clé sans valeur",
+                "key without value",
                 GetRequest {
                     paths: vec![ControlPath {
                         origin: Some("openconfig".to_string()),
@@ -1166,7 +1166,7 @@ mod tests {
                 },
             ),
             (
-                "origine dans le préfixe et dans le chemin",
+                "origin in the prefix and in the path",
                 GetRequest {
                     path_prefix: Some(prefix_oc()),
                     paths: vec![cur_path("system/config/hostname")],
@@ -1174,12 +1174,12 @@ mod tests {
                 },
             ),
             (
-                "cible dans un chemin qui n'est pas le préfixe",
+                "target in a path that is not the prefix",
                 GetRequest {
                     paths: vec![cur_path("system/config/hostname")],
                     path_prefix: Some(ControlPrefix {
                         origin: None,
-                        target: Some("la-cible".to_string()),
+                        target: Some("the-target".to_string()),
                         elements: vec![],
                     }),
                     ..GetRequest::default()
@@ -1323,7 +1323,7 @@ mod tests {
                 .write(&SetRequest {
                     updates: vec![UpdateControl {
                         path: cur_path(&format!("{e0}/config")),
-                        value: ControlValue::Text("pas un conteneur".to_string()),
+                        value: ControlValue::Text("not a container".to_string()),
                     }],
                     ..SetRequest::default()
                 })
@@ -1375,7 +1375,7 @@ mod tests {
         let b = Bench::new(|_| {}).await;
         let prior = b.data();
         // An absent path, then an out-of-schema path: succeed, nothing changes.
-        for absent in ["interfaces/interface[name=eth9]", "inconnu/hors/schema"] {
+        for absent in ["interfaces/interface[name=eth9]", "unknown/out/schema"] {
             let request = SetRequest {
                 deletions: vec![cur_path(absent)],
                 ..SetRequest::default()
@@ -1522,7 +1522,7 @@ mod tests {
         assert_eq!(code, 3, "{message}");
         assert!(
             message.contains("mtu"),
-            "le message nomme le chemin : {message}"
+            "the message names the path: {message}"
         );
         // Without `details_set_precise`, no detail: the client must not invent a rank.
         assert!(details.is_empty());
@@ -1625,23 +1625,23 @@ mod tests {
                 update(&format!("{e1}/config/mtu"), &json!("abc")),
             ),
             (
-                "hors plage (trop bas)",
+                "out of range (too low)",
                 update(&format!("{e1}/config/mtu"), &json!(10)),
             ),
             (
-                "hors plage (trop haut)",
+                "out of range (too high)",
                 update(&format!("{e1}/config/mtu"), &json!(99999)),
             ),
             (
-                "chaîne trop longue",
+                "string too long",
                 update(&format!("{e1}/config/description"), &json!(long)),
             ),
             (
-                "énumération inconnue",
+                "unknown enumeration",
                 update(&format!("{e1}/config/type"), &json!("bogus")),
             ),
             (
-                "booléen invalide",
+                "invalid boolean",
                 update(&format!("{e1}/config/enabled"), &json!("oui")),
             ),
             (
@@ -1652,27 +1652,27 @@ mod tests {
                 "charge JSON corrompue",
                 UpdateControl {
                     path: cur_path(&format!("{e1}/config/mtu")),
-                    value: ControlValue::JsonIetf(b"{pas du json".to_vec()),
+                    value: ControlValue::JsonIetf(b"{not json".to_vec()),
                 },
             ),
             (
-                "feuille d'état en écriture",
+                "state leaf written",
                 update(&format!("{e1}/state/oper-status"), &json!("UP")),
             ),
             (
-                "clés de liste absentes du chemin",
+                "list keys missing from the path",
                 update("interfaces/interface/config/mtu", &json!(1400)),
             ),
             (
-                "clé du chemin contredite par la valeur",
+                "path key contradicted by the value",
                 update(e1, &json!({"name": "eth2"})),
             ),
             (
-                "joker dans un update",
+                "wildcard in an update",
                 update("interfaces/interface[name=*]/config/mtu", &json!(1400)),
             ),
             (
-                "valeur invalide dans un conteneur",
+                "invalid value in a container",
                 update(&format!("{e1}/config"), &json!({"mtu": "abc"})),
             ),
         ];
@@ -1684,7 +1684,7 @@ mod tests {
             let (code, message, _) = status(b.client.write(&request).await);
             assert_eq!(code, 3, "{name} : {message}");
             assert!(!message.is_empty(), "{name}");
-            assert_eq!(b.data(), prior, "{name} : le magasin a changé");
+            assert_eq!(b.data(), prior, "{name}: the store changed");
         }
         // Valid values of the same kind pass (the refusal above does come from the value).
         let ok = SetRequest {
@@ -2001,13 +2001,13 @@ mod tests {
             sorted.sort();
             assert_eq!(
                 sorted, expected,
-                "les entrées ne doivent ni disparaître ni se répéter"
+                "entries must neither disappear nor repeat"
             );
         }
         let distinct_items: std::collections::BTreeSet<&Vec<String>> = orders.iter().collect();
         assert!(
             distinct_items.len() >= 2,
-            "l'ordre n'a jamais changé : {orders:?}"
+            "the order never changed: {orders:?}"
         );
         // The store itself is not reordered.
         assert_eq!(b.data(), data_n(5));
@@ -2034,7 +2034,7 @@ mod tests {
         assert!(reading.is_ok());
         assert!(
             elapsed >= Duration::from_millis(190),
-            "trop rapide : {elapsed:?}"
+            "too fast: {elapsed:?}"
         );
         assert!(elapsed < Duration::from_secs(5), "trop lent : {elapsed:?}");
         // Latency is added to each RPC.
@@ -2200,7 +2200,7 @@ mod tests {
                 .await,
         );
         assert_eq!(code, 14);
-        assert_eq!(b.data(), prior, "un statut forcé n'applique rien");
+        assert_eq!(b.data(), prior, "a forced status applies nothing");
         let (code, _, _) = status(
             b.client
                 .read(&get(&["interfaces/interface[name=eth0]/config/mtu"]))
@@ -2224,7 +2224,7 @@ mod tests {
         // On an RPC type.
         b.sim.define_failures(vec![failure(
             GnmiTrigger::Rpc(RpcGnmi::Set),
-            status_effect(14, "sur-set"),
+            status_effect(14, "over-set"),
             Repetition::Always,
         )]);
         assert!(read().await.is_ok());
@@ -2315,7 +2315,7 @@ mod tests {
                 GnmiTrigger::Rpc(RpcGnmi::Set),
                 GnmiEffect::StatusAfterApplication {
                     code: 3,
-                    message: "refuse-mais-applique".to_string(),
+                    message: "refuse-but-apply".to_string(),
                 },
                 Repetition::Once,
             )];
@@ -2323,7 +2323,7 @@ mod tests {
         .await;
         let (code, message, _) = status(b.client.write(&set_update(m, &json!(1400))).await);
         assert_eq!(code, 3);
-        assert!(message.contains("refuse-mais-applique"), "{message}");
+        assert!(message.contains("refuse-but-apply"), "{message}");
         assert_eq!(
             b.data()["interfaces"]["interface"][0]["config"]["mtu"],
             json!(1400)
@@ -2493,7 +2493,7 @@ mod tests {
         let request = SetRequest {
             updates: vec![UpdateControl {
                 path: path(None, "system/config/domain-name"),
-                value: jv(&json!("sans-origine.example")),
+                value: jv(&json!("without-origin.example")),
             }],
             ..SetRequest::default()
         };
@@ -3172,7 +3172,7 @@ mod tests {
             }],
             updates: vec![UpdateControl {
                 path: path(None, "interface[name=eth0]/config/description"),
-                value: jv(&json!("décrit")),
+                value: jv(&json!("described")),
             }],
         };
         b.client.write(&request).await.unwrap();
@@ -3191,7 +3191,7 @@ mod tests {
                     abs("interface[name=eth0]/config")
                 ),
                 format!(
-                    "update {} \"décrit\"",
+                    "update {} \"described\"",
                     abs("interface[name=eth0]/config/description")
                 ),
             ]
@@ -3200,11 +3200,11 @@ mod tests {
         let corrupted_entry = SetRequest {
             updates: vec![UpdateControl {
                 path: cur_path("system/config/hostname"),
-                value: ControlValue::JsonIetf(b"{pas du json".to_vec()),
+                value: ControlValue::JsonIetf(b"{not json!!!".to_vec()),
             }],
             ..SetRequest::default()
         };
-        assert!(corrupted_entry.describe().contains("<octets 12>"));
+        assert!(corrupted_entry.describe().contains("<bytes 12>"));
         b.end().await;
     }
 
@@ -3313,7 +3313,7 @@ mod tests {
         }
         let log = b.sim.log_requests();
         let total: usize = log.iter().map(|e| e.bytes.len()).sum();
-        assert!(total <= 4096, "{total} octets gardés");
+        assert!(total <= 4096, "{total} bytes kept");
         // The oldest are forgotten, the most recent kept, in order.
         assert!(log.len() < 30);
         assert!(!log.is_empty());
@@ -3395,7 +3395,7 @@ mod tests {
             ],
             &[0x0a, 0x7f, 0x01],
             &[0x22, 0x05, 0x01],
-            b"pas du protobuf du tout \x00\x01\x02",
+            b"not protobuf at all \x00\x01\x02",
         ];
         for bytes in corrupted_items {
             for rpc in [RpcGnmi::Get, RpcGnmi::Set] {
@@ -3430,7 +3430,7 @@ mod tests {
             Err(_) => false,
             Ok(c) => c.capabilities().await.is_ok(),
         };
-        assert!(!accepted, "une 3e connexion a été acceptée");
+        assert!(!accepted, "a 3rd connection was accepted");
         two.close().await;
         assert!(wait(|| b.sim.open_connections() == 1, Duration::from_secs(5)).await);
         let after = b.client_with(|p| p).await.unwrap();
@@ -3508,13 +3508,13 @@ mod tests {
 
         // Unreadable certificate or key.
         let mut c = config_k();
-        c.tls.chain_pem = "ceci n'est pas un PEM".to_string();
+        c.tls.chain_pem = "this is not a PEM".to_string();
         assert!(matches!(
             c.verify(),
             Err(TestkitError::Tls { .. } | TestkitError::Configuration { .. })
         ));
         let mut c = config_k();
-        c.tls.private_key_pem = SecretGnmi::new("pas une clé");
+        c.tls.private_key_pem = SecretGnmi::new("not a key");
         assert!(matches!(
             c.verify(),
             Err(TestkitError::Tls { .. } | TestkitError::Configuration { .. })
@@ -3624,7 +3624,7 @@ mod tests {
             json!("18446744073709551615")
         );
         for corrupted_entry in [
-            ControlValue::JsonIetf(b"{pas du json".to_vec()),
+            ControlValue::JsonIetf(b"{not json".to_vec()),
             ControlValue::Json(Vec::new()),
         ] {
             assert!(matches!(

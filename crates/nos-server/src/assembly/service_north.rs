@@ -270,7 +270,7 @@ impl ServerCore {
                 instance
                     .key
                     .clone()
-                    .ok_or_else(|| operation_failed(format!("instance de service sans clé : {id}")))
+                    .ok_or_else(|| operation_failed(format!("service instance without key: {id}")))
             };
             match wanted.get(id) {
                 None => deletes.push((
@@ -366,9 +366,7 @@ impl ServerCore {
             .into_iter()
             .map(|device| device.id)
             .min_by(|a, b| a.as_str().cmp(b.as_str()))
-            .ok_or_else(|| {
-                operation_failed("aucun équipement déclaré pour planifier le service".to_owned())
-            })?;
+            .ok_or_else(|| operation_failed("no device declared to plan the service".to_owned()))?;
         let schema = self.server.models(&device).await?;
         let plan = self
             .server
@@ -460,10 +458,10 @@ impl ServerCore {
         }
         let mut message = options.message.clone();
         if let Some(comment) = &options.comment {
-            message.push_str(&format!(" commentaire {comment}"));
+            message.push_str(&format!(" comment {comment}"));
         }
         if let Some(label) = &options.label {
-            message.push_str(&format!(" étiquette {label}"));
+            message.push_str(&format!(" label {label}"));
         }
         let mut version = None;
         let mut applied: Vec<Vec<usize>> = Vec::new();
@@ -859,7 +857,7 @@ impl ServerCore {
             if batch.is_empty() {
                 continue;
             }
-            let undo_message = format!("{message} (annulation)");
+            let undo_message = format!("{message} (undo)");
             if let Err(undo_error) = self
                 .server
                 .apply_plan_service_batch(&batch, None, &undo_message, &identity.name)

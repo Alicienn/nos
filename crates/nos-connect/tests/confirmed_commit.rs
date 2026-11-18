@@ -130,10 +130,10 @@ mod tests {
             } else {
                 ConfigSimulator::new_value("sim-wp225t", auth)
             };
-            let initial = NodeXml::parse(INITIAL_CONFIG).expect("config initiale");
+            let initial = NodeXml::parse(INITIAL_CONFIG).expect("initial config");
             config.config_initial = Some(Arc::new(initial));
             setting(&mut config);
-            let sim = Simulator::start(config).await.expect("simulateur");
+            let sim = Simulator::start(config).await.expect("simulator");
             Bench {
                 sim,
                 user,
@@ -156,14 +156,14 @@ mod tests {
         async fn open(&self) -> ClientNetconf {
             match connector().open(&self.target(), None).await {
                 Ok(client) => client,
-                Err(e) => panic!("ouverture de session impossible : {e}"),
+                Err(e) => panic!("cannot open session: {e}"),
             }
         }
 
         async fn open_observed(&self, observation: Arc<Observer>) -> ClientNetconf {
             match connector().open(&self.target(), Some(observation)).await {
                 Ok(client) => client,
-                Err(e) => panic!("ouverture de session impossible : {e}"),
+                Err(e) => panic!("cannot open session: {e}"),
             }
         }
     }
@@ -192,7 +192,7 @@ mod tests {
     fn error<T>(outcome: Result<T, ConnectionError>) -> ConnectionError {
         match outcome {
             Err(e) => e,
-            Ok(_) => panic!("une erreur était attendue"),
+            Ok(_) => panic!("an error was expected"),
         }
     }
 
@@ -278,21 +278,21 @@ mod tests {
     async fn cc_confirmed_commit_timeout_and_token() {
         let bench = Bench::j2().await;
         let mut client = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         client
-            .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+            .confirmed_commit(Duration::from_secs(90), Some("my-token"))
             .await
-            .expect("commit confirmé");
+            .expect("confirmed commit");
         assert_eq!(
             last_content(&bench.sim),
-            "<commit><confirmed/><confirm-timeout>90</confirm-timeout><persist>mon-jeton</persist></commit>"
+            "<commit><confirmed/><confirm-timeout>90</confirm-timeout><persist>my-token</persist></commit>"
         );
         assert!(
-            running_contains(&bench.sim, "pe-confirme"),
+            running_contains(&bench.sim, "pe-confirmed"),
             "running provisoire"
         );
-        let waiting = bench.sim.confirmation_pending().expect("attente");
-        assert_eq!(waiting.persist.as_deref(), Some("mon-jeton"));
+        let waiting = bench.sim.confirmation_pending().expect("wait");
+        assert_eq!(waiting.persist.as_deref(), Some("my-token"));
         assert_eq!(waiting.deadline, Duration::from_secs(90));
     }
 
@@ -301,18 +301,18 @@ mod tests {
     async fn cc_confirmed_commit_without_token() {
         let bench = Bench::j2().await;
         let mut client = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         client
             .confirmed_commit(Duration::from_secs(60), None)
             .await
-            .expect("commit confirmé");
+            .expect("confirmed commit");
         let content = last_content(&bench.sim);
         assert_eq!(
             content,
             "<commit><confirmed/><confirm-timeout>60</confirm-timeout></commit>"
         );
         assert!(!content.contains("<persist"));
-        let waiting = bench.sim.confirmation_pending().expect("attente");
+        let waiting = bench.sim.confirmation_pending().expect("wait");
         assert!(waiting.persist.is_none());
     }
 
@@ -322,22 +322,22 @@ mod tests {
         let bench = Bench::j2().await;
         let mut client = bench.open().await;
         let mut other = bench.open().await;
-        prepare_candidate(&mut client, "pe-delai").await;
+        prepare_candidate(&mut client, "pe-timeout").await;
         let case = [
-            (Duration::from_secs(1), 1_u64, "j-un"),
-            (Duration::from_secs(600), 600, "j-six-cents"),
-            (Duration::from_secs(90 * 60), 5400, "j-longue"),
+            (Duration::from_secs(1), 1_u64, "j-one"),
+            (Duration::from_secs(600), 600, "j-six-hundred"),
+            (Duration::from_secs(90 * 60), 5400, "j-long"),
         ];
         for (timeout, seconds, token) in case {
             client
                 .confirmed_commit(timeout, Some(token))
                 .await
-                .expect("commit confirmé");
+                .expect("confirmed commit");
             assert_eq!(
                 last_content(&bench.sim),
                 expected_commit_confirmed(seconds, Some(token))
             );
-            let waiting = bench.sim.confirmation_pending().expect("attente");
+            let waiting = bench.sim.confirmation_pending().expect("wait");
             assert_eq!(waiting.deadline, Duration::from_secs(seconds));
             other
                 .confirm_commit(Some(token))
@@ -352,24 +352,24 @@ mod tests {
         let bench = Bench::j2().await;
         let mut launcher = bench.open().await;
         let mut other = bench.open().await;
-        prepare_candidate(&mut launcher, "pe-confirme").await;
+        prepare_candidate(&mut launcher, "pe-confirmed").await;
         launcher
-            .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+            .confirmed_commit(Duration::from_secs(90), Some("my-token"))
             .await
-            .expect("commit confirmé");
+            .expect("confirmed commit");
         other
-            .confirm_commit(Some("mon-jeton"))
+            .confirm_commit(Some("my-token"))
             .await
-            .expect("confirmation depuis une autre session");
+            .expect("confirmation from another session");
         assert_eq!(
             last_content(&bench.sim),
-            "<commit><persist-id>mon-jeton</persist-id></commit>"
+            "<commit><persist-id>my-token</persist-id></commit>"
         );
         assert!(bench.sim.confirmation_pending().is_none());
         bench.sim.advance(Duration::from_secs(1000));
         assert!(
-            running_contains(&bench.sim, "pe-confirme"),
-            "le changement reste"
+            running_contains(&bench.sim, "pe-confirmed"),
+            "the change remains"
         );
     }
 
@@ -378,21 +378,21 @@ mod tests {
     async fn cc_confirm_without_persist_id() {
         let bench = Bench::j2().await;
         let mut client = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         client
             .confirmed_commit(Duration::from_secs(90), None)
             .await
-            .expect("commit confirmé");
+            .expect("confirmed commit");
         client
             .confirm_commit(None)
             .await
-            .expect("confirmation sur la même session");
+            .expect("confirmation on the same session");
         assert_eq!(last_content(&bench.sim), "<commit/>");
         assert!(bench.sim.confirmation_pending().is_none());
         bench.sim.advance(Duration::from_secs(1000));
         assert!(
-            running_contains(&bench.sim, "pe-confirme"),
-            "le changement reste"
+            running_contains(&bench.sim, "pe-confirmed"),
+            "the change remains"
         );
     }
 
@@ -401,15 +401,15 @@ mod tests {
     async fn cc_cancel_without_persist_id() {
         let bench = Bench::j2().await;
         let mut client = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         client
             .confirmed_commit(Duration::from_secs(90), None)
             .await
-            .expect("commit confirmé");
-        assert!(running_contains(&bench.sim, "pe-confirme"));
+            .expect("confirmed commit");
+        assert!(running_contains(&bench.sim, "pe-confirmed"));
         client.cancel_commit(None).await.expect("cancel-commit");
         assert_eq!(last_content(&bench.sim), "<cancel-commit/>");
-        assert!(running_contains(&bench.sim, "pe-test"), "retour immédiat");
+        assert!(running_contains(&bench.sim, "pe-test"), "immediate return");
         assert!(bench.sim.confirmation_pending().is_none());
     }
 
@@ -419,20 +419,20 @@ mod tests {
         let bench = Bench::j2().await;
         let mut launcher = bench.open().await;
         let mut other = bench.open().await;
-        prepare_candidate(&mut launcher, "pe-confirme").await;
+        prepare_candidate(&mut launcher, "pe-confirmed").await;
         launcher
-            .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+            .confirmed_commit(Duration::from_secs(90), Some("my-token"))
             .await
-            .expect("commit confirmé");
+            .expect("confirmed commit");
         other
-            .cancel_commit(Some("mon-jeton"))
+            .cancel_commit(Some("my-token"))
             .await
-            .expect("cancel-commit avec persist-id");
+            .expect("cancel-commit with persist-id");
         assert_eq!(
             last_content(&bench.sim),
-            "<cancel-commit><persist-id>mon-jeton</persist-id></cancel-commit>"
+            "<cancel-commit><persist-id>my-token</persist-id></cancel-commit>"
         );
-        assert!(running_contains(&bench.sim, "pe-test"), "retour immédiat");
+        assert!(running_contains(&bench.sim, "pe-test"), "immediate return");
         assert!(bench.sim.confirmation_pending().is_none());
     }
 
@@ -442,12 +442,12 @@ mod tests {
         let bench = Bench::j2().await;
         let mut launcher = bench.open().await;
         let mut other = bench.open().await;
-        prepare_candidate(&mut launcher, "pe-confirme").await;
+        prepare_candidate(&mut launcher, "pe-confirmed").await;
         launcher
-            .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+            .confirmed_commit(Duration::from_secs(90), Some("my-token"))
             .await
-            .expect("commit confirmé");
-        let e = error(other.confirm_commit(Some("faux-jeton")).await);
+            .expect("confirmed commit");
+        let e = error(other.confirm_commit(Some("fake-token")).await);
         match e.cause() {
             ConnectionError::Rpc { errors, .. } => {
                 assert!(
@@ -455,11 +455,11 @@ mod tests {
                     "{e}"
                 );
             }
-            other => panic!("Rpc attendue, reçu {other:?}"),
+            other => panic!("Rpc expected, got {other:?}"),
         }
-        let waiting = bench.sim.confirmation_pending().expect("l'attente reste");
-        assert_eq!(waiting.persist.as_deref(), Some("mon-jeton"));
-        assert!(running_contains(&bench.sim, "pe-confirme"));
+        let waiting = bench.sim.confirmation_pending().expect("the wait remains");
+        assert_eq!(waiting.persist.as_deref(), Some("my-token"));
+        assert!(running_contains(&bench.sim, "pe-confirmed"));
         assert!(other.is_usable());
     }
 
@@ -472,7 +472,7 @@ mod tests {
         let mut client = bench.open().await;
         let e = error(
             client
-                .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+                .confirmed_commit(Duration::from_secs(90), Some("my-token"))
                 .await,
         );
         assert!(is_capability_cc(&e), "{e}");
@@ -480,13 +480,13 @@ mod tests {
         assert!(is_capability_cc(&e), "{e}");
         let e = error(
             client
-                .commit_confirmed_extended(Duration::from_secs(90), "mon-jeton", None)
+                .commit_confirmed_extended(Duration::from_secs(90), "my-token", None)
                 .await,
         );
         assert!(is_capability_cc(&e), "{e}");
         assert!(
             rpcs_received(&bench.sim).is_empty(),
-            "rien après le <hello> : {:?}",
+            "nothing after the <hello>: {:?}",
             received_contents(&bench.sim)
         );
         assert!(client.is_usable());
@@ -499,11 +499,11 @@ mod tests {
         let mut client = bench.open().await;
         let e = error(client.cancel_commit(None).await);
         assert!(is_capability_cc(&e), "{e}");
-        let e = error(client.cancel_commit(Some("mon-jeton")).await);
+        let e = error(client.cancel_commit(Some("my-token")).await);
         assert!(is_capability_cc(&e), "{e}");
-        let e = error(client.confirm_commit(Some("mon-jeton")).await);
+        let e = error(client.confirm_commit(Some("my-token")).await);
         assert!(is_capability_cc(&e), "{e}");
-        assert!(rpcs_received(&bench.sim).is_empty(), "rien d'envoyé");
+        assert!(rpcs_received(&bench.sim).is_empty(), "nothing sent");
     }
 
     // exigence: RFC6241-8.4.4.1-MUST-1
@@ -511,22 +511,22 @@ mod tests {
     async fn cc_device_1_0_denial_persist_and_cancel() {
         let bench = Bench::confirmed_commit_1_0().await;
         let mut client = bench.open().await;
-        assert!(client.capabilities().confirmed_commit, "1.0 reconnue");
+        assert!(client.capabilities().confirmed_commit, "1.0 recognized");
         let e = error(
             client
-                .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+                .confirmed_commit(Duration::from_secs(90), Some("my-token"))
                 .await,
         );
-        assert!(is_denial(&e), "persist vers un équipement 1.0 seul : {e}");
+        assert!(is_denial(&e), "persist toward a 1.0-only device: {e}");
         let e = error(
             client
-                .commit_confirmed_extended(Duration::from_secs(90), "mon-jeton", Some("autre"))
+                .commit_confirmed_extended(Duration::from_secs(90), "my-token", Some("autre"))
                 .await,
         );
         assert!(is_denial(&e) || is_capability_cc(&e), "{e}");
         let e = error(client.cancel_commit(None).await);
-        assert!(is_capability_cc(&e), "cancel-commit exige la 1.1 : {e}");
-        assert!(rpcs_received(&bench.sim).is_empty(), "rien d'envoyé");
+        assert!(is_capability_cc(&e), "cancel-commit requires 1.1: {e}");
+        assert!(rpcs_received(&bench.sim).is_empty(), "nothing sent");
     }
 
     // exigence: RFC6241-8.4.1-MUST-1
@@ -535,18 +535,18 @@ mod tests {
         let bench = Bench::j2().await;
         let mut client = bench.open().await;
         for timeout in [Duration::ZERO, Duration::from_millis(500)] {
-            let e = error(client.confirmed_commit(timeout, Some("mon-jeton")).await);
+            let e = error(client.confirmed_commit(timeout, Some("my-token")).await);
             assert!(is_denial(&e), "{timeout:?} : {e}");
             let e = error(client.confirmed_commit(timeout, None).await);
             assert!(is_denial(&e), "{timeout:?} : {e}");
             let e = error(
                 client
-                    .commit_confirmed_extended(timeout, "mon-jeton", None)
+                    .commit_confirmed_extended(timeout, "my-token", None)
                     .await,
             );
             assert!(is_denial(&e), "{timeout:?} : {e}");
         }
-        assert!(rpcs_received(&bench.sim).is_empty(), "rien d'envoyé");
+        assert!(rpcs_received(&bench.sim).is_empty(), "nothing sent");
         assert!(client.is_usable());
     }
 
@@ -573,11 +573,11 @@ mod tests {
         assert!(is_denial(&e), "{e}");
         let e = error(
             client
-                .commit_confirmed_extended(Duration::from_secs(60), "mon-jeton", Some(""))
+                .commit_confirmed_extended(Duration::from_secs(60), "my-token", Some(""))
                 .await,
         );
         assert!(is_denial(&e), "{e}");
-        assert!(rpcs_received(&bench.sim).is_empty(), "rien d'envoyé");
+        assert!(rpcs_received(&bench.sim).is_empty(), "nothing sent");
         assert!(client.is_usable());
     }
 
@@ -590,39 +590,33 @@ mod tests {
         let bench = Bench::j2().await;
         let mut launcher = bench.open().await;
         let mut other = bench.open().await;
-        prepare_candidate(&mut launcher, "pe-confirme").await;
+        prepare_candidate(&mut launcher, "pe-confirmed").await;
         launcher
             .confirmed_commit(Duration::from_secs(60), Some(token))
             .await
-            .expect("commit confirmé avec un jeton hostile");
+            .expect("confirmed commit with a hostile token");
         let content = last_content(&bench.sim);
-        assert!(!content.contains("a<b>"), "jeton non échappé : {content}");
+        assert!(!content.contains("a<b>"), "token not escaped: {content}");
         assert!(content.contains("&lt;"), "{content}");
         assert!(content.contains("&amp;"), "{content}");
-        assert!(
-            !content.contains("&amp;lt;"),
-            "double échappement : {content}"
-        );
-        assert!(
-            !content.contains("&amp;amp;"),
-            "double échappement : {content}"
-        );
-        let node = NodeXml::parse(&content).expect("XML bien formé");
+        assert!(!content.contains("&amp;lt;"), "double escaping: {content}");
+        assert!(!content.contains("&amp;amp;"), "double escaping: {content}");
+        let node = NodeXml::parse(&content).expect("well-formed XML");
         let persist = node
             .children
             .iter()
             .find(|e| e.name == "persist")
             .expect("<persist>");
         assert_eq!(persist.text.as_deref(), Some(token));
-        let waiting = bench.sim.confirmation_pending().expect("attente");
+        let waiting = bench.sim.confirmation_pending().expect("wait");
         assert_eq!(waiting.persist.as_deref(), Some(token));
 
         other
             .confirm_commit(Some(token))
             .await
-            .expect("confirmation avec le même jeton");
+            .expect("confirmation with the same token");
         let content = last_content(&bench.sim);
-        let node = NodeXml::parse(&content).expect("XML bien formé");
+        let node = NodeXml::parse(&content).expect("well-formed XML");
         let id = node
             .children
             .iter()
@@ -657,7 +651,7 @@ mod tests {
         let outcome = runner.run(&"[a-zA-Z0-9<>&\"'._-]{1,64}", |token| {
             bench.sim.clear_log();
             let (Some(mut l), Some(mut c)) = (launcher.take(), other.take()) else {
-                return Err(TestCaseError::fail("clients perdus"));
+                return Err(TestCaseError::fail("clients lost"));
             };
             let (a, b) = rt.block_on(async {
                 let a = l
@@ -671,9 +665,8 @@ mod tests {
             other.set(Some(c));
             let received = a.map_err(|e| TestCaseError::fail(format!("{e}")))?;
             b.map_err(|e| TestCaseError::fail(format!("{e}")))?;
-            let node = NodeXml::parse(&received).map_err(|e| {
-                TestCaseError::fail(format!("XML mal formé : {e:?} dans {received}"))
-            })?;
+            let node = NodeXml::parse(&received)
+                .map_err(|e| TestCaseError::fail(format!("malformed XML: {e:?} in {received}")))?;
             let persist = node.children.iter().find(|e| e.name == "persist");
             prop_assert_eq!(
                 persist.and_then(|p| p.text.as_deref()),
@@ -687,18 +680,18 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ trait SessionEquipement
+    // ------------------------------------------------------------------ trait DeviceSession
 
     /// Launches, confirms, cancels and extends through the trait only.
     async fn run_via_trait<S: DeviceSession>(s: &mut S) -> Result<(), ConnectionError> {
-        s.confirmed_commit(Duration::from_secs(90), Some("jeton-a"))
+        s.confirmed_commit(Duration::from_secs(90), Some("token-a"))
             .await?;
-        s.confirm_commit(Some("jeton-a")).await?;
-        s.confirmed_commit(Duration::from_secs(60), Some("jeton-b"))
+        s.confirm_commit(Some("token-a")).await?;
+        s.confirmed_commit(Duration::from_secs(60), Some("token-b"))
             .await?;
-        s.commit_confirmed_extended(Duration::from_secs(120), "jeton-b", Some("jeton-c"))
+        s.commit_confirmed_extended(Duration::from_secs(120), "token-b", Some("token-c"))
             .await?;
-        s.cancel_commit(Some("jeton-c")).await?;
+        s.cancel_commit(Some("token-c")).await?;
         s.confirmed_commit(Duration::from_secs(60), None).await?;
         s.cancel_commit(None).await
     }
@@ -707,11 +700,11 @@ mod tests {
     #[tokio::test]
     async fn cc_via_session_trait() {
         let expected = [
-            "<commit><confirmed/><confirm-timeout>90</confirm-timeout><persist>jeton-a</persist></commit>",
-            "<commit><persist-id>jeton-a</persist-id></commit>",
-            "<commit><confirmed/><confirm-timeout>60</confirm-timeout><persist>jeton-b</persist></commit>",
-            "<commit><confirmed/><confirm-timeout>120</confirm-timeout><persist-id>jeton-b</persist-id><persist>jeton-c</persist></commit>",
-            "<cancel-commit><persist-id>jeton-c</persist-id></cancel-commit>",
+            "<commit><confirmed/><confirm-timeout>90</confirm-timeout><persist>token-a</persist></commit>",
+            "<commit><persist-id>token-a</persist-id></commit>",
+            "<commit><confirmed/><confirm-timeout>60</confirm-timeout><persist>token-b</persist></commit>",
+            "<commit><confirmed/><confirm-timeout>120</confirm-timeout><persist-id>token-b</persist-id><persist>token-c</persist></commit>",
+            "<cancel-commit><persist-id>token-c</persist-id></cancel-commit>",
             "<commit><confirmed/><confirm-timeout>60</confirm-timeout></commit>",
             "<cancel-commit/>",
         ];
@@ -720,26 +713,26 @@ mod tests {
         let mut by_trait = bench_trait.open().await;
         run_via_trait(&mut by_trait)
             .await
-            .expect("déroulé par le trait");
+            .expect("run through the trait");
         assert_eq!(received_contents(&bench_trait.sim), expected);
 
         // Same messages through the methods of `ClientNetconf`.
         let bench_direct = Bench::j2().await;
         let mut direct = bench_direct.open().await;
         direct
-            .confirmed_commit(Duration::from_secs(90), Some("jeton-a"))
+            .confirmed_commit(Duration::from_secs(90), Some("token-a"))
             .await
             .expect("1");
-        direct.confirm_commit(Some("jeton-a")).await.expect("2");
+        direct.confirm_commit(Some("token-a")).await.expect("2");
         direct
-            .confirmed_commit(Duration::from_secs(60), Some("jeton-b"))
+            .confirmed_commit(Duration::from_secs(60), Some("token-b"))
             .await
             .expect("3");
         direct
-            .commit_confirmed_extended(Duration::from_secs(120), "jeton-b", Some("jeton-c"))
+            .commit_confirmed_extended(Duration::from_secs(120), "token-b", Some("token-c"))
             .await
             .expect("4");
-        direct.cancel_commit(Some("jeton-c")).await.expect("5");
+        direct.cancel_commit(Some("token-c")).await.expect("5");
         direct
             .confirmed_commit(Duration::from_secs(60), None)
             .await
@@ -849,7 +842,7 @@ mod tests {
         let mut client = bench.open().await;
         run_via_trait(&mut client)
             .await
-            .expect("déroulé sur une session réelle");
+            .expect("run on a real session");
     }
 
     // ------------------------------------------------------------------ failures and deadline
@@ -859,10 +852,10 @@ mod tests {
     async fn cc_session_cut_during_commit() {
         let bench = Bench::j2_cut_at(OperationStep::Applied).await;
         let mut client = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         let e = error(
             client
-                .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+                .confirmed_commit(Duration::from_secs(90), Some("my-token"))
                 .await,
         );
         assert!(
@@ -872,11 +865,11 @@ mod tests {
                     | ConnectionError::AbsentCapability { .. }
                     | ConnectionError::DeniedOperation { .. }
             ),
-            "une coupure n'est ni une erreur de l'équipement ni un refus local : {e}"
+            "a cut is neither a device error nor a local refusal: {e}"
         );
         assert!(!client.is_usable());
         // A cut session sends nothing more.
-        let e = error(client.confirm_commit(Some("mon-jeton")).await);
+        let e = error(client.confirm_commit(Some("my-token")).await);
         assert!(matches!(e.cause(), ConnectionError::ClosedSession), "{e}");
     }
 
@@ -885,27 +878,24 @@ mod tests {
     async fn cc_outage_with_persist_wait_remains() {
         let bench = Bench::j2_cut_at(OperationStep::Applied).await;
         let mut client = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         let _ = error(
             client
-                .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+                .confirmed_commit(Duration::from_secs(90), Some("my-token"))
                 .await,
         );
         assert_eq!(wait_sessions(&bench.sim, 0).await, 0);
-        let waiting = bench
-            .sim
-            .confirmation_pending()
-            .expect("attente persistante");
-        assert_eq!(waiting.persist.as_deref(), Some("mon-jeton"));
-        assert!(running_contains(&bench.sim, "pe-confirme"));
+        let waiting = bench.sim.confirmation_pending().expect("persistent wait");
+        assert_eq!(waiting.persist.as_deref(), Some("my-token"));
+        assert!(running_contains(&bench.sim, "pe-confirmed"));
 
         let mut other = bench.open().await;
         other
-            .confirm_commit(Some("mon-jeton"))
+            .confirm_commit(Some("my-token"))
             .await
-            .expect("confirmation après la coupure");
+            .expect("confirmation after the cut");
         assert!(bench.sim.confirmation_pending().is_none());
-        assert!(running_contains(&bench.sim, "pe-confirme"));
+        assert!(running_contains(&bench.sim, "pe-confirmed"));
     }
 
     // exigence: RFC6241-8.4.1-MUST-2
@@ -913,13 +903,13 @@ mod tests {
     async fn cc_outage_without_persist_returns_to_prior_state() {
         let bench = Bench::j2_cut_at(OperationStep::Applied).await;
         let mut client = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         let _ = error(client.confirmed_commit(Duration::from_secs(90), None).await);
         assert_eq!(wait_sessions(&bench.sim, 0).await, 0);
         assert!(bench.sim.confirmation_pending().is_none());
         assert!(
             running_contains(&bench.sim, "pe-test"),
-            "retour à l'état d'avant"
+            "return to the previous state"
         );
     }
 
@@ -929,21 +919,24 @@ mod tests {
         let bench = Bench::j2().await;
         let mut launcher = bench.open().await;
         let mut other = bench.open().await;
-        prepare_candidate(&mut launcher, "pe-confirme").await;
+        prepare_candidate(&mut launcher, "pe-confirmed").await;
         launcher
-            .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+            .confirmed_commit(Duration::from_secs(90), Some("my-token"))
             .await
-            .expect("commit confirmé");
+            .expect("confirmed commit");
         bench.sim.advance(Duration::from_secs(89));
         assert!(
-            running_contains(&bench.sim, "pe-confirme"),
-            "avant l'échéance"
+            running_contains(&bench.sim, "pe-confirmed"),
+            "before the deadline"
         );
         assert!(bench.sim.confirmation_pending().is_some());
         bench.sim.advance(Duration::from_secs(2));
-        assert!(running_contains(&bench.sim, "pe-test"), "après l'échéance");
+        assert!(
+            running_contains(&bench.sim, "pe-test"),
+            "after the deadline"
+        );
         assert!(bench.sim.confirmation_pending().is_none());
-        let e = error(other.confirm_commit(Some("mon-jeton")).await);
+        let e = error(other.confirm_commit(Some("my-token")).await);
         assert!(matches!(e.cause(), ConnectionError::Rpc { .. }), "{e}");
         assert!(running_contains(&bench.sim, "pe-test"));
     }
@@ -954,35 +947,38 @@ mod tests {
         let bench = Bench::j2().await;
         let mut client = bench.open().await;
         let mut other = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         client
-            .confirmed_commit(Duration::from_secs(90), Some("jeton-1"))
+            .confirmed_commit(Duration::from_secs(90), Some("token-1"))
             .await
-            .expect("commit confirmé");
+            .expect("confirmed commit");
         bench.sim.advance(Duration::from_secs(60));
         client
-            .commit_confirmed_extended(Duration::from_secs(90), "jeton-1", Some("jeton-2"))
+            .commit_confirmed_extended(Duration::from_secs(90), "token-1", Some("token-2"))
             .await
             .expect("prolongation");
         assert_eq!(
             last_content(&bench.sim),
-            "<commit><confirmed/><confirm-timeout>90</confirm-timeout><persist-id>jeton-1</persist-id><persist>jeton-2</persist></commit>"
+            "<commit><confirmed/><confirm-timeout>90</confirm-timeout><persist-id>token-1</persist-id><persist>token-2</persist></commit>"
         );
-        let waiting = bench.sim.confirmation_pending().expect("attente");
-        assert_eq!(waiting.persist.as_deref(), Some("jeton-2"));
+        let waiting = bench.sim.confirmation_pending().expect("wait");
+        assert_eq!(waiting.persist.as_deref(), Some("token-2"));
         assert_eq!(waiting.deadline, Duration::from_secs(150));
         bench.sim.advance(Duration::from_secs(80));
-        assert!(running_contains(&bench.sim, "pe-confirme"), "140 s < 150 s");
+        assert!(
+            running_contains(&bench.sim, "pe-confirmed"),
+            "140 s < 150 s"
+        );
 
         // The old token identifies nothing anymore; the new one confirms.
-        let e = error(other.confirm_commit(Some("jeton-1")).await);
+        let e = error(other.confirm_commit(Some("token-1")).await);
         assert!(matches!(e.cause(), ConnectionError::Rpc { .. }), "{e}");
         other
-            .confirm_commit(Some("jeton-2"))
+            .confirm_commit(Some("token-2"))
             .await
             .expect("confirmation par le nouveau jeton");
         bench.sim.advance(Duration::from_secs(1000));
-        assert!(running_contains(&bench.sim, "pe-confirme"));
+        assert!(running_contains(&bench.sim, "pe-confirmed"));
     }
 
     // exigence: RFC6241-8.4.1-MUST-3
@@ -990,18 +986,18 @@ mod tests {
     async fn cc_extend_without_new_token() {
         let bench = Bench::j2().await;
         let mut client = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         client
-            .confirmed_commit(Duration::from_secs(90), Some("jeton-1"))
+            .confirmed_commit(Duration::from_secs(90), Some("token-1"))
             .await
-            .expect("commit confirmé");
+            .expect("confirmed commit");
         client
-            .commit_confirmed_extended(Duration::from_secs(300), "jeton-1", None)
+            .commit_confirmed_extended(Duration::from_secs(300), "token-1", None)
             .await
             .expect("prolongation");
         assert_eq!(
             last_content(&bench.sim),
-            "<commit><confirmed/><confirm-timeout>300</confirm-timeout><persist-id>jeton-1</persist-id></commit>"
+            "<commit><confirmed/><confirm-timeout>300</confirm-timeout><persist-id>token-1</persist-id></commit>"
         );
         assert_eq!(
             bench.sim.confirmation_pending().map(|a| a.deadline),
@@ -1025,7 +1021,7 @@ mod tests {
         prepare_candidate(&mut client, "pe-simple-2").await;
         DeviceSession::validate_candidate(&mut client)
             .await
-            .expect("valider_candidat");
+            .expect("validate_candidate");
         assert_eq!(last_content(&bench.sim), "<commit/>");
         assert!(running_contains(&bench.sim, "pe-simple-2"));
         assert!(bench.sim.confirmation_pending().is_none());
@@ -1038,58 +1034,56 @@ mod tests {
         let observation = Arc::new(Observer::default());
         let mut client = bench.open_observed(Arc::clone(&observation)).await;
         let mut other = bench.open().await;
-        prepare_candidate(&mut client, "pe-confirme").await;
+        prepare_candidate(&mut client, "pe-confirmed").await;
         bench.sim.clear_log();
-        observation.sent_all.lock().expect("verrou").clear();
+        observation.sent_all.lock().expect("lock").clear();
 
         client
-            .confirmed_commit(Duration::from_secs(90), Some("mon-jeton"))
+            .confirmed_commit(Duration::from_secs(90), Some("my-token"))
             .await
-            .expect("commit confirmé");
+            .expect("confirmed commit");
         other
-            .confirm_commit(Some("mon-jeton"))
+            .confirm_commit(Some("my-token"))
             .await
             .expect("confirmation");
         client
             .confirmed_commit(Duration::from_secs(45), None)
             .await
-            .expect("second commit confirmé");
-        client.cancel_commit(None).await.expect("annulation");
+            .expect("second confirmed commit");
+        client.cancel_commit(None).await.expect("cancellation");
 
-        let seen_items: Vec<String> = observation.sent_all.lock().expect("verrou").clone();
+        let seen_items: Vec<String> = observation.sent_all.lock().expect("lock").clone();
         assert_eq!(
             seen_items.len(),
             3,
-            "la session observée a envoyé 3 messages : {seen_items:?}"
+            "the observed session sent 3 messages: {seen_items:?}"
         );
         let log = rpcs_received(&bench.sim);
         let client: Vec<&LogMessage> = log
             .iter()
-            .filter(|m| {
-                !rpc_content(&m.xml).contains("<persist-id>mon-jeton</persist-id></commit>")
-            })
+            .filter(|m| !rpc_content(&m.xml).contains("<persist-id>my-token</persist-id></commit>"))
             .collect();
         assert_eq!(client.len(), 3);
         for (seen, received) in seen_items.iter().zip(client) {
             assert_eq!(
                 seen, &received.xml,
-                "octets envoyés = octets reçus par l'équipement"
+                "bytes sent = bytes received by the device"
             );
             assert!(
                 received
                     .bytes
                     .windows(seen.len())
                     .any(|w| w == seen.as_bytes()),
-                "le journal d'octets contient le message exact"
+                "the byte log contains the exact message"
             );
             assert!(!seen.contains('\n') && !seen.contains('\r'), "{seen}");
-            assert!(!seen.contains("> <"), "espace en trop : {seen}");
+            assert!(!seen.contains("> <"), "extra space: {seen}");
         }
         let contents: Vec<String> = seen_items.iter().map(|v| rpc_content(v)).collect();
         assert_eq!(
             contents,
             [
-                expected_commit_confirmed(90, Some("mon-jeton")),
+                expected_commit_confirmed(90, Some("my-token")),
                 expected_commit_confirmed(45, None),
                 "<cancel-commit/>".to_owned(),
             ]
@@ -1104,11 +1098,11 @@ mod tests {
         let e = error(client.cancel_commit(None).await);
         assert!(matches!(e.cause(), ConnectionError::Rpc { .. }), "{e}");
         assert_eq!(last_content(&bench.sim), "<cancel-commit/>");
-        assert!(client.is_usable(), "la session reste utilisable");
+        assert!(client.is_usable(), "the session remains usable");
         client
             .get_config(IdDatastore::Running, None)
             .await
-            .expect("lecture après l'erreur");
+            .expect("read after the error");
         let e = error(client.cancel_commit(Some("inconnu")).await);
         assert!(matches!(e.cause(), ConnectionError::Rpc { .. }), "{e}");
         assert!(client.is_usable());

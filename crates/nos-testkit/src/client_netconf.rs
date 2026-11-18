@@ -217,7 +217,7 @@ impl SessionNetconf {
         let id = self.next_id.to_string();
         let message =
             format!("<rpc xmlns=\"{NS_NETCONF_BASE}\" message-id=\"{id}\">{content}</rpc>");
-        let raw = self.exchange(&message, "réponse").await?;
+        let raw = self.exchange(&message, "response").await?;
         let response = read_response(&raw)?;
         if response.message_id != id {
             return Err(ClientError::MessageIdIncoherent {
@@ -245,7 +245,7 @@ impl SessionNetconf {
     /// # }
     /// ```
     pub async fn rpc_raw(&mut self, message: &str) -> Result<String, ClientError> {
-        self.exchange(message, "réponse").await
+        self.exchange(message, "response").await
     }
 
     /// `<get-config>` (RFC 6241 §7.1) with an optional subtree filter (content of
@@ -486,7 +486,7 @@ impl SessionNetconf {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ClientError {
     /// The TCP or SSH connection failed.
-    #[error("connexion à {host}:{port} impossible : {reason}")]
+    #[error("cannot connect to {host}:{port}: {reason}")]
     Connection {
         /// Target host.
         host: String,
@@ -496,13 +496,13 @@ pub enum ClientError {
         reason: String,
     },
     /// Authentication is denied.
-    #[error("authentification refusée pour l'utilisateur {user}")]
+    #[error("authentication refused for user {user}")]
     Authentication {
         /// User name.
         user: String,
     },
     /// The server host key does not match the expected fingerprint.
-    #[error("clé d'hôte refusée : attendue {expected_value}, reçue {received_entry}")]
+    #[error("host key refused: expected {expected_value}, received {received_entry}")]
     HostKeyRefused {
         /// Expected fingerprint.
         expected_value: String,
@@ -522,7 +522,7 @@ pub enum ClientError {
         reason: String,
     },
     /// The timeout is exceeded.
-    #[error("délai dépassé pendant {operation} ({duration:?})")]
+    #[error("timeout exceeded during {operation} ({duration:?})")]
     Timeout {
         /// What was in progress.
         operation: String,
@@ -530,13 +530,13 @@ pub enum ClientError {
         duration: Duration,
     },
     /// The session was closed by the server.
-    #[error("session fermée")]
+    #[error("session closed")]
     ClosedSession,
     /// A response is not valid XML.
     #[error("XML invalide : {0}")]
     Xml(#[from] XmlError),
     /// The `message-id` of the response is not that of the request.
-    #[error("message-id incohérent : attendu {expected}, reçu {received}")]
+    #[error("inconsistent message-id: expected {expected}, received {received}")]
     MessageIdIncoherent {
         /// Identifier sent.
         expected: String,
@@ -694,7 +694,7 @@ impl Decoder {
         match self.buffer.get(position) {
             None => Ok(None),
             Some(&o) if o == expected => Ok(Some(())),
-            Some(_) => Err(frame("en-tête de bloc invalide")),
+            Some(_) => Err(frame("invalid block header")),
         }
     }
 }
@@ -737,7 +737,7 @@ impl NetconfChannel {
                 Some(ChannelMsg::Data { data }) => self.decoder.add(&data),
                 Some(ChannelMsg::Failure) => {
                     return Err(ClientError::Hello {
-                        reason: "sous-système netconf refusé par le serveur".to_string(),
+                        reason: "netconf subsystem refused by the server".to_string(),
                     });
                 }
                 Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
@@ -867,7 +867,7 @@ async fn authenticate(
                 russh::keys::load_secret_key(path, None).map_err(|_| ClientError::Connection {
                     host: parameters.host.clone(),
                     port: parameters.port,
-                    reason: "clé privée illisible".to_string(),
+                    reason: "unreadable private key".to_string(),
                 })?;
             let hash = handle
                 .best_supported_rsa_hash()
@@ -1008,7 +1008,7 @@ fn read_response(raw: &str) -> Result<RpcResponse, ClientError> {
     let root = NodeXml::parse(raw)?;
     if root.name != "rpc-reply" {
         return Err(ClientError::Frame {
-            reason: format!("<rpc-reply> attendu, <{}> reçu", root.name),
+            reason: format!("<rpc-reply> expected, <{}> received", root.name),
         });
     }
     let message_id = root

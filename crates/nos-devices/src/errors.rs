@@ -16,12 +16,12 @@
 //! use nos_devices::errors::DeviceError;
 //!
 //! let e = DeviceError::UnknownProfile {
-//!     profile: "inexistant".to_owned(),
-//!     known_items: vec!["nokia-sros".to_owned(), "autre".to_owned()],
+//!     profile: "nonexistent".to_owned(),
+//!     known_items: vec!["nokia-sros".to_owned(), "other".to_owned()],
 //! };
 //! assert_eq!(
 //!     e.to_string(),
-//!     "unknown profile 'inexistant' (known profiles: nokia-sros, autre)"
+//!     "unknown profile 'nonexistent' (known profiles: nokia-sros, other)"
 //! );
 //! ```
 

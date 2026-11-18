@@ -12,7 +12,7 @@ fn context() -> YangContext {
         .and_then(|c| c.compile())
     {
         Ok(c) => c,
-        Err(e) => panic!("compilation impossible : {e}"),
+        Err(e) => panic!("compilation failed: {e}"),
     }
 }
 
@@ -30,12 +30,12 @@ fn description_of_nodes() {
     );
     let name = match ctx.node("/ex-description:boite/nom") {
         Ok(n) => n,
-        Err(e) => panic!("nom : {e}"),
+        Err(e) => panic!("name: {e}"),
     };
     assert_eq!(name.description(), Some("Nom de la boîte."));
     let without = match ctx.node("/ex-description:boite/sans") {
         Ok(n) => n,
-        Err(e) => panic!("sans : {e}"),
+        Err(e) => panic!("without: {e}"),
     };
     assert_eq!(without.description(), None);
 }

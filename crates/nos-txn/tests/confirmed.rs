@@ -101,7 +101,7 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 }
 
 fn present<T>(value: Option<T>, context: &str) -> T {
-    value.unwrap_or_else(|| panic!("{context} : absent"))
+    value.unwrap_or_else(|| panic!("{context}: missing"))
 }
 
 /// Random string (hexadecimal) prefixed by `path_prefix`.
@@ -145,19 +145,19 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
             .env(VAR_CHILD, test)
             .env(VAR_USER, random("u"))
-            .env(VAR_PASSWORD, random("mdp"))
+            .env(VAR_PASSWORD, random("pwd"))
             .output(),
-        "lancement du test enfant",
+        "starting the child test",
     );
     let text = format!(
         "{}\n{}",
@@ -166,7 +166,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{text}"
+        "the child test {test} failed:\n{text}"
     );
     None
 }
@@ -205,30 +205,30 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
 /// Starting configuration of each device.
 fn config_departure() -> NodeXml {
     data(vec![conf(
-        "routeur",
-        &[("eth0", "ancienne", 1500), ("eth1", "fibre", 1500)],
+        "router",
+        &[("eth0", "old", 1500), ("eth1", "fiber", 1500)],
     )])
 }
 
 /// Configuration with the given descriptions for `eth0` and `eth1`.
 fn config_desc(eth0: &str, eth1: &str) -> NodeXml {
     data(vec![conf(
-        "routeur",
+        "router",
         &[("eth0", eth0, 1500), ("eth1", eth1, 1500)],
     )])
 }
 
 /// Desired configuration: the description of `eth0` changes.
 fn config_of(description: &str) -> NodeXml {
-    config_desc(description, "fibre")
+    config_desc(description, "fiber")
 }
 
 fn schema() -> Arc<YangContext> {
     let builder = ok(
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
-        "module de test",
+        "test module",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "compiling the module"))
 }
 
 /// Data tree of the roots `conf` of a `<data>`.
@@ -244,7 +244,7 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config",
+        "decoding the config",
     )
 }
 
@@ -339,7 +339,7 @@ impl Listener {
         tokio::time::timeout(Duration::from_secs(10), rendezvous)
             .await
             .map_err(|_| ConnectionError::TimeoutExceeded {
-                operation: "rendez-vous de test".to_owned(),
+                operation: "test rendezvous".to_owned(),
                 duration: Duration::from_secs(10),
             })
     }
@@ -391,14 +391,14 @@ impl Connector for BenchConnector {
         if refused {
             return Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "équipement injoignable (test)".to_owned(),
+                message: "device unreachable (test)".to_owned(),
             });
         }
         match self.by_port.get(&target.port) {
             Some(connector) => connector.open(target, observer).await,
             None => Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "port inconnu du banc".to_owned(),
+                message: "port unknown to the bench".to_owned(),
             }),
         }
     }
@@ -500,7 +500,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         },
     );
     cfg.config_initial = Some(Arc::new(config_departure()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "light schema");
     cfg.modules = vec![ModuleYang {
         name: MODULE_NAME.to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -530,7 +530,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         cfg.capabilities_additional.push(URI_ROLLBACK.to_owned());
     }
     cfg.behaviors.outages = spec.outages.clone();
-    ok(Simulator::start(cfg).await, "démarrage du simulateur")
+    ok(Simulator::start(cfg).await, "starting the simulator")
 }
 
 /// A failure at a specific step, only once.
@@ -561,7 +561,7 @@ fn failure_error_rpc(operation: &str, tag: TagError) -> Failure {
         trigger: Trigger::Operation(operation.to_owned()),
         effect: Effect::RpcError {
             tag,
-            message: "refusé pour le test".to_owned(),
+            message: "refused for the test".to_owned(),
         },
         repetition: Repetition::Once,
     }
@@ -620,12 +620,12 @@ impl Bench {
                     },
                     &sim.fingerprint_host_key(),
                 ),
-                "équipement",
+                "device",
             )
             .with_port(port);
             ok(
                 Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
-                "déclaration de l'équipement",
+                "declaring the device",
             );
             devices.push((spec.name.clone(), spec.syncing));
             sims.insert(spec.name.clone(), sim);
@@ -643,8 +643,8 @@ impl Bench {
             }
             let id = ok(DeviceId::new(name), "identifiant");
             let eq = present(
-                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
-                "équipement déclaré",
+                ok(Inventory::on(&store).obtain(&id), "getting the device"),
+                "declared device",
             );
             ok(
                 sync_from(
@@ -666,7 +666,7 @@ impl Bench {
         connector.openings.store(0, Ordering::SeqCst);
         let base = present(
             ok(store.last_commit(), "dernier commit"),
-            "au moins un commit",
+            "at least one commit",
         );
         leak(Bench {
             sims,
@@ -700,7 +700,7 @@ impl Bench {
     fn sim(&self, name: &str) -> &SimulatorHandle {
         match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("simulateur {name} inconnu"),
+            None => panic!("unknown simulator {name}"),
         }
     }
 
@@ -754,7 +754,7 @@ impl Bench {
         present(
             ok(
                 self.store.read_config(&self.id(name), &self.schema),
-                "lire la copie",
+                "reading the copy",
             ),
             "copie",
         )
@@ -870,9 +870,9 @@ impl Bench {
         match self.connector.by_port.get(&target.port) {
             Some(connector) => ok(
                 connector.open(&target, None).await,
-                "ouverture d'une session de test",
+                "opening a test session",
             ),
-            None => panic!("port inconnu"),
+            None => panic!("unknown port"),
         }
     }
 
@@ -918,7 +918,7 @@ impl Bench {
 /// `cancel-commit:persist-id`, `discard-changes`, `unlock:running`, `close-session`.
 fn operation_name(xml: &str) -> String {
     let Ok(root) = NodeXml::parse(xml) else {
-        return "illisible".to_owned();
+        return "unreadable".to_owned();
     };
     if root.name == "hello" {
         return "hello".to_owned();
@@ -1059,12 +1059,12 @@ fn _verify_undone(name: &str, ops: &[String]) {
     if let Some(i) = position("commit-confirme") {
         assert!(
             ops.iter().skip(i).any(|o| o == "cancel-commit:persist-id"),
-            "{name} : commit confirmé sans cancel-commit après lui : {ops:?}"
+            "{name}: confirmed commit without cancel-commit after it : {ops:?}"
         );
     } else if let Some(i) = position("edit-config:candidate") {
         assert!(
             ops.iter().skip(i).any(|o| o == "discard-changes"),
-            "{name} : édition de candidate sans discard-changes après elle : {ops:?}"
+            "{name}: edit of candidate without discard-changes after it : {ops:?}"
         );
     }
     assert!(
@@ -1073,7 +1073,7 @@ fn _verify_undone(name: &str, ops: &[String]) {
             "unlock:candidate",
             "close-session"
         ])),
-        "{name} : les verrous ne sont pas rendus à la fin : {ops:?}"
+        "{name}: locks not released at the end : {ops:?}"
     );
 }
 
@@ -1147,7 +1147,7 @@ impl Bench {
     fn unfinished(&self) -> Vec<UnfinishedTransaction> {
         ok(
             multiple_unfinished_transactions(&self.store),
-            "transactions inachevées",
+            "unfinished transactions",
         )
     }
 
@@ -1197,10 +1197,10 @@ fn _assert_ends_unchanged(bench: &Bench, id: IdTransaction, names: &[&str]) {
             ends.iter().any(|m| matches!(m,
                 Mark::DeviceFailure { device, effect, .. }
                     if device == name && effect == "inchange")),
-            "{name} : fin « échec (effet inchange) » absente : {ends:?}"
+            "{name}: end « failure (effect unchanged) » missing : {ends:?}"
         );
     }
-    assert!(bench.unfinished().is_empty(), "plus rien à résoudre");
+    assert!(bench.unfinished().is_empty(), "nothing left to resolve");
 }
 
 /// Final state of a transaction that failed cleanly: all devices and all copies
@@ -1209,16 +1209,16 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name} : l'équipement n'est pas revenu à sa config de départ"
+            "{name}: the device did not return to its starting config"
         );
         assert!(
             bench.copy(name).tree == bench.departure(),
-            "{name} : la copie a changé"
+            "{name}: the copy changed"
         );
     }
     assert!(
         bench.commits_config().is_empty(),
-        "aucun commit de configuration attendu : {:?}",
+        "no configuration commit expected : {:?}",
         bench.commits_config()
     );
 }
@@ -1227,7 +1227,7 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
 fn _device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
         TxnError::DeviceFailure { device, step, .. } => (device, step.as_str()),
-        other => panic!("EchecEquipement attendue, obtenu {other:?}"),
+        other => panic!("EchecEquipement expected, got {other:?}"),
     }
 }
 
@@ -1235,7 +1235,7 @@ fn _device_failure(e: &TxnError) -> (&DeviceId, &str) {
 fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
+        Ok(report) => panic!("a failure was expected, got {report:?}"),
     }
 }
 
@@ -1243,14 +1243,14 @@ fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
 fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
-        Err(e) => panic!("un succès était attendu, reçu {e:?}"),
+        Err(e) => panic!("a success was expected, got {e:?}"),
     }
 }
 
 fn _version_of(report: &TransactionReport) -> CommitNumber {
     match &report.outcome {
         TransactionResult::WasApplied { version } => *version,
-        other => panic!("Appliquee attendue, obtenu {other:?}"),
+        other => panic!("Applied expected, got {other:?}"),
     }
 }
 
@@ -1275,7 +1275,7 @@ fn seconds(n: u64) -> Duration {
 
 /// Expected configuration of `name` after a launch by `launch`.
 fn new_config(bench: &Bench, name: &str) -> DataTree {
-    bench.tree(&config_of(&format!("nouvelle-{name}")))
+    bench.tree(&config_of(&format!("new-{name}")))
 }
 
 /// Launches `apply` with `--confirmed` on the devices `names` (one description per device).
@@ -1289,7 +1289,7 @@ async fn launch(
 ) -> Launch {
     let requested: Vec<(&str, NodeXml)> = names
         .iter()
-        .map(|n| (*n, config_of(&format!("nouvelle-{n}"))))
+        .map(|n| (*n, config_of(&format!("new-{n}"))))
         .collect();
     let txn = bench.transaction(&requested);
     let ctx = bench.ctx();
@@ -1304,7 +1304,7 @@ async fn launch(
             token: persist_id,
             until,
         },
-        other => panic!("EnAttente attendue, obtenu {other:?}"),
+        other => panic!("EnAttente expected, got {other:?}"),
     }
 }
 
@@ -1316,7 +1316,7 @@ fn options_conf(author: &str) -> OptionsConfirmation {
 fn state(bench: &Bench) -> Vec<nos_txn::confirmed::ConfirmationInProgress> {
     ok(
         confirmations_state(&bench.store, bench.now()),
-        "état des confirmations",
+        "confirmation state",
     )
 }
 
@@ -1324,7 +1324,7 @@ fn state(bench: &Bench) -> Vec<nos_txn::confirmed::ConfirmationInProgress> {
 fn error<T: std::fmt::Debug>(outcome: Result<T, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(v) => panic!("un échec était attendu, reçu {v:?}"),
+        Ok(v) => panic!("a failure was expected, got {v:?}"),
     }
 }
 
@@ -1354,7 +1354,7 @@ async fn wait_locks_released(bench: &'static Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench.other_locked_client(name).await,
-            "{name} : verrou jamais rendu"
+            "{name}: verrou jamais rendu"
         );
     }
 }
@@ -1389,16 +1389,16 @@ async fn confirmed_launch_default_timeout() {
         assert_eq!(
             text_of(sim, "commit-confirme", "confirm-timeout"),
             Some("600".to_owned()),
-            "{name} : délai"
+            "{name}: delay"
         );
         assert_eq!(
             text_of(sim, "commit-confirme", "persist"),
             Some(l.token.clone()),
-            "{name} : jeton"
+            "{name}: jeton"
         );
         assert!(
             bench.running(name) == new_config(bench, name),
-            "{name} : running montre la nouvelle config"
+            "{name}: running shows the new config"
         );
         // no confirmation commit: the device waits
         assert!(!ops_of(sim).iter().any(|o| o == "commit-confirmation"));
@@ -1424,12 +1424,12 @@ async fn confirmed_explicit_timeout_and_user_token() {
         bench,
         &["r1", "r2"],
         Some(seconds(90)),
-        Some("mon-jeton"),
+        Some("my-token"),
         "",
     )
     .await;
 
-    assert_eq!(l.token, "mon-jeton");
+    assert_eq!(l.token, "my-token");
     assert_eq!(l.until, Timestamp(DEPARTURE_MS + 90_000));
     for name in ["r1", "r2"] {
         let sim = bench.sim(name);
@@ -1439,12 +1439,12 @@ async fn confirmed_explicit_timeout_and_user_token() {
         );
         assert_eq!(
             text_of(sim, "commit-confirme", "persist"),
-            Some("mon-jeton".to_owned())
+            Some("my-token".to_owned())
         );
     }
     let waits = state(bench);
     assert_eq!(waits.len(), 1);
-    assert_eq!(waits[0].brand.token, "mon-jeton");
+    assert_eq!(waits[0].brand.token, "my-token");
 }
 
 // exigence: NSO-TXN-CONFIRME-02, BRIEF-PRUD-1
@@ -1459,7 +1459,7 @@ async fn confirmed_no_config_commit_before_confirmation() {
 
     // the store has only markers: one start per device, then the wait
     let commits = bench.commits();
-    assert_eq!(commits.len(), 3, "2 débuts et 1 attente : {commits:?}");
+    assert_eq!(commits.len(), 3, "2 starts and 1 wait : {commits:?}");
     assert!(bench.commits_config().is_empty());
     assert_eq!(bench.starts_of(l.id), ["r1", "r2"]);
     assert_eq!(wait_markers(bench).len(), 1);
@@ -1467,7 +1467,7 @@ async fn confirmed_no_config_commit_before_confirmation() {
         assert_eq!(
             bench.copy(name).version,
             versions[i],
-            "{name} : copie inchangée"
+            "{name}: copy unchanged"
         );
         assert!(bench.copy(name).tree == bench.departure());
     }
@@ -1492,14 +1492,14 @@ async fn confirmed_utc_deadline_recorded() {
             .0
             .message
             .contains(&format!("jusqu'à {expected},")),
-        "millisecondes UTC dans le marqueur : {}",
+        "UTC milliseconds in the marker : {}",
         markers[0].0.message
     );
     // the server's "wall" clock changes: the recorded deadline does not move
     bench.clock.advance(seconds(3600));
     let lu = ok(
         confirmations_state(&bench.store, Timestamp(DEPARTURE_MS + 7_200_000)),
-        "état",
+        "state",
     );
     assert_eq!(lu.len(), 1);
     assert_eq!(lu[0].brand.until, Timestamp(expected));
@@ -1519,14 +1519,11 @@ fn confirmed_marker_wait_format() {
         until: Timestamp(1_700_000_090_000),
         token: "nos-0000000000000007".to_owned(),
         devices: vec![eq("r1"), eq("r2")],
-        message: "deploy 7\nsuite sur une deuxième ligne".to_owned(),
+        message: "deploy 7\nnext on a second line".to_owned(),
     };
     let latest = "transaction 0000000000000007 : attente (jusqu'à 1700000090000, jeton nos-0000000000000007, équipements r1,r2)";
     let text = wait_message(&brand);
-    assert_eq!(
-        text,
-        format!("deploy 7\nsuite sur une deuxième ligne\n\n{latest}")
-    );
+    assert_eq!(text, format!("deploy 7\nnext on a second line\n\n{latest}"));
     assert_eq!(parse_wait_message(&text), Some(brand.clone()));
     // J1 unchanged: it does not recognize this marker
     assert!(parse_message(&text).is_none());
@@ -1541,7 +1538,7 @@ fn confirmed_marker_wait_format() {
     // other texts: never recognized, never a panic
     for other in [
         "",
-        "rien",
+        "nothing",
         "transaction 0000000000000001",
         "transaction 0000000000000001 : début (équipement r1, empreinte aa)",
         "transaction 0000000000000001 : échec (effet inchange)",
@@ -1583,7 +1580,7 @@ async fn confirmed_expires_without_confirmation() {
     for name in ["r1", "r2"] {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name} : retour automatique"
+            "{name}: retour automatique"
         );
     }
     let waits = state(bench);
@@ -1739,7 +1736,7 @@ async fn confirmed_device_does_not_return_alone() {
             issue("r2"),
             Some(IssueResumption::WasCancelled | IssueResumption::Restored)
         ),
-        "r2 doit être ramené par la reprise : {:?}",
+        "r2 must be brought back by the resumption : {:?}",
         issue("r2")
     );
     assert!(bench.unfinished().is_empty());
@@ -1767,11 +1764,11 @@ async fn confirmed_resumption_manual_change_refused() {
             .manual_changes
             .iter()
             .any(|(id, eq, _)| *id == l.id && eq.as_str() == "r1"),
-        "changement manuel signalé"
+        "manual change reported"
     );
     assert!(
         bench.running("r1") == bench.tree(&config_of("manuelle")),
-        "rien n'est écrasé sans --overwrite"
+        "nothing is overwritten without --overwrite"
     );
     assert_eq!(bench.unfinished_names(), ["r1"]);
     assert!(bench.running("r2") == bench.departure());
@@ -1807,7 +1804,7 @@ async fn confirmed_confirm_before_end() {
         "confirmer",
     );
     let TransactionResult::WasApplied { version } = report.outcome else {
-        panic!("Appliquee attendue : {:?}", report.outcome);
+        panic!("Applied expected: {:?}", report.outcome);
     };
     assert_eq!(report.id, l.id);
     assert_eq!(names_of(&report.devices), ["r1", "r2"]);
@@ -1824,7 +1821,7 @@ async fn confirmed_confirm_before_end() {
         );
         assert!(
             conf < rereading,
-            "{name} : relecture après la confirmation : {ops:?}"
+            "{name}: re-read after the confirmation : {ops:?}"
         );
         assert_eq!(
             text_of(bench.sim(name), "commit-confirmation", "persist-id"),
@@ -1851,7 +1848,7 @@ async fn confirmed_confirm_before_end() {
         assert!(bench.running(name) == new_config(bench, name), "{name}");
         assert!(
             bench.copy(name).tree == new_config(bench, name),
-            "{name} : copie"
+            "{name}: copie"
         );
     }
 }
@@ -1900,7 +1897,7 @@ async fn confirmed_invalid_token() {
     assert!(matches!(e, TxnError::InvalidToken { .. }), "{e:?}");
     assert!(
         !e.to_string().contains("faux-jeton"),
-        "le jeton n'est pas recopié"
+        "the token is not copied"
     );
     assert!(bench.no_message());
     assert_eq!(bench.commits().len(), prior);
@@ -2028,7 +2025,7 @@ async fn confirmed_device_restarts_during_wait() {
     bench.advance(seconds(100));
     let ctx = bench.ctx_new();
     let e = error(confirm(&ctx, Some(l.id), &options_conf("alice")).await);
-    assert!(e.to_string().contains("r2"), "l'erreur nomme r2 : {e}");
+    assert!(e.to_string().contains("r2"), "the error names r2 : {e}");
     // r1, possibly already confirmed, is brought back to the copy; no configuration commit
     assert_all_to_copy(bench, &["r1", "r2"]);
 }
@@ -2059,7 +2056,7 @@ async fn confirmed_explicit_cancel() {
         let sim = bench.sim(name);
         assert!(
             ops_of(sim).iter().any(|o| o == "cancel-commit:persist-id"),
-            "{name} : cancel-commit avec persist-id : {:?}",
+            "{name}: cancel-commit with persist-id : {:?}",
             ops_of(sim)
         );
         assert_eq!(
@@ -2181,7 +2178,7 @@ async fn confirmed_extend_new_timeout() {
     for name in ["r1", "r2"] {
         assert!(
             bench.running(name) == new_config(bench, name),
-            "{name} : avant la nouvelle échéance"
+            "{name}: before the new deadline"
         );
     }
     assert_eq!(state(bench)[0].state, ConfirmationState::Waiting);
@@ -2190,7 +2187,7 @@ async fn confirmed_extend_new_timeout() {
     for name in ["r1", "r2"] {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name} : après la nouvelle échéance"
+            "{name}: after the new deadline"
         );
     }
     assert_eq!(state(bench)[0].state, ConfirmationState::Expired);
@@ -2212,10 +2209,7 @@ async fn confirmed_rejects_device_without_confirmed_commit() {
         vec![Spec::new("r1", Kind::A), Spec::new("r2", Kind::B)],
     )
     .await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let mut options = bench.options();
     options.confirmed = Some(seconds(600));
@@ -2225,9 +2219,9 @@ async fn confirmed_rejects_device_without_confirmed_commit() {
             if names_of(devices) == ["r2"]),
         "{e:?}"
     );
-    assert_eq!(bench.openings(), 0, "aucune connexion");
+    assert_eq!(bench.openings(), 0, "no connection");
     assert!(bench.no_message());
-    assert!(bench.commits().is_empty(), "aucun marqueur");
+    assert!(bench.commits().is_empty(), "no marker");
 }
 
 // exigence: NSO-TXN-CONFIRME-04, RFC6241-8.4.1-MUST-2
@@ -2241,10 +2235,7 @@ async fn confirmed_rejects_device_in_1_0_only() {
         vec![Spec::new("r1", Kind::A), Spec::new("r2", Kind::V10)],
     )
     .await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let mut options = bench.options();
     options.confirmed = Some(seconds(600));
@@ -2278,10 +2269,7 @@ async fn confirmed_fallback_1_0_abandon_closes_session() {
     .await;
     // r2 connects only once r1 is ready (confirmed commit 1.0 done)
     bench.retain("r2", bench.condition_prepare("r1"));
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let options = bench.options();
     let plan = ok(txn.schedule(&ctx, &options), "plan");
@@ -2293,7 +2281,7 @@ async fn confirmed_fallback_1_0_abandon_closes_session() {
     assert_eq!(
         text_of(bench.sim("r1"), "commit-confirme", "persist"),
         None,
-        "1.0 : pas de persist"
+        "1.0: no persist"
     );
     // abandon = closing of the session; never cancel-commit toward a device without 1.1
     assert!(
@@ -2327,7 +2315,7 @@ async fn confirmed_two_waits_on_disjoint_devices() {
         confirm(&ctx, Some(t1.id), &options_conf("alice")).await,
         "confirmer t1",
     );
-    assert!(bench.sim("r2").log().is_empty(), "r2 n'a rien reçu");
+    assert!(bench.sim("r2").log().is_empty(), "r2 received nothing");
     let waits = state(bench);
     assert_eq!(waits.len(), 1);
     assert_eq!(waits[0].brand.id, t2.id);
@@ -2335,10 +2323,10 @@ async fn confirmed_two_waits_on_disjoint_devices() {
 
     // T2 expires alone
     bench.advance(seconds(260));
-    assert!(bench.running("r2") == bench.departure(), "r2 est revenu");
+    assert!(bench.running("r2") == bench.departure(), "r2 came back");
     assert!(
         bench.running("r1") == new_config(bench, "r1"),
-        "r1 est confirmé"
+        "r1 is confirmed"
     );
     assert_eq!(state(bench)[0].state, ConfirmationState::Expired);
     assert_eq!(bench.commits_config().len(), 1);
@@ -2365,11 +2353,11 @@ async fn confirmed_device_pending_refuses_another_transaction() {
             if device.as_str() == "r1" && *transaction == l.id),
         "{e:?}"
     );
-    assert_eq!(bench.openings(), 0, "aucune connexion");
+    assert_eq!(bench.openings(), 0, "no connection");
     assert!(bench.no_message());
 
     // a transaction on r3 passes without waiting
-    let on_r3 = bench.transaction(&[("r3", config_of("nouvelle-r3"))]);
+    let on_r3 = bench.transaction(&[("r3", config_of("new-r3"))]);
     let plan = ok(on_r3.schedule(&ctx, &options), "plan r3");
     let report = succeeded(on_r3.apply(&ctx, &plan, &options).await);
     assert!(matches!(
@@ -2407,7 +2395,7 @@ async fn confirmed_abrupt_stop_wait_continues() {
 
     let report = ok(
         confirm(&ctx, Some(l.id), &options_conf("alice")).await,
-        "confirmer après redémarrage",
+        "confirm after restart",
     );
     assert!(matches!(
         report.outcome,
@@ -2441,11 +2429,11 @@ async fn stop_during_confirmation(ids: Credentials) -> (&'static Bench, Launch) 
     {
         let future = confirm(&ctx, Some(l.id), &opts);
         tokio::select! {
-            r = future => panic!("confirmer ne devait pas finir : {r:?}"),
+            r = future => panic!("confirm should not have finished : {r:?}"),
             () = wait(&condition) => {}
         }
     }
-    assert!(condition(), "r2 a reçu sa confirmation");
+    assert!(condition(), "r2 received its confirmation");
     wait_locks_released(bench, &["r2"]).await;
     (bench, l)
 }
@@ -2476,7 +2464,7 @@ async fn confirmed_stop_during_confirmation_then_replay() {
     let ctx = bench.ctx_new();
     let report = ok(
         confirm(&ctx, Some(l.id), &options_conf("alice")).await,
-        "confirmer rejoué",
+        "confirm replayed",
     );
     assert!(matches!(
         report.outcome,
@@ -2487,7 +2475,7 @@ async fn confirmed_stop_during_confirmation_then_replay() {
         assert!(bench.running(name) == new_config(bench, name), "{name}");
         assert!(
             bench.copy(name).tree == new_config(bench, name),
-            "{name} : copie"
+            "{name}: copie"
         );
     }
     assert!(bench.unfinished().is_empty());
@@ -2549,10 +2537,7 @@ async fn confirmed_stop_during_launch_resumption() {
         ],
     )
     .await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx_new();
     let mut options = bench.options();
     options.confirmed = Some(seconds(600));
@@ -2561,7 +2546,7 @@ async fn confirmed_stop_during_launch_resumption() {
     {
         let future = txn.apply(&ctx, &plan, &options);
         tokio::select! {
-            r = future => panic!("le lancement ne devait pas finir : {r:?}"),
+            r = future => panic!("the launch should not have finished : {r:?}"),
             () = wait(&condition) => {}
         }
     }
@@ -2598,22 +2583,19 @@ async fn confirmed_marker_wait_written_before_first_confirmed_commit() {
         ],
     )
     .await;
-    let txn = bench.transaction(&[
-        ("r1", config_of("nouvelle-r1")),
-        ("r2", config_of("nouvelle-r2")),
-    ]);
+    let txn = bench.transaction(&[("r1", config_of("new-r1")), ("r2", config_of("new-r2"))]);
     let ctx = bench.ctx();
     let mut options = bench.options();
     options.confirmed = Some(seconds(600));
-    options.persist = Some("mon-jeton".to_owned());
+    options.persist = Some("my-token".to_owned());
     let plan = ok(txn.schedule(&ctx, &options), "plan");
     let _ = failure(txn.apply(&ctx, &plan, &options).await);
 
     let markers = wait_markers(bench);
-    assert_eq!(markers.len(), 1, "marqueur d'attente déjà écrit");
+    assert_eq!(markers.len(), 1, "wait marker already written");
     let (commit, brand) = &markers[0];
     assert_eq!(brand.id, txn.id());
-    assert_eq!(brand.token, "mon-jeton");
+    assert_eq!(brand.token, "my-token");
     assert_eq!(brand.until, Timestamp(DEPARTURE_MS + 600_000));
     assert_eq!(names_of(&brand.devices), ["r1", "r2"]);
     // the author is not in the text: it is the author of the commit
@@ -2654,10 +2636,7 @@ async fn confirmed_state_sorted_by_deadline() {
     assert_eq!(waits[0].state, ConfirmationState::Expired);
     assert_eq!(waits[1].state, ConfirmationState::Waiting);
     assert_eq!(waits[2].state, ConfirmationState::Waiting);
-    assert!(
-        bench.no_message(),
-        "lecture seule du journal, aucune connexion"
-    );
+    assert!(bench.no_message(), "read-only journal, no connection");
     assert_eq!(bench.openings(), 0);
     assert_eq!(bench.commits().len(), prior);
 }

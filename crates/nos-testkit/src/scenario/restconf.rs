@@ -54,7 +54,7 @@ impl ServerCertVerifier for FingerprintVerifier {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         let provider = rustls::crypto::CryptoProvider::get_default()
-            .ok_or_else(|| rustls::Error::General("fournisseur cryptographique absent".into()))?;
+            .ok_or_else(|| rustls::Error::General("cryptographic provider missing".into()))?;
         rustls::crypto::verify_tls12_signature(
             msg,
             cert,
@@ -69,7 +69,7 @@ impl ServerCertVerifier for FingerprintVerifier {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         let provider = rustls::crypto::CryptoProvider::get_default()
-            .ok_or_else(|| rustls::Error::General("fournisseur cryptographique absent".into()))?;
+            .ok_or_else(|| rustls::Error::General("cryptographic provider missing".into()))?;
         rustls::crypto::verify_tls13_signature(
             msg,
             cert,
@@ -138,16 +138,16 @@ fn connector(
         let file = engine.read_from_scenario(&path, step)?;
         let mut added_items = 0usize;
         for cert in CertificateDer::pem_slice_iter(file.as_bytes()) {
-            let cert = cert.map_err(|e| execution(step, format!("autorité TLS invalide : {e}")))?;
+            let cert = cert.map_err(|e| execution(step, format!("invalid TLS authority: {e}")))?;
             roots
                 .add(cert)
-                .map_err(|e| execution(step, format!("autorité TLS invalide : {e}")))?;
+                .map_err(|e| execution(step, format!("invalid TLS authority: {e}")))?;
             added_items += 1;
         }
         if added_items == 0 {
             return Err(execution(
                 step,
-                "le fichier d'autorité TLS ne contient aucun certificat",
+                "the TLS authority file contains no certificate",
             ));
         }
     }
@@ -155,7 +155,7 @@ fn connector(
         if target.authority.is_some() {
             return Err(execution(
                 step,
-                "autorité TLS et empreinte ne peuvent pas être combinées",
+                "TLS authority and fingerprint cannot be combined",
             ));
         }
         let pin = engine.resolve(pin, step)?;
@@ -185,7 +185,7 @@ pub(super) async fn request(
     if !request_without_injection(method, path, &headers) {
         return Err(execution(
             step,
-            "injection CR/LF interdite dans la requête HTTP",
+            "CR/LF injection forbidden in the HTTP request",
         ));
     }
     duplicate_special_headers(&mut headers);
@@ -204,7 +204,7 @@ pub(super) async fn request(
         None => Duration::from_secs(http_default_timeout()),
     };
     if tokio::time::Instant::now().checked_add(timeout).is_none() {
-        return Err(execution(step, "délai HTTP trop grand pour l'horloge"));
+        return Err(execution(step, "HTTP timeout too large for the clock"));
     }
     tokio::time::timeout(
         timeout,
@@ -214,7 +214,7 @@ pub(super) async fn request(
     .map_err(|_| {
         execution(
             step,
-            format!("délai de requête HTTP de {} s dépassé", timeout.as_secs()),
+            format!("HTTP request timeout of {} s exceeded", timeout.as_secs()),
         )
     })?
 }
@@ -261,13 +261,13 @@ async fn internal_request(
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|_| execution(step, "délai de connexion HTTPS dépassé"))?
+    .map_err(|_| execution(step, "HTTPS connection timeout exceeded"))?
     .map_err(|e| execution(step, format!("connexion TLS impossible : {e}")))?;
     add_automatic_headers(&mut headers, &host, port, &user, &password, body.len());
     if !request_without_injection(method, path, &headers) {
         return Err(execution(
             step,
-            "injection CR/LF interdite dans la requête HTTP",
+            "CR/LF injection forbidden in the HTTP request",
         ));
     }
     let mut request = format!("{method} {path} HTTP/1.1\r\n");
@@ -288,18 +288,18 @@ async fn internal_request(
     loop {
         let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut block))
             .await
-            .map_err(|_| execution(step, "délai de réponse HTTPS dépassé"))?
+            .map_err(|_| execution(step, "HTTPS response timeout exceeded"))?
             .map_err(|e| execution(step, format!("lecture HTTP impossible : {e}")))?;
         if n == 0 {
             break;
         }
         if raw.len().saturating_add(n) > MAX_RESPONSE {
-            return Err(execution(step, "réponse HTTP au-delà de 4 Mio"));
+            return Err(execution(step, "HTTP response beyond 4 MiB"));
         }
         raw.extend_from_slice(&block[..n]);
     }
     parse_response_method(&raw, method)
-        .ok_or_else(|| execution(step, "réponse HTTP/1.1 mal formée ou sans statut"))
+        .ok_or_else(|| execution(step, "malformed HTTP/1.1 response or without status"))
 }
 
 fn request_without_injection(method: &str, path: &str, headers: &[(String, String)]) -> bool {
@@ -471,7 +471,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
         body,
     } = &step.action
     else {
-        return Err(execution(step, "action RESTCONF incohérente"));
+        return Err(execution(step, "inconsistent RESTCONF action"));
     };
     let mut uri = engine.resolve(path, step)?;
     if !uri.starts_with('/') {
@@ -540,7 +540,7 @@ pub(super) async fn execute_parallel(
     branches: &[Branch],
 ) -> Result<(), Failure> {
     if repetitions == 0 || repetitions > 1000 || branches.is_empty() || branches.len() > 16 {
-        return Err(execution(step, "limites de l'étape parallele invalides"));
+        return Err(execution(step, "invalid limits of the parallel step"));
     }
     let engine_ref: &Engine<'_> = engine;
     for repetition in 1..=repetitions {
@@ -560,7 +560,7 @@ pub(super) async fn execute_parallel(
                 } = &branch_step.action
                 else {
                     return Err(waiting(format!(
-                        "branche {} : action parallèle non prise en charge",
+                        "branch {}: parallel action not supported",
                         index + 1
                     )));
                 };
@@ -631,7 +631,7 @@ fn prepare_branch_step(
 ) -> Step {
     Step {
         name: format!(
-            "{} branche {number_value} répétition {repetition}",
+            "{} branch {number_value} repetition {repetition}",
             step.name
         ),
         target: Some(branch.target.clone()),
@@ -648,7 +648,7 @@ fn prepare_branch_step(
 fn failure_branch(failure: Failure, branch: usize, repetition: u32) -> Failure {
     match failure {
         Failure::Waiting(reason) => waiting(format!(
-            "branche {branch}, repetition {repetition} (répétition) : {reason}"
+            "branch {branch}, repetition {repetition} (repetition): {reason}"
         )),
         fatal @ Failure::Fatal(_) => fatal,
     }
@@ -676,7 +676,7 @@ async fn join_all(jobs: Vec<Work<'_>>) -> Vec<Result<(), Failure>> {
     .await;
     results
         .into_iter()
-        .map(|r| r.unwrap_or_else(|| Err(waiting("branche parallèle non terminée"))))
+        .map(|r| r.unwrap_or_else(|| Err(waiting("parallel branch not finished"))))
         .collect()
 }
 
@@ -706,7 +706,7 @@ fn json_contains(observe: &serde_json::Value, expected: &serde_json::Value) -> b
 
 pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Result<(), Failure> {
     if !status_valid(step.expected.as_ref(), rep.status) {
-        return Err(waiting(format!("statut HTTP en échec : {}", rep.status)));
+        return Err(waiting(format!("HTTP status in failure: {}", rep.status)));
     }
     let Some(a) = &step.expected else {
         return Ok(());
@@ -731,7 +731,7 @@ pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Re
             .iter()
             .any(|(n, x)| n.eq_ignore_ascii_case(k) && x.contains(v))
         {
-            return Err(waiting(format!("en-tête HTTP {k} absent ou différent")));
+            return Err(waiting(format!("HTTP header {k} missing or different")));
         }
     }
     if step_method(step).is_some_and(|m| m.eq_ignore_ascii_case("HEAD")) || rep.status == 304 {
@@ -756,7 +756,7 @@ pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Re
         let observation: serde_json::Value =
             serde_json::from_slice(&rep.body).map_err(|_| waiting("corps HTTP non JSON"))?;
         if observation != exp {
-            return Err(waiting("corps JSON différent du file attendu"));
+            return Err(waiting("JSON body different from the expected content"));
         }
     }
     if let Some(source) = &a.equal_xml {
@@ -767,7 +767,7 @@ pub(super) fn verify(engine: &Engine<'_>, step: &Step, rep: &HttpResponse) -> Re
         let y = crate::sim_store::NodeXml::parse(&observed)
             .map_err(|e| waiting(format!("corps HTTP non XML : {e}")))?;
         if x.serialize() != y.serialize() {
-            return Err(waiting("corps XML différent de l'attendu"));
+            return Err(waiting("XML body different from the expected one"));
         }
     }
     Ok(())
@@ -907,9 +907,9 @@ mod tests {
             super::failure_branch(error, 2, 3),
             Failure::Fatal(_)
         ));
-        let waiting = super::failure_branch(Failure::Waiting("échec".into()), 2, 3);
+        let waiting = super::failure_branch(Failure::Waiting("failure".into()), 2, 3);
         assert!(
-            matches!(waiting, Failure::Waiting(ref reason) if reason.contains("branche 2, repetition 3"))
+            matches!(waiting, Failure::Waiting(ref reason) if reason.contains("branch 2, repetition 3"))
         );
     }
     // exigence: BRIEF-TEST-4
@@ -950,7 +950,7 @@ mod tests {
         let scenario = super::super::Scenario::parse(
             "version: 1\nname: test\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: a, wait: {seconds: 1}}]\n",
             std::path::Path::new("."),
-        ).expect("scénario de test valide");
+        ).expect("valid test scenario");
         let options = super::super::OptionsExecution {
             folder_captures: std::path::PathBuf::from("target/captures"),
             environment: std::collections::BTreeMap::from([("ID".into(), "node 7".into())]),
@@ -962,11 +962,11 @@ mod tests {
         params.insert("key".into(), "${ID}".into());
         assert_eq!(
             super::resolve_parameters(&params, &engine, step)
-                .unwrap_or_else(|_| panic!("paramètres résolus")),
+                .unwrap_or_else(|_| panic!("resolved parameters")),
             ["key=node%207"]
         );
         let json = super::resolve_json(&serde_json::json!({"${ID}":"${ID}"}), &engine, step)
-            .unwrap_or_else(|_| panic!("corps résolu"));
+            .unwrap_or_else(|_| panic!("resolved body"));
         assert_eq!(json, serde_json::json!({"node 7":"node 7"}));
     }
     // exigence: BRIEF-TEST-7
@@ -1059,7 +1059,7 @@ mod tests {
         let engine_scenario = super::super::Scenario::parse(
             "version: 1\nname: t\nrequirements: [BRIEF-TEST-4]\ntargets: {}\nsteps: [{name: wait, wait: {seconds: 1}}]\n",
             std::path::Path::new(".")
-        ).unwrap_or_else(|e| panic!("scénario de test valide: {e}"));
+        ).unwrap_or_else(|e| panic!("valid test scenario: {e}"));
         let options = super::super::OptionsExecution {
             folder_captures: std::path::PathBuf::from("target/captures"),
             environment: Default::default(),

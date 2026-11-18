@@ -91,7 +91,7 @@ mod tests {
     }
 
     fn not_expected() -> NorthError {
-        usage("appel non prévu par ces tests")
+        usage("call not expected by these tests")
     }
 
     /// Unique temporary folder, removed on exit.
@@ -231,7 +231,7 @@ mod tests {
             let mut g = self
                 .base
                 .lock()
-                .map_err(|_| usage("verrou de la base empoisonné"))?;
+                .map_err(|_| usage("database lock poisoned"))?;
             f(&mut g)
         }
 
@@ -542,14 +542,14 @@ mod tests {
         ];
         for args in bad {
             let r = parse_arguments_users(&a(&args));
-            assert!(message_usage(r).is_some(), "{args:?} doit donner Usage");
+            assert!(message_usage(r).is_some(), "{args:?} must give Usage");
         }
         // A password as argument: unknown option, named, without its value.
         let value = format!("zq{}", random_hex(10));
         let r = parse_arguments_users(&a(&["user", "add", "alice", "--password", &value]));
         let m = message_usage(r).unwrap_or_default();
         assert!(m.contains("--password"), "message : {m}");
-        assert!(!m.contains(&value), "valeur recopiée : {m}");
+        assert!(!m.contains(&value), "value copied: {m}");
     }
 
     // ------------------------------------------------------------------ K-01 to K-04
@@ -560,10 +560,10 @@ mod tests {
         let folder = Folder::new();
         let engine = TestEngine::new();
         // Via standard input: first line, without the line ending; the rest is ignored.
-        let m1 = password("un");
+        let m1 = password("one");
         let (code, output, errors) = launch(
             &["user", "add", "alice", "--password-stdin"],
-            &format!("{m1}\nligne ignorée\n"),
+            &format!("{m1}\nignored line\n"),
             &engine,
         )
         .await;
@@ -573,7 +573,7 @@ mod tests {
         assert_eq!(engine.names(), vec!["alice".to_owned()]);
         assert!(
             engine.verified("alice", &m1),
-            "mot de passe reçu par le moteur"
+            "password received by the engine"
         );
         assert!(!engine.verified("alice", &format!("{m1}\n")));
         // Without a final line ending: accepted likewise; global options before the command.
@@ -625,11 +625,11 @@ mod tests {
             .unwrap();
         let (code, output, errors) = launch(&["user", "list"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
-        assert_eq!(output, "alice\nbob\ncarol\n", "un nom par ligne, trié");
+        assert_eq!(output, "alice\nbob\ncarol\n", "one name per line, sorted");
         assert_eq!(errors, "");
         // Neither password fingerprint, nor key, nor key fingerprint.
         for forbidden in ["$argon2", "SHA256:", "ssh-ed25519", m.as_str()] {
-            assert!(!output.contains(forbidden), "{forbidden} dans la liste");
+            assert!(!output.contains(forbidden), "{forbidden} in the list");
         }
         let (_, avec_globales, _) = launch(&["--data", "d", "user", "list"], "", &engine).await;
         assert_eq!(avec_globales, output);
@@ -718,7 +718,7 @@ mod tests {
             assert_eq!(output, "");
             assert!(errors.starts_with("error: "), "{errors}");
             assert!(errors.contains("--password"), "{errors}");
-            assert!(!errors.contains(&value), "valeur recopiée : {errors}");
+            assert!(!errors.contains(&value), "value copied: {errors}");
         }
         assert!(engine.names().is_empty());
         // No password source, or two: Usage, nothing is created.
@@ -770,10 +770,10 @@ mod tests {
                 &engine,
             )
             .await;
-            assert_ne!(code, ExitCode::Success, "fichier 0644 accepté");
+            assert_ne!(code, ExitCode::Success, "file 0644 accepted");
             assert_eq!(output, "");
             assert!(!errors.contains(&value), "{errors}");
-            assert!(engine.names().is_empty(), "utilisateur créé malgré 0644");
+            assert!(engine.names().is_empty(), "user created despite 0644");
         }
     }
 
@@ -806,7 +806,7 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::Usage);
-        assert!(!errors.contains(&"y".repeat(50)), "mot de passe recopié");
+        assert!(!errors.contains(&"y".repeat(50)), "password copied");
         // Duplicate: 9.
         let (code, _, _) = launch(
             &["user", "add", "alice", "--password-stdin"],
@@ -904,7 +904,7 @@ mod tests {
         for line in seven {
             assert!(
                 after_title.lines().any(|l| l.trim() == line),
-                "ligne manquante : {line}"
+                "missing line: {line}"
             );
         }
         // `--help` and `-h` return the same help; the J1 commands remain there.
@@ -940,18 +940,15 @@ mod tests {
             );
             // No colour nor escape sequence; never the password nor a fingerprint.
             for text in [&output, &errors] {
-                assert!(
-                    !text.contains('\u{1b}'),
-                    "{args:?} : séquence d'échappement"
-                );
-                assert!(!text.contains(&m), "{args:?} : mot de passe affiché");
-                assert!(!text.contains("$argon2"), "{args:?} : empreinte affichée");
+                assert!(!text.contains('\u{1b}'), "{args:?}: escape sequence");
+                assert!(!text.contains(&m), "{args:?}: password displayed");
+                assert!(!text.contains("$argon2"), "{args:?}: fingerprint displayed");
             }
             if code == ExitCode::Success {
-                assert_eq!(errors, "", "{args:?} : succès avec une erreur");
+                assert_eq!(errors, "", "{args:?}: success with an error");
                 assert!(output.ends_with('\n') || output.is_empty(), "{args:?}");
             } else {
-                assert_eq!(output, "", "{args:?} : erreur avec un résultat");
+                assert_eq!(output, "", "{args:?}: error with a result");
                 assert!(errors.starts_with("error: "), "{args:?} : {errors}");
                 assert!(errors.ends_with('\n'), "{args:?} : {errors}");
             }
@@ -984,7 +981,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
         assert_eq!(errors, "");
-        assert!(!output.contains(&cle_a), "la clé est affichée en entier");
+        assert!(!output.contains(&cle_a), "the key is displayed in full");
         assert_eq!(engine.keys("alice"), vec![fingerprint_key(POINT_A)]);
         let file_b = folder.write("b.pub", &format!("{cle_b}\n"), 0o644);
         let (code, _, _) = launch(
@@ -1043,7 +1040,7 @@ mod tests {
         assert!(errors.starts_with("error: "), "{errors}");
         // Malformed key: Usage (code 2), the file content is never displayed.
         let marker = format!("MARQUEUR-{}", random_hex(10));
-        let bad = folder.write("mauvais.pub", &format!("{marker} pas une clé\n"), 0o644);
+        let bad = folder.write("mauvais.pub", &format!("{marker} not a key\n"), 0o644);
         let (code, output, errors) = launch(
             &["user", "add-key", "alice", "--file", &text(&bad)],
             "",
@@ -1052,7 +1049,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::Usage, "{errors}");
         assert_eq!(output, "");
-        assert!(!errors.contains(&marker), "contenu affiché : {errors}");
+        assert!(!errors.contains(&marker), "content displayed: {errors}");
         assert_eq!(engine.keys("alice"), vec![fingerprint_key(POINT_B)]);
     }
 

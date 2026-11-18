@@ -46,7 +46,7 @@ impl std::fmt::Debug for NodeCertificates {
             .field("autorite_octets", &self.authority.len())
             .field("certificat_octets", &self.certificate.len())
             .field("cle_octets", &self.key.len())
-            .field("cle", &"[masquée]")
+            .field("cle", &"[masked]")
             .finish()
     }
 }
@@ -58,13 +58,13 @@ impl NodeCertificates {
         certificate: &[u8],
         key: &[u8],
     ) -> Result<Self, StorageError> {
-        let authority = verify_pem(authority, "CERTIFICATE", "autorité")?;
-        let certificate = verify_pem(certificate, "CERTIFICATE", "certificat du nœud")?;
+        let authority = verify_pem(authority, "CERTIFICATE", "authority")?;
+        let certificate = verify_pem(certificate, "CERTIFICATE", "node certificate")?;
         let key_is_valid = contains_marker(key, concat!("-----BEGIN ", "PRIVATE KEY-----"))
             || contains_marker(key, concat!("-----BEGIN ", "RSA PRIVATE KEY-----"))
             || contains_marker(key, concat!("-----BEGIN ", "EC PRIVATE KEY-----"));
         if !key_is_valid || !contains_marker(key, "-----END ") {
-            return Err(pem_error("clé privée", "bloc PEM absent ou incomplet"));
+            return Err(pem_error("private key", "PEM block missing or incomplete"));
         }
         Ok(Self {
             authority,
@@ -91,14 +91,14 @@ fn verify_pem(data: &[u8], type_pem: &str, field: &str) -> Result<Vec<u8>, Stora
     let start = format!("-----BEGIN {type_pem}-----");
     let end = format!("-----END {type_pem}-----");
     if data.is_empty() || !contains_marker(data, &start) || !contains_marker(data, &end) {
-        return Err(pem_error(field, "bloc PEM absent ou incomplet"));
+        return Err(pem_error(field, "PEM block missing or incomplete"));
     }
     Ok(data.to_vec())
 }
 
 fn pem_error(field: &str, reason: &str) -> StorageError {
     StorageError::Engine {
-        message: format!("{field} PEM invalide : {reason}"),
+        message: format!("{field} invalid PEM: {reason}"),
     }
 }
 
@@ -135,14 +135,14 @@ impl proto::transport_raft_server::TransportRaft for ServiceRaft {
         let request = request.into_inner();
         if request.cluster_name != self.cluster_name || request.node_id == self.node_id {
             return Err(Status::permission_denied(
-                "identité de grappe ou de pair refusée",
+                "cluster or peer identity refused",
             ));
         }
         let version = negotiate_protocol(
             PROTOCOL_MAX,
             u16::try_from(request.version_max).unwrap_or(u16::MAX),
         )
-        .map_err(|_| Status::failed_precondition("aucune version de protocole commune"))?;
+        .map_err(|_| Status::failed_precondition("no common protocol version"))?;
         Ok(Response::new(proto::BonjourResponse {
             cluster_name: self.cluster_name.clone(),
             node_id: self.node_id,
@@ -185,7 +185,7 @@ impl RaftServer {
         let address = address
             .parse::<SocketAddr>()
             .map_err(|error| StorageError::Engine {
-                message: format!("adresse du transport Raft invalide : {error}"),
+                message: format!("invalid Raft transport address: {error}"),
             })?;
         let service = ServiceRaft {
             cluster_name,
@@ -222,10 +222,10 @@ impl RaftServer {
         match self.task.await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(StorageError::Engine {
-                message: format!("arrêt du serveur Raft impossible : {error}"),
+                message: format!("Raft server shutdown failed: {error}"),
             }),
             Err(_) => Err(StorageError::Engine {
-                message: "la tâche du serveur Raft s'est arrêtée anormalement".to_owned(),
+                message: "the Raft server task stopped abnormally".to_owned(),
             }),
         }
     }

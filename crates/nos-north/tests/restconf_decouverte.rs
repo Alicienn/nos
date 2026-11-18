@@ -47,7 +47,7 @@ module ex-ops {
   namespace "urn:nos:test:ex-ops";
   prefix ex;
   revision 2026-01-10;
-  rpc reset { description "Sans entrée ni sortie."; }
+  rpc reset { description "No input or output."; }
   container top {
     list item {
       key "nom";
@@ -103,9 +103,9 @@ module ex-extra {
         for t in texts {
             c = c
                 .add_module_text(t, FormatSource::Yang)
-                .expect("module YANG du banc valide");
+                .expect("valid bench YANG module");
         }
-        Arc::new(c.compile().expect("contexte YANG du banc"))
+        Arc::new(c.compile().expect("bench YANG context"))
     }
 
     fn schema_base() -> Arc<YangContext> {
@@ -124,7 +124,7 @@ module ex-extra {
 
     fn not_expected<T: Send + 'static>() -> FutureCore<'static, T> {
         ready(Err(NorthError::Usage {
-            message: "appel non prévu par ces tests".to_owned(),
+            message: "call not expected by these tests".to_owned(),
         }))
     }
 
@@ -284,7 +284,7 @@ module ex-extra {
 
     fn denial() -> NorthError {
         NorthError::Authentication {
-            reason: "non utilisé".to_owned(),
+            reason: "not used".to_owned(),
         }
     }
 
@@ -413,7 +413,7 @@ module ex-extra {
             .get("module")
             .and_then(Value::as_array)
             .cloned()
-            .expect("liste module");
+            .expect("module list");
         (ms, modules)
     }
 
@@ -531,7 +531,7 @@ module ex-extra {
         ] {
             assert!(
                 all_of_them.iter().any(|c| c == expected_value),
-                "capacité {expected_value} absente : {all_of_them:?}"
+                "capability {expected_value} missing: {all_of_them:?}"
             );
         }
         // No J7 capability before J7.
@@ -558,12 +558,12 @@ module ex-extra {
             ms.get("module-set-id")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty()),
-            "module-set-id présent : {ms}"
+            "module-set-id present: {ms}"
         );
         let expected_all = b.core.schema().modules();
         assert!(
             expected_all.len() >= 3,
-            "le banc charge au moins trois modules"
+            "the bench loads at least three modules"
         );
         for m in &expected_all {
             let revision = m.revision.clone().unwrap_or_default();
@@ -577,7 +577,7 @@ module ex-extra {
             assert_eq!(
                 entries.len(),
                 1,
-                "une entrée par module et révision : {} {revision}",
+                "one entry per module and revision: {} {revision}",
                 m.name
             );
             let e = entries[0];
@@ -607,7 +607,7 @@ module ex-extra {
             .filter_map(|e| e.get("name").and_then(Value::as_str))
             .collect();
         for name in ["ex-ops", "ex-ops-deviation", "acme-eq"] {
-            assert!(names.contains(name), "{name} absent : {names:?}");
+            assert!(names.contains(name), "{name} missing: {names:?}");
         }
     }
 
@@ -626,7 +626,7 @@ module ex-extra {
         let schema_name = schemas[0]
             .get("name")
             .and_then(Value::as_str)
-            .expect("nom du schema");
+            .expect("schema name");
         let datastores = yl
             .get("datastore")
             .and_then(Value::as_array)
@@ -638,14 +638,14 @@ module ex-extra {
         assert_eq!(
             names,
             BTreeSet::from(["ietf-datastores:candidate", "ietf-datastores:running"]),
-            "une entrée par datastore pris en charge (pas de startup)"
+            "one entry per supported datastore (no startup)"
         );
         assert_eq!(datastores.len(), 2);
         assert!(
             datastores
                 .iter()
                 .all(|d| d.get("schema").and_then(Value::as_str) == Some(schema_name)),
-            "chaque datastore désigne le schema : {datastores:?}"
+            "each datastore designates the schema: {datastores:?}"
         );
     }
 
@@ -654,18 +654,18 @@ module ex-extra {
     async fn discovery_deviation_present() {
         let b = bench();
         let (_, modules) = modules_state(&b).await;
-        let dev = named_entry(&modules, "ex-ops-deviation").expect("module de déviation listé");
+        let dev = named_entry(&modules, "ex-ops-deviation").expect("deviation module listed");
         assert_eq!(
             dev.get("revision").and_then(Value::as_str),
             Some("2026-02-01")
         );
 
         // The deviated module designates its deviation, with name and revision.
-        let target = named_entry(&modules, "ex-ops").expect("module dévié listé");
+        let target = named_entry(&modules, "ex-ops").expect("deviated module listed");
         let deviations = target
             .get("deviation")
             .and_then(Value::as_array)
-            .expect("liste deviation");
+            .expect("deviation list");
         assert!(
             deviations.iter().any(|d| {
                 d.get("name").and_then(Value::as_str) == Some("ex-ops-deviation")
@@ -702,7 +702,7 @@ module ex-extra {
                 deviations
                     .iter()
                     .all(|d| d.get("name").and_then(Value::as_str) != Some(name)),
-                "le module {name} ne se dévie pas lui-même : {deviations:?}"
+                "module {name} does not deviate itself: {deviations:?}"
             );
         }
         let yl = yang_library(&b).await;
@@ -737,18 +737,14 @@ module ex-extra {
         };
         let first = id(&yang_library(&b).await);
         assert!(!first.is_empty());
-        assert_eq!(
-            first,
-            id(&yang_library(&b).await),
-            "sans changement : identique"
-        );
+        assert_eq!(first, id(&yang_library(&b).await), "no change: identical");
 
         // A schema recompiled with the same modules: same content, same identifier.
         b.core.replace_schema(schema_base());
         assert_eq!(
             first,
             id(&yang_library(&b).await),
-            "mêmes modules : identique"
+            "same modules: identical"
         );
 
         // One more module: the identifier changes.
@@ -759,11 +755,11 @@ module ex-extra {
             YANG_EXTRA,
         ]));
         let after = id(&yang_library(&b).await);
-        assert_ne!(first, after, "un module ajouté change content-id");
+        assert_ne!(first, after, "an added module changes content-id");
         assert_eq!(
             after,
             id(&yang_library(&b).await),
-            "stable après le changement"
+            "stable after the change"
         );
     }
 
@@ -779,7 +775,7 @@ module ex-extra {
         };
         let (ms1, _) = modules_state(&b).await;
         let (ms2, _) = modules_state(&b).await;
-        assert_eq!(id(&ms1), id(&ms2), "sans changement : identique");
+        assert_eq!(id(&ms1), id(&ms2), "no change: identical");
 
         b.core.replace_schema(compile(&[
             YANG_OPS,
@@ -788,10 +784,10 @@ module ex-extra {
             YANG_EXTRA,
         ]));
         let (ms3, modules) = modules_state(&b).await;
-        assert_ne!(id(&ms1), id(&ms3), "l'ensemble des modules a changé");
+        assert_ne!(id(&ms1), id(&ms3), "the set of modules changed");
         assert!(
             named_entry(&modules, "ex-extra").is_some(),
-            "le nouveau module est listé"
+            "the new module is listed"
         );
     }
 
@@ -818,7 +814,7 @@ module ex-extra {
         let (_, modules) = modules_state(&b).await;
 
         // Project module: the leaf `schema` is present and its URL renders the YANG text.
-        let ops = named_entry(&modules, "ex-ops").expect("ex-ops listé");
+        let ops = named_entry(&modules, "ex-ops").expect("ex-ops listed");
         let url = ops
             .get("schema")
             .and_then(Value::as_str)
@@ -830,13 +826,17 @@ module ex-extra {
             "{:?}",
             in_header(&rep, "Content-Type")
         );
-        assert_eq!(text(&rep), "module ex-ops { }\n", "texte rendu par le cœur");
+        assert_eq!(
+            text(&rep),
+            "module ex-ops { }\n",
+            "rendered text from the core"
+        );
 
         // Vendor module: no leaf `schema`, text never served.
-        let vendor = named_entry(&modules, "acme-eq").expect("acme-eq listé");
+        let vendor = named_entry(&modules, "acme-eq").expect("acme-eq listed");
         assert!(
             vendor.get("schema").is_none(),
-            "pas de schema pour un module constructeur : {vendor}"
+            "no schema for a vendor module: {vendor}"
         );
         let rep_ms = read(&b, &format!("{BASE}modules-state")).await;
         assert!(!text(&rep_ms).contains(VENDOR_BRAND));
@@ -864,11 +864,11 @@ module ex-extra {
         keys(&json(&rep), &mut names);
         assert!(
             names.iter().any(|n| n == "ietf-yang-library:yang-library"),
-            "la YANG library figure dans les données : {names:?}"
+            "the YANG library appears in the data: {names:?}"
         );
         assert!(
             names.iter().any(|n| n == "ietf-yang-library:modules-state"),
-            "modules-state aussi (RFC 8040 §10) : {names:?}"
+            "modules-state too (RFC 8040 §10): {names:?}"
         );
     }
 }

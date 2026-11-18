@@ -139,7 +139,7 @@ fn pgfam_constructeur_inconnu_reste_a_completer_et_passe_avant_openconfig() {
 fn pgfam_constructeur_indeductible_garde_la_marque_inconnue_avec_avertissement() {
     let (proposal, profile, _) = propose(&[("urn:opaque:conf", "ex-conf")]);
     assert_eq!(profile.brand, "inconnue");
-    assert!(proposal.warnings.iter().any(|w| w.contains("marque")));
+    assert!(proposal.warnings.iter().any(|w| w.contains("brand")));
 }
 
 #[test]

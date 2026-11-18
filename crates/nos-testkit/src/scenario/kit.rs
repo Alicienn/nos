@@ -28,7 +28,7 @@ pub(super) async fn execute(
     let mut selection = Vec::new();
     for code in checks {
         selection
-            .push(KitControl::from_code(code).ok_or_else(|| format!("contrôle inconnu : {code}"))?);
+            .push(KitControl::from_code(code).ok_or_else(|| format!("unknown control: {code}"))?);
     }
     options.checks = Some(selection);
     let report = conformance::audit(
@@ -61,7 +61,7 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    // exigence: BRIEF-PROD-4
+    // requirement: BRIEF-PROD-4
     #[test]
     fn known_codes_kit() {
         assert!(KitControl::from_code("KIT-01").is_some());

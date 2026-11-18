@@ -134,7 +134,7 @@ impl std::fmt::Debug for DeviceResult {
             Self::InPhase => f.write_str("EnPhase"),
             Self::Drift => f.write_str("Ecart"),
             Self::Synced => f.write_str("Synchronise"),
-            Self::Custom(_) => f.write_str("Personnalise([détails expurgés])"),
+            Self::Custom(_) => f.write_str("Personnalise([details redacted])"),
         }
     }
 }
@@ -155,7 +155,7 @@ impl std::fmt::Debug for TaskOutput {
             .field("resultat", &self.outcome)
             .field(
                 "difference",
-                &self.difference.as_ref().map(|_| "[expurgée]"),
+                &self.difference.as_ref().map(|_| "[redacted]"),
             )
             .finish()
     }
@@ -225,7 +225,7 @@ impl std::fmt::Debug for DeviceReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RapportEquipement")
             .field("equipement", &self.device)
-            .field("resultat", &self.outcome.as_ref().map(|_| "[résultat]"))
+            .field("resultat", &self.outcome.as_ref().map(|_| "[result]"))
             .field("duree", &self.duration)
             .field("duree_propre_outil", &self.own_tool_duration)
             .field("duree_attente_equipement", &self.device_wait_duration)
@@ -295,7 +295,7 @@ fn select(
         DeviceSelection::Prefix(path_prefix) => {
             if path_prefix.chars().count() > 64 {
                 return Err(FleetError::InvalidSelection {
-                    reason: "préfixe supérieur à 64 caractères".to_owned(),
+                    reason: "prefix longer than 64 characters".to_owned(),
                 });
             }
             if path_prefix.is_empty() {
@@ -311,7 +311,7 @@ fn select(
         DeviceSelection::List(ids) => {
             if ids.len() > FLEET_DEVICES_MAX {
                 return Err(FleetError::InvalidSelection {
-                    reason: "liste supérieure à la limite".to_owned(),
+                    reason: "list above the limit".to_owned(),
                 });
             }
             let mut seen_items = HashSet::with_capacity(ids.len());
@@ -319,14 +319,14 @@ fn select(
             for id in ids {
                 if !seen_items.insert(id) {
                     return Err(FleetError::InvalidSelection {
-                        reason: "identifiant en double".to_owned(),
+                        reason: "duplicate identifier".to_owned(),
                     });
                 }
                 match inventory.binary_search_by(|e| e.id.cmp(id)) {
                     Ok(pos) => outcome.push(inventory[pos].clone()),
                     Err(_) => {
                         return Err(FleetError::InvalidSelection {
-                            reason: format!("équipement {id} inconnu"),
+                            reason: format!("device {id} unknown"),
                         });
                     }
                 }
@@ -344,7 +344,7 @@ fn select(
     };
     if outcome.len() > FLEET_DEVICES_MAX {
         return Err(FleetError::InvalidSelection {
-            reason: "sélection supérieure à la limite".to_owned(),
+            reason: "selection above the limit".to_owned(),
         });
     }
     Ok(outcome)
@@ -1779,7 +1779,7 @@ mod tests {
     }
 
     fn create_store_with_devices(n: usize, host_prefix: &str) -> Arc<Store> {
-        let store = Arc::new(Store::in_memory().expect("magasin en mémoire"));
+        let store = Arc::new(Store::in_memory().expect("in-memory store"));
         let mut tx = store.writing().expect("transaction");
         for i in 1..=n {
             let name = format!("eq{i:04}");
@@ -1794,12 +1794,12 @@ mod tests {
                 },
                 "empreinte",
             )
-            .expect("équipement valide");
+            .expect("valid device");
             tx.add(DeviceChange::Record {
                 device: eq.id.clone(),
                 record: Some(encode_record(&eq)),
             })
-            .expect("ajout fiche");
+            .expect("record addition");
         }
         tx.validate("test".to_owned(), "init".to_owned(), Timestamp(1))
             .expect("validation");
@@ -1835,7 +1835,7 @@ mod tests {
 
     #[test]
     fn aggregation_detects_duration_overflow() {
-        let id = DeviceId::new("r1").expect("id valide");
+        let id = DeviceId::new("r1").expect("valid id");
         let mut stats = AggregationStats::new();
         stats.add(&DeviceReport {
             device: id.clone(),
@@ -1859,7 +1859,7 @@ mod tests {
 
     #[test]
     fn selection_by_prefix_list_state_and_limits() {
-        let id = DeviceId::new("r1").expect("id valide");
+        let id = DeviceId::new("r1").expect("valid id");
         let devices = vec![IndexEntry {
             id: id.clone(),
             estimated_bytes: 0,
@@ -1932,7 +1932,7 @@ mod tests {
         });
         let report = stats
             .terminate(Timestamp(1), Duration::from_millis(4), 8)
-            .expect("rapport");
+            .expect("report");
         assert_eq!(report.out_of_phase, 1);
         assert_eq!(report.failures, 1);
         assert_eq!(report.first_failures.len(), 1);
@@ -1962,12 +1962,12 @@ mod tests {
             own_tool_duration: Duration::ZERO,
             device_wait_duration: Duration::ZERO,
         };
-        assert!(format!("{report:?}").contains("[résultat]"));
+        assert!(format!("{report:?}").contains("[result]"));
     }
 
     #[tokio::test]
     async fn fleet_empty_loads_and_terminates_without_session() {
-        let store = Arc::new(Store::in_memory().expect("magasin"));
+        let store = Arc::new(Store::in_memory().expect("store"));
         let inventory = Arc::new(Inventory::on(&store));
         let fleet = Fleet::new_value(
             Arc::new(UnusedConnector),
@@ -1980,8 +1980,8 @@ mod tests {
         let tracked = fleet
             .schedule(Task::VerifyDrifts, DeviceSelection::List(Vec::new()), None)
             .await
-            .expect("suivi");
-        let report = tracked.wait().await.expect("rapport");
+            .expect("tracking");
+        let report = tracked.wait().await.expect("report");
         assert_eq!(report.total, 0);
         assert_eq!(fleet.state().count, 0);
     }
@@ -1999,15 +1999,15 @@ mod tests {
             "empreinte",
         )
         .expect("eq");
-        let store = Arc::new(Store::in_memory().expect("magasin"));
+        let store = Arc::new(Store::in_memory().expect("store"));
         let mut tx = store.writing().expect("tx");
         tx.add(DeviceChange::Record {
             device: device.id.clone(),
             record: Some(encode_record(&device)),
         })
-        .expect("ajout");
+        .expect("add");
         tx.validate("test".to_owned(), "init".to_owned(), Timestamp(1))
-            .expect("valider");
+            .expect("validate");
 
         let dependency_list = ExecutionDependencies {
             connector: Arc::new(UnusedConnector),
@@ -2036,7 +2036,7 @@ mod tests {
 
     #[tokio::test]
     async fn overhead_rate_distinguishes_network_wait_and_tool_calculation() {
-        let store = create_store_with_devices(2, "taux");
+        let store = create_store_with_devices(2, "rate");
         let inventory = Arc::new(Inventory::on(&store));
 
         let network_connection = Arc::new(TestDoubleConnectorTest::new(
@@ -2058,10 +2058,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier")
+            .expect("schedule")
             .wait()
             .await
-            .expect("rapport");
+            .expect("report");
         assert!(r_network.tool_overhead_rate < 0.25);
 
         let conn_cpu = Arc::new(TestDoubleConnectorTest::new(Vec::new(), Duration::ZERO));
@@ -2084,10 +2084,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier")
+            .expect("schedule")
             .wait()
             .await
-            .expect("rapport");
+            .expect("report");
         assert!(r_cpu.tool_overhead_rate > 0.50);
         assert_eq!(r_cpu.in_phase, 2);
     }
@@ -2120,7 +2120,7 @@ mod tests {
                 None,
             )
             .await
-            .expect("lot 1");
+            .expect("batch 1");
         let t2 = fleet
             .schedule(
                 Task::CustomValue(Arc::new(NetworkReadTask)),
@@ -2132,13 +2132,13 @@ mod tests {
                 None,
             )
             .await
-            .expect("lot 2");
+            .expect("batch 2");
 
         let (r1, r2) = tokio::join!(t1.wait(), t2.wait());
         assert!(r1.is_ok() && r2.is_ok());
         assert!(connector.max_active.load(Ordering::SeqCst) <= 2);
 
-        let order = connector.log_order.lock().expect("journal");
+        let order = connector.log_order.lock().expect("log");
         assert_eq!(order.len(), 12);
         let last_batch1 = order
             .iter()
@@ -2149,7 +2149,7 @@ mod tests {
                     .unwrap_or(0);
                 n <= 9
             })
-            .expect("lot1");
+            .expect("batch1");
         let first_batch2 = order
             .iter()
             .position(|h| {
@@ -2159,7 +2159,7 @@ mod tests {
                     .unwrap_or(0);
                 n >= 10
             })
-            .expect("lot2");
+            .expect("batch2");
         assert!(last_batch1 < first_batch2);
         assert_eq!(fleet.state().tasks_in_progress, 0);
         assert_eq!(fleet.state().open_connections, 0);
@@ -2190,10 +2190,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier 1")
+            .expect("schedule 1")
             .wait()
             .await
-            .expect("rapport 1");
+            .expect("report 1");
         assert_eq!(r1.in_phase, 2);
 
         fleet.define_budget(ResourceBudget {
@@ -2207,16 +2207,16 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier 2")
+            .expect("schedule 2")
             .wait()
             .await
-            .expect("rapport 2");
+            .expect("report 2");
         assert_eq!(r2.failures, 2);
     }
 
     #[tokio::test]
     async fn session_close_error_is_reported_as_failure() {
-        let store = create_store_with_devices(1, "ferm");
+        let store = create_store_with_devices(1, "clos");
         let inventory = Arc::new(Inventory::on(&store));
         let mut connector = TestDoubleConnectorTest::new(Vec::new(), Duration::ZERO);
         connector.close_error = true;
@@ -2239,10 +2239,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier")
+            .expect("schedule")
             .wait()
             .await
-            .expect("rapport");
+            .expect("report");
         assert_eq!(report.failures, 1);
         assert_eq!(report.in_phase, 0);
     }
@@ -2294,7 +2294,7 @@ mod tests {
             _target: &SshTarget,
             _observer: Option<Arc<dyn ExchangeObserver>>,
         ) -> Result<Self::Session, ConnectionError> {
-            let bytes = self.load.lock().expect("charge").clone();
+            let bytes = self.load.lock().expect("load").clone();
             Ok(TestDoubleSession {
                 capabilities: Capabilities::default(),
                 load: bytes,
@@ -2364,7 +2364,7 @@ mod tests {
             .expect("sync")
             .wait()
             .await
-            .expect("rapport sync");
+            .expect("report sync");
         assert_eq!(r_sync.synchronized, 1);
         assert_eq!(r_sync.failures, 0);
 
@@ -2375,14 +2375,14 @@ mod tests {
                 None,
             )
             .await
-            .expect("verif 1")
+            .expect("verify 1")
             .wait()
             .await
-            .expect("rapport verif 1");
+            .expect("report verify 1");
         assert_eq!(r_ok.total, 1);
         assert_eq!(r_ok.in_phase, 1);
 
-        *load.lock().expect("charge") = b"<conf xmlns=\"urn:m\"><nom>modifie</nom></conf>".to_vec();
+        *load.lock().expect("load") = b"<conf xmlns=\"urn:m\"><nom>modifie</nom></conf>".to_vec();
         let r_drift = fleet
             .schedule(
                 Task::VerifyDrifts,
@@ -2390,10 +2390,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("verif 2")
+            .expect("verify 2")
             .wait()
             .await
-            .expect("rapport verif 2");
+            .expect("report verify 2");
         assert_eq!(r_drift.out_of_phase, 1);
         assert_eq!(r_drift.in_phase, 0);
 
@@ -2404,10 +2404,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("verif 3")
+            .expect("verify 3")
             .wait()
             .await
-            .expect("rapport verif 3");
+            .expect("report verify 3");
         assert_eq!(r_state_drift.total, 1);
         assert_eq!(r_state_drift.out_of_phase, 1);
     }
@@ -2434,9 +2434,9 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier");
+            .expect("schedule");
         assert_eq!(tracked.progression().1, 4);
-        let report = tracked.wait().await.expect("rapport");
+        let report = tracked.wait().await.expect("report");
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert_eq!(report.total, 4);
 
@@ -2463,10 +2463,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("planifier lent");
+            .expect("schedule slow");
         tokio::time::sleep(Duration::from_millis(5)).await;
         tracked_slow.cancel();
-        let report_cancelled = tracked_slow.wait().await.expect("rapport annule");
+        let report_cancelled = tracked_slow.wait().await.expect("report cancelled");
         assert!(report_cancelled.total <= 4);
         assert_eq!(fleet_slow.state().open_connections, 0);
     }
@@ -2536,7 +2536,7 @@ mod tests {
         assert!(adapt.close(password).await.is_err());
         assert!(session_expired.is_none());
 
-        let store = Arc::new(Store::in_memory().expect("mag"));
+        let store = Arc::new(Store::in_memory().expect("store"));
         let dependency_list = ExecutionDependencies {
             connector: Arc::new(UnusedConnector),
             store,

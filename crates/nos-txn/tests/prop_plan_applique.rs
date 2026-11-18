@@ -85,7 +85,7 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 }
 
 fn present<T>(value: Option<T>, context: &str) -> T {
-    value.unwrap_or_else(|| panic!("{context} : absent"))
+    value.unwrap_or_else(|| panic!("{context} : missing"))
 }
 
 /// Random (hexadecimal) string prefixed with `path_prefix`.
@@ -126,10 +126,10 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
             user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
@@ -137,7 +137,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
             .env(VAR_USER, random("u"))
             .env(VAR_PASSWORD, random("mdp"))
             .output(),
-        "lancement du test enfant",
+        "launch of the child test",
     );
     let text = format!(
         "{}\n{}",
@@ -146,7 +146,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{text}"
+        "the child test {test} failed :\n{text}"
     );
     None
 }
@@ -177,9 +177,9 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
 fn schema() -> Arc<YangContext> {
     let builder = ok(
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
-        "module de test",
+        "test module",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 /// Data tree of the roots `conf` of a `<data>` (what the copy contains after `sync-from`).
@@ -195,7 +195,7 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config",
+        "config decoding",
     )
 }
 
@@ -220,7 +220,7 @@ fn failure_error_rpc(operation: &str, repetition: Repetition) -> Failure {
         trigger: Trigger::Operation(operation.to_owned()),
         effect: Effect::RpcError {
             tag: TagError::InvalidValue,
-            message: "refusé pour le test".to_owned(),
+            message: "refused for the test".to_owned(),
         },
         repetition,
     }
@@ -233,7 +233,7 @@ fn rpc_error_invalid_value() -> RpcError {
         severity: RpcSeverity::Error,
         label_app: None,
         path: None,
-        message: Some("refusé pour le test".to_owned()),
+        message: Some("refused for the test".to_owned()),
         info: Vec::new(),
     }
 }
@@ -453,7 +453,7 @@ async fn start_sim(ids: &Credentials, params: &Params, outages: Vec<Failure>) ->
         },
     );
     cfg.config_initial = Some(Arc::new(params.departure.clone()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "light schema");
     cfg.modules = vec![ModuleYang {
         name: "nos-wp124t".to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -464,7 +464,7 @@ async fn start_sim(ids: &Credentials, params: &Params, outages: Vec<Failure>) ->
         cfg.capabilities_additional = vec![URI_VALIDATE.to_owned()];
     }
     cfg.behaviors.outages = outages;
-    ok(Simulator::start(cfg).await, "démarrage du simulateur")
+    ok(Simulator::start(cfg).await, "simulator start")
 }
 
 /// Observable state of the store for `r1`.
@@ -491,7 +491,7 @@ impl Bench {
     async fn create(ids: Credentials, params: Params) -> Bench {
         let sim_sync = start_sim(&ids, &params, Vec::new()).await;
         let sim = leak(start_sim(&ids, &params, params.outages.clone()).await);
-        let store = leak(ok(Store::in_memory(), "magasin"));
+        let store = leak(ok(Store::in_memory(), "store"));
         let profile = ok(DeviceProfile::from_yaml(&params.profile_yaml()), "profil");
         let r1 = ok(
             Device::new(
@@ -504,7 +504,7 @@ impl Bench {
                 },
                 &sim.fingerprint_host_key(),
             ),
-            "équipement",
+            "device",
         )
         .with_port(sim.address().port());
         ok(
@@ -514,7 +514,7 @@ impl Bench {
                 "alice",
                 Timestamp(1_700_000_000_000),
             ),
-            "déclaration de r1",
+            "declaration of r1",
         );
         let bench = Bench {
             sim,
@@ -540,7 +540,7 @@ impl Bench {
 
     fn device(&self) -> Device {
         present(
-            ok(Inventory::on(self.store).obtain(&self.id()), "obtenir r1"),
+            ok(Inventory::on(self.store).obtain(&self.id()), "obtain r1"),
             "r1",
         )
     }
@@ -564,23 +564,23 @@ impl Bench {
     async fn session(&self) -> ClientNetconf {
         ok(
             self.connector().open(&self.target_of(self.sim), None).await,
-            "ouverture de la session",
+            "session opening",
         )
     }
 
     fn settings(&self) -> EffectiveSettings {
         let capabilities = ok(
             Capabilities::from_uris(&self.sim.capabilities()),
-            "capacités du simulateur",
+            "simulator capabilities",
         );
-        ok(self.profile.effective_settings(&capabilities), "réglages")
+        ok(self.profile.effective_settings(&capabilities), "settings")
     }
 
     /// `sync-from` of `r1` from `sim` (the copy becomes this simulator's config).
     async fn sync_on(&self, sim: &SimulatorHandle) {
         let mut session = ok(
             self.connector().open(&self.target_of(sim), None).await,
-            "session de synchronisation",
+            "synchronization session",
         );
         ok(
             sync_on_session(
@@ -602,9 +602,9 @@ impl Bench {
         present(
             ok(
                 self.store.read_config(&self.id(), &self.schema),
-                "lire la config",
+                "read the config",
             ),
-            "copie de r1",
+            "copy of r1",
         )
     }
 
@@ -612,7 +612,7 @@ impl Bench {
         State {
             version: ok(
                 self.store.read_config(&self.id(), &self.schema),
-                "lire la config",
+                "read the config",
             )
             .map(|c| c.version),
             commits: ok(self.store.log(&LogFilter::default()), "journal").len(),
@@ -641,7 +641,7 @@ impl Bench {
         let copy = self.copy();
         ok(
             compute_plan(&self.id(), &copy, &self.tree(desired), &self.settings()),
-            "calcul du plan",
+            "plan computation",
         )
     }
 
@@ -704,7 +704,7 @@ impl Bench {
                 timestamp: self.timestamp(),
                 changes: Vec::new(),
             }),
-            "marqueur",
+            "marker",
         )
     }
 }
@@ -830,11 +830,7 @@ fn prop_bytes_sent_equal_to_plan() {
     let outcome = runner.run(&(interfaces(), interfaces()), |(departure, desired)| {
         let example = do_block(execute(ids.clone(), params_of(&departure), &desired));
         prop_assume!(!example.plan.is_empty());
-        prop_assert!(
-            example.outcome.is_ok(),
-            "application : {:?}",
-            example.outcome
-        );
+        prop_assert!(example.outcome.is_ok(), "apply : {:?}", example.outcome);
         let mut expected = vec!["hello".to_owned()];
         expected.extend(plan_ops(&example.plan));
         expected.push("close-session".to_owned());
@@ -866,16 +862,12 @@ fn prop_device_and_copy_equal_to_target() {
     let outcome = runner.run(&(interfaces(), interfaces()), |(departure, desired)| {
         let example = do_block(execute(ids.clone(), params_of(&departure), &desired));
         prop_assume!(!example.plan.is_empty());
-        prop_assert!(
-            example.outcome.is_ok(),
-            "application : {:?}",
-            example.outcome
-        );
+        prop_assert!(example.outcome.is_ok(), "apply : {:?}", example.outcome);
         let mode = example.plan.defaults_mode;
         let device = compare(&example.bench.tree_sim(), &example.plan.desired, mode);
-        prop_assert!(device.is_ok_and(|d| d.is_empty()), "running = cible");
+        prop_assert!(device.is_ok_and(|d| d.is_empty()), "running = target");
         let copy = compare(&example.bench.copy().tree, &example.plan.desired, mode);
-        prop_assert!(copy.is_ok_and(|d| d.is_empty()), "copie = cible");
+        prop_assert!(copy.is_ok_and(|d| d.is_empty()), "copy = target");
         Ok(())
     });
     assert!(outcome.is_ok(), "{outcome:?}");
@@ -935,39 +927,35 @@ fn prop_failure_changes_nothing() {
                 }
             });
             prop_assume!(!example.plan.is_empty());
-            prop_assert!(example.outcome.is_err(), "l'étape refusée fait échouer");
+            prop_assert!(example.outcome.is_err(), "the refused step makes it fail");
             let after = example.bench.copy();
-            prop_assert!(after.tree == example.copy_before.tree, "copie inchangée");
+            prop_assert!(after.tree == example.copy_before.tree, "copy unchanged");
             prop_assert_eq!(after.version, example.copy_before.version);
             prop_assert_eq!(
                 example.bench.sim.config(Datastore::Running).serialize(),
                 example.running_before.clone(),
-                "running inchangé"
+                "running unchanged"
             );
             prop_assert_eq!(
                 example.bench.ops().contains(&"unlock".to_owned()),
                 choice != 0,
-                "le verrou pris est rendu, sauf si le lock lui-même est refusé"
+                "the lock taken is released, unless the lock itself is refused"
             );
             let state = example.bench.state();
-            prop_assert_eq!(
-                state.version,
-                example.prior.version,
-                "aucun commit de config"
-            );
+            prop_assert_eq!(state.version, example.prior.version, "no config commit");
             prop_assert_eq!(
                 state.commits,
                 example.prior.commits + 2,
-                "marqueur de début et clôture"
+                "start and closing marker"
             );
             let marks = example.bench.marks();
             prop_assert!(
                 matches!(marks[0].kind, BrandKind::Failure { .. }),
-                "clôture écrite"
+                "closing written"
             );
             prop_assert!(
                 matches!(marks[1].kind, BrandKind::Begin { .. }),
-                "début écrit"
+                "start written"
             );
             Ok(())
         },
@@ -1006,26 +994,22 @@ fn prop_copy_equal_to_reread() {
                     bench.store,
                 )
                 .await,
-                "détection d'écart",
+                "drift detection",
             );
             let _ = session.close().await;
             let in_phase = report.in_phase();
             (example, Some(reread_entry), in_phase)
         });
         prop_assume!(!example.plan.is_empty());
-        prop_assert!(
-            example.outcome.is_ok(),
-            "application : {:?}",
-            example.outcome
-        );
+        prop_assert!(example.outcome.is_ok(), "apply : {:?}", example.outcome);
         let bench = &example.bench;
         let Some(reread_entry) = reread_entry else {
             return Err(proptest::test_runner::TestCaseError::fail(
-                "relecture absente",
+                "read-back missing",
             ));
         };
-        prop_assert!(bench.copy().tree == reread_entry, "copie = relecture");
-        prop_assert!(in_phase, "check-sync : en phase");
+        prop_assert!(bench.copy().tree == reread_entry, "copy = read-back");
+        prop_assert!(in_phase, "check-sync : in phase");
         Ok(())
     });
     assert!(outcome.is_ok(), "{outcome:?}");
@@ -1062,18 +1046,18 @@ fn prop_effect_coherent_with_simulator() {
                 Ok(_) => {
                     prop_assert!(
                         example.bench.copy().tree == example.bench.tree_sim(),
-                        "une transaction sans erreur laisse copie et équipement d'accord"
+                        "a transaction without error leaves copy and device in agreement"
                     );
                 }
                 Err(e) => {
                     let effect = e.effect_on_device();
                     prop_assert!(
                         effect != EffectOnDevice::Unchanged || !changed,
-                        "effet inchangé alors que running a changé : {e:?}"
+                        "effect unchanged while running changed : {e:?}"
                     );
                     prop_assert!(
                         effect != EffectOnDevice::Modified || changed,
-                        "effet modifié alors que running n'a pas changé : {e:?}"
+                        "effect modified while running did not change : {e:?}"
                     );
                 }
             }
@@ -1132,12 +1116,12 @@ fn prop_error_before_connection_sends_nothing() {
                                 },
                                 &bench.sim.fingerprint_host_key(),
                             ),
-                            "équipement sans identifiants",
+                            "device without credentials",
                         )
                         .with_port(bench.sim.address().port());
                     }
                     // start marker refused by the store
-                    _ => _block = Some(ok(bench.store.writing(), "écriture bloquée")),
+                    _ => _block = Some(ok(bench.store.writing(), "blocked write")),
                 }
                 if choice != 3 && plan.is_empty() {
                     return None;
@@ -1156,9 +1140,9 @@ fn prop_error_before_connection_sends_nothing() {
             let (denial, silence) = verdict.unwrap_or((false, false));
             prop_assert!(
                 denial,
-                "un contrôle d'avant la connexion refuse (ou rien à faire)"
+                "a check before connection refuses (or nothing to do)"
             );
-            prop_assert!(silence, "le simulateur ne reçoit aucun message");
+            prop_assert!(silence, "the simulator receives no message");
             Ok(())
         },
     );
@@ -1214,14 +1198,11 @@ fn prop_out_of_sync_writes_nothing() {
             prop_assume!(verdict.is_some());
             let (hors_synchro, ops, version_intacte) =
                 verdict.unwrap_or((false, Vec::new(), false));
-            prop_assert!(hors_synchro, "HorsSynchro attendu");
-            prop_assert!(
-                !ops.contains(&"edit-config".to_owned()),
-                "aucun edit-config"
-            );
-            prop_assert!(!ops.contains(&"commit".to_owned()), "aucun commit");
-            prop_assert!(ops.contains(&"unlock".to_owned()), "unlock rendu");
-            prop_assert!(version_intacte, "aucun commit de config");
+            prop_assert!(hors_synchro, "out-of-sync expected");
+            prop_assert!(!ops.contains(&"edit-config".to_owned()), "no edit-config");
+            prop_assert!(!ops.contains(&"commit".to_owned()), "no commit");
+            prop_assert!(ops.contains(&"unlock".to_owned()), "unlock released");
+            prop_assert!(version_intacte, "no config commit");
             Ok(())
         },
     );

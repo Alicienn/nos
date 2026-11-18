@@ -40,7 +40,7 @@ module t-donnees {
       leaf cle-publique { type binary; }
       leaf-list groupes { type string; ordered-by user; }
       leaf-list etiquettes { type string; }
-      container surveillance { presence "surveillance active";
+      container surveillance { presence "active monitoring";
         leaf seuil { type uint8; mandatory true; } leaf periode { type uint16; default 30; } }
       container compteurs { config false; leaf entrees { type uint64; } }
       choice mode { default acces;
@@ -64,12 +64,12 @@ module t-donnees {
 const T_DEFAULTS: &str = r#"
 module t-defauts {
   yang-version 1.1; namespace "urn:nos:test:defauts"; prefix tdf;
-  typedef vitesse { type enumeration { enum lent; enum rapide; } default lent; }
+  typedef vitesse { type enumeration { enum slow; enum fast; } default slow; }
   container reglages {
     choice style { default simple;
       case simple { leaf niveau { type uint8; default 1; } }
       case avance { leaf profondeur { type uint8; default 5; } leaf trace { type boolean; } } }
-    container journal { presence "journal actif"; leaf taille { type uint32; default 1024; } }
+    container journal { presence "active journal"; leaf taille { type uint32; default 1024; } }
     leaf allure { type vitesse; }
     leaf allure-imposee { type vitesse; mandatory true; }
   }
@@ -95,7 +95,7 @@ fn ctx() -> Arc<YangContext> {
             b.add_module_text(T_DEFAULTS, FormatSource::Yang),
             "module t-defauts",
         );
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -187,7 +187,7 @@ fn base_defaults() -> Vec<Line> {
         line("/t-donnees:racine/serveurs[.='ntp2']", Some("ntp2"), true),
         line(G, None, false),
         line("/t-defauts:reglages/niveau", Some("1"), true),
-        line("/t-defauts:reglages/allure", Some("lent"), true),
+        line("/t-defauts:reglages/allure", Some("slow"), true),
     ]
 }
 
@@ -237,7 +237,7 @@ fn t04_trace() -> DataTree {
 
 fn t05() -> DataTree {
     let mut a = tree();
-    txt(&mut a, &format!("{G}/allure-imposee"), "rapide");
+    txt(&mut a, &format!("{G}/allure-imposee"), "fast");
     a
 }
 
@@ -299,7 +299,7 @@ fn t11_depth_trace() -> DataTree {
 
 fn all() -> Vec<(&'static str, DataTree)> {
     vec![
-        ("vide", tree()),
+        ("empty", tree()),
         ("t02", t02()),
         ("t03", t03()),
         ("t04_vlans", t04_vlans()),
@@ -424,18 +424,18 @@ fn t05_complete_mandatory_without_default() {
     );
     assert_eq!(
         leaf(&c, &format!("{G}/allure")),
-        Some(("lent".to_owned(), true))
+        Some(("slow".to_owned(), true))
     );
 
     // Written by the client, it stays as is and without mark.
     let c = full_form(&t05());
     assert_eq!(
         leaf(&c, &format!("{G}/allure-imposee")),
-        Some(("rapide".to_owned(), false))
+        Some(("fast".to_owned(), false))
     );
     assert_eq!(
         leaf(&c, &format!("{G}/allure")),
-        Some(("lent".to_owned(), true))
+        Some(("slow".to_owned(), true))
     );
 }
 
@@ -513,7 +513,7 @@ fn t09_reduced_user_order_counts() {
 fn t10_reduced_containers() {
     // Container without presence that became empty: it disappears.
     let r = reduced_form(&t10_root());
-    assert!(r.is_empty(), "contenu : {:?}", content(&r));
+    assert!(r.is_empty(), "content: {:?}", content(&r));
 
     // Container with presence: it stays, without `period`.
     let r = reduced_form(&t10_presence());
@@ -545,9 +545,9 @@ fn t11_reduced_guards_case() {
     // Default case: its leaves at their default are all removed.
     let mut a = tree();
     txt(&mut a, &format!("{G}/niveau"), "1");
-    txt(&mut a, &format!("{G}/allure"), "lent");
+    txt(&mut a, &format!("{G}/allure"), "slow");
     let r = reduced_form(&a);
-    assert!(r.is_empty(), "contenu : {:?}", content(&r));
+    assert!(r.is_empty(), "content: {:?}", content(&r));
 }
 
 // T12
@@ -556,7 +556,7 @@ fn t11_reduced_guards_case() {
 fn t12_explicit_removes_marks() {
     let a = t02();
     let e = explicit_form(&full_form(&a));
-    assert!(e == a, "contenu : {:?}", content(&e));
+    assert!(e == a, "content: {:?}", content(&e));
     assert!(without_brand(&e));
 
     // Empty tree: everything `full_form` added disappears, containers included.
@@ -579,18 +579,14 @@ fn t12_explicit_removes_marks() {
 fn t13_idempotence() {
     for (name, a) in all() {
         let c = full_form(&a);
-        assert_eq!(content(&full_form(&c)), content(&c), "complète sur {name}");
+        assert_eq!(content(&full_form(&c)), content(&c), "complete on {name}");
         let r = reduced_form(&a);
-        assert_eq!(
-            content(&reduced_form(&r)),
-            content(&r),
-            "réduite sur {name}"
-        );
+        assert_eq!(content(&reduced_form(&r)), content(&r), "reduced on {name}");
         let e = explicit_form(&full_form(&a));
         assert_eq!(
             content(&explicit_form(&e)),
             content(&e),
-            "explicite sur {name}"
+            "explicit on {name}"
         );
     }
 }
@@ -602,11 +598,11 @@ fn t14_equivalences() {
     for (name, a) in all() {
         assert!(
             reduced_form(&full_form(&a)) == reduced_form(&a),
-            "réduite(complète(A)) sur {name}"
+            "reduced(complete(A)) on {name}"
         );
         assert!(
             full_form(&reduced_form(&a)) == full_form(&a),
-            "complète(réduite(A)) sur {name}"
+            "complete(reduced(A)) on {name}"
         );
     }
 }
@@ -615,7 +611,7 @@ fn t14_equivalences() {
 fn mixed() -> DataTree {
     let mut a = tree();
     txt(&mut a, &format!("{}/mtu", i("a")), "1500");
-    txt(&mut a, &format!("{}/description", i("a")), "lien amont");
+    txt(&mut a, &format!("{}/description", i("a")), "upstream link");
     a
 }
 
@@ -663,7 +659,7 @@ fn t17_recovery_explicit() {
 
     // Server defaults (marked) are not reported.
     let v = view_recovery(&full_form(&a), DefaultMode::Explicit);
-    assert!(v == a, "contenu : {:?}", content(&v));
+    assert!(v == a, "content: {:?}", content(&v));
     assert!(without_brand(&v));
 }
 
@@ -689,7 +685,7 @@ fn t18_recovery_report_all_tagged() {
     );
     assert_eq!(
         leaf(&v, &format!("{}/description", i("a"))),
-        Some(("lien amont".to_owned(), false))
+        Some(("upstream link".to_owned(), false))
     );
 }
 
@@ -707,7 +703,7 @@ fn must_be_refused(uri: &str) {
         }) => {
             assert_eq!(received_entry, uri);
         }
-        other => panic!("{uri} : CapaciteInvalide attendue, obtenu {other:?}"),
+        other => panic!("{uri} : InvalidCapability expected, got {other:?}"),
     }
 }
 
@@ -728,7 +724,7 @@ fn t19_capacity_with_defaults() {
             also: vec![DefaultMode::ReportAll, DefaultMode::ReportAllBrands],
         })
     );
-    let c = c.unwrap_or_else(|| panic!("capacité absente"));
+    let c = c.unwrap_or_else(|| panic!("capability missing"));
     assert!(c.supported(DefaultMode::Explicit));
     assert!(c.supported(DefaultMode::ReportAllBrands));
     assert!(!c.supported(DefaultMode::Reduce));
@@ -764,7 +760,7 @@ fn t19b_capacity_read_rules() {
         parse(&format!(
             "{URI}?basic-mode=trim&also-supported=trim, explicit ,report-all,explicit"
         )),
-        "liste",
+        "list",
     );
     assert_eq!(
         c,
@@ -777,7 +773,7 @@ fn t19b_capacity_read_rules() {
     // Unknown parameter ignored.
     let c = succeeded(
         parse(&format!("{URI}?basic-mode=report-all&x=y")),
-        "inconnu",
+        "unknown",
     );
     assert_eq!(
         c,
@@ -800,7 +796,7 @@ fn t19b_capacity_read_rules() {
     assert_eq!(
         succeeded(
             parse("urn:ietf:params:netconf:capability:with-defaults:1.1?basic-mode=trim"),
-            "autre version"
+            "other version"
         ),
         None
     );
@@ -815,7 +811,7 @@ fn t19b_capacity_read_rules() {
     // The error carries the label `invalid-value`.
     match parse(URI) {
         Err(e) => assert_eq!(e.netconf_label(), "invalid-value"),
-        Ok(other) => panic!("refus attendu, obtenu {other:?}"),
+        Ok(other) => panic!("refusal expected, got {other:?}"),
     }
 }
 
@@ -826,7 +822,11 @@ fn t20_no_false_drift_trim() {
     // Kept copy: `active` written explicitly at its default value.
     let mut kept = tree();
     txt(&mut kept, &format!("{R}/actif"), "true");
-    txt(&mut kept, &format!("{}/description", i("a")), "lien amont");
+    txt(
+        &mut kept,
+        &format!("{}/description", i("a")),
+        "upstream link",
+    );
     txt(&mut kept, &format!("{}/mtu", i("a")), "1500");
 
     // Read from a device in `trim` mode: no default value.
@@ -834,7 +834,7 @@ fn t20_no_false_drift_trim() {
     txt(
         &mut read_trimmed,
         &format!("{}/description", i("a")),
-        "lien amont",
+        "upstream link",
     );
 
     // Read from a device in `report-all` mode: all default values are present.
@@ -845,13 +845,13 @@ fn t20_no_false_drift_trim() {
     txt(
         &mut read_all,
         &format!("{}/description", i("a")),
-        "lien amont",
+        "upstream link",
     );
     txt(&mut read_all, &format!("{}/mtu", i("a")), "1500");
     txt(&mut read_all, &format!("{}/etat", i("a")), "active");
     txt(&mut read_all, &format!("{}/vlan", i("a")), "1");
     txt(&mut read_all, &format!("{G}/niveau"), "1");
-    txt(&mut read_all, &format!("{G}/allure"), "lent");
+    txt(&mut read_all, &format!("{G}/allure"), "slow");
 
     // The raw copies differ (the false drift that the reduction must remove).
     assert!(kept != read_trimmed);
@@ -862,7 +862,11 @@ fn t20_no_false_drift_trim() {
 
     // A real drift remains visible.
     let mut other = tree();
-    txt(&mut other, &format!("{}/description", i("a")), "lien amont");
+    txt(
+        &mut other,
+        &format!("{}/description", i("a")),
+        "upstream link",
+    );
     txt(&mut other, &format!("{}/mtu", i("a")), "9000");
     assert!(reduced_form(&kept) != reduced_form(&other));
     assert!(reduced_form(&read_trimmed) != reduced_form(&other));

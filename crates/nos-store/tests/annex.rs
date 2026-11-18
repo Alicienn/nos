@@ -51,7 +51,7 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
 fn error<T: std::fmt::Debug, E>(r: Result<T, E>, what: &str) -> E {
     match r {
         Err(e) => e,
-        Ok(v) => panic!("{what} : succès inattendu ({v:?})"),
+        Ok(v) => panic!("{what}: unexpected success ({v:?})"),
     }
 }
 
@@ -60,27 +60,27 @@ fn ctx() -> Arc<YangContext> {
     Arc::clone(C.get_or_init(|| {
         let b = succeeded(
             ContextBuilder::new().add_module_text(T_STORE, FormatSource::Yang),
-            "module de test",
+            "test module",
         );
-        Arc::new(succeeded(b.compile(), "compilation du module de test"))
+        Arc::new(succeeded(b.compile(), "test module compilation"))
     }))
 }
 
 fn id(text: &str) -> DeviceId {
-    succeeded(DeviceId::new(text), "identifiant d'équipement")
+    succeeded(DeviceId::new(text), "device identifier")
 }
 
 fn tree(host: &str) -> DataTree {
     let mut a = DataTree::new(ctx());
-    let c = succeeded(DataPath::parse("/t-annexe:systeme/nom-hote"), "chemin");
-    succeeded(a.define_text(&c, host), "feuille");
+    let c = succeeded(DataPath::parse("/t-annexe:systeme/nom-hote"), "path");
+    succeeded(a.define_text(&c, host), "leaf");
     a
 }
 
 fn commit(changes: Vec<DeviceChange>) -> NewCommit {
     NewCommit {
         author: "alice".to_owned(),
-        message: "test annexe".to_owned(),
+        message: "test annex".to_owned(),
         timestamp: Timestamp(1_000),
         changes,
     }
@@ -91,12 +91,12 @@ fn initial_values(device: &str, host: &str) -> Vec<DeviceChange> {
     vec![
         DeviceChange::Record {
             device: id(device),
-            record: Some(b"fiche".to_vec()),
+            record: Some(b"record".to_vec()),
         },
         DeviceChange::Config {
             device: id(device),
             base: None,
-            difference: succeeded(diff(&empty, &tree(host)), "différence"),
+            difference: succeeded(diff(&empty, &tree(host)), "difference"),
         },
     ]
 }
@@ -127,11 +127,11 @@ fn write(m: &Store, changes: Vec<DeviceChange>) -> CommitNumber {
 }
 
 fn store() -> Store {
-    succeeded(Store::in_memory(), "magasin en mémoire")
+    succeeded(Store::in_memory(), "in-memory store")
 }
 
 fn read(m: &Store, key: &str) -> Option<Vec<u8>> {
-    succeeded(m.read_annex(key), "lecture de l'annexe")
+    succeeded(m.read_annex(key), "reading the annex")
 }
 
 fn is_key_invalid(e: &StorageError) -> bool {
@@ -152,7 +152,7 @@ impl Folder {
             .unwrap_or(0);
         let path =
             std::env::temp_dir().join(format!("nos-store-annexe-{}-{n}-{t}", std::process::id()));
-        succeeded(std::fs::create_dir_all(&path), "dossier temporaire");
+        succeeded(std::fs::create_dir_all(&path), "temporary folder");
         Folder(path)
     }
 }
@@ -226,7 +226,7 @@ fn annex_same_commit_as_config() {
     let config = succeeded(m.read_config(&id("pe1"), &ctx()), "config");
     assert_eq!(config.map(|c| c.version), Some(n));
     assert_eq!(
-        succeeded(m.commit_number_annex("services.memoire"), "numéro"),
+        succeeded(m.commit_number_annex("services.memoire"), "number"),
         Some(n)
     );
     assert_eq!(read(&m, "services.memoire"), Some(b"memoire".to_vec()));
@@ -239,7 +239,7 @@ fn annex_commit_only() {
     let n1 = write(&m, initial_values("pe1", "pe1"));
     let n2 = write(&m, vec![annex("k", b"v")]);
     assert_eq!(n2, n1.next());
-    assert_eq!(succeeded(m.devices(), "équipements"), vec![id("pe1")]);
+    assert_eq!(succeeded(m.devices(), "devices"), vec![id("pe1")]);
     let config = succeeded(m.read_config(&id("pe1"), &ctx()), "config");
     assert_eq!(config.map(|c| c.version), Some(n1));
     assert_eq!(read(&m, "k"), Some(b"v".to_vec()));
@@ -249,13 +249,13 @@ fn annex_commit_only() {
 #[test]
 fn annex_replaced_by_more_recent_value() {
     let m = store();
-    let n1 = write(&m, vec![annex("k", b"un")]);
+    let n1 = write(&m, vec![annex("k", b"one")]);
     let n2 = write(&m, vec![annex("k", b"deux")]);
     assert_eq!(read(&m, "k"), Some(b"deux".to_vec()));
     let schemas = ctx();
     assert_eq!(
         succeeded(m.commit_annexes(n1, &schemas), "journal 1"),
-        Some(vec![stored("k", Some(b"un"))])
+        Some(vec![stored("k", Some(b"one"))])
     );
     assert_eq!(
         succeeded(m.commit_annexes(n2, &schemas), "journal 2"),
@@ -267,12 +267,12 @@ fn annex_replaced_by_more_recent_value() {
 #[test]
 fn annex_removed() {
     let m = store();
-    write(&m, vec![annex("k", b"v"), annex("autre", b"w")]);
+    write(&m, vec![annex("k", b"v"), annex("other", b"w")]);
     write(&m, vec![removal("k")]);
     assert_eq!(read(&m, "k"), None);
     assert_eq!(
-        succeeded(m.annex_keys(""), "clés"),
-        vec!["autre".to_owned()]
+        succeeded(m.annex_keys(""), "keys"),
+        vec!["other".to_owned()]
     );
 }
 
@@ -284,7 +284,7 @@ fn annex_removal_of_absent_annex_accepted() {
     let n2 = write(&m, vec![removal("jamais-ecrite")]);
     assert_eq!(n2, n1.next());
     assert_eq!(read(&m, "jamais-ecrite"), None);
-    assert!(succeeded(m.annex_keys(""), "clés").is_empty());
+    assert!(succeeded(m.annex_keys(""), "keys").is_empty());
     assert_eq!(
         succeeded(m.commit_annexes(n2, &ctx()), "journal"),
         Some(vec![stored("jamais-ecrite", None)])
@@ -295,18 +295,21 @@ fn annex_removal_of_absent_annex_accepted() {
 #[test]
 fn annex_never_written_returns_none() {
     let m = store();
-    assert_eq!(succeeded(m.read_annex("k"), "lecture"), None);
-    assert!(succeeded(m.annex_keys(""), "clés").is_empty());
+    assert_eq!(succeeded(m.read_annex("k"), "read"), None);
+    assert!(succeeded(m.annex_keys(""), "keys").is_empty());
 }
 
 // exigence: BRIEF-TECH-7
 #[test]
 fn annex_bytes_empty_distinct_from_absent() {
     let m = store();
-    write(&m, vec![annex("vide", b"")]);
-    assert_eq!(read(&m, "vide"), Some(Vec::new()));
-    assert_eq!(read(&m, "absente"), None);
-    assert_eq!(succeeded(m.annex_keys(""), "clés"), vec!["vide".to_owned()]);
+    write(&m, vec![annex("empty", b"")]);
+    assert_eq!(read(&m, "empty"), Some(Vec::new()));
+    assert_eq!(read(&m, "absent"), None);
+    assert_eq!(
+        succeeded(m.annex_keys(""), "keys"),
+        vec!["empty".to_owned()]
+    );
 }
 
 // exigence: BRIEF-TECH-7
@@ -330,10 +333,10 @@ fn annex_atomic_if_next_change_fails() {
             DeviceChange::Config {
                 device: id("pe1"),
                 base: Some(CommitNumber(99)),
-                difference: succeeded(diff(&empty, &tree("x")), "différence"),
+                difference: succeeded(diff(&empty, &tree("x")), "difference"),
             },
         ])),
-        "commit refusé",
+        "commit refused",
     );
     assert!(matches!(e, StorageError::BaseObsolete { .. }), "{e:?}");
     assert_eq!(read(&m, "k"), None);
@@ -344,12 +347,12 @@ fn annex_atomic_if_next_change_fails() {
 #[test]
 fn annex_snapshot_does_not_see_later_commit() {
     let m = store();
-    write(&m, vec![annex("k", b"avant")]);
-    let view = succeeded(m.reading(), "instantané");
+    write(&m, vec![annex("k", b"before")]);
+    let view = succeeded(m.reading(), "snapshot");
     write(&m, vec![annex("k", b"apres")]);
     assert_eq!(
         succeeded(view.read_annex("k"), "vue"),
-        Some(b"avant".to_vec())
+        Some(b"before".to_vec())
     );
     assert_eq!(read(&m, "k"), Some(b"apres".to_vec()));
 }
@@ -378,9 +381,9 @@ fn annex_multiple_in_commit_order_preserved() {
 #[test]
 fn annex_write_transaction_abandoned_writes_nothing() {
     let m = store();
-    let mut tx = succeeded(m.writing(), "transaction d'écriture");
+    let mut tx = succeeded(m.writing(), "write transaction");
     succeeded(tx.add(annex("k", b"v")), "ajout");
-    let e = error(tx.add(annex("", b"v")), "clé vide");
+    let e = error(tx.add(annex("", b"v")), "empty key");
     assert!(is_key_invalid(&e), "{e:?}");
     tx.abandon();
     assert_eq!(read(&m, "k"), None);
@@ -396,13 +399,13 @@ fn annex_write_transaction_abandoned_writes_nothing() {
 fn annex_key_invalid_refused() {
     let m = store();
     for key in ["", "a\0b", "a\nb", "a\tb", "a\u{7f}b", "\r"] {
-        let e = error(validate_annex_key(key), "clé invalide");
+        let e = error(validate_annex_key(key), "invalid key");
         assert!(is_key_invalid(&e), "{key:?} : {e:?}");
         let e = error(m.validate_commit(commit(vec![annex(key, b"v")])), "commit");
         assert!(is_key_invalid(&e), "{key:?} : {e:?}");
     }
     assert_eq!(succeeded(m.last_commit(), "dernier"), None);
-    assert!(succeeded(m.annex_keys(""), "clés").is_empty());
+    assert!(succeeded(m.annex_keys(""), "keys").is_empty());
 }
 
 // exigence: BRIEF-TEST-7
@@ -414,13 +417,13 @@ fn annex_key_free_text_accepted() {
         "é",
         "a/b",
         "service_memoire//l3vpn:vpn[name='v1']",
-        "service_donnees//l3vpn:vpn[name='clé avec espace']",
+        "service_donnees//l3vpn:vpn[name='key with space']",
     ] {
         succeeded(validate_annex_key(key), key);
         write(&m, vec![annex(key, key.as_bytes())]);
         assert_eq!(read(&m, key), Some(key.as_bytes().to_vec()), "{key}");
     }
-    assert_eq!(succeeded(m.annex_keys(""), "clés").len(), 5);
+    assert_eq!(succeeded(m.annex_keys(""), "keys").len(), 5);
 }
 
 // exigence: BRIEF-TEST-7
@@ -456,43 +459,43 @@ fn annex_keys_by_prefix() {
             annex("service_memoire/b", b"1"),
             annex("service_memoire/a", b"2"),
             annex("service_donnees/a", b"3"),
-            annex("autre", b"4"),
+            annex("other", b"4"),
         ],
     );
     assert_eq!(
-        succeeded(m.annex_keys("service_memoire/"), "clés"),
+        succeeded(m.annex_keys("service_memoire/"), "keys"),
         vec![
             "service_memoire/a".to_owned(),
             "service_memoire/b".to_owned()
         ]
     );
     assert_eq!(
-        succeeded(m.annex_keys(""), "clés"),
+        succeeded(m.annex_keys(""), "keys"),
         vec![
-            "autre".to_owned(),
+            "other".to_owned(),
             "service_donnees/a".to_owned(),
             "service_memoire/a".to_owned(),
             "service_memoire/b".to_owned()
         ]
     );
-    assert!(succeeded(m.annex_keys("zzz"), "clés").is_empty());
+    assert!(succeeded(m.annex_keys("zzz"), "keys").is_empty());
 }
 
 // exigence: NSO-SERVICE-FASTMAP-02
 #[test]
 fn annex_commit_number_of_last_write() {
     let m = store();
-    assert_eq!(succeeded(m.commit_number_annex("k"), "absente"), None);
+    assert_eq!(succeeded(m.commit_number_annex("k"), "absent"), None);
     let n1 = write(&m, vec![annex("k", b"v")]);
     write(&m, initial_values("pe1", "pe1"));
-    assert_eq!(succeeded(m.commit_number_annex("k"), "inchangée"), Some(n1));
+    assert_eq!(succeeded(m.commit_number_annex("k"), "unchanged"), Some(n1));
     let n3 = write(&m, vec![annex("k", b"v")]);
     assert_eq!(
-        succeeded(m.commit_number_annex("k"), "réécrite à l'identique"),
+        succeeded(m.commit_number_annex("k"), "rewritten identically"),
         Some(n3)
     );
     write(&m, vec![removal("k")]);
-    assert_eq!(succeeded(m.commit_number_annex("k"), "retirée"), None);
+    assert_eq!(succeeded(m.commit_number_annex("k"), "removed"), None);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -508,7 +511,7 @@ fn annex_absent_from_devices_and_records() {
     changes.push(annex("pe3", b"v"));
     write(&m, changes);
     assert_eq!(
-        succeeded(m.devices(), "équipements"),
+        succeeded(m.devices(), "devices"),
         vec![id("pe1"), id("pe2")]
     );
     let records = succeeded(m.records(), "fiches");
@@ -521,16 +524,16 @@ fn annex_absent_from_devices_and_records() {
 #[test]
 fn annex_persists_after_reopening() {
     let folder = Folder::new();
-    let path = folder.0.join("magasin.redb");
+    let path = folder.0.join("store.redb");
     // a file written before the first annex (like a J2 store) opens without migration
     let n1 = {
-        let m = succeeded(Store::open(&path, StoreOptions::default()), "ouverture");
+        let m = succeeded(Store::open(&path, StoreOptions::default()), "opening");
         write(&m, initial_values("pe1", "pe1"))
     };
     let n2 = {
-        let m = succeeded(Store::open(&path, StoreOptions::default()), "réouverture 1");
+        let m = succeeded(Store::open(&path, StoreOptions::default()), "reopening 1");
         assert_eq!(read(&m, "k"), None);
-        assert!(succeeded(m.annex_keys(""), "clés").is_empty());
+        assert!(succeeded(m.annex_keys(""), "keys").is_empty());
         let mut changes = vec![annex("k", b"durable")];
         changes.push(DeviceChange::Record {
             device: id("pe1"),
@@ -538,9 +541,9 @@ fn annex_persists_after_reopening() {
         });
         write(&m, changes)
     };
-    let m = succeeded(Store::open(&path, StoreOptions::default()), "réouverture 2");
+    let m = succeeded(Store::open(&path, StoreOptions::default()), "reopening 2");
     assert_eq!(read(&m, "k"), Some(b"durable".to_vec()));
-    assert_eq!(succeeded(m.commit_number_annex("k"), "numéro"), Some(n2));
+    assert_eq!(succeeded(m.commit_number_annex("k"), "number"), Some(n2));
     let config = succeeded(m.read_config(&id("pe1"), &ctx()), "config");
     assert_eq!(config.map(|c| c.version), Some(n1));
     assert_eq!(succeeded(m.last_commit(), "dernier"), Some(n2));
@@ -576,8 +579,8 @@ fn annex_visible_in_commit_detail() {
     let n = write(&m, changes);
     let schemas = ctx();
     // the details and the journal remain readable and do not count the annex among the devices
-    let detail = succeeded(m.detail_commit(n, &schemas), "détail");
-    let detail = detail.unwrap_or_else(|| panic!("détail absent"));
+    let detail = succeeded(m.detail_commit(n, &schemas), "detail");
+    let detail = detail.unwrap_or_else(|| panic!("detail missing"));
     assert_eq!(detail.changes.len(), 2);
     assert_eq!(detail.summary.devices, vec![id("pe1")]);
     let log = succeeded(m.log(&LogFilter::default()), "journal");
@@ -606,11 +609,11 @@ fn annex_log_round_trip_and_bytes_j1() {
     let j1 = bytes_j1();
     assert_eq!(succeeded(encode_entry(&e), "encodage J1"), j1);
     assert_eq!(
-        succeeded(encode_entry_with_annexes(&e, &[]), "sans annexe"),
+        succeeded(encode_entry_with_annexes(&e, &[]), "no annex"),
         j1
     );
     let (reread_entry, annexes) =
-        succeeded(decode_entry_with_annexes(&j1, &schemas), "décodage J1");
+        succeeded(decode_entry_with_annexes(&j1, &schemas), "decoding J1");
     assert_eq!(reread_entry, e);
     assert!(annexes.is_empty());
     // (b) with annexes: exact round trip, stable bytes
@@ -619,18 +622,18 @@ fn annex_log_round_trip_and_bytes_j1() {
         stored("b", None),
         stored("a", Some(&[])),
     ];
-    let bytes = succeeded(encode_entry_with_annexes(&e, &list), "avec annexes");
+    let bytes = succeeded(encode_entry_with_annexes(&e, &list), "with annexes");
     assert_ne!(bytes, j1);
     assert_eq!(
-        succeeded(encode_entry_with_annexes(&e, &list), "deuxième encodage"),
+        succeeded(encode_entry_with_annexes(&e, &list), "second encoding"),
         bytes
     );
     let (reread_entry, annexes) =
-        succeeded(decode_entry_with_annexes(&bytes, &schemas), "décodage");
+        succeeded(decode_entry_with_annexes(&bytes, &schemas), "decoding");
     assert_eq!(reread_entry, e);
     assert_eq!(annexes, list);
     // a J1 reader rejects an entry with an annex
-    let denial = error(decode_entry(&bytes, &schemas), "lecteur de J1");
+    let denial = error(decode_entry(&bytes, &schemas), "reader of J1");
     assert!(
         matches!(denial, StorageError::Corrupted { .. }),
         "{denial:?}"
@@ -670,9 +673,9 @@ fn annex_reconstruction_from_log() {
             assert_eq!(
                 state.annexes().get(key).cloned(),
                 read(&m, key),
-                "clé {key} après l'entrée {n}"
+                "key {key} after entry {n}"
             );
         }
     }
-    succeeded(m.rebuild_from_log(&schemas), "reconstruction complète");
+    succeeded(m.rebuild_from_log(&schemas), "full rebuild");
 }

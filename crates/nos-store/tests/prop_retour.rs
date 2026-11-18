@@ -47,9 +47,9 @@ fn ctx() -> Arc<YangContext> {
     Arc::clone(C.get_or_init(|| {
         let b = succeeded(
             ContextBuilder::new().add_module_text(EXAMPLE_RT, FormatSource::Yang),
-            "module de test",
+            "test module",
         );
-        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+        Arc::new(succeeded(b.compile(), "test schema compilation"))
     }))
 }
 
@@ -73,7 +73,7 @@ fn tree_of(m: &Model) -> DataTree {
     for (name, leaves) in m {
         for (leaf, value) in leaves {
             let path = cur_path(&format!("{ROOT}/interface[name='{name}']/{leaf}"));
-            succeeded(a.define_text(&path, value), "définir une feuille");
+            succeeded(a.define_text(&path, value), "define a leaf");
         }
     }
     a
@@ -81,7 +81,7 @@ fn tree_of(m: &Model) -> DataTree {
 
 fn applied(tree: &DataTree, d: &Difference) -> DataTree {
     let mut copy = tree.clone();
-    succeeded(apply(&mut copy, d), "application de la différence");
+    succeeded(apply(&mut copy, d), "applying the difference");
     copy
 }
 
@@ -127,7 +127,7 @@ struct Scenario {
 impl Scenario {
     fn new() -> Scenario {
         Scenario {
-            store: succeeded(Store::in_memory(), "magasin en mémoire"),
+            store: succeeded(Store::in_memory(), "in-memory store"),
             last: 0,
             versions: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -156,7 +156,7 @@ impl Scenario {
             if !self.models.contains_key(e) {
                 changes.push(DeviceChange::Record {
                     device: id(e),
-                    record: Some(format!("fiche {e}").into_bytes()),
+                    record: Some(format!("record {e}").into_bytes()),
                 });
             }
             let empty = Model::new();
@@ -164,12 +164,12 @@ impl Scenario {
             changes.push(DeviceChange::Config {
                 device: id(e),
                 base: self.versions.get(e).copied().map(CommitNumber),
-                difference: succeeded(diff(&prior, &tree_of(m)), "différence"),
+                difference: succeeded(diff(&prior, &tree_of(m)), "difference"),
             });
             self.versions.insert(e.clone(), number_value);
             self.models.insert(e.clone(), m.clone());
         }
-        self.validate("commit de test", changes);
+        self.validate("test commit", changes);
         self.writes_done.push(ops.to_vec());
     }
 
@@ -236,7 +236,7 @@ impl Scenario {
             "read_version",
         ) {
             Some(a) => a,
-            None => panic!("{e} n'a pas de config à la version {k}"),
+            None => panic!("{e} has no config at version {k}"),
         }
     }
 
@@ -305,7 +305,7 @@ proptest! {
             prop_assert_eq!(&r.target, &desired);
             prop_assert_eq!(applied(&s.has_version(&e, nc), &r.difference), desired.clone());
             // Diff between the obtained tree and the target: empty.
-            let remains = succeeded(diff(&applied(&s.has_version(&e, nc), &r.difference), &desired), "différence");
+            let remains = succeeded(diff(&applied(&s.has_version(&e, nc), &r.difference), &desired), "difference");
             prop_assert!(remains.is_empty());
         }
     }
@@ -412,12 +412,12 @@ proptest! {
                     prop_assert_eq!(device, id(w));
                     prop_assert!(!branches.is_empty());
                 }
-                other => prop_assert!(false, "conflit attendu : {:?}", other),
+                other => prop_assert!(false, "expected conflict: {:?}", other),
             }
         } else {
             let targets = match outcome {
                 Ok(c) => c,
-                Err(e) => return Err(TestCaseError::fail(format!("accepté attendu : {e:?}"))),
+                Err(e) => return Err(TestCaseError::fail(format!("accepted expected: {e:?}"))),
             };
             prop_assert_eq!(targets.len(), p.devices.len());
             for (c, r) in targets.iter().zip(&p.devices) {
@@ -430,7 +430,7 @@ proptest! {
                 if c.base == r.current_version {
                     prop_assert_eq!(&c.target, &r.target);
                 }
-                let d = succeeded(diff(&found_entry, &c.target), "différence");
+                let d = succeeded(diff(&found_entry, &c.target), "difference");
                 prop_assert_eq!(d.touched_paths(), r.difference.touched_paths());
             }
         }

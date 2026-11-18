@@ -104,7 +104,7 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 }
 
 fn present<T>(value: Option<T>, context: &str) -> T {
-    value.unwrap_or_else(|| panic!("{context} : absent"))
+    value.unwrap_or_else(|| panic!("{context}: missing"))
 }
 
 /// Random (hexadecimal) string prefixed with `path_prefix`.
@@ -148,19 +148,19 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
-    let exe = ok(std::env::current_exe(), "binaire de test");
+    let exe = ok(std::env::current_exe(), "test binary");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
             .env(VAR_CHILD, test)
             .env(VAR_USER, random("u"))
-            .env(VAR_PASSWORD, random("mdp"))
+            .env(VAR_PASSWORD, random("pwd"))
             .output(),
-        "lancement du test enfant",
+        "starting the child test",
     );
     let text = format!(
         "{}\n{}",
@@ -169,7 +169,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "le test enfant {test} a échoué :\n{text}"
+        "the child test {test} failed:\n{text}"
     );
     None
 }
@@ -208,30 +208,30 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
 /// Starting config of each device.
 fn config_departure() -> NodeXml {
     data(vec![conf(
-        "routeur",
-        &[("eth0", "ancienne", 1500), ("eth1", "fibre", 1500)],
+        "router",
+        &[("eth0", "old", 1500), ("eth1", "fiber", 1500)],
     )])
 }
 
 /// Config with the descriptions given for `eth0` and `eth1`.
 fn config_desc(eth0: &str, eth1: &str) -> NodeXml {
     data(vec![conf(
-        "routeur",
+        "router",
         &[("eth0", eth0, 1500), ("eth1", eth1, 1500)],
     )])
 }
 
 /// Wanted config: the description of `eth0` changes.
 fn config_of(description: &str) -> NodeXml {
-    config_desc(description, "fibre")
+    config_desc(description, "fiber")
 }
 
 fn schema() -> Arc<YangContext> {
     let builder = ok(
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
-        "module de test",
+        "test module",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "compiling the module"))
 }
 
 /// Data tree of the `conf` roots of a `<data>`.
@@ -247,7 +247,7 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config",
+        "decoding the config",
     )
 }
 
@@ -336,7 +336,7 @@ impl Listener {
         tokio::time::timeout(Duration::from_secs(10), rendezvous)
             .await
             .map_err(|_| ConnectionError::TimeoutExceeded {
-                operation: "rendez-vous de test".to_owned(),
+                operation: "test rendezvous".to_owned(),
                 duration: Duration::from_secs(10),
             })
     }
@@ -388,14 +388,14 @@ impl Connector for BenchConnector {
         if refused {
             return Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "équipement injoignable (test)".to_owned(),
+                message: "device unreachable (test)".to_owned(),
             });
         }
         match self.by_port.get(&target.port) {
             Some(connector) => connector.open(target, observer).await,
             None => Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "port inconnu du banc".to_owned(),
+                message: "port unknown to the bench".to_owned(),
             }),
         }
     }
@@ -488,7 +488,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         },
     );
     cfg.config_initial = Some(Arc::new(config_departure()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "light schema");
     cfg.modules = vec![ModuleYang {
         name: MODULE_NAME.to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -514,7 +514,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         cfg.capabilities_additional.push(URI_ROLLBACK.to_owned());
     }
     cfg.behaviors.outages = spec.outages.clone();
-    ok(Simulator::start(cfg).await, "démarrage du simulateur")
+    ok(Simulator::start(cfg).await, "starting the simulator")
 }
 
 /// A failure at a specific step, only once.
@@ -545,7 +545,7 @@ fn failure_error_rpc(operation: &str, tag: TagError) -> Failure {
         trigger: Trigger::Operation(operation.to_owned()),
         effect: Effect::RpcError {
             tag,
-            message: "refusé pour le test".to_owned(),
+            message: "refused for the test".to_owned(),
         },
         repetition: Repetition::Once,
     }
@@ -604,12 +604,12 @@ impl Bench {
                     },
                     &sim.fingerprint_host_key(),
                 ),
-                "équipement",
+                "device",
             )
             .with_port(port);
             ok(
                 Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
-                "déclaration de l'équipement",
+                "declaring the device",
             );
             devices.push((spec.name.clone(), spec.syncing));
             sims.insert(spec.name.clone(), sim);
@@ -627,8 +627,8 @@ impl Bench {
             }
             let id = ok(DeviceId::new(name), "identifiant");
             let eq = present(
-                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
-                "équipement déclaré",
+                ok(Inventory::on(&store).obtain(&id), "getting the device"),
+                "declared device",
             );
             ok(
                 sync_from(
@@ -650,7 +650,7 @@ impl Bench {
         connector.openings.store(0, Ordering::SeqCst);
         let base = present(
             ok(store.last_commit(), "dernier commit"),
-            "au moins un commit",
+            "at least one commit",
         );
         leak(Bench {
             sims,
@@ -672,7 +672,7 @@ impl Bench {
     fn sim(&self, name: &str) -> &SimulatorHandle {
         match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("simulateur {name} inconnu"),
+            None => panic!("unknown simulator {name}"),
         }
     }
 
@@ -726,8 +726,8 @@ impl Bench {
     /// leaf `threshold`.
     fn config_invalid(&self, name: &str) -> DataTree {
         let mut tree = self.copy(name).tree.clone();
-        let path = ok(DataPath::parse("/nos-wp216t:sonde"), "chemin de la sonde");
-        ok(tree.create(&path), "création de la sonde");
+        let path = ok(DataPath::parse("/nos-wp216t:sonde"), "path of the probe");
+        ok(tree.create(&path), "creation of the probe");
         tree
     }
 
@@ -739,7 +739,7 @@ impl Bench {
         present(
             ok(
                 self.store.read_config(&self.id(name), &self.schema),
-                "lire la copie",
+                "reading the copy",
             ),
             "copie",
         )
@@ -855,9 +855,9 @@ impl Bench {
         match self.connector.by_port.get(&target.port) {
             Some(connector) => ok(
                 connector.open(&target, None).await,
-                "ouverture d'une session de test",
+                "opening a test session",
             ),
-            None => panic!("port inconnu"),
+            None => panic!("unknown port"),
         }
     }
 
@@ -903,7 +903,7 @@ impl Bench {
 /// `cancel-commit:persist-id`, `discard-changes`, `unlock:running`, `close-session`.
 fn operation_name(xml: &str) -> String {
     let Ok(root) = NodeXml::parse(xml) else {
-        return "illisible".to_owned();
+        return "unreadable".to_owned();
     };
     if root.name == "hello" {
         return "hello".to_owned();
@@ -1042,12 +1042,12 @@ fn verify_undone(name: &str, ops: &[String]) {
     if let Some(i) = position("commit-confirme") {
         assert!(
             ops.iter().skip(i).any(|o| o == "cancel-commit:persist-id"),
-            "{name} : commit confirmé sans cancel-commit après lui : {ops:?}"
+            "{name}: confirmed commit without cancel-commit after it : {ops:?}"
         );
     } else if let Some(i) = position("edit-config:candidate") {
         assert!(
             ops.iter().skip(i).any(|o| o == "discard-changes"),
-            "{name} : édition de candidate sans discard-changes après elle : {ops:?}"
+            "{name}: edit of candidate without discard-changes after it : {ops:?}"
         );
     }
     assert!(
@@ -1056,7 +1056,7 @@ fn verify_undone(name: &str, ops: &[String]) {
             "unlock:candidate",
             "close-session"
         ])),
-        "{name} : les verrous ne sont pas rendus à la fin : {ops:?}"
+        "{name}: locks not released at the end : {ops:?}"
     );
 }
 
@@ -1130,7 +1130,7 @@ impl Bench {
     fn unfinished(&self) -> Vec<UnfinishedTransaction> {
         ok(
             multiple_unfinished_transactions(&self.store),
-            "transactions inachevées",
+            "unfinished transactions",
         )
     }
 
@@ -1180,10 +1180,10 @@ fn assert_ends_unchanged(bench: &Bench, id: IdTransaction, names: &[&str]) {
             ends.iter().any(|m| matches!(m,
                 Mark::DeviceFailure { device, effect, .. }
                     if device == name && effect == "inchange")),
-            "{name} : fin « échec (effet inchange) » absente : {ends:?}"
+            "{name}: end « failure (effect unchanged) » missing : {ends:?}"
         );
     }
-    assert!(bench.unfinished().is_empty(), "plus rien à résoudre");
+    assert!(bench.unfinished().is_empty(), "nothing left to resolve");
 }
 
 /// Final state of a transaction that failed cleanly: all devices and all copies are at their
@@ -1192,16 +1192,16 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name} : l'équipement n'est pas revenu à sa config de départ"
+            "{name}: the device did not return to its starting config"
         );
         assert!(
             bench.copy(name).tree == bench.departure(),
-            "{name} : la copie a changé"
+            "{name}: the copy changed"
         );
     }
     assert!(
         bench.commits_config().is_empty(),
-        "aucun commit de configuration attendu : {:?}",
+        "no configuration commit expected : {:?}",
         bench.commits_config()
     );
 }
@@ -1210,7 +1210,7 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
 fn device_failure(e: &TxnError) -> (&DeviceId, &str) {
     match e {
         TxnError::DeviceFailure { device, step, .. } => (device, step.as_str()),
-        other => panic!("EchecEquipement attendue, obtenu {other:?}"),
+        other => panic!("EchecEquipement expected, got {other:?}"),
     }
 }
 
@@ -1218,7 +1218,7 @@ fn device_failure(e: &TxnError) -> (&DeviceId, &str) {
 fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
+        Ok(report) => panic!("a failure was expected, got {report:?}"),
     }
 }
 
@@ -1226,14 +1226,14 @@ fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
 fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
-        Err(e) => panic!("un succès était attendu, reçu {e:?}"),
+        Err(e) => panic!("a success was expected, got {e:?}"),
     }
 }
 
 fn version_of(report: &TransactionReport) -> CommitNumber {
     match &report.outcome {
         TransactionResult::WasApplied { version } => *version,
-        other => panic!("Appliquee attendue, obtenu {other:?}"),
+        other => panic!("Applied expected, got {other:?}"),
     }
 }
 
@@ -1398,7 +1398,7 @@ async fn _launch_concurrent(
             }
             let mut outputs = Vec::new();
             while let Some(end) = set_tasks.join_next().await {
-                outputs.push(ok(end, "tâche de transaction"));
+                outputs.push(ok(end, "transaction task"));
             }
             outputs
         })
@@ -1428,15 +1428,15 @@ fn _verify_concurrent(
         match outcome {
             Ok(report) => match &report.outcome {
                 TransactionResult::WasApplied { version } => success.push((k, *version)),
-                other => return Err(format!("transaction {k} : résultat inattendu {other:?}")),
+                other => return Err(format!("transaction {k}: unexpected result {other:?}")),
             },
             Err(TxnError::TransactionConflict { .. } | TxnError::LockNotObtained { .. }) => {}
-            Err(other) => return Err(format!("transaction {k} : échec impropre {other:?}")),
+            Err(other) => return Err(format!("transaction {k}: improper failure {other:?}")),
         }
     }
     if commits.len() != success.len() {
         return Err(format!(
-            "{} commit(s) de config pour {} succès",
+            "{} config commit(s) for {} success(es)",
             commits.len(),
             success.len()
         ));
@@ -1447,7 +1447,7 @@ fn _verify_concurrent(
             .map(|e| e.iter().filter_map(|i| names.get(*i).cloned()).collect())
             .unwrap_or_default();
         let Some(commit) = commits.iter().find(|c| c.number_value == *version) else {
-            return Err(format!("transaction {k} : commit {version:?} absent"));
+            return Err(format!("transaction {k}: commit {version:?} missing"));
         };
         let mut touches = names_of(&commit.devices);
         touches.sort();
@@ -1455,7 +1455,7 @@ fn _verify_concurrent(
         expected_all.sort();
         if touches != expected_all {
             return Err(format!(
-                "transaction {k} : le commit touche {touches:?}, attendu {expected_all:?}"
+                "transaction {k}: the commit touches {touches:?}, expected {expected_all:?}"
             ));
         }
     }
@@ -1471,17 +1471,17 @@ fn _verify_concurrent(
             None => bench.departure(),
         };
         if bench.running(name) != expected_value {
-            return Err(format!("{name} : config de l'équipement mélangée"));
+            return Err(format!("{name}: device config mixed up"));
         }
         if bench.copy(name).tree != expected_value {
-            return Err(format!("{name} : la copie diffère de l'équipement"));
+            return Err(format!("{name}: the copy differs from the device"));
         }
     }
     if !bench.locks.state().is_empty() {
         return Err("verrous fins non rendus".to_owned());
     }
     if !bench.unfinished().is_empty() {
-        return Err("une transaction reste à résoudre".to_owned());
+        return Err("a transaction is still to resolve".to_owned());
     }
     Ok(())
 }
@@ -1602,60 +1602,55 @@ fn _verify_all_or_nothing(issue: &_Issue, choice: usize) -> Result<(), String> {
     match &issue.outcome {
         Ok(_) => {
             if commits.len() != 1 {
-                return Err(format!(
-                    "{} commit(s) de config au lieu d'un",
-                    commits.len()
-                ));
+                return Err(format!("{} config commit(s) instead of one", commits.len()));
             }
             for name in &issue.names {
                 let desired = bench.tree(&config_of(&format!("nouvelle-{name}")));
                 if bench.running(name) != desired {
-                    return Err(format!("{name} : pas la config voulue"));
+                    return Err(format!("{name}: not the wanted config"));
                 }
                 if bench.copy(name).tree != desired {
-                    return Err(format!("{name} : la copie n'est pas la config voulue"));
+                    return Err(format!("{name}: the copy is not the wanted config"));
                 }
             }
             let touches = commits.first().map(|c| names_of(&c.devices));
             let mut touches = touches.unwrap_or_default();
             touches.sort();
             if touches != issue.names {
-                return Err(format!("le commit touche {touches:?}"));
+                return Err(format!("the commit touches {touches:?}"));
             }
             Ok(())
         }
         Err(TxnError::IncompleteAbandon { devices, .. }) => {
             if choice % 12 != 11 {
-                return Err(
-                    "AbandonIncomplet alors que la reprise de connexion était possible".to_owned(),
-                );
+                return Err("AbandonIncomplet although reconnection was possible".to_owned());
             }
             let list = names_of(devices);
             if !list.contains(&issue.targeted) {
-                return Err(format!("AbandonIncomplet ne liste pas {}", issue.targeted));
+                return Err(format!("AbandonIncomplet does not list {}", issue.targeted));
             }
             if !commits.is_empty() {
-                return Err("commit de config malgré l'abandon".to_owned());
+                return Err("config commit despite the abort".to_owned());
             }
             for name in issue.names.iter().filter(|n| !list.contains(n)) {
                 if bench.running(name) != bench.departure()
                     || bench.copy(name).tree != bench.departure()
                 {
-                    return Err(format!("{name} : non listé mais pas revenu à la copie"));
+                    return Err(format!("{name}: not listed but not back to the copy"));
                 }
             }
             Ok(())
         }
         Err(_) => {
             if !commits.is_empty() {
-                return Err("commit de config malgré l'échec".to_owned());
+                return Err("config commit despite the failure".to_owned());
             }
             for name in &issue.names {
                 if bench.running(name) != bench.departure() {
-                    return Err(format!("{name} : pas revenu à sa config de départ"));
+                    return Err(format!("{name}: not back to its starting config"));
                 }
                 if bench.copy(name).tree != bench.departure() {
-                    return Err(format!("{name} : la copie a changé"));
+                    return Err(format!("{name}: the copy changed"));
                 }
             }
             Ok(())
@@ -1787,14 +1782,17 @@ async fn txn_two_devices_message_order() {
     for name in ["r1", "r2"] {
         let sim = bench.sim(name);
         // the journal of each device follows the contract order, the same for all
-        assert_eq!(ops_of(sim), ops_type_a(true), "{name} : messages reçus");
+        assert_eq!(ops_of(sim), ops_type_a(true), "{name}: messages received");
         // the edit-config content is the native of this device's plan
-        let native = present(plan.plan_of(&bench.id(name)), "plan de l'équipement")
+        let native = present(plan.plan_of(&bench.id(name)), "plan of the device")
             .plan
             .native()
             .to_vec();
         let edit = present(bytes_of(sim, "edit-config:candidate"), "edit-config");
-        assert!(contains_bytes(&edit, &native), "{name} : natif du plan");
+        assert!(
+            contains_bytes(&edit, &native),
+            "{name}: native bytes of the plan"
+        );
         // persist token and decision timeout of the provisional confirmed commit
         assert_eq!(
             text_of(sim, "commit-confirme", "persist"),
@@ -1815,10 +1813,7 @@ async fn txn_two_devices_message_order() {
     let natif2 = present(plan.plan_of(&bench.id("r2")), "plan r2")
         .plan
         .native();
-    assert_ne!(
-        natif1, natif2,
-        "les deux équipements ont des changements propres"
-    );
+    assert_ne!(natif1, natif2, "both devices have their own changes");
 }
 
 // exigence: BRIEF-SIG-3, NSO-TXN-ATOMIQUE-01
@@ -1853,14 +1848,14 @@ async fn txn_single_config_commit_for_all() {
         commit
             .message
             .ends_with(&format!("transaction {}", txn.id())),
-        "message du commit : {}",
+        "commit message: {}",
         commit.message
     );
     // the copies equal the read-back of the devices
     for name in ["r1", "r2"] {
         assert!(
             bench.copy(name).tree == bench.running(name),
-            "{name} : copie = relecture"
+            "{name}: copie = relecture"
         );
         assert_eq!(bench.copy(name).version, version);
     }
@@ -1985,11 +1980,11 @@ async fn txn_running_only_restoration() {
         .iter()
         .filter(|o| o.as_str() == "edit-config:running")
         .count();
-    assert_eq!(editions, 2, "édition directe puis plan inverse : {ops3:?}");
+    assert_eq!(editions, 2, "direct edit then inverse plan : {ops3:?}");
     assert!(ops3.ends_with(&in_strings(&["unlock:running", "close-session"])));
     assert!(
         bench.running("r3") == bench.departure(),
-        "r3 est revenu à la copie"
+        "r3 went back to the copy"
     );
     assert!(bench.running("r2") == bench.departure());
     assert!(bench.commits_config().is_empty());
@@ -2024,18 +2019,18 @@ async fn txn_local_validation_refused_nothing_sent() {
     );
     let e = match txn.schedule(&bench.ctx(), &bench.options()) {
         Err(e) => e,
-        Ok(plan) => panic!("la planification devait échouer : {plan:?}"),
+        Ok(plan) => panic!("planning should have failed : {plan:?}"),
     };
     match &e {
         TxnError::DeviceValidationDenied { device, report } => {
-            assert_eq!(device.as_str(), "r2", "l'erreur nomme l'équipement");
+            assert_eq!(device.as_str(), "r2", "the error names the device");
             assert!(
             report.errors.iter().any(|x| x.path.to_string().contains("sonde")
                 && matches!(&x.kind, ValidationKind::MissingMandatory { name } if name == "seuil")),
-            "le rapport nomme le chemin et la règle : {report:?}"
+            "the report names the path and the rule : {report:?}"
             );
         }
-        other => panic!("ValidationRefuseeEquipement attendue, obtenu {other:?}"),
+        other => panic!("ValidationRefuseeEquipement expected, got {other:?}"),
     }
     // no device received any message (not even <hello>), no commit (not even a marker)
     assert!(bench.no_message());
@@ -2083,11 +2078,7 @@ async fn txn_denial_edit_config_second_device() {
 
     // r1 had committed: cancel-commit with the persist-id, read-back, then its locks
     let ops1 = ops_of(bench.sim("r1"));
-    assert_eq!(
-        ops1[..9],
-        ops_type_a(true)[..9],
-        "préparation complète de r1"
-    );
+    assert_eq!(ops1[..9], ops_type_a(true)[..9], "full preparation of r1");
     assert_eq!(
         ops1[9..],
         in_strings(&[
@@ -2131,7 +2122,7 @@ async fn txn_netconf_lock_refused() {
     let mut other = bench.session("r2").await;
     ok(
         other.acquire_lock(IdDatastore::Candidate).await,
-        "verrou du client de test",
+        "lock of the test client",
     );
     bench.sim("r2").clear_log();
     bench.retain("r2", bench.condition_prepare("r1"));
@@ -2187,10 +2178,10 @@ async fn txn_conflict_version_names_device_and_branches() {
             assert_eq!(*base_vue, base);
             assert_eq!(*present, Some(bench.copy("r1").version));
             assert_ne!(Some(*base_vue), *present);
-            assert!(!branches.is_empty(), "les branches changées sont nommées");
+            assert!(!branches.is_empty(), "the changed branches are named");
             assert!(branches.iter().any(|b| b.to_string().contains("conf")));
         }
-        other => panic!("ConflitTransaction attendue, obtenu {other:?}"),
+        other => panic!("ConflitTransaction expected, got {other:?}"),
     }
     assert_eq!(e.effect_on_device(), EffectOnDevice::Unchanged);
 }
@@ -2259,7 +2250,7 @@ async fn txn_plan_displayed_equal_edit_config_received() {
     let other_txn = bench.transaction(&requested);
     let other_plan = ok(
         other_txn.schedule(&ctx, &options),
-        "plan d'une autre transaction",
+        "plan of another transaction",
     );
     assert_eq!(plan.fingerprint, other_plan.fingerprint);
 
@@ -2269,7 +2260,7 @@ async fn txn_plan_displayed_equal_edit_config_received() {
             "transaction : 2 équipement(s)\nempreinte : {}\n\n--- r1\n",
             plan.fingerprint
         )),
-        "en-tête : {text}"
+        "header: {text}"
     );
     assert!(text.contains("\n--- r2\n"));
     assert!(text.contains("commit confirmé 120 s (persist)"));
@@ -2287,12 +2278,12 @@ async fn txn_plan_displayed_equal_edit_config_received() {
             bytes_of(bench.sim(name), "edit-config:candidate"),
             "edit-config",
         );
-        assert!(contains_bytes(&edit, &native), "{name} : natif envoyé");
+        assert!(contains_bytes(&edit, &native), "{name}: native bytes sent");
         let editions = ops_of(bench.sim(name))
             .iter()
             .filter(|o| o.starts_with("edit-config"))
             .count();
-        assert_eq!(editions, 1, "{name} : une seule édition");
+        assert_eq!(editions, 1, "{name}: a single edit");
     }
 }
 
@@ -2347,12 +2338,12 @@ async fn txn_traces_same_identifier() {
             })
             .map(|(i, _)| *i)
             .collect();
-        assert_eq!(devices.len(), 1, "un span `equipement` pour {name}");
+        assert_eq!(devices.len(), 1, "a span `equipement` for {name}");
         for step in ["connexion", "verrou", "envoi"] {
             let attached = spans
                 .iter()
                 .any(|(i, s)| s.name == step && ancestors(Some(*i)).contains(&devices[0]));
-            assert!(attached, "{name} : span `{step}` rattaché à l'équipement");
+            assert!(attached, "{name}: span `{step}` attached to the device");
         }
     }
     // all events of nos-txn are in the root span; the identifier is that of the final commit
@@ -2364,7 +2355,7 @@ async fn txn_traces_same_identifier() {
         assert_eq!(
             event.scope.last(),
             Some(id_racine),
-            "événement hors du span racine : {event:?}"
+            "event outside the root span : {event:?}"
         );
     }
     let commit = &bench.commits_config()[0];
@@ -2441,7 +2432,7 @@ async fn txn_reread_different_restored() {
     let e = failure(outcome);
     match &e {
         TxnError::VerificationFailed { device, .. } => assert_eq!(device.as_str(), "r2"),
-        other => panic!("VerificationEchouee attendue, obtenu {other:?}"),
+        other => panic!("VerificationEchouee expected, got {other:?}"),
     }
     // `VerificationFailed` is classified « modified » since J1 (erreurs.rs, test application.rs);
     // the return to the copy is read in the end markers and the state of the simulators below.
@@ -2468,7 +2459,7 @@ async fn txn_unknown_device() {
     ]);
     match txn.schedule(&bench.ctx(), &bench.options()) {
         Err(TxnError::UnknownDevice { device }) => assert_eq!(device.as_str(), "r9"),
-        other => panic!("EquipementInconnu attendue, obtenu {other:?}"),
+        other => panic!("EquipementInconnu expected, got {other:?}"),
     }
     assert!(bench.no_message());
     assert_eq!(bench.openings(), 0);
@@ -2486,9 +2477,9 @@ async fn txn_device_twice_refused() {
     ok(
         txn.modify(
             bench.id("r1"),
-            ModificationTarget::Wanted(bench.tree(&config_of("une"))),
+            ModificationTarget::Wanted(bench.tree(&config_of("one"))),
         ),
-        "première modification de r1",
+        "first change of r1",
     );
     let second = txn.modify(
         bench.id("r1"),
@@ -2498,7 +2489,7 @@ async fn txn_device_twice_refused() {
         Err(TxnError::DeviceAlreadyModified { device }) => {
             assert_eq!(device.as_str(), "r1");
         }
-        other => panic!("EquipementDejaModifie attendue, obtenu {other:?}"),
+        other => panic!("EquipementDejaModifie expected, got {other:?}"),
     }
     // r2 remains modifiable
     ok(
@@ -2520,7 +2511,7 @@ async fn txn_transaction_empty() {
     let txn = Transaction::new_value();
     let e = match txn.schedule(&bench.ctx(), &bench.options()) {
         Err(e) => e,
-        Ok(plan) => panic!("TransactionVide attendue, plan {plan:?}"),
+        Ok(plan) => panic!("TransactionVide expected, plan {plan:?}"),
     };
     assert!(matches!(e, TxnError::EmptyTransaction), "{e:?}");
     assert!(bench.no_message());
@@ -2560,7 +2551,7 @@ async fn txn_device_not_synced() {
         Err(TxnError::DeviceNotSynchronized { device }) => {
             assert_eq!(device.as_str(), "r2");
         }
-        other => panic!("EquipementNonSynchronise attendue, obtenu {other:?}"),
+        other => panic!("EquipementNonSynchronise expected, got {other:?}"),
     }
     assert!(bench.no_message());
     assert_eq!(bench.openings(), 0);
@@ -2595,11 +2586,11 @@ async fn txn_transaction_unfinished_refused_before_connection() {
             assert_eq!(device.as_str(), "r2");
             assert_eq!(*transaction, former);
         }
-        other => panic!("TransactionInachevee attendue, obtenu {other:?}"),
+        other => panic!("TransactionInachevee expected, got {other:?}"),
     }
     assert!(bench.no_message());
     assert_eq!(bench.openings(), 0);
-    assert_eq!(bench.last_commit(), prior, "aucun commit de plus");
+    assert_eq!(bench.last_commit(), prior, "no more commit");
 
     // the explicit closure (J1) lifts the refusal
     let closures = ok(
@@ -2610,7 +2601,7 @@ async fn txn_transaction_unfinished_refused_before_connection() {
             Timestamp(DEPARTURE_MS + 600_000),
             "sync-from r2",
         ),
-        "clôture",
+        "closure",
     );
     assert_eq!(closures.len(), 1);
     let report = succeeded(txn.apply(&ctx, &plan, &options).await);
@@ -2631,7 +2622,7 @@ async fn txn_out_of_sync_sends_nothing() {
     for ds in [Datastore::Running, Datastore::Candidate] {
         bench
             .sim("r2")
-            .replace_config(ds, config_of("modifiee a la main"));
+            .replace_config(ds, config_of("changed by hand"));
     }
     // r1 only connects once the difference of r2 is observed
     bench.retain("r1", bench.condition_received("r2", "get-config:running"));
@@ -2648,7 +2639,7 @@ async fn txn_out_of_sync_sends_nothing() {
             assert_eq!(device.as_str(), "r2");
             assert!(!difference.changes().is_empty());
         }
-        other => panic!("HorsSynchro attendue, obtenu {other:?}"),
+        other => panic!("HorsSynchro expected, got {other:?}"),
     }
     // neither edit-config nor commit to anyone; the locks are released; no workaround
     for name in ["r1", "r2"] {
@@ -2656,11 +2647,11 @@ async fn txn_out_of_sync_sends_nothing() {
         assert!(
             !ops.iter()
                 .any(|o| o.starts_with("edit-config") || o.starts_with("commit")),
-            "{name} : {ops:?}"
+            "{name}: {ops:?}"
         );
         let locks = ops.iter().filter(|o| o.starts_with("lock:")).count();
         let rendered_items = ops.iter().filter(|o| o.starts_with("unlock:")).count();
-        assert_eq!(locks, rendered_items, "{name} : verrous rendus : {ops:?}");
+        assert_eq!(locks, rendered_items, "{name}: verrous rendus : {ops:?}");
     }
     assert_eq!(
         ops_of(bench.sim("r2")),
@@ -2704,7 +2695,7 @@ async fn txn_fingerprint_expected_different() {
             assert_eq!(*expected_value, fingerprint_of(9));
             assert_eq!(*computed, plan.fingerprint);
         }
-        other => panic!("EmpreinteDifferente attendue, obtenu {other:?}"),
+        other => panic!("EmpreinteDifferente expected, got {other:?}"),
     }
     assert!(bench.no_message());
     assert_eq!(bench.openings(), 0);
@@ -2765,15 +2756,15 @@ async fn txn_timeout_prepare_device_silent() {
     let e = failure(txn.apply(&ctx, &plan, &options).await);
     let (device, step) = device_failure(&e);
     assert_eq!(device.as_str(), "r2");
-    assert!(step == "verrou" || step == "envoi", "étape : {step}");
+    assert!(step == "verrou" || step == "envoi", "step: {step}");
     match &e {
         TxnError::DeviceFailure { source, .. } => match source.cause() {
             ConnectionError::TimeoutExceeded { duration, .. } => {
-                assert_eq!(*duration, Duration::from_millis(500), "le délai est nommé");
+                assert_eq!(*duration, Duration::from_millis(500), "the delay is named");
             }
-            other => panic!("délai dépassé attendu, obtenu {other:?}"),
+            other => panic!("timeout expected, got {other:?}"),
         },
-        other => panic!("EchecEquipement attendue, obtenu {other:?}"),
+        other => panic!("EchecEquipement expected, got {other:?}"),
     }
     assert!(e.to_string().contains("r2"));
     // the others are undone, nothing in the configuration store
@@ -2833,7 +2824,10 @@ async fn txn_options_rollback_on_error_and_test_then_set() {
             bytes_of(bench.sim(name), "edit-config:candidate"),
             "edit-config",
         );
-        assert!(contains_bytes(&edit, &native), "{name} : natif du plan");
+        assert!(
+            contains_bytes(&edit, &native),
+            "{name}: native bytes of the plan"
+        );
     }
 }
 
@@ -2928,7 +2922,7 @@ async fn rendered_locks(bench: &'static Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench.other_locked_client(name).await,
-            "{name} : un autre client doit pouvoir verrouiller candidate"
+            "{name}: another client must be able to lock candidate"
         );
     }
 }
@@ -2949,7 +2943,7 @@ async fn txn_errors_without_secret() {
         for forbidden in &forbidden {
             assert!(
                 !text.contains(forbidden.as_str()),
-                "{what} contient une valeur de config ou un secret : {text}"
+                "{what} contains a config value or a secret : {text}"
             );
         }
     };
@@ -2961,7 +2955,7 @@ async fn txn_errors_without_secret() {
         ("r2", config_of("SECRET-VOULUE-2")),
     ]);
     let plan = ok(txn.schedule(&bench.ctx(), &bench.options()), "plan");
-    verify(&format!("{plan:?}"), "Debug du plan");
+    verify(&format!("{plan:?}"), "Debug of the plan");
     // a conflict: another transaction goes first
     let other = bench.transaction(&[("r1", config_of("SECRET-VOULUE-AUTRE"))]);
     let plan_other = ok(other.schedule(&bench.ctx(), &bench.options()), "plan");
@@ -2970,10 +2964,10 @@ async fn txn_errors_without_secret() {
             .apply(&bench.ctx(), &plan_other, &bench.options())
             .await,
     );
-    verify(&format!("{report:?}"), "Debug du rapport");
+    verify(&format!("{report:?}"), "Debug of the report");
     let e = failure(txn.apply(&bench.ctx(), &plan, &bench.options()).await);
-    verify(&format!("{e:?}"), "Debug du conflit");
-    verify(&e.to_string(), "Display du conflit");
+    verify(&format!("{e:?}"), "Debug of the conflict");
+    verify(&e.to_string(), "Display of the conflict");
 
     // out of sync: the difference contains configuration values
     let bench = Bench::create(ids.clone(), specs_a(2)).await;
@@ -3010,8 +3004,8 @@ async fn txn_errors_without_secret() {
     ]);
     let plan = ok(txn.schedule(&bench.ctx(), &bench.options()), "plan");
     let e = failure(txn.apply(&bench.ctx(), &plan, &bench.options()).await);
-    verify(&format!("{e:?}"), "Debug du refus");
-    verify(&e.to_string(), "Display du refus");
+    verify(&format!("{e:?}"), "Debug of the refusal");
+    verify(&e.to_string(), "Display of the refusal");
 }
 
 // exigence: BRIEF-SIG-3
@@ -3053,7 +3047,7 @@ async fn txn_message_and_author_in_history() {
         assert!(
             history_log.iter().any(|c| c.number_value == version
                 && c.message.ends_with(&format!("transaction {}", txn.id()))),
-            "{name} : le commit final est dans l'historique"
+            "{name}: the final commit is in the history"
         );
     }
     // strictly increasing commit times (context clock)
@@ -3089,7 +3083,7 @@ async fn txn_timeout_decision_computed_for_n_devices() {
         bench
             .transaction(&requested)
             .schedule(&bench.ctx_with(sequential), &options),
-        "plan séquentiel",
+        "sequential plan",
     );
     assert_eq!(plan.decision_timeout, Duration::from_secs(180));
     // all at the same time: (1 + 1) × 30 s + 20 s = 80 s, so the requested timeout (120 s) prevails
@@ -3101,7 +3095,7 @@ async fn txn_timeout_decision_computed_for_n_devices() {
         bench
             .transaction(&requested)
             .schedule(&bench.ctx_with(parallel), &options),
-        "plan parallèle",
+        "parallel plan",
     );
     assert_eq!(plan.decision_timeout, Duration::from_secs(120));
     // the computed timeout is that of the provisional confirmed commit
@@ -3146,7 +3140,10 @@ async fn txn_return_verified_under_locks() {
         }),
         "retour",
     );
-    let plan = ok(returned.schedule(&bench.ctx(), &options), "plan du retour");
+    let plan = ok(
+        returned.schedule(&bench.ctx(), &options),
+        "plan of the return",
+    );
     // 3. a write made elsewhere (another branch: eth1) happens between the preparation and the application
     let other = bench.transaction(&[("r1", config_desc("nouvelle", "autre"))]);
     let plan_other = ok(other.schedule(&bench.ctx(), &options), "plan de l'autre");
@@ -3159,7 +3156,7 @@ async fn txn_return_verified_under_locks() {
         calls: AtomicUsize::new(0),
         held_locks: Mutex::new(Vec::new()),
         refuse: false,
-        recalculated: bench.tree(&config_desc("ancienne", "autre")),
+        recalculated: bench.tree(&config_desc("old", "autre")),
         found_version: v2,
     };
     let ctx = bench.ctx().with_return_verifier(&verifier);
@@ -3178,12 +3175,12 @@ async fn txn_return_verified_under_locks() {
             .map(|v| v.clone())
             .unwrap_or_default(),
         [true],
-        "verifier_fraicheur est appelé sous les verrous fins"
+        "verifier_fraicheur is called under the fine locks"
     );
-    let expected_value = bench.tree(&config_desc("ancienne", "autre"));
+    let expected_value = bench.tree(&config_desc("old", "autre"));
     assert!(
         bench.running("r1") == expected_value,
-        "retour fait, écriture ailleurs conservée"
+        "return done, write elsewhere kept"
     );
     assert!(bench.copy("r1").tree == expected_value);
     // the edit-config comes from the recomputed target: it contains only the return, not the write elsewhere
@@ -3191,7 +3188,7 @@ async fn txn_return_verified_under_locks() {
         bytes_of(bench.sim("r1"), "edit-config:candidate"),
         "edit-config",
     );
-    assert!(contains_bytes(&edit, b"ancienne"));
+    assert!(contains_bytes(&edit, b"old"));
     assert!(!contains_bytes(&edit, b"autre"));
     // the expected version of the final commit is the version found under the locks
     assert_eq!(
@@ -3230,7 +3227,7 @@ async fn txn_return_conflict_no_message() {
         }),
         "retour",
     );
-    let plan = ok(returned.schedule(&ctx, &options), "plan du retour");
+    let plan = ok(returned.schedule(&ctx, &options), "plan of the return");
     let other = bench.transaction(&[("r1", config_desc("nouvelle", "autre"))]);
     let plan_other = ok(other.schedule(&bench.ctx(), &options), "plan de l'autre");
     succeeded(other.apply(&bench.ctx(), &plan_other, &options).await);
@@ -3255,7 +3252,7 @@ fn txn_settings_invalid() {
     assert!(TransactionSettings::default().verify().is_ok());
     let invalid = |settings: TransactionSettings| match settings.verify() {
         Err(TxnError::InvalidSettings { field, .. }) => field,
-        other => panic!("ReglagesInvalides attendue, obtenu {other:?}"),
+        other => panic!("ReglagesInvalides expected, got {other:?}"),
     };
     let default_value = TransactionSettings::default;
     let c = invalid(TransactionSettings {
@@ -3297,7 +3294,7 @@ fn txn_settings_invalid() {
         }
         .verify()
         .is_ok(),
-        "2 × 30 s + 10 s = 70 s est la borne"
+        "2 × 30 s + 10 s = 70 s is the bound"
     );
 }
 
@@ -3327,12 +3324,12 @@ fn txn_protection_mode_per_capabilities() {
                 },
                 "SHA256:AAAA",
             ),
-            "équipement",
+            "device",
         )
         .with_capabilities(uris.clone());
         let settings = ok(
-            profile.effective_settings(&ok(Capabilities::from_uris(&uris), "capacités")),
-            "réglages",
+            profile.effective_settings(&ok(Capabilities::from_uris(&uris), "capabilities")),
+            "settings",
         );
         mode_protection(&device, &settings)
     };
@@ -3445,11 +3442,11 @@ fn txn_unfinished_multiple_devices() {
     assert_eq!(
         names(&j1),
         ["r1", "r2"],
-        "transactions_inachevees voit les deux équipements"
+        "transactions_inachevees sees both devices"
     );
     let j1_r2 = ok(
         unfinished_transactions(&store, Some(&r2)),
-        "lecteur J1 limité",
+        "J1 reader limited",
     );
     assert_eq!(names(&j1_r2), ["r2"]);
 
@@ -3509,7 +3506,7 @@ fn txn_close_unfinished_multiple_devices() {
     let h = Timestamp(DEPARTURE_MS + 100);
     let closures = ok(
         close_transactions_unfinished(&store, &r1, "alice", h, "sync-from r1"),
-        "clôture de r1",
+        "closure of r1",
     );
     assert_eq!(closures.len(), 1);
     let log = ok(store.log(&LogFilter::default()), "journal");
@@ -3536,11 +3533,11 @@ fn txn_close_unfinished_multiple_devices() {
     // r2: same J2 form; r3 (single device): J1 form
     ok(
         close_transactions_unfinished(&store, &r2, "alice", h, "sync-from r2"),
-        "clôture de r2",
+        "closure of r2",
     );
     ok(
         close_transactions_unfinished(&store, &r3, "alice", h, "sync-from r3"),
-        "clôture de r3",
+        "closure of r3",
     );
     let log = ok(store.log(&LogFilter::default()), "journal");
     assert_eq!(

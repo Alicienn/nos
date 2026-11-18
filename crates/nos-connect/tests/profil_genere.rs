@@ -80,7 +80,7 @@ fn default_vendor_schemas() -> Vec<RemoteSchema> {
 fn parse_profile(yaml: &str) -> DeviceProfile {
     match DeviceProfile::from_yaml(yaml) {
         Ok(p) => p,
-        Err(e) => panic!("generated YAML rejected by depuis_yaml: {e}\n{yaml}"),
+        Err(e) => panic!("generated YAML rejected by from_yaml: {e}\n{yaml}"),
     }
 }
 
@@ -315,7 +315,7 @@ fn pgen_ni_candidate_ni_running_inscriptible_est_refuse() {
     );
     assert!(
         matches!(err, ConnectionError::AbsentCapability { .. }),
-        "expected CapaciteAbsente, got: {err}"
+        "expected AbsentCapability, got: {err}"
     );
 }
 
@@ -398,7 +398,7 @@ fn pgen_aucune_capacite_du_constructeur_est_refusee() {
     );
     assert!(
         matches!(err, ConnectionError::InvalidProfile { .. }),
-        "expected ProfilInvalide, got: {err}"
+        "expected InvalidProfile, got: {err}"
     );
 }
 
@@ -478,7 +478,7 @@ fn pgen_sans_monitoring_le_get_schema_est_impossible() {
     );
     assert!(
         matches!(err, ConnectionError::AbsentCapability { .. }),
-        "expected CapaciteAbsente, got: {err}"
+        "expected AbsentCapability, got: {err}"
     );
 }
 
@@ -547,7 +547,7 @@ fn pgen_marque_deduite_ou_donnee_et_avertissements() {
         deduced
             .warnings
             .iter()
-            .any(|w| w.to_lowercase().contains("filtre"))
+            .any(|w| w.to_lowercase().contains("filter"))
             && deduced
                 .warnings
                 .iter()
@@ -575,7 +575,7 @@ fn pgen_marque_deduite_ou_donnee_et_avertissements() {
         forced
             .warnings
             .iter()
-            .any(|w| w.to_lowercase().contains("filtre")),
+            .any(|w| w.to_lowercase().contains("filter")),
         "expected filter warning even when metadata is provided: {:?}",
         forced.warnings
     );
@@ -602,7 +602,7 @@ fn pgen_marque_deduite_ou_donnee_et_avertissements() {
         unknown
             .warnings
             .iter()
-            .any(|w| w.to_lowercase().contains("marque")),
+            .any(|w| w.to_lowercase().contains("brand")),
         "expected warning when brand cannot be deduced: {:?}",
         unknown.warnings
     );
@@ -621,7 +621,7 @@ fn pgen_nom_de_profil_invalide_est_refuse() {
         );
         assert!(
             matches!(err, ConnectionError::InvalidProfile { .. }),
-            "expected ProfilInvalide for {invalid:?}, got: {err}"
+            "expected InvalidProfile for {invalid:?}, got: {err}"
         );
     }
 }

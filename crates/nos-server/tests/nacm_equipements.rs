@@ -51,10 +51,10 @@ cmd_read_default: permit
 cmd_exec_default: deny
 groups:
   admins: [alice]
-  lecteurs: [bob]
+  readers: [bob]
 rules:
-  - name: lecteurs-lecture
-    groups: [lecteurs]
+  - name: readers-read
+    groups: [readers]
     command: [devices, device, "*", check-sync]
     access: read
     action: permit
@@ -75,7 +75,7 @@ fn nacmeq_depuis_yaml_lit_groupes_regles_et_defauts() {
 fn nacmeq_depuis_yaml_refuse_une_valeur_inconnue() {
     // exigence: NSO-OPS-NACM-03
     let value = parse_yaml(
-        "enable_nacm: true\nunknown_setting: 1\nrules: [{name: bad, command: [], access: read, action: peut-etre}]\n",
+        "enable_nacm: true\nunknown_setting: 1\nrules: [{name: bad, command: [], access: read, action: maybe}]\n",
     );
     let result = NacmEquipements::from_yaml(&value);
     assert!(

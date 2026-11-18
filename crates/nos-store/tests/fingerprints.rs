@@ -80,9 +80,9 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
 fn compile(text: &str) -> Arc<YangContext> {
     let b = succeeded(
         ContextBuilder::new().add_module_text(text, FormatSource::Yang),
-        "module de test",
+        "test module",
     );
-    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
+    Arc::new(succeeded(b.compile(), "test schema compilation"))
 }
 
 fn ctx() -> Arc<YangContext> {
@@ -127,7 +127,7 @@ fn def(a: &mut DataTree, path: &str, value: &str) {
 fn cfg(interfaces: &[(&str, &str, &str)]) -> DataTree {
     let mut a = DataTree::new(ctx());
     for (name, description, mtu) in interfaces {
-        succeeded(a.create(&cur_path(&iface(name))), "créer l'interface");
+        succeeded(a.create(&cur_path(&iface(name))), "create the interface");
         if !description.is_empty() {
             def(&mut a, &leaf(name, "description"), description);
         }
@@ -150,7 +150,7 @@ fn root(a: &DataTree) -> Option<BranchFingerprint> {
 fn exists(e: Option<BranchFingerprint>, what: &str) -> BranchFingerprint {
     match e {
         Some(v) => v,
-        None => panic!("empreinte absente : {what}"),
+        None => panic!("fingerprint absent: {what}"),
     }
 }
 
@@ -186,7 +186,7 @@ impl Folder {
             "nos-store-wp212t-emp-{}-{number_value}-{name}",
             std::process::id()
         ));
-        succeeded(std::fs::create_dir_all(&path), "création du dossier");
+        succeeded(std::fs::create_dir_all(&path), "creating the folder");
         Folder(path)
     }
 
@@ -207,13 +207,13 @@ fn write_r1(store: &Store, current: &mut (Option<u64>, DataTree), target: &DataT
     if current.0.is_none() {
         changes.push(DeviceChange::Record {
             device: id("r1"),
-            record: Some(b"fiche r1".to_vec()),
+            record: Some(b"record r1".to_vec()),
         });
     }
     changes.push(DeviceChange::Config {
         device: id("r1"),
         base: current.0.map(CommitNumber),
-        difference: succeeded(diff(&current.1, target), "différence"),
+        difference: succeeded(diff(&current.1, target), "difference"),
     });
     let number_value = succeeded(
         store.validate_commit(NewCommit {
@@ -281,12 +281,9 @@ fn fingerprint_change_local() {
     for path in [leaf("eth0", "description"), iface("eth0"), CONF.to_owned()] {
         let e1 = exists(fp(&prior, &path), &path);
         let e2 = exists(fp(&after, &path), &path);
-        assert_ne!(e1, e2, "{path} aurait dû changer");
+        assert_ne!(e1, e2, "{path} should have changed");
     }
-    assert_ne!(
-        exists(root(&prior), "racine"),
-        exists(root(&after), "racine")
-    );
+    assert_ne!(exists(root(&prior), "root"), exists(root(&after), "root"));
     // Sibling branches do not change.
     for path in [
         leaf("eth0", "mtu"),
@@ -296,7 +293,7 @@ fn fingerprint_change_local() {
     ] {
         let e1 = exists(fp(&prior, &path), &path);
         let e2 = exists(fp(&after, &path), &path);
-        assert_eq!(e1, e2, "{path} n'aurait pas dû changer");
+        assert_eq!(e1, e2, "{path} should not have changed");
     }
 }
 
@@ -312,8 +309,8 @@ fn fingerprint_depends_on_node_name() {
     let mb = exists(fp(&b, &leaf("eth0", "mtu")), "mtu");
     assert_ne!(dx, mb);
     assert_ne!(
-        exists(fp(&a, &iface("eth0")), "entrée a"),
-        exists(fp(&b, &iface("eth0")), "entrée b")
+        exists(fp(&a, &iface("eth0")), "entry a"),
+        exists(fp(&b, &iface("eth0")), "entry b")
     );
     // The path does not enter the fingerprint: two leaves with the same name,
     // same value and same schema, at two places, have the same fingerprint.
@@ -329,8 +326,8 @@ fn fingerprint_depends_on_node_name() {
 #[test]
 fn fingerprint_list_ordered_by_user() {
     let mut a = DataTree::new(ctx());
-    succeeded(a.create(&cur_path("/ex-st:conf/regle[id='1']")), "règle 1");
-    succeeded(a.create(&cur_path("/ex-st:conf/regle[id='2']")), "règle 2");
+    succeeded(a.create(&cur_path("/ex-st:conf/regle[id='1']")), "rule 1");
+    succeeded(a.create(&cur_path("/ex-st:conf/regle[id='2']")), "rule 2");
     let mut b = a.clone();
     // We swap the two entries: the 2 comes first.
     succeeded(
@@ -348,8 +345,8 @@ fn fingerprint_list_ordered_by_user() {
     assert!(fp(&a, "/ex-st:conf/regle[id='1']").is_some());
     // A third entry created in reverse order also gives reverse order.
     let mut c = DataTree::new(ctx());
-    succeeded(c.create(&cur_path("/ex-st:conf/regle[id='2']")), "règle 2");
-    succeeded(c.create(&cur_path("/ex-st:conf/regle[id='1']")), "règle 1");
+    succeeded(c.create(&cur_path("/ex-st:conf/regle[id='2']")), "rule 2");
+    succeeded(c.create(&cur_path("/ex-st:conf/regle[id='1']")), "rule 1");
     assert_eq!(fp(&b, CONF), fp(&c, CONF));
     assert_ne!(fp(&a, CONF), fp(&c, CONF));
 }
@@ -382,7 +379,7 @@ fn fingerprint_path_absent() {
     assert_eq!(fp(&empty(), CONF), None);
     assert!(root(&empty()).is_some());
     // Same answer through the store: `Ok(None)` for an absent branch (the schema is known).
-    let store = succeeded(Store::in_memory(), "magasin");
+    let store = succeeded(Store::in_memory(), "store");
     let mut current = (None, empty());
     write_r1(&store, &mut current, &a);
     let schema = ctx();
@@ -400,11 +397,11 @@ fn fingerprint_path_outside_schema() {
     let a = cfg(&[("eth0", "a", "")]);
     // Out of schema (unknown name, missing key, list without predicate): `None` for the pure function.
     assert_eq!(fp(&a, "/ex-st:inconnu"), None);
-    assert_eq!(fp(&a, &leaf("eth0", "inconnue")), None);
+    assert_eq!(fp(&a, &leaf("eth0", "unknown")), None);
     assert_eq!(fp(&a, "/ex-st:conf/interface"), None);
     assert_eq!(fp(&a, "/ex-st:conf/interface[autre='x']"), None);
     // Through the store, it is `InvalidPath` (the schema is known: we distinguish).
-    let store = succeeded(Store::in_memory(), "magasin");
+    let store = succeeded(Store::in_memory(), "store");
     let mut current = (None, empty());
     write_r1(&store, &mut current, &a);
     let schema = ctx();
@@ -428,7 +425,7 @@ fn fingerprint_path_outside_schema() {
 #[test]
 fn fingerprint_text_format() {
     let a = cfg(&[("eth0", "a", "1500")]);
-    let e = exists(root(&a), "racine");
+    let e = exists(root(&a), "root");
     let text = e.to_string();
     assert_eq!(text.len(), 64);
     assert!(
@@ -520,9 +517,9 @@ fn fingerprint_reference_vector() {
     assert_eq!(lu(&a, &leaf("eth0", "name")), hex(&name));
     assert_eq!(lu(&a, &iface("eth0")), hex(&entry));
     assert_eq!(lu(&a, CONF), hex(&conf));
-    assert_eq!(exists(root(&a), "racine").to_string(), hex(&computed_root));
+    assert_eq!(exists(root(&a), "root").to_string(), hex(&computed_root));
     assert_eq!(
-        exists(root(&empty()), "racine vide").to_string(),
+        exists(root(&empty()), "empty root").to_string(),
         hex(&tree_empty)
     );
     // Leaf-list entry (tag 0x04).
@@ -544,7 +541,7 @@ fn fingerprint_value_modified() {
         let e_b = exists(fp(&b, &path), &path);
         let e_c = exists(fp(&c, &path), &path);
         assert_ne!(e_a, e_b, "{path} : 1500 puis 1501");
-        assert_eq!(e_a, e_c, "{path} : retour à 1500");
+        assert_eq!(e_a, e_c, "{path}: rollback to 1500");
     }
     assert_ne!(root(&a), root(&b));
     assert_eq!(root(&a), root(&c));
@@ -583,7 +580,7 @@ fn fingerprint_stable_after_reopening() {
     drop(store);
     let store = succeeded(
         Store::open(&folder.base(), StoreOptions::default()),
-        "réouverture",
+        "reopening",
     );
     for (c, e) in paths.iter().zip(&prior) {
         let after = succeeded(
@@ -597,7 +594,7 @@ fn fingerprint_stable_after_reopening() {
 // exigence: NSO-TXN-CONCURRENCE-04
 #[test]
 fn fingerprint_past_version_from_snapshot() {
-    let store = succeeded(Store::in_memory(), "magasin");
+    let store = succeeded(Store::in_memory(), "store");
     let v1 = cfg(&[("eth0", "a", "1500")]);
     let mut v2 = v1.clone();
     def(&mut v2, &leaf("eth0", "mtu"), "1501");
@@ -606,10 +603,10 @@ fn fingerprint_past_version_from_snapshot() {
     let mut current = (None, empty());
     write_r1(&store, &mut current, &v1);
     // Snapshot taken after commit 1: it will never see the following ones.
-    let vue1 = succeeded(store.reading(), "instantané 1");
+    let vue1 = succeeded(store.reading(), "snapshot 1");
     write_r1(&store, &mut current, &v2);
     write_r1(&store, &mut current, &v3);
-    let view = succeeded(store.reading(), "instantané");
+    let view = succeeded(store.reading(), "snapshot");
     let schema = ctx();
     let mtu = cur_path(&leaf("eth0", "mtu"));
     let read = |v: &Snapshot<'_>, number: u64, c: &DataPath| {
@@ -656,7 +653,7 @@ fn fingerprint_past_version_from_snapshot() {
     // The store answers like the snapshot.
     let m1 = succeeded(
         store.fingerprint_branch(&id("r1"), n(1), &mtu, &schema),
-        "magasin",
+        "store",
     );
     assert_eq!(m1, fp(&v1, &leaf("eth0", "mtu")));
 }
@@ -669,7 +666,7 @@ fn fingerprint_ignores_default_brand() {
     let mut brand = cfg(&[("eth0", "a", "")]);
     succeeded(
         brand.define_default(&cur_path(&path), DataValue::Uint8(64)),
-        "marque défaut",
+        "default mark",
     );
     let mut ordinary = cfg(&[("eth0", "a", "")]);
     def(&mut ordinary, &path, "64");
@@ -709,7 +706,7 @@ fn branches_different_exact() {
     let a = cfg(&[("eth0", "a", "1500"), ("eth1", "b", ""), ("eth2", "c", "")]);
     // Three differences: description of eth0 changed, mtu of eth1 created, eth2 entry removed.
     let b = cfg(&[("eth0", "a2", "1500"), ("eth1", "b", "9000")]);
-    let expected = succeeded(diff(&a, &b), "différence").touched_paths();
+    let expected = succeeded(diff(&a, &b), "difference").touched_paths();
     let lu = succeeded(
         branches_different(&a, &b, &DataPath::root()),
         "branches_different",
@@ -722,7 +719,7 @@ fn branches_different_exact() {
         leaf("eth1", "mtu"),
         iface("eth2"),
     ] {
-        assert!(lu.contains(&cur_path(&path)), "{path} manque dans {lu:?}");
+        assert!(lu.contains(&cur_path(&path)), "{path} missing from {lu:?}");
     }
     // Nothing else: eth0/mtu has not changed.
     assert!(!lu.contains(&cur_path(&leaf("eth0", "mtu"))));
@@ -733,7 +730,7 @@ fn branches_different_exact() {
     );
     assert_eq!(
         inverse,
-        succeeded(diff(&b, &a), "différence").touched_paths()
+        succeeded(diff(&b, &a), "difference").touched_paths()
     );
 }
 
@@ -764,7 +761,7 @@ fn branches_different_identical() {
 fn branches_different_sub_tree() {
     let a = cfg(&[("eth0", "a", "1500"), ("eth1", "b", "")]);
     let b = cfg(&[("eth0", "a2", "1500"), ("eth1", "b", "9000")]);
-    let everything = succeeded(diff(&a, &b), "différence").touched_paths();
+    let everything = succeeded(diff(&a, &b), "difference").touched_paths();
     // Only the differences under `sub`.
     for sub in [iface("eth0"), iface("eth1"), leaf("eth0", "description")] {
         let s = cur_path(&sub);
@@ -814,8 +811,8 @@ fn branches_different_ancestor() {
     // Moving an ancestor into a `ordered-by user` list: the content
     // of `sub` does not change, so nothing is returned.
     let mut c = DataTree::new(ctx());
-    succeeded(c.create(&cur_path("/ex-st:conf/regle[id='1']")), "règle 1");
-    succeeded(c.create(&cur_path("/ex-st:conf/regle[id='2']")), "règle 2");
+    succeeded(c.create(&cur_path("/ex-st:conf/regle[id='1']")), "rule 1");
+    succeeded(c.create(&cur_path("/ex-st:conf/regle[id='2']")), "rule 2");
     let mut d = c.clone();
     succeeded(
         d.place(

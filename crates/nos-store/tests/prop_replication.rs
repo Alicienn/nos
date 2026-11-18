@@ -48,7 +48,7 @@ fn temporary_path() -> PathBuf {
 fn commit(changes: Vec<DeviceChange>) -> NewCommit {
     NewCommit {
         author: "propriete".into(),
-        message: "suite générée".into(),
+        message: "generated sequence".into(),
         timestamp: Timestamp(42),
         changes,
     }
@@ -80,7 +80,7 @@ proptest! {
             if let ReplicatedEntry::Write(e) = entry {
                 copy.validate_commit(e.commit).unwrap();
             } else {
-                prop_assert!(false, "le générateur doit produire une écriture");
+                prop_assert!(false, "the generator must produce a write");
             }
         }
         let path = temporary_path();

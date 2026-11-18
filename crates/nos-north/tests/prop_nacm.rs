@@ -45,7 +45,7 @@ mod tests {
 
     // exigence: RFC8341-3.4-MUST-1
     fn engine(rules: RulesInForce) -> NacmEngine {
-        NacmEngine::do_load(rules, None).expect("instantané valide")
+        NacmEngine::do_load(rules, None).expect("valid snapshot")
     }
 
     // exigence: RFC8341-3.4.4-MUST-1, RFC8341-3.4.5-MUST-1
@@ -91,18 +91,18 @@ module nacm-propriete {
             .add_module_text(MODEL, FormatSource::Yang)
             .expect("module valide")
             .compile()
-            .expect("modèle compilé");
+            .expect("compiled model");
         let mut tree = DataTree::new(Arc::new(context));
         tree.define_text(
-            &DataPath::parse("/nacm-propriete:top/public").expect("chemin public"),
+            &DataPath::parse("/nacm-propriete:top/public").expect("public path"),
             "visible",
         )
-        .expect("feuille publique créée");
+        .expect("public leaf created");
         tree.define_text(
-            &DataPath::parse("/nacm-propriete:top/secret").expect("chemin secret"),
+            &DataPath::parse("/nacm-propriete:top/secret").expect("secret path"),
             secret,
         )
-        .expect("feuille secrète créée");
+        .expect("secret leaf created");
         tree
     }
 
@@ -137,7 +137,7 @@ module nacm-propriete {
                 external_groups: Vec::new(),
             });
             let after = engine(configuration).authorize_operation(&session(), &request)
-                .expect("verdict après ajout de refus");
+                .expect("verdict after adding a refusal");
             prop_assert!(prior != DecisionNacm::Refused || after != DecisionNacm::Permitted);
             prop_assert_eq!(after, DecisionNacm::Refused);
         }
@@ -162,10 +162,10 @@ module nacm-propriete {
                 users: Vec::new(), external_groups: Vec::new(),
             });
             let output = engine(configuration).filter_read(&session(), &tree_initial);
-            prop_assert!(output.is_ok(), "un utilisateur doit recevoir l'arbre expurgé");
-            let output = output.expect("arbre filtré attendu");
-            let public = DataPath::parse("/nacm-propriete:top/public").expect("chemin public");
-            let secret = DataPath::parse("/nacm-propriete:top/secret").expect("chemin secret");
+            prop_assert!(output.is_ok(), "a user must receive the pruned tree");
+            let output = output.expect("filtered tree expected");
+            let public = DataPath::parse("/nacm-propriete:top/public").expect("public path");
+            let secret = DataPath::parse("/nacm-propriete:top/secret").expect("secret path");
             prop_assert!(output.obtain(&public).is_some());
             prop_assert!(output.obtain(&secret).is_none());
             prop_assert!(output.size() < tree_initial.size());

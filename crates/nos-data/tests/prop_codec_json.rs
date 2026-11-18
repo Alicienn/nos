@@ -55,10 +55,10 @@ module ex-reseau {
     leaf compte { type uint32; }
     leaf lien { type leafref { path "../mtu"; } }
     leaf lien-texte { type leafref { path "../description"; } }
-    container secours { presence "secours actif"; }
+    container secours { presence "active backup"; }
     container groupe { leaf nom { type string; } }
     container resolveur {
-      presence "resolveur actif";
+      presence "active resolver";
       leaf-list dns { type string; default "1.1.1.1"; default "9.9.9.9"; }
     }
     leaf-list serveur { type string; ordered-by user; }
@@ -752,7 +752,7 @@ module ex-extra {
 
     /// A valid and rich document, starting point of the mutations.
     const BASE: &str = concat!(
-        r#"{"ex-reseau:reseau":{"description":"coeur","mtu":1500,"debit":"9000000000","#,
+        r#"{"ex-reseau:reseau":{"description":"core","mtu":1500,"debit":"9000000000","#,
         r#""ratio":"3.5","mode":"auto","options":"rapide","rafale":[null],"#,
         r#""type":"ex-extra:cuivre","valeur":7,"serveur":["b","a"],"#,
         r#""interface":[{"nom":"eth0","mtu":9000,"etiquette":["x"]}],"#,
@@ -822,7 +822,7 @@ module ex-extra {
                     Err(err) => {
                         prop_assert!(
                             READ_LABELS.contains(&err.netconf_label()),
-                            "étiquette hors contrat : {:?}",
+                            "label outside the contract: {:?}",
                             err
                         );
                     }
@@ -955,11 +955,11 @@ module ex-extra {
             let mut output: Vec<u8> = Vec::new();
             encode_json_to(&a, &options, &mut output).unwrap();
             let text = String::from_utf8(output);
-            prop_assert!(text.is_ok(), "le JSON produit n'est pas de l'UTF-8");
+            prop_assert!(text.is_ok(), "the JSON produced is not UTF-8");
             let text = text.unwrap_or_default();
             prop_assert_eq!(&text, &encoder_json(&a, &options));
             prop_assert!(serde_json::from_str::<serde_json::Value>(&text).is_ok());
-            prop_assert!(without_duplicate(&text), "membre en double dans {}", text);
+            prop_assert!(without_duplicate(&text), "duplicate member in {}", text);
         }
 
         #[test]
@@ -970,7 +970,7 @@ module ex-extra {
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             let root = v.as_object().unwrap();
             for (name, value) in root {
-                prop_assert!(name.contains(':'), "membre de premier niveau non qualifié : {}", name);
+                prop_assert!(name.contains(':'), "top-level member not qualified: {}", name);
                 prop_assert_eq!(name.as_str(), "ex-reseau:reseau");
                 // below: simple name, except the member added by the other module
                 let inner = value.as_object().unwrap();
@@ -983,7 +983,7 @@ module ex-extra {
                         for entry in entries {
                             if let Some(object_value) = entry.as_object() {
                                 for k in object_value.keys() {
-                                    prop_assert!(!k.contains(':'), "nom qualifié inutile : {}", k);
+                                    prop_assert!(!k.contains(':'), "unnecessary qualified name: {}", k);
                                 }
                             }
                         }
@@ -1049,9 +1049,9 @@ module ex-extra {
                 // the marks come back node by node (equality ignores them)
                 for (path, view) in a.browse() {
                     let reread_entry = reread.obtain(&path);
-                    prop_assert!(reread_entry.is_some(), "nœud perdu : {}", path);
+                    prop_assert!(reread_entry.is_some(), "node lost: {}", path);
                     if let Some(reread_entry) = reread_entry {
-                        prop_assert_eq!(reread_entry.is_default(), view.is_default(), "marque de {}", path);
+                        prop_assert_eq!(reread_entry.is_default(), view.is_default(), "mark of {}", path);
                     }
                 }
                 prop_assert_eq!(encoder_json(&reread, &options), text.clone());

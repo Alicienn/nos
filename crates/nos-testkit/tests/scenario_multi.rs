@@ -26,7 +26,7 @@
 //!   choice: the syntax check must catch everything without network). Without `grpc_code`,
 //!   a gRPC error makes the step fail; with `grpc_code`, a success makes the step fail. The
 //!   failure message names the expected code and the obtained code.
-//! - Step `kit`: `kit: {profile: <folder relative at scénario>, checks: [KIT-01, ...]}`, `target` mandatory. Partial audit (`OptionsAudit::checks`): a
+//! - Step `kit`: `kit: {profile: <folder relative to the scenario>, checks: [KIT-01, ...]}`, `target` mandatory. Partial audit (`OptionsAudit::checks`): a
 //!   partial audit does not touch the registry. Expected: `kit_verdicts` (code
 //!   -> `succeeded`|`echoue`|`non-applicable`) and `level_reached`. Without expectation, the step
 //!   succeeds if no requested check fails; otherwise it fails and its
@@ -58,14 +58,14 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 
 /// Unwraps a `Option` while citing the context.
 fn some<T>(option: Option<T>, context: &str) -> T {
-    option.unwrap_or_else(|| panic!("{context} : valeur absente"))
+    option.unwrap_or_else(|| panic!("{context} : value missing"))
 }
 
 /// Bounds the duration of a test: a block becomes a failure (wide margin: loaded machine).
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(120), future)
         .await
-        .unwrap_or_else(|_| panic!("délai du test dépassé"))
+        .unwrap_or_else(|_| panic!("test timeout exceeded"))
 }
 
 /// Random name (hexadecimal) preceded by `path_prefix`.
@@ -91,7 +91,7 @@ impl Temp {
         let path = std::env::temp_dir().join(random(path_prefix));
         ok(
             std::fs::create_dir_all(&path),
-            "création du dossier temporaire",
+            "creation of the temporary folder",
         );
         Temp(path)
     }
@@ -138,11 +138,11 @@ fn step_names(report: &ScenarioReport) -> Vec<&str> {
 fn failure_of(report: &ScenarioReport, name: &str) -> String {
     let step = some(
         report.steps.iter().find(|e| e.name == name),
-        &format!("étape {name} absente du rapport"),
+        &format!("step {name} missing from the report"),
     );
     match &step.status {
         StepStatus::Unsuccessful(message) => message.clone(),
-        other => panic!("l'étape {name} devait échouer : {other:?}"),
+        other => panic!("step {name} should have failed: {other:?}"),
     }
 }
 
@@ -153,13 +153,13 @@ async fn play_fixture(relative: &str) -> ScenarioReport {
     let problems = scenario.verify();
     assert!(
         problems.is_empty(),
-        "verify() sur {relative} : {:?}",
+        "verify() on {relative}: {:?}",
         messages(&problems)
     );
     let tmp = Temp::new("multi_captures_");
     ok(
         bound(scenario.execute(&options(tmp.path()))).await,
-        "exécution du scénario",
+        "scenario execution",
     )
 }
 
@@ -169,13 +169,13 @@ async fn play_text(text: &str, folder: &Path) -> ScenarioReport {
     let problems = scenario.verify();
     assert!(
         problems.is_empty(),
-        "verify() sur un texte de test : {:?}",
+        "verify() on a test text: {:?}",
         messages(&problems)
     );
     let tmp = Temp::new("multi_captures_");
     ok(
         bound(scenario.execute(&options(tmp.path()))).await,
-        "exécution du scénario",
+        "scenario execution",
     )
 }
 
@@ -192,8 +192,7 @@ fn file_problems(path: &Path) -> Vec<Problem> {
 // Scenario texts
 // ---------------------------------------------------------------------------------------
 
-const HEADER: &str =
-    "version: 1\ndescription: \"scénario de test\"\nrequirements: [BRIEF-TEST-4]\n";
+const HEADER: &str = "version: 1\ndescription: \"test scenario\"\nrequirements: [BRIEF-TEST-4]\n";
 
 const TARGET_DEVICE: &str = "targets:
   eq:
@@ -236,25 +235,25 @@ fn copy_nominal_profile(folder: &Path, name: &str) -> PathBuf {
     let target = folder.join("profils").join(name);
     ok(
         std::fs::create_dir_all(&target),
-        "création du dossier de profil",
+        "creation of the profile folder",
     );
     // J5 contract (profil.rs, WP501): the folder of a profile carries
     // its `name`; the copy therefore renames the profile as its folder.
     let text = ok(
         std::fs::read_to_string(&source),
-        "lecture du profil nominal",
+        "reading the nominal profile",
     );
     assert_eq!(
         text.matches("\nname: nominal\n").count(),
         1,
-        "nom du profil nominal"
+        "name of the nominal profile"
     );
     ok(
         std::fs::write(
             target.join("profil.yaml"),
             text.replace("\nname: nominal\n", &format!("\nname: {name}\n")),
         ),
-        "copie du profil nominal",
+        "copy of the nominal profile",
     );
     target
 }
@@ -456,7 +455,7 @@ async fn g03_grpc_error_expected() {
     let step = set_mtu(
         "message_absent",
         9000,
-        "      grpc_code: PERMISSION_DENIED\n      grpc_message_contains: [\"texte-qui-ne-peut-pas-etre-dans-le-message-9f3a\"]\n",
+        "      grpc_code: PERMISSION_DENIED\n      grpc_message_contains: [\"text-that-cannot-be-in-the-message-9f3a\"]\n",
     );
     let report = play_text_without_verify(&scenario_text("message_absent", read_only, &step)).await;
     assert!(!report.succeeded);
@@ -547,7 +546,7 @@ async fn k02_kit_profile_invalid() {
     let with_yang = copy_nominal_profile(tmp.path(), "avec_yang");
     ok(
         std::fs::write(with_yang.join("modele-demo.yang"), "module demo { }\n"),
-        "écriture du fichier de test",
+        "writing of the test file",
     );
     let steps = format!(
         "{}{}",
@@ -568,14 +567,14 @@ async fn k02_kit_profile_invalid() {
     let with_secret = copy_nominal_profile(tmp.path(), "avec_secret");
     let profile = ok(
         std::fs::read_to_string(with_secret.join("profil.yaml")),
-        "lecture du profil copié",
+        "reading the copied profile",
     );
     ok(
         std::fs::write(
             with_secret.join("profil.yaml"),
             format!("{profile}password: valeur-de-test\n"),
         ),
-        "écriture du profil modifié",
+        "writing the modified profile",
     );
     let step = step_kit(
         "audit_structure",
@@ -593,7 +592,7 @@ async fn k02_kit_profile_invalid() {
     assert!(message.contains("KIT-01"), "{message}");
     assert!(
         !message.contains("valeur-de-test"),
-        "le message d'échec ne doit pas citer le secret : {message}"
+        "the failure message must not quote the secret: {message}"
     );
 
     // Expected failure: the expected verdict `echoue` for KIT-02 is satisfied, the step succeeds.
@@ -679,7 +678,7 @@ fn v01_verification_syntax_scenario() {
     ] {
         assert!(
             text.contains(&format!("VALID {name}")),
-            "{name} doit être déclaré VALID : {text}"
+            "{name} must be declared VALID: {text}"
         );
     }
 
@@ -688,15 +687,15 @@ fn v01_verification_syntax_scenario() {
     let invalid_items = fixtures().join("invalides");
     for file in INVALID_ONES_WITH_STEP {
         let (code, text) = launch(nos_scenario().arg("--verify").arg(invalid_items.join(file)));
-        assert_eq!(code, 2, "{file} doit être refusé : {text}");
+        assert_eq!(code, 2, "{file} must be refused: {text}");
         assert!(
             text.lines()
                 .any(|l| l.contains(file) && l.contains("step etape_fautive")),
-            "{file} : une ligne doit citer le fichier et l'étape fautive : {text}"
+            "{file}: a line must cite the file and the faulty step: {text}"
         );
         assert!(
             !text.contains("step etape_saine"),
-            "{file} : l'étape saine ne doit pas être accusée : {text}"
+            "{file}: the healthy step must not be accused: {text}"
         );
         assert!(!text.contains("VALID"), "{file} : {text}");
     }
@@ -724,19 +723,19 @@ fn v02_invalid_names_faulty_step() {
     for file in INVALID_ONES_WITH_STEP {
         let path = fixtures().join("invalides").join(file);
         let problems = file_problems(&path);
-        assert!(!problems.is_empty(), "{file} : aucun problème signalé");
+        assert!(!problems.is_empty(), "{file}: no problem reported");
         assert!(
             problems
                 .iter()
                 .any(|p| p.step.as_deref() == Some("etape_fautive")),
-            "{file} : un problème doit nommer etape_fautive : {:?}",
+            "{file}: a problem must name etape_fautive: {:?}",
             messages(&problems)
         );
         assert!(
             problems
                 .iter()
                 .all(|p| p.step.as_deref() != Some("etape_saine")),
-            "{file} : l'étape saine est accusée à tort : {:?}",
+            "{file}: the healthy step is wrongly accused: {:?}",
             messages(&problems)
         );
     }
@@ -758,6 +757,6 @@ fn v03_valid_without_problem_and_without_network() {
         let scenario = ok(Scenario::do_load(&path), "chargement de la fixture");
         let problems = scenario.verify();
         assert!(problems.is_empty(), "{file} : {:?}", messages(&problems));
-        assert!(!scenario.steps.is_empty(), "{file} : aucune étape lue");
+        assert!(!scenario.steps.is_empty(), "{file}: no step read");
     }
 }
