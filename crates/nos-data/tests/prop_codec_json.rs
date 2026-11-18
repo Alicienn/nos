@@ -727,7 +727,7 @@ module ex-extra {
             "\"auto\"",
             "\"AQID\"",
             "\"3.50\"",
-            "\"fast cipher\"",
+            "\"rapide chiffre\"",
             "\"/ex-reseau:reseau/mtu\"",
         ])
         .prop_map(|t| Day::Reads(t.to_owned()))
@@ -822,7 +822,7 @@ module ex-extra {
                     Err(err) => {
                         prop_assert!(
                             READ_LABELS.contains(&err.netconf_label()),
-                            "label outside contract: {:?}",
+                            "étiquette hors contrat : {:?}",
                             err
                         );
                     }
@@ -955,11 +955,11 @@ module ex-extra {
             let mut output: Vec<u8> = Vec::new();
             encode_json_to(&a, &options, &mut output).unwrap();
             let text = String::from_utf8(output);
-            prop_assert!(text.is_ok(), "the produced JSON is not UTF-8");
+            prop_assert!(text.is_ok(), "le JSON produit n'est pas de l'UTF-8");
             let text = text.unwrap_or_default();
             prop_assert_eq!(&text, &encoder_json(&a, &options));
             prop_assert!(serde_json::from_str::<serde_json::Value>(&text).is_ok());
-            prop_assert!(without_duplicate(&text), "duplicate member in {}", text);
+            prop_assert!(without_duplicate(&text), "membre en double dans {}", text);
         }
 
         #[test]
@@ -970,7 +970,7 @@ module ex-extra {
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             let root = v.as_object().unwrap();
             for (name, value) in root {
-                prop_assert!(name.contains(':'), "unqualified top-level member: {}", name);
+                prop_assert!(name.contains(':'), "membre de premier niveau non qualifié : {}", name);
                 prop_assert_eq!(name.as_str(), "ex-reseau:reseau");
                 // below: simple name, except the member added by the other module
                 let inner = value.as_object().unwrap();
@@ -983,7 +983,7 @@ module ex-extra {
                         for entry in entries {
                             if let Some(object_value) = entry.as_object() {
                                 for k in object_value.keys() {
-                                    prop_assert!(!k.contains(':'), "unnecessary qualified name: {}", k);
+                                    prop_assert!(!k.contains(':'), "nom qualifié inutile : {}", k);
                                 }
                             }
                         }
@@ -1049,9 +1049,9 @@ module ex-extra {
                 // the marks come back node by node (equality ignores them)
                 for (path, view) in a.browse() {
                     let reread_entry = reread.obtain(&path);
-                    prop_assert!(reread_entry.is_some(), "lost node: {}", path);
+                    prop_assert!(reread_entry.is_some(), "nœud perdu : {}", path);
                     if let Some(reread_entry) = reread_entry {
-                        prop_assert_eq!(reread_entry.is_default(), view.is_default(), "marker of {}", path);
+                        prop_assert_eq!(reread_entry.is_default(), view.is_default(), "marque de {}", path);
                     }
                 }
                 prop_assert_eq!(encoder_json(&reread, &options), text.clone());

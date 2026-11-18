@@ -135,7 +135,7 @@ mod tests {
             .map(
                 |message| match decode_yang_push_update(message, &limits()) {
                     Ok(YangPushUpdate::Change { patch, .. }) => patch.id_patch,
-                    other => panic!("update expected in the stream: {other:?}"),
+                    other => panic!("mise à jour attendue dans le flux : {other:?}"),
                 },
             )
             .collect();
@@ -298,9 +298,9 @@ mod tests {
     #[test]
     fn test_gnmi_error_invalid_path() {
         let e = SubscriptionError::InvalidFilter {
-            reason: "invalid path".to_owned(),
+            reason: "chemin invalide".to_owned(),
         };
-        assert!(e.to_string().contains("invalid path"));
+        assert!(e.to_string().contains("chemin invalide"));
         assert_eq!(limits().verify(), Ok(()));
     }
 
@@ -326,9 +326,9 @@ mod tests {
     #[test]
     fn rfc8639_2_1_must_1() {
         let e = SubscriptionError::AccessDenied {
-            reason: "local refusal".to_owned(),
+            reason: "refus local".to_owned(),
         };
-        assert!(e.to_string().contains("local refusal"));
+        assert!(e.to_string().contains("refus local"));
         assert_eq!(limits().verify(), Ok(()));
     }
 
@@ -437,9 +437,9 @@ mod tests {
     #[test]
     fn rfc8639_2_4_5_must_2() {
         let e = SubscriptionError::AccessDenied {
-            reason: "subscription not held".to_owned(),
+            reason: "abonnement non détenu".to_owned(),
         };
-        assert!(e.to_string().contains("subscription not held"));
+        assert!(e.to_string().contains("abonnement non détenu"));
         assert_eq!(limits().verify(), Ok(()));
     }
 

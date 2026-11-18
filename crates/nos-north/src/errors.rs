@@ -118,22 +118,22 @@ pub enum NorthError {
     CommitQueue(Box<CommitQueueError>),
 
     /// Error of the store outside a transaction (reading the log, of a version, of the copy). Code 6.
-    #[error("storage: {0}")]
+    #[error("stockage : {0}")]
     Storage(Box<StorageError>),
 
     /// Error of `nos-data`: value refused for its type, path outside the model,
     /// edit not applicable or in conflict, invalid edit XML (construction
     /// of the changes of a `plan` or a `apply`). Nothing is sent. Code 7.
-    #[error("data: {0}")]
+    #[error("données : {0}")]
     Data(Box<DataError>),
 
     /// Error of `nos-yang`: unreadable or inconsistent YANG models. Code 8.
-    #[error("YANG models: {0}")]
+    #[error("modèles YANG : {0}")]
     Models(Box<YangError>),
 
     /// Unreadable file (for example the edit file of `--file`). The message
     /// gives the path and the cause, never the content. Code 2.
-    #[error("file '{}': {message}", .path.display())]
+    #[error("fichier « {} » : {message}", .path.display())]
     Io {
         /// File path.
         path: PathBuf,
@@ -143,7 +143,7 @@ pub enum NorthError {
 
     /// Invalid server configuration (global option or
     /// `--config` file: reading by WP127). Code 2.
-    #[error("server configuration: {reason}")]
+    #[error("configuration du serveur : {reason}")]
     ConfigServer {
         /// What is invalid, without secrets.
         reason: String,
@@ -165,7 +165,7 @@ pub enum NorthError {
     /// **J4**: unauthenticated connection or request (password, public key or
     /// certificate refused, or absent). `reason` never distinguishes an unknown
     /// name from a wrong password (`401` in HTTP, SSH refusal). Code 2.
-    #[error("authentication refused: {reason}")]
+    #[error("authentification refusée : {reason}")]
     Authentication {
         /// General reason, without secret or hint about the account.
         reason: String,
@@ -193,7 +193,7 @@ pub enum NorthError {
 
     /// **J4**: a listener limit is exceeded (message size, number of sessions, number of requests per session). `too-big` / `413`, or session
     /// refusal; never a crash. Code 2.
-    #[error("limit exceeded: {limit} (maximum {maximum})")]
+    #[error("limite dépassée : {limit} (maximum {maximum})")]
     Limit {
         /// Name of the limit (`size-message`, `sessions`, `requests-by-session`).
         limit: String,
@@ -202,14 +202,14 @@ pub enum NorthError {
     },
 
     /// **J4**: unknown user (`user delete` or `password`). Code 9.
-    #[error("unknown user: {name}")]
+    #[error("utilisateur inconnu : {name}")]
     UnknownUser {
         /// Name given by the administrator.
         name: String,
     },
 
     /// **J4**: user already created (`user add`). Code 9.
-    #[error("user already exists: {name}")]
+    #[error("utilisateur déjà existant : {name}")]
     ExistingUser {
         /// Name given by the administrator.
         name: String,
@@ -217,7 +217,7 @@ pub enum NorthError {
 
     /// **J4**: username rejected (1 to 64 characters from `[A-Za-z0-9._-]`, without `-` at the
     /// start) or password rejected (empty, or more than 1 024 bytes). Code 2.
-    #[error("invalid username or password: {reason}")]
+    #[error("nom d'utilisateur ou mot de passe invalide : {reason}")]
     InvalidUserName {
         /// Why, without copying any password.
         reason: String,
@@ -227,7 +227,7 @@ pub enum NorthError {
     /// changed, removal of a package that has instances without `--force`), VM failure, server not
     /// started. `reason` is the text of the error from `nos-compat`, **without** the type of `nos-compat`
     /// (`nos-north` does not depend on it) and without any token. Code 11 (`ExitCode::Packages`).
-    #[error("packages: {reason}")]
+    #[error("paquets : {reason}")]
     Packages {
         /// What is refused or failed, in one sentence, without secrets.
         reason: String,
@@ -812,11 +812,11 @@ mod tests {
     fn j6_error_packages_uses_code_11_and_text_without_secret() {
         // exigence: NSO-PKG-CHARGEMENT-03
         let error = NorthError::Packages {
-            reason: "reload refused".to_owned(),
+            reason: "rechargement refusé".to_owned(),
         };
         assert_eq!(error.exit_code(), ExitCode::Packages);
         assert_eq!(error.exit_code().value(), 11);
-        assert_eq!(error.to_string(), "packages: reload refused");
+        assert_eq!(error.to_string(), "paquets : rechargement refusé");
     }
 
     #[test]
@@ -850,25 +850,25 @@ mod tests {
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum NacmError {
     /// The client is not authorized to read or modify the target.
-    #[error("access denied")]
+    #[error("accès refusé")]
     AccessDenied,
     /// The requested `ietf-netconf-acm` model is missing or incompatible.
-    #[error("invalid NACM model")]
+    #[error("modèle NACM invalide")]
     InvalidModel,
     /// The configuration contains a contradictory or malformed rule.
-    #[error("invalid NACM configuration")]
+    #[error("configuration NACM invalide")]
     InvalidConfiguration,
     /// The user is absent from the identity snapshot.
-    #[error("unknown NACM user")]
+    #[error("utilisateur NACM inconnu")]
     UnknownUser,
     /// A rule cannot be evaluated unambiguously.
-    #[error("invalid NACM rule")]
+    #[error("règle NACM invalide")]
     InvalidRule,
     /// The read was refused without revealing the target.
-    #[error("access denied")]
+    #[error("accès refusé")]
     ReadDenied,
     /// The NACM configuration could not be loaded.
-    #[error("NACM configuration unavailable")]
+    #[error("configuration NACM indisponible")]
     Configuration,
 }
 
@@ -876,31 +876,31 @@ pub enum NacmError {
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum NorthFlowError {
     /// Stream name absent from the published catalog.
-    #[error("unknown event stream")]
+    #[error("flux d'événements inconnu")]
     UnknownFlow,
     /// Replay purged; RFC 8639 refuses without watermark with `reason = replay-unsupported`.
-    #[error("replay unavailable")]
+    #[error("rejeu non disponible")]
     ReplayUnavailable,
     /// The targeted subscription no longer exists.
-    #[error("unknown subscription")]
+    #[error("abonnement inconnu")]
     UnknownSubscription,
     /// The subscriber's queue has reached its maximum capacity.
-    #[error("event buffer full")]
+    #[error("tampon d'événements plein")]
     FullBuffer,
     /// Event serialization failure.
-    #[error("cannot encode event")]
+    #[error("encodage d'événement impossible")]
     Encoding,
     /// Stream access permission denied.
-    #[error("access to stream denied")]
+    #[error("accès au flux refusé")]
     AccessDenied,
     /// Capability absent or above the configured limit.
-    #[error("invalid subscription capability")]
+    #[error("capacité d'abonnement invalide")]
     AbsentCapability,
     /// Invalid time window or subscription form.
-    #[error("invalid subscription request")]
+    #[error("demande de souscription invalide")]
     InvalidRequest,
     /// Subscription manager not connected.
-    #[error("subscription manager unavailable")]
+    #[error("gestionnaire de souscriptions indisponible")]
     Unavailable,
 }
 
@@ -908,22 +908,22 @@ pub enum NorthFlowError {
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum RestconfEventError {
     /// Event service unavailable.
-    #[error("event stream unavailable")]
+    #[error("flux d'événements indisponible")]
     Unavailable,
     /// NACM permission absent.
-    #[error("access to stream denied")]
+    #[error("accès au flux refusé")]
     Nacm,
     /// Payload cannot be encoded.
-    #[error("cannot encode event")]
+    #[error("encodage d'événement impossible")]
     Encoding,
     /// Maximum payload size reached.
-    #[error("event size exceeded (maximum {maximum} bytes)")]
+    #[error("taille d'événement dépassée (maximum {maximum} octets)")]
     SizeExceeded {
         /// Maximum accepted size.
         maximum: usize,
     },
     /// Stream timeout exceeded.
-    #[error("stream timeout exceeded")]
+    #[error("délai du flux dépassé")]
     TimeoutExceeded,
 }
 
@@ -931,22 +931,22 @@ pub enum RestconfEventError {
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum CommandErrorJ7 {
     /// Command name not recognized by the J7 parser.
-    #[error("unknown command J7")]
+    #[error("commande J7 inconnue")]
     UnknownCommand,
     /// NACM denial before any business call.
-    #[error("access denied")]
+    #[error("accès refusé")]
     AccessDenied,
     /// Argument missing, malformed or out of bounds.
-    #[error("invalid J7 argument")]
+    #[error("argument J7 invalide")]
     InvalidArgument,
     /// Requested resource absent; the identifier is not included.
-    #[error("resource absent")]
+    #[error("ressource absente")]
     AbsentResource,
     /// Persistent failure of the business service.
-    #[error("business service unavailable")]
+    #[error("service métier indisponible")]
     PersistentFailure,
     /// Other business failure without sensitive detail.
-    #[error("J7 command execution impossible")]
+    #[error("exécution de commande J7 impossible")]
     Execution,
 }
 
@@ -966,7 +966,7 @@ mod tests_commands_j7 {
             label_of(&error),
             (ErrorType::Protocol, ErrorLabel::AccessDenied)
         );
-        assert_eq!(error.to_string(), "access denied");
+        assert_eq!(error.to_string(), "accès refusé");
     }
 
     #[test]

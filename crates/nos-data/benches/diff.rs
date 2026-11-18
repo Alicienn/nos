@@ -60,7 +60,7 @@ fn prepare_trees_50k(modify_1pc: bool) -> (DataTree, DataTree) {
     for i in 0..25_000u32 {
         let child_id = ok_or_panic(
             DataPath::parse(&format!("/b-diff:racine/item[id='{i}']/val")),
-            "valid path",
+            "chemin valide",
         );
         ok_or_panic(
             a.define_leaf(&child_id, DataValue::Uint32(i)),
@@ -74,7 +74,7 @@ fn prepare_trees_50k(modify_1pc: bool) -> (DataTree, DataTree) {
         for i in 0..500u32 {
             let child_value = ok_or_panic(
                 DataPath::parse(&format!("/b-diff:racine/item[id='{i}']/val")),
-                "valid path",
+                "chemin valide",
             );
             ok_or_panic(
                 b.define_leaf(&child_value, DataValue::Uint32(i + 1_000_000)),

@@ -28,7 +28,7 @@ pub(super) async fn execute(
     let mut selection = Vec::new();
     for code in checks {
         selection
-            .push(KitControl::from_code(code).ok_or_else(|| format!("unknown control: {code}"))?);
+            .push(KitControl::from_code(code).ok_or_else(|| format!("contrôle inconnu : {code}"))?);
     }
     options.checks = Some(selection);
     let report = conformance::audit(

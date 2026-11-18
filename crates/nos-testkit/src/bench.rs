@@ -188,7 +188,7 @@ impl MeasureResults {
             other => {
                 return Err(yaml_error(
                     path,
-                    format!("profile: '{other}' unknown (expected: petit or gros)"),
+                    format!("profil : « {other} » inconnu (attendu : petit ou gros)"),
                 ));
             }
         };
@@ -207,25 +207,28 @@ impl MeasureResults {
                     id,
                 });
             }
-            let or = format!("measure '{id}'");
+            let or = format!("mesure « {id} »");
             let unit = text(m, "unite", &or, path)?;
             let direction = direction(m, &or, path)?;
             let Some(raw) = m.get("echantillons") else {
                 return Err(yaml_error(
                     path,
-                    format!("{or} : the key 'echantillons' is missing (list expected)"),
+                    format!("{or} : la clé « echantillons » est absente (liste attendue)"),
                 ));
             };
             let Some(values) = raw.as_sequence() else {
                 return Err(yaml_error(
                     path,
-                    format!("{or} : 'echantillons' must be a list of numbers"),
+                    format!("{or} : « echantillons » doit être une liste de nombres"),
                 ));
             };
             let mut samples = Vec::with_capacity(values.len());
             for value in values {
                 let Some(x) = value.as_f64() else {
-                    return Err(yaml_error(path, format!("{or} : non-numeric sample")));
+                    return Err(yaml_error(
+                        path,
+                        format!("{or} : échantillon non numérique"),
+                    ));
                 };
                 samples.push(x);
             }
@@ -362,7 +365,7 @@ pub fn detect_regressions(
         {
             return Err(BenchError::ReferenceIncompatible {
                 reason: format!(
-                    "measure '{}': incompatible units ('{}' in the reference, '{}' in the campaign)",
+                    "mesure « {} » : unités incompatibles (« {} » dans la référence, « {} » dans la campagne)",
                     former.id, former.unit, new_value.unit
                 ),
             });
@@ -421,7 +424,7 @@ pub fn verify_compatibility(
     if reference.profile != profile {
         return Err(BenchError::ReferenceIncompatible {
             reason: format!(
-                "profile {} in the reference, {} in the campaign",
+                "profil {} dans la référence, {} dans la campagne",
                 profile_name(reference.profile),
                 profile_name(profile)
             ),
@@ -430,7 +433,7 @@ pub fn verify_compatibility(
     if reference.machine != machine {
         return Err(BenchError::ReferenceIncompatible {
             reason: format!(
-                "machine '{}' in the reference, '{machine}' in the campaign",
+                "machine « {} » dans la référence, « {machine} » dans la campagne",
                 reference.machine
             ),
         });
@@ -489,21 +492,21 @@ impl MeasureScenario {
                     id,
                 });
             }
-            let or = format!("measure '{id}'");
+            let or = format!("mesure « {id} »");
             let measure_type = text(t, "type", &or, path)?;
             let mut parameters = BTreeMap::new();
             if let Some(raw) = t.get("parametres") {
                 let Some(p) = raw.as_mapping() else {
                     return Err(yaml_error(
                         path,
-                        format!("{or} : 'parametres' must be a table"),
+                        format!("{or} : « parametres » doit être une table"),
                     ));
                 };
                 for (key, value) in p {
                     let Some(key) = key.as_str() else {
                         return Err(yaml_error(
                             path,
-                            format!("{or} : each parameter name must be a string"),
+                            format!("{or} : chaque nom de paramètre doit être un texte"),
                         ));
                     };
                     let x = match value.as_u64() {
@@ -512,7 +515,7 @@ impl MeasureScenario {
                             yaml_error(
                                 path,
                                 format!(
-                                    "{or} : parameter '{key}' missing or of invalid type/value"
+                                    "{or} : paramètre « {key} » absent ou de type/valeur invalide"
                                 ),
                             )
                         })?,
@@ -654,7 +657,7 @@ fn missing_nso_variable(values: [Option<String>; 3]) -> Result<(), BenchError> {
 fn variable_absent(name: &'static str) -> BenchError {
     BenchError::Execution {
         measure: "environnement".into(),
-        reason: format!("variable {name} missing"),
+        reason: format!("variable {name} absente"),
     }
 }
 
@@ -689,7 +692,7 @@ fn compute_report(
             "nso_ratio_modif_service" => {
                 ("nso_service_modification", "service_modif_parametre_500")
             }
-            _ => return Err(failure(d, "unknown measurement pair for the report")),
+            _ => return Err(failure(d, "couple de mesures inconnu pour le rapport")),
         };
         let n = measures
             .iter()
@@ -783,7 +786,7 @@ pub fn objectives_state(
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BenchError {
     /// A file could not be read.
-    #[error("reading {path:?} failed: {reason}")]
+    #[error("lecture de {path:?} impossible : {reason}")]
     Read {
         /// The path concerned.
         path: PathBuf,
@@ -791,7 +794,7 @@ pub enum BenchError {
         reason: String,
     },
     /// A file could not be written.
-    #[error("cannot write {path:?}: {reason}")]
+    #[error("écriture de {path:?} impossible : {reason}")]
     Write {
         /// The path concerned.
         path: PathBuf,
@@ -799,7 +802,7 @@ pub enum BenchError {
         reason: String,
     },
     /// The YAML is invalid.
-    #[error("Invalid YAML in {path:?}: {message}")]
+    #[error("YAML invalide dans {path:?} : {message}")]
     Yaml {
         /// The file concerned.
         path: PathBuf,
@@ -807,13 +810,13 @@ pub enum BenchError {
         message: String,
     },
     /// The reference is not comparable (different profile, machine or units).
-    #[error("incompatible reference: {reason}")]
+    #[error("référence incompatible : {reason}")]
     ReferenceIncompatible {
         /// Pourquoi.
         reason: String,
     },
     /// A measurement failed.
-    #[error("measure {measure}: {reason}")]
+    #[error("mesure {measure} : {reason}")]
     Execution {
         /// Measurement identifier.
         measure: String,
@@ -821,7 +824,7 @@ pub enum BenchError {
         reason: String,
     },
     /// A measurement identifier appears several times in the same file.
-    #[error("identifier '{id}' duplicated in {path:?}")]
+    #[error("identifiant « {id} » en double dans {path:?}")]
     DuplicateIdentifier {
         /// The path of the file concerned.
         path: PathBuf,
@@ -863,7 +866,7 @@ fn read_bounded_text(path: &Path, maximum: u64) -> Result<String, BenchError> {
     if raw.len() as u64 > maximum {
         return Err(BenchError::Read {
             path: path.to_path_buf(),
-            reason: format!("file exceeds the limit of {maximum} bytes"),
+            reason: format!("fichier supérieur au plafond de {maximum} octets"),
         });
     }
     Ok(raw)
@@ -872,41 +875,46 @@ fn read_bounded_text(path: &Path, maximum: u64) -> Result<String, BenchError> {
 fn table<'a>(value: &'a Value, or: &str, path: &Path) -> Result<&'a Mapping, BenchError> {
     value
         .as_mapping()
-        .ok_or_else(|| yaml_error(path, format!("{or} : a table (key: value) is expected")))
+        .ok_or_else(|| yaml_error(path, format!("{or} : une table (clé: valeur) est attendue")))
 }
 
 fn sub_list<'a>(root: &'a Value, key: &str, path: &Path) -> Result<&'a Vec<Value>, BenchError> {
     let t = table(root, "(racine)", path)?;
     let Some(raw) = t.get(key) else {
-        return Err(yaml_error(path, format!("the key '{key}' is missing")));
+        return Err(yaml_error(path, format!("la clé « {key} » est absente")));
     };
     raw.as_sequence()
-        .ok_or_else(|| yaml_error(path, format!("'{key}' must be a list")))
+        .ok_or_else(|| yaml_error(path, format!("« {key} » doit être une liste")))
 }
 
 fn field<'a>(t: &'a Mapping, key: &str, or: &str, path: &Path) -> Result<&'a Value, BenchError> {
     t.get(key)
-        .ok_or_else(|| yaml_error(path, format!("{or} : the key '{key}' is missing")))
+        .ok_or_else(|| yaml_error(path, format!("{or} : la clé « {key} » est absente")))
 }
 
 fn text(t: &Mapping, key: &str, or: &str, path: &Path) -> Result<String, BenchError> {
     field(t, key, or, path)?
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| yaml_error(path, format!("{or} : '{key}' must be a string")))
+        .ok_or_else(|| yaml_error(path, format!("{or} : « {key} » doit être un texte")))
 }
 
 fn count(t: &Mapping, key: &str, or: &str, path: &Path) -> Result<f64, BenchError> {
     field(t, key, or, path)?
         .as_f64()
-        .ok_or_else(|| yaml_error(path, format!("{or} : '{key}' must be a number")))
+        .ok_or_else(|| yaml_error(path, format!("{or} : « {key} » doit être un nombre")))
 }
 
 fn integer(t: &Mapping, key: &str, or: &str, path: &Path) -> Result<u32, BenchError> {
     field(t, key, or, path)?
         .as_u64()
         .and_then(|x| u32::try_from(x).ok())
-        .ok_or_else(|| yaml_error(path, format!("{or} : '{key}' must be a positive integer")))
+        .ok_or_else(|| {
+            yaml_error(
+                path,
+                format!("{or} : « {key} » doit être un entier positif"),
+            )
+        })
 }
 
 fn direction(t: &Mapping, or: &str, path: &Path) -> Result<MeasureDirection, BenchError> {
@@ -916,7 +924,7 @@ fn direction(t: &Mapping, or: &str, path: &Path) -> Result<MeasureDirection, Ben
         other => Err(yaml_error(
             path,
             format!(
-                "{or} : unknown direction '{other}' (expected: plus_petit_meilleur or plus_grand_meilleur)"
+                "{or} : sens « {other} » inconnu (attendu : plus_petit_meilleur ou plus_grand_meilleur)"
             ),
         )),
     }
@@ -1049,8 +1057,8 @@ fn parameter(d: &MeasureDefinition, name: &str) -> Result<usize, BenchError> {
     let raw = d
         .parameters
         .get(name)
-        .ok_or_else(|| failure(d, format!("parameter '{name}' missing")))?;
-    usize::try_from(*raw).map_err(|_| failure(d, format!("parameter '{name}' too large")))
+        .ok_or_else(|| failure(d, format!("paramètre « {name} » absent")))?;
+    usize::try_from(*raw).map_err(|_| failure(d, format!("paramètre « {name} » trop grand")))
 }
 
 fn prepare_measure(d: &MeasureDefinition) -> Result<Kind, BenchError> {
@@ -1059,7 +1067,7 @@ fn prepare_measure(d: &MeasureDefinition) -> Result<Kind, BenchError> {
             let count = parameter(d, "nombre")?;
             let lines = parameter(d, "lignes")?;
             if count == 0 {
-                return Err(failure(d, "'number' must be at least 1"));
+                return Err(failure(d, "« nombre » doit valoir au moins 1"));
             }
             if d.measure_type == "demarrage_flotte" {
                 Kind::FleetStartup { count, lines }
@@ -1088,10 +1096,10 @@ fn prepare_measure(d: &MeasureDefinition) -> Result<Kind, BenchError> {
         | "memoire_serveur"
         | "migration_sous_charge" => return prepare_j8(d),
         "rapport" | "rapport_minimum" => return prepare_report(d),
-        other => return Err(failure(d, format!("unknown measure type '{other}'"))),
+        other => return Err(failure(d, format!("type de mesure « {other} » inconnu"))),
     };
     if d.repetitions == 0 {
-        return Err(failure(d, "'repetitions' must be at least 1"));
+        return Err(failure(d, "« repetitions » doit valoir au moins 1"));
     }
     Ok(kind)
 }
@@ -1145,12 +1153,12 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
         d.parameters
             .get("target")
             .copied()
-            .ok_or_else(|| failure(d, "parameter 'target' missing"))
+            .ok_or_else(|| failure(d, "paramètre « cible » absent"))
     };
     let positive = |key: &str| -> Result<usize, BenchError> {
         let n = parameter(d, key)?;
         if n == 0 {
-            Err(failure(d, format!("'{key}' must be at least 1")))
+            Err(failure(d, format!("« {key} » doit valoir au moins 1")))
         } else {
             Ok(n)
         }
@@ -1159,12 +1167,12 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
         "ecarts_flotte" | "synchro_flotte" => {
             let c = target()?;
             if c > 1 {
-                return Err(failure(d, "'target' must be nos or nso"));
+                return Err(failure(d, "« cible » doit valoir nos ou nso"));
             }
             let count = positive("nombre")?;
             let lines = positive("lignes")?;
             if count > 10_000 || lines > 50_000 {
-                return Err(failure(d, "fleet or configuration beyond the J8 ceiling"));
+                return Err(failure(d, "flotte ou configuration au-delà du plafond J8"));
             }
             Ok(Kind::FleetJ8 {
                 sync: d.measure_type == "synchro_flotte",
@@ -1176,11 +1184,11 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
         "transaction_petite" => {
             let c = target()?;
             if c > 1 {
-                return Err(failure(d, "'target' must be nos or nso"));
+                return Err(failure(d, "« cible » doit valoir nos ou nso"));
             }
             let internal_repetitions = positive("repetitions_internes")?;
             if internal_repetitions > 100_000 {
-                return Err(failure(d, "'repetitions_internes' exceeds 100000"));
+                return Err(failure(d, "« repetitions_internes » dépasse 100000"));
             }
             Ok(Kind::TransactionJ8 {
                 internal_repetitions,
@@ -1190,18 +1198,18 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
         "service_deploiement" => {
             let c = target()?;
             if c > 1 {
-                return Err(failure(d, "'target' must be nos or nso"));
+                return Err(failure(d, "« cible » doit valoir nos ou nso"));
             }
             let devices = positive("devices")?;
             if devices > 10_000 {
-                return Err(failure(d, "'equipment' exceeds 10000"));
+                return Err(failure(d, "« equipements » dépasse 10000"));
             }
             let file = *d
                 .parameters
                 .get("file")
-                .ok_or_else(|| failure(d, "parameter 'file' missing"))?;
+                .ok_or_else(|| failure(d, "paramètre « file » absent"))?;
             if file > 1 {
-                return Err(failure(d, "'file' must be yes or no"));
+                return Err(failure(d, "« file » doit valoir oui ou non"));
             }
             Ok(Kind::ServiceJ8 {
                 devices,
@@ -1213,11 +1221,11 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
         "service_modification" => {
             let c = target()?;
             if c > 1 {
-                return Err(failure(d, "'target' must be nos or nso"));
+                return Err(failure(d, "« cible » doit valoir nos ou nso"));
             }
             let devices = positive("devices")?;
             if devices > 10_000 {
-                return Err(failure(d, "'equipment' exceeds 10000"));
+                return Err(failure(d, "« equipements » dépasse 10000"));
             }
             Ok(Kind::ServiceJ8 {
                 devices,
@@ -1229,7 +1237,7 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
         "demarrage_serveur" => {
             let count = positive("nombre")?;
             if count > 10_000 {
-                return Err(failure(d, "'number' exceeds 10000"));
+                return Err(failure(d, "« nombre » dépasse 10000"));
             }
             Ok(Kind::ServerStartupJ8 { count })
         }
@@ -1237,7 +1245,7 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
             let count = positive("nombre")?;
             let bytes_cap = parameter(d, "plafond_octets")?;
             if count > 10_000 || bytes_cap > 570_425_344 {
-                return Err(failure(d, "J8 memory limit exceeded"));
+                return Err(failure(d, "plafond mémoire J8 dépassé"));
             }
             Ok(Kind::ServerMemoryDay8 { count, bytes_cap })
         }
@@ -1246,7 +1254,7 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
             let readers = positive("lecteurs")?;
             let writers = positive("ecrivains")?;
             if devices > 10_000 || readers > 64 || writers > 64 {
-                return Err(failure(d, "parameter above the J8 limit"));
+                return Err(failure(d, "paramètre supérieur au plafond J8"));
             }
             Ok(Kind::MigrationJ8 {
                 devices,
@@ -1254,7 +1262,7 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
                 writers,
             })
         }
-        _ => Err(failure(d, "J8 type not supported")),
+        _ => Err(failure(d, "type J8 non pris en charge")),
     }
 }
 
@@ -1265,20 +1273,20 @@ fn prepare_report(d: &MeasureDefinition) -> Result<Kind, BenchError> {
             .parameters
             .get("numerateur")
             .copied()
-            .ok_or_else(|| failure(d, "parameter 'numerator' missing"))?;
+            .ok_or_else(|| failure(d, "paramètre « numerateur » absent"))?;
         let den = d
             .parameters
             .get("denominateur")
             .copied()
-            .ok_or_else(|| failure(d, "parameter 'denominator' missing"))?;
+            .ok_or_else(|| failure(d, "paramètre « denominateur » absent"))?;
         if number == den {
-            return Err(failure(d, "numerator and denominator must differ"));
+            return Err(failure(d, "numérateur et dénominateur doivent différer"));
         }
         Ok(Kind::ReportJ8 { minimum: false })
     } else {
         let n = positive_report(d)?;
         if n > 16 {
-            return Err(failure(d, "'measures' exceeds 16"));
+            return Err(failure(d, "« mesures » dépasse 16"));
         }
         Ok(Kind::ReportJ8 { minimum: true })
     }
@@ -1287,7 +1295,7 @@ fn prepare_report(d: &MeasureDefinition) -> Result<Kind, BenchError> {
 fn positive_report(d: &MeasureDefinition) -> Result<usize, BenchError> {
     let n = parameter(d, "mesures")?;
     if n == 0 {
-        Err(failure(d, "'measures' must be a non-empty list"))
+        Err(failure(d, "« mesures » doit être une liste non vide"))
     } else {
         Ok(n)
     }
@@ -1302,7 +1310,7 @@ fn transport_lines(d: &MeasureDefinition) -> Result<usize, BenchError> {
     if lines == 0 || lines > LINES_TRANSPORT_MAX {
         return Err(failure(
             d,
-            format!("'lines' must be between 1 and {LINES_TRANSPORT_MAX}"),
+            format!("« lignes » doit être compris entre 1 et {LINES_TRANSPORT_MAX}"),
         ));
     }
     Ok(lines)
@@ -1350,7 +1358,7 @@ fn processor(d: &MeasureDefinition, lines: usize) -> Result<NetconfProcessor, Be
         config.config_initial.clone(),
         config.with_candidate,
     )
-    .map_err(|e| failure(d, format!("simulated store: {e}")))?;
+    .map_err(|e| failure(d, format!("magasin simulé : {e}")))?;
     Ok(NetconfProcessor::new(
         Arc::new(std::sync::Mutex::new(store)),
         &config,
@@ -1379,7 +1387,10 @@ fn process(
     let response = p.process(1, message);
     let xml = response.xml.unwrap_or_default();
     if xml.contains("rpc-error") || !xml.contains(expected) {
-        return Err(failure(d, format!("unexpected processor response: {xml}")));
+        return Err(failure(
+            d,
+            format!("réponse inattendue du processeur : {xml}"),
+        ));
     }
     Ok(())
 }
@@ -1390,17 +1401,17 @@ async fn measure_once(d: &MeasureDefinition, kind: Kind) -> Result<f64, BenchErr
             let start = Instant::now();
             let fleet = Fleet::start(config_fleet(count, lines))
                 .await
-                .map_err(|e| failure(d, format!("fleet start: {e}")))?;
+                .map_err(|e| failure(d, format!("démarrage de la flotte : {e}")))?;
             let duration = start.elapsed();
             fleet.stop().await;
             Ok(in_milliseconds(duration))
         }
         Kind::FleetMemory { count, lines } => {
             let prior = resident_memory_bytes()
-                .ok_or_else(|| failure(d, "resident memory unavailable (Linux required)"))?;
+                .ok_or_else(|| failure(d, "mémoire résidente indisponible (Linux requis)"))?;
             let fleet = Fleet::start(config_fleet(count, lines))
                 .await
-                .map_err(|e| failure(d, format!("fleet start: {e}")))?;
+                .map_err(|e| failure(d, format!("démarrage de la flotte : {e}")))?;
             let after = resident_memory_bytes().unwrap_or(prior);
             fleet.stop().await;
             Ok(after.saturating_sub(prior) as f64 / 1024.0)
@@ -1432,7 +1443,10 @@ async fn measure_once(d: &MeasureDefinition, kind: Kind) -> Result<f64, BenchErr
         | Kind::ServerStartupJ8 { .. }
         | Kind::ServerMemoryDay8 { .. }
         | Kind::MigrationJ8 { .. } => Err(failure(d, describe_measure_j8_not_wired(kind))),
-        Kind::ReportJ8 { .. } => Err(failure(d, "a report is computed after its source measures")),
+        Kind::ReportJ8 { .. } => Err(failure(
+            d,
+            "un rapport se calcule après ses mesures sources",
+        )),
     }
 }
 
@@ -1444,11 +1458,11 @@ fn describe_measure_j8_not_wired(kind: Kind) -> String {
             lines,
             nso_target,
         } => format!(
-            "{} of {count} equipment × {lines} lines on {}",
+            "{} de {count} équipements × {lines} lignes sur {}",
             if sync {
                 "synchronisation"
             } else {
-                "discrepancy check"
+                "vérification d'écarts"
             },
             if nso_target { "NSO" } else { "nos-server" }
         ),
@@ -1456,7 +1470,7 @@ fn describe_measure_j8_not_wired(kind: Kind) -> String {
             internal_repetitions,
             nso_target,
         } => format!(
-            "{internal_repetitions} transactions out of {}",
+            "{internal_repetitions} transactions sur {}",
             if nso_target { "NSO" } else { "nos-server" }
         ),
         Kind::ServiceJ8 {
@@ -1465,22 +1479,24 @@ fn describe_measure_j8_not_wired(kind: Kind) -> String {
             file,
             modification,
         } => format!(
-            "service on {devices} devices, modification={modification}, file={file}, target={}",
+            "service sur {devices} équipements, modification={modification}, file={file}, cible={}",
             if nso_target { "NSO" } else { "nos-server" }
         ),
-        Kind::ServerStartupJ8 { count } => format!("starting with {count} devices"),
+        Kind::ServerStartupJ8 { count } => format!("démarrage avec {count} équipements"),
         Kind::ServerMemoryDay8 { count, bytes_cap } => {
-            format!("memory with {count} devices, cap {bytes_cap} bytes")
+            format!("mémoire avec {count} équipements, plafond {bytes_cap} octets")
         }
         Kind::MigrationJ8 {
             devices,
             readers,
             writers,
-        } => format!("migration with {devices} devices, {readers} readers and {writers} writers"),
-        _ => "J8 black-box measure".to_string(),
+        } => format!(
+            "migration avec {devices} équipements, {readers} lecteurs et {writers} écrivains"
+        ),
+        _ => "mesure boîte noire J8".to_string(),
     };
     format!(
-        "{details}: RESTCONF endpoint and server orchestration required; this version of nos-testkit has no RESTCONF client"
+        "{details} : endpoint RESTCONF et orchestration serveur requis; cette version de nos-testkit ne dispose pas de client RESTCONF"
     )
 }
 
@@ -1517,7 +1533,7 @@ async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f
     let config = ConfigGnmiSimulator::new_value("banc-gnmi", fixture.identity_server());
     let simulator = GnmiSimulator::start(config)
         .await
-        .map_err(|e| failure(d, format!("gNMI simulator start: {e}")))?;
+        .map_err(|e| failure(d, format!("démarrage du simulateur gNMI : {e}")))?;
     let address = simulator.address();
     let mut parameters = GnmiControlParameters::new(
         simulator.address(),
@@ -1527,7 +1543,7 @@ async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f
     parameters.timeout = TRANSPORT_TIMEOUT;
     let client = GnmiControlClient::connect(parameters)
         .await
-        .map_err(|e| failure(d, format!("gNMI connection: {e}")));
+        .map_err(|e| failure(d, format!("connexion gNMI : {e}")));
     let outcome = match client {
         Ok(client) => {
             let paths = gnmi_paths(lines);
@@ -1552,15 +1568,15 @@ async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f
                 let set_response =
                     tokio::time::timeout(TRANSPORT_TIMEOUT, client.write(&request_set))
                         .await
-                        .map_err(|_| "gNMI Set timeout exceeded".to_string())?
+                        .map_err(|_| "délai Set gNMI dépassé".to_string())?
                         .map_err(|e| format!("Set gNMI : {e}"))?;
                 if set_response.results.len() != lines {
-                    return Err("gNMI Set: unexpected number of results".to_string());
+                    return Err("Set gNMI : nombre de résultats inattendu".to_string());
                 }
                 let get_response =
                     tokio::time::timeout(TRANSPORT_TIMEOUT, client.read(&request_get))
                         .await
-                        .map_err(|_| "gNMI Get timeout exceeded".to_string())?
+                        .map_err(|_| "délai Get gNMI dépassé".to_string())?
                         .map_err(|e| format!("Get gNMI : {e}"))?;
                 let received_list: usize = get_response
                     .notifications
@@ -1568,7 +1584,7 @@ async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f
                     .map(|notification| notification.updates.len())
                     .sum();
                 if received_list != lines {
-                    return Err("gNMI Get: unexpected number of leaves read back".to_string());
+                    return Err("Get gNMI : nombre de feuilles relues inattendu".to_string());
                 }
                 for (line, update) in get_response
                     .notifications
@@ -1579,9 +1595,9 @@ async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f
                     let value = update
                         .value
                         .to_json()
-                        .map_err(|e| format!("invalid re-read gNMI value: {e}"))?;
+                        .map_err(|e| format!("valeur relue gNMI invalide : {e}"))?;
                     if value != serde_json::Value::String((line + 1).to_string()) {
-                        return Err("gNMI Get: read-back value differs from written value".into());
+                        return Err("Get gNMI : valeur relue différente de la valeur écrite".into());
                     }
                 }
                 Ok::<(), String>(())
@@ -1606,10 +1622,10 @@ async fn measure_gnmi_transport(d: &MeasureDefinition, lines: usize) -> Result<f
         Ok(Ok(_)) => {
             return Err(failure(
                 d,
-                "the gNMI simulator remained reachable after shutdown",
+                "le simulateur gNMI est resté accessible après l'arrêt",
             ));
         }
-        Err(_) => return Err(failure(d, "gNMI shutdown check timeout exceeded")),
+        Err(_) => return Err(failure(d, "délai de vérification d'arrêt gNMI dépassé")),
     }
     outcome
 }
@@ -1625,7 +1641,7 @@ async fn measure_netconf_transport(d: &MeasureDefinition, lines: usize) -> Resul
     config.write_log = false;
     let simulator = Simulator::start(config)
         .await
-        .map_err(|e| failure(d, format!("NETCONF simulator start: {e}")))?;
+        .map_err(|e| failure(d, format!("démarrage du simulateur NETCONF : {e}")))?;
     let address = simulator.address();
     let session = ClientNetconf::connect(ConnectionParameters {
         host: simulator.address().ip().to_string(),
@@ -1637,7 +1653,7 @@ async fn measure_netconf_transport(d: &MeasureDefinition, lines: usize) -> Resul
         versions: vec![VersionBase::V1_0, VersionBase::V1_1],
     })
     .await
-    .map_err(|e| failure(d, format!("NETCONF connection: {e}")));
+    .map_err(|e| failure(d, format!("connexion NETCONF : {e}")));
     let outcome = match session {
         Ok(mut session) => {
             let config = xml_load(lines);
@@ -1648,33 +1664,33 @@ async fn measure_netconf_transport(d: &MeasureDefinition, lines: usize) -> Resul
                     session.edit_config(Datastore::Candidate, &config, OptionsEdition::default()),
                 )
                 .await
-                .map_err(|_| "NETCONF edit-config timeout exceeded".to_string())?
+                .map_err(|_| "délai edit-config NETCONF dépassé".to_string())?
                 .map_err(|e| format!("edit-config NETCONF : {e}"))?;
                 if !edit.ok {
-                    return Err("NETCONF edit-config rejected".to_string());
+                    return Err("edit-config NETCONF refusé".to_string());
                 }
                 let commit = tokio::time::timeout(TRANSPORT_TIMEOUT, session.commit())
                     .await
-                    .map_err(|_| "NETCONF commit timeout exceeded".to_string())?
+                    .map_err(|_| "délai commit NETCONF dépassé".to_string())?
                     .map_err(|e| format!("commit NETCONF : {e}"))?;
                 if !commit.ok {
-                    return Err("NETCONF commit refused".to_string());
+                    return Err("commit NETCONF refusé".to_string());
                 }
                 let reading = tokio::time::timeout(
                     TRANSPORT_TIMEOUT,
                     session.get_config(Datastore::Running, None),
                 )
                 .await
-                .map_err(|_| "NETCONF get-config timeout exceeded".to_string())?
+                .map_err(|_| "délai get-config NETCONF dépassé".to_string())?
                 .map_err(|e| format!("get-config NETCONF : {e}"))?;
                 if !reading.ok || reading.data.is_none() {
-                    return Err("NETCONF get-config without data".to_string());
+                    return Err("get-config NETCONF sans données".to_string());
                 }
                 for line in 0..lines {
                     let value = format!("<leaf-{line:06}>{}</leaf-{line:06}>", line + 1);
                     if !reading.raw.contains(&value) {
                         return Err(
-                            "NETCONF get-config: read-back value missing or different".into()
+                            "get-config NETCONF : valeur relue absente ou différente".into()
                         );
                     }
                 }
@@ -1700,10 +1716,10 @@ async fn measure_netconf_transport(d: &MeasureDefinition, lines: usize) -> Resul
         Ok(Ok(_)) => {
             return Err(failure(
                 d,
-                "the NETCONF simulator remained reachable after shutdown",
+                "le simulateur NETCONF est resté accessible après l'arrêt",
             ));
         }
-        Err(_) => return Err(failure(d, "NETCONF shutdown check timeout exceeded")),
+        Err(_) => return Err(failure(d, "délai de vérification d'arrêt NETCONF dépassé")),
     }
     outcome
 }
@@ -1761,8 +1777,7 @@ pub fn parse_arguments(args: &[String]) -> Result<Options, String> {
             "--small" | "--bulk" => {
                 if profile.is_some() {
                     return Err(
-                        "--small and --bulk are mutually exclusive (only one profile per run)"
-                            .into(),
+                        "--small et --bulk s'excluent (un seul profil par exécution)".into(),
                     );
                 }
                 profile = Some(if arg == "--small" {
@@ -1774,7 +1789,7 @@ pub fn parse_arguments(args: &[String]) -> Result<Options, String> {
             "--scenarios" | "--output" | "--reference" | "--machine" | "--commit" => {
                 let value = it
                     .next()
-                    .ok_or_else(|| format!("the option {arg} requires a value"))?;
+                    .ok_or_else(|| format!("l'option {arg} demande une valeur"))?;
                 match arg.as_str() {
                     "--scenarios" => options.scenarios = Some(PathBuf::from(value)),
                     "--output" => options.output = Some(PathBuf::from(value)),
@@ -1783,10 +1798,10 @@ pub fn parse_arguments(args: &[String]) -> Result<Options, String> {
                     _ => options.commit = Some(value.clone()),
                 }
             }
-            other => return Err(format!("unknown option: {other}")),
+            other => return Err(format!("option inconnue : {other}")),
         }
     }
-    options.profile = profile.ok_or("a profile is required: --small or --bulk")?;
+    options.profile = profile.ok_or("un profil est requis : --small ou --bulk")?;
     Ok(options)
 }
 
@@ -1965,7 +1980,7 @@ pub async fn launch_command(
             {
                 let e = BenchError::ReferenceIncompatible {
                     reason: format!(
-                        "measure '{}': incompatible units ('{}' in the reference, '{}' in the campaign)",
+                        "mesure « {} » : unités incompatibles (« {} » dans la référence, « {} » dans la campagne)",
                         d.id,
                         former.unit,
                         kind.unit()
@@ -1987,7 +2002,7 @@ pub async fn launch_command(
     {
         return CommandOutput::error(
             2,
-            format!("creation of {} impossible: {e}", parent.display()),
+            format!("création de {} impossible : {e}", parent.display()),
         );
     }
     if let Err(e) = results.write(&output_path) {
@@ -1995,19 +2010,22 @@ pub async fn launch_command(
     }
 
     let mut standard = format!(
-        "nos-bench: profile {name}, machine {}, commit {}\n",
+        "nos-bench : profil {name}, machine {}, commit {}\n",
         results.machine, results.commit
     );
     for m in &results.measures {
         let median = m.median().unwrap_or(f64::NAN);
         standard.push_str(&format!(
-            "  {} : median {median:.3} {} ({} samples)\n",
+            "  {} : médiane {median:.3} {} ({} échantillons)\n",
             m.id,
             m.unit,
             m.samples.len()
         ));
     }
-    standard.push_str(&format!("results written to {}\n", output_path.display()));
+    standard.push_str(&format!(
+        "résultats écrits dans {}\n",
+        output_path.display()
+    ));
 
     let objectives_result = objectifs_option.map(|path| {
         load_objectives(&root.join(path))
@@ -2019,7 +2037,7 @@ pub async fn launch_command(
         None => None,
     };
     let Some(reference) = reference else {
-        standard.push_str("no reference: no comparison\n");
+        standard.push_str("aucune référence : pas de comparaison\n");
         if let Some((code, lines)) = objectives_result {
             standard.push_str(&lines);
             return CommandOutput {
@@ -2041,7 +2059,7 @@ pub async fn launch_command(
             error: format!("nos-bench : {e}\n"),
         },
         Ok(regressions) if regressions.is_empty() => {
-            standard.push_str("no regression of more than 5 % against the reference\n");
+            standard.push_str("aucun recul de plus de 5 % par rapport à la référence\n");
             if let Some((code, lines)) = objectives_result {
                 standard.push_str(&lines);
                 return CommandOutput {
@@ -2103,19 +2121,17 @@ fn judge_objectives(
         let threshold = objective.map(|o| o.threshold).unwrap_or(f64::NAN);
         match state {
             ObjectiveState::Reached { value } => {
-                lines.push_str(&format!("{id} : reached ({value}, {threshold})\n"))
+                lines.push_str(&format!("{id} : atteint ({value}, {threshold})\n"))
             }
             ObjectiveState::NotReached { value } => {
                 code = 4;
-                lines.push_str(&format!("{id} : not reached ({value}, {threshold})\n"));
+                lines.push_str(&format!("{id} : non atteint ({value}, {threshold})\n"));
             }
             ObjectiveState::NotMeasured => {
                 if code == 0 {
                     code = 5;
                 }
-                lines.push_str(&format!(
-                    "{id} : not measured (not measured, {threshold})\n"
-                ));
+                lines.push_str(&format!("{id} : non mesure (non mesuré, {threshold})\n"));
             }
         }
     }
@@ -2124,7 +2140,7 @@ fn judge_objectives(
 
 fn verify_command(args: &[String], root: &Path) -> CommandOutput {
     if args.len() < 2 {
-        return CommandOutput::error(2, "--verify requires at least one file".into());
+        return CommandOutput::error(2, "--verify demande au moins un fichier".into());
     }
     let paths: Vec<PathBuf> = args[1..].iter().map(|p| root.join(p)).collect();
     match verify_scenarios(&paths) {
@@ -2132,7 +2148,7 @@ fn verify_command(args: &[String], root: &Path) -> CommandOutput {
             code: 0,
             standard: paths
                 .iter()
-                .map(|p| format!("VALID {}\n", p.display()))
+                .map(|p| format!("VALIDE {}\n", p.display()))
                 .collect(),
             error: String::new(),
         },
@@ -2147,7 +2163,7 @@ pub fn verify_scenarios(paths: &[PathBuf]) -> Result<(), BenchError> {
     for path in paths {
         let text = read_bounded_text(path, MAX_FILE)?;
         if scenario_contains_secret(&text) {
-            return Err(yaml_error(path, "plaintext secret refused".into()));
+            return Err(yaml_error(path, "secret en clair refusé".into()));
         }
         let scenario = MeasureScenario::do_load(path)?;
         for measure in &scenario.measures {
@@ -2167,7 +2183,7 @@ pub fn verify_scenarios(paths: &[PathBuf]) -> Result<(), BenchError> {
     if !bulk_contains {
         return Err(BenchError::Execution {
             measure: "--verify".into(),
-            reason: "no gros.yaml file provided".into(),
+            reason: "aucun fichier gros.yaml fourni".into(),
         });
     }
     Ok(())
@@ -2202,7 +2218,7 @@ fn verify_scenario_objectives(
 ) -> Result<(), String> {
     for objective in objectives.iter().filter(|o| o.milestone == "J8") {
         if !scenario.measures.iter().any(|m| m.id == objective.measure) {
-            return Err(format!("goal '{}' without measure", objective.measure));
+            return Err(format!("objectif « {} » sans mesure", objective.measure));
         }
     }
     Ok(())
@@ -2219,12 +2235,15 @@ fn judge_file_results(args: &[String], root: &Path) -> CommandOutput {
             "--objectives" => objectives = it.next().map(PathBuf::from),
             "--milestone" => milestone = it.next().cloned(),
             _ => {
-                return CommandOutput::error(2, format!("unknown option in --results mode: {arg}"));
+                return CommandOutput::error(
+                    2,
+                    format!("option inconnue en mode --results : {arg}"),
+                );
             }
         }
     }
     let (Some(results), Some(objectives)) = (results, objectives) else {
-        return CommandOutput::error(2, "--results and --objectives are required".into());
+        return CommandOutput::error(2, "--results et --objectives sont requis".into());
     };
     let r = MeasureResults::do_load(&root.join(results));
     let o = load_objectives(&root.join(objectives));
@@ -2244,13 +2263,13 @@ fn judge_file_results(args: &[String], root: &Path) -> CommandOutput {
 fn describe_regression(r: &Regression) -> String {
     match (r.new_value, r.relative_drift) {
         (Some(new_value), Some(drift)) => format!(
-            "REGRESSION {}: reference {:.3}, new {new_value:.3} ({:+.2} %)\n",
+            "RECUL {} : référence {:.3}, nouvelle {new_value:.3} ({:+.2} %)\n",
             r.measure,
             r.reference,
             drift * 100.0
         ),
         _ => format!(
-            "REGRESSION {}: measurement missing from the campaign (reference {:.3})\n",
+            "RECUL {} : mesure absente de la campagne (référence {:.3})\n",
             r.measure, r.reference
         ),
     }
@@ -2310,7 +2329,7 @@ mod tests {
                 assert!(message.contains("lente"), "{message}");
                 assert!(message.contains("echantillons"), "{message}");
             }
-            other => return Err(format!("expected error, got {other:?}").into()),
+            other => return Err(format!("erreur attendue, obtenu {other:?}").into()),
         }
         std::fs::write(&f, format!("{header}    echantillons: 3\n"))?;
         assert!(matches!(
@@ -2442,7 +2461,7 @@ mod tests {
         ]);
         let output = launch_command(&base, &d, None).await;
         assert_eq!(output.code, 0, "{output:?}");
-        assert!(output.standard.contains("no reference"));
+        assert!(output.standard.contains("aucune référence"));
         let written = d.join("bench/resultats/local/petit.yaml");
         assert_eq!(MeasureResults::do_load(&written)?.commit, "c");
 
@@ -2458,7 +2477,7 @@ mod tests {
         with_ref.extend(args(&["--reference", "ref.yaml"]));
         let output = launch_command(&with_ref, &d, None).await;
         assert_eq!(output.code, 1, "{output:?}");
-        assert!(output.error.contains("REGRESSION g"), "{output:?}");
+        assert!(output.error.contains("RECUL g"), "{output:?}");
 
         // Much worse reference: no regression.
         for m in &mut r.measures {
@@ -2469,7 +2488,7 @@ mod tests {
         r.write(&d.join("ref.yaml"))?;
         let output = launch_command(&with_ref, &d, None).await;
         assert_eq!(output.code, 0, "{output:?}");
-        assert!(output.standard.contains("no regression"));
+        assert!(output.standard.contains("aucun recul"));
 
         // Other machine (environment variable): code 3.
         let other = args(&[
@@ -2529,7 +2548,7 @@ mod tests {
     async fn round_trip_gnmi_measures_transport_and_stops_simulator() -> Res {
         let d = definition_transport("aller_retour_gnmi", 2);
         let outcome = measure_once(&d, prepare_measure(&d)?).await?;
-        assert!(outcome > 0.0, "measured duration: {outcome}");
+        assert!(outcome > 0.0, "durée mesurée : {outcome}");
         Ok(())
     }
 
@@ -2537,7 +2556,7 @@ mod tests {
     async fn round_trip_netconf_measures_transport_and_stops_simulator() -> Res {
         let d = definition_transport("aller_retour_netconf", 2);
         let outcome = measure_once(&d, prepare_measure(&d)?).await?;
-        assert!(outcome > 0.0, "measured duration: {outcome}");
+        assert!(outcome > 0.0, "durée mesurée : {outcome}");
         Ok(())
     }
 
@@ -2547,9 +2566,9 @@ mod tests {
             let d = definition_transport(measure_type, (LINES_TRANSPORT_MAX as u64) + 1);
             match prepare_measure(&d) {
                 Err(BenchError::Execution { reason, .. }) => {
-                    assert!(reason.contains("between 1 and 1000"), "{reason}");
+                    assert!(reason.contains("entre 1 et 1000"), "{reason}");
                 }
-                other => return Err(format!("expected clear refusal, got {other:?}").into()),
+                other => return Err(format!("refus clair attendu, obtenu {other:?}").into()),
             }
         }
         Ok(())
@@ -2561,7 +2580,7 @@ mod tests {
         for text in [
             "a\nb",
             "a\nb\n",
-            "line one\nline two\nline three",
+            "ligne un\nligne deux\nligne trois",
             "x: y\n- z",
         ] {
             let written = scalar(text);
@@ -2661,11 +2680,11 @@ mod tests {
         let err = detect_regressions(&ref_mib, &new_kio, REGRESSION_THRESHOLD).unwrap_err();
         match err {
             BenchError::ReferenceIncompatible { reason } => {
-                assert!(reason.contains("memoire"), "names the measure: {reason}");
-                assert!(reason.contains("Mio"), "names the first unit: {reason}");
-                assert!(reason.contains("Kio"), "names the second unit: {reason}");
+                assert!(reason.contains("memoire"), "nomme la mesure : {reason}");
+                assert!(reason.contains("Mio"), "nomme la première unité : {reason}");
+                assert!(reason.contains("Kio"), "nomme la seconde unité : {reason}");
             }
-            other => panic!("ReferenceIncompatible expected, got {other:?}"),
+            other => panic!("ReferenceIncompatible attendue, obtenu {other:?}"),
         }
     }
 
@@ -2694,7 +2713,7 @@ mod tests {
             }],
         );
         let regressions = detect_regressions(&ref_kio, &new_ok, REGRESSION_THRESHOLD)?;
-        assert!(regressions.is_empty(), "no step back for 255 vs 250 KiB");
+        assert!(regressions.is_empty(), "pas de recul pour 255 vs 250 Kio");
 
         // With regression (> 5%)
         let new_regression = results(
@@ -2708,7 +2727,7 @@ mod tests {
             }],
         );
         let regressions = detect_regressions(&ref_kio, &new_regression, REGRESSION_THRESHOLD)?;
-        assert_eq!(regressions.len(), 1, "backward step detected");
+        assert_eq!(regressions.len(), 1, "recul détecté");
         assert_eq!(regressions[0].measure, "memoire");
         assert_eq!(regressions[0].reference, 250.0);
         assert_eq!(regressions[0].new_value, Some(270.0));
@@ -2743,25 +2762,25 @@ mod tests {
             "m",
         ]);
         let output = launch_command(&command, &d, None).await;
-        assert_eq!(output.code, 3, "expected exit code 3: {output:?}");
+        assert_eq!(output.code, 3, "code de sortie 3 attendu : {output:?}");
         assert!(
-            output.error.contains("measure 'g'"),
-            "names the measure: {}",
+            output.error.contains("mesure « g »"),
+            "nomme la mesure : {}",
             output.error
         );
         assert!(
             output.error.contains("« s »"),
-            "names the s unit: {}",
+            "nomme l'unité s : {}",
             output.error
         );
         assert!(
             output.error.contains("ms"),
-            "names the ms unit: {}",
+            "nomme l'unité ms : {}",
             output.error
         );
         assert!(
             !file_output.exists(),
-            "no output file must be written on a compatibility refusal"
+            "aucun fichier de sortie ne doit être écrit lors d'un refus de compatibilité"
         );
         Ok(())
     }
@@ -2784,7 +2803,7 @@ mod tests {
                 assert!(message.contains("m_dup"), "{message}");
                 assert!(message.contains("double"), "{message}");
             }
-            other => panic!("Expected IdentifiantEnDouble, got {other:?}"),
+            other => panic!("IdentifiantEnDouble attendu, obtenu {other:?}"),
         }
         Ok(())
     }
@@ -2807,7 +2826,7 @@ mod tests {
                 assert!(message.contains("m_sc_dup"), "{message}");
                 assert!(message.contains("double"), "{message}");
             }
-            other => panic!("Expected IdentifiantEnDouble, got {other:?}"),
+            other => panic!("IdentifiantEnDouble attendu, obtenu {other:?}"),
         }
         Ok(())
     }
@@ -2837,21 +2856,21 @@ mod tests {
         let output = launch_command(&command, &d, None).await;
         assert_eq!(
             output.code, 2,
-            "same code as unreadable reference (2): {output:?}"
+            "même code que référence illisible (2) : {output:?}"
         );
         assert!(
-            output.error.contains("duplicate identifier 'g'"),
-            "names the id: {}",
+            output.error.contains("identifiant « g » en double"),
+            "nomme l'id : {}",
             output.error
         );
         assert!(
             output.error.contains("ref.yaml"),
-            "names the file: {}",
+            "nomme le fichier : {}",
             output.error
         );
         assert!(
             !d.join("bench/resultats/local/petit.yaml").exists(),
-            "nothing is written when the reference is refused"
+            "rien n'est écrit quand la référence est refusée"
         );
         Ok(())
     }

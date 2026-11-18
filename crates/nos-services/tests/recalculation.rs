@@ -225,7 +225,7 @@ fn leaves_text(
     let view = context
         .data()
         .obtain(context.instance())
-        .ok_or_else(|| failure(point, "instance absent from data"))?;
+        .ok_or_else(|| failure(point, "instance absente des données"))?;
     let mut leaves = BTreeMap::new();
     for child in view.children() {
         if let Some(DataValue::Chain(text)) = child.value() {
@@ -242,7 +242,7 @@ fn field<'a>(
 ) -> Result<&'a String, ServiceError> {
     leaves
         .get(name)
-        .ok_or_else(|| failure(point, format!("leaf {name} absent")))
+        .ok_or_else(|| failure(point, format!("feuille {name} absente")))
 }
 
 /// `vpn`: one interface `<name du vpn>` per device of its `link`, plus the common AS. Reads
@@ -254,7 +254,7 @@ impl ServiceCallback for VpnCallback {
         let data = context.data();
         let view = data
             .obtain(context.instance())
-            .ok_or_else(|| failure(POINT_VPN, "instance absent from data"))?;
+            .ok_or_else(|| failure(POINT_VPN, "instance absente des données"))?;
         let mut name = None;
         let mut links = Vec::new();
         for child in view.children() {
@@ -277,7 +277,7 @@ impl ServiceCallback for VpnCallback {
                 _ => {}
             }
         }
-        let name = name.ok_or_else(|| failure(POINT_VPN, "name missing"))?;
+        let name = name.ok_or_else(|| failure(POINT_VPN, "nom absent"))?;
         let as_global = read_u32(POINT_VPN, data, &format!("/{MODULE_SVC}:globaux/as"))?;
         let mut effects = Vec::new();
         for (device, throughput) in links {
@@ -479,7 +479,7 @@ impl Data {
             let c = path(&format!("/{MODULE_SVC}:liens/lien[nom='{link}']/debit"));
             ok(
                 a.define_leaf(&c, DataValue::Uint32(*throughput)),
-                "global link",
+                "lien global",
             );
         }
         if let Some(note) = &self.note {
@@ -497,7 +497,7 @@ impl Data {
                 ));
                 ok(
                     a.define_leaf(&c, DataValue::Uint32(*throughput)),
-                    "VPN link",
+                    "lien du vpn",
                 );
             }
         }
@@ -683,7 +683,7 @@ impl World {
                 BRIDGE_PROBE,
                 Implementation::Callback(Arc::new(BridgeCallback)),
             ),
-            "bridge point",
+            "point pont",
         );
         ok(
             registry.record(
@@ -747,7 +747,7 @@ fn create_all(world: &World, spec: Data) -> (State, PlanService) {
             memory: &memory,
             operations: &operations,
         }),
-        "compute (creation)",
+        "calculer (création)",
     );
     let state = State {
         configs: with_targets(&configs, &plan),
@@ -778,7 +778,7 @@ fn change_with(
     operations: &[OperationService],
 ) -> Change {
     let tree = after.tree(&world.svc);
-    let difference = ok(diff(&state.data, &tree), "data difference");
+    let difference = ok(diff(&state.data, &tree), "différence des données");
     let touched = engine.touched_instances(&difference, &state.memory);
     let plan = ok(
         engine.recalculate(
@@ -809,7 +809,7 @@ fn touched_by(
     after: &Data,
 ) -> BTreeSet<IdInstance> {
     let tree = after.tree(&world.svc);
-    let difference = ok(diff(&state.data, &tree), "data difference");
+    let difference = ok(diff(&state.data, &tree), "différence des données");
     engine.touched_instances(&difference, &state.memory)
 }
 
@@ -832,7 +832,7 @@ fn recalculation_complete(world: &World, state: &State, after: &DataTree) -> Pla
             memory: &state.memory,
             operations: &operations,
         }),
-        "compute (full recalculation)",
+        "calculer (recalcul complet)",
     )
 }
 
@@ -889,7 +889,7 @@ async fn open(address: SocketAddr, id: &Credentials) -> Result<SessionNetconf, S
         versions: vec![VersionBase::V1_0, VersionBase::V1_1],
     })
     .await
-    .map_err(|e| format!("connection to {address}: {e:?}"))
+    .map_err(|e| format!("connexion à {address} : {e:?}"))
 }
 
 /// Sets the config `xml` on the device: lock, replacement of the content of `running`, unlock.
@@ -900,21 +900,21 @@ async fn send(address: SocketAddr, id: &Credentials, xml: &str) -> Result<(), St
         .await
         .map_err(|e| format!("lock : {e:?}"))?;
     if !lock.ok {
-        return Err(format!("lock refused: {}", lock.raw));
+        return Err(format!("lock refusé : {}", lock.raw));
     }
     let copy = session
         .copy_config(Datastore::Running, &format!("<config>{xml}</config>"))
         .await
         .map_err(|e| format!("copy-config : {e:?}"))?;
     if !copy.ok {
-        return Err(format!("copy-config refused: {}", copy.raw));
+        return Err(format!("copy-config refusé : {}", copy.raw));
     }
     let released = session
         .unlock(Datastore::Running)
         .await
         .map_err(|e| format!("unlock : {e:?}"))?;
     if !released.ok {
-        return Err(format!("unlock refused: {}", released.raw));
+        return Err(format!("unlock refusé : {}", released.raw));
     }
     session
         .close_session()
@@ -936,13 +936,13 @@ async fn read(
         .map_err(|e| format!("get-config : {e:?}"))?;
     let data: NodeXml = response
         .data
-        .ok_or_else(|| format!("get-config without data: {}", response.raw))?;
+        .ok_or_else(|| format!("get-config sans données : {}", response.raw))?;
     let mut bytes = String::new();
     for child in &data.children {
         bytes.push_str(&child.serialize());
     }
     let tree = decoder_xml(schema, bytes.as_bytes(), &DecodingOptions::default())
-        .map_err(|e| format!("decoding of the config read: {e:?}"))?;
+        .map_err(|e| format!("décodage de la config lue : {e:?}"))?;
     session
         .close_session()
         .await
@@ -962,7 +962,7 @@ impl Bench {
         let id = identifiers();
         let initial = Arc::new(ok(
             NodeXml::parse(&format!("<data xmlns=\"{NS_NETCONF_BASE}\"/>")),
-            "initial config",
+            "config initiale",
         ));
         let mut template = ConfigSimulator::new_value(
             "gabarit",
@@ -972,7 +972,7 @@ impl Bench {
             },
         );
         template.config_initial = Some(initial);
-        template.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "lightweight schema");
+        template.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
         let fleet = ok(
             Fleet::start(ConfigFleet {
                 prefix_name: "r".to_owned(),
@@ -983,7 +983,7 @@ impl Bench {
                 overloads,
             })
             .await,
-            "fleet start",
+            "démarrage de la flotte",
         );
         Bench {
             world: World::new(fleet_names(count)),
@@ -1005,7 +1005,7 @@ impl Bench {
         for (device, target) in plan.targets() {
             let address = *addresses
                 .get(device)
-                .ok_or_else(|| format!("device {device} missing from fleet"))?;
+                .ok_or_else(|| format!("équipement {device} absent de la flotte"))?;
             let xml = encoder_xml(
                 target,
                 &EncodingOptions {
@@ -1046,7 +1046,7 @@ impl Bench {
         for device in devices {
             let address = *addresses
                 .get(device)
-                .ok_or_else(|| format!("device {device} missing from fleet"))?;
+                .ok_or_else(|| format!("équipement {device} absent de la flotte"))?;
             let desired = requested
                 .get(device)
                 .cloned()
@@ -1126,7 +1126,7 @@ async fn recalculation_parameter_local_only_one_touched() {
     let engine = engine_for(&prior);
     let bench = Bench::start(10, BTreeMap::new()).await;
     let (state, creation) = create_all(&bench.world, prior.clone());
-    ok(bench.deploy(&creation).await, "initial deployment");
+    ok(bench.deploy(&creation).await, "déploiement initial");
     bench.clear_logs();
 
     // The bandwidth of vpn v1 changes on r00003 only.
@@ -1137,7 +1137,7 @@ async fn recalculation_parameter_local_only_one_touched() {
     let c = change(&bench.world, &engine, &state, &after);
 
     let (v1, v2) = (id_of("vpn", "v1"), id_of("vpn", "v2"));
-    assert_eq!(c.touched, set(&[&v1]), "only instance v1 is affected");
+    assert_eq!(c.touched, set(&[&v1]), "seule l'instance v1 est touchée");
     assert_eq!(c.plan.touched_devices(), devices(&["r00003"]));
     assert_eq!(
         c.plan.operations(),
@@ -1145,19 +1145,19 @@ async fn recalculation_parameter_local_only_one_touched() {
             instance: v1,
             point: POINT_VPN.to_owned()
         }],
-        "v2 is not re-evaluated"
+        "v2 n'est pas réévaluée"
     );
     assert!(!c.touched.contains(&v2));
     assert_eq!(
         throughput_interface(c.plan.targets(), "r00003", "v1"),
         Some(150),
-        "the desired config of r00003 carries the new bandwidth"
+        "la config voulue de r00003 porte la nouvelle bande passante"
     );
 
-    ok(bench.deploy(&c.plan).await, "plan application");
+    ok(bench.deploy(&c.plan).await, "application du plan");
     assert_eq!(bench.touches(), devices(&["r00003"]));
     for name in fleet_names(10).iter().filter(|n| *n != "r00003") {
-        assert!(bench.silent(name), "{name} must not receive any message");
+        assert!(bench.silent(name), "{name} ne doit recevoir aucun message");
     }
     let differing = ok(
         bench.verify(&devices(&["r00003"]), c.plan.targets()).await,
@@ -1165,7 +1165,7 @@ async fn recalculation_parameter_local_only_one_touched() {
     );
     assert!(
         differing.is_empty(),
-        "config of r00003 differs: {differing:?}"
+        "config de r00003 différente : {differing:?}"
     );
 }
 
@@ -1222,7 +1222,7 @@ async fn recalculation_add_device_service() {
     let engine = engine_for(&prior);
     let bench = Bench::start(11, BTreeMap::new()).await;
     let (state, creation) = create_all(&bench.world, prior.clone());
-    ok(bench.deploy(&creation).await, "initial deployment");
+    ok(bench.deploy(&creation).await, "déploiement initial");
     bench.clear_logs();
 
     // An 11th device joins the instance.
@@ -1246,10 +1246,10 @@ async fn recalculation_add_device_service() {
         Some(65000)
     );
 
-    ok(bench.deploy(&c.plan).await, "plan application");
+    ok(bench.deploy(&c.plan).await, "application du plan");
     assert_eq!(bench.touches(), devices(&["r00011"]));
     for name in &ten {
-        assert!(bench.silent(name), "{name} must not receive any message");
+        assert!(bench.silent(name), "{name} ne doit recevoir aucun message");
     }
     let differing = ok(
         bench.verify(&devices(&["r00011"]), c.plan.targets()).await,
@@ -1257,7 +1257,7 @@ async fn recalculation_add_device_service() {
     );
     assert!(
         differing.is_empty(),
-        "config of r00011 differs: {differing:?}"
+        "config de r00011 différente : {differing:?}"
     );
 }
 
@@ -1269,7 +1269,7 @@ async fn recalculation_removal_device_service() {
     let engine = engine_for(&prior);
     let bench = Bench::start(10, BTreeMap::new()).await;
     let (state, creation) = create_all(&bench.world, prior.clone());
-    ok(bench.deploy(&creation).await, "initial deployment");
+    ok(bench.deploy(&creation).await, "déploiement initial");
     bench.clear_logs();
 
     // r00004 leaves the instance: only that device must be cleaned up.
@@ -1283,14 +1283,14 @@ async fn recalculation_removal_device_service() {
     assert_eq!(c.plan.touched_devices(), devices(&["r00004"]));
     assert!(
         c.plan.targets()["r00004"].is_empty(),
-        "r00004 has nothing left of the instance: the reverse is complete"
+        "r00004 n'a plus rien de l'instance : l'inverse est complet"
     );
     assert!(c.plan.memory_modified());
 
-    ok(bench.deploy(&c.plan).await, "plan application");
+    ok(bench.deploy(&c.plan).await, "application du plan");
     assert_eq!(bench.touches(), devices(&["r00004"]));
     for name in names.iter().filter(|n| *n != "r00004") {
-        assert!(bench.silent(name), "{name} must not receive any message");
+        assert!(bench.silent(name), "{name} ne doit recevoir aucun message");
     }
     let differing = ok(
         bench.verify(&devices(&["r00004"]), c.plan.targets()).await,
@@ -1298,7 +1298,7 @@ async fn recalculation_removal_device_service() {
     );
     assert!(
         differing.is_empty(),
-        "r00004 is not cleaned up: {differing:?}"
+        "r00004 n'est pas nettoyé : {differing:?}"
     );
 }
 
@@ -1323,7 +1323,7 @@ async fn recalculation_device_unreachable_neutral() {
     let engine = engine_for(&prior);
     let bench = Bench::start(10, overloads).await;
     let (state, creation) = create_all(&bench.world, prior.clone());
-    ok(bench.deploy(&creation).await, "initial deployment");
+    ok(bench.deploy(&creation).await, "déploiement initial");
     bench.clear_logs();
 
     let mut after = prior.clone();
@@ -1335,10 +1335,10 @@ async fn recalculation_device_unreachable_neutral() {
     // The plan does not touch r00007: the application succeeds without contacting it.
     assert_eq!(c.plan.touched_devices(), devices(&["r00002"]));
     let outcome = bench.deploy(&c.plan).await;
-    assert_eq!(outcome, Ok(()), "no expected connection error");
+    assert_eq!(outcome, Ok(()), "aucune erreur de connexion attendue");
     assert!(
         bench.silent("r00007"),
-        "the offline device is not contacted"
+        "l'équipement hors ligne n'est pas contacté"
     );
     assert_eq!(bench.touches(), devices(&["r00002"]));
 }
@@ -1354,7 +1354,7 @@ async fn recalculation_data_without_reader_nothing_to_do() {
     let engine = engine_for(&prior);
     let bench = Bench::start(4, BTreeMap::new()).await;
     let (state, creation) = create_all(&bench.world, prior.clone());
-    ok(bench.deploy(&creation).await, "initial deployment");
+    ok(bench.deploy(&creation).await, "déploiement initial");
     bench.clear_logs();
 
     // `/reserve/note` is not read by any service.
@@ -1362,14 +1362,14 @@ async fn recalculation_data_without_reader_nothing_to_do() {
     after.note = Some("b".to_owned());
     let c = change(&bench.world, &engine, &state, &after);
 
-    assert!(c.touched.is_empty(), "nobody reads /reserve/note");
+    assert!(c.touched.is_empty(), "personne ne lit /reserve/note");
     assert!(c.plan.is_empty());
     assert!(c.plan.operations().is_empty());
     assert!(c.plan.touched_devices().is_empty());
     assert!(!c.plan.memory_modified());
-    ok(bench.deploy(&c.plan).await, "applying an empty plan");
+    ok(bench.deploy(&c.plan).await, "application d'un plan vide");
     for name in &names {
-        assert!(bench.silent(name), "{name} must not receive any message");
+        assert!(bench.silent(name), "{name} ne doit recevoir aucun message");
     }
 }
 
@@ -1379,7 +1379,7 @@ fn recalculation_dependencies_conservative_by_default() {
     assert_eq!(
         OpaqueCallback.dependencies(),
         dependencies_text(&["/"]),
-        "a reminder that declares nothing depends on everything"
+        "un rappel qui ne déclare rien dépend de tout"
     );
     let names = fleet_names(3);
     let prior = Data::default()
@@ -1435,7 +1435,7 @@ fn recalculation_prefix_and_descendant() {
     assert_eq!(
         touched_by(&world, &engine, &state, &without_policies),
         set(&[&v1]),
-        "the deletion of /politiques touches the instance"
+        "la suppression de /politiques touche l'instance"
     );
 
     // `/politiques/qos/class_name/...`: descendant of the dependency.
@@ -1444,7 +1444,7 @@ fn recalculation_prefix_and_descendant() {
     assert_eq!(
         touched_by(&world, &engine, &state, &class_modified),
         set(&[&v1]),
-        "changing a class affects the instance"
+        "la modification d'une classe touche l'instance"
     );
 
     // `/reserve`: unrelated.
@@ -1452,7 +1452,7 @@ fn recalculation_prefix_and_descendant() {
     other.note = Some("b".to_owned());
     assert!(
         touched_by(&world, &engine, &state, &other).is_empty(),
-        "data outside the dependency does not touch the instance"
+        "une donnée hors de la dépendance ne touche pas l'instance"
     );
 }
 
@@ -1466,7 +1466,7 @@ async fn recalculation_scale_five_hundred_devices_modification() {
     let (state, creation) = create_all(&bench.world, prior.clone());
     ok(
         bench.deploy(&creation).await,
-        "initial deployment of the 500 devices",
+        "déploiement initial des 500 équipements",
     );
     bench.clear_logs();
 
@@ -1482,7 +1482,7 @@ async fn recalculation_scale_five_hundred_devices_modification() {
     // End to end: data, diff, touched instances, computation, application, read-back.
     let start = Instant::now();
     let c = change(&bench.world, &engine, &state, &after);
-    ok(bench.deploy(&c.plan).await, "plan application");
+    ok(bench.deploy(&c.plan).await, "application du plan");
     let differing = ok(
         bench
             .verify(&c.plan.touched_devices(), c.plan.targets())
@@ -1493,15 +1493,18 @@ async fn recalculation_scale_five_hundred_devices_modification() {
 
     assert!(
         duration < MODIFICATION_THRESHOLD,
-        "modification on 500 devices: {duration:?}, threshold {MODIFICATION_THRESHOLD:?} (30 s)"
+        "modification sur 500 équipements : {duration:?}, seuil {MODIFICATION_THRESHOLD:?} (30 s)"
     );
     assert_eq!(c.touched, set(&[&id_of("vpn", "v1")]));
     assert_eq!(c.plan.touched_devices(), five);
-    assert!(differing.is_empty(), "reread configs differ: {differing:?}");
+    assert!(
+        differing.is_empty(),
+        "configs relues différentes : {differing:?}"
+    );
     assert_eq!(
         bench.touches(),
         five,
-        "the other 495 devices have an empty log"
+        "les 495 autres équipements ont un journal vide"
     );
     let muted = names.iter().filter(|n| bench.silent(n)).count();
     assert_eq!(muted, FLEET_SCALE - 5);
@@ -1521,10 +1524,10 @@ async fn recalculation_scale_five_hundred_devices_deployment() {
     let deployment = bench.deploy(&creation).await;
     let duration = start.elapsed();
 
-    assert_eq!(deployment, Ok(()), "the transaction must succeed");
+    assert_eq!(deployment, Ok(()), "la transaction doit réussir");
     assert!(
         duration < DEPLOYMENT_THRESHOLD,
-        "deployment on 500 devices: {duration:?}, threshold {DEPLOYMENT_THRESHOLD:?} (180 s)"
+        "déploiement sur 500 équipements : {duration:?}, seuil {DEPLOYMENT_THRESHOLD:?} (180 s)"
     );
     assert_eq!(creation.touched_devices().len(), FLEET_SCALE);
 
@@ -1533,7 +1536,7 @@ async fn recalculation_scale_five_hundred_devices_deployment() {
     let differing = ok(bench.verify(&all, creation.targets()).await, "relecture");
     assert!(
         differing.is_empty(),
-        "{} different configs",
+        "{} configs différentes",
         differing.len()
     );
     for name in &names {
@@ -1545,7 +1548,7 @@ async fn recalculation_scale_five_hundred_devices_deployment() {
     }
 
     // A recalculation on an empty diff does nothing more.
-    let empty = ok(diff(&state.data, &state.data), "empty difference");
+    let empty = ok(diff(&state.data, &state.data), "différence vide");
     assert!(engine.touched_instances(&empty, &state.memory).is_empty());
     let plan = ok(
         engine.recalculate(
@@ -1558,7 +1561,7 @@ async fn recalculation_scale_five_hundred_devices_deployment() {
             },
             &empty,
         ),
-        "recalculate without change",
+        "recalculer sans changement",
     );
     assert!(plan.is_empty());
 }
@@ -1571,7 +1574,7 @@ async fn recalculation_touched_definition_by_message_or_lock() {
     let engine = engine_for(&prior);
     let bench = Bench::start(10, BTreeMap::new()).await;
     let (state, creation) = create_all(&bench.world, prior.clone());
-    ok(bench.deploy(&creation).await, "initial deployment");
+    ok(bench.deploy(&creation).await, "déploiement initial");
     // After the initial deployment, everyone was touched; the counters restart from zero.
     assert_eq!(bench.touches().len(), 10);
 
@@ -1608,7 +1611,7 @@ async fn recalculation_touched_definition_by_message_or_lock() {
     .await;
     assert!(
         rest.is_ok(),
-        "the simulators did not stay idle before the logs were reset"
+        "les simulateurs ne sont pas restés au repos avant la remise à zéro des journaux"
     );
     bench.clear_logs();
     assert!(bench.touches().is_empty());
@@ -1623,16 +1626,16 @@ async fn recalculation_touched_definition_by_message_or_lock() {
         bench.world.cycle.build_transaction(&c.plan),
         "construire_transaction",
     );
-    ok(bench.deploy(&c.plan).await, "plan application");
+    ok(bench.deploy(&c.plan).await, "application du plan");
 
-    assert!(bench.requests("r00003") > 0, "r00003 receives messages");
+    assert!(bench.requests("r00003") > 0, "r00003 reçoit des messages");
     for name in names.iter().filter(|n| *n != "r00003") {
         let sim = present(bench.fleet.simulator(name), name);
-        assert!(sim.log().is_empty(), "{name} : message received");
+        assert!(sim.log().is_empty(), "{name} : message reçu");
         assert_eq!(
             sim.sessions_open(),
             0,
-            "{name} : session open (lock possible)"
+            "{name} : session ouverte (verrou possible)"
         );
     }
 }
@@ -1660,8 +1663,11 @@ fn recalculation_dependency_all_after_context_change() {
     let mut other = prior.clone();
     other.note = Some("b".to_owned());
     let c = change(&world, &engine, &state, &other);
-    assert_eq!(c.touched, set(&[&t1]), "'all' dependency");
-    assert!(c.plan.is_empty(), "fake recompute: net difference is empty");
+    assert_eq!(c.touched, set(&[&t1]), "dépendance « tout »");
+    assert!(
+        c.plan.is_empty(),
+        "faux recalcul : la différence nette est vide"
+    );
 
     // The class read after the change of root: the instance is touched and its device updated.
     let mut class_name = prior.clone();
@@ -1680,12 +1686,12 @@ fn recalculation_dependency_all_after_context_change() {
 fn recalculation_template_root_change_depends_on_all() {
     let t = ok(
         Template::parse("wp318t-racine", TEMPLATE_ROOT_CHANGE),
-        "template parsing",
+        "analyse du template",
     );
     let dependencies = t.dependencies();
     assert!(
         dependencies.iter().any(|d| d == "/"),
-        "set-root-node: dependency 'tout' expected, got {dependencies:?}"
+        "set-root-node : dépendance « tout » attendue, obtenu {dependencies:?}"
     );
 
     let prior = Data::default()
@@ -1724,7 +1730,7 @@ fn recalculation_dependency_on_list_entry() {
     let mut throughput = prior.clone();
     throughput.links.insert("l1".to_owned(), 200);
     let c = change(&world, &engine, &state, &throughput);
-    assert_eq!(c.touched, set(&[&p1]), "only the bridge reads entry l1");
+    assert_eq!(c.touched, set(&[&p1]), "seul le pont lit l'entrée l1");
     assert_eq!(c.plan.touched_devices(), devices(&["r00001"]));
     assert_eq!(
         throughput_interface(c.plan.targets(), "r00001", "p-p1"),
@@ -1951,7 +1957,7 @@ fn recalculation_replayable_and_idempotent() {
             },
             &a.difference,
         ),
-        "recalculate after applying",
+        "recalculer après application",
     );
     assert!(still.is_empty());
     assert!(still.touched_devices().is_empty());

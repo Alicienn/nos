@@ -89,7 +89,7 @@ module ex {
         while !condition() {
             assert!(
                 tokio::time::Instant::now() < limit,
-                "timeout exceeded: {what}"
+                "délai dépassé : {what}"
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -97,8 +97,8 @@ module ex {
 
     /// A free TCP port on 127.0.0.1 (returned immediately: it can be reused by the assembly).
     fn port_free() -> u16 {
-        let listen = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("free port");
-        listen.local_addr().expect("local address").port()
+        let listen = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port libre");
+        listen.local_addr().expect("adresse locale").port()
     }
 
     fn address(port: u16) -> SocketAddr {
@@ -145,7 +145,7 @@ module ex {
                 std::process::id(),
                 N.fetch_add(1, Ordering::SeqCst)
             ));
-            std::fs::create_dir_all(&path).expect("temporary folder");
+            std::fs::create_dir_all(&path).expect("dossier temporaire");
             Folder(path)
         }
 
@@ -161,12 +161,12 @@ module ex {
     }
 
     fn write_private(path: &PathBuf, content: &[u8]) {
-        std::fs::write(path, content).expect("writing a test file");
+        std::fs::write(path, content).expect("écriture d'un fichier de test");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-                .expect("permissions 0600");
+                .expect("droits 0600");
         }
     }
 
@@ -199,7 +199,7 @@ module ex {
                 .add_module_text(MODULE_EXAMPLE, FormatSource::Yang)
                 .expect("module ex")
                 .compile()
-                .expect("test schema compilation");
+                .expect("compilation du schéma de test");
             Arc::new(FakeCore {
                 schema: Arc::new(schema),
                 state: Mutex::new(State::default()),
@@ -237,14 +237,14 @@ module ex {
 
     fn not_expected_for<E: std::fmt::Debug>(e: E) -> NorthError {
         NorthError::Usage {
-            message: format!("fake core: {e:?}"),
+            message: format!("faux cœur : {e:?}"),
         }
     }
 
     fn denial<T: Send + 'static>(what: &'static str) -> FutureCore<'static, T> {
         Box::pin(async move {
             Err(NorthError::Usage {
-                message: format!("fake core: unexpected {what}"),
+                message: format!("faux cœur : {what} non prévu"),
             })
         })
     }
@@ -302,7 +302,7 @@ module ex {
             Box::pin(async move {
                 acquire_lock(&self.state).plans += 1;
                 Err(NorthError::Usage {
-                    message: "fake core: unexpected write".to_owned(),
+                    message: "faux cœur : écriture non prévue".to_owned(),
                 })
             })
         }
@@ -311,7 +311,7 @@ module ex {
             Box::pin(async move {
                 acquire_lock(&self.state).plans += 1;
                 Err(NorthError::Usage {
-                    message: "fake core: unexpected write".to_owned(),
+                    message: "faux cœur : écriture non prévue".to_owned(),
                 })
             })
         }
@@ -346,7 +346,7 @@ module ex {
             Box::pin(async move {
                 let Some(session) = session else {
                     return Err(NorthError::Usage {
-                        message: "fake core: lock without session".to_owned(),
+                        message: "faux cœur : verrou sans session".to_owned(),
                     });
                 };
                 acquire_lock(&self.state).locks.push((session, datastore));
@@ -519,19 +519,19 @@ module ex {
         let folder = Folder::new();
         // TLS server certificate (self-signed, valid for "localhost").
         let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
-            .expect("test certificate");
+            .expect("certificat de test");
         let path_cert = folder.file("serveur.pem");
         let key_path = folder.file("serveur.cle");
         write_private(&path_cert, ck.cert.pem().as_bytes());
         write_private(&key_path, ck.signing_key.serialize_pem().as_bytes());
         let der = ck.cert.der().to_vec();
         // SSH Ed25519 host key, in OpenSSH format.
-        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("host key");
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("clé d'hôte");
         let key = russh::keys::decode_secret_key(&pair.serialize_pem(), None)
-            .expect("reading the host key");
+            .expect("lecture de la clé d'hôte");
         let openssh = key
             .to_openssh(russh::keys::ssh_key::LineEnding::LF)
-            .expect("host key in OpenSSH format");
+            .expect("clé d'hôte au format OpenSSH");
         let host_path = folder.file("hote_ed25519");
         write_private(&host_path, openssh.as_bytes());
 
@@ -557,19 +557,19 @@ module ex {
     async fn https(b: &Bench) -> HttpsServer {
         start_https(address(0), &b.tls, b.context.clone())
             .await
-            .expect("HTTPS gate start")
+            .expect("démarrage de la porte HTTPS")
     }
 
     async fn netconf_starts(b: &Bench) -> nos_north::netconf_server::session::SshServer {
         nos_north::netconf_server::start(&b.config_ssh(0), b.context.clone())
             .await
-            .expect("NETCONF gate start")
+            .expect("démarrage de la porte NETCONF")
     }
 
     async fn cli_started(b: &Bench) -> nos_north::netconf_server::session::SshServer {
         nos_north::cli_interactive::start(&b.config_ssh(0), b.context.clone())
             .await
-            .expect("CLI gate start")
+            .expect("démarrage de la porte CLI")
     }
 
     // ---------------------------------------------------------------------------------------
@@ -662,16 +662,19 @@ module ex {
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(rustls::pki_types::CertificateDer::from(b.der.clone()))
-            .expect("client root certificate");
+            .expect("certificat racine du client");
         let config = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
         let tcp = TcpStream::connect(("127.0.0.1", port))
             .await
-            .expect("TCP connection to the HTTPS port");
-        let name = rustls::pki_types::ServerName::try_from("localhost").expect("server name");
-        let mut flow = connector.connect(name, tcp).await.expect("TLS handshake");
+            .expect("connexion TCP à la porte HTTPS");
+        let name = rustls::pki_types::ServerName::try_from("localhost").expect("nom du serveur");
+        let mut flow = connector
+            .connect(name, tcp)
+            .await
+            .expect("poignée de main TLS");
         let mut text =
             format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
         if let Some((n, m)) = auth {
@@ -737,19 +740,19 @@ module ex {
             client::connect(config, ("127.0.0.1", port), AcceptAll),
         )
         .await
-        .map_err(|_| "connection timeout exceeded".to_owned())?
+        .map_err(|_| "délai de connexion dépassé".to_owned())?
         .map_err(|e| e.to_string())?;
         let outcome = tokio::time::timeout(
             TIMEOUT,
             handle.authenticate_password(name.to_owned(), password.to_owned()),
         )
         .await
-        .map_err(|_| "authentication timeout exceeded".to_owned())?
+        .map_err(|_| "délai d'authentification dépassé".to_owned())?
         .map_err(|e| e.to_string())?;
         if outcome.success() {
             Ok(handle)
         } else {
-            Err("authentication refused".to_owned())
+            Err("authentification refusée".to_owned())
         }
     }
 
@@ -803,7 +806,7 @@ module ex {
             self.channel
                 .data(text.as_bytes())
                 .await
-                .expect("sending a line to the CLI");
+                .expect("envoi d'une ligne à la CLI");
         }
 
         /// `true` if the channel is closed (end or close) before the timeout.
@@ -822,7 +825,7 @@ module ex {
         async fn close(self) {
             let _ = self
                 .handle
-                .disconnect(Disconnect::ByApplication, "end of test", "fr")
+                .disconnect(Disconnect::ByApplication, "fin du test", "fr")
                 .await;
         }
     }
@@ -867,7 +870,7 @@ module ex {
     async fn bound<T>(what: &str, future: impl Future<Output = T>) -> T {
         match tokio::time::timeout(TIMEOUT, future).await {
             Ok(v) => v,
-            Err(_) => panic!("timeout exceeded: {what}"),
+            Err(_) => panic!("délai dépassé : {what}"),
         }
     }
 
@@ -885,22 +888,18 @@ module ex {
         let r = send_request(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
         assert_eq!(
             r.status, 200,
-            "host-meta without authentication: {}",
+            "host-meta sans authentification : {}",
             r.body
         );
         let links =
             r.body.matches("rel='restconf'").count() + r.body.matches("rel=\"restconf\"").count();
-        assert_eq!(links, 1, "a single restconf link: {}", r.body);
+        assert_eq!(links, 1, "un seul lien restconf : {}", r.body);
         assert!(
             r.body.contains("href='/restconf'") || r.body.contains("href=\"/restconf\""),
-            "the link points to the root: {}",
+            "le lien vise la racine : {}",
             r.body
         );
-        assert_eq!(
-            b.core.reads_config(),
-            0,
-            "host-meta does not touch the core"
-        );
+        assert_eq!(b.core.reads_config(), 0, "host-meta ne touche pas le cœur");
         server.stop().await;
     }
 
@@ -924,25 +923,22 @@ module ex {
         assert_eq!(r.status, 200, "GET data : {}", r.body);
         assert!(
             r.body.contains(HOST_NAME),
-            "the fake core's data is served: {}",
+            "la donnée du faux cœur est servie : {}",
             r.body
         );
         assert!(
             r.in_header("content-type")
                 .is_some_and(|t| t.starts_with("application/yang-data+json")),
-            "data content type"
+            "type de contenu des données"
         );
-        assert_eq!(b.core.reads_config(), 1, "a single read of the core");
+        assert_eq!(b.core.reads_config(), 1, "une seule lecture du cœur");
         let view = acquire_lock(&b.core.state).last_read.clone();
-        let (datastore, target, name, listener, session) = view.expect("a recorded read");
+        let (datastore, target, name, listener, session) = view.expect("une lecture notée");
         assert_eq!(datastore, Datastore::Running);
         assert!(target.device().is_none() && target.path().is_root());
-        assert_eq!(
-            name, USER,
-            "the authenticated identity accompanies the call"
-        );
+        assert_eq!(name, USER, "l'identité authentifiée accompagne l'appel");
         assert_eq!(listener, Listener::Restconf);
-        assert_eq!(session, None, "RESTCONF has no session");
+        assert_eq!(session, None, "RESTCONF n'a pas de session");
         server.stop().await;
     }
 
@@ -967,10 +963,10 @@ module ex {
         assert_eq!(list.status, 200, "GET operations : {}", list.body);
         assert!(
             list.body.contains("ex:reset"),
-            "the RPC appears under /operations: {}",
+            "la RPC figure sous /operations : {}",
             list.body
         );
-        assert_eq!(b.core.operations(), 0, "list runs nothing");
+        assert_eq!(b.core.operations(), 0, "lister n'exécute rien");
         let r = send_request(
             &b,
             port,
@@ -987,10 +983,10 @@ module ex {
             r.status,
             r.body
         );
-        assert_eq!(b.core.operations(), 1, "the fake core counts the call");
+        assert_eq!(b.core.operations(), 1, "le faux cœur compte l'appel");
         assert!(
             acquire_lock(&b.core.state).last_operation.contains("reset"),
-            "the relayed operation is reset"
+            "l'opération relayée est reset"
         );
         server.stop().await;
     }
@@ -1016,11 +1012,11 @@ module ex {
             assert_eq!(r.status, 404, "{path} : {}", r.body);
             assert!(
                 is_restconf_error(&r),
-                "RESTCONF error body for {path}: {}",
+                "corps d'erreur RESTCONF pour {path} : {}",
                 r.body
             );
         }
-        assert_eq!(b.core.operations(), 0, "nothing is executed");
+        assert_eq!(b.core.operations(), 0, "rien n'est exécuté");
         server.stop().await;
     }
 
@@ -1041,15 +1037,15 @@ module ex {
             &[],
         )
         .await;
-        assert_eq!(patch.status, 405, "PATCH on /operations: {}", patch.body);
-        let permitted = patch.in_header("allow").expect("Allow header on a 405");
+        assert_eq!(patch.status, 405, "PATCH sur /operations : {}", patch.body);
+        let permitted = patch.in_header("allow").expect("en-tête Allow sur un 405");
         assert!(
             permitted.contains("POST") && !permitted.contains("PATCH"),
             "Allow : {permitted}"
         );
         assert!(
             is_restconf_error(&patch),
-            "RESTCONF error body: {}",
+            "corps d'erreur RESTCONF : {}",
             patch.body
         );
         let trace = send_request(
@@ -1063,17 +1059,17 @@ module ex {
         )
         .await;
         assert_eq!(trace.status, 405, "TRACE : {}", trace.body);
-        let permitted = trace.in_header("allow").expect("Allow header on a 405");
+        let permitted = trace.in_header("allow").expect("en-tête Allow sur un 405");
         assert!(
             permitted.contains("GET") && !permitted.contains("TRACE"),
             "Allow : {permitted}"
         );
         assert!(
             is_restconf_error(&trace),
-            "RESTCONF error body: {}",
+            "corps d'erreur RESTCONF : {}",
             trace.body
         );
-        assert_eq!(b.core.operations(), 0, "nothing is executed");
+        assert_eq!(b.core.operations(), 0, "rien n'est exécuté");
         server.stop().await;
     }
 
@@ -1098,7 +1094,7 @@ module ex {
             let r = send_request(&b, port, method, path, None, &[ACCEPTED_JSON], &[]).await;
             assert_eq!(
                 r.status, 401,
-                "{method} {path} without authentication: {}",
+                "{method} {path} sans authentification : {}",
                 r.body
             );
             assert!(
@@ -1116,7 +1112,10 @@ module ex {
                 &[],
             )
             .await;
-            assert_eq!(bogus.status, 401, "{method} {path} with a wrong password");
+            assert_eq!(
+                bogus.status, 401,
+                "{method} {path} avec un mauvais mot de passe"
+            );
             let unknown = send_request(
                 &b,
                 port,
@@ -1127,16 +1126,23 @@ module ex {
                 &[],
             )
             .await;
-            assert_eq!(unknown.status, 401, "{method} {path} with an unknown user");
+            assert_eq!(
+                unknown.status, 401,
+                "{method} {path} avec un utilisateur inconnu"
+            );
         }
-        assert_eq!(b.core.reads_config(), 0, "no read without authentication");
+        assert_eq!(
+            b.core.reads_config(),
+            0,
+            "aucune lecture sans authentification"
+        );
         assert_eq!(
             b.core.operations(),
             0,
-            "no operation without authentication"
+            "aucune opération sans authentification"
         );
         let is_open = send_request(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
-        assert_eq!(is_open.status, 200, "host-meta without authentication");
+        assert_eq!(is_open.status, 200, "host-meta sans authentification");
         let good = send_request(
             &b,
             port,
@@ -1147,7 +1153,7 @@ module ex {
             &[],
         )
         .await;
-        assert_eq!(good.status, 200, "with authentication: {}", good.body);
+        assert_eq!(good.status, 200, "avec authentification : {}", good.body);
         server.stop().await;
     }
 
@@ -1160,23 +1166,23 @@ module ex {
         let port = server.local_address().port();
         let mut flow = TcpStream::connect(("127.0.0.1", port))
             .await
-            .expect("TCP connection");
+            .expect("connexion TCP");
         let request = "GET /.well-known/host-meta HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n\
                        GET /restconf/data HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic YWxpY2U6eA==\r\n\r\n";
         let _ = flow.write_all(request.as_bytes()).await;
         let mut received = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(5), flow.read_to_end(&mut received)).await;
         let text = String::from_utf8_lossy(&received).to_lowercase();
-        for forbidden in ["http/1", "xrd", "restconf", "link", HOST_NAME] {
+        for interdit in ["http/1", "xrd", "restconf", "link", HOST_NAME] {
             assert!(
-                !text.contains(forbidden),
-                "no plaintext data comes back ({forbidden}): {text}"
+                !text.contains(interdit),
+                "aucune donnée en clair ne revient ({interdit}) : {text}"
             );
         }
-        assert_eq!(b.core.reads_config(), 0, "the core is not called");
+        assert_eq!(b.core.reads_config(), 0, "le cœur n'est pas appelé");
         // The gate continues to serve over TLS.
         let r = send_request(&b, port, "GET", "/.well-known/host-meta", None, &[], &[]).await;
-        assert_eq!(r.status, 200, "the HTTPS gate stays in service");
+        assert_eq!(r.status, 200, "la porte HTTPS reste en service");
         server.stop().await;
     }
 
@@ -1197,12 +1203,16 @@ module ex {
             &[],
         )
         .await;
-        assert_eq!(r.status, 400, "unknown parameter: {}", r.body);
-        assert!(is_restconf_error(&r), "RESTCONF error body: {}", r.body);
+        assert_eq!(r.status, 400, "paramètre inconnu : {}", r.body);
+        assert!(
+            is_restconf_error(&r),
+            "corps d'erreur RESTCONF : {}",
+            r.body
+        );
         assert_eq!(
             b.core.reads_config(),
             0,
-            "the request is not relayed to the core"
+            "la requête n'est pas relayée au cœur"
         );
         let correct = send_request(
             &b,
@@ -1214,7 +1224,7 @@ module ex {
             &[],
         )
         .await;
-        assert_eq!(correct.status, 200, "known parameter: {}", correct.body);
+        assert_eq!(correct.status, 200, "paramètre connu : {}", correct.body);
         server.stop().await;
     }
 
@@ -1236,7 +1246,7 @@ module ex {
             &[],
         )
         .await;
-        assert_eq!(root.status, 200, "GET root: {}", root.body);
+        assert_eq!(root.status, 200, "GET racine : {}", root.body);
         for expected in [
             "ietf-restconf:restconf",
             "data",
@@ -1245,7 +1255,7 @@ module ex {
         ] {
             assert!(
                 root.body.contains(expected),
-                "the root announces {expected}: {}",
+                "la racine annonce {expected} : {}",
                 root.body
             );
         }
@@ -1266,7 +1276,7 @@ module ex {
         );
         assert!(
             version.body.contains("2019-01-04"),
-            "YANG library version: {}",
+            "version de la YANG library : {}",
             version.body
         );
         let state = send_request(
@@ -1284,13 +1294,13 @@ module ex {
             state
                 .body
                 .contains("urn:ietf:params:restconf:capability:depth:1.0"),
-            "announced capabilities: {}",
+            "capacités annoncées : {}",
             state.body
         );
         assert_eq!(
             b.core.reads_config(),
             0,
-            "discovery does not go through donnees"
+            "la découverte ne passe pas par donnees"
         );
         server.stop().await;
     }
@@ -1327,7 +1337,7 @@ module ex {
         .await;
         assert_eq!(
             writing.status, 413,
-            "body too large on data: {}",
+            "corps trop gros sur data : {}",
             writing.body
         );
         let operation = send_request(
@@ -1342,11 +1352,11 @@ module ex {
         .await;
         assert_eq!(
             operation.status, 413,
-            "body too large on operations: {}",
+            "corps trop gros sur operations : {}",
             operation.body
         );
-        assert_eq!(b.core.plans(), 0, "no write relayed");
-        assert_eq!(b.core.operations(), 0, "no operation relayed");
+        assert_eq!(b.core.plans(), 0, "aucune écriture relayée");
+        assert_eq!(b.core.operations(), 0, "aucune opération relayée");
         let after = send_request(
             &b,
             port,
@@ -1359,7 +1369,7 @@ module ex {
         .await;
         assert_eq!(
             after.status, 200,
-            "the gate stays in service: {}",
+            "la porte reste en service : {}",
             after.body
         );
         server.stop().await;
@@ -1378,26 +1388,26 @@ module ex {
         let server = netconf_starts(&b).await;
         let port = server.local_address().port();
         let mut session = netconf_ok(port).await;
-        assert_ne!(session.id_session(), 0, "the server gives a session-id");
+        assert_ne!(session.id_session(), 0, "le serveur donne un session-id");
         let r = session
             .get_config(DatastoreClient::Running, None)
             .await
             .expect("get-config");
-        assert!(r.ok, "get-config succeeds: {}", r.raw);
+        assert!(r.ok, "get-config réussit : {}", r.raw);
         assert!(
             r.raw.contains(HOST_NAME),
-            "the fake core's data is served: {}",
+            "la donnée du faux cœur est servie : {}",
             r.raw
         );
-        assert!(b.core.reads_config() >= 1, "the fake core is called");
+        assert!(b.core.reads_config() >= 1, "le faux cœur est appelé");
         let view = acquire_lock(&b.core.state).last_read.clone();
-        let (datastore, _target, name, listener, id) = view.expect("a recorded read");
+        let (datastore, _target, name, listener, id) = view.expect("une lecture notée");
         assert_eq!(datastore, Datastore::Running);
         assert_eq!((name.as_str(), listener), (USER, Listener::Netconf));
         assert_eq!(
             id,
             Some(session.id_session()),
-            "the identity carries the session number"
+            "l'identité porte le numéro de session"
         );
         let _ = session.close_session().await;
         server.stop().await;
@@ -1420,41 +1430,41 @@ module ex {
         ] {
             assert!(
                 announced_items.iter().any(|c| c == expected_value),
-                "{expected_value} announced: {announced_items:?}"
+                "{expected_value} annoncée : {announced_items:?}"
             );
         }
-        for contract in capabilities_announced("0") {
-            if contract.contains("yang-library") {
+        for contrat in capabilities_announced("0") {
+            if contrat.contains("yang-library") {
                 continue;
             }
             assert!(
-                announced_items.contains(&contract),
-                "contract capability missing: {contract}"
+                announced_items.contains(&contrat),
+                "capacité du contrat absente : {contrat}"
             );
         }
         assert!(
             announced_items.iter().any(|c| c.starts_with(
                 "urn:ietf:params:netconf:capability:yang-library:1.1?revision=2019-01-04&content-id="
             )),
-            "YANG library announced: {announced_items:?}"
+            "YANG library annoncée : {announced_items:?}"
         );
         assert_eq!(
             session.version_base(),
             VersionBase::V1_1,
-            "base 1.1 negotiated"
+            "base 1.1 négociée"
         );
-        for prohibited in [":url", ":startup", ":notification", ":interleave"] {
+        for interdite in [":url", ":startup", ":notification", ":interleave"] {
             assert!(
                 !announced_items
                     .iter()
-                    .any(|c| c.contains(&format!("capability{prohibited}"))),
-                "{prohibited} is not announced in J4: {announced_items:?}"
+                    .any(|c| c.contains(&format!("capability{interdite}"))),
+                "{interdite} n'est pas annoncée en J4 : {announced_items:?}"
             );
         }
         assert_eq!(
             announced_items.len(),
             capabilities_announced("0").len(),
-            "no addition or removal: {announced_items:?}"
+            "ni ajout ni retrait : {announced_items:?}"
         );
         let _ = session.close_session().await;
         server.stop().await;
@@ -1470,15 +1480,19 @@ module ex {
         let unknown = netconf(port, "inconnu", PASSWORD).await;
         assert!(
             matches!(unknown, Err(ClientError::Authentication { .. })),
-            "unknown user refused at authentication"
+            "utilisateur inconnu refusé à l'authentification"
         );
         let bogus = netconf(port, USER, "mauvais").await;
         assert!(
             matches!(bogus, Err(ClientError::Authentication { .. })),
-            "wrong password rejected at authentication"
+            "mauvais mot de passe refusé à l'authentification"
         );
-        assert_eq!(b.context.sessions.count(), 0, "no session is open");
-        assert_eq!(b.core.reads_config(), 0, "no exchange with the core");
+        assert_eq!(
+            b.context.sessions.count(),
+            0,
+            "aucune session n'est ouverte"
+        );
+        assert_eq!(b.core.reads_config(), 0, "aucun échange avec le cœur");
         // The server always serves a known user.
         let session = netconf_ok(port).await;
         let _ = session.close_session().await;
@@ -1494,31 +1508,31 @@ module ex {
         let port = server.local_address().port();
         let handle = ssh_connection(port, USER, PASSWORD)
             .await
-            .expect("authenticated SSH connection");
+            .expect("connexion SSH authentifiée");
         let mut channel = handle
             .channel_open_session()
             .await
-            .expect("session channel");
-        channel.request_shell(true).await.expect("shell request");
+            .expect("canal de session");
+        channel.request_shell(true).await.expect("demande de shell");
         assert!(
             request_denied(&mut channel).await,
-            "shell refused on the NETCONF port"
+            "shell refusé sur le port NETCONF"
         );
         let mut channel = handle
             .channel_open_session()
             .await
-            .expect("session channel");
+            .expect("canal de session");
         channel
             .exec(true, "show version")
             .await
-            .expect("exec request");
+            .expect("demande d'exec");
         assert!(
             request_denied(&mut channel).await,
-            "exec refused on NETCONF port"
+            "exec refusé sur le port NETCONF"
         );
-        assert_eq!(b.core.operations(), 0, "nothing was executed");
+        assert_eq!(b.core.operations(), 0, "rien n'a été exécuté");
         let _ = handle
-            .disconnect(Disconnect::ByApplication, "end of test", "fr")
+            .disconnect(Disconnect::ByApplication, "fin du test", "fr")
             .await;
         server.stop().await;
     }
@@ -1535,23 +1549,23 @@ module ex {
         let mut session = netconf_ok(port).await;
         let id = session.id_session();
         let lock = session.lock(DatastoreClient::Running).await.expect("lock");
-        assert!(lock.ok, "lock accepted: {}", lock.raw);
+        assert!(lock.ok, "lock accepté : {}", lock.raw);
         assert_eq!(
             b.core.locks(),
             vec![(id, Datastore::Running)],
-            "the lock is held by the session"
+            "le verrou est tenu par la session"
         );
         let end = session.close_session().await.expect("close-session");
-        assert!(end.ok, "close-session accepted: {}", end.raw);
-        wait("lock released after close-session", || {
+        assert!(end.ok, "close-session accepté : {}", end.raw);
+        wait("verrou libéré après close-session", || {
             b.core.locks().is_empty()
         })
         .await;
-        wait("session_terminee after close-session", || {
+        wait("session_terminee après close-session", || {
             b.core.terminated_items().contains(&id)
         })
         .await;
-        wait("registry empty after close-session", || {
+        wait("registre vide après close-session", || {
             b.context.sessions.count() == 0
         })
         .await;
@@ -1559,23 +1573,23 @@ module ex {
         // Disconnect without close-session: the connection is simply dropped.
         let mut cut_entry = netconf_ok(port).await;
         let id2 = cut_entry.id_session();
-        assert_ne!(id, id2, "session number never reused while alive");
+        assert_ne!(id, id2, "numéro de session jamais réutilisé tant qu'il vit");
         let lock = cut_entry
             .lock(DatastoreClient::Running)
             .await
             .expect("lock");
-        assert!(lock.ok, "lock accepted: {}", lock.raw);
+        assert!(lock.ok, "lock accepté : {}", lock.raw);
         assert_eq!(b.core.locks(), vec![(id2, Datastore::Running)]);
         drop(cut_entry);
-        wait("lock released after disconnect", || {
+        wait("verrou libéré après coupure", || {
             b.core.locks().is_empty()
         })
         .await;
-        wait("session_terminee after disconnection", || {
+        wait("session_terminee après coupure", || {
             b.core.terminated_items().contains(&id2)
         })
         .await;
-        wait("registry empty after outage", || {
+        wait("registre vide après coupure", || {
             b.context.sessions.count() == 0
         })
         .await;
@@ -1597,24 +1611,24 @@ module ex {
         let mut t = terminal(port).await.expect("session CLI");
         t.read_until("nos# ")
             .await
-            .expect("operational mode prompt");
+            .expect("invite du mode opérationnel");
         assert!(
             !t.received.contains("nos(config)#"),
-            "the CLI starts in operational mode: {}",
+            "la CLI démarre en mode opérationnel : {}",
             t.received
         );
         t.send("show configuration\r").await;
         t.read_until(HOST_NAME)
             .await
-            .expect("the fake core's data is displayed");
-        assert!(b.core.reads_config() >= 1, "the fake core is called");
+            .expect("la donnée du faux cœur est affichée");
+        assert!(b.core.reads_config() >= 1, "le faux cœur est appelé");
         let view = acquire_lock(&b.core.state).last_read.clone();
-        let (datastore, _target, name, listener, session) = view.expect("a recorded read");
+        let (datastore, _target, name, listener, session) = view.expect("une lecture notée");
         assert_eq!(datastore, Datastore::Running);
         assert_eq!((name.as_str(), listener), (USER, Listener::Cli));
         assert!(
             session.is_some_and(|s| s != 0),
-            "the CLI has a session number"
+            "la CLI a un numéro de session"
         );
         t.close().await;
         server.stop().await;
@@ -1628,15 +1642,17 @@ module ex {
         let server = cli_started(&b).await;
         let port = server.local_address().port();
         let denial = ssh_connection(port, "inconnu", PASSWORD).await;
-        assert!(denial.is_err(), "unknown user refused");
+        assert!(denial.is_err(), "utilisateur inconnu refusé");
         let denial = ssh_connection(port, USER, "mauvais").await;
-        assert!(denial.is_err(), "wrong password rejected");
-        assert_eq!(b.context.sessions.count(), 0, "no open session");
-        assert_eq!(b.core.reads_config(), 0, "no call from the core");
-        let mut t = terminal(port).await.expect("a known user is served");
+        assert!(denial.is_err(), "mauvais mot de passe refusé");
+        assert_eq!(b.context.sessions.count(), 0, "aucune session ouverte");
+        assert_eq!(b.core.reads_config(), 0, "aucun appel du cœur");
+        let mut t = terminal(port)
+            .await
+            .expect("un utilisateur connu est servi");
         t.read_until("nos# ")
             .await
-            .expect("prompt for a known user");
+            .expect("invite pour un utilisateur connu");
         t.close().await;
         server.stop().await;
     }
@@ -1652,15 +1668,15 @@ module ex {
         let mut t = terminal(port).await.expect("session CLI");
         t.read_until("nos# ").await.expect("invite");
         let opened_items = b.context.sessions.list_entries();
-        assert_eq!(opened_items.len(), 1, "an open session");
+        assert_eq!(opened_items.len(), 1, "une session ouverte");
         let id = opened_items[0].id;
         t.send("exit\r").await;
-        assert!(t.wait_end().await, "the channel is closed after exit");
-        wait("session_terminee after exit", || {
+        assert!(t.wait_end().await, "le canal est fermé après exit");
+        wait("session_terminee après exit", || {
             b.core.terminated_items().contains(&id)
         })
         .await;
-        wait("registry empty after exit", || {
+        wait("registre vide après exit", || {
             b.context.sessions.count() == 0
         })
         .await;
@@ -1677,24 +1693,20 @@ module ex {
         let model = b.config_ssh(0);
         let server_netconf = nos_north::netconf_server::start(&model, b.context.clone())
             .await
-            .expect("NETCONF gate");
+            .expect("porte NETCONF");
         let server_cli = nos_north::cli_interactive::start(&model, b.context.clone())
             .await
-            .expect("CLI gate");
+            .expect("porte CLI");
         let (port_netconf, port_cli) = (
             server_netconf.local_address().port(),
             server_cli.local_address().port(),
         );
-        assert_ne!(port_netconf, port_cli, "two distinct ports");
+        assert_ne!(port_netconf, port_cli, "deux ports distincts");
 
         let mut netconf = netconf_ok(port_netconf).await;
         let mut t = terminal(port_cli).await.expect("session CLI");
         t.read_until("nos# ").await.expect("invite");
-        assert_eq!(
-            b.context.sessions.count(),
-            2,
-            "two sessions at the same time"
-        );
+        assert_eq!(b.context.sessions.count(), 2, "deux sessions en même temps");
         let ids: Vec<u32> = b
             .context
             .sessions
@@ -1702,7 +1714,10 @@ module ex {
             .iter()
             .map(|i| i.id)
             .collect();
-        assert_ne!(ids[0], ids[1], "distinct session numbers (shared registry)");
+        assert_ne!(
+            ids[0], ids[1],
+            "numéros de session distincts (registre partagé)"
+        );
 
         let r = netconf
             .get_config(DatastoreClient::Running, None)
@@ -1710,24 +1725,22 @@ module ex {
             .expect("get-config");
         assert!(
             r.ok && r.raw.contains(HOST_NAME),
-            "NETCONF replies: {}",
+            "NETCONF répond : {}",
             r.raw
         );
         t.send("show configuration\r").await;
         t.read_until(HOST_NAME)
             .await
-            .expect("the CLI responds at the same time");
+            .expect("la CLI répond en même temps");
 
         // Closing one does not affect the other.
         let _ = netconf.close_session().await;
-        wait("NETCONF session removed", || {
+        wait("session NETCONF retirée", || {
             b.context.sessions.count() == 1
         })
         .await;
         t.send("show configuration\r").await;
-        t.read_until(HOST_NAME)
-            .await
-            .expect("the CLI still responds");
+        t.read_until(HOST_NAME).await.expect("la CLI répond encore");
         t.close().await;
         server_netconf.stop().await;
         server_cli.stop().await;
@@ -1744,11 +1757,11 @@ module ex {
     async fn stop_clean_all_listeners() {
         let b = bench();
         let listeners: Listeners = bound(
-            "gates start",
+            "démarrage des portes",
             start_listeners(&b.config_listeners(0, 0, 0), b.context.clone()),
         )
         .await
-        .expect("starting the three gates");
+        .expect("démarrage des trois portes");
         let (https_a, netconf_a, cli_a) = (
             listeners.https_address(),
             listeners.netconf_address(),
@@ -1764,11 +1777,11 @@ module ex {
             &[],
         )
         .await;
-        assert_eq!(is_open.status, 200, "the HTTPS gate serves before shutdown");
+        assert_eq!(is_open.status, 200, "la porte HTTPS sert avant l'arrêt");
         let mut session = netconf_ok(netconf_a.port()).await;
         let id_netconf = session.id_session();
         let lock = session.lock(DatastoreClient::Running).await.expect("lock");
-        assert!(lock.ok, "lock accepted: {}", lock.raw);
+        assert!(lock.ok, "lock accepté : {}", lock.raw);
         let mut t = terminal(cli_a.port()).await.expect("session CLI");
         t.read_until("nos# ").await.expect("invite");
         assert_eq!(b.context.sessions.count(), 2);
@@ -1779,18 +1792,18 @@ module ex {
             .iter()
             .map(|i| i.id)
             .find(|i| *i != id_netconf)
-            .expect("CLI session");
+            .expect("session de la CLI");
 
-        bound("stopping the gates", listeners.stop()).await;
+        bound("arrêt des portes", listeners.stop()).await;
 
         for (name, a) in [("HTTPS", https_a), ("NETCONF", netconf_a), ("CLI", cli_a)] {
             assert!(
                 TcpStream::connect(a).await.is_err(),
-                "no more connections accepted on gate {name}"
+                "plus aucune connexion acceptée sur la porte {name}"
             );
             assert!(
                 std::net::TcpListener::bind(a).is_ok(),
-                "the listener on gate {name} is rendered"
+                "l'écouteur de la porte {name} est rendu"
             );
         }
         assert!(
@@ -1798,16 +1811,16 @@ module ex {
                 .get_config(DatastoreClient::Running, None)
                 .await
                 .is_err(),
-            "the NETCONF session is closed"
+            "la session NETCONF est fermée"
         );
-        assert!(t.wait_end().await, "the CLI session is closed");
-        wait("sessions ended", || {
+        assert!(t.wait_end().await, "la session CLI est fermée");
+        wait("sessions terminées", || {
             let end = b.core.terminated_items();
             end.contains(&id_netconf) && end.contains(&id_cli)
         })
         .await;
-        assert!(b.core.locks().is_empty(), "the locks are released");
-        wait("empty registry", || b.context.sessions.count() == 0).await;
+        assert!(b.core.locks().is_empty(), "les verrous sont libérés");
+        wait("registre vide", || b.context.sessions.count() == 0).await;
     }
 
     // S-02 : a listener without its encryption material (certificate, private key or host key missing)
@@ -1825,14 +1838,14 @@ module ex {
         without_key.private_key = absent.clone();
         for (what, tls) in [
             ("certificat", without_certificate),
-            ("private key", without_key),
+            ("clé privée", without_key),
         ] {
             let port = port_free();
             let r = start_https(address(port), &tls, b.context.clone()).await;
-            assert!(is_tls(&r), "HTTPS without {what}: expected Tls error");
+            assert!(is_tls(&r), "HTTPS sans {what} : erreur Tls attendue");
             assert!(
                 TcpStream::connect(address(port)).await.is_err(),
-                "no plaintext fallback on HTTPS without {what}"
+                "aucun repli en clair sur HTTPS sans {what}"
             );
         }
 
@@ -1846,20 +1859,20 @@ module ex {
             }],
         );
         for (what, config) in [
-            ("no host key", without_host_key),
-            ("host key missing", absent_key),
+            ("aucune clé d'hôte", without_host_key),
+            ("clé d'hôte absente", absent_key),
         ] {
             let r = nos_north::netconf_server::start(&config, b.context.clone()).await;
-            assert!(is_tls(&r), "NETCONF with {what}: expected Tls error");
+            assert!(is_tls(&r), "NETCONF avec {what} : erreur Tls attendue");
             assert!(
                 TcpStream::connect(config.address).await.is_err(),
-                "no NETCONF listener with {what}"
+                "aucune écoute sur NETCONF avec {what}"
             );
             let r = nos_north::cli_interactive::start(&config, b.context.clone()).await;
-            assert!(is_tls(&r), "CLI with {what}: Tls error expected");
+            assert!(is_tls(&r), "CLI avec {what} : erreur Tls attendue");
             assert!(
                 TcpStream::connect(config.address).await.is_err(),
-                "no CLI listener with {what}"
+                "aucune écoute sur la CLI avec {what}"
             );
         }
 
@@ -1870,12 +1883,12 @@ module ex {
         let r = start_listeners(&config, b.context.clone()).await;
         assert!(
             is_tls(&r),
-            "grouped start without CLI host key: expected Tls error"
+            "démarrage groupé sans clé d'hôte de la CLI : erreur Tls attendue"
         );
         for (name, p) in [("HTTPS", p_https), ("NETCONF", p_netconf), ("CLI", p_cli)] {
             assert!(
                 TcpStream::connect(address(p)).await.is_err(),
-                "gate {name} does not listen after the grouped start failure"
+                "la porte {name} n'écoute pas après l'échec du démarrage groupé"
             );
         }
     }
@@ -1888,8 +1901,11 @@ module ex {
         let b = bench();
 
         // The CLI is the last listener started: HTTPS and NETCONF must be stopped.
-        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port in use");
-        let p_cli = occupied.local_addr().expect("occupied port address").port();
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
+        let p_cli = occupied
+            .local_addr()
+            .expect("adresse du port occupé")
+            .port();
         let (p_https, p_netconf) = (port_free(), port_free());
         let r = start_listeners(
             &b.config_listeners(p_https, p_netconf, p_cli),
@@ -1899,26 +1915,29 @@ module ex {
         match r {
             Err(NorthError::Tls { reason }) => assert!(
                 reason.to_lowercase().contains("cli"),
-                "the error names the CLI gate: {reason}"
+                "l'erreur nomme la porte CLI : {reason}"
             ),
-            Err(other) => panic!("expected TLS error for a port in use: {other}"),
-            Ok(_) => panic!("startup on a taken port must fail"),
+            Err(other) => panic!("erreur Tls attendue pour un port pris : {other}"),
+            Ok(_) => panic!("le démarrage sur un port pris doit échouer"),
         }
         for (name, p) in [("HTTPS", p_https), ("NETCONF", p_netconf)] {
             assert!(
                 TcpStream::connect(address(p)).await.is_err(),
-                "the already started gate {name} is stopped"
+                "la porte {name} déjà démarrée est arrêtée"
             );
             assert!(
                 std::net::TcpListener::bind(address(p)).is_ok(),
-                "the port of the gate {name} is returned"
+                "le port de la porte {name} est rendu"
             );
         }
         drop(occupied);
 
         // NETCONF taken: HTTPS, started before, is stopped; the CLI is not started.
-        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port in use");
-        let p_netconf = occupied.local_addr().expect("occupied port address").port();
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port occupé");
+        let p_netconf = occupied
+            .local_addr()
+            .expect("adresse du port occupé")
+            .port();
         let (p_https, p_cli) = (port_free(), port_free());
         let r = start_listeners(
             &b.config_listeners(p_https, p_netconf, p_cli),
@@ -1928,15 +1947,15 @@ module ex {
         match r {
             Err(NorthError::Tls { reason }) => assert!(
                 reason.to_lowercase().contains("netconf"),
-                "the error names the NETCONF gate: {reason}"
+                "l'erreur nomme la porte NETCONF : {reason}"
             ),
-            Err(other) => panic!("expected TLS error for a port in use: {other}"),
-            Ok(_) => panic!("startup on a taken port must fail"),
+            Err(other) => panic!("erreur Tls attendue pour un port pris : {other}"),
+            Ok(_) => panic!("le démarrage sur un port pris doit échouer"),
         }
         for (name, p) in [("HTTPS", p_https), ("CLI", p_cli)] {
             assert!(
                 TcpStream::connect(address(p)).await.is_err(),
-                "gate {name} does not listen after the failure"
+                "la porte {name} n'écoute pas après l'échec"
             );
         }
         drop(occupied);
@@ -1957,24 +1976,28 @@ module ex {
 
         let mut first_one = netconf_ok(port).await;
         let second = netconf_ok(port).await;
-        assert_eq!(b.context.sessions.count(), 2, "two sessions open");
+        assert_eq!(b.context.sessions.count(), 2, "deux sessions ouvertes");
         let too_many = netconf(port, USER, PASSWORD).await;
-        assert!(too_many.is_err(), "the third session is refused");
+        assert!(too_many.is_err(), "la troisième session est refusée");
         assert_eq!(
             b.context.sessions.count(),
             2,
-            "the extra session is not counted"
+            "la session en trop n'est pas comptée"
         );
         let r = first_one
             .get_config(DatastoreClient::Running, None)
             .await
-            .expect("existing sessions continue");
-        assert!(r.ok, "get-config on an existing session: {}", r.raw);
+            .expect("les sessions existantes continuent");
+        assert!(r.ok, "get-config sur une session existante : {}", r.raw);
 
         let _ = second.close_session().await;
-        wait("slot freed", || b.context.sessions.count() == 1).await;
+        wait("place libérée", || b.context.sessions.count() == 1).await;
         let resumption = netconf_ok(port).await;
-        assert_eq!(b.context.sessions.count(), 2, "the freed slot is reused");
+        assert_eq!(
+            b.context.sessions.count(),
+            2,
+            "la place libérée est reprise"
+        );
         let _ = resumption.close_session().await;
         let _ = first_one.close_session().await;
         server.stop().await;

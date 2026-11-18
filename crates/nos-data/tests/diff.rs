@@ -83,7 +83,7 @@ impl<T, E: std::fmt::Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("expected result, got error {e:?}"),
+            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
         }
     }
 }
@@ -92,7 +92,7 @@ impl<T> Expected<T> for Option<T> {
     fn expected(self) -> T {
         match self {
             Some(v) => v,
-            None => panic!("value expected, got None"),
+            None => panic!("valeur attendue, obtenu None"),
         }
     }
 }
@@ -508,7 +508,7 @@ fn d03_leaf_deleted() {
         ChangeKind::Deleted { old, .. } => {
             assert_eq!(old.view().value(), Some(&DataValue::Uint16(1400)));
         }
-        other => panic!("Supprime expected, got {other:?}"),
+        other => panic!("Supprime attendu, obtenu {other:?}"),
     }
 }
 
@@ -538,7 +538,7 @@ fn d05_sub_tree_created_change() {
             assert_eq!(content.size(), 4);
             assert_eq!(*position, None);
         }
-        other => panic!("Expected Cree, got {other:?}"),
+        other => panic!("Cree attendu, obtenu {other:?}"),
     }
 }
 
@@ -556,7 +556,7 @@ fn d06_sub_tree_deleted_change() {
             assert_eq!(old.size(), 4);
             assert_eq!(*former_position, None);
         }
-        other => panic!("Supprime expected, got {other:?}"),
+        other => panic!("Supprime attendu, obtenu {other:?}"),
     }
 }
 
@@ -675,7 +675,7 @@ fn d15_presence() {
     assert_eq!(c, vec![created(&b, &watch, None)]);
     match &c[0].kind {
         ChangeKind::Created { content, .. } => assert_eq!(content.size(), 1),
-        other => panic!("Expected Cree, got {other:?}"),
+        other => panic!("Cree attendu, obtenu {other:?}"),
     }
     let (a, b) = s15b();
     let c = changes(&a, &b);
@@ -686,7 +686,7 @@ fn d15_presence() {
             let names: Vec<&str> = content.view().children().iter().map(|e| e.name()).collect();
             assert_eq!(names, vec!["seuil"]);
         }
-        other => panic!("Expected Cree, got {other:?}"),
+        other => panic!("Cree attendu, obtenu {other:?}"),
     }
 }
 
@@ -712,7 +712,7 @@ fn d16_choice_toggle() {
         deleted(&b, &vlans("30"), None),
         created(&a, &format!("{}/vlan", i("a")), None),
     ] {
-        assert!(inverse.contains(&expected), "missing {expected:?}");
+        assert!(inverse.contains(&expected), "manque {expected:?}");
     }
 }
 
@@ -789,7 +789,7 @@ fn d19_apply() {
 fn conflict(c: &mut DataTree, d: &Difference, path: &str) {
     let prior = c.clone();
     let err = match apply(c, d) {
-        Ok(()) => panic!("a conflict was expected"),
+        Ok(()) => panic!("un conflit était attendu"),
         Err(e) => e,
     };
     assert_eq!(err.netconf_label(), "operation-failed");
@@ -801,7 +801,7 @@ fn conflict(c: &mut DataTree, d: &Difference, path: &str) {
             assert_eq!(cur_path, p(path));
             assert!(!reason.is_empty());
         }
-        other => panic!("Expected Conflit, got {other:?}"),
+        other => panic!("Conflit attendu, obtenu {other:?}"),
     }
     equal(c, &prior);
 }
@@ -989,7 +989,7 @@ fn d25_schemas_different() {
     let mut b = DataTree::new(ctx_without_augmented());
     text(&mut b, &mtu_of("a"), "1400");
     let err = match diff(&a, &b) {
-        Ok(_) => panic!("SchemaDifferent expected"),
+        Ok(_) => panic!("SchemaDifferent attendu"),
         Err(e) => e,
     };
     assert_eq!(err.netconf_label(), "operation-failed");
@@ -999,19 +999,19 @@ fn d25_schemas_different() {
             assert_eq!(found, b.fingerprint_schema());
             assert_ne!(expected, found);
         }
-        other => panic!("SchemaDifferent expected, got {other:?}"),
+        other => panic!("SchemaDifferent attendu, obtenu {other:?}"),
     }
     // `apply` compares the fingerprint of the tree and that of the diff.
     let d = diff(&b, &b).expected();
     let prior = a.clone();
     let mut c = a.clone();
     match apply(&mut c, &d) {
-        Ok(()) => panic!("SchemaDifferent expected"),
+        Ok(()) => panic!("SchemaDifferent attendu"),
         Err(DataError::SchemaDifferent { expected, found }) => {
             assert_eq!(expected, a.fingerprint_schema());
             assert_eq!(found, d.fingerprint_schema());
         }
-        Err(other) => panic!("SchemaDifferent expected, got {other:?}"),
+        Err(other) => panic!("SchemaDifferent attendu, obtenu {other:?}"),
     }
     equal(&c, &prior);
 }
@@ -1039,7 +1039,7 @@ fn d26_complexity() {
     );
     assert!(
         duration < Duration::from_secs(5),
-        "diff too slow: {duration:?}"
+        "diff trop lent : {duration:?}"
     );
     // (b) list `rule` of 10,000 entries, the 5000th goes last.
     let all: Vec<u32> = (1..=10_000).collect();
@@ -1056,7 +1056,7 @@ fn d26_complexity() {
     );
     assert!(
         duration < Duration::from_secs(5),
-        "diff too slow: {duration:?}"
+        "diff trop lent : {duration:?}"
     );
 }
 

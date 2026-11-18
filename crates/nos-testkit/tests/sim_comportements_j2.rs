@@ -41,7 +41,7 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future)
         .await
-        .unwrap_or_else(|_| panic!("test timeout exceeded"))
+        .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
 fn random(path_prefix: &str) -> String {
@@ -95,7 +95,7 @@ fn interfaces_of(data: &NodeXml) -> Vec<(String, String)> {
 fn interfaces(response: &RpcResponse) -> Vec<(String, String)> {
     match response.data.as_ref() {
         Some(data) => interfaces_of(data),
-        None => panic!("the response has no <data> element: {}", response.raw),
+        None => panic!("la réponse n'a pas d'élément <data> : {}", response.raw),
     }
 }
 
@@ -169,13 +169,13 @@ impl SimTest {
                 password: password.clone(),
             },
         );
-        config.schema = ok(LightSchema::from_yaml(SCHEMA), "lightweight test schema");
+        config.schema = ok(LightSchema::from_yaml(SCHEMA), "schéma léger de test");
         config.config_initial = Some(Arc::new(ok(
             NodeXml::parse(CONFIG_E1),
             "configuration de test",
         )));
         setting(&mut config);
-        let sim = ok(Simulator::start(config).await, "simulator start");
+        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
         SimTest {
             sim,
             user,
@@ -196,7 +196,7 @@ impl SimTest {
         };
         ok(
             bound(ClientNetconf::connect(params)).await,
-            "connection to the simulator",
+            "connexion au simulateur",
         )
     }
 
@@ -247,7 +247,7 @@ async fn edit_candidate(session: &mut SessionNetconf, name: &str, mtu: u32) -> R
                 OptionsEdition::default(),
             )
             .await,
-        "edit-config on candidate",
+        "edit-config sur candidate",
     )
 }
 
@@ -275,7 +275,7 @@ async fn failure_step_received_silent() {
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = a.commit().await;
-    assert!(is_timeout(&r), "no expected response, got {r:?}");
+    assert!(is_timeout(&r), "aucune réponse attendue, obtenu {r:?}");
     // `Received`: nothing is applied.
     assert_eq!(t.running(), initial());
     // The session stayed open.
@@ -295,7 +295,7 @@ async fn failure_step_applied_outage() {
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = a.commit().await;
-    assert!(is_outage(&r), "connection cut expected, got {r:?}");
+    assert!(is_outage(&r), "connexion coupée attendue, obtenu {r:?}");
     // `Applied`: `running` is modified, the response never arrived.
     assert_eq!(
         t.running_after(&pairs(&[("e1", "1600")])).await,
@@ -317,9 +317,9 @@ async fn failure_step_before_response() {
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = a.commit().await;
-    assert!(is_timeout(&r), "no expected response, got {r:?}");
+    assert!(is_timeout(&r), "aucune réponse attendue, obtenu {r:?}");
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
-    assert_eq!(t.sim.sessions_open(), 1, "the connection must stay open");
+    assert_eq!(t.sim.sessions_open(), 1, "la connexion doit rester ouverte");
     t.stop().await;
 }
 
@@ -337,7 +337,7 @@ async fn failure_step_once_then_normal() {
     let r = a.commit().await;
     assert!(
         is_outage(&r),
-        "the first commit must suffer the failure: {r:?}"
+        "le premier commit doit subir la panne : {r:?}"
     );
     assert_eq!(
         t.running_after(&pairs(&[("e1", "1600")])).await,
@@ -347,7 +347,7 @@ async fn failure_step_once_then_normal() {
     let mut b = t.session().await;
     assert!(edit_candidate(&mut b, "e1", 1700).await.ok);
     let r = ok(b.commit().await, "second commit");
-    assert!(r.ok, "the second commit must be normal: {}", r.raw);
+    assert!(r.ok, "le second commit doit être normal : {}", r.raw);
     assert_eq!(t.running(), pairs(&[("e1", "1700")]));
     t.stop().await;
 }
@@ -370,7 +370,7 @@ async fn failure_step_always() {
     let r = b.commit().await;
     assert!(
         is_timeout(&r),
-        "the second commit must also suffer the failure: {r:?}"
+        "le second commit doit aussi subir la panne : {r:?}"
     );
     assert_eq!(t.running(), pairs(&[("e1", "1700")]));
     t.stop().await;
@@ -393,7 +393,7 @@ async fn failure_step_on_edit_config() {
             OptionsEdition::default(),
         )
         .await;
-    assert!(is_outage(&r), "connection cut expected, got {r:?}");
+    assert!(is_outage(&r), "connexion coupée attendue, obtenu {r:?}");
     let mut b = t.session().await;
     let view = ok(
         b.get_config(Datastore::Candidate, None).await,
@@ -439,12 +439,12 @@ async fn failure_step_with_timeout() {
     assert!(response.ok, "commit : {}", response.raw);
     assert!(
         recue_a >= Duration::from_millis(300),
-        "response received after {recue_a:?}, at least 300 ms expected"
+        "réponse reçue après {recue_a:?}, au moins 300 ms attendues"
     );
     let modified_a = modified_a.unwrap_or(Duration::MAX);
     assert!(
         modified_a < recue_a,
-        "`running` must be modified before the response ({modified_a:?} vs {recue_a:?})"
+        "`running` doit être modifié avant la réponse ({modified_a:?} contre {recue_a:?})"
     );
     t.stop().await;
 }
@@ -475,7 +475,7 @@ async fn failure_yaml_step() {
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = a.commit().await;
-    assert!(is_outage(&r), "connection cut expected, got {r:?}");
+    assert!(is_outage(&r), "connexion coupée attendue, obtenu {r:?}");
     assert_eq!(
         t.running_after(&pairs(&[("e1", "1600")])).await,
         pairs(&[("e1", "1600")])
@@ -496,9 +496,9 @@ fn failure_yaml_step_invalid() {
             match outcome {
                 Err(BehaviorsError::DataValue { field, .. }) => assert!(
                     field.contains(fragment),
-                    "the field '{field}' should name '{fragment}' ({text:?})"
+                    "le champ « {field} » devrait nommer « {fragment} » ({text:?})"
                 ),
-                other => panic!("Value expected for {text:?}, got {other:?}"),
+                other => panic!("Valeur attendue pour {text:?}, obtenu {other:?}"),
             }
         }
     }
@@ -519,7 +519,7 @@ async fn commit_confirmed_cut(persist: Option<&str>) -> SimTest {
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = a.rpc(&confirmed_commit(Some(60), persist)).await;
-    assert!(is_outage(&r), "connection cut expected, got {r:?}");
+    assert!(is_outage(&r), "connexion coupée attendue, obtenu {r:?}");
     t
 }
 
@@ -532,7 +532,7 @@ async fn failure_session_cut_commit_confirmed_with_persist() {
     assert_eq!(
         t.running(),
         pairs(&[("e1", "1600")]),
-        "persist: no rollback on disconnect"
+        "persist : pas de retour à la coupure"
     );
     let waiting = t.sim.confirmation_pending();
     assert_eq!(waiting.and_then(|c| c.persist), Some("jeton".to_string()));
@@ -542,7 +542,7 @@ async fn failure_session_cut_commit_confirmed_with_persist() {
             .await,
         "confirmation",
     );
-    assert!(r.ok, "confirmation by persist-id: {}", r.raw);
+    assert!(r.ok, "confirmation par persist-id : {}", r.raw);
     t.sim.advance(seconds(1000));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     t.stop().await;
@@ -580,7 +580,7 @@ async fn manual_clock_advance() {
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = ok(
         a.rpc(&confirmed_commit(Some(1), None)).await,
-        "confirmed commit",
+        "commit confirmé",
     );
     assert!(r.ok);
     // Real time does not advance anything.
@@ -588,7 +588,7 @@ async fn manual_clock_advance() {
     assert_eq!(
         t.running(),
         pairs(&[("e1", "1600")]),
-        "the manual clock must not follow real time"
+        "l'horloge manuelle ne doit pas suivre le temps réel"
     );
     assert!(t.sim.confirmation_pending().is_some());
     // `advance` moves the timer, quickly.
@@ -598,7 +598,7 @@ async fn manual_clock_advance() {
     t.sim.advance(Duration::from_millis(200));
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
-    assert!(start.elapsed() < seconds(1), "advance must be immediate");
+    assert!(start.elapsed() < seconds(1), "avancer doit être immédiat");
     // Without a pending commit, `advance` changes nothing.
     t.sim.advance(seconds(10_000));
     assert_eq!(t.running(), initial());
@@ -619,7 +619,7 @@ async fn quirk_ignore_timer() {
     assert!(
         ok(
             a.rpc(&confirmed_commit(Some(2), None)).await,
-            "confirmed commit"
+            "commit confirmé"
         )
         .ok
     );
@@ -627,7 +627,7 @@ async fn quirk_ignore_timer() {
     assert_eq!(
         t.running(),
         pairs(&[("e1", "1600")]),
-        "the timer must never return"
+        "le minuteur ne doit jamais revenir"
     );
     assert!(t.sim.confirmation_pending().is_some());
     t.stop().await;
@@ -651,7 +651,7 @@ async fn quirk_ignore_timer() {
     assert!(config.ignore_timer);
     assert!(
         config.with_confirmed_commit && config.with_validate,
-        "the `None` values change nothing"
+        "les `None` ne changent rien"
     );
 }
 
@@ -681,7 +681,7 @@ async fn quirk_confirmed_commit_disabled() {
     for cap in [CAP_CONFIRMED_11, CAP_VALIDATE_11] {
         assert!(
             !a.capabilities_server().iter().any(|c| c == cap),
-            "capability announced despite the quirk: {cap}"
+            "capacité annoncée malgré la particularité : {cap}"
         );
     }
     let r = ok(
@@ -691,7 +691,7 @@ async fn quirk_confirmed_commit_disabled() {
     );
     assert!(
         !r.ok,
-        "validate accepted despite the peculiarity: {}",
+        "validate accepté malgré la particularité : {}",
         r.raw
     );
     assert_eq!(
@@ -701,9 +701,9 @@ async fn quirk_confirmed_commit_disabled() {
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = ok(
         a.rpc(&confirmed_commit(Some(30), None)).await,
-        "confirmed commit",
+        "commit confirmé",
     );
-    assert!(!r.ok, "confirmed commit accepted despite the quirk");
+    assert!(!r.ok, "commit confirmé accepté malgré la particularité");
     assert_eq!(t.running(), initial());
     t.stop().await;
 }
@@ -813,14 +813,14 @@ async fn no_regression_triggers_j0() {
         Trigger::Operation("commit".into()),
         Effect::RpcError {
             tag: TagError::OperationFailed,
-            message: "simulated failure".into(),
+            message: "échec simulé".into(),
         },
         Repetition::Once,
     )]))
     .await;
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
-    let r = ok(a.commit().await, "first commit");
+    let r = ok(a.commit().await, "premier commit");
     assert!(!r.ok);
     assert_eq!(
         r.errors.iter().map(|e| e.tag).collect::<Vec<_>>(),
@@ -845,7 +845,7 @@ async fn no_regression_triggers_j0() {
     let r = a.get_config(Datastore::Running, None).await;
     assert!(
         is_timeout(&r),
-        "the third RPC was expected to stay silent: {r:?}"
+        "le troisième RPC devait rester muet : {r:?}"
     );
     t.stop().await;
 
@@ -867,9 +867,6 @@ async fn no_regression_triggers_j0() {
         versions: vec![VersionBase::V1_0, VersionBase::V1_1],
     };
     let denied = bound(ClientNetconf::connect(params)).await;
-    assert!(
-        denied.is_err(),
-        "the second connection was expected to be refused"
-    );
+    assert!(denied.is_err(), "la deuxième connexion devait être refusée");
     t.stop().await;
 }

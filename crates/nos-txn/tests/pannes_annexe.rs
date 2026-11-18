@@ -124,11 +124,11 @@ struct Credentials {
 fn parent_or_child(test: &str) -> Option<Credentials> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Some(Credentials {
-            user: ok(std::env::var(VAR_USER), "user variable"),
-            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
+            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
+            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
         });
     }
-    let exe = ok(std::env::current_exe(), "test binary");
+    let exe = ok(std::env::current_exe(), "binaire de test");
     let output: Output = ok(
         Command::new(exe)
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
@@ -136,7 +136,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
             .env(VAR_USER, random("u"))
             .env(VAR_PASSWORD, random("mdp"))
             .output(),
-        "starting the child test",
+        "lancement du test enfant",
     );
     let text = format!(
         "{}\n{}",
@@ -145,7 +145,7 @@ fn parent_or_child(test: &str) -> Option<Credentials> {
     );
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "the child test {test} failed:\n{text}"
+        "le test enfant {test} a échoué :\n{text}"
     );
     None
 }
@@ -202,7 +202,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "module compilation"))
+    Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
 /// Data tree of the roots `conf` of a `<data>`.
@@ -218,7 +218,7 @@ fn tree_of(schema: &Arc<YangContext>, root: &NodeXml) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "config decoding",
+        "décodage de la config",
     )
 }
 
@@ -311,7 +311,7 @@ impl Connector for BenchConnector {
             Some(connector) => connector.open(target, observer).await,
             None => Err(ConnectionError::Network {
                 host: target.host.clone(),
-                message: "unknown port on the test bench".to_owned(),
+                message: "port inconnu du banc".to_owned(),
             }),
         }
     }
@@ -369,7 +369,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
         },
     );
     cfg.config_initial = Some(Arc::new(config_departure()));
-    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "lightweight schema");
+    cfg.schema = ok(LightSchema::from_yaml(LIGHT_SCHEMA), "schéma léger");
     cfg.modules = vec![ModuleYang {
         name: MODULE_NAME.to_owned(),
         revision: "2024-01-10".to_owned(),
@@ -378,7 +378,7 @@ async fn start_sim(ids: &Credentials, spec: &Spec) -> SimulatorHandle {
     }];
     cfg.manual_clock = true;
     cfg.behaviors.outages = spec.outages.clone();
-    ok(Simulator::start(cfg).await, "simulator start")
+    ok(Simulator::start(cfg).await, "démarrage du simulateur")
 }
 
 /// A failure at a specific step, only once. The trigger only looks at **its** step and is
@@ -435,7 +435,7 @@ impl Bench {
             .with_port(port);
             ok(
                 Inventory::on(&store).add(eq, &profile_names, "alice", Timestamp(DEPARTURE_MS)),
-                "device declaration",
+                "déclaration de l'équipement",
             );
             sims.insert(spec.name.clone(), sim);
         }
@@ -447,8 +447,8 @@ impl Bench {
         for (i, spec) in specs.iter().enumerate() {
             let id = ok(DeviceId::new(&spec.name), "identifiant");
             let eq = present(
-                ok(Inventory::on(&store).obtain(&id), "get the device"),
-                "device declared",
+                ok(Inventory::on(&store).obtain(&id), "obtenir l'équipement"),
+                "équipement déclaré",
             );
             ok(
                 sync_from(
@@ -461,7 +461,7 @@ impl Bench {
                     Timestamp(DEPARTURE_MS + 1 + i as u64),
                 )
                 .await,
-                "initial synchronization",
+                "synchronisation initiale",
             );
         }
         for sim in sims.values() {
@@ -469,8 +469,8 @@ impl Bench {
         }
         connector.openings.store(0, Ordering::SeqCst);
         let base = present(
-            ok(store.last_commit(), "last commit"),
-            "at least one commit",
+            ok(store.last_commit(), "dernier commit"),
+            "au moins un commit",
         );
         leak(Bench {
             sims,
@@ -491,7 +491,7 @@ impl Bench {
     fn sim(&self, name: &str) -> &SimulatorHandle {
         match self.sims.get(name) {
             Some(s) => s,
-            None => panic!("unknown simulator {name}"),
+            None => panic!("simulateur {name} inconnu"),
         }
     }
 
@@ -544,7 +544,7 @@ impl Bench {
         present(
             ok(
                 self.store.read_config(&self.id(name), &self.schema),
-                "read the copy",
+                "lire la copie",
             ),
             "copie",
         )
@@ -579,7 +579,7 @@ impl Bench {
 
     /// Annex read from the store.
     fn annex(&self, key: &str) -> Option<Vec<u8>> {
-        ok(self.store.read_annex(key), "reading the annex")
+        ok(self.store.read_annex(key), "lecture de l'annexe")
     }
 
     fn retain(&self, name: &str, condition: Condition) {
@@ -604,7 +604,7 @@ impl Bench {
 
     /// No annex in the store (all keys combined).
     fn no_annex(&self) -> bool {
-        ok(self.store.annex_keys(""), "annex keys").is_empty()
+        ok(self.store.annex_keys(""), "clés des annexes").is_empty()
     }
 
     /// Number of configuration commits written (at most one: the final commit) and their annexes.
@@ -612,9 +612,9 @@ impl Bench {
         present(
             ok(
                 self.store.commit_annexes(number_value, &self.schema),
-                "commit annexes",
+                "annexes du commit",
             ),
-            "commit present",
+            "commit présent",
         )
     }
 }
@@ -667,7 +667,7 @@ fn ops_of(sim: &SimulatorHandle) -> Vec<String> {
 fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
     match outcome {
         Err(e) => e,
-        Ok(report) => panic!("a failure was expected, received {report:?}"),
+        Ok(report) => panic!("un échec était attendu, reçu {report:?}"),
     }
 }
 
@@ -675,14 +675,14 @@ fn failure(outcome: Result<TransactionReport, TxnError>) -> TxnError {
 fn succeeded(outcome: Result<TransactionReport, TxnError>) -> TransactionReport {
     match outcome {
         Ok(report) => report,
-        Err(e) => panic!("a success was expected, received {e:?}"),
+        Err(e) => panic!("un succès était attendu, reçu {e:?}"),
     }
 }
 
 fn version_of(report: &TransactionReport) -> CommitNumber {
     match &report.outcome {
         TransactionResult::WasApplied { version } => *version,
-        other => panic!("Appliquee expected, got {other:?}"),
+        other => panic!("Appliquee attendue, obtenu {other:?}"),
     }
 }
 
@@ -693,19 +693,19 @@ fn assert_all_to_copy(bench: &Bench, names: &[&str]) {
     for name in names {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name} : the device did not return to its starting config"
+            "{name} : l'équipement n'est pas revenu à sa config de départ"
         );
         assert!(
             bench.copy(name).tree == bench.departure(),
-            "{name} : the copy changed"
+            "{name} : la copie a changé"
         );
     }
     assert!(
         bench.commits_config().is_empty(),
-        "no configuration commit expected: {:?}",
+        "aucun commit de configuration attendu : {:?}",
         bench.commits_config()
     );
-    assert!(bench.no_annex(), "no annex must be written");
+    assert!(bench.no_annex(), "aucune annexe ne doit être écrite");
 }
 
 /// Trial annex: never written if the transaction does not complete.
@@ -714,12 +714,12 @@ const BYTES: &[u8] = b"memoire-de-service";
 
 /// No commit written since the start of the testbed (tracking markers included) carries an annex.
 fn assert_none_annex_in_commits(bench: &Bench) {
-    assert!(bench.no_annex(), "no annex in the store");
+    assert!(bench.no_annex(), "aucune annexe dans le magasin");
     assert_eq!(bench.annex(KEY), None);
     for commit in bench.commits() {
         assert!(
             bench.commit_annexes(commit.number_value).is_empty(),
-            "the commit {} (marker or config) must carry no annex",
+            "le commit {} (marqueur ou config) ne doit porter aucune annexe",
             commit.number_value
         );
     }
@@ -757,7 +757,10 @@ async fn abrupt_stop(bench: &'static Bench, names: &[&str], condition: Condition
                 let _ = txn.apply(&ctx, &plan, &options).await;
             });
             wait(&condition).await;
-            assert!(condition(), "the hard-stop condition never happened");
+            assert!(
+                condition(),
+                "la condition de l'arrêt brutal n'est jamais venue"
+            );
             task.abort();
             let _ = task.await;
         })
@@ -769,7 +772,7 @@ async fn abrupt_stop(bench: &'static Bench, names: &[&str], condition: Condition
 fn unfinished_names(bench: &Bench) -> Vec<String> {
     let mut names: Vec<String> = ok(
         multiple_unfinished_transactions(&bench.store),
-        "unfinished transactions",
+        "transactions inachevées",
     )
     .iter()
     .map(|t| t.device.as_str().to_owned())
@@ -854,7 +857,7 @@ async fn failure_device_silent_no_annex() {
                 "{source:?}"
             );
         }
-        other => panic!("Expected EchecEquipement, got {other:?}"),
+        other => panic!("EchecEquipement attendue, obtenu {other:?}"),
     }
     assert_all_to_copy(bench, &["r1", "r2", "r3"]);
     assert_none_annex_in_commits(bench);
@@ -936,14 +939,14 @@ async fn failure_abrupt_stop_before_final_commit_no_annex() {
     for name in ["r1", "r2"] {
         assert!(
             bench.running(name) == bench.departure(),
-            "{name} : back to the copy"
+            "{name} : revenu à la copie"
         );
         assert!(
             bench.copy(name).tree == bench.departure(),
-            "{name} : copy unchanged"
+            "{name} : copie inchangée"
         );
     }
-    assert!(unfinished_names(bench).is_empty(), "closed markers");
+    assert!(unfinished_names(bench).is_empty(), "marqueurs clos");
     assert!(bench.commits_config().is_empty());
     assert_none_annex_in_commits(bench);
 }
@@ -976,7 +979,7 @@ async fn failure_future_abandoned_guard_drop_no_annex() {
     };
     abrupt_stop(bench, &["r1", "r2"], received).await;
     // fine-grained locks released, markers still open, nothing in config, no annex
-    assert!(bench.locks.state().is_empty(), "locks released on drop");
+    assert!(bench.locks.state().is_empty(), "verrous rendus au drop");
     assert_eq!(unfinished_names(bench), ["r1", "r2"]);
     assert!(bench.commits_config().is_empty());
     assert_none_annex_in_commits(bench);
@@ -1009,13 +1012,16 @@ async fn failure_two_concurrent_transactions_same_key() {
     );
     let v1 = version_of(&succeeded(r1));
     let v2 = version_of(&succeeded(r2));
-    assert_ne!(v1, v2, "two distinct final commits");
+    assert_ne!(v1, v2, "deux commits finaux distincts");
     // the final value is that of one of the two, whole, and comes from the most recent commit
-    let ultimate = present(bench.annex(KEY), "final annex");
-    assert!(ultimate == value_1 || ultimate == value_2, "mixed value");
+    let ultimate = present(bench.annex(KEY), "annexe finale");
+    assert!(
+        ultimate == value_1 || ultimate == value_2,
+        "valeur mélangée"
+    );
     let last = v1.max(v2);
     assert_eq!(
-        ok(bench.store.commit_number_annex(KEY), "annex number"),
+        ok(bench.store.commit_number_annex(KEY), "numéro de l'annexe"),
         Some(last)
     );
     let annexes = bench.commit_annexes(last);

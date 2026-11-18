@@ -136,7 +136,7 @@ fn encode_proposal(proposal: &Proposal) -> Result<Vec<u8>, ProposalError> {
                 let xml =
                     encoder_edition_xml(edition, &EncodingOptions::default()).map_err(|_| {
                         ProposalError::InvalidPlan {
-                            reason: "edit not serializable".to_owned(),
+                            reason: "édition non sérialisable".to_owned(),
                         }
                     })?;
                 add_text(&mut output, &xml)?;
@@ -323,7 +323,7 @@ fn record_proposal(
     event.details.push(details.to_owned());
     let commit = NewCommit {
         author: actor.user.clone(),
-        message: format!("proposal {}", proposal.id),
+        message: format!("proposition {}", proposal.id),
         timestamp,
         changes: vec![DeviceChange::Annex {
             key: annex_key(proposal.id),
@@ -364,13 +364,12 @@ fn load_proposal(
     };
     if !bytes.starts_with(b"nos-proposition-v1\0") {
         return Err(ProposalError::InvalidPlan {
-            reason: "unknown or corrupt proposal annex".to_owned(),
+            reason: "annexe de proposition inconnue ou corrompue".to_owned(),
         });
     }
     Err(ProposalError::InvalidPlan {
-        reason:
-            "the read-back requires the YANG schema provider, which is absent from the workflow"
-                .to_owned(),
+        reason: "la relecture nécessite le fournisseur du schéma YANG, absent du workflow"
+            .to_owned(),
     })
 }
 
@@ -386,7 +385,7 @@ fn verify_health_check(wave_strategy: bool) -> Result<(), ProposalError> {
         return Err(ProposalError::Waves(Box::new(
             crate::errors::WavesError::InvalidStrategy {
                 field: "controle_sante".to_owned(),
-                reason: "the context does not provide a health controller".to_owned(),
+                reason: "le contexte ne fournit pas de contrôleur de santé".to_owned(),
             },
         )));
     }
@@ -553,7 +552,7 @@ fn verdicts_for_approval(
             return Err(ProposalError::Rules(
                 crate::errors::RuleError::InvalidWaiver {
                     rule: waiver.rule.clone(),
-                    reason: "plan fingerprint differs".to_owned(),
+                    reason: "empreinte du plan différente".to_owned(),
                 },
             ));
         }
@@ -566,7 +565,7 @@ fn verdicts_for_approval(
             return Err(ProposalError::Rules(
                 crate::errors::RuleError::InvalidWaiver {
                     rule: waiver.rule.clone(),
-                    reason: "plan author differs".to_owned(),
+                    reason: "auteur du plan différent".to_owned(),
                 },
             ));
         }
@@ -655,7 +654,7 @@ impl FromStr for ProposalIdentifier {
     /// Strict: `p-` then exactly 16 lowercase hexadecimal digits.
     fn from_str(text: &str) -> Result<ProposalIdentifier, ProposalError> {
         let invalid = || ProposalError::InvalidPlan {
-            reason: "invalid proposal identifier".to_owned(),
+            reason: "identifiant de proposition invalide".to_owned(),
         };
         let Some(hex) = text.strip_prefix("p-") else {
             return Err(invalid());
@@ -923,13 +922,13 @@ impl WorkflowProposal {
     ) -> Result<Proposal, ProposalError> {
         if content.modifications.is_empty() {
             return Err(ProposalError::InvalidPlan {
-                reason: "no device modification".to_owned(),
+                reason: "aucune modification d'équipement".to_owned(),
             });
         }
         if title.is_empty() || title.len() > TITLE_MAX || title.chars().any(char::is_control) {
             return Err(ProposalError::InvalidText {
                 field: "titre".to_owned(),
-                reason: "1 to 256 bytes without control characters are expected".to_owned(),
+                reason: "1 à 256 octets sans caractère de contrôle sont attendus".to_owned(),
             });
         }
         let proposal = Proposal {
@@ -989,7 +988,7 @@ impl WorkflowProposal {
                     ))))
                 })?
                 .ok_or_else(|| ProposalError::InvalidPlan {
-                    reason: format!("device {name} missing from inventory"),
+                    reason: format!("équipement {name} absent de l'inventaire"),
                 })?;
             let schema = schemas
                 .schema(&record)
@@ -1000,7 +999,7 @@ impl WorkflowProposal {
                 &nos_data::codec_xml::DecodingOptions::default(),
             )
             .map_err(|_| ProposalError::InvalidPlan {
-                reason: format!("invalid XML configuration for {name}"),
+                reason: format!("configuration XML invalide pour {name}"),
             })?;
             modifications.insert(device, ModificationTarget::Wanted(tree));
         }
@@ -1016,7 +1015,7 @@ impl WorkflowProposal {
                     ))))
                 })?
                 .ok_or_else(|| ProposalError::InvalidPlan {
-                    reason: format!("device {name} missing from inventory"),
+                    reason: format!("équipement {name} absent de l'inventaire"),
                 })?;
             let schema = schemas
                 .schema(&record)
@@ -1028,7 +1027,7 @@ impl WorkflowProposal {
         }
         if modifications.is_empty() {
             return Err(ProposalError::InvalidPlan {
-                reason: "no decodable device modification".to_owned(),
+                reason: "aucune modification d'équipement décodable".to_owned(),
             });
         }
         self.create(
@@ -1105,7 +1104,10 @@ impl WorkflowProposal {
             p.status,
             ProposalStatus::Draft | ProposalStatus::ComputedPlan | ProposalStatus::InReview
         ) {
-            return Err(invalid_state("draft, plan-computed or in-review", p.status));
+            return Err(invalid_state(
+                "brouillon, plan-calculé ou en-revue",
+                p.status,
+            ));
         }
         let mut transaction = crate::transaction::Transaction::new_value();
         for (eq, target) in &p.content.modifications {
@@ -1184,7 +1186,7 @@ impl WorkflowProposal {
             p.status,
             ProposalStatus::ComputedPlan | ProposalStatus::InReview
         ) {
-            return Err(invalid_state("plan-computed or in-review", p.status));
+            return Err(invalid_state("plan-calculé ou en-revue", p.status));
         }
         if text.is_empty()
             || text.len() > COMMENT_MAX
@@ -1192,7 +1194,7 @@ impl WorkflowProposal {
         {
             return Err(ProposalError::InvalidText {
                 field: "commentaire".to_owned(),
-                reason: "empty text, too long or control character".to_owned(),
+                reason: "texte vide, trop long ou caractère de contrôle".to_owned(),
             });
         }
         if p.comments.len() >= COMMENTS_MAX {
@@ -1211,7 +1213,7 @@ impl WorkflowProposal {
         if masked.len() > COMMENT_MAX {
             return Err(ProposalError::InvalidText {
                 field: "commentaire".to_owned(),
-                reason: "the masked text exceeds the limit".to_owned(),
+                reason: "le texte masqué dépasse la limite".to_owned(),
             });
         }
         p.comments.push(PlanComment {
@@ -1237,7 +1239,7 @@ impl WorkflowProposal {
             p.status,
             ProposalStatus::ComputedPlan | ProposalStatus::InReview
         ) {
-            return Err(invalid_state("plan-computed or in-review", p.status));
+            return Err(invalid_state("plan-calculé ou en-revue", p.status));
         }
         p.waivers.push(waiver.clone());
         record_proposal(
@@ -1266,7 +1268,7 @@ impl WorkflowProposal {
         let mut p = self.read(id)?;
         let current_entry = p
             .fingerprint_content
-            .ok_or_else(|| invalid_state("plan computed", p.status))?;
+            .ok_or_else(|| invalid_state("plan calculé", p.status))?;
         if fingerprint_view != current_entry {
             return Err(ProposalError::DifferentViewFingerprint {
                 view: fingerprint_view,
@@ -1277,7 +1279,7 @@ impl WorkflowProposal {
             p.status,
             ProposalStatus::ComputedPlan | ProposalStatus::InReview
         ) {
-            return Err(invalid_state("plan-computed or in-review", p.status));
+            return Err(invalid_state("plan-calculé ou en-revue", p.status));
         }
         if validator.user == p.author.user {
             return Err(ProposalError::SelfApprovalForbidden);
@@ -1294,7 +1296,7 @@ impl WorkflowProposal {
         let plan = p
             .plan
             .as_ref()
-            .ok_or_else(|| invalid_state("plan computed", p.status))?;
+            .ok_or_else(|| invalid_state("plan calculé", p.status))?;
         let verdicts = verdicts_for_approval(self, plan, &p.verdicts, &p.waivers, &p.author)?;
         let blocked_ones = crate::rules::blocking_rules(&verdicts);
         if !blocked_ones.is_empty() {
@@ -1330,7 +1332,7 @@ impl WorkflowProposal {
             p.status,
             ProposalStatus::ComputedPlan | ProposalStatus::InReview
         ) {
-            return Err(invalid_state("plan-computed or in-review", p.status));
+            return Err(invalid_state("plan-calculé ou en-revue", p.status));
         }
         if pattern.trim().is_empty()
             || pattern.len() > COMMENT_MAX
@@ -1338,7 +1340,7 @@ impl WorkflowProposal {
         {
             return Err(ProposalError::InvalidText {
                 field: "motif".to_owned(),
-                reason: "non-empty pattern without expected check".to_owned(),
+                reason: "motif non vide sans contrôle attendu".to_owned(),
             });
         }
         p.status = ProposalStatus::RejectedProposal;
@@ -1377,7 +1379,7 @@ impl WorkflowProposal {
         }
         let approved_one = p
             .fingerprint_content
-            .ok_or_else(|| invalid_state("approved plan fingerprint", p.status))?;
+            .ok_or_else(|| invalid_state("empreinte de plan approuvée", p.status))?;
         verify_health_check(p.content.strategy.is_some())?;
         let mut transaction = crate::transaction::Transaction::new_value();
         for (device, target) in &p.content.modifications {
@@ -1413,7 +1415,7 @@ impl WorkflowProposal {
             });
         }
         p.status = ProposalStatus::InDeployment;
-        p = record_proposal(self, p, &actor, ctx.clock.now(), "deployment start")?;
+        p = record_proposal(self, p, &actor, ctx.clock.now(), "début déploiement")?;
         let options = crate::transaction::OptionsTransaction {
             fingerprint_expected: Some(plan.fingerprint),
             ..crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title)
@@ -1422,7 +1424,7 @@ impl WorkflowProposal {
             Ok(r) => r,
             Err(error) => {
                 p.status = ProposalStatus::Unsuccessful;
-                record_proposal(self, p, &actor, ctx.clock.now(), "deployment failure")?;
+                record_proposal(self, p, &actor, ctx.clock.now(), "échec déploiement")?;
                 return Err(ProposalError::Application(Box::new(error)));
             }
         };
@@ -1436,7 +1438,7 @@ impl WorkflowProposal {
                     p,
                     &actor,
                     ctx.clock.now(),
-                    "deferred confirmation not supported",
+                    "confirmation différée non prise en charge",
                 )?;
                 return Err(ProposalError::Application(Box::new(
                     crate::errors::TxnError::EmptyTransaction,
@@ -1445,7 +1447,7 @@ impl WorkflowProposal {
         };
         p.status = ProposalStatus::Deployed;
         p.commit_deployment = commit;
-        record_proposal(self, p, &actor, ctx.clock.now(), "deployment finished")?;
+        record_proposal(self, p, &actor, ctx.clock.now(), "déploiement terminé")?;
         Ok(DeploymentReport::Direct { commit })
     }
 }
@@ -1594,13 +1596,13 @@ mod tests {
         assert!(export.is_ok());
         let Ok(export) = export else { return };
         let workflow = workflow_test();
-        assert!(workflow.is_some(), "the test store must open");
+        assert!(workflow.is_some(), "le magasin de test doit s'ouvrir");
         let Some(workflow) = workflow else { return };
         let outcome = workflow.create_from_branch(
             &export,
             "branche-absente",
             &AbsentProvider,
-            identity_test("auteur-git").expect("valid identity"),
+            identity_test("auteur-git").expect("identité valide"),
             "import absent",
             Timestamp(1),
         );
@@ -1684,7 +1686,7 @@ mod tests {
         let fingerprint = PlanFingerprint::from_bytes([7; 32]);
         let proposal = Proposal {
             id,
-            title: "persistent title".to_owned(),
+            title: "titre persistant".to_owned(),
             author: author.clone(),
             created_on: Timestamp(123),
             status: ProposalStatus::InReview,
@@ -1701,7 +1703,7 @@ mod tests {
                     device: None,
                     line_index: Some(3),
                     path: Some("/lab:test".to_owned()),
-                    explanation: "pattern without value".to_owned(),
+                    explanation: "motif sans valeur".to_owned(),
                 }],
                 waiver: None,
             }],
@@ -1709,7 +1711,7 @@ mod tests {
                 rule: "regle-test".to_owned(),
                 actor: waiver_grantor,
                 author_plan: author.clone(),
-                justification: "test reason".to_owned(),
+                justification: "raison de test".to_owned(),
                 fingerprint_plan: fingerprint,
                 timestamp: Timestamp(124),
             }],
@@ -1727,7 +1729,7 @@ mod tests {
                 actor: author,
                 timestamp: Timestamp(126),
                 approved: false,
-                pattern: Some("rejection reason".to_owned()),
+                pattern: Some("motif de rejet".to_owned()),
                 fingerprint: Some(fingerprint),
             }],
             commit_deployment: Some(CommitNumber(9)),
@@ -1740,12 +1742,12 @@ mod tests {
         };
         assert!(annex.starts_with(b"nos-proposition-v1\0"));
         for expected in [
-            "persistent title",
+            "titre persistant",
             "regle-test",
-            "pattern without value",
-            "test reason",
+            "motif sans valeur",
+            "raison de test",
             "secret: ***",
-            "rejection reason",
+            "motif de rejet",
         ] {
             assert!(
                 annex
@@ -1760,23 +1762,26 @@ mod tests {
     #[test]
     fn list_validates_bound_and_applies_status_and_exclusive_cursor() {
         let workflow = workflow_test();
-        assert!(workflow.is_some(), "the test store must open");
+        assert!(workflow.is_some(), "le magasin de test doit s'ouvrir");
         let Some(workflow) = workflow else {
             return;
         };
         let path_prefix = Arc::as_ptr(&workflow.store) as usize;
         let draft = proposal_test(10, ProposalStatus::Draft);
-        assert!(draft.is_some(), "the test identity must be valid");
+        assert!(draft.is_some(), "l'identité de test doit être valide");
         let Some(draft) = draft else {
             return;
         };
         let review = proposal_test(11, ProposalStatus::InReview);
-        assert!(review.is_some(), "the test identity must be valid");
+        assert!(review.is_some(), "l'identité de test doit être valide");
         let Some(review) = review else {
             return;
         };
         let second_draft = proposal_test(12, ProposalStatus::Draft);
-        assert!(second_draft.is_some(), "the test identity must be valid");
+        assert!(
+            second_draft.is_some(),
+            "l'identité de test doit être valide"
+        );
         let Some(second_draft) = second_draft else {
             return;
         };
@@ -1815,18 +1820,18 @@ mod tests {
     #[test]
     fn annex_persistent_is_distinct_from_absent_proposal() {
         let workflow = workflow_test();
-        assert!(workflow.is_some(), "the test store must open");
+        assert!(workflow.is_some(), "le magasin de test doit s'ouvrir");
         let Some(workflow) = workflow else {
             return;
         };
         let proposal = proposal_test(30, ProposalStatus::Draft);
-        assert!(proposal.is_some(), "the test identity must be valid");
+        assert!(proposal.is_some(), "l'identité de test doit être valide");
         let Some(proposal) = proposal else {
             return;
         };
         let id = proposal.id;
         let author = proposal.author.clone();
-        let stored = record_proposal(&workflow, proposal, &author, Timestamp(30), "test creation");
+        let stored = record_proposal(&workflow, proposal, &author, Timestamp(30), "création test");
         assert!(stored.is_ok());
         let path_prefix = Arc::as_ptr(&workflow.store) as usize;
         let cleanup = cache().lock();
@@ -1839,7 +1844,7 @@ mod tests {
         assert!(matches!(
             outcome,
             Err(ProposalError::InvalidPlan { ref reason })
-                if reason.contains("YANG schema provider")
+                if reason.contains("fournisseur du schéma YANG")
         ));
     }
 
@@ -1857,7 +1862,7 @@ mod tests {
         let id = ProposalIdentifier::from_value(31_002);
         let commit = nos_store::engine::NewCommit {
             author: "testeur".to_owned(),
-            message: "invalid test annex".to_owned(),
+            message: "annexe invalide de test".to_owned(),
             timestamp: Timestamp(1),
             changes: vec![nos_store::engine::DeviceChange::Annex {
                 key: annex_key(id),
@@ -1905,7 +1910,7 @@ mod tests {
         let Ok(device) = device else { return };
         let proposal = Proposal {
             id: ProposalIdentifier::from_value(31_003),
-            title: "options encoding".to_owned(),
+            title: "encodage options".to_owned(),
             author: author.clone(),
             created_on: Timestamp(9),
             status: ProposalStatus::Approved,
@@ -1935,7 +1940,7 @@ mod tests {
                     device: Some(device.clone()),
                     line_index: Some(0),
                     path: Some("/encode:secret".to_owned()),
-                    explanation: "masked value".to_owned(),
+                    explanation: "valeur masquée".to_owned(),
                 }],
                 waiver: Some(waiver.clone()),
             }],
@@ -1987,7 +1992,7 @@ mod tests {
         workflow.rules = Arc::new(
             RuleSet::compile(vec![crate::rules::RuleDefinition {
                 name: "regle-derogation".to_owned(),
-                description: "test rule".to_owned(),
+                description: "règle de test".to_owned(),
                 severity: crate::rules::SeverityLevel::Blocked,
                 kind: "touch".to_owned(),
                 pattern: Some("/x:test".to_owned()),
@@ -1997,10 +2002,10 @@ mod tests {
                 permission_exemption: None,
                 permission_waiver: Some("droit-test".to_owned()),
             }])
-            .expect("valid rule"),
+            .expect("règle valide"),
         );
-        let author = identity_test("auteur-derogation").expect("valid author");
-        let other = identity_test("autre-derogation").expect("valid actor");
+        let author = identity_test("auteur-derogation").expect("auteur valide");
+        let other = identity_test("autre-derogation").expect("acteur valide");
         let fingerprint = PlanFingerprint::from_bytes([8; 32]);
         let plan = PlanTransaction {
             id: crate::tracked::IdTransaction::from_value(80),
@@ -2024,7 +2029,7 @@ mod tests {
             rule: rule.to_owned(),
             actor,
             author_plan,
-            justification: "valid reason".to_owned(),
+            justification: "raison valable".to_owned(),
             fingerprint_plan,
             timestamp: Timestamp(80),
         };
@@ -2242,7 +2247,7 @@ mod tests {
                 other_id,
                 reader.clone(),
                 Some(LineRef {
-                    device: DeviceId::new("routeur-test").expect("valid id"),
+                    device: DeviceId::new("routeur-test").expect("id valide"),
                     index_value: 0,
                 }),
                 "commentaire".to_owned()
@@ -2297,11 +2302,11 @@ mod tests {
         let identity =
             ActorIdentity::new_value("auteur-test", nos_store::audit::EntryListener::Cli)
                 .map(|a| {
-                    a.with_address(Some("192.0.2.1".parse().expect("valid address")))
+                    a.with_address(Some("192.0.2.1".parse().expect("adresse valide")))
                         .with_session("session-test")
-                        .expect("valid session")
+                        .expect("session valide")
                 })
-                .expect("valid identity");
+                .expect("identité valide");
         let mut output = Vec::new();
         assert!(add_identity(&mut output, &identity).is_ok());
         assert!(!output.is_empty());
@@ -2323,7 +2328,7 @@ mod tests {
         });
         assert!(matches!(storage, ProposalError::Storage(_)));
         let audit = audit_error(nos_store::errors::AuditError::InvalidFormat {
-            reason: "test entry".to_owned(),
+            reason: "entrée de test".to_owned(),
         });
         assert!(matches!(audit, ProposalError::Audit(_)));
     }
@@ -2333,10 +2338,10 @@ mod tests {
     fn validation_helpers_return_expected_errors() {
         let id = ProposalIdentifier::from_value(99);
         assert_eq!(annex_key(id), "propositions/p-0000000000000063");
-        let state = invalid_state("plan computed", ProposalStatus::Draft);
+        let state = invalid_state("plan calculé", ProposalStatus::Draft);
         assert!(
             matches!(state, ProposalError::InvalidState { ref expected, ref current }
-            if expected == "plan computed" && current == "brouillon")
+            if expected == "plan calculé" && current == "brouillon")
         );
         assert!(verify_health_check(false).is_ok());
         assert!(matches!(
@@ -2441,13 +2446,13 @@ mod tests {
             .add_module_text(
                 "module wp720-cycle { yang-version 1.1; namespace \"urn:wp720:cycle\"; prefix c; container systeme { leaf nom { type string; } } }",
                 nos_yang::context::FormatSource::Yang,
-            ).expect("valid YANG module")
-            .compile().expect("compilable schema");
+            ).expect("module YANG valide")
+            .compile().expect("schéma compilable");
         let schema = Arc::new(schema);
         let workflow = workflow_test();
         assert!(workflow.is_some());
         let Some(workflow) = workflow else { return };
-        let device_id = DeviceId::new("routeur-cycle").expect("valid id");
+        let device_id = DeviceId::new("routeur-cycle").expect("id valide");
         let device = Device::new(
             "routeur-cycle",
             "127.0.0.1",
@@ -2458,7 +2463,7 @@ mod tests {
             },
             "SHA256:empreinte-cycle",
         )
-        .expect("valid device")
+        .expect("équipement valide")
         .with_capabilities(vec![
             "urn:ietf:params:netconf:base:1.0".to_owned(),
             "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
@@ -2495,17 +2500,17 @@ mod tests {
 
         let profile = DeviceProfile::from_yaml(
             "name: profil-cycle\nbrand: exemple\nmodel: routeur\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"wp720-cycle\"]\ntarget_datastore: running\nread_filters:\n  - '<systeme xmlns=\"urn:wp720:cycle\"/>'\n",
-        ).expect("valid profile");
+        ).expect("profil valide");
         let capabilities = Capabilities::from_uris(&[
             "urn:ietf:params:netconf:base:1.0".to_owned(),
             "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
         ])
-        .expect("valid capabilities");
+        .expect("capacités valides");
         let provider = TestProvider(
             Arc::clone(&schema),
             profile
                 .effective_settings(&capabilities)
-                .expect("valid settings"),
+                .expect("réglages valides"),
         );
         let connector = nos_connect::netconf_client::NetconfConnector::new();
         let locks = LockManager::new();
@@ -2524,7 +2529,7 @@ mod tests {
                 modifications,
                 strategy: None,
             },
-            identity_test("auteur-cycle").expect("valid author"),
+            identity_test("auteur-cycle").expect("auteur valide"),
             "cycle-test",
             Timestamp(1),
         );
@@ -2533,20 +2538,20 @@ mod tests {
         let computed = workflow.compute_plan(
             &ctx,
             proposal.id,
-            identity_test("auteur-cycle").expect("valid author"),
+            identity_test("auteur-cycle").expect("auteur valide"),
         );
         assert!(computed.is_ok());
         let Ok(computed) = computed else { return };
         assert_eq!(computed.status, ProposalStatus::ComputedPlan);
         assert!(computed.fingerprint_content.is_some());
         let line_invalid = LineRef {
-            device: DeviceId::new("routeur-cycle").expect("valid id"),
+            device: DeviceId::new("routeur-cycle").expect("id valide"),
             index_value: usize::MAX,
         };
         assert!(matches!(
             workflow.add_comment(
                 computed.id,
-                identity_test("relecteur-cycle").expect("valid identity"),
+                identity_test("relecteur-cycle").expect("identité valide"),
                 Some(line_invalid),
                 "avis".to_owned()
             ),
@@ -2556,21 +2561,21 @@ mod tests {
             workflow
                 .add_comment(
                     computed.id,
-                    identity_test("relecteur-cycle").expect("valid identity"),
+                    identity_test("relecteur-cycle").expect("identité valide"),
                     None,
-                    "general notice".to_owned()
+                    "avis général".to_owned()
                 )
                 .is_ok()
         );
         let review = workflow.submit(
             computed.id,
-            identity_test("relecteur-cycle").expect("valid identity"),
+            identity_test("relecteur-cycle").expect("identité valide"),
         );
         assert!(matches!(review, Err(ProposalError::InvalidState { .. })));
-        let fingerprint = computed.fingerprint_content.expect("fingerprint present");
+        let fingerprint = computed.fingerprint_content.expect("empreinte présente");
         let approved_one = workflow.validate(
             computed.id,
-            identity_test("relecteur-cycle").expect("valid identity"),
+            identity_test("relecteur-cycle").expect("identité valide"),
             fingerprint,
         );
         assert!(matches!(
@@ -2585,7 +2590,7 @@ mod tests {
             workflow.deploy(
                 &ctx,
                 computed.id,
-                identity_test("operateur-cycle").expect("valid operator"),
+                identity_test("operateur-cycle").expect("opérateur valide"),
             ),
         )
         .await;
@@ -2599,8 +2604,8 @@ mod tests {
         ));
         let reject_approved = workflow.reject(
             computed.id,
-            identity_test("relecteur-cycle").expect("valid identity"),
-            "late rejection",
+            identity_test("relecteur-cycle").expect("identité valide"),
+            "rejet tardif",
         );
         assert!(matches!(
             reject_approved,

@@ -113,7 +113,7 @@ module ex-cli {
                     .and_then(ContextBuilder::compile);
                 match context {
                     Ok(c) => Arc::new(c),
-                    Err(e) => panic!("invalid example model: {e}"),
+                    Err(e) => panic!("modèle d'exemple invalide : {e}"),
                 }
             })
             .clone()
@@ -122,19 +122,19 @@ module ex-cli {
     fn path(text: &str) -> DataPath {
         match DataPath::parse(text) {
             Ok(c) => c,
-            Err(e) => panic!("invalid test path {text}: {e}"),
+            Err(e) => panic!("chemin de test invalide {text} : {e}"),
         }
     }
 
     fn set(tree: &mut DataTree, text: &str, value: &str) {
         if let Err(e) = tree.define_text(&path(text), value) {
-            panic!("cannot prepare {text} = {value}: {e}");
+            panic!("préparation impossible {text} = {value} : {e}");
         }
     }
 
     fn create(tree: &mut DataTree, text: &str) {
         if let Err(e) = tree.create(&path(text)) {
-            panic!("creation impossible {text}: {e}");
+            panic!("création impossible {text} : {e}");
         }
     }
 
@@ -371,7 +371,7 @@ module ex-cli {
                 return Err(proto(
                     ErrorLabel::LockDenied,
                     format!(
-                        "lock {} held by session {} ({})",
+                        "verrou {} tenu par la session {} ({})",
                         ds.name(),
                         v.session,
                         v.user
@@ -440,7 +440,7 @@ module ex-cli {
                     {
                         return Err(proto(
                             ErrorLabel::BadElement,
-                            "validation refused: consistency rule violated".to_owned(),
+                            "validation refusee : regle de coherence violee".to_owned(),
                             Some(c),
                             Some("must-violation"),
                             Vec::new(),
@@ -459,7 +459,7 @@ module ex-cli {
 
         fn schema_device(&self, _id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
             ready(Err(NorthError::Usage {
-                message: "no device in these tests".to_owned(),
+                message: "pas d'équipement dans ces tests".to_owned(),
             }))
         }
 
@@ -533,7 +533,7 @@ module ex-cli {
             if e.base_candidate != e.version {
                 return ready(Err(proto(
                     ErrorLabel::OperationFailed,
-                    "CANDIDATE-PERIME: running has a change since the working copy".to_owned(),
+                    "CANDIDATE-PERIME : running a change depuis la copie de travail".to_owned(),
                     None,
                     Some("candidate-perime"),
                     Vec::new(),
@@ -569,7 +569,10 @@ module ex-cli {
             if let Some(v) = e.locks.get(&Datastore::Running)
                 && v.session != me
             {
-                let message = format!("running lock held by session {} ({})", v.session, v.user);
+                let message = format!(
+                    "verrou running tenu par la session {} ({})",
+                    v.session, v.user
+                );
                 let info = vec![("session-id".to_owned(), v.session.to_string())];
                 return ready(Err(proto(
                     ErrorLabel::LockDenied,
@@ -582,7 +585,7 @@ module ex-cli {
             if plan.plan.version_base != CommitNumber(e.version) {
                 return ready(Err(proto(
                     ErrorLabel::OperationFailed,
-                    "CANDIDATE-PERIME: plan expired".to_owned(),
+                    "CANDIDATE-PERIME : plan perime".to_owned(),
                     None,
                     Some("candidate-perime"),
                     Vec::new(),
@@ -591,7 +594,7 @@ module ex-cli {
             if e.denial {
                 return ready(Err(proto(
                     ErrorLabel::OperationFailed,
-                    "DEVICE-REFUSAL sim-r1: command refused".to_owned(),
+                    "REFUS-EQUIPEMENT sim-r1 : commande refusee".to_owned(),
                     None,
                     None,
                     Vec::new(),
@@ -650,7 +653,10 @@ module ex-cli {
             if let Some(v) = e.locks.get(&Datastore::Candidate)
                 && v.session != me
             {
-                let message = format!("candidate lock held by session {} ({})", v.session, v.user);
+                let message = format!(
+                    "verrou candidate tenu par la session {} ({})",
+                    v.session, v.user
+                );
                 let info = vec![("session-id".to_owned(), v.session.to_string())];
                 return ready(Err(proto(
                     ErrorLabel::LockDenied,
@@ -708,7 +714,7 @@ module ex-cli {
             }
             ready(Err(proto(
                 ErrorLabel::OperationFailed,
-                "lock not held by this session".to_owned(),
+                "verrou non detenu par cette session".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -760,7 +766,7 @@ module ex-cli {
             }
             ready(Err(proto(
                 ErrorLabel::OperationFailed,
-                "no confirmed commit in progress".to_owned(),
+                "aucun commit confirme en cours".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -784,7 +790,7 @@ module ex-cli {
             }
             ready(Err(proto(
                 ErrorLabel::OperationFailed,
-                "no confirmed commit in progress".to_owned(),
+                "aucun commit confirme en cours".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -799,7 +805,7 @@ module ex-cli {
         ) -> FutureCore<'_, Option<OperationTree>> {
             ready(Err(proto(
                 ErrorLabel::OperationNotSupported,
-                "no operation in these tests".to_owned(),
+                "aucune operation dans ces tests".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1060,7 +1066,7 @@ module ex-cli {
         t.line("configure").await;
         assert!(
             t.in_configuration(),
-            "configure must switch to configuration"
+            "configure doit passer en configuration"
         );
         t
     }
@@ -1080,7 +1086,7 @@ module ex-cli {
                 counter()
             ));
             if let Err(e) = std::fs::create_dir_all(&path) {
-                panic!("temporary folder impossible: {e}");
+                panic!("dossier temporaire impossible : {e}");
             }
             Folder { path }
         }
@@ -1120,11 +1126,11 @@ module ex-cli {
         let folder = Folder::new();
         let pair = match rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519) {
             Ok(p) => p,
-            Err(e) => panic!("host key not generated: {e}"),
+            Err(e) => panic!("clé d'hôte non générée : {e}"),
         };
         let file = folder.path.join("hote_ed25519");
         if let Err(e) = std::fs::write(&file, pair.serialize_pem()) {
-            panic!("host key not written: {e}");
+            panic!("clé d'hôte non écrite : {e}");
         }
         let config = ConfigSsh::new_value(
             ([127, 0, 0, 1], 0).into(),
@@ -1150,7 +1156,7 @@ module ex-cli {
         .await
         {
             Ok(s) => s,
-            Err(e) => panic!("SSH server not started: {e}"),
+            Err(e) => panic!("serveur SSH non démarré : {e}"),
         };
         Server {
             bench,
@@ -1182,14 +1188,14 @@ module ex-cli {
         let config = Arc::new(client::Config::default());
         let mut handle = match client::connect(config, address, ClientSsh).await {
             Ok(h) => h,
-            Err(e) => panic!("SSH connection failed: {e}"),
+            Err(e) => panic!("connexion SSH impossible : {e}"),
         };
         let accepted = match handle
             .authenticate_password(user.to_owned(), password.to_owned())
             .await
         {
             Ok(r) => r.success(),
-            Err(e) => panic!("authentication exchange failed: {e}"),
+            Err(e) => panic!("échange d'authentification impossible : {e}"),
         };
         (handle, accepted)
     }
@@ -1236,16 +1242,16 @@ module ex-cli {
     async fn open_shell(handle: &client::Handle<ClientSsh>) -> (Channel<client::Msg>, Read) {
         let mut channel = match handle.channel_open_session().await {
             Ok(c) => c,
-            Err(e) => panic!("channel refused: {e}"),
+            Err(e) => panic!("canal refusé : {e}"),
         };
         if let Err(e) = channel
             .request_pty(true, "xterm-256color", 100, 30, 0, 0, &[])
             .await
         {
-            panic!("pty-req rejected: {e}");
+            panic!("pty-req refusé : {e}");
         }
         if let Err(e) = channel.request_shell(true).await {
-            panic!("shell refused: {e}");
+            panic!("shell refusé : {e}");
         }
         let l = read_up_to(&mut channel, TIMEOUT, |t| t.contains('#')).await;
         (channel, l)
@@ -1254,7 +1260,7 @@ module ex-cli {
     /// Sends a line and reads up to the next prompt (a `#` after the line break of the echo).
     async fn ssh_line(channel: &mut Channel<client::Msg>, text: &str) -> Read {
         if let Err(e) = channel.data(format!("{text}\r").as_bytes()).await {
-            panic!("send failed: {e}");
+            panic!("envoi impossible : {e}");
         }
         read_up_to(channel, TIMEOUT, |t| match t.find('\n') {
             Some(i) => t[i..].trim_end().ends_with('#'),
@@ -1285,7 +1291,7 @@ module ex-cli {
         let t = b.terminal("admin").await;
         assert!(
             t.opening.trim_end().ends_with('#'),
-            "the opening must end with the prompt: {:?}",
+            "l'ouverture doit finir par l'invite : {:?}",
             t.opening
         );
         assert!(!t.opening.contains("(config"));
@@ -1293,10 +1299,10 @@ module ex-cli {
         // End-to-end: SSH with a good password, `pty-req` then `shell`.
         let s = start(Bench::new()).await;
         let (handle, accepted) = connect(s.address(), "admin", &s.bench.secret).await;
-        assert!(accepted, "the correct password must be accepted");
+        assert!(accepted, "le bon mot de passe doit être accepté");
         let (_channel, lu) = open_shell(&handle).await;
-        assert_eq!(lu.failures, 0, "pty-req and shell must be accepted");
-        assert!(lu.text.contains('#'), "expected prompt: {:?}", lu.text);
+        assert_eq!(lu.failures, 0, "pty-req et shell doivent être acceptés");
+        assert!(lu.text.contains('#'), "invite attendue : {:?}", lu.text);
         assert!(!lu.text.contains("(config"));
         assert_eq!(s.bench.ctx.sessions.count(), 1);
         s.server.stop().await;
@@ -1307,7 +1313,7 @@ module ex-cli {
         // exigence: BRIEF-SEC-1, RFC6242-6-MUST-2
         let s = start(Bench::new()).await;
         let (handle, accepted) = connect(s.address(), "admin", "mauvais-mot-de-passe").await;
-        assert!(!accepted, "a wrong password must be refused");
+        assert!(!accepted, "un mauvais mot de passe doit être refusé");
         // No exchange before authentication: no session, no prompt.
         assert_eq!(s.bench.ctx.sessions.count(), 0);
         if let Ok(mut channel) = handle.channel_open_session().await {
@@ -1316,7 +1322,7 @@ module ex-cli {
                 t.contains('#')
             })
             .await;
-            assert!(!l.text.contains('#'), "no prompt without authentication");
+            assert!(!l.text.contains('#'), "aucune invite sans authentification");
         }
         assert_eq!(s.bench.ctx.sessions.count(), 0);
         s.server.stop().await;
@@ -1329,10 +1335,10 @@ module ex-cli {
         let b = Bench::new();
         let mut t = b.terminal("admin").await;
         t.line("exit").await;
-        assert!(t.closed, "exit in operational mode must close the session");
+        assert!(t.closed, "exit en mode opérationnel doit fermer la session");
         assert!(
             b.core.g().terminated_items.contains(&t.id),
-            "the core must be notified of the end of the session"
+            "le cœur doit être prévenu de la fin de la session"
         );
         // End-to-end: the channel closes, the session leaves the registry, the lock is released.
         let s = start(Bench::new()).await;
@@ -1341,7 +1347,7 @@ module ex-cli {
         let (mut channel, _) = open_shell(&handle).await;
         let id = s.bench.ctx.sessions.list_entries().first().map(|i| i.id);
         let Some(id) = id else {
-            panic!("the session must be in the registry");
+            panic!("la session doit être au registre");
         };
         let identity = Identity::new_value(
             "admin",
@@ -1359,10 +1365,10 @@ module ex-cli {
             },
         );
         if let Err(e) = channel.data(&b"exit\r"[..]).await {
-            panic!("send failed: {e}");
+            panic!("envoi impossible : {e}");
         }
         let l = read_up_to(&mut channel, TIMEOUT, |_| false).await;
-        assert!(l.closed, "the server must close the channel after `exit`");
+        assert!(l.closed, "le serveur doit fermer le canal après `exit`");
         let registry = s.bench.ctx.sessions.clone();
         assert!(wait(|| registry.count() == 0).await);
         let core = s.bench.core.clone();
@@ -1384,7 +1390,7 @@ module ex-cli {
         ssh_line(&mut channel, "ex top name R7").await;
         let id = s.bench.ctx.sessions.list_entries().first().map(|i| i.id);
         let Some(id) = id else {
-            panic!("the session must be in the registry");
+            panic!("la session doit être au registre");
         };
         s.bench.core.g().locks.insert(
             Datastore::Candidate,
@@ -1401,7 +1407,7 @@ module ex-cli {
             .await;
         drop(handle);
         let registry = s.bench.ctx.sessions.clone();
-        assert!(wait(|| registry.count() == 0).await, "session not removed");
+        assert!(wait(|| registry.count() == 0).await, "session non retirée");
         let core = s.bench.core.clone();
         assert!(wait(|| core.lock_of(Datastore::Candidate).is_none()).await);
         assert!(core.g().terminated_items.contains(&id));
@@ -1421,13 +1427,13 @@ module ex-cli {
         assert!(accepted);
         let mut channel = match handle.channel_open_session().await {
             Ok(c) => c,
-            Err(e) => panic!("channel refused: {e}"),
+            Err(e) => panic!("canal refusé : {e}"),
         };
         if let Err(e) = channel.exec(true, "show history").await {
-            panic!("cannot send exec: {e}");
+            panic!("envoi de exec impossible : {e}");
         }
         let l = read_up_to(&mut channel, TIMEOUT, |_| false).await;
-        assert!(l.closed, "the channel must be closed after exec");
+        assert!(l.closed, "le canal doit être fermé après exec");
         let registry = s.bench.ctx.sessions.clone();
         assert!(wait(|| registry.count() == 0).await);
         assert_eq!(s.bench.core.history_len(), 0);
@@ -1445,7 +1451,7 @@ module ex-cli {
         let op = t.prompt();
         assert!(prompt_operational(op));
         let output = t.line("configure").await;
-        assert!(t.in_configuration(), "expected configuration prompt");
+        assert!(t.in_configuration(), "invite de configuration attendue");
         assert!(output.trim_end().ends_with(t.prompt().trim_end()));
         // `config terminal`: working copy without lock.
         assert!(b.core.lock_of(Datastore::Candidate).is_none());
@@ -1466,17 +1472,17 @@ module ex-cli {
         t.line("ex top").await;
         let p1 = t.prompt();
         assert!(prompt_config(p1));
-        assert_ne!(p1, root, "the prompt must change in a submode");
+        assert_ne!(p1, root, "l'invite doit changer dans un sous-mode");
         t.line("item a").await;
         let p2 = t.prompt();
         assert!(prompt_config(p2));
         assert_ne!(p2, p1);
         t.line("exit").await;
-        assert_eq!(t.prompt(), p1, "exit goes up one level");
+        assert_eq!(t.prompt(), p1, "exit remonte d'un niveau");
         t.line("item a").await;
         assert_eq!(t.prompt(), p2);
         t.line("top").await;
-        assert_eq!(t.prompt(), root, "top returns to the root");
+        assert_eq!(t.prompt(), root, "top revient à la racine");
         // The one-line form also applies in a submode.
         t.line("ex top item a").await;
         assert_ne!(t.prompt(), root);
@@ -1485,7 +1491,7 @@ module ex-cli {
         // `end` leaves configuration mode from a submode, without closing the session.
         t.line("ex top").await;
         t.line("end").await;
-        assert!(t.in_operational(), "end leaves configuration mode");
+        assert!(t.in_operational(), "end quitte le mode configuration");
         assert!(!t.closed);
     }
 
@@ -1504,13 +1510,13 @@ module ex-cli {
         assert_eq!(
             read(&b.core.candidate(), NAME).as_deref(),
             Some("R9"),
-            "the changes are kept"
+            "les changements sont gardés"
         );
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R1"));
         assert_eq!(
             b.core.calls_count("annuler_candidate"),
             0,
-            "nothing was abandoned"
+            "rien n'a été abandonné"
         );
         assert_eq!(b.core.sends_count(), 0);
     }
@@ -1522,12 +1528,12 @@ module ex-cli {
         let mut t = in_config(&b, "admin").await;
         // Ctrl-Z: like `end`.
         t.send(&[0x1a]).await;
-        assert!(t.in_operational(), "Ctrl-Z must exit configuration");
+        assert!(t.in_operational(), "Ctrl-Z doit quitter la configuration");
         // Ctrl-C: clears the line; the line `configure` is therefore not executed.
         t.send(b"configure").await;
         t.send(&[0x03]).await;
         t.send(b"\r").await;
-        assert!(t.in_operational(), "Ctrl-C must clear the current line");
+        assert!(t.in_operational(), "Ctrl-C doit effacer la ligne en cours");
         assert!(!t.closed);
         // A line typed after Ctrl-C is indeed taken into account on its own.
         t.line("configure").await;
@@ -1549,14 +1555,14 @@ module ex-cli {
         let view = a.command("show configuration").await;
         assert!(
             view.contains("R2"),
-            "show configuration must show the change: {view:?}"
+            "show configuration doit montrer le changement : {view:?}"
         );
         // Another session sees `running`, so not yet the change.
         let elsewhere = other.command("show running-config").await;
-        assert!(elsewhere.contains("R1"), "running shown: {elsewhere:?}");
+        assert!(elsewhere.contains("R1"), "running affiché : {elsewhere:?}");
         assert!(
             !elsewhere.contains("R2"),
-            "the change is not yet in running"
+            "le changement n'est pas encore dans running"
         );
         assert_eq!(b.core.sends_count(), 0);
     }
@@ -1570,7 +1576,7 @@ module ex-cli {
         assert_eq!(
             read(&b.core.running(), NAME).as_deref(),
             Some("R1"),
-            "nothing before commit"
+            "rien avant commit"
         );
         let output = t.line("commit").await;
         assert!(output.trim_end().ends_with(t.prompt().trim_end()));
@@ -1582,11 +1588,11 @@ module ex-cli {
         assert_eq!(
             b.core.sends_count(),
             1,
-            "the simulated device received the plan"
+            "l'équipement simulé a reçu le plan"
         );
         assert!(b.core.g().sends[0].load.contains("R2"));
         let e = b.core.g();
-        assert_eq!(e.history_log.len(), 1, "a transaction in the history");
+        assert_eq!(e.history_log.len(), 1, "une transaction dans l'historique");
         assert_eq!(e.history_log[0].author, "admin");
         assert!(
             e.history_log[0].message.starts_with("cli commit"),
@@ -1599,7 +1605,7 @@ module ex-cli {
         drop(e);
         assert!(
             t.in_configuration(),
-            "we stay in configuration mode after commit"
+            "on reste en configuration après commit"
         );
     }
 
@@ -1613,15 +1619,15 @@ module ex-cli {
         let output = t.line("commit").await;
         assert!(
             output.contains("REFUS-EQUIPEMENT"),
-            "the error message must be displayed: {output:?}"
+            "le message d'erreur doit être affiché : {output:?}"
         );
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R1"));
-        assert_eq!(b.core.sends_count(), 0, "the device received nothing");
+        assert_eq!(b.core.sends_count(), 0, "l'équipement n'a rien reçu");
         assert_eq!(b.core.history_len(), 0);
         assert_eq!(
             read(&b.core.candidate(), NAME).as_deref(),
             Some("R2"),
-            "copy kept"
+            "copie gardée"
         );
         assert!(t.in_configuration());
         // The kept copy is usable: the next commit succeeds.
@@ -1641,7 +1647,7 @@ module ex-cli {
         let shows = t.command("commit dry-run").await;
         assert!(
             shows.contains("R9"),
-            "the displayed plan must show the new value: {shows:?}"
+            "le plan affiché doit montrer la nouvelle valeur : {shows:?}"
         );
         assert!(shows.contains("1300"));
         // Nothing is sent, nothing changes.
@@ -1659,11 +1665,11 @@ module ex-cli {
         for call in &e.applied_list {
             assert_eq!(
                 call.fingerprint, sent.fingerprint,
-                "plan differs from the one sent"
+                "plan différent de celui qui est envoyé"
             );
         }
         for plan in &e.plans {
-            assert_eq!(*plan, sent.fingerprint, "second, different plan");
+            assert_eq!(*plan, sent.fingerprint, "second plan différent");
         }
         drop(e);
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R9"));
@@ -1680,7 +1686,7 @@ module ex-cli {
         assert!(!ok.contains("must"));
         assert!(
             b.core.calls_count("valider") >= 1,
-            "the core validation is called"
+            "la validation du cœur est appelée"
         );
         assert_eq!(b.core.sends_count(), 0);
         assert_eq!(b.core.history_len(), 0);
@@ -1691,13 +1697,13 @@ module ex-cli {
         let with_path = bad.contains("[id='a']")
             || bad.contains("{a}")
             || bad.matches("mtu").count() >= 1 && bad.contains("item");
-        assert!(with_path, "the error must cite the path: {bad:?}");
+        assert!(with_path, "l'erreur doit citer le chemin : {bad:?}");
         // `validate` gives the same verdict.
         let valid = t.command("validate").await;
         let with_path2 = valid.contains("[id='a']")
             || valid.contains("{a}")
             || valid.matches("mtu").count() >= 1 && valid.contains("item");
-        assert!(with_path2, "validate must cite the path: {valid:?}");
+        assert!(with_path2, "validate doit citer le chemin : {valid:?}");
         assert_eq!(b.core.sends_count(), 0);
         assert_eq!(
             read(&b.core.candidate(), "/ex-cli:ex/top/item[id='a']/mtu").as_deref(),
@@ -1721,21 +1727,21 @@ module ex-cli {
             let e = b.core.g();
             let call = &e.applied_list[e.applied_list.len() - 1];
             let Some(c) = &call.options.confirmed else {
-                panic!("the commit must be requested as confirmed");
+                panic!("le commit doit être demandé confirmé");
             };
             assert_eq!(
                 c.timeout,
                 Duration::from_secs(90),
-                "timeout in seconds (contract)"
+                "délai en secondes (contrat)"
             );
             assert!(c.persist.is_none());
         }
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R2"));
         assert_eq!(b.core.sends_count(), 1);
         b.core.advance(91);
-        assert_eq!(b.core.g().auto_returns, 1, "automatic revert done");
+        assert_eq!(b.core.g().auto_returns, 1, "retour automatique fait");
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R1"));
-        assert_eq!(b.core.g().confirmations, 0, "the CLI confirmed nothing");
+        assert_eq!(b.core.g().confirmations, 0, "la CLI n'a rien confirmé");
         // With `commit` before the end: the configuration remains.
         t.line("abort").await;
         let mut t = in_config(&b, "admin").await;
@@ -1744,9 +1750,13 @@ module ex-cli {
         b.core.advance(30);
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R3"));
         t.line("commit").await;
-        assert_eq!(b.core.g().confirmations, 1, "the commit confirms");
+        assert_eq!(b.core.g().confirmations, 1, "le commit confirme");
         b.core.advance(200);
-        assert_eq!(b.core.g().auto_returns, 1, "no new automatic return");
+        assert_eq!(
+            b.core.g().auto_returns,
+            1,
+            "pas de nouveau retour automatique"
+        );
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R3"));
         // Without a value, the timeout is the contract's: 600 s.
         t.line("ex top name R4").await;
@@ -1755,7 +1765,7 @@ module ex-cli {
             let e = b.core.g();
             let call = &e.applied_list[e.applied_list.len() - 1];
             let Some(c) = &call.options.confirmed else {
-                panic!("the commit must be requested as confirmed");
+                panic!("le commit doit être demandé confirmé");
             };
             assert_eq!(c.timeout, Duration::from_secs(600));
         }
@@ -1771,14 +1781,14 @@ module ex-cli {
         t.line("ex top name R2").await;
         // `revert`: copy reset to `running`, we stay in configuration.
         t.line("revert").await;
-        assert!(t.in_configuration(), "revert keeps configuration mode");
+        assert!(t.in_configuration(), "revert garde le mode configuration");
         assert_eq!(read(&b.core.candidate(), NAME).as_deref(), Some("R1"));
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R1"));
         // `abort`: copy discarded, return to operational mode.
         t.line("ex top name R3").await;
         assert_eq!(read(&b.core.candidate(), NAME).as_deref(), Some("R3"));
         t.line("abort").await;
-        assert!(t.in_operational(), "abort returns to operational mode");
+        assert!(t.in_operational(), "abort ramène au mode opérationnel");
         assert_eq!(read(&b.core.candidate(), NAME).as_deref(), Some("R1"));
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R1"));
         assert_eq!(b.core.sends_count(), 0);
@@ -1798,18 +1808,18 @@ module ex-cli {
         let output = t.line("commit").await;
         assert!(
             output.contains("CANDIDATE-PERIME"),
-            "the conflict must be reported: {output:?}"
+            "le conflit doit être signalé : {output:?}"
         );
         assert_eq!(
             read(&b.core.running(), NAME).as_deref(),
             Some("AUTRE"),
-            "no silent overwrite"
+            "pas d'écrasement silencieux"
         );
         assert_eq!(b.core.sends_count(), 0);
         assert_eq!(
             read(&b.core.candidate(), NAME).as_deref(),
             Some("A1"),
-            "copy kept"
+            "copie gardée"
         );
         assert!(t.in_configuration());
     }
@@ -1831,11 +1841,11 @@ module ex-cli {
         for _ in 0..6 {
             match s.bench.ctx.sessions.open(&identity_netconf, Timestamp(0)) {
                 Ok(o) => retained.push(o),
-                Err(e) => panic!("wait session impossible: {e}"),
+                Err(e) => panic!("session d'attente impossible : {e}"),
             }
         }
         let Some(holder) = retained.last().map(|o| o.info.id) else {
-            panic!("no waiting session");
+            panic!("aucune session d'attente");
         };
         let placed = s.bench.core.set_internal_lock(
             &identity_netconf.clone().with_session(holder),
@@ -1850,10 +1860,14 @@ module ex-cli {
         let l = ssh_line(&mut channel, "commit").await;
         assert!(
             l.text.contains(&holder.to_string()),
-            "the message must cite the session holding the lock ({holder}): {:?}",
+            "le message doit citer la session qui tient le verrou ({holder}) : {:?}",
             l.text
         );
-        assert!(l.text.contains("netconfuser"), "and its user: {:?}", l.text);
+        assert!(
+            l.text.contains("netconfuser"),
+            "et son utilisateur : {:?}",
+            l.text
+        );
         assert_eq!(read(&s.bench.core.running(), NAME).as_deref(), Some("R1"));
         assert_eq!(s.bench.core.sends_count(), 0);
         assert_eq!(read(&s.bench.core.candidate(), NAME).as_deref(), Some("R2"));
@@ -1868,23 +1882,23 @@ module ex-cli {
         let mut t = in_config(&b, "admin").await;
         t.line("copy ex top item a c").await;
         let c = b.core.candidate();
-        assert!(keys(&c, "item").contains(&"c".to_owned()), "copy creates c");
+        assert!(keys(&c, "item").contains(&"c".to_owned()), "copy crée c");
         assert_eq!(
             read(&c, "/ex-cli:ex/top/item[id='c']/mtu").as_deref(),
             Some("1500"),
-            "copy copies the content"
+            "copy recopie le contenu"
         );
-        assert!(keys(&c, "item").contains(&"a".to_owned()), "copy keeps a");
+        assert!(keys(&c, "item").contains(&"a".to_owned()), "copy garde a");
         t.line("rename ex top item b d").await;
         let c = b.core.candidate();
         assert!(
             !keys(&c, "item").contains(&"b".to_owned()),
-            "rename removes b"
+            "rename retire b"
         );
         assert_eq!(
             read(&c, "/ex-cli:ex/top/item[id='d']/mtu").as_deref(),
             Some("1400"),
-            "rename keeps the content"
+            "rename garde le contenu"
         );
         // User-ordered list: `insert` creates at the head, `move` moves.
         t.line("insert ex top item e first").await;
@@ -1903,7 +1917,11 @@ module ex-cli {
         );
         t.line("delete ex top item a").await;
         let c = b.core.candidate();
-        assert_eq!(keys(&c, "item"), vec!["c", "e", "d"], "final list order");
+        assert_eq!(
+            keys(&c, "item"),
+            vec!["c", "e", "d"],
+            "ordre final de la liste"
+        );
         assert!(read(&c, "/ex-cli:ex/top/item[id='a']/mtu").is_none());
         // `running` has seen nothing before `commit`.
         assert_eq!(keys(&b.core.running(), "item"), vec!["a", "b"]);
@@ -1919,7 +1937,7 @@ module ex-cli {
         let mut t = in_config(&b, "admin").await;
         t.line("ex top name R2").await;
         t.line("commit and-quit").await;
-        assert!(t.in_operational(), "and-quit returns to operational mode");
+        assert!(t.in_operational(), "and-quit revient au mode opérationnel");
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R2"));
         assert_eq!(b.core.history_len(), 1);
         // Comment and label in the history message.
@@ -1932,11 +1950,11 @@ module ex-cli {
         let message = &e.history_log[1].message;
         assert!(
             message.contains("demo-commentaire"),
-            "comment missing: {message:?}"
+            "commentaire absent : {message:?}"
         );
         assert!(
             message.contains("etiquette-A"),
-            "label missing: {message:?}"
+            "étiquette absente : {message:?}"
         );
         assert!(message.starts_with("cli commit"));
         let call = &e.applied_list[e.applied_list.len() - 1];
@@ -1957,9 +1975,9 @@ module ex-cli {
         // `revert` followed by a path: only the changes under this path are reverted.
         t.line("revert ex top item a").await;
         let c = b.core.candidate();
-        assert_eq!(read(&c, mtu_a).as_deref(), Some("1500"), "mtu restored");
-        assert!(read(&c, descr_a).is_none(), "descr removed");
-        assert_eq!(read(&c, NAME).as_deref(), Some("R2"), "the rest is kept");
+        assert_eq!(read(&c, mtu_a).as_deref(), Some("1500"), "mtu revenu");
+        assert!(read(&c, descr_a).is_none(), "descr retiré");
+        assert_eq!(read(&c, NAME).as_deref(), Some("R2"), "le reste est gardé");
         assert!(t.in_configuration());
         // Relative to the current submode.
         t.line("ex top item a").await;
@@ -1970,9 +1988,13 @@ module ex-cli {
         assert_eq!(
             read(&c, mtu_a).as_deref(),
             Some("1500"),
-            "revert relative to submode"
+            "revert relatif au sous-mode"
         );
-        assert_eq!(read(&c, descr_a).as_deref(), Some("yyy"), "descr untouched");
+        assert_eq!(
+            read(&c, descr_a).as_deref(),
+            Some("yyy"),
+            "descr non touché"
+        );
         assert_eq!(read(&c, NAME).as_deref(), Some("R2"));
         assert_eq!(read(&b.core.running(), NAME).as_deref(), Some("R1"));
     }
@@ -1988,22 +2010,22 @@ module ex-cli {
             assert_eq!(
                 read(&c, &format!("/ex-cli:ex/top/slot[num='{n}']/mtu")).as_deref(),
                 Some("1400"),
-                "instance {n} forgotten"
+                "instance {n} oubliée"
             );
         }
         assert_eq!(
             keys(&c, "slot"),
             vec!["1", "2", "3"],
-            "neither more nor less than the interval"
+            "ni plus ni moins que l'intervalle"
         );
         assert!(
             keys(&b.core.running(), "slot").is_empty(),
-            "nothing in running before commit"
+            "rien dans running avant commit"
         );
         // A single transaction at the `commit`.
         let prior = b.core.history_len();
         t.line("commit").await;
-        assert_eq!(b.core.history_len(), prior + 1, "a single transaction");
+        assert_eq!(b.core.history_len(), prior + 1, "une seule transaction");
         assert_eq!(b.core.sends_count(), 1);
         assert_eq!(keys(&b.core.running(), "slot"), vec!["1", "2", "3"]);
     }
@@ -2029,7 +2051,7 @@ module ex-cli {
         // One line per leaf.
         assert!(
             lines.iter().any(|l| l.contains("name") && l.contains("R1")),
-            "name leaf line: {s:?}"
+            "ligne de la feuille name : {s:?}"
         );
         let l_mtu = lines
             .iter()
@@ -2039,7 +2061,7 @@ module ex-cli {
             words.contains(&"item") && words.contains(&"a") && !words.contains(&"mtu")
         });
         let (Some(l_mtu), Some(l_item)) = (l_mtu, l_item) else {
-            panic!("expected lines of the item a input: {s:?}");
+            panic!("lignes de l'entrée item a attendues : {s:?}");
         };
         // Indentation per level: the leaf is further right than its entry.
         assert!(
@@ -2049,7 +2071,7 @@ module ex-cli {
         // `!` between the blocks.
         assert!(
             lines.iter().any(|l| l.trim() == "!"),
-            "separator `!`: {s:?}"
+            "séparateur `!` : {s:?}"
         );
         // `do`: an operational command from configuration, without leaving the mode.
         let mut c = in_config(&b, "bob").await;
@@ -2058,7 +2080,7 @@ module ex-cli {
             via_do.contains("R1") && via_do.contains("1500"),
             "do : {via_do:?}"
         );
-        assert!(c.in_configuration(), "do does not change the mode");
+        assert!(c.in_configuration(), "do ne change pas le mode");
     }
 
     #[tokio::test]
@@ -2085,14 +2107,14 @@ module ex-cli {
         c.line("commit").await;
         let expected = source.core.running();
         let obtained = target.core.running();
-        assert!(!obtained.is_empty(), "the replayed configuration is empty");
+        assert!(!obtained.is_empty(), "la configuration rejouée est vide");
         let d = match diff(&expected, &obtained) {
             Ok(d) => d,
             Err(e) => panic!("diff impossible : {e}"),
         };
         assert!(
             d.is_empty(),
-            "round trip: differences {:?}",
+            "aller-retour : différences {:?}",
             d.changes().len()
         );
     }
@@ -2143,33 +2165,36 @@ module ex-cli {
         let mut t = b.terminal("admin").await;
         let xml = t.command("show running-config ex top | display xml").await;
         let Some(xml) = between(&xml, '<', '>') else {
-            panic!("no XML in the output: {xml:?}");
+            panic!("aucun XML dans la sortie : {xml:?}");
         };
-        assert!(xml_well_formed(&xml), "Malformed XML: {xml:?}");
-        assert!(xml.contains("urn:nos:test:ex-cli"), "namespace: {xml:?}");
+        assert!(xml_well_formed(&xml), "XML mal formé : {xml:?}");
+        assert!(
+            xml.contains("urn:nos:test:ex-cli"),
+            "espace de noms : {xml:?}"
+        );
         assert!(
             xml.contains("<name") && xml.contains("R1"),
-            "leaf name: {xml:?}"
+            "feuille name : {xml:?}"
         );
         assert!(xml.contains("1500"));
         let json = t.command("show running-config ex top | display json").await;
         let Some(json) = between(&json, '{', '}') else {
-            panic!("no JSON in the output: {json:?}");
+            panic!("aucun JSON dans la sortie : {json:?}");
         };
         let v: serde_json::Value = match serde_json::from_str(&json) {
             Ok(v) => v,
-            Err(e) => panic!("Invalid JSON ({e}): {json:?}"),
+            Err(e) => panic!("JSON invalide ({e}) : {json:?}"),
         };
         // RFC 7951: the top-level node is qualified by the module name.
         assert!(
             v.get("ex-cli:ex").is_some(),
-            "qualified member ex-cli:ex: {json:?}"
+            "membre qualifié ex-cli:ex : {json:?}"
         );
         assert_eq!(find_it(&v, "name"), Some(&serde_json::json!("R1")));
         assert_eq!(
             find_it(&v, "mtu"),
             Some(&serde_json::json!(1500)),
-            "uint16 as number"
+            "uint16 en nombre"
         );
     }
 
@@ -2181,17 +2206,17 @@ module ex-cli {
         let state = t.command("show ex top etat").await;
         assert!(
             state.contains("42"),
-            "config false data expected: {state:?}"
+            "données config false attendues : {state:?}"
         );
         assert!(
             b.core.calls_count("lire_etat") >= 1,
-            "the state data comes from the core"
+            "les données d'état viennent du cœur"
         );
         // The configuration does not contain any.
         let conf = t.command("show running-config ex top").await;
         assert!(
             !conf.contains("42"),
-            "the state is not configuration: {conf:?}"
+            "l'état n'est pas de la configuration : {conf:?}"
         );
         assert!(conf.contains("R1"));
     }
@@ -2221,8 +2246,8 @@ module ex-cli {
         let page = t.command("show running-config").await;
         let first_one = t.line("").await;
         drop(first_one);
-        assert!(page.contains("2001"), "start of output: {page:?}");
-        assert!(!page.contains("2120"), "the output must be paginated");
+        assert!(page.contains("2001"), "début de la sortie : {page:?}");
+        assert!(!page.contains("2120"), "la sortie doit être paginée");
         // The following pages arrive on the space key.
         let mut everything = page.clone();
         for _ in 0..60 {
@@ -2233,7 +2258,7 @@ module ex-cli {
         }
         assert!(
             everything.contains("2120"),
-            "the end must arrive page after page"
+            "la fin doit arriver page après page"
         );
         t.send(&[0x03]).await;
         // `| nomore` removes the pagination.
@@ -2241,7 +2266,7 @@ module ex-cli {
         let tout2 = t2.command("show running-config | nomore").await;
         assert!(
             tout2.contains("2001") && tout2.contains("2120"),
-            "nomore: all at once"
+            "nomore : tout d'un coup"
         );
         // Without a terminal (unknown height): no pagination.
         let without = TerminalParameters {
@@ -2253,7 +2278,7 @@ module ex-cli {
         let tout3 = t3.command("show running-config").await;
         assert!(
             tout3.contains("2001") && tout3.contains("2120"),
-            "no terminal: no pagination"
+            "sans terminal : pas de pagination"
         );
     }
 
@@ -2267,12 +2292,15 @@ module ex-cli {
         let complete = t.command("show full-configuration").await;
         let service = t.command("show configuration running").await;
         // The changes in progress: the new value, not the rest.
-        assert!(changes.contains("R2"), "changes: {changes:?}");
-        assert!(!changes.contains("1500"), "only the changes: {changes:?}");
+        assert!(changes.contains("R2"), "changements : {changes:?}");
+        assert!(
+            !changes.contains("1500"),
+            "seulement les changements : {changes:?}"
+        );
         // The complete configuration with the local changes.
         assert!(
             complete.contains("R2") && complete.contains("1500"),
-            "complete: {complete:?}"
+            "complète : {complete:?}"
         );
         assert!(!complete.contains("R1"));
         // The configuration without the changes.
@@ -2297,15 +2325,15 @@ module ex-cli {
         };
         let mut t = b.terminal_with("admin", params).await;
         let s = t.command("show cli").await.to_lowercase();
-        assert!(s.contains("132"), "screen width: {s:?}");
-        assert!(s.contains("43"), "screen length: {s:?}");
-        assert!(s.contains("histor"), "history: {s:?}");
+        assert!(s.contains("132"), "largeur d'écran : {s:?}");
+        assert!(s.contains("43"), "longueur d'écran : {s:?}");
+        assert!(s.contains("histor"), "historique : {s:?}");
         assert!(
             s.contains("idle")
                 || s.contains("inactiv")
                 || s.contains("timeout")
                 || s.contains("délai"),
-            "idle timeout: {s:?}"
+            "délai d'inactivité : {s:?}"
         );
         assert!(
             s.contains("pagin") || s.contains("more"),
@@ -2313,7 +2341,7 @@ module ex-cli {
         );
         assert!(
             s.contains("complet") || s.contains("space") || s.contains("espace"),
-            "completion at space: {s:?}"
+            "complétion à l'espace : {s:?}"
         );
     }
 
@@ -2329,45 +2357,45 @@ module ex-cli {
         t.send(&[0x01]).await;
         t.send(b"con").await;
         t.send(b"\r").await;
-        assert!(t.in_configuration(), "Ctrl-A then typing: configure");
+        assert!(t.in_configuration(), "Ctrl-A puis saisie : configure");
         t.line("exit").await;
         assert!(t.in_operational());
         // Ctrl-E: end of line.
         t.send(b"confi").await;
         t.send(&[0x01, 0x05]).await;
         t.send(b"gure\r").await;
-        assert!(t.in_configuration(), "Ctrl-A then Ctrl-E: end of line");
+        assert!(t.in_configuration(), "Ctrl-A puis Ctrl-E : fin de ligne");
         t.line("exit").await;
         // Backspace.
         t.send(b"configurex").await;
         t.send(&[0x7f]).await;
         t.send(b"\r").await;
-        assert!(t.in_configuration(), "rollback");
+        assert!(t.in_configuration(), "retour arrière");
         t.line("exit").await;
         // Left arrow then insertion in the middle.
         t.send(b"configre").await;
         t.send(b"\x1b[D\x1b[D").await;
         t.send(b"u").await;
         t.send(b"\r").await;
-        assert!(t.in_configuration(), "left arrow");
+        assert!(t.in_configuration(), "flèche gauche");
         t.line("exit").await;
         // Ctrl-W: deletes the previous word.
         t.send(b"configure bogus").await;
         t.send(&[0x17]).await;
         t.send(b"\r").await;
-        assert!(t.in_configuration(), "Ctrl-W clears the last word");
+        assert!(t.in_configuration(), "Ctrl-W efface le dernier mot");
         t.line("exit").await;
         // Ctrl-U: deletes the line.
         t.send(b"xyz").await;
         t.send(&[0x15]).await;
         t.line("configure").await;
-        assert!(t.in_configuration(), "Ctrl-U clears the line");
+        assert!(t.in_configuration(), "Ctrl-U efface la ligne");
         t.line("exit").await;
         // Up arrow: previous command (the operational history ends with `configure`).
         let callback = t.send(b"\x1b[A").await;
-        assert!(callback.contains("configure"), "up arrow: {callback:?}");
+        assert!(callback.contains("configure"), "flèche haut : {callback:?}");
         t.send(b"\r").await;
-        assert!(t.in_configuration(), "the recalled command is executed");
+        assert!(t.in_configuration(), "la commande rappelée est exécutée");
         t.line("exit").await;
         // Ctrl-P: same effect as the up arrow.
         let callback = t.send(&[0x10]).await;
@@ -2377,7 +2405,7 @@ module ex-cli {
         t.send(&[0x10]).await;
         t.send(&[0x0e]).await;
         t.send(b"\r").await;
-        assert!(t.in_operational(), "Ctrl-N returns to the empty line");
+        assert!(t.in_operational(), "Ctrl-N revient à la ligne vide");
         assert!(!t.closed);
     }
 
@@ -2390,25 +2418,28 @@ module ex-cli {
         let help = t.send(b"conf?").await;
         assert!(
             help.contains("configure"),
-            "help lists the possible commands: {help:?}"
+            "l'aide liste les commandes possibles : {help:?}"
         );
-        assert!(t.in_operational(), "help does not validate the line");
+        assert!(t.in_operational(), "l'aide ne valide pas la ligne");
         // The line is kept (without `?`): Enter executes it as a unique abbreviation.
         t.send(b"\r").await;
-        assert!(t.in_configuration(), "the `conf` line stayed in place");
+        assert!(t.in_configuration(), "la ligne `conf` est restée en place");
         t.line("exit").await;
         // Tab: completes a unique word.
         let c = t.send(b"conf\t").await;
-        assert!(c.contains("igure"), "Tab completes in `configure`: {c:?}");
+        assert!(c.contains("igure"), "Tab complète en `configure` : {c:?}");
         t.send(b"\r").await;
         assert!(t.in_configuration());
         // In configuration: Tab on a prefix of a YANG node completes, `?` lists the children.
         let c2 = t.send(b"ex to\t").await;
-        assert!(c2.contains('p'), "completion of `top`: {c2:?}");
+        assert!(c2.contains('p'), "complétion de `top` : {c2:?}");
         t.send(&[0x15]).await;
         let children = t.send(b"ex top ?").await;
         for word in ["name", "description", "item", "slot"] {
-            assert!(children.contains(word), "help lists {word}: {children:?}");
+            assert!(
+                children.contains(word),
+                "l'aide liste {word} : {children:?}"
+            );
         }
         t.send(&[0x15]).await;
         assert!(t.in_configuration());
@@ -2423,21 +2454,27 @@ module ex-cli {
         t.line("help").await;
         t.line("who").await;
         let everything = t.command("show history").await;
-        assert!(everything.contains("help"), "first command: {everything:?}");
-        assert!(everything.contains("who"), "second command: {everything:?}");
+        assert!(
+            everything.contains("help"),
+            "première commande : {everything:?}"
+        );
+        assert!(
+            everything.contains("who"),
+            "deuxième commande : {everything:?}"
+        );
         let line = everything.lines().find(|l| l.contains("help"));
         let Some(line) = line else {
-            panic!("expected `help` line: {everything:?}");
+            panic!("ligne de `help` attendue : {everything:?}");
         };
         assert!(
             line.chars().any(|c| c.is_ascii_digit()),
-            "the line carries a date: {line:?}"
+            "la ligne porte une date : {line:?}"
         );
         // An argument limits the number of lines.
         let item = t.command("show history 1").await;
         assert!(
             !item.contains("help"),
-            "show history 1 only returns the last one: {item:?}"
+            "show history 1 ne rend que la dernière : {item:?}"
         );
         assert!(!item.trim().is_empty());
     }
@@ -2452,20 +2489,26 @@ module ex-cli {
         t.line("validate").await;
         // In configuration: only the configuration history is readable.
         let high = t.send(b"\x1b[A").await;
-        assert!(high.contains("validate"), "configuration history: {high:?}");
+        assert!(
+            high.contains("validate"),
+            "historique de configuration : {high:?}"
+        );
         assert!(
             !high.contains("who"),
-            "the operational history is not readable here: {high:?}"
+            "l'historique opérationnel n'est pas lisible ici : {high:?}"
         );
         t.send(&[0x15]).await;
         t.line("exit").await;
         assert!(t.in_operational());
         // In operational mode: the last command is `configure`, not `validate`.
         let high = t.send(b"\x1b[A").await;
-        assert!(high.contains("configure"), "operational history: {high:?}");
+        assert!(
+            high.contains("configure"),
+            "historique opérationnel : {high:?}"
+        );
         assert!(
             !high.contains("validate"),
-            "the configuration history is not readable here"
+            "l'historique de configuration n'est pas lisible ici"
         );
         t.send(b"\x1b[A").await;
         let still = t.send(b"\x1b[A").await;
@@ -2476,7 +2519,7 @@ module ex-cli {
         let high = t.send(b"\x1b[A").await;
         assert!(
             high.contains("validate"),
-            "found at the following entries: {high:?}"
+            "retrouvé aux entrées suivantes : {high:?}"
         );
     }
 
@@ -2499,7 +2542,7 @@ module ex-cli {
             .find(|i| i.identity.name == "bob")
             .map(|i| i.id)
         else {
-            panic!("bob's session must be in the registry");
+            panic!("la session de bob doit être au registre");
         };
         let who = ssh_line(&mut c_a, "who").await.text;
         let l_alice: Vec<&str> = who
@@ -2507,11 +2550,11 @@ module ex-cli {
             .filter(|l| l.contains("alice") && l.contains('*'))
             .collect();
         let l_bob: Vec<&str> = who.lines().filter(|l| l.contains("bob")).collect();
-        assert!(!l_alice.is_empty(), "the current session holds *: {who:?}");
-        assert!(!l_bob.is_empty(), "bob is listed: {who:?}");
+        assert!(!l_alice.is_empty(), "la session courante porte * : {who:?}");
+        assert!(!l_bob.is_empty(), "bob est listé : {who:?}");
         assert!(
             l_bob.iter().all(|l| !l.contains('*')),
-            "only the current one carries *: {who:?}"
+            "seule la courante porte * : {who:?}"
         );
         // Bob holds a lock (as a NETCONF session would).
         let identity_b = Identity::new_value(
@@ -2529,16 +2572,13 @@ module ex-cli {
         );
         ssh_line(&mut c_a, &format!("logout session {id_b}")).await;
         let l = read_up_to(&mut c_b, TIMEOUT, |_| false).await;
-        assert!(l.closed, "the targeted session must be closed");
+        assert!(l.closed, "la session visée doit être fermée");
         let registry = s.bench.ctx.sessions.clone();
-        assert!(
-            wait(|| registry.count() == 1).await,
-            "bob leaves the registry"
-        );
+        assert!(wait(|| registry.count() == 1).await, "bob sort du registre");
         let core = s.bench.core.clone();
         assert!(
             wait(|| core.lock_of(Datastore::Candidate).is_none()).await,
-            "the lock of the closed session is released"
+            "le verrou de la session fermée est libéré"
         );
         assert!(core.g().terminated_items.contains(&id_b));
         s.server.stop().await;
@@ -2589,10 +2629,10 @@ module ex-cli {
             // exigence: BRIEF-TEST-7
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
-                Err(e) => panic!("executor unavailable: {e}"),
+                Err(e) => panic!("exécuteur indisponible : {e}"),
             };
             let closed = rt.block_on(burst_then_output(&bytes));
-            prop_assert!(closed, "a final `exit` line must close the session");
+            prop_assert!(closed, "une ligne `exit` finale doit fermer la session");
         }
     }
 
@@ -2611,7 +2651,7 @@ module ex-cli {
         }
         let output = t.send(pasted.as_bytes()).await;
         assert!(!t.closed);
-        assert!(t.in_configuration(), "the session stays in configuration");
+        assert!(t.in_configuration(), "la session reste en configuration");
         assert!(output.trim_end().ends_with(t.prompt().trim_end()));
         // All processed, in order: the last write of each leaf wins.
         let c = b.core.candidate();

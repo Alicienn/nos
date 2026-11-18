@@ -76,7 +76,7 @@ fn ctx() -> Arc<YangContext> {
             "module t-donnees",
         );
         let b = succeeded(b.add_module_text(T_AUG, FormatSource::Yang), "module t-aug");
-        Arc::new(succeeded(b.compile(), "test schema compilation"))
+        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))
 }
 
@@ -173,12 +173,12 @@ fn p03_errors_syntax() {
             }) => {
                 assert_eq!(t, text);
                 match position {
-                    Some(expected_value) => assert_eq!(p, expected_value, "position for {text:?}"),
-                    None => assert!(p <= text.len(), "position {p} outside the text {text:?}"),
+                    Some(expected_value) => assert_eq!(p, expected_value, "position pour {text:?}"),
+                    None => assert!(p <= text.len(), "position {p} hors du texte {text:?}"),
                 }
-                assert!(!reason.is_empty(), "empty reason for {text:?}");
+                assert!(!reason.is_empty(), "raison vide pour {text:?}");
             }
-            other => panic!("{text:?} should give CheminSyntaxe, got {other:?}"),
+            other => panic!("{text:?} devait donner CheminSyntaxe, obtenu {other:?}"),
         }
     }
 }
@@ -222,7 +222,7 @@ fn p05_resolve_unknown_node() {
     ] {
         match cur_path(text).resolve(&c) {
             Err(DataError::UnknownPath { path }) => assert_eq!(path, cur_path(text)),
-            other => panic!("{text} should give CheminInconnu, got {other:?}"),
+            other => panic!("{text} devait donner CheminInconnu, obtenu {other:?}"),
         }
     }
 }
@@ -246,19 +246,19 @@ fn p06_resolve_keys() {
             assert_eq!(path, cur_path("/t-donnees:racine/voisin[adresse='1']"));
             assert_eq!(keys, vec!["vrf".to_owned()]);
         }
-        other => panic!("missing vrf key expected, got {other:?}"),
+        other => panic!("clé vrf manquante attendue, obtenu {other:?}"),
     }
     match cur_path("/t-donnees:racine/voisin").resolve(&c) {
         Err(DataError::MissingKeys { path, keys }) => {
             assert_eq!(path, cur_path("/t-donnees:racine/voisin"));
             assert_eq!(keys, vec!["adresse".to_owned(), "vrf".to_owned()]);
         }
-        other => panic!("missing keys expected, got {other:?}"),
+        other => panic!("clés manquantes attendues, obtenu {other:?}"),
     }
     // Invalid key value for its type.
     match cur_path("/t-donnees:racine/regle[seq='x']").resolve(&c) {
         Err(DataError::InvalidValue { value, .. }) => assert_eq!(value, "x"),
-        other => panic!("ValeurInvalide expected, got {other:?}"),
+        other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
     }
 }
 
@@ -276,7 +276,7 @@ fn p07_predicate_forbidden() {
                 assert_eq!(path, cur_path(text));
                 assert!(!reason.is_empty());
             }
-            other => panic!("{text} should give PredicatInvalide, got {other:?}"),
+            other => panic!("{text} devait donner PredicatInvalide, obtenu {other:?}"),
         }
     }
 }

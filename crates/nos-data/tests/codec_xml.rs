@@ -148,10 +148,10 @@ mod tests {
         let mut a = empty();
         let r = root_child();
         txt(&mut a, &son(&r, "nom-hote"), "routeur1");
-        txt(&mut a, &son(&r, "note"), "network core");
+        txt(&mut a, &son(&r, "note"), "coeur de reseau");
         txt(&mut a, &son(&r, "actif"), "true");
         let g0 = ifc("ge0");
-        txt(&mut a, &son(&g0, "description"), "upstream link");
+        txt(&mut a, &son(&g0, "description"), "lien amont");
         txt(&mut a, &son(&g0, "mtu"), "9000");
         txt(&mut a, &son(&g0, "etat"), "inactive");
         txt(&mut a, &son(&g0, "genre"), "t-aug:rapide");
@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(
             encoder_xml(&lu, &compact()),
             text("complet-compact.xml"),
-            "the output order does not depend on the input order"
+            "l'ordre de sortie ne dépend pas de l'ordre d'entrée"
         );
         let indented_read = dec("complet-indente.xml").unwrap();
         assert_eq!(indented_read, tree_complete());
@@ -606,7 +606,7 @@ mod tests {
             DataError::InvalidValue { path, .. } => {
                 assert!(same_leaf(&path, &ifc("ge0").join(e(TD, "genre"))));
             }
-            other => panic!("unexpected variant: {other:?}"),
+            other => panic!("variante inattendue : {other:?}"),
         }
     }
 
@@ -783,7 +783,7 @@ mod tests {
                 assert!(same_leaf(&path, &son(&ifc("ge0"), "mtu")));
                 assert_eq!(value, "70000");
             }
-            other => panic!("unexpected variant: {other:?}"),
+            other => panic!("variante inattendue : {other:?}"),
         }
     }
 
@@ -845,7 +845,7 @@ mod tests {
             DataError::XmlMalformed { reason, .. } => {
                 assert!(!reason.is_empty());
             }
-            other => panic!("unexpected variant: {other:?}"),
+            other => panic!("variante inattendue : {other:?}"),
         }
     }
 
@@ -1017,7 +1017,7 @@ mod tests {
         let err = error(dec("err-vide-avec-texte.xml"), "invalid-value");
         match err {
             DataError::InvalidValue { path, .. } => assert!(same_leaf(&path, &c)),
-            other => panic!("unexpected variant: {other:?}"),
+            other => panic!("variante inattendue : {other:?}"),
         }
     }
 
@@ -1256,7 +1256,7 @@ mod tests {
             set(
                 &mut a,
                 &son(&c, "description"),
-                chain(&format!("interface number {i}")),
+                chain(&format!("interface numero {i}")),
             );
             set(
                 &mut a,

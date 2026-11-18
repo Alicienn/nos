@@ -108,12 +108,12 @@ pub async fn list_schemas<S: DeviceSession>(
 
 fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
     let text = std::str::from_utf8(xml).map_err(|e| ConnectionError::XmlInvalid {
-        reason: format!("Invalid UTF-8: {e}"),
+        reason: format!("UTF-8 invalide : {e}"),
     })?;
 
     if text.contains("<!DOCTYPE") {
         return Err(ConnectionError::XmlInvalid {
-            reason: "<!DOCTYPE declaration not allowed".to_owned(),
+            reason: "déclaration <!DOCTYPE interdite".to_owned(),
         });
     }
 
@@ -154,7 +154,7 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                 if in_schema {
                     let dec = quick_xml::escape::unescape(e.as_ref()).map_err(|err| {
                         ConnectionError::XmlInvalid {
-                            reason: format!("invalid XML entity: {err}"),
+                            reason: format!("entité XML invalide : {err}"),
                         }
                     })?;
                     ongoing_text.push_str(&dec);
@@ -165,7 +165,7 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                     let ref_str = format!("&{};", r.as_ref());
                     let s = quick_xml::escape::unescape(&ref_str).map_err(|err| {
                         ConnectionError::XmlInvalid {
-                            reason: format!("invalid XML entity: {err}"),
+                            reason: format!("entité XML invalide : {err}"),
                         }
                     })?;
                     ongoing_text.push_str(&s);
@@ -177,15 +177,15 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                 if name == "schema" {
                     in_schema = false;
                     let id = id_opt.take().ok_or_else(|| ConnectionError::XmlInvalid {
-                        reason: "element <identifier> missing in <schema>".to_owned(),
+                        reason: "élément <identifier> manquant dans <schema>".to_owned(),
                     })?;
                     let format = format_opt
                         .take()
                         .ok_or_else(|| ConnectionError::XmlInvalid {
-                            reason: "element <format> missing in <schema>".to_owned(),
+                            reason: "élément <format> manquant dans <schema>".to_owned(),
                         })?;
                     let space = ns_opt.take().ok_or_else(|| ConnectionError::XmlInvalid {
-                        reason: "element <namespace> missing in <schema>".to_owned(),
+                        reason: "élément <namespace> manquant dans <schema>".to_owned(),
                     })?;
 
                     list.push(RemoteSchema {
@@ -213,7 +213,7 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
             Ok(Event::Eof) => break,
             Err(e) => {
                 return Err(ConnectionError::XmlInvalid {
-                    reason: format!("XML error: {e}"),
+                    reason: format!("erreur XML : {e}"),
                 });
             }
             _ => {}
@@ -274,14 +274,14 @@ pub async fn read_library<S: DeviceSession>(session: &mut S) -> Result<ModuleSet
                             break;
                         }
                         Err(e) => {
-                            tracing::debug!("library decoding failure {attempt}: {e}");
+                            tracing::debug!("échec décodage bibliotheque {attempt}: {e}");
                         }
                     }
                 }
             }
             Err(e) => {
                 if let ConnectionError::Rpc { .. } = e.cause() {
-                    tracing::debug!("RPC error while reading {attempt}: {e}");
+                    tracing::debug!("erreur RPC lors de la lecture de {attempt}: {e}");
                 } else {
                     return Err(e);
                 }
@@ -357,7 +357,7 @@ impl CacheSchemas {
         for e in set.entries() {
             if already_seen.len() >= MODULE_CAP {
                 return Err(ConnectionError::DeniedOperation {
-                    reason: format!("module count limit ({MODULE_CAP}) exceeded"),
+                    reason: format!("plafond du nombre de modules ({MODULE_CAP}) dépassé"),
                 });
             }
             validate_name_and_revision(&e.name, e.revision.as_deref())?;
@@ -367,7 +367,7 @@ impl CacheSchemas {
             for (sm_nom, sm_rev) in &e.sub_modules {
                 if already_seen.len() >= MODULE_CAP {
                     return Err(ConnectionError::DeniedOperation {
-                        reason: format!("module count limit ({MODULE_CAP}) exceeded"),
+                        reason: format!("plafond du nombre de modules ({MODULE_CAP}) dépassé"),
                     });
                 }
                 validate_name_and_revision(sm_nom, sm_rev.as_deref())?;
@@ -422,7 +422,7 @@ impl CacheSchemas {
                 if analysis.name != name {
                     return Err(ConnectionError::Schema(YangError::InvalidLibrary {
                         reason: format!(
-                            "expected module name '{}', found '{}'",
+                            "nom de module attendu '{}', trouvé '{}'",
                             name, analysis.name
                         ),
                     }));
@@ -434,7 +434,7 @@ impl CacheSchemas {
                 if rev_different {
                     return Err(ConnectionError::Schema(YangError::InvalidLibrary {
                         reason: format!(
-                            "expected revision '{}', found '{}'",
+                            "révision attendue '{}', trouvée '{}'",
                             revision.as_deref().unwrap_or_default(),
                             analysis.revision.as_deref().unwrap_or_default()
                         ),
@@ -476,7 +476,7 @@ impl CacheSchemas {
                 if already_seen.insert((dependency_name.clone(), dependency_revision.clone())) {
                     if already_seen.len() > MODULE_CAP {
                         return Err(ConnectionError::DeniedOperation {
-                            reason: format!("module count limit ({MODULE_CAP}) exceeded"),
+                            reason: format!("plafond du nombre de modules ({MODULE_CAP}) dépassé"),
                         });
                     }
                     validate_name_and_revision(&dependency_name, dependency_revision.as_deref())?;
@@ -520,12 +520,12 @@ fn verify_outside_repository(path: &Path) -> Result<(), ConnectionError> {
 fn validate_name_and_revision(name: &str, revision: Option<&str>) -> Result<(), ConnectionError> {
     if !is_identifier(name) {
         return Err(ConnectionError::Schema(YangError::InvalidLibrary {
-            reason: format!("invalid module identifier: '{name}'"),
+            reason: format!("identifiant de module invalide : '{name}'"),
         }));
     }
     if let Some(r) = revision.filter(|r| !is_revision(r)) {
         return Err(ConnectionError::Schema(YangError::InvalidLibrary {
-            reason: format!("invalid revision (expected YYYY-MM-DD): '{r}'"),
+            reason: format!("révision invalide (attendu AAAA-MM-JJ) : '{r}'"),
         }));
     }
     Ok(())
@@ -704,14 +704,14 @@ fn read_source(
     let text = String::from_utf8(bytes).map_err(|e| YangError::Syntax {
         module: module_name.clone(),
         line: None,
-        message: format!("Invalid UTF-8 in {}: {e}", path.display()),
+        message: format!("UTF-8 invalide dans {} : {e}", path.display()),
     })?;
 
     if format == FormatSource::Yin && text.contains("<!DOCTYPE") {
         return Err(YangError::Syntax {
             module: module_name,
             line: None,
-            message: "<!DOCTYPE declaration not allowed in a YIN file".to_owned(),
+            message: "déclaration <!DOCTYPE interdite dans un fichier YIN".to_owned(),
         });
     }
 
@@ -786,7 +786,7 @@ mod tests {
     fn cached_file_name_without_revision() {
         let name = "ex-simple";
         let rev: Option<&str> = None;
-        validate_name_and_revision(name, rev).expect("valid name");
+        validate_name_and_revision(name, rev).expect("nom valide");
         let file_name = match rev {
             Some(r) => format!("{name}@{r}.yang"),
             None => format!("{name}.yang"),
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(file_name, "ex-simple.yang");
 
         let rev_with = Some("2024-01-01");
-        validate_name_and_revision(name, rev_with).expect("valid name and rev");
+        validate_name_and_revision(name, rev_with).expect("nom et rev valides");
         let file_name_with = match rev_with {
             Some(r) => format!("{name}@{r}.yang"),
             None => format!("{name}.yang"),
@@ -810,7 +810,7 @@ mod tests {
         let res = CacheSchemas::new(path_in_repository.clone());
         assert!(
             matches!(res, Err(ConnectionError::CacheInRepository { path }) if path == path_in_repository),
-            "a relative path pointing into the repository must be rejected"
+            "un chemin relatif pointant dans le dépôt doit être rejeté"
         );
     }
 
@@ -844,7 +844,7 @@ mod tests {
         let (txt, fmt) = cache
             .module_text("mod-b", Some("2024-02-01"))
             .unwrap()
-            .expect("finds yin");
+            .expect("trouve yin");
         assert_eq!(txt, mod_b_yin);
         assert_eq!(fmt, FormatSource::Yin);
 
@@ -854,7 +854,7 @@ mod tests {
         let (txt, fmt) = cache
             .module_text("mod-c", Some("2024-03-01"))
             .unwrap()
-            .expect("finds fallback");
+            .expect("trouve fallback");
         assert_eq!(txt, mod_c_content);
         assert_eq!(fmt, FormatSource::Yang);
         // Requests another revision on mod-c -> not found
@@ -871,7 +871,7 @@ mod tests {
         let (txt, _) = cache
             .module_text("mod-d", None)
             .unwrap()
-            .expect("more recent");
+            .expect("plus recente");
         assert_eq!(txt, mod_new);
 
         // 6. Without requested revision (None): YANG preference over YIN at equal revision
@@ -882,7 +882,7 @@ mod tests {
         let (txt, fmt) = cache
             .module_text("mod-e", None)
             .unwrap()
-            .expect("prefers yang");
+            .expect("prefere yang");
         assert_eq!(txt, mod_e_yang);
         assert_eq!(fmt, FormatSource::Yang);
 
@@ -1185,7 +1185,7 @@ mod tests {
 
         let set = read_library(&mut session)
             .await
-            .expect("modules-state fallback successful");
+            .expect("repli modules-state réussi");
         assert!(set.entries().iter().any(|e| e.name == "mod-fallback"));
     }
 
@@ -1208,7 +1208,7 @@ mod tests {
                 locations: Vec::new(),
             });
         }
-        let set = ModuleSet::from_entries(entries).expect("valid set");
+        let set = ModuleSet::from_entries(entries).expect("jeu valide");
 
         let mut session = MockSession {
             caps: Capabilities {
@@ -1222,7 +1222,7 @@ mod tests {
         let res = cache.fill(&mut session, &set).await;
         assert!(
             matches!(res, Err(ConnectionError::DeniedOperation { .. })),
-            "must reject exceeding the maximum number of modules"
+            "doit refuser le dépassement du nombre maximal de modules"
         );
     }
 
@@ -1242,7 +1242,7 @@ mod tests {
             sub_modules: Vec::new(),
             locations: Vec::new(),
         };
-        let set = ModuleSet::from_entries(vec![entry]).expect("valid set");
+        let set = ModuleSet::from_entries(vec![entry]).expect("jeu valide");
 
         let mut bulk_yang = "module grand-mod { yang-version 1.1; namespace \"urn:grand\"; prefix g; revision 2024-01-01; /* ".to_string();
         bulk_yang.push_str(&"x".repeat(BYTES_CAP + 1024));
@@ -1260,7 +1260,7 @@ mod tests {
         let res = cache.fill(&mut session, &set).await;
         assert!(
             matches!(res, Err(ConnectionError::MessageTooBig { limit }) if limit == BYTES_CAP),
-            "must reject exceeding the total module size"
+            "doit refuser le dépassement de taille totale de modules"
         );
     }
 }

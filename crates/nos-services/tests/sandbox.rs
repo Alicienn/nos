@@ -154,7 +154,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("expected result, got error {e:?}"),
+            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
         }
     }
 }
@@ -337,7 +337,7 @@ fn sandbox_synchronous_execution_without_network() {
         instance: IdInstance::from_path(&p("/t-svc:vpn-double[nom='d1']")),
         point: "vpn-p2".to_owned(),
     }]);
-    assert!(outcome.is_ok(), "expected execution: {outcome:?}");
+    assert!(outcome.is_ok(), "exécution attendue : {outcome:?}");
     let Ok(outcome) = outcome else { return };
 
     assert!(!outcome.plan.is_empty());
@@ -350,7 +350,7 @@ fn sandbox_synchronous_execution_without_network() {
         assert_eq!(
             value(config, "/t-equip:interface[nom='d1']/description"),
             text("double-d1"),
-            "device {eq}"
+            "équipement {eq}"
         );
     }
 }
@@ -413,7 +413,7 @@ fn sandbox_execution_speed() {
     assert!(!outcome.plan.is_empty());
     assert!(
         duration < Duration::from_secs(2),
-        "full cycle in {duration:?} (limit 2 s)"
+        "cycle complet en {duration:?} (limite 2 s)"
     );
 }
 
@@ -438,11 +438,11 @@ fn sandbox_disk_cleanup() {
         assert!(before_temp.is_empty() && before_cwd.is_empty());
         assert!(
             list_entries(&temporary).is_empty(),
-            "file created in the temporary directory"
+            "fichier créé dans le dossier temporaire"
         );
         assert!(
             list_entries(&current).is_empty(),
-            "file created in the current directory"
+            "fichier créé dans le dossier courant"
         );
         return;
     }
@@ -455,7 +455,7 @@ fn sandbox_disk_cleanup() {
         .unwrap_or(0);
     let reserve =
         std::env::temp_dir().join(format!("nos-bac-nettoyage-{}-{nanos}", std::process::id()));
-    assert!(std::fs::create_dir(&reserve).is_ok(), "reserved folder");
+    assert!(std::fs::create_dir(&reserve).is_ok(), "dossier réservé");
     let output = std::process::Command::new(std::env::current_exe().expected())
         .args(["sandbox_disk_cleanup", "--exact", "--nocapture"])
         .env(CHILD_VARIABLE, "1")
@@ -469,12 +469,12 @@ fn sandbox_disk_cleanup() {
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
         output.status.success() && text.contains("1 passed"),
-        "the child must run the scenario: {text} {}",
+        "l'enfant doit exécuter le scénario : {text} {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
         leftovers.is_empty(),
-        "nothing should remain on disk: {leftovers:?}"
+        "rien ne doit rester sur le disque : {leftovers:?}"
     );
 }
 
@@ -589,7 +589,7 @@ fn sandbox_unknown_device() {
     let denial = sandbox.execute(&[create_vpn("v9")]);
     assert!(
         matches!(&denial, Err(ServiceError::AbsentDeviceSchema { device }) if device == "r9"),
-        "SchemaEquipementAbsent(r9) expected, got {denial:?}"
+        "SchemaEquipementAbsent(r9) attendu, obtenu {denial:?}"
     );
     // Sandbox unchanged.
     assert_eq!(
@@ -642,9 +642,9 @@ fn sandbox_empty_profile_refused() {
     );
     assert!(
         matches!(&denial, Err(ServiceError::InvalidDevice { .. })),
-        "empty profile: {denial:?}"
+        "profil vide : {denial:?}"
     );
-    assert!(sandbox.config("r1").is_none(), "bin unchanged");
+    assert!(sandbox.config("r1").is_none(), "bac inchangé");
 
     // Empty identifier.
     let denial = sandbox.add_device(
@@ -655,7 +655,7 @@ fn sandbox_empty_profile_refused() {
     );
     assert!(
         matches!(&denial, Err(ServiceError::InvalidDevice { .. })),
-        "empty identifier: {denial:?}"
+        "identifiant vide : {denial:?}"
     );
 
     // First correct addition, then identifier already added: the original config remains.
@@ -671,7 +671,7 @@ fn sandbox_empty_profile_refused() {
     );
     assert!(
         matches!(&denial, Err(ServiceError::InvalidDevice { .. })),
-        "identifier already added: {denial:?}"
+        "identifiant déjà ajouté : {denial:?}"
     );
     assert_eq!(sandbox.config("r1"), Some(&origin));
 }
@@ -789,7 +789,7 @@ fn sandbox_invalid_data() {
     };
     assert!(
         named,
-        "Donnees(Validation) naming the faulty leaf expected, got {denial:?}"
+        "Donnees(Validation) qui nomme la feuille fautive attendu, obtenu {denial:?}"
     );
     // Nothing applied.
     assert_eq!(

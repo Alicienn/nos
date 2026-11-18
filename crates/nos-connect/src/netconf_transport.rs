@@ -20,7 +20,7 @@
 //! use nos_connect::netconf_transport::{
 //!     Authentication, SshTarget, TransportTimeouts, Secret, TransportNetconf, HostVerification,
 //! };
-//! # async fn example() -> Result<(), nos_connect::errors::ConnectionError> {
+//! # async fn exemple() -> Result<(), nos_connect::errors::ConnectionError> {
 //! let target = SshTarget::new_value(
 //!     "198.51.100.7",
 //!     "admin",
@@ -177,13 +177,15 @@ fn parse_header(bytes: &[u8]) -> Result<Option<Header>, ConnectionError> {
         return Ok(None);
     };
     if first != b'\n' {
-        return Err(invalid_frame("chunk header expected (leading LF missing)"));
+        return Err(invalid_frame(
+            "en-tête de morceau attendu (LF initial absent)",
+        ));
     }
-    let Some(&hash) = bytes.get(1) else {
+    let Some(&diese) = bytes.get(1) else {
         return Ok(None);
     };
-    if hash != b'#' {
-        return Err(invalid_frame("chunk header expected ('#' missing)"));
+    if diese != b'#' {
+        return Err(invalid_frame("en-tête de morceau attendu (« # » absent)"));
     }
     let Some(&start) = bytes.get(2) else {
         return Ok(None);
@@ -192,12 +194,12 @@ fn parse_header(bytes: &[u8]) -> Result<Option<Header>, ConnectionError> {
         return match bytes.get(3) {
             None => Ok(None),
             Some(b'\n') => Ok(Some(Header::End)),
-            Some(_) => Err(invalid_frame("malformed message end after '##'")),
+            Some(_) => Err(invalid_frame("fin de message mal formée après « ## »")),
         };
     }
     if !(b'1'..=b'9').contains(&start) {
         return Err(invalid_frame(
-            "invalid chunk size (digit 1 to 9 expected, neither leading zero nor zero size)",
+            "taille de morceau invalide (chiffre 1 à 9 attendu, ni zéro initial ni taille nulle)",
         ));
     }
     let mut size = u64::from(start - b'0');
@@ -215,12 +217,14 @@ fn parse_header(bytes: &[u8]) -> Result<Option<Header>, ConnectionError> {
                 size = size * 10 + u64::from(byte - b'0');
                 if size > CHUNK_MAX {
                     return Err(invalid_frame(
-                        "chunk size greater than 4294967295 (or more than 10 digits)",
+                        "taille de morceau supérieure à 4294967295 (ou de plus de 10 chiffres)",
                     ));
                 }
             }
             _ => {
-                return Err(invalid_frame("invalid character in chunk size"));
+                return Err(invalid_frame(
+                    "caractère invalide dans la taille d'un morceau",
+                ));
             }
         }
     }
@@ -288,7 +292,7 @@ impl FrameDecoder {
     /// Size limit of a message, in bytes.
     ///
     /// ```no_run
-    /// # fn example(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
+    /// # fn exemple(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
     /// d.limit()
     /// # }
     /// ```
@@ -356,7 +360,7 @@ impl FrameDecoder {
     /// Returns the next complete message already fed, if any (`Ok(None)` otherwise).
     ///
     /// ```no_run
-    /// # fn example(d: &mut nos_connect::netconf_transport::FrameDecoder)
+    /// # fn exemple(d: &mut nos_connect::netconf_transport::FrameDecoder)
     /// #     -> Result<(), nos_connect::errors::ConnectionError> {
     /// while let Some(message) = d.next()? {
     ///     println!("{} octets", message.len());
@@ -400,7 +404,7 @@ impl FrameDecoder {
             return;
         }
         if self.middle_of_message() {
-            self.fail(invalid_frame("mode change in the middle of a message"));
+            self.fail(invalid_frame("changement de mode au milieu d'un message"));
             return;
         }
         self.mode = mode;
@@ -413,7 +417,7 @@ impl FrameDecoder {
     /// Number of bytes received and not yet returned (incomplete message).
     ///
     /// ```no_run
-    /// # fn example(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
+    /// # fn exemple(d: &nos_connect::netconf_transport::FrameDecoder) -> usize {
     /// d.pending_bytes()
     /// # }
     /// ```
@@ -439,7 +443,7 @@ impl FrameDecoder {
             return Err(error.clone());
         }
         if self.middle_of_message_strict() {
-            Err(invalid_frame("stream ended in the middle of a message"))
+            Err(invalid_frame("flux terminé au milieu d'un message"))
         } else {
             Ok(())
         }
@@ -527,7 +531,7 @@ impl FrameDecoder {
                 return Err(ConnectionError::MessageTooBig { limit: self.limit });
             }
             if size == 0 {
-                return Err(invalid_frame("empty message"));
+                return Err(invalid_frame("message vide"));
             }
             let message = self.buffer[self.pos..end].to_vec();
             self.pos = end + END_OF_MESSAGE.len();
@@ -553,7 +557,7 @@ impl FrameDecoder {
                         None => return Ok(None),
                         Some(Header::End) => {
                             if first {
-                                return Err(invalid_frame("message end without any chunk"));
+                                return Err(invalid_frame("fin de message sans aucun morceau"));
                             }
                             self.pos += 4;
                             self.state = ChunksState::Header { first: true };
@@ -637,7 +641,7 @@ pub fn encode_frame(message: &[u8], mode: FrameMode) -> Vec<u8> {
 /// SSH authentication. The memory is **not wiped** on destruction (no `zeroize`
 /// in J1: open point). No `PartialEq` nor `Hash` (no secret comparison), no
 /// `serde`. In J1, secrets come from environment variables
-/// ([`Secret::from_env`], catalog §6.8).
+/// ([`Secret::from_env`], catalogue §6.8).
 ///
 /// ```
 /// use nos_connect::netconf_transport::Secret;
@@ -711,7 +715,7 @@ impl fmt::Display for Secret {
 /// Authentication method for the device. `Debug` shows no secret.
 ///
 /// In J1 only `Password` is implemented (WP118); `Key` is accepted by the type but returns
-/// `Ssh { message: "authentication by key non available" }` until a WP implements it.
+/// `Ssh { message: "authentication by clusteré non available" }` until a WP implements it.
 ///
 /// ```
 /// use nos_connect::netconf_transport::{Authentication, Secret};
@@ -845,7 +849,7 @@ impl SshTarget {
     /// IPv6 address).
     ///
     /// ```no_run
-    /// # fn example(c: &nos_connect::netconf_transport::SshTarget) -> String {
+    /// # fn exemple(c: &nos_connect::netconf_transport::SshTarget) -> String {
     /// c.address()
     /// # }
     /// ```
@@ -944,7 +948,7 @@ impl AsyncWrite for SshFlow {
 ///
 /// ```no_run
 /// use nos_connect::netconf_transport::{TransportTimeouts, TransportNetconf};
-/// # async fn example() -> Result<(), nos_connect::errors::ConnectionError> {
+/// # async fn exemple() -> Result<(), nos_connect::errors::ConnectionError> {
 /// let (client, _server) = tokio::io::duplex(65536);
 /// let mut transport = TransportNetconf::on_flow(client, TransportTimeouts::default());
 /// transport.send(b"<hello/>").await?;
@@ -1011,7 +1015,7 @@ where
     /// Name used in errors.
     ///
     /// ```no_run
-    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &nos_connect::netconf_transport::TransportNetconf<F>) -> &str {
     /// t.name()
     /// # }
@@ -1023,7 +1027,7 @@ where
     /// Current chunking mode.
     ///
     /// ```no_run
-    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> nos_connect::netconf_transport::FrameMode {
     /// t.mode()
@@ -1037,7 +1041,7 @@ where
     /// `ClientNetconf` sets it before each exchange; without it the value is `"transport"`.
     ///
     /// ```no_run
-    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &mut nos_connect::netconf_transport::TransportNetconf<F>) {
     /// t.current_operation("get-config");
     /// # }
@@ -1049,7 +1053,7 @@ where
     /// Timeouts set.
     ///
     /// ```no_run
-    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> nos_connect::netconf_transport::TransportTimeouts {
     /// t.timeouts()
@@ -1068,7 +1072,7 @@ where
     /// the current operation).
     ///
     /// ```no_run
-    /// # async fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &mut nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> Result<(), nos_connect::errors::ConnectionError> {
     /// t.send(b"<rpc message-id=\"1\"/>").await
@@ -1096,7 +1100,7 @@ where
     /// `ClosedSession` (see the type).
     ///
     /// ```no_run
-    /// # async fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &mut nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> Result<Vec<u8>, nos_connect::errors::ConnectionError> {
     /// t.receive().await
@@ -1116,7 +1120,7 @@ where
     /// Switches to chunked framing, in both directions, starting from the next message.
     ///
     /// ```no_run
-    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: &mut nos_connect::netconf_transport::TransportNetconf<F>) {
     /// t.pass_chunks();
     /// # }
@@ -1129,7 +1133,7 @@ where
     /// might still send.
     ///
     /// ```no_run
-    /// # async fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// # async fn exemple<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
     /// #     t: nos_connect::netconf_transport::TransportNetconf<F>)
     /// #     -> Result<(), nos_connect::errors::ConnectionError> {
     /// t.close().await
@@ -1154,12 +1158,12 @@ where
 
     async fn write_message(&mut self, message: &[u8]) -> Result<(), ConnectionError> {
         if message.is_empty() {
-            return Err(invalid_frame("empty message"));
+            return Err(invalid_frame("message vide"));
         }
         let mode = self.decoder.mode();
         if mode == FrameMode::EndOfMessage && contains_separator(message) {
             return Err(invalid_frame(
-                "the message contains the end-of-message sequence",
+                "le message contient la séquence de fin de message",
             ));
         }
         let frame = encode_frame(message, mode);
@@ -1179,7 +1183,7 @@ where
                 message: error.to_string(),
             }),
             Ok(Ok(())) => {
-                tracing::debug!(device = %self.name, bytes = frame.len(), "frame sent");
+                tracing::debug!(device = %self.name, bytes = frame.len(), "trame envoyée");
                 Ok(())
             }
         }
@@ -1190,7 +1194,7 @@ where
         let mut reading = vec![0u8; READ_SIZE];
         loop {
             if let Some(message) = self.decoder.next()? {
-                tracing::debug!(device = %self.name, bytes = message.len(), "message received");
+                tracing::debug!(device = %self.name, bytes = message.len(), "message reçu");
                 return Ok(message);
             }
             match tokio::time::timeout(duration, self.flow.read(&mut reading)).await {
@@ -1321,43 +1325,43 @@ fn read_known_hosts(
             continue;
         }
         let mut fields = line.split_whitespace();
-        let Some(mut hosts) = fields.next() else {
+        let Some(mut hotes) = fields.next() else {
             continue;
         };
         let mut revoked_entry = false;
-        if hosts.starts_with('@') {
-            match hosts {
+        if hotes.starts_with('@') {
+            match hotes {
                 "@revoked" => revoked_entry = true,
                 "@cert-authority" => {
                     return Err(ssh(format!(
-                        "known_hosts line {number_value}: @cert-authority entries are not supported"
+                        "known_hosts ligne {number_value} : les entrées @cert-authority ne sont pas prises en charge"
                     )));
                 }
                 other => {
                     return Err(ssh(format!(
-                        "known_hosts line {number_value}: unknown marker {other}"
+                        "known_hosts ligne {number_value} : marqueur {other} inconnu"
                     )));
                 }
             }
             let Some(next) = fields.next() else {
                 continue;
             };
-            hosts = next;
+            hotes = next;
         }
-        if hosts.starts_with('|') {
+        if hotes.starts_with('|') {
             return Err(ssh(format!(
-                "known_hosts line {number_value}: hashed host entries are not supported"
+                "known_hosts ligne {number_value} : les entrées d'hôte hachées ne sont pas prises en charge"
             )));
         }
         let (Some(type_cle), Some(base64)) = (fields.next(), fields.next()) else {
             continue;
         };
-        if !hosts.split(',').any(|m| m.eq_ignore_ascii_case(pattern)) {
+        if !hotes.split(',').any(|m| m.eq_ignore_ascii_case(pattern)) {
             continue;
         }
         let key = PublicKey::from_openssh(&format!("{type_cle} {base64}")).map_err(|e| {
             ssh(format!(
-                "known_hosts line {number_value}: unreadable key ({e})"
+                "known_hosts ligne {number_value} : clé illisible ({e})"
             ))
         })?;
         entries.push(KnownEntry {
@@ -1377,7 +1381,7 @@ async fn prepare_policy(target: &SshTarget, address: &str) -> Result<Policy, Con
             } else {
                 Err(ConnectionError::Ssh {
                     host: address.to_owned(),
-                    message: "malformed expected fingerprint (SHA256: and 43 base64 characters)"
+                    message: "empreinte attendue mal formée (SHA256: et 43 caractères base64)"
                         .to_owned(),
                 })
             }
@@ -1420,7 +1424,7 @@ impl russh::client::Handler for ClientManager {
             PublicKeyOrCertificate::PublicKey { key, .. } => self.policy.verify(&self.address, key),
             PublicKeyOrCertificate::Certificate(_) => Err(ConnectionError::Ssh {
                 host: self.address.clone(),
-                message: "host certificates are not supported".to_owned(),
+                message: "les certificats d'hôte ne sont pas pris en charge".to_owned(),
             }),
         };
         match verdict {
@@ -1457,7 +1461,7 @@ async fn establish(
             message: e.to_string(),
         })?;
     if let Err(error) = socket.set_nodelay(true) {
-        tracing::debug!(device = %address, %error, "TCP_NODELAY not applied");
+        tracing::debug!(device = %address, %error, "TCP_NODELAY non appliqué");
     }
     let denial: SharedDenial = Arc::new(Mutex::new(None));
     let manager = ClientManager {
@@ -1473,7 +1477,7 @@ async fn establish(
     if let Some(error) = note_denial(&denial) {
         return Err(error);
     }
-    tracing::debug!(device = %address, "host key verified");
+    tracing::debug!(device = %address, "clé d'hôte vérifiée");
     let authenticated = session
         .authenticate_password(target.user.clone(), password.expose().to_owned())
         .await
@@ -1495,19 +1499,19 @@ async fn establish(
             Some(russh::ChannelMsg::Failure) => {
                 return Err(ConnectionError::Ssh {
                     host: address.to_owned(),
-                    message: "the netconf subsystem was refused".to_owned(),
+                    message: "le sous-système netconf a été refusé".to_owned(),
                 });
             }
             Some(_) => {}
             None => {
                 return Err(ConnectionError::Ssh {
                     host: address.to_owned(),
-                    message: "channel closed before opening netconf subsystem".to_owned(),
+                    message: "canal fermé avant l'ouverture du sous-système netconf".to_owned(),
                 });
             }
         }
     }
-    tracing::debug!(device = %address, "netconf subsystem opened");
+    tracing::debug!(device = %address, "sous-système netconf ouvert");
     Ok(SshFlow {
         channel: channel.into_stream(),
         session: Some(session),
@@ -1524,7 +1528,7 @@ async fn open_ssh(
     let Authentication::Password(password) = &target.authentication else {
         return Err(ConnectionError::Ssh {
             host: address.to_owned(),
-            message: "key authentication not available".to_owned(),
+            message: "authentification par clé non disponible".to_owned(),
         });
     };
     let policy = prepare_policy(target, address).await?;
@@ -1564,7 +1568,7 @@ impl TransportNetconf<SshFlow> {
     ///
     /// ```no_run
     /// use nos_connect::netconf_transport::*;
-    /// # async fn example() -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # async fn exemple() -> Result<(), nos_connect::errors::ConnectionError> {
     /// let target = SshTarget::new_value(
     ///     "198.51.100.7",
     ///     "admin",
@@ -1629,7 +1633,7 @@ mod tests {
                     parse_header(with_zero.as_bytes()),
                     Err(ConnectionError::InvalidFrame { .. })
                 ),
-                "leading zero accepted for {digits} digits"
+                "zéro initial accepté pour {digits} chiffres"
             );
         }
     }
@@ -1652,7 +1656,7 @@ mod tests {
         // Any prefix of a valid header requests the rest without error.
         let valid = b"\n#1234\n";
         for cut in 0..valid.len() {
-            assert_eq!(parse_header(&valid[..cut]), Ok(None), "cut {cut}");
+            assert_eq!(parse_header(&valid[..cut]), Ok(None), "coupe {cut}");
         }
         assert!(parse_header(b"x").is_err());
         assert!(parse_header(b"\nx").is_err());
@@ -1669,7 +1673,7 @@ mod tests {
                 for slice in [&flow[..outage], &flow[outage..]] {
                     messages.extend(decoder.push(slice).unwrap_or_default());
                 }
-                assert_eq!(messages, vec![expected.clone()], "outage {outage}");
+                assert_eq!(messages, vec![expected.clone()], "coupure {outage}");
             }
         }
         assert_eq!(find_separator(b"ab]]>]]>", 0), Some(2));
@@ -1803,7 +1807,7 @@ mod tests {
     #[test]
     fn known_hosts_rules() {
         let Some(key) = test_key() else {
-            panic!("test key not built");
+            panic!("clé de test non construite");
         };
         let openssh = key.to_openssh().unwrap_or_default();
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
@@ -1837,17 +1841,17 @@ mod tests {
             matches!(authority, Err(ConnectionError::Ssh { ref message, .. })
             if message.contains("cert-authority"))
         );
-        let unknown = read_known_hosts(&format!("@other {pattern} {openssh}\n"), pattern, "h");
+        let unknown = read_known_hosts(&format!("@autre {pattern} {openssh}\n"), pattern, "h");
         assert!(matches!(unknown, Err(ConnectionError::Ssh { .. })));
 
         // Unreadable key on an entry that targets the target: error; elsewhere: ignored.
         let unreadable = read_known_hosts(&format!("{pattern} ssh-ed25519 !!!\n"), pattern, "h");
         assert!(matches!(unreadable, Err(ConnectionError::Ssh { .. })));
-        let elsewhere = read_known_hosts("[other]:830 ssh-ed25519 !!!\n", pattern, "h");
+        let elsewhere = read_known_hosts("[autre]:830 ssh-ed25519 !!!\n", pattern, "h");
         assert!(matches!(elsewhere, Ok(ref e) if e.is_empty()));
         // Host name case ignored.
         let letter_case = read_known_hosts(
-            &format!("[HOST.EXAMPLE]:830 {openssh}\n"),
+            &format!("[HOTE.EXEMPLE]:830 {openssh}\n"),
             "[hote.exemple]:830",
             "h",
         );
@@ -1858,7 +1862,7 @@ mod tests {
     #[test]
     fn policy_compares_fingerprints() {
         let Some(key) = test_key() else {
-            panic!("test key not built");
+            panic!("clé de test non construite");
         };
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         let other = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned();
@@ -1919,7 +1923,7 @@ mod tests {
         let malformed = TransportNetconf::connect_ssh(&target, short_timeouts()).await;
         assert!(matches!(
             malformed.err().as_ref().map(ConnectionError::cause),
-            Some(ConnectionError::Ssh { message, .. }) if message.contains("malformed")
+            Some(ConnectionError::Ssh { message, .. }) if message.contains("mal formée")
         ));
         target.verification = HostVerification::KnownFile("/nos-inexistant/known_hosts".into());
         let unreadable = TransportNetconf::connect_ssh(&target, short_timeouts()).await;
@@ -1938,7 +1942,7 @@ mod tests {
         let error = by_key.err();
         assert!(matches!(
             error.as_ref().map(ConnectionError::cause),
-            Some(ConnectionError::Ssh { message, .. }) if message.contains("key unavailable")
+            Some(ConnectionError::Ssh { message, .. }) if message.contains("clé non disponible")
         ));
         assert!(matches!(
             error,

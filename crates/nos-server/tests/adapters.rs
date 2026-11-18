@@ -733,7 +733,7 @@ async fn srv_no_adapters_section_changes_nothing() -> R {
     let router = add_router(&bench).await?;
     let check = bench.cmd(&["device", &router.id, "check-sync"]).await?;
     assert!(
-        check.succeeded() && check.all().contains("in phase"),
+        check.succeeded() && check.all().contains("en phase"),
         "NETCONF check-sync: {}",
         check.all()
     );
@@ -864,7 +864,7 @@ async fn srv_check_sync_an_adapter_device_uses_the_fingerprint() -> R {
     let did = bench.device_id(0)?;
     let never = bench.cmd(&["device", &id, "check-sync"]).await?;
     assert!(
-        never.all().contains("never synchronized"),
+        never.all().contains("jamais synchronisé"),
         "never synced: {}",
         never.all()
     );
@@ -872,7 +872,7 @@ async fn srv_check_sync_an_adapter_device_uses_the_fingerprint() -> R {
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     let in_phase = bench.cmd(&["device", &id, "check-sync"]).await?;
     assert!(
-        in_phase.succeeded() && in_phase.all().contains("in phase"),
+        in_phase.succeeded() && in_phase.all().contains("en phase"),
         "in phase: {}",
         in_phase.all()
     );
@@ -961,11 +961,11 @@ async fn srv_commit_dry_run_native_shows_the_adapter_plan() -> R {
     assert!(plan.succeeded(), "plan: {}", plan.all());
     let text = plan.all();
     assert!(
-        text.contains(&format!("device: {id}")),
+        text.contains(&format!("équipement : {id}")),
         "adapter section missing: {text}"
     );
     assert!(
-        text.contains(&format!("device: {}", router.id)),
+        text.contains(&format!("équipement : {}", router.id)),
         "router section missing: {text}"
     );
     assert!(

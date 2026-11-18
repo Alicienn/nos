@@ -99,12 +99,12 @@ module ex {
     fn schema_example() -> Arc<YangContext> {
         let builder = ContextBuilder::new()
             .add_module_text(MODEL_EXAMPLE, FormatSource::Yang)
-            .expect("the module ex is read");
-        Arc::new(builder.compile().expect("the module ex compiles"))
+            .expect("le module ex se lit");
+        Arc::new(builder.compile().expect("le module ex se compile"))
     }
 
     fn path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("valid test path")
+        DataPath::parse(text).expect("chemin de test valide")
     }
 
     /// Starting config of `running`: `name`, `floor` and five entries in an order that is not
@@ -254,7 +254,7 @@ module ex {
         }
 
         fn state(&self) -> MutexGuard<'_, FakeState> {
-            self.state.lock().expect("fake core lock")
+            self.state.lock().expect("verrou du faux cœur")
         }
 
         /// Text of the leaf of `running` (after any automatic rollback).
@@ -486,7 +486,7 @@ module ex {
             let Some(session) = identity.session else {
                 return Box::pin(std::future::ready(Err(protocol_error(
                     ErrorLabel::OperationFailed,
-                    "session required",
+                    "session exigée",
                     Vec::new(),
                 ))));
             };
@@ -496,7 +496,7 @@ module ex {
                 let info = vec![("session-id".to_owned(), v.session.to_string())];
                 return Box::pin(std::future::ready(Err(protocol_error(
                     ErrorLabel::LockDenied,
-                    "lock held by another session",
+                    "verrou tenu par une autre session",
                     info,
                 ))));
             }
@@ -524,7 +524,7 @@ module ex {
             } else {
                 Err(protocol_error(
                     ErrorLabel::OperationFailed,
-                    "lock not held by this session",
+                    "verrou non tenu par cette session",
                     Vec::new(),
                 ))
             };
@@ -541,7 +541,7 @@ module ex {
                 .as_ref()
                 .is_some_and(|c| c.session == Some(session) && c.persist.is_none());
             if to_cancel {
-                e.return_back("rollback: session terminated");
+                e.return_back("rollback : session terminée");
             }
             Box::pin(std::future::ready(Ok(())))
         }
@@ -574,7 +574,7 @@ module ex {
             } else {
                 Err(protocol_error(
                     ErrorLabel::OperationFailed,
-                    "no confirmed commit",
+                    "aucun commit confirmé",
                     Vec::new(),
                 ))
             };
@@ -595,7 +595,7 @@ module ex {
             } else {
                 Err(protocol_error(
                     ErrorLabel::OperationFailed,
-                    "no confirmed commit",
+                    "aucun commit confirmé",
                     Vec::new(),
                 ))
             };
@@ -634,7 +634,7 @@ module ex {
             } else {
                 Err(protocol_error(
                     ErrorLabel::InvalidValue,
-                    "unknown module",
+                    "module inconnu",
                     Vec::new(),
                 ))
             };
@@ -696,7 +696,7 @@ module ex {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "keys not handled by the bench".to_owned(),
+                reason: "clés non gérées par le banc".to_owned(),
             })
         }
 
@@ -707,7 +707,7 @@ module ex {
             _listener: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Authentication {
-                reason: "certificates not managed by the bench".to_owned(),
+                reason: "certificats non gérés par le banc".to_owned(),
             })
         }
     }
@@ -830,8 +830,8 @@ module ex {
         async fn connect(&self, name: &str) -> String {
             let password = self.password.get(name).cloned().unwrap_or_default();
             let (http, json) = self.login_http(name, &password).await;
-            assert!(json.get("result").is_some(), "login refused: {json}");
-            value_cookie(&http).expect("login without sessionid cookie")
+            assert!(json.get("result").is_some(), "login refusé : {json}");
+            value_cookie(&http).expect("login sans cookie sessionid")
         }
 
         async fn new_trans(&self, cookie: &str, params: Value) -> u64 {
@@ -870,14 +870,14 @@ module ex {
     fn ok(v: &Value) -> &Value {
         match v.get("result") {
             Some(r) => r,
-            None => panic!("expected result, received: {v}"),
+            None => panic!("résultat attendu, reçu : {v}"),
         }
     }
 
     fn error(v: &Value) -> &Value {
         match v.get("error") {
             Some(e) => e,
-            None => panic!("expected error, received: {v}"),
+            None => panic!("erreur attendue, reçu : {v}"),
         }
     }
 
@@ -889,7 +889,7 @@ module ex {
         let r = ok(v);
         match r["th"].as_u64().or_else(|| r.as_u64()) {
             Some(th) => th,
-            None => panic!("th expected, received: {v}"),
+            None => panic!("th attendu, reçu : {v}"),
         }
     }
 
@@ -978,7 +978,7 @@ module ex {
             );
             let response = b.send(&r).await;
             let json: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
-            assert_eq!(json["result"], json!({}), "path {path}: {json}");
+            assert_eq!(json["result"], json!({}), "chemin {path} : {json}");
         }
     }
 
@@ -992,9 +992,9 @@ module ex {
             {"jsonrpc": "2.0", "id": 6, "method": "get_system_setting", "params": {"operation": "user"}}
         ]);
         let (_, response) = b.post_json(Some(&c), Vec::new(), &batch).await;
-        let list = response.as_array().expect("a batch yields an array");
+        let list = response.as_array().expect("un lot donne un tableau");
         assert_eq!(list.len(), 2, "{response}");
-        let by_id = |id: u64| list.iter().find(|r| r["id"] == id).expect("response by id");
+        let by_id = |id: u64| list.iter().find(|r| r["id"] == id).expect("réponse par id");
         let r5 = by_id(5);
         let r6 = by_id(6);
         assert!(r5["result"].get("trans").is_some(), "{r5}");
@@ -1015,7 +1015,7 @@ module ex {
         );
         let response = b.send(&r).await;
         assert_eq!(response.status, 200);
-        let json: Value = serde_json::from_slice(&response.body).expect("JSON body");
+        let json: Value = serde_json::from_slice(&response.body).expect("corps JSON");
         assert_eq!(error(&json)["code"], -32700);
         assert_eq!(error_type(&json), "rpc.request.parse_error");
     }
@@ -1113,17 +1113,17 @@ module ex {
         let response = b.send(&r).await;
         assert!(
             response.status == 200 || response.status == 413,
-            "status {}",
+            "statut {}",
             response.status
         );
-        let json: Value = serde_json::from_slice(&response.body).expect("JSON body");
+        let json: Value = serde_json::from_slice(&response.body).expect("corps JSON");
         assert_eq!(error_type(&json), "rpc.request.too_big");
         // the pure reader also refuses beyond 16 MiB
         let huge = vec![b' '; 16 * 1024 * 1024 + 1];
         let read_items = parse_requests(&huge);
         match read_items {
             Err(e) => assert_eq!(e.type_, "rpc.request.too_big"),
-            Ok(_) => panic!("a body over 16 MiB must be refused"),
+            Ok(_) => panic!("un corps de plus de 16 Mio doit être refusé"),
         }
     }
 
@@ -1134,7 +1134,7 @@ module ex {
         for method in ["GET", "PUT", "DELETE"] {
             let r = b.request(method, "/jsonrpc", Vec::new(), Vec::new());
             let response = b.send(&r).await;
-            assert_eq!(response.status, 405, "method {method}");
+            assert_eq!(response.status, 405, "méthode {method}");
         }
     }
 
@@ -1161,7 +1161,7 @@ module ex {
         assert!(attributes.contains(&"secure".to_owned()), "{line}");
         assert!(attributes.contains(&"samesite=strict".to_owned()), "{line}");
         assert!(attributes.contains(&"path=/".to_owned()), "{line}");
-        assert!(!line.contains(&password), "the password never leaves");
+        assert!(!line.contains(&password), "le mot de passe ne sort jamais");
         assert_eq!(b.ctx.sessions.count(), 1);
     }
 
@@ -1229,7 +1229,7 @@ module ex {
         });
         assert!(
             erase,
-            "the response must ask to clear the cookie: {lines:?}"
+            "la réponse doit demander d'effacer le cookie : {lines:?}"
         );
         let after = b.rpc(&c, "get_trans", Value::Null).await;
         assert_eq!(error_type(&after), "session.invalid_sessionid");
@@ -1298,7 +1298,7 @@ module ex {
         for (i, j) in tokens.iter().enumerate() {
             assert!(
                 j.len() >= 32,
-                "at least 128 bits in hexadecimal: {} characters",
+                "au moins 128 bits en hexadécimal : {} caractères",
                 j.len()
             );
             assert!(
@@ -1308,7 +1308,7 @@ module ex {
             let mut distinct_items: Vec<char> = j.chars().collect();
             distinct_items.sort_unstable();
             distinct_items.dedup();
-            assert!(distinct_items.len() >= 8, "low-entropy token: {j}");
+            assert!(distinct_items.len() >= 8, "jeton peu aléatoire : {j}");
             for other in &tokens[i + 1..] {
                 assert_ne!(j, other);
             }
@@ -1329,7 +1329,7 @@ module ex {
         for _ in 0..20 {
             let v = b.rpc(&c, "get_trans", Value::Null).await;
             if v.get("result").is_some() {
-                assert!(!overload, "once overloaded, the session remains refused");
+                assert!(!overload, "une fois surchargée, la session reste refusée");
                 succeeded_items += 1;
             } else {
                 assert_eq!(error_type(&v), "session.overload", "{v}");
@@ -1337,10 +1337,10 @@ module ex {
                 overload = true;
             }
         }
-        assert!(overload, "the limit must be applied");
+        assert!(overload, "la limite doit être appliquée");
         assert!(
             (3..=5).contains(&succeeded_items),
-            "{succeeded_items} successful calls"
+            "{succeeded_items} appels réussis"
         );
     }
 
@@ -1363,11 +1363,14 @@ module ex {
         let th2 = th_of(&v2);
         assert_ne!(th, th2);
         let list = b.rpc(&c, "get_trans", Value::Null).await;
-        let trans = ok(&list)["trans"].as_array().expect("trans array").clone();
+        let trans = ok(&list)["trans"]
+            .as_array()
+            .expect("tableau trans")
+            .clone();
         let t1 = trans
             .iter()
             .find(|t| t["th"] == th)
-            .expect("first transaction");
+            .expect("première transaction");
         assert_eq!(t1["db"], "running");
         assert_eq!(t1["mode"], "read_write");
         assert_eq!(t1["conf_mode"], "private");
@@ -1375,7 +1378,7 @@ module ex {
         let t2 = trans
             .iter()
             .find(|t| t["th"] == th2)
-            .expect("second transaction");
+            .expect("seconde transaction");
         assert_eq!(t2["db"], "running");
         assert_eq!(t2["mode"], "read");
         assert_eq!(t2["conf_mode"], "private");
@@ -1401,7 +1404,7 @@ module ex {
         assert_eq!(error(&v)["code"], -32000, "{v}");
         assert_eq!(error_type(&v), "trans.confirmed_commit_in_progress");
         let list = b.rpc(&c, "get_trans", Value::Null).await;
-        assert_eq!(ok(&list)["trans"], json!([]), "no transaction created");
+        assert_eq!(ok(&list)["trans"], json!([]), "aucune transaction créée");
     }
 
     #[tokio::test]
@@ -1420,7 +1423,7 @@ module ex {
             .core
             .set_lock(&netconf, Datastore::Candidate)
             .await
-            .expect("NETCONF lock");
+            .expect("verrou NETCONF");
         let params = json!({"db": "running", "mode": "read_write", "conf_mode": "exclusive"});
         let v = b.rpc(&c, "new_trans", params.clone()).await;
         assert_eq!(error(&v)["code"], -32000, "{v}");
@@ -1468,21 +1471,24 @@ module ex {
             .new_trans(&c, json!({"mode": "read_write", "conf_mode": "private"}))
             .await;
         assert_ne!(p1, p2);
-        assert!(b.core.state().locks.is_empty(), "private locks nothing");
+        assert!(
+            b.core.state().locks.is_empty(),
+            "private ne verrouille rien"
+        );
         // shared: edits candidate without locking it
         let s = b
             .new_trans(&c, json!({"mode": "read_write", "conf_mode": "shared"}))
             .await;
         assert!(
             !b.core.state().locks.contains_key(&Datastore::Candidate),
-            "shared does not lock candidate"
+            "shared ne verrouille pas candidate"
         );
         // exclusive: locks candidate
         let x = b
             .new_trans(&c, json!({"mode": "read_write", "conf_mode": "exclusive"}))
             .await;
         let lock = b.core.state().locks.get(&Datastore::Candidate).cloned();
-        let lock = lock.expect("exclusive locks candidate");
+        let lock = lock.expect("exclusive verrouille candidate");
         assert_eq!(lock.user, "alice");
         let list = b.rpc(&c, "get_trans", Value::Null).await;
         let trans = ok(&list)["trans"].as_array().expect("trans").clone();
@@ -1527,7 +1533,7 @@ module ex {
         ok(&b.rpc(&c, "validate_commit", json!({"th": th})).await);
         ok(&b.rpc(&c, "commit", json!({"th": th})).await);
         let e = b.core.state();
-        let last = e.history_log.last().expect("a recorded commit");
+        let last = e.history_log.last().expect("un commit enregistré");
         assert!(
             last.message.contains("commentaire-unique-42"),
             "{}",
@@ -1562,14 +1568,14 @@ module ex {
         assert!(!trans.iter().any(|t| t["th"] == th));
         assert!(
             trans.iter().any(|t| t["th"] == guard),
-            "the other transaction remains"
+            "l'autre transaction reste"
         );
         let still = b.rpc(&c, "delete_trans", json!({"th": th})).await;
         assert_eq!(error_type(&still), "rpc.method.invalid_params", "{still}");
         let read = b
             .rpc(&c, "get_value", json!({"th": th, "path": "/ex:top/name"}))
             .await;
-        assert!(read.get("error").is_some(), "th deleted: {read}");
+        assert!(read.get("error").is_some(), "th supprimé : {read}");
     }
 
     #[tokio::test]
@@ -1621,7 +1627,11 @@ module ex {
         let v = b
             .rpc(&c, "get_value", json!({"th": th, "path": "/ex:top/floor"}))
             .await;
-        assert_eq!(ok(&v), &json!({"value": "10"}), "the values are strings");
+        assert_eq!(
+            ok(&v),
+            &json!({"value": "10"}),
+            "les valeurs sont des chaînes"
+        );
     }
 
     #[tokio::test]
@@ -1651,7 +1661,7 @@ module ex {
             .await;
         assert!(
             without_prefix.get("error").is_some(),
-            "the prefix is required: {without_prefix}"
+            "le préfixe est obligatoire : {without_prefix}"
         );
     }
 
@@ -1684,7 +1694,7 @@ module ex {
         assert_eq!(values[0]["value"], "10");
         assert!(
             values[1].is_object(),
-            "the absent leaf yields an object: {v}"
+            "la feuille absente donne un objet : {v}"
         );
         assert_eq!(values[2]["value"], "alpha");
     }
@@ -1750,13 +1760,13 @@ module ex {
                 json!({"th": th, "path": "/ex:top/item{a}/mtu"}),
             )
             .await;
-        assert_eq!(ok(&lu), &json!({"value": "1500"}), "dryrun changes nothing");
+        assert_eq!(ok(&lu), &json!({"value": "1500"}), "dryrun ne change rien");
         assert!(changes(&b.rpc(&c, "get_trans_changes", json!({"th": th})).await).is_empty());
         for invalid in [json!("99999"), json!("pas-un-nombre")] {
             let v = b
                 .rpc(&c, "set_value", json!({"th": th, "path": "/ex:top/item{a}/mtu", "value": invalid, "dryrun": true}))
                 .await;
-            assert!(v.get("error").is_some(), "invalid value: {v}");
+            assert!(v.get("error").is_some(), "valeur invalide : {v}");
         }
         assert!(changes(&b.rpc(&c, "get_trans_changes", json!({"th": th})).await).is_empty());
     }
@@ -1839,11 +1849,14 @@ module ex {
             .await;
         let text = ok(&v)["config"]
             .as_str()
-            .expect("config as string")
+            .expect("config en chaîne")
             .to_owned();
         assert!(text.contains("mtu"), "{text}");
         assert!(text.contains("1500"), "{text}");
-        assert!(!text.contains("9000"), "only the requested entry: {text}");
+        assert!(
+            !text.contains("9000"),
+            "seulement l'entrée demandée : {text}"
+        );
         assert!(!text.trim().is_empty());
     }
 
@@ -1873,12 +1886,12 @@ module ex {
         let name = list
             .iter()
             .find(|e| path_of(e).ends_with("/name"))
-            .expect("name change");
+            .expect("changement de name");
         assert_eq!(name["value"], "n2");
         let mtu = list
             .iter()
             .find(|e| path_of(e).ends_with("/mtu"))
-            .expect("mtu change");
+            .expect("changement de mtu");
         assert_eq!(mtu["value"], "1600");
         assert!(path_of(mtu).contains("item"), "{mtu}");
     }
@@ -1926,10 +1939,10 @@ module ex {
         let v = b.rpc(&c, "commit", json!({"th": th})).await;
         assert!(
             v.get("error").is_some(),
-            "commit without validate_commit: {v}"
+            "commit sans validate_commit : {v}"
         );
         let e = b.core.state();
-        assert!(e.applied_list.is_empty(), "nothing is applied");
+        assert!(e.applied_list.is_empty(), "rien n'est appliqué");
         assert_eq!(
             text_of(&e.running, "/ex:top/name").as_deref(),
             Some("alpha")
@@ -1946,7 +1959,7 @@ module ex {
         let outcome = ok(&v);
         assert!(
             outcome.get("transaction_id").is_some(),
-            "the result carries transaction_id: {v}"
+            "le résultat porte transaction_id : {v}"
         );
         {
             let e = b.core.state();
@@ -1955,8 +1968,8 @@ module ex {
                 Some("nouveau")
             );
             assert_eq!(e.applied_list.len(), 1);
-            assert_eq!(e.sends.len(), 1, "the simulated device receives the plan");
-            let last = e.history_log.last().expect("a commit in the history");
+            assert_eq!(e.sends.len(), 1, "l'équipement simulé reçoit le plan");
+            let last = e.history_log.last().expect("un commit dans l'historique");
             assert_eq!(last.author, "alice");
             assert!(
                 last.message.starts_with("jsonrpc commit"),
@@ -1969,7 +1982,7 @@ module ex {
         let still = b
             .rpc(&c, "get_value", json!({"th": th, "path": "/ex:top/name"}))
             .await;
-        assert!(still.get("error").is_some(), "th released: {still}");
+        assert!(still.get("error").is_some(), "th libéré : {still}");
         let list = b.rpc(&c, "get_trans", Value::Null).await;
         assert!(
             !ok(&list)["trans"]
@@ -2005,9 +2018,9 @@ module ex {
         let shows = ok(&v).to_string();
         {
             let e = b.core.state();
-            assert!(e.applied_list.is_empty(), "dry-run: nothing is applied");
-            assert!(e.sends.is_empty(), "dry-run: nothing is sent");
-            assert!(e.history_log.is_empty(), "dry-run: no commit");
+            assert!(e.applied_list.is_empty(), "dry-run : rien n'est appliqué");
+            assert!(e.sends.is_empty(), "dry-run : rien n'est envoyé");
+            assert!(e.history_log.is_empty(), "dry-run : aucun commit");
             assert_eq!(
                 text_of(&e.running, "/ex:top/name").as_deref(),
                 Some("alpha")
@@ -2016,16 +2029,16 @@ module ex {
         let fingerprints_shown = fingerprints_in(&shows);
         assert!(
             !fingerprints_shown.is_empty(),
-            "the result shows the plan: {shows}"
+            "le résultat montre le plan : {shows}"
         );
         // the same transaction, for real: the applied plan is the one that was shown
         let th2 = b.prepare(&c, "/ex:top/name", json!("simule")).await;
         ok(&b.rpc(&c, "commit", json!({"th": th2})).await);
         let e = b.core.state();
-        let applied = e.applied_list.last().expect("plan applied").to_string();
+        let applied = e.applied_list.last().expect("plan appliqué").to_string();
         assert!(
             fingerprints_shown.contains(&applied),
-            "plan shown {fingerprints_shown:?}, plan applied {applied}"
+            "plan montré {fingerprints_shown:?}, plan appliqué {applied}"
         );
     }
 
@@ -2039,8 +2052,8 @@ module ex {
         ok(&b.rpc(&c, "commit", json!({"th": th, "timeout": 2})).await);
         {
             let e = b.core.state();
-            let options = e.options_received.last().expect("commit options");
-            let confirmed = options.confirmed.as_ref().expect("confirmed commit");
+            let options = e.options_received.last().expect("options du commit");
+            let confirmed = options.confirmed.as_ref().expect("commit confirmé");
             assert_eq!(confirmed.timeout, Duration::from_secs(2));
             assert_eq!(
                 text_of(&e.running, "/ex:top/name").as_deref(),
@@ -2057,7 +2070,11 @@ module ex {
                 json!({"th": reading, "path": "/ex:top/name"}),
             )
             .await;
-        assert_eq!(ok(&lu), &json!({"value": "alpha"}), "automatic rollback");
+        assert_eq!(
+            ok(&lu),
+            &json!({"value": "alpha"}),
+            "retour arrière automatique"
+        );
         // with confirm_commit before the timeout: the config stays
         let th = b.prepare(&c, "/ex:top/name", json!("conf2")).await;
         ok(&b.rpc(&c, "commit", json!({"th": th, "timeout": 2})).await);
@@ -2087,7 +2104,7 @@ module ex {
         assert_eq!(
             b.core.running_text("/ex:top/name").as_deref(),
             Some("alpha"),
-            "immediate revert"
+            "retour immédiat"
         );
         assert!(b.core.state().confirmation.is_none());
         // nothing left to cancel
@@ -2113,9 +2130,9 @@ module ex {
         assert_eq!(
             text_of(&e.running, "/ex:top/name").as_deref(),
             Some("sans-reseau"),
-            "the server config changes"
+            "la config du serveur change"
         );
-        assert!(e.sends.is_empty(), "no send to the device");
+        assert!(e.sends.is_empty(), "aucun envoi à l'équipement");
         assert_eq!(e.applied_list.len(), 1);
     }
 
@@ -2154,7 +2171,7 @@ module ex {
                 .await;
             assert_eq!(error_type(&v), "rpc.method.invalid_params", "{flag} : {v}");
             let e = b.core.state();
-            assert!(e.applied_list.is_empty(), "{flag} : nothing is applied");
+            assert!(e.applied_list.is_empty(), "{flag} : rien n'est appliqué");
             assert_eq!(
                 text_of(&e.running, "/ex:top/name").as_deref(),
                 Some("alpha")
@@ -2179,11 +2196,11 @@ module ex {
             .await;
         let r = ok(&v);
         assert!(r["meta"].is_object(), "{v}");
-        let data = r["data"].as_array().expect("data is an array");
+        let data = r["data"].as_array().expect("data est un tableau");
         assert!(!data.is_empty(), "{v}");
         let text = r.to_string();
-        assert!(text.contains("mtu"), "the children of the node: {text}");
-        assert!(text.contains("id"), "the node key: {text}");
+        assert!(text.contains("mtu"), "les enfants du nœud : {text}");
+        assert!(text.contains("id"), "la clé du nœud : {text}");
         let v = b
             .rpc(
                 &c,
@@ -2195,7 +2212,7 @@ module ex {
         let v = b.rpc(&c, "get_schema", json!({"th": th})).await;
         assert!(
             v.get("error").is_some(),
-            "namespace or path is required: {v}"
+            "namespace ou path est exigé : {v}"
         );
     }
 
@@ -2212,7 +2229,7 @@ module ex {
                 json!({"th": th, "path": "/ex:top/item{a}/ping", "params": {"count": 3}}),
             )
             .await;
-        assert!(contains_result(&v, "pong"), "the action output: {v}");
+        assert!(contains_result(&v, "pong"), "la sortie de l'action : {v}");
         let e = b.core.state();
         assert_eq!(e.operations.len(), 1);
         let entry = &e.operations[0];
@@ -2267,12 +2284,12 @@ module ex {
             .await;
         let r = ok(&everything);
         for key in ["user", "models", "version", "capabilities"] {
-            assert!(r.get(key).is_some(), "key {key} of `all`: {everything}");
+            assert!(r.get(key).is_some(), "clé {key} de `all` : {everything}");
         }
         let default_value = b.rpc(&c, "get_system_setting", json!({})).await;
         assert!(
             ok(&default_value).get("capabilities").is_some(),
-            "`all` by default: {default_value}"
+            "`all` par défaut : {default_value}"
         );
         let unknown = b
             .rpc(
@@ -2305,7 +2322,7 @@ module ex {
         let r = ok(v);
         match r["qh"].as_u64().or_else(|| r.as_u64()) {
             Some(q) => q,
-            None => panic!("qh expected: {v}"),
+            None => panic!("qh attendu : {v}"),
         }
     }
 
@@ -2342,7 +2359,7 @@ module ex {
         let v = b.rpc(&c, "query", json!({"th": th})).await;
         assert!(
             v.get("error").is_some(),
-            "xpath_expr or path is required: {v}"
+            "xpath_expr ou path est exigé : {v}"
         );
     }
 
@@ -2368,7 +2385,7 @@ module ex {
         let end = b.rpc(&c, "run_query", json!({"qh": qh})).await;
         assert!(
             chains_of_results(ok(&end)).is_empty(),
-            "end of results: {end}"
+            "fin des résultats : {end}"
         );
         // reset_query: the read starts again from the beginning
         let v = b.rpc(&c, "reset_query", json!({"qh": qh})).await;
@@ -2379,7 +2396,7 @@ module ex {
         let v = b.rpc(&c, "stop_query", json!({"qh": qh})).await;
         assert!(v.get("result").is_some(), "{v}");
         let v = b.rpc(&c, "run_query", json!({"qh": qh})).await;
-        assert!(v.get("error").is_some(), "request closed: {v}");
+        assert!(v.get("error").is_some(), "requête fermée : {v}");
     }
 
     #[tokio::test]
@@ -2398,7 +2415,7 @@ module ex {
         let v = b.rpc(&c, "run_query", json!({"qh": qh})).await;
         assert!(
             v.get("error").is_some(),
-            "the request vanished with its transaction: {v}"
+            "la requête a disparu avec sa transaction : {v}"
         );
     }
 
@@ -2458,7 +2475,7 @@ module ex {
             .into_owned();
         assert!(
             log.contains(trace_a),
-            "the header trace-id is reused: {log}"
+            "le trace-id de l'en-tête est repris : {log}"
         );
         // a traceparent in addition to the trace-id inherited from validate_commit: the request fails
         let th2 = b.trans_write(&c).await;
@@ -2475,7 +2492,7 @@ module ex {
             .await;
         assert!(
             v.get("error").is_some(),
-            "inherited trace-id and traceparent together: {v}"
+            "trace-id hérité et traceparent ensemble : {v}"
         );
     }
 
@@ -2586,11 +2603,11 @@ module ex {
                 let response = b.send(&r).await;
                 (response.status, response.body)
             });
-            prop_assert!(status < 500, "status {}", status);
+            prop_assert!(status < 500, "statut {}", status);
             let json: Result<Value, _> = serde_json::from_slice(&rendered);
-            prop_assert!(json.is_ok(), "the response is not JSON");
+            prop_assert!(json.is_ok(), "la réponse n'est pas du JSON");
             let json = json.unwrap_or(Value::Null);
-            prop_assert!(response_well_formed(&json), "malformed response: {}", json);
+            prop_assert!(response_well_formed(&json), "réponse mal formée : {}", json);
         }
     }
 
@@ -2616,14 +2633,14 @@ module ex {
             body.into_bytes(),
         );
         let response = b.send(&r).await;
-        assert!(response.status < 500, "status {}", response.status);
+        assert!(response.status < 500, "statut {}", response.status);
         assert!(
             response.body.len() < 64 * 1024,
-            "the response stays bounded: {} bytes",
+            "la réponse reste bornée : {} octets",
             response.body.len()
         );
-        let json: Value = serde_json::from_slice(&response.body).expect("JSON response");
-        assert!(json.is_object(), "a refusal, not 100,000 responses");
+        let json: Value = serde_json::from_slice(&response.body).expect("réponse JSON");
+        assert!(json.is_object(), "un refus, pas 100 000 réponses");
         let type_ = error_type(&json);
         assert!(
             type_ == "rpc.request.too_big" || type_ == "rpc.request.invalid",

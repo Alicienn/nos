@@ -36,7 +36,7 @@ fn root_repository() -> PathBuf {
 fn profile_of(name: &str) -> DeviceProfile {
     match DeviceProfile::do_load(&fixtures().join(name)) {
         Ok(p) => p,
-        Err(e) => panic!("loading {name}: {e}"),
+        Err(e) => panic!("chargement de {name} : {e}"),
     }
 }
 
@@ -45,7 +45,7 @@ fn error_of<T: std::fmt::Debug>(
     context: &str,
 ) -> ConnectionError {
     match outcome {
-        Ok(v) => panic!("{context}: unexpected success ({v:?})"),
+        Ok(v) => panic!("{context} : succès inattendu ({v:?})"),
         Err(e) => e,
     }
 }
@@ -53,7 +53,7 @@ fn error_of<T: std::fmt::Debug>(
 fn capabilities_of(name: &str) -> Capabilities {
     let bytes = match fs::read(fixtures().join(name)) {
         Ok(o) => o,
-        Err(e) => panic!("unreadable fixture {name}: {e}"),
+        Err(e) => panic!("fixture illisible {name} : {e}"),
     };
     match Capabilities::from_hello_xml(&bytes) {
         Ok(c) => c,
@@ -65,7 +65,7 @@ fn registry_of(names: &[&str]) -> ProfileRegistry {
     let mut registry = ProfileRegistry::new();
     for name in names {
         if let Err(e) = registry.add(profile_of(name)) {
-            panic!("addition of {name} to registry: {e}");
+            panic!("ajout de {name} au registre : {e}");
         }
     }
     registry
@@ -186,11 +186,14 @@ fn profile_omitted_values_take_contract_default() {
 #[test]
 fn profile_missing_mandatory_field() {
     let path = fixtures().join("manque_cible.yaml");
-    let e = error_of(DeviceProfile::do_load(&path), "profile without target");
+    let e = error_of(DeviceProfile::do_load(&path), "profil sans cible");
     assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e:?}");
     let text = e.to_string();
-    assert!(text.contains("datastore_cible"), "unnamed field: {text}");
-    assert!(text.contains("manque_cible.yaml"), "unnamed file: {text}");
+    assert!(text.contains("datastore_cible"), "champ non nommé : {text}");
+    assert!(
+        text.contains("manque_cible.yaml"),
+        "fichier non nommé : {text}"
+    );
 }
 
 // exigence: BRIEF-PROD-3
@@ -201,21 +204,21 @@ fn profile_mandatory_model() {
         target_datastore: running\nread_filters:\n  - '<x xmlns=\"urn:x\"/>'\n";
     let e = error_of(
         DeviceProfile::from_yaml(without_model),
-        "profile without model",
+        "profil sans modele",
     );
     assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e:?}");
-    assert!(e.to_string().contains("modele"), "unnamed field: {e}");
+    assert!(e.to_string().contains("modele"), "champ non nommé : {e}");
 }
 
 // exigence: BRIEF-PROD-3
 #[test]
 fn profile_unknown_field_rejected() {
     let path = fixtures().join("champ_inconnu.yaml");
-    let e = error_of(DeviceProfile::do_load(&path), "profile with unknown field");
+    let e = error_of(DeviceProfile::do_load(&path), "profil à champ inconnu");
     assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e:?}");
     assert!(
         e.to_string().contains("couleur_preferee"),
-        "unnamed field: {e}"
+        "champ non nommé : {e}"
     );
 }
 
@@ -223,26 +226,32 @@ fn profile_unknown_field_rejected() {
 #[test]
 fn profile_invalid_value() {
     let path = fixtures().join("valeur_invalide.yaml");
-    let e = error_of(DeviceProfile::do_load(&path), "desktop target");
+    let e = error_of(DeviceProfile::do_load(&path), "cible bureau");
     assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e:?}");
     let text = e.to_string();
-    assert!(text.contains("bureau"), "received value missing: {text}");
-    assert!(text.contains("running"), "allowed values missing: {text}");
-    assert!(text.contains("candidate"), "allowed values missing: {text}");
+    assert!(text.contains("bureau"), "valeur reçue absente : {text}");
+    assert!(
+        text.contains("running"),
+        "valeurs permises absentes : {text}"
+    );
+    assert!(
+        text.contains("candidate"),
+        "valeurs permises absentes : {text}"
+    );
 }
 
 // exigence: BRIEF-PROD-5
 #[test]
 fn profile_unknown_support_level() {
     let path = fixtures().join("niveau_inconnu.yaml");
-    let e = error_of(DeviceProfile::do_load(&path), "unknown level");
+    let e = error_of(DeviceProfile::do_load(&path), "niveau inconnu");
     assert!(matches!(e, ConnectionError::InvalidProfile { .. }), "{e:?}");
     let text = e.to_string();
-    assert!(text.contains("or-massif"), "received value missing: {text}");
+    assert!(text.contains("or-massif"), "valeur reçue absente : {text}");
     for permitted in ["certifie", "simulateur", "communautaire"] {
         assert!(
             text.contains(permitted),
-            "permitted level {permitted} missing: {text}"
+            "niveau permis {permitted} absent : {text}"
         );
     }
 }
@@ -271,7 +280,7 @@ fn profile_recognition_by_hello() {
     let capabilities = capabilities_of("hello_exemple.xml");
     let chosen = match registry.recognize(&capabilities) {
         Ok(p) => p,
-        Err(e) => panic!("recognition: {e}"),
+        Err(e) => panic!("reconnaissance : {e}"),
     };
     assert_eq!(chosen.name, "exemple");
     assert!(chosen.recognizes(&capabilities));
@@ -293,13 +302,13 @@ fn profile_no_profile_recognized() {
     let capabilities = capabilities_of("hello_inconnu.xml");
     let e = error_of(
         registry.recognize(&capabilities).map(|p| p.name.clone()),
-        "unknown hello",
+        "hello inconnu",
     );
     match e {
         ConnectionError::NoProfileRecognized { tried } => {
             assert_eq!(tried, vec!["exemple".to_owned(), "exemple-bis".to_owned()]);
         }
-        other => panic!("unexpected variant: {other:?}"),
+        other => panic!("variante inattendue : {other:?}"),
     }
 }
 
@@ -310,7 +319,7 @@ fn profile_two_profiles_recognized() {
     let capabilities = capabilities_of("hello_exemple.xml");
     let e = error_of(
         registry.recognize(&capabilities).map(|p| p.name.clone()),
-        "two profiles",
+        "deux profils",
     );
     match e {
         ConnectionError::AmbiguousProfiles { candidates } => {
@@ -319,7 +328,7 @@ fn profile_two_profiles_recognized() {
                 vec!["exemple".to_owned(), "exemple-bis".to_owned()]
             );
         }
-        other => panic!("unexpected variant: {other:?}"),
+        other => panic!("variante inattendue : {other:?}"),
     }
 }
 
@@ -343,7 +352,7 @@ fn profile_write_settings() {
     let capabilities = capabilities_of("hello_exemple.xml");
     let r = match p.effective_settings(&capabilities) {
         Ok(r) => r,
-        Err(e) => panic!("settings: {e}"),
+        Err(e) => panic!("réglages : {e}"),
     };
     assert_eq!(r.target, IdDatastore::Candidate);
     assert!(r.acquire_lock);
@@ -360,7 +369,7 @@ fn profile_validate_absent_from_hello() {
     let capabilities = capabilities_of("hello_sans_validate.xml");
     let r = match p.effective_settings(&capabilities) {
         Ok(r) => r,
-        Err(e) => panic!("settings: {e}"),
+        Err(e) => panic!("réglages : {e}"),
     };
     assert!(!r.validate);
     assert_eq!(r.target, IdDatastore::Candidate);
@@ -371,13 +380,13 @@ fn profile_validate_absent_from_hello() {
 fn profile_target_absent_from_hello() {
     let p = profile_of("valide.yaml");
     let capabilities = capabilities_of("hello_sans_candidate.xml");
-    let e = error_of(p.effective_settings(&capabilities), "candidate missing");
+    let e = error_of(p.effective_settings(&capabilities), "candidate absente");
     match e {
         ConnectionError::IncompatibleProfile { profile, reason } => {
             assert_eq!(profile, "exemple");
             assert!(!reason.is_empty());
         }
-        other => panic!("unexpected variant: {other:?}"),
+        other => panic!("variante inattendue : {other:?}"),
     }
 }
 
@@ -386,7 +395,10 @@ fn profile_target_absent_from_hello() {
 fn profile_target_running_without_writable_running() {
     let p = profile_of("cible_running.yaml");
     let capabilities = capabilities_of("hello_exemple.xml");
-    let e = error_of(p.effective_settings(&capabilities), "running not writable");
+    let e = error_of(
+        p.effective_settings(&capabilities),
+        "running non inscriptible",
+    );
     assert!(
         matches!(e, ConnectionError::IncompatibleProfile { .. }),
         "{e:?}"
@@ -404,12 +416,12 @@ fn profile_hello_default_values() {
     assert_eq!(p.defaults_mode, None);
     let r = match p.effective_settings(&capabilities_of("hello_exemple.xml")) {
         Ok(r) => r,
-        Err(e) => panic!("settings: {e}"),
+        Err(e) => panic!("réglages : {e}"),
     };
     assert_eq!(r.defaults_mode, DefaultMode::Reduce);
     let r2 = match p.effective_settings(&capabilities_of("hello_defauts_explicite.xml")) {
         Ok(r) => r,
-        Err(e) => panic!("settings: {e}"),
+        Err(e) => panic!("réglages : {e}"),
     };
     assert_eq!(r2.defaults_mode, DefaultMode::Explicit);
 }
@@ -420,7 +432,7 @@ fn profile_default_values_without_declaration() {
     let p = profile_of("valide.yaml");
     let r = match p.effective_settings(&capabilities_of("hello_sans_defauts.xml")) {
         Ok(r) => r,
-        Err(e) => panic!("settings: {e}"),
+        Err(e) => panic!("réglages : {e}"),
     };
     assert_eq!(r.defaults_mode, DefaultMode::Explicit);
 }
@@ -432,7 +444,7 @@ fn profile_forced_default_values() {
     assert_eq!(p.defaults_mode, Some(DefaultMode::ReportAll));
     let r = match p.effective_settings(&capabilities_of("hello_defauts_explicite.xml")) {
         Ok(r) => r,
-        Err(e) => panic!("settings: {e}"),
+        Err(e) => panic!("réglages : {e}"),
     };
     assert_eq!(r.defaults_mode, DefaultMode::ReportAll);
 }
@@ -442,12 +454,12 @@ fn profile_forced_default_values() {
 fn profile_malformed_capacity_defaults_rejected() {
     let bytes = match fs::read(fixtures().join("hello_defauts_mal_forme.xml")) {
         Ok(o) => o,
-        Err(e) => panic!("unreadable fixture: {e}"),
+        Err(e) => panic!("fixture illisible : {e}"),
     };
     let outcome = Capabilities::from_hello_xml(&bytes);
     assert!(
         outcome.is_err(),
-        "malformed with-defaults capability accepted: {outcome:?}"
+        "capacité with-defaults mal formée acceptée : {outcome:?}"
     );
 }
 
@@ -461,7 +473,7 @@ fn profile_sros_repository_valid() {
     let folder = root_repository().join("profils/nokia-sros");
     let p = match DeviceProfile::do_load(&folder) {
         Ok(p) => p,
-        Err(e) => panic!("repository profile: {e}"),
+        Err(e) => panic!("profil du dépôt : {e}"),
     };
     let capabilities = capabilities_of("hello_sros_reduit.xml");
     assert!(p.recognizes(&capabilities));
@@ -475,14 +487,14 @@ fn profile_sros_repository_valid() {
     );
     assert_eq!(p.target_datastore, IdDatastore::Candidate);
     assert_eq!(p.support_level, SupportLevel::Simulator);
-    assert_eq!(p.support_level.label(), "tested on simulator");
+    assert_eq!(p.support_level.label(), "testé sur simulateur");
     let registry = match ProfileRegistry::from_directory(&root_repository().join("profils")) {
         Ok(r) => r,
-        Err(e) => panic!("repository registry: {e}"),
+        Err(e) => panic!("registre du dépôt : {e}"),
     };
     let recognized = match registry.recognize(&capabilities) {
         Ok(p) => p.name.clone(),
-        Err(e) => panic!("SR OS recognition: {e}"),
+        Err(e) => panic!("reconnaissance du SR OS : {e}"),
     };
     assert_eq!(recognized, "nokia-sros");
 }
@@ -493,7 +505,7 @@ fn profile_sros_repository_without_vendor_model() {
     let profiles = root_repository().join("profils");
     assert!(
         profiles.join("nokia-sros/profil.yaml").is_file(),
-        "repository profile missing"
+        "profil du dépôt absent"
     );
     let files: Vec<PathBuf> = files_under(&profiles)
         .into_iter()
@@ -503,14 +515,14 @@ fn profile_sros_repository_without_vendor_model() {
         .iter()
         .filter(|f| f.extension().is_some_and(|e| e == "yang" || e == "yin"))
         .collect();
-    assert!(yang.is_empty(), "YANG model in the repository: {yang:?}");
+    assert!(yang.is_empty(), "modèle YANG dans le dépôt : {yang:?}");
     let with_module: Vec<&PathBuf> = files
         .iter()
         .filter(|f| fs::read_to_string(f).is_ok_and(|t| t.contains("module nokia-")))
         .collect();
     assert!(
         with_module.is_empty(),
-        "Nokia module text in: {with_module:?}"
+        "texte de module Nokia dans : {with_module:?}"
     );
 }
 
@@ -525,7 +537,7 @@ fn profile_no_secret() {
     let profiles = root_repository().join("profils");
     assert!(
         profiles.join("nokia-sros/profil.yaml").is_file(),
-        "repository profile missing"
+        "profil du dépôt absent"
     );
     let mut faulty = Vec::new();
     for file in files_under(&profiles)
@@ -539,5 +551,8 @@ fn profile_no_secret() {
             }
         }
     }
-    assert!(faulty.is_empty(), "literal secret in a profile: {faulty:?}");
+    assert!(
+        faulty.is_empty(),
+        "secret littéral dans un profil : {faulty:?}"
+    );
 }

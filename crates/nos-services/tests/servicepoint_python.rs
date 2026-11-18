@@ -143,7 +143,7 @@ fn present<T>(value: Option<T>, context: &str) -> T {
 fn expect_failure<T: Debug>(outcome: Result<T, ServiceError>) -> ServiceError {
     match outcome {
         Err(e) => e,
-        Ok(v) => panic!("a failure was expected, received {v:?}"),
+        Ok(v) => panic!("un échec était attendu, reçu {v:?}"),
     }
 }
 
@@ -170,7 +170,7 @@ async fn wait_on(condition: impl Fn() -> bool) {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!("condition never reached");
+    panic!("condition jamais atteinte");
 }
 
 fn compile(modules: &[&str]) -> Arc<YangContext> {
@@ -226,7 +226,7 @@ fn with(mut base: Values, writes: &[(&str, &str, &str)]) -> Values {
     for (device, leaf, value) in writes {
         let name = present(
             LEAVES.iter().find(|f| **f == *leaf),
-            "leaf known to the model",
+            "feuille connue du modèle",
         );
         base.entry((*device).to_owned())
             .or_default()
@@ -274,12 +274,16 @@ fn modifications(plan: &PlanService, instance: &IdInstance) -> BTreeSet<(String,
 
 /// The plan's target configs are exactly `expected` for `touches`, and touch nothing else.
 fn verify_plan(plan: &PlanService, expected: &Values, touches: &[&str]) {
-    assert_eq!(plan.touched_devices(), set_of(touches), "affected devices");
+    assert_eq!(
+        plan.touched_devices(),
+        set_of(touches),
+        "équipements touchés"
+    );
     for device in touches {
-        let wanted = tree_device(present(expected.get(*device), "expected values"));
+        let wanted = tree_device(present(expected.get(*device), "valeurs attendues"));
         assert!(
             plan.targets().get(*device) == Some(&wanted),
-            "unexpected target config of {device}"
+            "config cible de {device} inattendue"
         );
     }
 }
@@ -327,7 +331,7 @@ fn point_of(list: &str) -> &'static str {
         "natif" => "natif-p",
         "partage" => "partage-ext-p",
         "prive" => "prive-ext-p",
-        other => panic!("unknown list {other}"),
+        other => panic!("liste inconnue {other}"),
     }
 }
 
@@ -422,7 +426,7 @@ async fn compute(
     .await
     {
         Ok(outcome) => outcome,
-        Err(e) => panic!("the computation task failed: {e}"),
+        Err(e) => panic!("la tâche de calcul a échoué : {e}"),
     }
 }
 
@@ -447,7 +451,7 @@ async fn redeploy_instance(
     .await
     {
         Ok(outcome) => outcome,
-        Err(e) => panic!("the redeploy task failed: {e}"),
+        Err(e) => panic!("la tâche de redéploiement a échoué : {e}"),
     }
 }
 
@@ -468,7 +472,7 @@ impl Fault {
         match self {
             Fault::Exception => ExternalCallbackError::Exception {
                 class_name: "ValueError".to_owned(),
-                message: "wrong value".to_owned(),
+                message: "mauvaise valeur".to_owned(),
                 trace: "Traceback (test)".to_owned(),
             },
             Fault::Absent => ExternalCallbackError::Absent,
@@ -788,7 +792,7 @@ fn record(m: &World, point: &str, bogus: &Arc<Fake>) {
     let callback: Arc<dyn ExternalServiceCallback> = bogus.clone();
     ok(
         m.registry.record_external_callback(point, callback),
-        "external callback registration",
+        "enregistrement du rappel externe",
     );
 }
 
@@ -871,7 +875,7 @@ async fn r01_external_callback_called_once_on_creation() {
     assert!(views[0].properties.is_empty());
     assert!(
         views[0].exists,
-        "the service node exists in the transaction"
+        "le nœud du service existe dans la transaction"
     );
     assert_eq!(views[0].throughput.as_deref(), Some("1400"));
     // creation is validated in the transaction: the desired config carries the value read
@@ -905,7 +909,7 @@ async fn r02_writes_to_two_devices_go_to_memory() {
         ],
     );
     verify_plan(&plan, &expected, &["r1", "r2"]);
-    assert!(plan.targets().get("r3").is_none(), "r3 is not touched");
+    assert!(plan.targets().get("r3").is_none(), "r3 n'est pas touché");
     // the writes are in the service memory, per device, with the inverse
     let v1 = id("vpn", "v1");
     assert_eq!(
@@ -963,7 +967,7 @@ async fn r03_template_and_leaf_in_same_memory() {
     );
     assert!(
         sources.contains(&("r2".to_owned(), "mtu".to_owned())),
-        "direct write"
+        "écriture directe"
     );
     // the deletion removes both
     let sequence = next(&state, data(&[("vpn", "v1", 1400)]), &plan);
@@ -999,9 +1003,12 @@ async fn r04_deletion_reverts_config_to_initial_state() {
     // deleting the first instance: the shared resource stays, there is nothing to send
     let p1 = ok(
         compute(&m, &created, vec![delete("vpn", "v1")]).await,
-        "deletion 1",
+        "suppression 1",
     );
-    assert!(p1.is_empty(), "the last instance keeps the shared resource");
+    assert!(
+        p1.is_empty(),
+        "la dernière instance garde la ressource partagée"
+    );
     let middle = next(&created, data(&[("lien", "l1", 1400)]), &p1);
     assert!(!middle.memory.contains(&id("vpn", "v1")));
     assert_eq!(
@@ -1011,7 +1018,7 @@ async fn r04_deletion_reverts_config_to_initial_state() {
     // deleting the last: the config returns exactly to its state before the creation
     let p2 = ok(
         compute(&m, &middle, vec![delete("lien", "l1")]).await,
-        "deletion 2",
+        "suppression 2",
     );
     let end = next(&middle, data(&[]), &p2);
     assert_eq!(end.configs, prior.configs);
@@ -1042,7 +1049,7 @@ async fn r05_modification_recalls_create_from_zero_and_sends_only_difference() {
         compute(&m, &new_value, vec![modify("vpn", "v1")]).await,
         "modification",
     );
-    assert_eq!(f.calls(), 2, "create recalled");
+    assert_eq!(f.calls(), 2, "create rappelé");
     // create starts from a blank page: it does not see its own previous effect
     let views = f.views();
     assert_eq!(views[0].mtu_at_departure, None);
@@ -1056,7 +1063,7 @@ async fn r05_modification_recalls_create_from_zero_and_sends_only_difference() {
         assert_eq!(
             names,
             vec!["mtu".to_owned()],
-            "{device} : only the mtu leaf changes"
+            "{device} : seule la feuille mtu change"
         );
     }
     let expected = with(
@@ -1089,7 +1096,7 @@ async fn r06_redeployment_without_change_empty_plan() {
         redeploy_instance(&m, &created, &id("vpn", "v1")).await,
         "re-deploy",
     );
-    assert_eq!(f.calls(), 2, "create recalled by the re-deploy");
+    assert_eq!(f.calls(), 2, "create rappelé par le re-deploy");
     assert!(plan.is_empty());
     // idempotent: a second re-deploy gives the same result
     let still = ok(
@@ -1141,7 +1148,7 @@ async fn r07_properties_preserved_and_retransmitted() {
     };
     let p3 = ok(
         compute(&m, &e2, vec![create("vpn", "v2")]).await,
-        "creation of v2",
+        "création de v2",
     );
     assert!(f.views()[2].properties.is_empty());
     // the callback changes the properties: the next re-deploy receives them in turn
@@ -1249,7 +1256,7 @@ async fn r09_point_without_callback_refused() {
     let e = expect_failure(compute(&m, &state, vec![create("vpn", "v1")]).await);
     assert!(
         matches!(&e, ServiceError::CallbackFailed { point, reason }
-            if point == "vpn-ext-p" && reason.contains("no callback")),
+            if point == "vpn-ext-p" && reason.contains("aucun rappel")),
         "{e:?}"
     );
     // the callback is removed: nothing is called anymore and the transaction is refused
@@ -1260,10 +1267,10 @@ async fn r09_point_without_callback_refused() {
     let e = expect_failure(compute(&m, &state, vec![create("vpn", "v1")]).await);
     assert!(
         matches!(&e, ServiceError::UnknownServicePoint { .. })
-            || matches!(&e, ServiceError::CallbackFailed { reason, .. } if reason.contains("no callback")),
+            || matches!(&e, ServiceError::CallbackFailed { reason, .. } if reason.contains("aucun rappel")),
         "{e:?}"
     );
-    assert_eq!(f.calls(), calls, "the removed callback is no longer called");
+    assert_eq!(f.calls(), calls, "le rappel retiré n'est plus appelé");
     // nothing was kept: the starting state is intact and a new callback works
     let g = bogus("n", &["r1"]);
     record(&m, "vpn-ext-p", &g);
@@ -1285,8 +1292,8 @@ async fn r10_callback_in_error_aborts_whole_transaction() {
     let state = initial_state(data(&[("vpn", "v1", 1400), ("lien", "l1", 1500)]));
     let case = [
         (Fault::Exception, "ValueError"),
-        (Fault::Absent, "no callback"),
-        (Fault::Timeout, "timeout exceeded"),
+        (Fault::Absent, "aucun rappel"),
+        (Fault::Timeout, "délai dépassé"),
         (Fault::VmDead, "vm-test"),
     ];
     for (failure, text) in case {
@@ -1297,10 +1304,10 @@ async fn r10_callback_in_error_aborts_whole_transaction() {
         );
         match &e {
             ServiceError::CallbackFailed { point, reason } => {
-                assert_eq!(point, "lien-ext-p", "the error names the service endpoint");
+                assert_eq!(point, "lien-ext-p", "l'erreur nomme le point de service");
                 assert!(reason.contains(text), "{failure:?} : {reason}");
             }
-            other => panic!("RappelEchoue expected, received {other:?}"),
+            other => panic!("RappelEchoue attendu, reçu {other:?}"),
         }
     }
     let exception = expect_failure({
@@ -1309,14 +1316,14 @@ async fn r10_callback_in_error_aborts_whole_transaction() {
     });
     assert!(
         matches!(&exception, ServiceError::CallbackFailed { reason, .. }
-            if reason.contains("ValueError") && reason.contains("wrong value")),
-        "class and message in the error: {exception:?}"
+            if reason.contains("ValueError") && reason.contains("mauvaise valeur")),
+        "classe et message dans l'erreur : {exception:?}"
     );
     // the fault lifted, the same transaction passes
     bad.set(None);
     let plan = ok(
         compute(&m, &state, vec![create("vpn", "v1"), create("lien", "l1")]).await,
-        "after the failure",
+        "après la panne",
     );
     assert_eq!(plan.touched_devices(), set_of(&["r1", "r2"]));
 }
@@ -1345,7 +1352,7 @@ async fn r11_error_after_partial_writes_nothing_is_kept() {
     f.set(None);
     let plan = ok(
         compute(&m, &state, vec![create("vpn", "v1")]).await,
-        "new attempt",
+        "nouvel essai",
     );
     let expected = with(
         departure(),
@@ -1389,19 +1396,19 @@ async fn r12_timeout_exceeded_abandoned_and_others_advance() {
     // while waiting for the first, another transaction on another device advances
     let plan = ok(
         compute(&m, &e_fast, vec![create("lien", "l1")]).await,
-        "fast transaction",
+        "transaction rapide",
     );
     assert!(
         !slow.terminated.load(Ordering::SeqCst),
-        "the other transaction must not wait for the late callback"
+        "l'autre transaction ne doit pas wait le rappel en retard"
     );
     assert_eq!(plan.touched_devices(), set_of(&["r2"]));
     // the late callback aborts its transaction, with the timeout in the error
-    let outcome = ok(task.await, "slow task");
+    let outcome = ok(task.await, "tâche lente");
     let e = expect_failure(outcome);
     assert!(
         matches!(&e, ServiceError::CallbackFailed { point, reason }
-            if point == "vpn-ext-p" && reason.contains("timeout exceeded")),
+            if point == "vpn-ext-p" && reason.contains("délai dépassé")),
         "{e:?}"
     );
 }
@@ -1425,10 +1432,10 @@ async fn r13_preview_equal_application() {
         "prévisualisation",
     );
     assert!(text.contains("mtu") && text.contains("1400"), "{text}");
-    assert_eq!(state.configs, configs(&departure()), "nothing is applied");
+    assert_eq!(state.configs, configs(&departure()), "rien n'est appliqué");
     assert!(
         state.memory == ServiceMemory::new_value(),
-        "nothing is kept"
+        "rien n'est conservé"
     );
     // the apply that follows sends exactly the announced plan
     let real = ok(
@@ -1440,7 +1447,7 @@ async fn r13_preview_equal_application() {
     assert!(real.memory_after() == plan.memory_after());
     let real_text = ok(
         make_preview(&real, None, PreviewFormat::Diff, &PreviewOptions::default()),
-        "real text",
+        "texte réel",
     );
     assert_eq!(real_text, text);
     let expected = with(
@@ -1473,7 +1480,7 @@ async fn r14_sandbox_without_device() {
         );
         ok(
             sandbox.add_device(device, "profil-wp616t", Arc::clone(&eq), config),
-            "virtual device",
+            "équipement virtuel",
         );
     }
     sandbox.load_data(data(&[("vpn", "v1", 1400)]));
@@ -1484,7 +1491,7 @@ async fn r14_sandbox_without_device() {
             (sandbox, r.map(|r| r.plan.touched_devices()))
         })
         .await,
-        "bucket task",
+        "tâche du bac",
     );
     assert_eq!(ok(outcome, "exécution"), set_of(&["r1", "r2"]));
     assert_eq!(f.calls(), 1);
@@ -1534,7 +1541,7 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
     let operations: Vec<OperationService> = elements.iter().map(|(l, n, _)| create(l, n)).collect();
     let creation = ok(
         compute(&m, &e0, operations).await,
-        "creation of the 500 instances",
+        "création des 500 instances",
     );
     assert_eq!(creation.memory_after().instances().len(), 500);
     assert_eq!((shared.calls(), private.calls()), (3, 497));
@@ -1544,7 +1551,7 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
     for (list, name, _) in &elements {
         let dependencies = match ok(m.registry.obtain(point_of(list)), "point") {
             Implementation::Callback(r) => r.dependencies(),
-            other => panic!("callback expected, got {other:?}"),
+            other => panic!("rappel attendu, reçu {other:?}"),
         };
         engine.index(&id(list, name), &dependencies);
     }
@@ -1585,11 +1592,11 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
         .await
         {
             Ok(r) => ok(r, "recalcul"),
-            Err(e) => panic!("recalculation task: {e}"),
+            Err(e) => panic!("tâche de recalcul : {e}"),
         }
     };
-    assert_eq!(shared.calls(), 6, "create recalled for the 3 instances");
-    assert_eq!(private.calls(), 497, "none of the other 497 is recalled");
+    assert_eq!(shared.calls(), 6, "create rappelé pour les 3 instances");
+    assert_eq!(private.calls(), 497, "aucune des 497 autres n'est rappelée");
     assert_eq!(plan.operations().len(), 3);
     assert_eq!(plan.touched_devices(), set_of(&["r1", "r2", "r3"]));
     for device in ["r1", "r2", "r3"] {
@@ -1622,7 +1629,7 @@ async fn r16_two_services_in_parallel() {
     // the two callbacks were in progress at the same time
     assert!(
         rendezvous.joined.load(Ordering::SeqCst),
-        "concurrent callbacks"
+        "rappels concurrents"
     );
     assert!(start.elapsed() < Duration::from_secs(7));
     // independent results, each instance's memory kept separate
@@ -1689,7 +1696,7 @@ fn r17_template_and_callback_on_same_point_refused() {
     assert!(already(&e, "point-deux"), "{e:?}");
     let remains = present(
         m.registry.obtain_external_callback("point-deux"),
-        "callback in service",
+        "rappel en service",
     );
     assert!(Arc::ptr_eq(&remains, &callback));
     // two external callbacks: the second is refused, the first stays
@@ -1698,7 +1705,7 @@ fn r17_template_and_callback_on_same_point_refused() {
     assert!(already(&e, "point-deux"), "{e:?}");
     let remains = present(
         m.registry.obtain_external_callback("point-deux"),
-        "first reminder",
+        "premier rappel",
     );
     assert!(Arc::ptr_eq(&remains, &callback));
     // J3 Rust callback then external callback: refused
@@ -1708,7 +1715,7 @@ fn r17_template_and_callback_on_same_point_refused() {
     ok(
         m.registry
             .record("point-trois", Implementation::Callback(native)),
-        "Rust callback",
+        "rappel Rust",
     );
     let e = expect_failure(m.registry.record_external_callback("point-trois", callback));
     assert!(already(&e, "point-trois"), "{e:?}");
@@ -1741,7 +1748,7 @@ async fn r18_callback_replacement_on_reload() {
     );
     pause.released.store(true, Ordering::SeqCst);
     // the in-flight create ends with the old callback, never a mixed state
-    let plan = ok(ok(task.await, "tâche"), "create in flight");
+    let plan = ok(ok(task.await, "tâche"), "create en vol");
     let expected = with(
         departure(),
         &[
@@ -1796,7 +1803,7 @@ async fn r19_external_and_rust_callbacks_coexist() {
     ok(
         m.registry
             .record("natif-p", Implementation::Callback(callback)),
-        "Rust callback",
+        "rappel Rust",
     );
     let state = initial_state(data(&[("vpn", "v1", 1400), ("natif", "n1", 1)]));
     // the two points in the same transaction: a single plan
@@ -1859,7 +1866,7 @@ async fn r20_callback_called_several_times_same_result() {
         assert_eq!(view.service_path, views[0].service_path);
         assert_eq!(view.throughput, views[0].throughput);
         assert_eq!(view.properties, views[0].properties);
-        assert_eq!(view.mtu_at_departure, None, "still a blank page");
+        assert_eq!(view.mtu_at_departure, None, "toujours une page blanche");
     }
 }
 
@@ -1882,7 +1889,7 @@ async fn r21_runtime_not_multithreaded_refused_cleanly() {
             if point == "vpn-ext-p" && reason.contains("multi-fils")),
         "{e:?}"
     );
-    assert_eq!(f.calls(), 0, "the callback was not run");
+    assert_eq!(f.calls(), 0, "le rappel n'a pas été lancé");
 }
 
 // exigence: NSO-SERVICE-MAPPING-06, BRIEF-PROD-1
@@ -1900,7 +1907,7 @@ fn r22_without_runtime_refused_cleanly() {
     }));
     assert!(
         matches!(&e, ServiceError::CallbackFailed { point, reason }
-            if point == "vpn-ext-p" && reason.contains("no runtime")),
+            if point == "vpn-ext-p" && reason.contains("aucun runtime")),
         "{e:?}"
     );
     assert_eq!(f.calls(), 0);
@@ -1971,7 +1978,7 @@ async fn p03_create_is_idempotent() {
     let (m, _f, prior) = mount_example();
     let first = ok(
         compute(&m, &prior, vec![create("vpn", "v1")]).await,
-        "first create",
+        "premier create",
     );
     let created = next(&prior, data(&[("vpn", "v1", 7)]), &first);
     let second = ok(

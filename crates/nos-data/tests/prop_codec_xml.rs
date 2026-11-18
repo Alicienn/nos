@@ -684,7 +684,7 @@ mod tests {
                 let reread_entry = decoder_edition_xml(&ctx(), xml.as_bytes(), &DecodingOptions::default());
                 match reread_entry {
                     Ok(r) => prop_assert_eq!(r.roots, edition.roots.clone()),
-                    Err(err) => prop_assert!(false, "decoding rejected: {err} for {xml}"),
+                    Err(err) => prop_assert!(false, "décodage refusé : {err} pour {xml}"),
                 }
             }
         }

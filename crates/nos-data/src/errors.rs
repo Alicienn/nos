@@ -677,7 +677,7 @@ pub enum DataError {
     },
 
     /// The document contains `<!DOCTYPE` (RFC 6241 §3.2).
-    #[error("document type declaration not allowed")]
+    #[error("déclaration de type de document interdite")]
     ForbiddenDoctype,
 
     /// The nesting of elements exceeds `DecodingOptions::max_depth`.

@@ -114,7 +114,7 @@ fn parse_element(text: &str) -> Result<ControlItem, TestkitError> {
                         content.push(
                             chars
                                 .next()
-                                .ok_or_else(|| protocol_error("trailing escape in a key"))?,
+                                .ok_or_else(|| protocol_error("échappement final dans une clé"))?,
                         );
                     } else if x == ']' {
                         closed = true;
@@ -124,24 +124,24 @@ fn parse_element(text: &str) -> Result<ControlItem, TestkitError> {
                     }
                 }
                 if !closed {
-                    return Err(protocol_error("unclosed key bracket"));
+                    return Err(protocol_error("crochet de clé non fermé"));
                 }
                 let (k, v) = content
                     .split_once('=')
-                    .ok_or_else(|| protocol_error("key without equals separator"))?;
+                    .ok_or_else(|| protocol_error("clé sans séparateur égal"))?;
                 if k.is_empty()
                     || v.is_empty()
                     || keys.insert(k.to_string(), v.to_string()).is_some()
                 {
-                    return Err(protocol_error("empty or repeated key"));
+                    return Err(protocol_error("clé vide ou répétée"));
                 }
             }
-            ']' => return Err(protocol_error("unexpected closing bracket")),
+            ']' => return Err(protocol_error("crochet fermant inattendu")),
             _ => name.push(c),
         }
     }
     if name.is_empty() {
-        return Err(protocol_error("empty element name"));
+        return Err(protocol_error("nom d'élément vide"));
     }
     Ok(ControlItem { name, keys })
 }
@@ -165,13 +165,13 @@ fn parse_element(text: &str) -> Result<ControlItem, TestkitError> {
 #[non_exhaustive]
 pub enum TestkitError {
     /// Inconsistent configuration (before any start-up or any network call).
-    #[error("invalid configuration: {reason}")]
+    #[error("configuration invalide : {reason}")]
     Configuration {
         /// What is inconsistent.
         reason: String,
     },
     /// The listen address could not be opened.
-    #[error("cannot listen on {address}: {reason}")]
+    #[error("écoute impossible sur {address} : {reason}")]
     Listen {
         /// The requested address.
         address: SocketAddr,
@@ -191,7 +191,7 @@ pub enum TestkitError {
         reason: String,
     },
     /// The call ended with a gRPC error status. The code is kept as is.
-    #[error("gRPC status {code}: {message}")]
+    #[error("statut gRPC {code} : {message}")]
     Status {
         /// gRPC code (0 to 16; any other number is kept as is).
         code: i32,
@@ -202,13 +202,13 @@ pub enum TestkitError {
         set_results: Vec<ControlOperationResult>,
     },
     /// No response within the timeout.
-    #[error("timeout exceeded: {operation}")]
+    #[error("délai dépassé : {operation}")]
     TimeoutExceeded {
         /// Operation: `connection`, `capabilities`, `get`, `set`, `subscribe`, `rest`, `cli`...
         operation: String,
     },
     /// Response or message unreadable (protobuf, JSON, YAML) or out of limits.
-    #[error("unreadable response: {reason}")]
+    #[error("réponse illisible : {reason}")]
     Protocol {
         /// Cause.
         reason: String,
@@ -222,7 +222,7 @@ pub enum TestkitError {
         reason: String,
     },
     /// Profile unreadable or refused by the kit.
-    #[error("profile {path}: {reason}")]
+    #[error("profil {path} : {reason}")]
     Profile {
         /// Path of the profile.
         path: String,
@@ -230,7 +230,7 @@ pub enum TestkitError {
         reason: String,
     },
     /// Profile registry unreadable or not writable.
-    #[error("registry {path}: {reason}")]
+    #[error("registre {path} : {reason}")]
     Registry {
         /// Path of the registry.
         path: String,
@@ -238,7 +238,7 @@ pub enum TestkitError {
         reason: String,
     },
     /// Human signature missing, inconsistent or refused.
-    #[error("human signature: {reason}")]
+    #[error("signature humaine : {reason}")]
     Signature {
         /// Cause.
         reason: String,
@@ -252,7 +252,7 @@ pub enum TestkitError {
         reason: String,
     },
     /// Unexpected internal error (a bug in the simulator or the kit, not in the device).
-    #[error("internal error: {reason}")]
+    #[error("erreur interne : {reason}")]
     Internal {
         /// Description.
         reason: String,
@@ -462,7 +462,7 @@ impl ControlPath {
         let mut escaped = false;
         for c in chars {
             if c == '\\' && !in_key {
-                return Err(protocol_error("escape allowed only in a key"));
+                return Err(protocol_error("échappement permis seulement dans une clé"));
             }
             if c == '\\' && in_key && !escaped {
                 current.push(c);
@@ -480,7 +480,7 @@ impl ControlPath {
                     elements.push(parse_element(&current)?);
                     current.clear();
                 } else {
-                    return Err(protocol_error("empty element in path"));
+                    return Err(protocol_error("élément vide dans le chemin"));
                 }
             } else {
                 current.push(c);
@@ -490,13 +490,13 @@ impl ControlPath {
         if !current.is_empty() {
             elements.push(parse_element(&current)?);
         } else {
-            return Err(protocol_error("path ending with an empty element"));
+            return Err(protocol_error("chemin terminé par un élément vide"));
         }
         if elements
             .iter()
             .any(|e| e.name.is_empty() || e.keys.iter().any(|(k, v)| k.is_empty() || v.is_empty()))
         {
-            return Err(protocol_error("empty name or key in path"));
+            return Err(protocol_error("nom ou clé vide dans le chemin"));
         }
         Ok(ControlPath { origin, elements })
     }
@@ -634,7 +634,7 @@ impl ControlValue {
     pub fn to_json(&self) -> Result<Value, TestkitError> {
         let value = match self {
             ControlValue::JsonIetf(b) | ControlValue::Json(b) => {
-                serde_json::from_slice(b).map_err(|_| protocol_error("invalid JSON payload"))?
+                serde_json::from_slice(b).map_err(|_| protocol_error("charge JSON invalide"))?
             }
             ControlValue::Text(t) => Value::String(t.clone()),
             ControlValue::Boolean(b) => Value::Bool(*b),
@@ -649,10 +649,10 @@ impl fmt::Debug for ControlValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ControlValue::JsonIetf(o) => {
-                write!(f, "ValeurControle::JsonIetf({} bytes)", o.len())
+                write!(f, "ValeurControle::JsonIetf({} octets)", o.len())
             }
-            ControlValue::Json(o) => write!(f, "ValeurControle::Json({} bytes)", o.len()),
-            ControlValue::Text(t) => write!(f, "ValeurControle::Texte({} bytes)", t.len()),
+            ControlValue::Json(o) => write!(f, "ValeurControle::Json({} octets)", o.len()),
+            ControlValue::Text(t) => write!(f, "ValeurControle::Texte({} octets)", t.len()),
             ControlValue::Integer(_) => f.write_str("ValeurControle::Entier"),
             ControlValue::UnsignedInteger(_) => f.write_str("ValeurControle::EntierNonSigne"),
             ControlValue::Boolean(_) => f.write_str("ValeurControle::Booleen"),
@@ -1008,14 +1008,12 @@ impl FixtureTls {
         use std::time::{SystemTime, UNIX_EPOCH};
 
         if options.names.is_empty() {
-            return Err(configuration_error(
-                "the TLS fixture requires at least one name",
-            ));
+            return Err(configuration_error("la fixture TLS exige au moins un nom"));
         }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| TestkitError::Tls {
-                reason: "system clock earlier than Unix".into(),
+                reason: "horloge système antérieure à Unix".into(),
             })?;
         let base = rcgen::date_time_ymd(1970, 1, 1);
         let now = base + now;
@@ -1024,17 +1022,17 @@ impl FixtureTls {
                 days.unsigned_abs()
                     .checked_mul(86_400)
                     .ok_or_else(|| TestkitError::Tls {
-                        reason: "TLS validity out of bounds".into(),
+                        reason: "validité TLS hors limites".into(),
                     })?;
             let delta = std::time::Duration::from_secs(seconds);
             Ok(if days < 0 { now - delta } else { now + delta })
         };
         let ca_key = KeyPair::generate().map_err(|_| TestkitError::Tls {
-            reason: "cannot generate authority key".into(),
+            reason: "génération de la clé de l'autorité impossible".into(),
         })?;
         let mut ca_params =
             CertificateParams::new(Vec::<String>::new()).map_err(|_| TestkitError::Tls {
-                reason: "invalid authority parameters".into(),
+                reason: "paramètres de l'autorité invalides".into(),
             })?;
         ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![
@@ -1045,14 +1043,14 @@ impl FixtureTls {
         ca_params.not_after = date(365)?;
         let ca =
             CertifiedIssuer::self_signed(ca_params, ca_key).map_err(|_| TestkitError::Tls {
-                reason: "cannot generate authority".into(),
+                reason: "génération de l'autorité impossible".into(),
             })?;
         let server_key = KeyPair::generate().map_err(|_| TestkitError::Tls {
-            reason: "cannot generate server key".into(),
+            reason: "génération de la clé serveur impossible".into(),
         })?;
         let mut server_params =
             CertificateParams::new(options.names.clone()).map_err(|_| TestkitError::Tls {
-                reason: "invalid TLS alternative name".into(),
+                reason: "nom alternatif TLS invalide".into(),
             })?;
         server_params.not_before = date(-options.days_before)?;
         server_params.not_after = date(options.days_after)?;
@@ -1062,7 +1060,7 @@ impl FixtureTls {
         let server = server_params
             .signed_by(&server_key, &ca)
             .map_err(|_| TestkitError::Tls {
-                reason: "unable to sign server certificate".into(),
+                reason: "signature du certificat serveur impossible".into(),
             })?;
         let fingerprint_sha256 = Sha256::digest(server.der().as_ref())
             .iter()
@@ -1465,21 +1463,19 @@ impl ConfigGnmiSimulator {
     pub fn verify(&self) -> Result<(), TestkitError> {
         _verify_proto_types();
         if self.name.is_empty() {
-            return Err(configuration_error("empty simulator name"));
+            return Err(configuration_error("nom du simulateur vide"));
         }
         if !self.listen.ip().is_loopback() && !self.authorize_listen_outside_loopback {
-            return Err(configuration_error("listen address outside loopback"));
+            return Err(configuration_error("adresse d'écoute hors loopback"));
         }
         if self.encodings.is_empty() {
-            return Err(configuration_error("no gNMI encoding announced"));
+            return Err(configuration_error("aucun encodage gNMI annoncé"));
         }
         let mut encodings = self.encodings.clone();
         encodings.sort_by_key(|e| *e as u8);
         encodings.dedup();
         if encodings.len() != self.encodings.len() {
-            return Err(configuration_error(
-                "gNMI encoding announced multiple times",
-            ));
+            return Err(configuration_error("encodage gNMI annoncé plusieurs fois"));
         }
         if self.limits.message_max == 0
             || self.limits.max_paths == 0
@@ -1491,7 +1487,7 @@ impl ConfigGnmiSimulator {
             || self.limits.tls_handshake_timeout.is_zero()
             || self.limits.inactivity_timeout.is_zero()
         {
-            return Err(configuration_error("limit or timeout is zero"));
+            return Err(configuration_error("limite ou délai nul"));
         }
         let key = self.tls.private_key_pem.value();
         if !self.tls.chain_pem.contains("BEGIN CERTIFICATE")
@@ -1502,20 +1498,20 @@ impl ConfigGnmiSimulator {
             || !key.contains("END")
         {
             return Err(TestkitError::Tls {
-                reason: "unreadable PEM certificate or private key".into(),
+                reason: "certificat ou clé privée PEM illisible".into(),
             });
         }
         for schema in self.schemas.values() {
             for l in &schema.lists {
                 if l.keys.is_empty() {
-                    return Err(configuration_error("schema list without key"));
+                    return Err(configuration_error("liste du schéma sans clé"));
                 }
             }
         }
         for failure in &self.behaviors.outages {
             if let GnmiTrigger::Path { pattern, .. } = &failure.trigger {
                 ControlPath::parse(pattern)
-                    .map_err(|_| configuration_error("invalid gNMI fault pattern"))?;
+                    .map_err(|_| configuration_error("motif de panne gNMI invalide"))?;
             }
         }
         Ok(())
@@ -1633,13 +1629,13 @@ impl CapturedGnmiRequest {
 
 fn decode_get_request(bytes: &[u8]) -> Result<GetRequest, TestkitError> {
     if bytes.len() > SimulatorGnmiLimits::default().message_max {
-        return Err(protocol_error("GetRequest exceeds the maximum size"));
+        return Err(protocol_error("GetRequest dépasse la taille maximale"));
     }
     let raw = proto::GetRequest::decode(bytes)
-        .map_err(|_| protocol_error("Invalid GetRequest protobuf"))?;
+        .map_err(|_| protocol_error("GetRequest protobuf invalide"))?;
     if raw.path.len() > SimulatorGnmiLimits::default().max_paths {
         return Err(protocol_error(
-            "GetRequest exceeds the maximum number of paths",
+            "GetRequest dépasse le nombre maximal de chemins",
         ));
     }
     Ok(GetRequest {
@@ -1670,10 +1666,12 @@ fn decode_get_request(bytes: &[u8]) -> Result<GetRequest, TestkitError> {
 pub fn decode_set_request(bytes: &[u8]) -> Result<SetRequest, TestkitError> {
     use prost::Message;
     if bytes.len() > SimulatorGnmiLimits::default().message_max {
-        return Err(protocol_error("SetRequest exceeds maximum size of 16 MiB"));
+        return Err(protocol_error(
+            "SetRequest dépasse la taille maximale de 16 Mio",
+        ));
     }
     let raw = proto::SetRequest::decode(bytes)
-        .map_err(|_| protocol_error("Invalid SetRequest protobuf"))?;
+        .map_err(|_| protocol_error("SetRequest protobuf invalide"))?;
     if raw
         .delete
         .len()
@@ -1681,7 +1679,9 @@ pub fn decode_set_request(bytes: &[u8]) -> Result<SetRequest, TestkitError> {
         .saturating_add(raw.update.len())
         > SimulatorGnmiLimits::default().max_paths
     {
-        return Err(protocol_error("SetRequest exceeds maximum number of paths"));
+        return Err(protocol_error(
+            "SetRequest dépasse le nombre maximal de chemins",
+        ));
     }
     let path_prefix = raw.prefix.map(prefix_from_proto).transpose()?;
     let mut request = SetRequest {
@@ -1726,7 +1726,7 @@ fn elements_from_proto(elements: Vec<proto::PathElem>) -> Result<Vec<ControlItem
     if elements.len() > ELEMENTS_MAX
         || elements.iter().filter(|e| e.name == "...").count() > WILDCARDS_MAX
     {
-        return Err(protocol_error("path too long or too many wildcards"));
+        return Err(protocol_error("chemin trop long ou trop de jokers"));
     }
     elements
         .into_iter()
@@ -1735,7 +1735,7 @@ fn elements_from_proto(elements: Vec<proto::PathElem>) -> Result<Vec<ControlItem
                 || e.key.keys().any(String::is_empty)
                 || e.key.values().any(String::is_empty)
             {
-                return Err(protocol_error("empty element name or path key"));
+                return Err(protocol_error("nom d'élément ou clé de chemin vide"));
             }
             Ok(ControlItem {
                 name: e.name,
@@ -1748,7 +1748,7 @@ fn elements_from_proto(elements: Vec<proto::PathElem>) -> Result<Vec<ControlItem
 fn path_from_proto(p: proto::Path) -> Result<ControlPath, TestkitError> {
     if !p.target.is_empty() {
         return Err(protocol_error(
-            "target is not allowed in a non-prefixed path",
+            "target est interdit dans un chemin non préfixe",
         ));
     }
     Ok(ControlPath {
@@ -1810,10 +1810,10 @@ fn prefix_to_proto(p: &ControlPrefix) -> proto::Path {
 fn update_from_proto(u: proto::Update) -> Result<UpdateControl, TestkitError> {
     let value = u
         .val
-        .ok_or_else(|| protocol_error("TypedValue missing in Update"))?;
+        .ok_or_else(|| protocol_error("TypedValue absent dans Update"))?;
     let value = match value
         .value
-        .ok_or_else(|| protocol_error("TypedValue without value"))?
+        .ok_or_else(|| protocol_error("TypedValue sans valeur"))?
     {
         proto::typed_value::Value::JsonIetfVal(v) => ControlValue::JsonIetf(v),
         proto::typed_value::Value::JsonVal(v) => ControlValue::Json(v),
@@ -1821,12 +1821,12 @@ fn update_from_proto(u: proto::Update) -> Result<UpdateControl, TestkitError> {
         proto::typed_value::Value::IntVal(v) => ControlValue::Integer(v),
         proto::typed_value::Value::UintVal(v) => ControlValue::UnsignedInteger(v),
         proto::typed_value::Value::BoolVal(v) => ControlValue::Boolean(v),
-        _ => return Err(protocol_error("TypedValue form not supported")),
+        _ => return Err(protocol_error("forme TypedValue non prise en charge")),
     };
     Ok(UpdateControl {
         path: path_from_proto(
             u.path
-                .ok_or_else(|| protocol_error("Update path missing"))?,
+                .ok_or_else(|| protocol_error("chemin Update absent"))?,
         )?,
         value,
     })
@@ -2212,7 +2212,7 @@ fn auth(request: &Request<impl Sized>, config: &ConfigGnmiSimulator) -> Result<(
                 && p.is_some_and(|x| constant_equal(x.as_bytes(), ap))
         });
         if !ok {
-            return Err(Status::unauthenticated("invalid identifiers"));
+            return Err(Status::unauthenticated("identifiants invalides"));
         }
     }
     Ok(())
@@ -2238,7 +2238,9 @@ fn expand_json(
     while let Some((node, index, actual)) = pending.pop() {
         visits = visits.saturating_add(1);
         if visits > VISITS_MAX {
-            return Err(Status::invalid_argument("path expansion too large"));
+            return Err(Status::invalid_argument(
+                "expansion du chemin trop volumineuse",
+            ));
         }
         if index == path.len() {
             out.push((actual, node.clone()));
@@ -2250,7 +2252,9 @@ fn expand_json(
             match node {
                 Value::Object(map) => {
                     if pending.len().saturating_add(map.len()) > VISITS_MAX {
-                        return Err(Status::invalid_argument("path expansion too large"));
+                        return Err(Status::invalid_argument(
+                            "expansion du chemin trop volumineuse",
+                        ));
                     }
                     for (name, value) in map.iter().rev() {
                         let mut next = actual.clone();
@@ -2263,7 +2267,9 @@ fn expand_json(
                 }
                 Value::Array(values) => {
                     if pending.len().saturating_add(values.len()) > VISITS_MAX {
-                        return Err(Status::invalid_argument("path expansion too large"));
+                        return Err(Status::invalid_argument(
+                            "expansion du chemin trop volumineuse",
+                        ));
                     }
                     for value in values.iter().rev() {
                         if let Some(object) = value.as_object() {
@@ -2290,7 +2296,9 @@ fn expand_json(
             map.get_key_value(&element.name).into_iter().collect()
         };
         if pending.len().saturating_add(candidates.len()) > VISITS_MAX {
-            return Err(Status::invalid_argument("path expansion too large"));
+            return Err(Status::invalid_argument(
+                "expansion du chemin trop volumineuse",
+            ));
         }
         for (name, value) in candidates.into_iter().rev() {
             if let Value::Array(values) = value
@@ -2719,7 +2727,7 @@ fn validate_value(
     if let Some(leaf) = schema_leaf(schema, path) {
         if !leaf.config {
             return Err(Status::invalid_argument(format!(
-                "{} is a state leaf",
+                "{} est une feuille d'état",
                 ControlPath {
                     origin: None,
                     elements: path.to_vec()
@@ -2749,7 +2757,7 @@ fn validate_value(
             Ok(())
         } else {
             Err(Status::invalid_argument(format!(
-                "invalid value for {}",
+                "valeur invalide pour {}",
                 ControlPath {
                     origin: None,
                     elements: path.to_vec()
@@ -2766,7 +2774,7 @@ fn validate_value(
     });
     if !has_descendant {
         return Err(Status::not_found(format!(
-            "path outside schema: {}",
+            "chemin hors schéma : {}",
             ControlPath {
                 origin: None,
                 elements: path.to_vec()
@@ -2804,7 +2812,7 @@ fn validate_value(
             Ok(())
         }
         _ => Err(Status::invalid_argument(format!(
-            "invalid container for {}",
+            "conteneur invalide pour {}",
             ControlPath {
                 origin: None,
                 elements: path.to_vec()
@@ -2828,7 +2836,7 @@ fn validate_key_lists(schema: &LightGnmiSchema, path: &[ControlItem]) -> Result<
             && path[n - 1].keys.len() != list.keys.len()
         {
             return Err(Status::invalid_argument(format!(
-                "incomplete list keys for {}",
+                "clés de liste incomplètes pour {}",
                 ControlPath {
                     origin: None,
                     elements: path.to_vec()
@@ -2839,7 +2847,7 @@ fn validate_key_lists(schema: &LightGnmiSchema, path: &[ControlItem]) -> Result<
     if path.iter().any(|e| e.name == "*" || e.name == "...")
         || path.iter().any(|e| e.keys.values().any(|v| v == "*"))
     {
-        return Err(Status::invalid_argument("wildcard forbidden in a write"));
+        return Err(Status::invalid_argument("joker interdit dans une écriture"));
     }
     Ok(())
 }
@@ -3013,7 +3021,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
         request: Request<proto::CapabilityRequest>,
     ) -> Result<Response<proto::CapabilityResponse>, Status> {
         if self.stopping.load(Ordering::Relaxed) {
-            return Err(Status::unavailable("simulator stopped"));
+            return Err(Status::unavailable("simulateur arrêté"));
         }
         let authenticated = auth(&request, &self.config);
         let number_value = self.capture(
@@ -3054,7 +3062,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         number_value,
                         SimulatedDecision::Severed { applied_one: false },
                     );
-                    return Err(Status::unavailable("connection cut"));
+                    return Err(Status::unavailable("connexion coupée"));
                 }
                 _ => {}
             }
@@ -3091,7 +3099,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
         request: Request<proto::GetRequest>,
     ) -> Result<Response<proto::GetResponse>, Status> {
         if self.stopping.load(Ordering::Relaxed) {
-            return Err(Status::unavailable("simulator stopped"));
+            return Err(Status::unavailable("simulateur arrêté"));
         }
         let authenticated = auth(&request, &self.config);
         let number_value = self.capture(
@@ -3111,7 +3119,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
             return Err(status);
         }
         if request.get_ref().encoded_len() > self.config.limits.message_max {
-            return Err(Status::resource_exhausted("Get message too large"));
+            return Err(Status::resource_exhausted("message Get trop grand"));
         }
         if let Some(effect) = self.failure(RpcGnmi::Get, None) {
             match effect {
@@ -3135,7 +3143,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         number_value,
                         SimulatedDecision::Severed { applied_one: false },
                     );
-                    return Err(Status::unavailable("connection cut"));
+                    return Err(Status::unavailable("connexion coupée"));
                 }
                 _ => {}
             }
@@ -3143,42 +3151,43 @@ impl proto::g_nmi_server::GNmi for GnmiState {
         self.timeout(0).await;
         let r = request.into_inner();
         if r.path.len() > self.config.limits.max_paths {
-            return Err(Status::invalid_argument("too many paths in Get"));
+            return Err(Status::invalid_argument("trop de chemins dans Get"));
         }
         let enc_short = proto::Encoding::try_from(r.encoding)
-            .map_err(|_| Status::unimplemented("unsupported encoding"))?;
+            .map_err(|_| Status::unimplemented("encodage non pris en charge"))?;
         if !self
             .config
             .encodings
             .iter()
             .any(|e| *e as i32 == enc_short as i32)
         {
-            return Err(Status::unimplemented("unsupported encoding"));
+            return Err(Status::unimplemented("encodage non pris en charge"));
         }
         let prefix_proto = r.prefix.clone();
         let prefix = r
             .prefix
             .map(prefix_from_proto)
             .transpose()
-            .map_err(|_| Status::invalid_argument("invalid prefix"))?;
+            .map_err(|_| Status::invalid_argument("préfixe invalide"))?;
         let data = self.data.read().await;
         let mut notifications = Vec::new();
         for p in r.path {
-            let path = path_from_proto(p).map_err(|_| Status::invalid_argument("invalid path"))?;
+            let path =
+                path_from_proto(p).map_err(|_| Status::invalid_argument("chemin invalide"))?;
             if prefix
                 .as_ref()
                 .is_some_and(|x| x.origin.as_ref().is_some_and(|o| !o.is_empty()))
                 && path.origin.as_ref().is_some_and(|o| !o.is_empty())
             {
                 return Err(Status::invalid_argument(
-                    "origin present in both prefix and path",
+                    "origine présente dans le préfixe et le chemin",
                 ));
             }
             if self.config.quirks.origin_mandatory
                 && prefix.as_ref().and_then(|p| p.origin.as_ref()).is_none()
                 && path.origin.is_none()
             {
-                return Err(Status::invalid_argument("mandatory origin missing"));
+                return Err(Status::invalid_argument("origine obligatoire absente"));
             }
             let full = prefix
                 .as_ref()
@@ -3206,7 +3215,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                             number_value,
                             SimulatedDecision::Severed { applied_one: false },
                         );
-                        return Err(Status::unavailable("connection cut"));
+                        return Err(Status::unavailable("connexion coupée"));
                     }
                     _ => {}
                 }
@@ -3217,10 +3226,10 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 .unwrap_or_else(|| self.config.origin_by_default.clone());
             let root = data
                 .get(&origin)
-                .ok_or_else(|| Status::not_found("unknown origin"))?;
+                .ok_or_else(|| Status::not_found("origine inconnue"))?;
             let expanded = expand_json(root, &full.elements)?;
             if expanded.is_empty() {
-                return Err(Status::not_found("unknown path"));
+                return Err(Status::not_found("chemin inconnu"));
             }
             let schema = self.config.schemas.get(&origin);
             let mut updates = Vec::new();
@@ -3257,7 +3266,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 );
                 let Some(val) = val else { continue };
                 let bytes = serde_json::to_vec(&val)
-                    .map_err(|_| Status::internal("JSON serialization failed"))?;
+                    .map_err(|_| Status::internal("sérialisation JSON impossible"))?;
                 let typed = if enc_short == proto::Encoding::Json {
                     proto::typed_value::Value::JsonVal(bytes)
                 } else {
@@ -3273,7 +3282,9 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 });
             }
             if updates.is_empty() {
-                return Err(Status::not_found("no leaf matches the requested type"));
+                return Err(Status::not_found(
+                    "aucune feuille ne correspond au type demandé",
+                ));
             }
             notifications.push(proto::Notification {
                 timestamp: self.config.timestamp_fixed_ns.unwrap_or_else(now_ns),
@@ -3293,7 +3304,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
         request: Request<proto::SetRequest>,
     ) -> Result<Response<proto::SetResponse>, Status> {
         if self.stopping.load(Ordering::Relaxed) {
-            return Err(Status::unavailable("simulator stopped"));
+            return Err(Status::unavailable("simulateur arrêté"));
         }
         let authenticated = auth(&request, &self.config);
         let number_value = self.capture(
@@ -3320,7 +3331,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     applied_one: false,
                 },
             );
-            return Err(Status::resource_exhausted("Set message too large"));
+            return Err(Status::resource_exhausted("message Set trop grand"));
         }
         let mut after_application = None;
         if let Some(effect) = self.failure(RpcGnmi::Set, None) {
@@ -3345,7 +3356,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         number_value,
                         SimulatedDecision::Severed { applied_one: false },
                     );
-                    return Err(Status::unavailable("connection cut"));
+                    return Err(Status::unavailable("connexion coupée"));
                 }
                 post @ (GnmiEffect::StatusAfterApplication { .. } | GnmiEffect::CutAfterApply) => {
                     after_application = Some(post)
@@ -3369,7 +3380,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     applied_one: false,
                 },
             );
-            return Err(Status::invalid_argument("too many operations in Set"));
+            return Err(Status::invalid_argument("trop d'opérations dans Set"));
         }
         if self.config.mode_datastore == ModeDatastore::ReadOnly {
             self.decision(
@@ -3379,7 +3390,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     applied_one: false,
                 },
             );
-            return Err(Status::permission_denied("read-only store"));
+            return Err(Status::permission_denied("magasin en lecture seule"));
         }
         let prefix = r.prefix.map(prefix_from_proto).transpose().map_err(|_| {
             self.decision(
@@ -3389,7 +3400,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     applied_one: false,
                 },
             );
-            Status::invalid_argument("invalid prefix")
+            Status::invalid_argument("préfixe invalide")
         })?;
         if count == 0 {
             self.decision(number_value, SimulatedDecision::Processed);
@@ -3418,9 +3429,10 @@ impl proto::g_nmi_server::GNmi for GnmiState {
         for (rank, (op, p, raw_value)) in ops.iter().cloned().enumerate() {
             let raw_path = p.clone();
             let result = async {
-                let path =
-                    path_from_proto(p.ok_or_else(|| Status::invalid_argument("Set path missing"))?)
-                        .map_err(|_| Status::invalid_argument("invalid path"))?;
+                let path = path_from_proto(
+                    p.ok_or_else(|| Status::invalid_argument("chemin Set absent"))?,
+                )
+                .map_err(|_| Status::invalid_argument("chemin invalide"))?;
                 if prefix
                     .as_ref()
                     .and_then(|p| p.origin.as_ref())
@@ -3428,14 +3440,14 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     && path.origin.as_ref().is_some_and(|o| !o.is_empty())
                 {
                     return Err(Status::invalid_argument(
-                        "origin present in both prefix and path",
+                        "origine présente dans le préfixe et le chemin",
                     ));
                 }
                 if self.config.quirks.origin_mandatory
                     && prefix.as_ref().and_then(|p| p.origin.as_ref()).is_none()
                     && path.origin.is_none()
                 {
-                    return Err(Status::invalid_argument("mandatory origin missing"));
+                    return Err(Status::invalid_argument("origine obligatoire absente"));
                 }
                 let full = prefix
                     .as_ref()
@@ -3448,11 +3460,11 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         }
                         GnmiEffect::Timeout(d) => tokio::time::sleep(d).await,
                         GnmiEffect::Silent => std::future::pending::<()>().await,
-                        _ => return Err(Status::unavailable("connection cut")),
+                        _ => return Err(Status::unavailable("connexion coupée")),
                     }
                 }
                 if full.elements.is_empty() {
-                    return Err(Status::invalid_argument("empty path"));
+                    return Err(Status::invalid_argument("chemin vide"));
                 }
                 let origin = full
                     .origin
@@ -3467,11 +3479,14 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 let value = if op == 0 {
                     None
                 } else {
-                    let raw = raw_value.ok_or_else(|| Status::invalid_argument("value missing"))?;
+                    let raw =
+                        raw_value.ok_or_else(|| Status::invalid_argument("valeur absente"))?;
                     if let Some(proto::typed_value::Value::JsonIetfVal(_)) = raw.value.as_ref()
                         && !self.config.encodings.contains(&ControlEncoding::JsonIetf)
                     {
-                        return Err(Status::unimplemented("JSON_IETF encoding not supported"));
+                        return Err(Status::unimplemented(
+                            "encodage JSON_IETF non pris en charge",
+                        ));
                     }
                     let entier64 = schema.is_some_and(|s| {
                         schema_leaf(s, &full.elements)
@@ -3493,7 +3508,9 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         }
                     }
                     if !validate_depth(&value, self.config.limits.json_max_depth, 0) {
-                        return Err(Status::resource_exhausted("maximum JSON depth exceeded"));
+                        return Err(Status::resource_exhausted(
+                            "profondeur JSON maximale dépassée",
+                        ));
                     }
                     if let Some(schema) = schema {
                         validate_value(schema, &full.elements, &value)?;
@@ -3504,7 +3521,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                                 != Some(expected.as_str())
                             {
                                 return Err(Status::invalid_argument(format!(
-                                    "key {key} contradicted in {}",
+                                    "clé {key} contredite dans {}",
                                     full
                                 )));
                             }
@@ -3561,7 +3578,9 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     op == 1,
                     &mut index_lists,
                 ) {
-                    return Err(Status::invalid_argument(format!("invalid path: {full}")));
+                    return Err(Status::invalid_argument(format!(
+                        "chemin invalide : {full}"
+                    )));
                 }
                 Ok(proto::UpdateResult {
                     timestamp: 0,
@@ -3613,7 +3632,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         message: if i == rank {
                             status.message().to_owned()
                         } else {
-                            "operation cancelled".to_string()
+                            "opération annulée".to_string()
                         },
                     })
                     .collect();
@@ -3629,7 +3648,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     .map(|p| p.to_string())
                     .unwrap_or_default();
                 let message = format!(
-                    "operation {}/{}: {kind} {path}: {}",
+                    "opération {}/{} : {kind} {path} : {}",
                     rank + 1,
                     ops.len(),
                     status.message()
@@ -3658,7 +3677,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         number_value,
                         SimulatedDecision::Severed { applied_one: true },
                     );
-                    return Err(Status::unavailable("connection cut after apply"));
+                    return Err(Status::unavailable("connexion coupée après application"));
                 }
                 _ => {}
             }
@@ -3678,7 +3697,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
         request: Request<tonic::Streaming<proto::SubscribeRequest>>,
     ) -> Result<Response<Self::SubscribeStream>, Status> {
         if self.stopping.load(Ordering::Relaxed) {
-            return Err(Status::unavailable("simulator stopped"));
+            return Err(Status::unavailable("simulateur arrêté"));
         }
         let authenticated = auth(&request, &self.config);
         let number_value = self.capture(
@@ -3708,23 +3727,23 @@ impl proto::g_nmi_server::GNmi for GnmiState {
             if first.encoded_len() > state.config.limits.message_max {
                 let _ = tx
                     .send(Err(Status::resource_exhausted(
-                        "Subscribe message too large",
+                        "message Subscribe trop grand",
                     )))
                     .await;
                 return;
             }
             let Some(proto::subscribe_request::Request::Subscribe(list)) = first.request else {
                 let _ = tx
-                    .send(Err(Status::invalid_argument("SubscriptionList expected")))
+                    .send(Err(Status::invalid_argument("SubscriptionList attendue")))
                     .await;
                 return;
             };
             let invalid = if list.subscription.is_empty() {
-                Some("subscription list is empty")
+                Some("liste d'abonnements vide")
             } else if list.subscription.len() > state.config.limits.max_paths {
-                Some("too many subscriptions")
+                Some("trop d'abonnements")
             } else if !matches!(list.mode, 0..=2) {
-                Some("unknown Subscribe mode")
+                Some("mode Subscribe inconnu")
             } else if list
                 .prefix
                 .clone()
@@ -3734,27 +3753,27 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     .iter()
                     .any(|s| s.path.clone().is_none_or(|p| path_from_proto(p).is_err()))
             {
-                Some("invalid subscription path")
+                Some("chemin d'abonnement invalide")
             } else if list
                 .subscription
                 .iter()
                 .any(|s| s.mode == proto::SubscriptionMode::OnChange as i32)
                 && !state.config.subscribe.on_change
             {
-                Some("ON_CHANGE not supported")
+                Some("ON_CHANGE non pris en charge")
             } else if list.subscription.iter().any(|s| {
                 s.mode == proto::SubscriptionMode::Sample as i32
                     && s.sample_interval > 0
                     && s.sample_interval < state.config.subscribe.interval_min.as_nanos() as u64
             }) {
-                Some("SAMPLE interval below minimum")
+                Some("intervalle SAMPLE inférieur au minimum")
             } else if list.subscription.iter().any(|s| {
                 s.heartbeat_interval > 0
                     && s.heartbeat_interval < state.config.subscribe.interval_min.as_nanos() as u64
             }) {
-                Some("heartbeat below minimum")
+                Some("heartbeat inférieur au minimum")
             } else if list.subscription.iter().any(|s| !matches!(s.mode, 0..=2)) {
-                Some("unknown subscription mode")
+                Some("mode d'abonnement inconnu")
             } else {
                 None
             };
@@ -3766,7 +3785,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                 state.flow.fetch_sub(1, Ordering::Relaxed);
                 let _ = tx
                     .send(Err(Status::resource_exhausted(
-                        "maximum number of streams exceeded",
+                        "nombre maximal de flux dépassé",
                     )))
                     .await;
                 return;
@@ -3800,7 +3819,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     if notification.encoded_len() > state.config.limits.queue_flow_bytes_max {
                         let _ = tx
                             .send(Err(Status::resource_exhausted(
-                                "Subscribe queue in bytes exceeded",
+                                "file Subscribe en octets dépassée",
                             )))
                             .await;
                         return;
@@ -3819,7 +3838,9 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                     notifications_count += 1;
                     if outage_after.is_some_and(|n| n > 0 && notifications_count >= n) {
                         let _ = tx
-                            .send(Err(Status::unavailable("stream cut by a scheduled outage")))
+                            .send(Err(Status::unavailable(
+                                "flux coupé par une panne programmée",
+                            )))
                             .await;
                         return;
                     }
@@ -3862,7 +3883,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                             if m.encoded_len() > state.config.limits.message_max {
                                 let _ = tx
                                     .send(Err(Status::resource_exhausted(
-                                        "Subscribe message too large",
+                                        "message Subscribe trop grand",
                                     )))
                                     .await;
                                 return;
@@ -3873,7 +3894,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                                 _ => {
                                     let _ = tx
                                         .send(Err(Status::invalid_argument(
-                                            "Poll expected on this stream",
+                                            "Poll attendu sur ce flux",
                                         )))
                                         .await;
                                     return;
@@ -3887,11 +3908,11 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         msg=input.message()=>match msg {
                             Ok(Some(m)) => {
                                 if m.encoded_len() > state.config.limits.message_max {
-                                    let _ = tx.send(Err(Status::resource_exhausted("Subscribe message too large"))).await;
+                                    let _ = tx.send(Err(Status::resource_exhausted("message Subscribe trop grand"))).await;
                                     return;
                                 }
                                 state.capture(RpcGnmi::Subscribe, m.encode_to_vec(), &metadata, true);
-                                let _ = tx.send(Err(Status::invalid_argument("unexpected Subscribe message on this stream"))).await;
+                                let _ = tx.send(Err(Status::invalid_argument("message Subscribe inattendu sur ce flux"))).await;
                                 return;
                             },
                             _ => return,
@@ -3946,7 +3967,7 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         if notification.encoded_len() > state.config.limits.queue_flow_bytes_max {
                             let _ = tx
                                 .send(Err(Status::resource_exhausted(
-                                    "Subscribe queue in bytes exceeded",
+                                    "file Subscribe en octets dépassée",
                                 )))
                                 .await;
                             return;
@@ -3965,7 +3986,9 @@ impl proto::g_nmi_server::GNmi for GnmiState {
                         notifications_count += 1;
                         if outage_after.is_some_and(|n| n > 0 && notifications_count >= n) {
                             let _ = tx
-                                .send(Err(Status::unavailable("stream cut by a scheduled outage")))
+                                .send(Err(Status::unavailable(
+                                    "flux coupé par une panne programmée",
+                                )))
                                 .await;
                             return;
                         }
@@ -3995,18 +4018,18 @@ fn proto_value(v: proto::TypedValue) -> Result<Value, Status> {
     use proto::typed_value::Value as V;
     match v
         .value
-        .ok_or_else(|| Status::invalid_argument("Empty TypedValue"))?
+        .ok_or_else(|| Status::invalid_argument("TypedValue vide"))?
     {
         V::JsonIetfVal(b) | V::JsonVal(b) => {
-            serde_json::from_slice(&b).map_err(|_| Status::invalid_argument("Invalid JSON"))
+            serde_json::from_slice(&b).map_err(|_| Status::invalid_argument("JSON invalide"))
         }
         V::StringVal(s) | V::AsciiVal(s) => Ok(Value::String(s)),
         V::IntVal(n) => Ok(Value::Number(n.into())),
         V::UintVal(n) => serde_json::Number::from_u128(n as u128)
             .map(Value::Number)
-            .ok_or_else(|| Status::invalid_argument("integer out of bounds")),
+            .ok_or_else(|| Status::invalid_argument("entier hors limites")),
         V::BoolVal(b) => Ok(Value::Bool(b)),
-        _ => Err(Status::invalid_argument("TypedValue not supported")),
+        _ => Err(Status::invalid_argument("TypedValue non pris en charge")),
     }
 }
 fn now_ns() -> i64 {
@@ -4321,7 +4344,7 @@ impl GnmiSimulatorHandle {
             .unwrap_or(&self.state.config.origin_by_default)
             .to_owned();
         if path.elements.is_empty() {
-            return Err(protocol_error("empty out-of-band path"));
+            return Err(protocol_error("chemin hors bande vide"));
         }
         if let Some(schema) = self.state.config.schemas.get(&origin) {
             validate_key_lists(schema, &path.elements)
@@ -4336,7 +4359,7 @@ impl GnmiSimulatorHandle {
             let _ = self.state.events.send(());
             Ok(())
         } else {
-            Err(protocol_error("invalid out-of-band path"))
+            Err(protocol_error("chemin hors bande invalide"))
         }
     }
 
@@ -4355,7 +4378,7 @@ impl GnmiSimulatorHandle {
             let _ = self.state.events.send(());
             Ok(())
         } else {
-            Err(protocol_error("invalid out-of-band path"))
+            Err(protocol_error("chemin hors bande invalide"))
         }
     }
 
@@ -4368,7 +4391,7 @@ impl GnmiSimulatorHandle {
                 return Ok(guard);
             }
             if start.elapsed() >= Duration::from_secs(5) {
-                return Err(protocol_error("store wait timeout exceeded"));
+                return Err(protocol_error("délai d'attente du magasin dépassé"));
             }
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -4522,7 +4545,7 @@ impl GnmiControlClient {
             request.metadata_mut().insert(
                 "username",
                 user.parse()
-                    .map_err(|_| configuration_error("invalid username"))?,
+                    .map_err(|_| configuration_error("nom utilisateur invalide"))?,
             );
         }
         if let Some(pass) = &self.parameters.password {
@@ -4530,7 +4553,7 @@ impl GnmiControlClient {
                 "password",
                 pass.value()
                     .parse()
-                    .map_err(|_| configuration_error("invalid login secret"))?,
+                    .map_err(|_| configuration_error("secret de connexion invalide"))?,
             );
         }
         Ok(request)
@@ -4540,7 +4563,7 @@ impl GnmiControlClient {
         if bytes.len() <= 4_000 {
             let raw = encode_hex(bytes)
                 .parse()
-                .map_err(|_| configuration_error("invalid request bytes"))?;
+                .map_err(|_| configuration_error("octets de requête invalides"))?;
             request.metadata_mut().insert("x-nos-testkit-raw", raw);
         }
         Ok(request)
@@ -4555,18 +4578,18 @@ impl GnmiControlClient {
         parameters: GnmiControlParameters,
     ) -> Result<GnmiControlClient, TestkitError> {
         if parameters.timeout.is_zero() || parameters.message_max == 0 {
-            return Err(configuration_error("client timeout or size is zero"));
+            return Err(configuration_error("délai ou taille client nul"));
         }
         let channel = match &parameters.verification {
             TlsControlVerification::Authority(ca) => {
                 let der = certificate_der_pem(ca).ok_or_else(|| TestkitError::Tls {
-                    reason: "invalid PEM authority".into(),
+                    reason: "autorité PEM invalide".into(),
                 })?;
                 let mut roots = rustls::RootCertStore::empty();
                 roots
                     .add(rustls::pki_types::CertificateDer::from(der))
                     .map_err(|_| TestkitError::Tls {
-                        reason: "invalid TLS authority".into(),
+                        reason: "autorité TLS invalide".into(),
                     })?;
                 let mut configuration = rustls::ClientConfig::builder()
                     .with_root_certificates(roots)
@@ -4575,7 +4598,7 @@ impl GnmiControlClient {
                 let configuration = Arc::new(configuration);
                 let name = rustls::pki_types::ServerName::try_from(parameters.tls_name.clone())
                     .map_err(|_| TestkitError::Tls {
-                        reason: "invalid TLS name".into(),
+                        reason: "nom TLS invalide".into(),
                     })?;
                 let socket = tokio::time::timeout(
                     parameters.timeout,
@@ -4598,10 +4621,10 @@ impl GnmiControlClient {
                 )
                 .await
                 .map_err(|_| TestkitError::TimeoutExceeded {
-                    operation: "TLS negotiation".into(),
+                    operation: "négociation TLS".into(),
                 })?
                 .map_err(|e| TestkitError::Tls {
-                    reason: format!("certificate rejected: {e}"),
+                    reason: format!("certificat refusé : {e}"),
                 })?;
                 let ready = Arc::new(tokio::sync::Mutex::new(Some(flow)));
                 let ready_connector = ready.clone();
@@ -4629,7 +4652,7 @@ impl GnmiControlClient {
                     "http://{}",
                     parameters.address
                 ))
-                .map_err(|_| configuration_error("invalid client address"))?
+                .map_err(|_| configuration_error("adresse client invalide"))?
                 .timeout(parameters.timeout)
                 .connect_timeout(parameters.timeout);
                 tokio::time::timeout(
@@ -4663,7 +4686,7 @@ impl GnmiControlClient {
                 )
                 .await
                 .map_err(|_| TestkitError::TimeoutExceeded {
-                    operation: "TLS connection".into(),
+                    operation: "connexion TLS".into(),
                 })?
                 .map_err(|e| TestkitError::Transport {
                     reason: e.to_string(),
@@ -4675,7 +4698,7 @@ impl GnmiControlClient {
                     parameters.tls_name.clone(),
                 )
                 .map_err(|_| TestkitError::Tls {
-                    reason: "invalid TLS name".into(),
+                    reason: "nom TLS invalide".into(),
                 })?;
                 tokio::time::timeout(
                     parameters.timeout,
@@ -4684,16 +4707,16 @@ impl GnmiControlClient {
                 )
                 .await
                 .map_err(|_| TestkitError::TimeoutExceeded {
-                    operation: "TLS negotiation".into(),
+                    operation: "négociation TLS".into(),
                 })?
                 .map_err(|e| TestkitError::Tls {
-                    reason: format!("certificate rejected: {e}"),
+                    reason: format!("certificat refusé : {e}"),
                 })?;
                 let address = parameters.address;
                 let name = parameters.tls_name.clone();
                 let endpoint_pin =
                     tonic::transport::Endpoint::from_shared(format!("http://{address}"))
-                        .map_err(|_| configuration_error("invalid client address"))?
+                        .map_err(|_| configuration_error("adresse client invalide"))?
                         .timeout(parameters.timeout)
                         .connect_timeout(parameters.timeout);
                 let connector = tower::service_fn(move |_| {
@@ -4718,10 +4741,10 @@ impl GnmiControlClient {
                 )
                 .await
                 .map_err(|_| TestkitError::TimeoutExceeded {
-                    operation: "TLS connection".into(),
+                    operation: "connexion TLS".into(),
                 })?
                 .map_err(|e| TestkitError::Tls {
-                    reason: format!("server certificate rejected: {e}"),
+                    reason: format!("certificat serveur refusé : {e}"),
                 })?
             }
         };
@@ -4878,7 +4901,7 @@ impl GnmiControlClient {
         })
         .await
         .map_err(|_| TestkitError::Transport {
-            reason: "Subscribe stream closed".into(),
+            reason: "flux Subscribe fermé".into(),
         })?;
         let mut client = self.client.lock().await;
         let response = client
@@ -4930,7 +4953,7 @@ impl GnmiControlClient {
         match rpc {
             RpcGnmi::Capabilities => {
                 let r = proto::CapabilityRequest::decode(bytes)
-                    .map_err(|_| status_local_argument("Invalid protobuf Capabilities"))?;
+                    .map_err(|_| status_local_argument("Capabilities protobuf invalide"))?;
                 Ok(c.capabilities(self.raw_request(r, bytes)?)
                     .await
                     .map_err(status_error)?
@@ -4939,7 +4962,7 @@ impl GnmiControlClient {
             }
             RpcGnmi::Get => {
                 let r = proto::GetRequest::decode(bytes)
-                    .map_err(|_| status_local_argument("Invalid protobuf Get"))?;
+                    .map_err(|_| status_local_argument("Get protobuf invalide"))?;
                 Ok(c.get(self.raw_request(r, bytes)?)
                     .await
                     .map_err(status_error)?
@@ -4948,14 +4971,14 @@ impl GnmiControlClient {
             }
             RpcGnmi::Set => {
                 let r = proto::SetRequest::decode(bytes)
-                    .map_err(|_| status_local_argument("Invalid protobuf Set"))?;
+                    .map_err(|_| status_local_argument("Set protobuf invalide"))?;
                 Ok(c.set(self.raw_request(r, bytes)?)
                     .await
                     .map_err(status_error)?
                     .into_inner()
                     .encode_to_vec())
             }
-            RpcGnmi::Subscribe => Err(configuration_error("use souscrire for Subscribe")),
+            RpcGnmi::Subscribe => Err(configuration_error("utiliser souscrire pour Subscribe")),
         }
     }
 
@@ -5110,13 +5133,13 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintVerifier {
 fn fingerprint_expected(hex: &str) -> Result<Vec<u8>, TestkitError> {
     if hex.len() != 64 {
         return Err(TestkitError::Tls {
-            reason: "invalid SHA-256 fingerprint".into(),
+            reason: "empreinte SHA-256 invalide".into(),
         });
     }
     let bytes = hex_decode(hex, 32)
         .filter(|v| v.len() == 32)
         .ok_or_else(|| TestkitError::Tls {
-            reason: "invalid SHA-256 fingerprint".into(),
+            reason: "empreinte SHA-256 invalide".into(),
         })?;
     Ok(bytes)
 }
@@ -5270,7 +5293,7 @@ impl SubscriptionFlow {
                 message: e.message.chars().take(512).collect(),
                 set_results: vec![],
             }),
-            None => Err(protocol_error("Empty SubscribeResponse")),
+            None => Err(protocol_error("SubscribeResponse vide")),
         }
     }
 
@@ -5280,20 +5303,20 @@ impl SubscriptionFlow {
         if self.mode != SubscriptionMode::Poll {
             return Err(TestkitError::Status {
                 code: 3,
-                message: "Poll forbidden outside POLL mode".into(),
+                message: "Poll interdit hors du mode POLL".into(),
                 set_results: vec![],
             });
         }
         let sender = self.sender.lock().await;
         sender
             .as_ref()
-            .ok_or_else(|| protocol_error("stream closed"))?
+            .ok_or_else(|| protocol_error("flux fermé"))?
             .send(proto::SubscribeRequest {
                 request: Some(proto::subscribe_request::Request::Poll(proto::Poll {})),
             })
             .await
             .map_err(|_| TestkitError::Transport {
-                reason: "Subscribe stream closed".into(),
+                reason: "flux Subscribe fermé".into(),
             })
     }
 
@@ -5320,12 +5343,12 @@ mod tests {
     async fn flow_accepted_activate_tcp_nodelay() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
-            .expect("local listener");
+            .expect("écouteur local");
         let client = tokio::net::TcpStream::connect(listener.local_addr().expect("adresse"));
         let (_, server) = tokio::join!(client, listener.accept());
-        let (socket, _) = server.expect("connection accepted");
-        activate_nodelay(&socket).expect("TCP_NODELAY must be settable");
-        assert!(socket.nodelay().expect("reading TCP_NODELAY"));
+        let (socket, _) = server.expect("connexion acceptée");
+        activate_nodelay(&socket).expect("TCP_NODELAY doit être activable");
+        assert!(socket.nodelay().expect("lecture de TCP_NODELAY"));
     }
 
     fn field_bytes(field: u8, value: &[u8]) -> Vec<u8> {
@@ -5345,49 +5368,49 @@ mod tests {
     async fn subscribe_reads_official_field_numbers_from_raw_bytes() {
         for (mode, attend_sync_initiale) in [(1_u8, true), (2_u8, false)] {
             let fixture =
-                FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("valid TLS fixture");
+                FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS valide");
             let mut config =
                 ConfigGnmiSimulator::new_value("subscribe-wire", fixture.identity_server());
             config.data_initial.insert(
                 String::new(),
                 serde_json::json!({"system":{"config":{"hostname":"routeur"}}}),
             );
-            let simulator = GnmiSimulator::start(config).await.expect("server started");
+            let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
             let client = GnmiControlClient::connect(GnmiControlParameters::new(
                 simulator.address(),
                 "localhost",
                 TlsControlVerification::Authority(fixture.pem_authority.clone()),
             ))
             .await
-            .expect("client connected");
+            .expect("client connecté");
 
             // These bytes follow the OpenConfig tags written here, independently of the generated .proto.
             let raw = list_subscribe_factory(mode);
             let list = match proto::SubscribeRequest::decode(raw.as_slice())
-                .expect("valid protobuf bytes")
+                .expect("octets protobuf valides")
                 .request
             {
                 Some(proto::subscribe_request::Request::Subscribe(list)) => list,
-                _ => panic!("raw bytes must carry a SubscriptionList"),
+                _ => panic!("les octets bruts doivent porter une SubscriptionList"),
             };
             let (tx, rx) = tokio::sync::mpsc::channel(4);
             tx.send(proto::SubscribeRequest {
                 request: Some(proto::subscribe_request::Request::Subscribe(list)),
             })
             .await
-            .expect("request sent");
+            .expect("requête envoyée");
             let mut rpc = client.client.lock().await;
             let mut stream = rpc
                 .subscribe(tokio_stream::wrappers::ReceiverStream::new(rx))
                 .await
-                .expect("Subscribe accepted")
+                .expect("Subscribe accepté")
                 .into_inner();
             if attend_sync_initiale {
                 assert!(matches!(
                     stream
                         .message()
                         .await
-                        .expect("notification received")
+                        .expect("notification reçue")
                         .and_then(|r| r.response),
                     Some(proto::subscribe_response::Response::Update(_))
                 ));
@@ -5395,36 +5418,36 @@ mod tests {
                     stream
                         .message()
                         .await
-                        .expect("sync received")
+                        .expect("sync reçu")
                         .and_then(|r| r.response),
                     Some(proto::subscribe_response::Response::SyncResponse(true))
                 ));
-                assert!(stream.message().await.expect("ONCE end received").is_none());
+                assert!(stream.message().await.expect("fin ONCE reçue").is_none());
             } else {
                 assert!(
                     tokio::time::timeout(Duration::from_millis(40), stream.message())
                         .await
                         .is_err(),
-                    "POLL must not emit anything before Poll"
+                    "POLL ne doit rien émettre avant Poll"
                 );
                 tx.send(proto::SubscribeRequest {
                     request: Some(proto::subscribe_request::Request::Poll(proto::Poll {})),
                 })
                 .await
-                .expect("Poll sent");
-                let poll_update = stream.message().await.expect("POLL notification received");
+                .expect("Poll envoyé");
+                let poll_update = stream.message().await.expect("notification POLL reçue");
                 assert!(
                     matches!(
                         poll_update.as_ref().and_then(|r| r.response.as_ref()),
                         Some(proto::subscribe_response::Response::Update(_))
                     ),
-                    "unexpected POLL response: {poll_update:?}"
+                    "réponse POLL inattendue: {poll_update:?}"
                 );
                 assert!(matches!(
                     stream
                         .message()
                         .await
-                        .expect("sync POLL received")
+                        .expect("sync POLL reçu")
                         .and_then(|r| r.response),
                     Some(proto::subscribe_response::Response::SyncResponse(true))
                 ));
@@ -5438,16 +5461,16 @@ mod tests {
     #[tokio::test]
     async fn gnmi_path_too_long_is_rejected_quickly() {
         let fixture =
-            FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("valid TLS fixture");
+            FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS valide");
         let config = ConfigGnmiSimulator::new_value("chemin-hostile", fixture.identity_server());
-        let simulator = GnmiSimulator::start(config).await.expect("server started");
+        let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
         let client = GnmiControlClient::connect(GnmiControlParameters::new(
             simulator.address(),
             "localhost",
             TlsControlVerification::Authority(fixture.pem_authority.clone()),
         ))
         .await
-        .expect("client connected");
+        .expect("client connecté");
         let request = proto::GetRequest {
             path: vec![proto::Path {
                 elem: (0..1_025)
@@ -5465,9 +5488,9 @@ mod tests {
             client.client.lock().await.get(Request::new(request)).await
         })
         .await
-        .expect("bounded rejection");
+        .expect("rejet borné");
         assert_eq!(
-            outcome.expect_err("hostile path rejected").code(),
+            outcome.expect_err("chemin hostile refusé").code(),
             tonic::Code::InvalidArgument
         );
         assert!(start.elapsed() < Duration::from_millis(500));
@@ -5479,42 +5502,42 @@ mod tests {
     async fn subscribe_refuses_poll_and_second_list_on_open_flow() {
         for envoie_poll in [true, false] {
             let fixture =
-                FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("valid TLS fixture");
+                FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS valide");
             let mut config =
                 ConfigGnmiSimulator::new_value("subscribe-invalid", fixture.identity_server());
             config
                 .data_initial
                 .insert(String::new(), serde_json::json!({"leaf":"v"}));
-            let simulator = GnmiSimulator::start(config).await.expect("server started");
+            let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
             let client = GnmiControlClient::connect(GnmiControlParameters::new(
                 simulator.address(),
                 "localhost",
                 TlsControlVerification::Authority(fixture.pem_authority.clone()),
             ))
             .await
-            .expect("client connected");
+            .expect("client connecté");
             let raw = list_subscribe_factory(0);
             let list = match proto::SubscribeRequest::decode(raw.as_slice())
-                .expect("forged bytes")
+                .expect("octets fabriqués")
                 .request
             {
                 Some(proto::subscribe_request::Request::Subscribe(list)) => list,
-                _ => panic!("SubscriptionList expected"),
+                _ => panic!("SubscriptionList attendue"),
             };
             let (tx, rx) = tokio::sync::mpsc::channel(4);
             tx.send(proto::SubscribeRequest {
                 request: Some(proto::subscribe_request::Request::Subscribe(list.clone())),
             })
             .await
-            .expect("first list sent");
+            .expect("première liste envoyée");
             let mut rpc = client.client.lock().await;
             let mut stream = rpc
                 .subscribe(tokio_stream::wrappers::ReceiverStream::new(rx))
                 .await
-                .expect("stream open")
+                .expect("flux ouvert")
                 .into_inner();
-            assert!(stream.message().await.expect("initial state").is_some());
-            assert!(stream.message().await.expect("initial sync").is_some());
+            assert!(stream.message().await.expect("état initial").is_some());
+            assert!(stream.message().await.expect("synchro initiale").is_some());
             let invalid = if envoie_poll {
                 proto::SubscribeRequest {
                     request: Some(proto::subscribe_request::Request::Poll(proto::Poll {})),
@@ -5526,11 +5549,11 @@ mod tests {
             };
             tx.send(invalid)
                 .await
-                .expect("invalid message sent to the server");
+                .expect("message invalide transmis au serveur");
             let error = tokio::time::timeout(Duration::from_millis(500), stream.message())
                 .await
-                .expect("fast rejection")
-                .expect_err("server must reject the message");
+                .expect("rejet rapide")
+                .expect_err("serveur doit refuser le message");
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
             drop(rpc);
             client.close().await;
@@ -5541,30 +5564,30 @@ mod tests {
     #[tokio::test]
     async fn server_decodes_message_greater_than_default_tonic() {
         let fixture =
-            FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("valid TLS fixture");
+            FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS valide");
         let config = ConfigGnmiSimulator::new_value("message-16-mio", fixture.identity_server());
-        let simulator = GnmiSimulator::start(config).await.expect("server started");
+        let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
         let client = GnmiControlClient::connect(GnmiControlParameters::new(
             simulator.address(),
             "localhost",
             TlsControlVerification::Authority(fixture.pem_authority.clone()),
         ))
         .await
-        .expect("client connected");
+        .expect("client connecté");
         let payload = "x".repeat(5 * 1024 * 1024);
         let request = SetRequest {
             updates: vec![UpdateControl {
-                path: ControlPath::parse("/system/config/hostname").expect("valid path"),
+                path: ControlPath::parse("/system/config/hostname").expect("chemin valide"),
                 value: ControlValue::Text(payload),
             }],
             ..Default::default()
         };
         let outcome = tokio::time::timeout(Duration::from_secs(5), client.write(&request))
             .await
-            .expect("5 MiB message processed within the timeout");
+            .expect("message 5 Mio traité sans dépasser le délai");
         assert!(
             outcome.is_ok(),
-            "message below message_max refused: {outcome:?}"
+            "message inférieur à message_max refusé: {outcome:?}"
         );
         client.close().await;
         simulator.stop().await;
@@ -5573,22 +5596,22 @@ mod tests {
     #[tokio::test]
     async fn set_rejected_before_transaction_is_logged_as_status() {
         let fixture =
-            FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("valid TLS fixture");
+            FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS valide");
         let mut config = ConfigGnmiSimulator::new_value("set-refuse", fixture.identity_server());
         config.limits.max_paths = 1;
-        let simulator = GnmiSimulator::start(config).await.expect("server started");
+        let simulator = GnmiSimulator::start(config).await.expect("serveur démarré");
         let client = GnmiControlClient::connect(GnmiControlParameters::new(
             simulator.address(),
             "localhost",
             TlsControlVerification::Authority(fixture.pem_authority.clone()),
         ))
         .await
-        .expect("client connected");
+        .expect("client connecté");
         let request = SetRequest {
             updates: ["/system/config/hostname", "/system/config/domain-name"]
                 .into_iter()
                 .map(|path| UpdateControl {
-                    path: ControlPath::parse(path).expect("valid path"),
+                    path: ControlPath::parse(path).expect("chemin valide"),
                     value: ControlValue::Text("v".into()),
                 })
                 .collect(),
@@ -5610,7 +5633,7 @@ mod tests {
     #[test]
     fn path_with_escaped_key_round_trips() {
         let path =
-            ControlPath::parse("/a[k=x\\]y\\/z\\\\w]").expect("the trial path must be valid");
+            ControlPath::parse("/a[k=x\\]y\\/z\\\\w]").expect("le chemin d'essai doit être valide");
         assert_eq!(ControlPath::parse(&path.to_string()).ok(), Some(path));
     }
 
@@ -5640,7 +5663,7 @@ mod tests {
 
     #[test]
     fn set_encode_decode_preserves_value() {
-        let path = ControlPath::parse("/system/config/name").expect("valid path");
+        let path = ControlPath::parse("/system/config/name").expect("chemin valide");
         let request = SetRequest {
             updates: vec![UpdateControl {
                 path,
@@ -5648,7 +5671,7 @@ mod tests {
             }],
             ..SetRequest::default()
         };
-        let bytes = encode_set_request(&request).expect("valid protobuf encoding");
+        let bytes = encode_set_request(&request).expect("encodage protobuf valide");
         assert_eq!(decode_set_request(&bytes).ok(), Some(request));
     }
 
@@ -5661,12 +5684,12 @@ mod tests {
     #[tokio::test]
     async fn measure_set_at_maximum_path_count() {
         let fixture = FixtureTls::generate(&OptionsFixtureTls::by_default())
-            .expect("the TLS measurement fixture must be valid");
+            .expect("la fixture TLS de mesure doit être valide");
         let config = ConfigGnmiSimulator::new_value("mesure-wp511", fixture.identity_server());
         let count = config.limits.max_paths;
         let simulator = GnmiSimulator::start(config.clone())
             .await
-            .expect("the measurement simulator must start");
+            .expect("le simulateur de mesure doit démarrer");
         let parameters = GnmiControlParameters::new(
             simulator.address(),
             "localhost",
@@ -5674,9 +5697,9 @@ mod tests {
         );
         let client = GnmiControlClient::connect(parameters)
             .await
-            .expect("the measurement client must connect");
+            .expect("le client de mesure doit se connecter");
         let path = ControlPath::parse("/system/config/hostname")
-            .expect("the measurement path must be valid");
+            .expect("le chemin de mesure doit être valide");
         let request = SetRequest {
             updates: (0..count)
                 .map(|_| UpdateControl {
@@ -5690,7 +5713,7 @@ mod tests {
         let response = client
             .write(&request)
             .await
-            .expect("Set at path limit must succeed");
+            .expect("Set à la limite de chemins doit réussir");
         let duration = start.elapsed();
         eprintln!(
             "MESURE_RELEASE_SET_1024_MS={:.3}",
@@ -5749,7 +5772,7 @@ mod tests {
         assert_eq!(
             list,
             Some(1),
-            "the existing element is updated, not duplicated"
+            "l'élément existant est mis à jour, pas dupliqué"
         );
         assert_eq!(root["vlans"]["vlan"][0]["config"]["name"], "b");
         assert_eq!(key_text(&serde_json::json!(100)).as_deref(), Some("100"));

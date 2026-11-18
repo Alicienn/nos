@@ -64,7 +64,7 @@
 //! use nos_compat::python_bridge::{ConfigBridge, DefinitionVm, PythonBridge};
 //! use nos_compat::meta_package::CallbackModel;
 //!
-//! # async fn example() -> Result<(), nos_compat::errors::CompatError> {
+//! # async fn exemple() -> Result<(), nos_compat::errors::CompatError> {
 //! let bridge = PythonBridge::start(ConfigBridge::default()).await?;
 //! let vm = DefinitionVm {
 //!     name: "l3vpn".to_owned(),
@@ -438,7 +438,7 @@ impl VmStatus {
 /// Status of a component in a VM (`ComponentState`).
 ///
 /// ```
-/// assert_eq!(nos_compat::python_bridge::VmComponentStatus::Starts.text(), "active");
+/// assert_eq!(nos_compat::python_bridge::VmComponentStatus::Starts.text(), "actif");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VmComponentStatus {
@@ -454,8 +454,8 @@ impl VmComponentStatus {
     /// Stable text: `active`, `error`, `stopped`. Function written.
     pub fn text(self) -> &'static str {
         match self {
-            VmComponentStatus::Starts => "active",
-            VmComponentStatus::InFailure => "error",
+            VmComponentStatus::Starts => "actif",
+            VmComponentStatus::InFailure => "erreur",
             VmComponentStatus::Stopped => "arrete",
         }
     }
@@ -587,7 +587,7 @@ pub struct BridgeCounters {
     /// Sum of callback durations, in milliseconds.
     pub callbacks_duration_ms: u64,
     /// VM log lines discarded by the rate limit.
-    pub dropped_log_lines: u64,
+    pub lignes_journal_jetées: u64,
 }
 
 /// Restart policy of a VM: increasing wait and number of failures. Everything pure is here,
@@ -627,7 +627,7 @@ impl Supervisor {
     ///
     /// ```no_run
     /// # use std::time::Duration;
-    /// # fn example(s: &nos_compat::python_bridge::Supervisor) {
+    /// # fn exemple(s: &nos_compat::python_bridge::Supervisor) {
     /// assert_eq!(s.waiting_relaunch(1), Duration::from_secs(1));
     /// assert_eq!(s.waiting_relaunch(3), Duration::from_secs(4));
     /// # }
@@ -650,7 +650,7 @@ impl Supervisor {
     /// `max_failures`, otherwise `Startup` (restart pending).
     ///
     /// ```no_run
-    /// # fn example(s: &nos_compat::python_bridge::Supervisor) {
+    /// # fn exemple(s: &nos_compat::python_bridge::Supervisor) {
     /// let _statut = s.status_after_failure(5);
     /// # }
     /// ```
@@ -673,7 +673,7 @@ impl Supervisor {
 /// ```no_run
 /// use nos_compat::python_bridge::{ConfigBridge, PythonBridge};
 ///
-/// # async fn example() -> Result<(), nos_compat::errors::CompatError> {
+/// # async fn exemple() -> Result<(), nos_compat::errors::CompatError> {
 /// let bridge = PythonBridge::start(ConfigBridge::default()).await?;
 /// assert!(bridge.vms_state().is_empty());
 /// # Ok(()) }
@@ -714,7 +714,7 @@ struct VmInternal {
 struct LogLimiter {
     start: std::time::Instant,
     lines: u32,
-    dropped_lines: u64,
+    lignes_jetées: u64,
 }
 
 mod proto {
@@ -740,7 +740,7 @@ impl PythonBridge {
     /// ```no_run
     /// use nos_compat::python_bridge::{ConfigBridge, PythonBridge};
     ///
-    /// # async fn example() -> Result<(), nos_compat::errors::CompatError> {
+    /// # async fn exemple() -> Result<(), nos_compat::errors::CompatError> {
     /// let _pont = PythonBridge::start(ConfigBridge::default()).await?;
     /// # Ok(()) }
     /// ```
@@ -761,7 +761,7 @@ impl PythonBridge {
         {
             return Err(CompatError::VmStartup {
                 vm: "pont".into(),
-                reason: "the timeouts and limits must be strictly positive".into(),
+                reason: "les délais et limites doivent être strictement positifs".into(),
             });
         }
         if [
@@ -780,7 +780,7 @@ impl PythonBridge {
         {
             return Err(vm_startup(
                 "pont",
-                "a timeout exceeds the bound representable by the protocol",
+                "un délai dépasse la borne représentable par le protocole",
             ));
         }
         if config.max_message_size > MESSAGE_SIZE_MAX
@@ -788,13 +788,13 @@ impl PythonBridge {
         {
             return Err(vm_startup(
                 "pont",
-                "the configured sizes exceed the protocol limits",
+                "les tailles configurées dépassent les limites du protocole",
             ));
         }
         if config.max_memory_mib.is_some_and(|m| m < MIN_MEMORY_MIB) {
             return Err(CompatError::VmStartup {
                 vm: "pont".into(),
-                reason: format!("the memory limit must be at least {MIN_MEMORY_MIB} MiB"),
+                reason: format!("la limite mémoire doit être d'au moins {MIN_MEMORY_MIB} Mio"),
             });
         }
         if !config.state_directory.is_dir() {
@@ -802,18 +802,18 @@ impl PythonBridge {
         }
         if folder.exists() {
             let meta = fs::symlink_metadata(&folder)
-                .map_err(|_| bridge_dir_error(&folder, "reading permissions failed"))?;
+                .map_err(|_| bridge_dir_error(&folder, "lecture des droits impossible"))?;
             let owner = fs::metadata("/proc/self")
                 .map(|m| m.uid())
                 .unwrap_or(meta.uid());
             let default_value = if meta.file_type().is_symlink() {
-                Some("the bridge directory must not be a symbolic link")
+                Some("le dossier du pont ne doit pas être un lien symbolique")
             } else if !meta.is_dir() {
-                Some("the bridge directory exists but is not a directory")
+                Some("le dossier du pont existe mais n'est pas un dossier")
             } else if meta.uid() != owner {
-                Some("the bridge directory must belong to the server")
+                Some("le dossier du pont doit appartenir au serveur")
             } else if meta.permissions().mode() & 0o777 != 0o700 {
-                Some("the bridge directory must have mode 0700")
+                Some("le dossier du pont doit avoir les droits 0700")
             } else {
                 None
             };
@@ -847,7 +847,7 @@ impl PythonBridge {
     /// The bridge settings. Function written.
     ///
     /// ```no_run
-    /// # fn example(p: &nos_compat::python_bridge::PythonBridge) {
+    /// # fn exemple(p: &nos_compat::python_bridge::PythonBridge) {
     /// let _stop = p.config().stop_timeout;
     /// # }
     /// ```
@@ -875,7 +875,7 @@ impl PythonBridge {
     ///
     /// ```no_run
     /// # use nos_compat::python_bridge::{DefinitionVm, PythonBridge};
-    /// # async fn example(bridge: &PythonBridge, definition: DefinitionVm) -> Result<(), nos_compat::errors::CompatError> {
+    /// # async fn exemple(bridge: &PythonBridge, definition: DefinitionVm) -> Result<(), nos_compat::errors::CompatError> {
     /// let _id = bridge.launch_vm(definition).await?;
     /// # Ok(()) }
     /// ```
@@ -889,7 +889,7 @@ impl PythonBridge {
             || definition.components.len() > ELEMENTS_VM_MAX
             || definition.python_path.len() > ELEMENTS_VM_MAX
         {
-            return Err(vm_startup(&name, "invalid name or component count"));
+            return Err(vm_startup(&name, "nom ou nombre de composants invalide"));
         }
         for p in definition
             .python_path
@@ -900,7 +900,7 @@ impl PythonBridge {
             if !p.is_absolute() || s.contains(':') || s.contains('\0') {
                 return Err(vm_startup(
                     &name,
-                    "PYTHONPATH must contain absolute paths without ':' or NUL",
+                    "PYTHONPATH doit contenir des chemins absolus sans ':' ni nul",
                 ));
             }
         }
@@ -908,12 +908,12 @@ impl PythonBridge {
             tracing::warn!(
                 target: "nos_compat::python",
                 vm = %name,
-                "multiprocessing model requested: the VM runs in threading (J6)"
+                "modèle multiprocessing demandé : la VM tourne en threading (J6)"
             );
         }
         let socket = self.inner.directory.join(format!("{}.sock", name));
         if socket.as_os_str().as_encoded_bytes().len() > SOCKET_LENGTH_MAX {
-            return Err(vm_startup(&name, "Unix socket path too long"));
+            return Err(vm_startup(&name, "chemin de socket Unix trop long"));
         }
         let vm = Arc::new(VmInternal {
             definition: definition.clone(),
@@ -940,7 +940,7 @@ impl PythonBridge {
             log_limiter: Arc::new(Mutex::new(LogLimiter {
                 start: std::time::Instant::now(),
                 lines: 0,
-                dropped_lines: 0,
+                lignes_jetées: 0,
             })),
         });
         {
@@ -979,7 +979,7 @@ impl PythonBridge {
     ///
     /// ```no_run
     /// # use nos_compat::python_bridge::{IdVm, PythonBridge};
-    /// # async fn example(bridge: &PythonBridge, id: IdVm) -> Result<(), nos_compat::errors::CompatError> {
+    /// # async fn exemple(bridge: &PythonBridge, id: IdVm) -> Result<(), nos_compat::errors::CompatError> {
     /// bridge.stop_vm(&id).await?;
     /// # Ok(()) }
     /// ```
@@ -1015,7 +1015,7 @@ impl PythonBridge {
     /// Stops all VMs then the bridge; subsequent calls return `BridgeStopped`.
     ///
     /// ```no_run
-    /// # async fn example(bridge: &nos_compat::python_bridge::PythonBridge) {
+    /// # async fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
     /// bridge.stop().await;
     /// # }
     /// ```
@@ -1036,7 +1036,7 @@ impl PythonBridge {
     /// waiting for a VM.
     ///
     /// ```no_run
-    /// # fn example(bridge: &nos_compat::python_bridge::PythonBridge) {
+    /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
     /// for vm in bridge.vms_state() {
     ///     println!("{} {}", vm.id.name(), vm.status.text());
     /// }
@@ -1054,7 +1054,7 @@ impl PythonBridge {
     /// The service points registered by the VMs, sorted by point name.
     ///
     /// ```no_run
-    /// # fn example(bridge: &nos_compat::python_bridge::PythonBridge) {
+    /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
     /// let _points = bridge.points_recorded();
     /// # }
     /// ```
@@ -1065,15 +1065,15 @@ impl PythonBridge {
     /// The bridge counters (restarts, callbacks, timeouts).
     ///
     /// ```no_run
-    /// # fn example(bridge: &nos_compat::python_bridge::PythonBridge) {
+    /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
     /// let _c = bridge.counters();
     /// # }
     /// ```
     pub fn counters(&self) -> BridgeCounters {
         let mut counters = *lock(&self.inner.counters);
-        counters.dropped_log_lines = lock(&self.inner.vms)
+        counters.lignes_journal_jetées = lock(&self.inner.vms)
             .values()
-            .map(|vm| lock(&vm.log_limiter).dropped_lines)
+            .map(|vm| lock(&vm.log_limiter).lignes_jetées)
             .fold(0u64, u64::saturating_add);
         counters
     }
@@ -1103,7 +1103,7 @@ impl PythonBridge {
     /// ```no_run
     /// # use std::sync::Arc;
     /// # use nos_services::servicepoint::{ExternalServiceCallback, ServicePointRegistry};
-    /// # fn example(bridge: &nos_compat::python_bridge::PythonBridge, registry: &ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge, registry: &ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
     /// let callback: Arc<dyn ExternalServiceCallback> = bridge.callback_for("l3vpn-servicepoint");
     /// registry.record_external_callback("l3vpn-servicepoint", callback)?;
     /// # Ok(()) }
@@ -1129,7 +1129,7 @@ impl Drop for PythonBridge {
                 kill_group(child.id());
                 let _ = child.wait();
             }
-            notify_vm_dead(&vm, "bridge abandoned");
+            notify_vm_dead(&vm, "pont abandonné");
             lock(&vm.state).status = VmStatus::WasHalted;
             let _ = fs::remove_file(&vm.socket);
         }
@@ -1142,7 +1142,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn io_compat(p: &Path) -> CompatError {
     CompatError::Io {
         path: p.to_path_buf(),
-        message: "cannot access bridge directory".into(),
+        message: "accès au répertoire du pont impossible".into(),
     }
 }
 fn bridge_dir_error(p: &Path, reason: &str) -> CompatError {
@@ -1209,7 +1209,7 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
                 .map(|s| s.id.name().to_owned())
                 .unwrap_or_default()
                 .as_str(),
-            "system randomness source unavailable",
+            "source d'aléa système indisponible",
         ));
     }
     let _ = fs::remove_file(&vm.socket);
@@ -1236,7 +1236,7 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
     let mut cmd = if let Some(args) = &vm.definition.command {
         let (program, rest) = args
             .split_first()
-            .ok_or_else(|| vm_startup(&name, "empty launch command"))?;
+            .ok_or_else(|| vm_startup(&name, "commande de lancement vide"))?;
         let mut c = Command::new(program);
         c.args(rest);
         c
@@ -1275,7 +1275,7 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
     if let Some(m) = i.config.max_memory_mib {
         let bytes = m
             .checked_mul(1024 * 1024)
-            .ok_or_else(|| vm_startup(&name, "memory limit too large"))?;
+            .ok_or_else(|| vm_startup(&name, "limite mémoire trop grande"))?;
         let mut c = Command::new("prlimit");
         c.arg(format!("--data={bytes}")).arg("--");
         if let Some(args) = &vm.definition.command {
@@ -1309,7 +1309,10 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
     let mut child = cmd.spawn().map_err(|e| {
         vm_startup(
             &name,
-            &format!("starting the process {}: {e}", sanitize_line(&program, 512)),
+            &format!(
+                "lancement du processus {}: {e}",
+                sanitize_line(&program, 512)
+            ),
         )
     })?;
     if let Some(out) = child.stdout.take() {
@@ -1361,7 +1364,7 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
                 message: message.clone(),
                 trace: String::new(),
             });
-            tracing::error!(target: "nos_compat::python", error = %e, "Unix gRPC server interrupted");
+            tracing::error!(target: "nos_compat::python", error = %e, "serveur gRPC Unix interrompu");
         }
     });
     let child_pid = lock(&vm.child).as_ref().map(Child::id).unwrap_or_default();
@@ -1406,7 +1409,7 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
             .last_error
             .as_ref()
             .filter(|e| e.class_name == "ServeurGrpc")
-            .map(|e| format!("; gRPC server: {}", e.message))
+            .map(|e| format!("; serveur gRPC : {}", e.message))
             .unwrap_or_default();
         kill_group(child_pid);
         stop_process(i, vm, Duration::ZERO).await;
@@ -1415,11 +1418,11 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
         Err(CompatError::VmStartup {
             vm: name,
             reason: format!(
-                "{} within {} ms{server_error}",
+                "{} dans le délai de {} ms{server_error}",
                 if flow_expected {
-                    "Reminders stream not open"
+                    "flux Rappels non ouvert"
                 } else {
-                    "no Bonjour"
+                    "aucun Bonjour"
                 },
                 if flow_expected {
                     opening.as_millis()
@@ -1477,7 +1480,7 @@ fn authorize_log(limiter: &Mutex<LogLimiter>, throughput_max: u32) -> bool {
         limit.lines = 0;
     }
     if limit.lines >= throughput_max {
-        limit.dropped_lines = limit.dropped_lines.saturating_add(1);
+        limit.lignes_jetées = limit.lignes_jetées.saturating_add(1);
         return false;
     }
     limit.lines = limit.lines.saturating_add(1);
@@ -1524,7 +1527,7 @@ fn note_delay(vm: &VmInternal, timeout_ms: u32) {
         vm,
         VmError {
             class_name: "DelaiDepasse".into(),
-            message: format!("request call: timeout of {timeout_ms} ms exceeded"),
+            message: format!("appel requete : délai de {timeout_ms} ms dépassé"),
             trace: String::new(),
         },
     );
@@ -1541,7 +1544,7 @@ fn kill_blocked_vm(vm: &VmInternal) {
     if let Some(pid) = lock(&vm.child).as_ref().map(Child::id) {
         kill_group(pid);
     }
-    notify_vm_dead(vm, "Python process blocked, then stopped");
+    notify_vm_dead(vm, "processus Python bloqué puis arrêté");
 }
 
 fn notify_vm_dead(vm: &VmInternal, message: &str) {
@@ -1590,7 +1593,7 @@ async fn stop_process(i: &Arc<Internal>, vm: &Arc<VmInternal>, timeout: Duration
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
-    notify_vm_dead(vm, "bridge stopped");
+    notify_vm_dead(vm, "pont arrêté");
     let _ = fs::remove_file(&vm.socket);
     let _ = i;
 }
@@ -1638,7 +1641,7 @@ fn launch_supervisor(i: Arc<Internal>, vm: Arc<VmInternal>) {
                         .code()
                         .map(|c| format!("code {c}"))
                         .or_else(|| status.signal().map(|s| format!("signal {s}")))
-                        .unwrap_or_else(|| "unknown output".into()),
+                        .unwrap_or_else(|| "sortie inconnue".into()),
                     trace: String::new(),
                 };
                 // The cause recorded before death (protocol fault, timeout) takes precedence over the exit code.
@@ -1651,7 +1654,7 @@ fn launch_supervisor(i: Arc<Internal>, vm: Arc<VmInternal>) {
                         outcome: Some(proto::reponse_rappel::Outcome::Error(proto::ErreurPont {
                             code: proto::CodeErreur::Internal as i32,
                             class_name: "VmMorte".into(),
-                            message: "Python process stopped".into(),
+                            message: "processus Python arrêté".into(),
                             trace: String::new(),
                         })),
                     });
@@ -1780,17 +1783,17 @@ fn auth<T>(r: &Request<T>, vm: &VmInternal) -> Result<(), RpcError> {
         Ok(())
     } else {
         let vm_name = lock(&vm.state).id.name().to_owned();
-        tracing::warn!(target: "nos_compat::python", vm = %vm_name, "token refused: call rejected");
+        tracing::warn!(target: "nos_compat::python", vm = %vm_name, "jeton refusé : appel rejeté");
         Err(RpcError {
             code: tonic::Code::Unauthenticated,
-            message: "token refused",
+            message: "jeton refusé",
         })
     }
 }
 fn identity(vm: &VmInternal, c: Option<&proto::Context>) -> Result<(), RpcError> {
     let c = c.ok_or(RpcError {
         code: tonic::Code::InvalidArgument,
-        message: "context absent",
+        message: "contexte absent",
     })?;
     if c.vm
         != vm
@@ -1801,13 +1804,13 @@ fn identity(vm: &VmInternal, c: Option<&proto::Context>) -> Result<(), RpcError>
     {
         return Err(RpcError {
             code: tonic::Code::PermissionDenied,
-            message: "VM identity refused",
+            message: "identité VM refusée",
         });
     }
     if c.transaction != 0 && !lock(&vm.access).contains_key(&c.transaction) {
         return Err(RpcError {
             code: tonic::Code::FailedPrecondition,
-            message: "unknown or finished transaction",
+            message: "transaction inconnue ou terminée",
         });
     }
     Ok(())
@@ -1837,7 +1840,7 @@ fn access(
         .cloned()
         .ok_or(RpcError {
             code: tonic::Code::FailedPrecondition,
-            message: "unknown or finished transaction",
+            message: "transaction inconnue ou terminée",
         })
 }
 
@@ -1866,14 +1869,14 @@ impl proto::server_server::Server for GrpcBridge {
             .map(|e| e.id.name().to_owned())
             .unwrap_or_default();
         if d.vm != name {
-            return Err(Status::permission_denied("VM identity refused"));
+            return Err(Status::permission_denied("identité VM refusée"));
         }
         if d.packages.len() > ELEMENTS_VM_MAX
             || d.packages
                 .iter()
                 .any(|p| p.len() > COMPONENT_NAME_LENGTH_MAX)
         {
-            return Err(Status::resource_exhausted("Hello too large"));
+            return Err(Status::resource_exhausted("Bonjour trop grand"));
         }
         if d.version_protocole != VERSION_PROTOCOL {
             *lock(&self.vm.version_denied) = Some(d.version_protocole);
@@ -1895,17 +1898,17 @@ impl proto::server_server::Server for GrpcBridge {
                 error: err(
                     proto::CodeErreur::ProtocolVersion,
                     "VersionProtocole",
-                    "protocol version refused",
+                    "version de protocole refusée",
                 ),
             }));
         }
         let mut state = lock(&self.vm.state);
         if self.vm.stopped_voluntarily.load(Ordering::SeqCst) || state.status == VmStatus::WasHalted
         {
-            return Err(Status::failed_precondition("VM stopped"));
+            return Err(Status::failed_precondition("VM arrêtée"));
         }
         if state.status == VmStatus::Ready {
-            return Err(Status::already_exists("Hello already received"));
+            return Err(Status::already_exists("Bonjour déjà reçu"));
         }
         state.status = VmStatus::Ready;
         state.packages = d.packages;
@@ -1950,18 +1953,18 @@ impl proto::server_server::Server for GrpcBridge {
     ) -> Result<Response<Self::CallbacksStream>, Status> {
         auth(&r, &self.vm)?;
         if lock(&self.vm.outputs).is_some() {
-            return Err(Status::already_exists("stream already open"));
+            return Err(Status::already_exists("flux déjà ouvert"));
         }
         let mut input = r.into_inner();
         let opening = tokio::time::timeout(self.inner.config.flow_open_timeout, input.message())
             .await
-            .map_err(|_| Status::deadline_exceeded("flow opening expired"))?
-            .map_err(|_| Status::unavailable("Reminders stream interrupted"))?
-            .ok_or_else(|| Status::invalid_argument("opening message missing"))?;
+            .map_err(|_| Status::deadline_exceeded("ouverture du flux expirée"))?
+            .map_err(|_| Status::unavailable("flux Rappels interrompu"))?
+            .ok_or_else(|| Status::invalid_argument("message d'ouverture absent"))?;
         let name = lock(&self.vm.state).id.name().to_owned();
         match opening.body {
             Some(proto::message_vm::Body::Opening(o)) if o.vm == name => {}
-            _ => return Err(Status::permission_denied("VM identity refused")),
+            _ => return Err(Status::permission_denied("identité VM refusée")),
         }
         let (tx, rx) = mpsc::channel(64);
         *lock(&self.vm.outputs) = Some(tx.clone());
@@ -1975,12 +1978,12 @@ impl proto::server_server::Server for GrpcBridge {
                         if let Some(waiter) = lock(&vm.waiting).remove(&rep.id_demande) {
                             let _ = waiter.send(rep);
                         } else {
-                            fault = Some("response to an unknown or already received request");
+                            fault = Some("réponse à une demande inconnue ou déjà reçue");
                             break;
                         }
                     }
                     _ => {
-                        fault = Some("unexpected message on the Reminders stream");
+                        fault = Some("message inattendu sur le flux Rappels");
                         break;
                     }
                 }
@@ -2016,7 +2019,7 @@ impl proto::server_server::Server for GrpcBridge {
         let d = r.into_inner();
         identity(&self.vm, d.context.as_ref())?;
         if d.point.len() > 128 || d.class_name.len() > 256 {
-            return Err(Status::resource_exhausted("field too long"));
+            return Err(Status::resource_exhausted("champ trop long"));
         }
         // The contract also requires that the point belongs to the VM's packages, but nothing links a
         // service point name to a package (neither the YANG nor `DefinitionVm`): only the identity (token
@@ -2029,7 +2032,7 @@ impl proto::server_server::Server for GrpcBridge {
             .unwrap_or_else(|_| IdVm::new("?"));
         let mut points = lock(&self.inner.points);
         if points.get(&d.point).is_some_and(|p| p.vm != name) {
-            return Err(Status::already_exists("point already registered"));
+            return Err(Status::already_exists("point déjà enregistré"));
         }
         points.insert(
             d.point.clone(),
@@ -2118,14 +2121,14 @@ impl proto::server_server::Server for GrpcBridge {
                     error: None,
                 }));
             }
-            return Err(Status::failed_precondition("unknown transaction"));
+            return Err(Status::failed_precondition("transaction inconnue"));
         }
         Ok(Response::new(proto::OuvrirTransactionReponse {
             transaction: 0,
             error: err(
                 proto::CodeErreur::NotSupported,
                 "NonSupporte",
-                "OuvrirTransaction outside a callback is not supported",
+                "OuvrirTransaction hors rappel n'est pas pris en charge",
             ),
         }))
     }
@@ -2150,7 +2153,7 @@ impl proto::server_server::Server for GrpcBridge {
         let c = d
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context absent"))?;
+            .ok_or_else(|| Status::invalid_argument("contexte absent"))?;
         field(&d.path, 4096)?;
         let a = access(&self.vm, c)?;
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
@@ -2172,7 +2175,7 @@ impl proto::server_server::Server for GrpcBridge {
                 error: err(
                     proto::CodeErreur::Timeout,
                     "DelaiDepasse",
-                    "request timed out",
+                    "requete a dépassé son délai",
                 ),
             })),
         }
@@ -2189,7 +2192,7 @@ impl proto::server_server::Server for GrpcBridge {
         let c = d
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context absent"))?;
+            .ok_or_else(|| Status::invalid_argument("contexte absent"))?;
         let a = access(&self.vm, c)?;
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
         let x = tokio::time::timeout(timeout, a.write(&d.path, &d.value)).await;
@@ -2200,7 +2203,7 @@ impl proto::server_server::Server for GrpcBridge {
                 Err(_) => err(
                     proto::CodeErreur::Timeout,
                     "DelaiDepasse",
-                    "request timed out",
+                    "requete a dépassé son délai",
                 ),
             },
         }))
@@ -2216,7 +2219,7 @@ impl proto::server_server::Server for GrpcBridge {
         let c = d
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context absent"))?;
+            .ok_or_else(|| Status::invalid_argument("contexte absent"))?;
         let a = access(&self.vm, c)?;
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
         let x = tokio::time::timeout(timeout, a.create(&d.path)).await;
@@ -2227,7 +2230,7 @@ impl proto::server_server::Server for GrpcBridge {
                 Err(_) => err(
                     proto::CodeErreur::Timeout,
                     "DelaiDepasse",
-                    "request timed out",
+                    "requete a dépassé son délai",
                 ),
             },
         }))
@@ -2243,7 +2246,7 @@ impl proto::server_server::Server for GrpcBridge {
         let c = d
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context absent"))?;
+            .ok_or_else(|| Status::invalid_argument("contexte absent"))?;
         let a = access(&self.vm, c)?;
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
         let x = tokio::time::timeout(timeout, a.delete(&d.path)).await;
@@ -2254,7 +2257,7 @@ impl proto::server_server::Server for GrpcBridge {
                 Err(_) => err(
                     proto::CodeErreur::Timeout,
                     "DelaiDepasse",
-                    "request timed out",
+                    "requete a dépassé son délai",
                 ),
             },
         }))
@@ -2270,7 +2273,7 @@ impl proto::server_server::Server for GrpcBridge {
         let c = d
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context absent"))?;
+            .ok_or_else(|| Status::invalid_argument("contexte absent"))?;
         let a = access(&self.vm, c)?;
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
         let x = tokio::time::timeout(timeout, a.exists(&d.path)).await;
@@ -2287,7 +2290,7 @@ impl proto::server_server::Server for GrpcBridge {
                 Err(_) => err(
                     proto::CodeErreur::Timeout,
                     "DelaiDepasse",
-                    "request timed out",
+                    "requete a dépassé son délai",
                 ),
             },
         }))
@@ -2303,7 +2306,7 @@ impl proto::server_server::Server for GrpcBridge {
         let c = d
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context absent"))?;
+            .ok_or_else(|| Status::invalid_argument("contexte absent"))?;
         let a = access(&self.vm, c)?;
         let since = d.since.map(|k| k.values);
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
@@ -2336,7 +2339,7 @@ impl proto::server_server::Server for GrpcBridge {
                 error: err(
                     proto::CodeErreur::Timeout,
                     "DelaiDepasse",
-                    "request timed out",
+                    "requete a dépassé son délai",
                 ),
             })),
         }
@@ -2352,7 +2355,7 @@ impl proto::server_server::Server for GrpcBridge {
         let c = d
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context absent"))?;
+            .ok_or_else(|| Status::invalid_argument("contexte absent"))?;
         let a = access(&self.vm, c)?;
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
         match tokio::time::timeout(timeout, a.schema(&d.path)).await {
@@ -2369,7 +2372,7 @@ impl proto::server_server::Server for GrpcBridge {
                 error: err(
                     proto::CodeErreur::Timeout,
                     "DelaiDepasse",
-                    "request timed out",
+                    "requete a dépassé son délai",
                 ),
             })),
         }
@@ -2382,12 +2385,12 @@ impl proto::server_server::Server for GrpcBridge {
         let d = r.into_inner();
         identity(&self.vm, d.context.as_ref())?;
         if d.variables.len() > 1024 {
-            return Err(Status::resource_exhausted("too many variables"));
+            return Err(Status::resource_exhausted("trop de variables"));
         }
         let c = d
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context absent"))?;
+            .ok_or_else(|| Status::invalid_argument("contexte absent"))?;
         let a = access(&self.vm, c)?;
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
         let p = nos_services::servicepoint::TemplateParameters {
@@ -2404,7 +2407,7 @@ impl proto::server_server::Server for GrpcBridge {
                 Err(_) => err(
                     proto::CodeErreur::Timeout,
                     "DelaiDepasse",
-                    "request timed out",
+                    "requete a dépassé son délai",
                 ),
             },
         }))
@@ -2419,7 +2422,7 @@ impl proto::server_server::Server for GrpcBridge {
         let c = d
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context absent"))?;
+            .ok_or_else(|| Status::invalid_argument("contexte absent"))?;
         let a = access(&self.vm, c)?;
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
         match tokio::time::timeout(timeout, a.validate()).await {
@@ -2436,7 +2439,7 @@ impl proto::server_server::Server for GrpcBridge {
                 error: err(
                     proto::CodeErreur::Timeout,
                     "DelaiDepasse",
-                    "request timed out",
+                    "requete a dépassé son délai",
                 ),
             })),
         }
@@ -2453,7 +2456,7 @@ impl proto::server_server::Server for GrpcBridge {
             error: err(
                 proto::CodeErreur::NotSupported,
                 "NonSupporte",
-                "Apply is reserved for the service manager",
+                "Appliquer est réservé au gestionnaire de service",
             ),
         }))
     }
@@ -2468,7 +2471,7 @@ impl proto::server_server::Server for GrpcBridge {
             error: err(
                 proto::CodeErreur::NotSupported,
                 "NonSupporte",
-                "Abandon is reserved for the service manager",
+                "Abandonner est réservé au gestionnaire de service",
             ),
         }))
     }
@@ -2493,7 +2496,7 @@ fn field(s: &str, max: usize) -> Result<(), RpcError> {
     if s.len() > max {
         Err(RpcError {
             code: tonic::Code::ResourceExhausted,
-            message: "protocol field too long",
+            message: "champ du protocole trop long",
         })
     } else {
         Ok(())
@@ -2651,7 +2654,7 @@ async fn callback_create(
         .or_else(new_traceparent)
         .ok_or_else(
             || nos_services::servicepoint::ExternalCallbackError::Protocol {
-                reason: "system randomness source unavailable for the trace".into(),
+                reason: "source d'aléa système indisponible pour la trace".into(),
             },
         )?;
     let tx = i.next.fetch_add(1, Ordering::Relaxed);
@@ -2770,7 +2773,7 @@ async fn callback_create(
             }
             None => Err(
                 nos_services::servicepoint::ExternalCallbackError::Protocol {
-                    reason: "response without result".into(),
+                    reason: "réponse sans résultat".into(),
                 },
             ),
         },
@@ -2830,7 +2833,7 @@ mod tests {
             log_limiter: Arc::new(Mutex::new(LogLimiter {
                 start: std::time::Instant::now(),
                 lines: 0,
-                dropped_lines: 0,
+                lignes_jetées: 0,
             })),
         });
         let mut vms = BTreeMap::new();
@@ -2849,7 +2852,7 @@ mod tests {
         };
         let id = IdVm::new(&definition.name);
         let stopping = bridge.stop_vm(&id).await;
-        assert!(stopping.is_ok(), "voluntary stop succeeded: {stopping:?}");
+        assert!(stopping.is_ok(), "arrêt volontaire réussi : {stopping:?}");
 
         let service = GrpcBridge {
             inner,
@@ -2861,7 +2864,7 @@ mod tests {
             packages: Vec::new(),
         });
         let value_token = tonic::metadata::MetadataValue::try_from(token.as_str());
-        assert!(value_token.is_ok(), "valid token metadata");
+        assert!(value_token.is_ok(), "métadonnée de jeton valide");
         if let Ok(value) = value_token {
             request.metadata_mut().insert(TOKEN_METADATA, value);
         }
@@ -2883,7 +2886,7 @@ mod tests {
         assert!(outcome.is_ok());
         let (length, truncated_text) = match outcome {
             Ok(v) => v,
-            Err(e) => panic!("reading the log stream: {e}"),
+            Err(e) => panic!("lecture du flux de journal: {e}"),
         };
         assert_eq!(length, 1024 * 1024);
         assert!(truncated_text);
@@ -2896,11 +2899,11 @@ mod tests {
         let limiter = Mutex::new(LogLimiter {
             start: std::time::Instant::now(),
             lines: 0,
-            dropped_lines: 0,
+            lignes_jetées: 0,
         });
         assert!(authorize_log(&limiter, 1));
         assert!(!authorize_log(&limiter, 1));
-        assert_eq!(lock(&limiter).dropped_lines, 1);
+        assert_eq!(lock(&limiter).lignes_jetées, 1);
     }
 
     #[tokio::test]
@@ -2912,7 +2915,10 @@ mod tests {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let creation = fs::create_dir_all(&folder);
-        assert!(creation.is_ok(), "test state folder creation: {creation:?}");
+        assert!(
+            creation.is_ok(),
+            "création du dossier d'état de test: {creation:?}"
+        );
 
         for (message, line, connection) in [
             (
@@ -2942,6 +2948,9 @@ mod tests {
         }
 
         let deletion = fs::remove_dir_all(&folder);
-        assert!(deletion.is_ok(), "deletion of test folder: {deletion:?}");
+        assert!(
+            deletion.is_ok(),
+            "suppression du dossier de test: {deletion:?}"
+        );
     }
 }

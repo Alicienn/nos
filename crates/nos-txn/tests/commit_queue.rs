@@ -44,11 +44,11 @@ fn queue_empty() -> Result<CommitQueue, CommitQueueError> {
 #[test]
 fn fc_async_submit_returns_identifier_and_releases_locks() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for asynchronous commit");
+    assert!(file.is_ok(), "ouverture de la file pour depot asynchrone");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -59,12 +59,12 @@ fn fc_sync_submit_waits_for_end() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for synchronous commit and delay"
+        "ouverture de la file pour depot synchrone et delai"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -75,12 +75,12 @@ fn fc_bypass_direct_send_without_item() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for bypass without prior element"
+        "ouverture de la file pour contournement sans element anterieur"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -89,11 +89,14 @@ fn fc_bypass_direct_send_without_item() {
 #[test]
 fn fc_bypass_but_older_item_queued() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for bypass with overlap");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour contournement avec chevauchement"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -104,12 +107,12 @@ fn fc_disjoint_devices_in_parallel() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for progress of disjoint elements"
+        "ouverture de la file pour progression des elements disjoints"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -118,11 +121,14 @@ fn fc_disjoint_devices_in_parallel() {
 #[test]
 fn fc_common_device_waits_for_oldest() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for per-device wait");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour attente par equipement"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -131,11 +137,11 @@ fn fc_common_device_waits_for_oldest() {
 #[test]
 fn fc_atomic_one_denial_all_return() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for atomic return");
+    assert!(file.is_ok(), "ouverture de la file pour retour atomique");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -144,11 +150,14 @@ fn fc_atomic_one_denial_all_return() {
 #[test]
 fn fc_non_atomic_each_device_advances_alone() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for non-atomic progress");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour avancement non atomique"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -157,11 +166,14 @@ fn fc_non_atomic_each_device_advances_alone() {
 #[test]
 fn fc_continue_on_error_alarm_and_base_unchanged_for_failed() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for continuation and base");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour continuation et base"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -170,11 +182,14 @@ fn fc_continue_on_error_alarm_and_base_unchanged_for_failed() {
 #[test]
 fn fc_rollback_on_error_reverses_succeeded_lock_lifted() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for atomic rollback");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour retour arriere atomique"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -183,11 +198,11 @@ fn fc_rollback_on_error_reverses_succeeded_lock_lifted() {
 #[test]
 fn fc_stop_on_error_locks_and_blocks_next() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for stop and block");
+    assert!(file.is_ok(), "ouverture de la file pour arret et blocage");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -196,11 +211,11 @@ fn fc_stop_on_error_locks_and_blocks_next() {
 #[test]
 fn fc_transient_error_new_attempt_after_timeout() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for bounded retry");
+    assert!(file.is_ok(), "ouverture de la file pour nouvel essai borne");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -211,12 +226,12 @@ fn fc_device_returned_after_five_attempts_alarm_erased() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for clearing transient alarm"
+        "ouverture de la file pour effacement alarme transitoire"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -227,12 +242,12 @@ fn fc_abrupt_stop_two_hundred_waiting_five_in_progress_none_lost() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for resumption of persistent elements"
+        "ouverture de la file pour reprise des elements persistants"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -243,12 +258,12 @@ fn fc_resumption_checks_devices_before_act() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for reconciliation before send"
+        "ouverture de la file pour reconciliation avant envoi"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -259,12 +274,12 @@ fn fc_disk_full_at_submit_nothing_sent() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for refusal of storage before send"
+        "ouverture de la file pour refus stockage avant envoi"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -273,11 +288,14 @@ fn fc_disk_full_at_submit_nothing_sent() {
 #[test]
 fn fc_deployment_five_hundred_devices_latency_fifty_ms() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for large-scale deployment");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour deploiement de grande taille"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -288,12 +306,12 @@ fn fc_deployment_five_hundred_simulators_machine() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for deployment with simulators"
+        "ouverture de la file pour deploiement avec simulateurs"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -302,11 +320,14 @@ fn fc_deployment_five_hundred_simulators_machine() {
 #[test]
 fn fc_what_leaves_is_plan_load() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for exact plan load");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour charge exacte du plan"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -315,11 +336,14 @@ fn fc_what_leaves_is_plan_load() {
 #[test]
 fn fc_list_detail_terminated() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for lookup and results");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour consultation et resultats"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -330,12 +354,12 @@ fn fc_delete_releases_those_waiting() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for deletion and reevaluation"
+        "ouverture de la file pour suppression et reevaluation"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -346,12 +370,12 @@ fn fc_delete_in_progress_item_refused() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for refusal of ongoing deletion"
+        "ouverture de la file pour refus de suppression en cours"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -360,11 +384,11 @@ fn fc_delete_in_progress_item_refused() {
 #[test]
 fn fc_purge_atomic_only_if_all_removed() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for atomic purge");
+    assert!(file.is_ok(), "ouverture de la file pour purge atomique");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -373,11 +397,11 @@ fn fc_purge_atomic_only_if_all_removed() {
 #[test]
 fn fc_clear_keeps_items_in_progress() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for flush");
+    assert!(file.is_ok(), "ouverture de la file pour vidage");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -386,11 +410,14 @@ fn fc_clear_keeps_items_in_progress() {
 #[test]
 fn fc_lock_unlock() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for element locking");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour verrouillage delements"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -399,11 +426,11 @@ fn fc_lock_unlock() {
 #[test]
 fn fc_add_blocking_lock() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for device lock");
+    assert!(file.is_ok(), "ouverture de la file pour verrou equipement");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -412,11 +439,14 @@ fn fc_add_blocking_lock() {
 #[test]
 fn fc_define_atomic() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for atomicity change");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour changement atomicite"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -425,11 +455,11 @@ fn fc_define_atomic() {
 #[test]
 fn fc_wait_and_wait_empty() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for bounded waits");
+    assert!(file.is_ok(), "ouverture de la file pour attentes bornees");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -438,11 +468,14 @@ fn fc_wait_and_wait_empty() {
 #[test]
 fn fc_retry_locked_item() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for explicit retry");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour nouvel essai explicite"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -453,12 +486,12 @@ fn fc_rollback_terminated_item() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for return of a finished element"
+        "ouverture de la file pour retour dun element termine"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -467,11 +500,11 @@ fn fc_rollback_terminated_item() {
 #[test]
 fn fc_version_conflict_at_submit() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for commit conflict");
+    assert!(file.is_ok(), "ouverture de la file pour conflit au depot");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -480,11 +513,14 @@ fn fc_version_conflict_at_submit() {
 #[test]
 fn fc_base_written_at_end() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for database write at end");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour ecriture de la base en fin"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -493,11 +529,14 @@ fn fc_base_written_at_end() {
 #[test]
 fn fc_increasing_numbers_never_reused() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for persistent identifiers");
+    assert!(
+        file.is_ok(),
+        "ouverture de la file pour identifiants persistants"
+    );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -506,11 +545,11 @@ fn fc_increasing_numbers_never_reused() {
 #[test]
 fn fc_commit_options() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for commit options");
+    assert!(file.is_ok(), "ouverture de la file pour options de depot");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -521,12 +560,12 @@ fn fc_commit_failed_before_send_cancels_all() {
     let file = queue_empty();
     assert!(
         file.is_ok(),
-        "opening the queue for validation before commit"
+        "ouverture de la file pour validation avant depot"
     );
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }
@@ -535,11 +574,11 @@ fn fc_commit_failed_before_send_cancels_all() {
 #[test]
 fn fc_alarm_types_and_erasure() {
     let file = queue_empty();
-    assert!(file.is_ok(), "opening the queue for typed alarms");
+    assert!(file.is_ok(), "ouverture de la file pour alarmes typees");
     if let Ok(file) = file {
         assert!(
             file.list_entries(QueueFilter::default()).is_ok(),
-            "queue view available"
+            "vue de file disponible"
         );
     }
 }

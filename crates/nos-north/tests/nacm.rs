@@ -53,7 +53,7 @@ mod tests {
 
     // exigence: RFC8341-3.4-MUST-1, RFC8341-3.4.4-MUST-1
     fn engine(rules: RulesInForce) -> NacmEngine {
-        NacmEngine::do_load(rules, None).expect("valid test snapshot")
+        NacmEngine::do_load(rules, None).expect("instantané de test valide")
     }
 
     // exigence: RFC8341-3.4.4-MUST-1, RFC8341-3.4.5-MUST-1
@@ -103,20 +103,20 @@ module nacm-test {
     fn tree_test() -> DataTree {
         let context = ContextBuilder::new()
             .add_module_text(MODEL_TEST, FormatSource::Yang)
-            .expect("test module accepted")
+            .expect("module de test accepté")
             .compile()
-            .expect("compiled test model");
+            .expect("modèle de test compilé");
         let mut tree = DataTree::new(Arc::new(context));
         tree.define_text(
-            &DataPath::parse("/nacm-test:top/visible").expect("visible path"),
-            "visible value",
+            &DataPath::parse("/nacm-test:top/visible").expect("chemin visible"),
+            "valeur visible",
         )
-        .expect("visible leaf created");
+        .expect("feuille visible créée");
         tree.define_text(
-            &DataPath::parse("/nacm-test:top/secret").expect("secret path"),
-            "reserved value",
+            &DataPath::parse("/nacm-test:top/secret").expect("chemin secret"),
+            "valeur réservée",
         )
-        .expect("secret leaf created");
+        .expect("feuille secrète créée");
         tree
     }
 
@@ -131,7 +131,7 @@ module nacm-test {
         ));
         let verdict = engine
             .authorize_operation(&session(&[]), &request("synchroniser", AccessType::Exec))
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
@@ -147,7 +147,7 @@ module nacm-test {
         let user = session(&[]);
         let verdict = engine
             .authorize_operation(&user, &request("synchroniser", AccessType::Exec))
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Refused);
         assert!(!format!("{user:?}").contains("operateur-test"));
     }
@@ -165,7 +165,7 @@ module nacm-test {
         request.close_session = true;
         let verdict = engine
             .authorize_operation(&session(&[]), &request)
-            .expect("close-session is evaluated");
+            .expect("close-session est évaluée");
         assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
@@ -192,7 +192,7 @@ module nacm-test {
         });
         let verdict = engine(configuration)
             .authorize_operation(&session(&[]), &request("lire", AccessType::Exec))
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
@@ -225,7 +225,7 @@ module nacm-test {
         );
         let verdict = engine(configuration)
             .authorize_operation(&identity, &request("inventaire", AccessType::Exec))
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
@@ -264,7 +264,7 @@ module nacm-test {
                 &session(&["exploitation"]),
                 &request("diagnostic", AccessType::Exec),
             )
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Refused);
     }
 
@@ -298,7 +298,7 @@ module nacm-test {
                 &session(&["exploitation"]),
                 &request("effacer-cache", AccessType::Exec),
             )
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
@@ -315,7 +315,7 @@ module nacm-test {
         request.default_deny_all = true;
         let verdict = engine
             .authorize_operation(&session(&[]), &request)
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Refused);
     }
 
@@ -332,7 +332,7 @@ module nacm-test {
         request.protected_operation = true;
         let verdict = engine
             .authorize_operation(&session(&[]), &request)
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Refused);
     }
 
@@ -347,7 +347,7 @@ module nacm-test {
         ));
         let verdict = engine
             .authorize_operation(&session(&[]), &request("lire-etat", AccessType::Exec))
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
@@ -365,7 +365,7 @@ module nacm-test {
                 &session(&[]),
                 &request("operation-interdite", AccessType::Exec),
             )
-            .expect("the refusal is a NACM verdict");
+            .expect("le refus est un verdict NACM");
         assert_eq!(verdict, DecisionNacm::Refused);
     }
 
@@ -380,7 +380,10 @@ module nacm-test {
             DecisionNacm::Refused,
         ));
         let outcome = engine.filter_read(&session(&[]), &tree);
-        assert!(outcome.is_ok(), "a partial read must return a pruned tree");
+        assert!(
+            outcome.is_ok(),
+            "une lecture partielle doit rendre un arbre élagué"
+        );
     }
 
     // exigence: RFC8341-3.4.5-MUST-1
@@ -410,7 +413,7 @@ module nacm-test {
         request.rule_type = Some(NacmRuleType::NodeData);
         let verdict = engine(configuration)
             .authorize_operation(&session(&["lecture"]), &request)
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Permitted);
     }
 
@@ -467,7 +470,7 @@ module nacm-test {
         request.default_deny_write = true;
         let verdict = engine
             .authorize_operation(&session(&[]), &request)
-            .expect("the request is evaluated");
+            .expect("la demande est évaluée");
         assert_eq!(verdict, DecisionNacm::Refused);
     }
 
@@ -485,13 +488,13 @@ module nacm-test {
                 &session(&[]),
                 &request("/ex-reseau:top/visible", AccessType::Read),
             )
-            .expect("evaluated read");
+            .expect("lecture évaluée");
         let writing = engine
             .authorize_operation(
                 &session(&[]),
                 &request("/ex-reseau:top/visible", AccessType::Update),
             )
-            .expect("write evaluated");
+            .expect("écriture évaluée");
         assert_eq!(reading, DecisionNacm::Refused);
         assert_eq!(writing, DecisionNacm::Permitted);
     }
@@ -510,7 +513,7 @@ module nacm-test {
         assert_eq!(
             engine
                 .authorize_operation(&session(&[]), &action)
-                .expect("action evaluated"),
+                .expect("action évaluée"),
             DecisionNacm::Refused
         );
     }
@@ -531,13 +534,13 @@ module nacm-test {
         assert_eq!(
             engine
                 .authorize_operation(&session(&[]), &creation)
-                .expect("controlled creation"),
+                .expect("création contrôlée"),
             DecisionNacm::Permitted
         );
         assert_eq!(
             engine
                 .authorize_operation(&session(&[]), &deletion)
-                .expect("controlled deletion"),
+                .expect("suppression contrôlée"),
             DecisionNacm::Permitted
         );
     }
@@ -555,7 +558,7 @@ module nacm-test {
         assert!(!representation.contains("groupe-secret"));
         assert!(!representation.contains("/ex-reseau:top/secret"));
         let message = nos_north::nacm::NacmError::AccessDenied.to_string();
-        assert_eq!(message, "access denied");
+        assert_eq!(message, "accès refusé");
         assert!(!message.contains("/ex-reseau:top/secret"));
     }
 
@@ -566,10 +569,10 @@ module nacm-test {
             path: DataPath::root(),
             kind: ValidationKind::MustViolation {
                 expression: ". = 'actif'".to_owned(),
-                model_message: Some("rejected value".to_owned()),
+                model_message: Some("valeur refusée".to_owned()),
                 app_model_label: Some("etat-invalide".to_owned()),
             },
-            message: "rejected value".to_owned(),
+            message: "valeur refusée".to_owned(),
         };
         assert_eq!(error.final_application_label(), Some("etat-invalide"));
     }
@@ -595,7 +598,7 @@ module nacm-test {
         assert_eq!(
             engine
                 .authorize_notification(&session(&[]), &notification)
-                .expect("notification evaluated"),
+                .expect("notification évaluée"),
             DecisionNacm::Refused
         );
     }
@@ -655,7 +658,7 @@ module nacm-test {
         assert_eq!(
             engine(configuration)
                 .authorize_operation(&session(&["cli"]), &command)
-                .expect("command evaluated"),
+                .expect("commande évaluée"),
             DecisionNacm::Permitted
         );
     }
@@ -688,7 +691,10 @@ module nacm-test {
         let second =
             engine.authorize_operation(&identity, &request("inventaire", AccessType::Exec));
         assert_eq!(first_one, second);
-        assert_eq!(first_one.expect("first decision"), DecisionNacm::Permitted);
+        assert_eq!(
+            first_one.expect("première décision"),
+            DecisionNacm::Permitted
+        );
     }
 
     // exigence: RFC6241-9-MUST-1, RFC6241-9-MUST-2
@@ -703,7 +709,7 @@ module nacm-test {
         assert_eq!(
             engine
                 .authorize_operation(&session(&[]), &request("commit", AccessType::Exec))
-                .expect("operation evaluated"),
+                .expect("opération évaluée"),
             DecisionNacm::Refused
         );
     }
@@ -736,7 +742,7 @@ module nacm-test {
                     &session(&["administration"]),
                     &request("commit", AccessType::Exec)
                 )
-                .expect("commit evaluated"),
+                .expect("commit évalué"),
             DecisionNacm::Permitted
         );
         assert_eq!(
@@ -745,7 +751,7 @@ module nacm-test {
                     &session(&["administration"]),
                     &request("reboot", AccessType::Exec)
                 )
-                .expect("reboot evaluated"),
+                .expect("reboot évalué"),
             DecisionNacm::Refused
         );
     }
@@ -776,7 +782,7 @@ module nacm-test {
         assert_eq!(
             engine(configuration)
                 .authorize_operation(&session(&["operations"]), &request)
-                .expect("target evaluated"),
+                .expect("cible évaluée"),
             DecisionNacm::Permitted
         );
     }
@@ -797,7 +803,7 @@ module nacm-test {
             groups: vec!["exploitation".to_owned()],
             rules: vec![rule(
                 "acquitter-alarme",
-                Some("alarms acknowledge"),
+                Some("alarmes acquitter"),
                 AccessType::Exec,
                 &[],
                 DecisionNacm::Permitted,
@@ -813,7 +819,7 @@ module nacm-test {
         };
         let command = || CommandJ7::AlarmAcknowledge {
             key: "cle-test".to_owned(),
-            reason: "processing allowed".to_owned(),
+            reason: "traitement autorise".to_owned(),
         };
 
         // The authorized action passes NACM: whatever the handler behind it (not wired before WP721, request
@@ -823,7 +829,7 @@ module nacm-test {
         assert_ne!(outcome, Err(CommandErrorJ7::AccessDenied));
         assert!(
             matches!(outcome, Ok(_) | Err(CommandErrorJ7::Execution)),
-            "allowed action: success or unconnected handler, nothing else: {outcome:?}"
+            "action autorisée : succès ou handler non raccordé, rien d'autre : {outcome:?}"
         );
 
         let engine_denial = engine(rules(
@@ -868,7 +874,7 @@ module nacm-test {
         let request = request(secret, AccessType::Read);
         let error = engine
             .authorize_operation(&session(&[]), &request)
-            .expect("a refusal is a verdict");
+            .expect("un refus est un verdict");
         assert_eq!(error, DecisionNacm::Refused);
         assert!(!format!("{request:?}").contains(secret));
     }

@@ -230,18 +230,18 @@ mod tests {
             .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(EXAMPLE_DEV_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
-            .unwrap_or_else(|e| panic!("server schema: {e:?}"));
+            .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
         if let Some(text) = supplement {
             c = c
                 .add_module_text(text, FormatSource::Yang)
-                .unwrap_or_else(|e| panic!("extra module: {e:?}"));
+                .unwrap_or_else(|e| panic!("module supplémentaire : {e:?}"));
             if text.contains("feature extra-fn") {
                 c = c.activate_features("ex-extra", &["extra-fn"]);
             }
         }
         Arc::new(
             c.compile()
-                .unwrap_or_else(|e| panic!("server schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}")),
         )
     }
 
@@ -251,7 +251,7 @@ mod tests {
             let device = ContextBuilder::new()
                 .add_module_text(DEVICE_YANG, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("device schema: {e:?}"));
+                .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
             Schemas {
                 server: compile_server(None),
                 device: Arc::new(device),
@@ -262,17 +262,17 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("path '{text}': {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("set {path} = {value}: {e:?}"));
+            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
         tree.create(&cur_path(path))
-            .unwrap_or_else(|e| panic!("create {path}: {e:?}"));
+            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
@@ -331,7 +331,7 @@ mod tests {
     }
 
     fn device_id(name: &str) -> DeviceId {
-        DeviceId::new(name).unwrap_or_else(|e| panic!("device {name}: {e:?}"))
+        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
     }
 
     fn test_settings() -> EffectiveSettings {
@@ -551,7 +551,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "the datastore is locked by another session",
+                    "le datastore est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ));
@@ -564,7 +564,7 @@ mod tests {
         if let Some(c) = state.confirmation.take() {
             state.running = c.prior;
             state.version_running += 1;
-            note_commit(state, "systeme", "rollback");
+            note_commit(state, "systeme", "retour arrière");
             state.returns += 1;
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
@@ -608,7 +608,11 @@ mod tests {
                     history_log: Vec::new(),
                 }),
             };
-            note_commit(&mut core.acquire_lock(), "systeme", "initial configuration");
+            note_commit(
+                &mut core.acquire_lock(),
+                "systeme",
+                "configuration initiale",
+            );
             core
         }
 
@@ -700,7 +704,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "running changed since candidate synchronization",
+                    "running a changé depuis la synchronisation de candidate",
                     Some("candidate-perime"),
                     Vec::new(),
                 ));
@@ -718,11 +722,11 @@ mod tests {
             let mut state = self.acquire_lock();
             state.calls.push("apply_plan".to_owned());
             let Some(prepare) = state.last.take() else {
-                return usage("appliquer_plan without preparer_plan");
+                return usage("appliquer_plan sans preparer_plan");
             };
             verify_write(&state, identity, prepare.from_candidate)?;
             if prepare.fingerprint != plan.fingerprint {
-                return usage("the applied plan is not the one that was prepared");
+                return usage("le plan appliqué n'est pas celui qui a été préparé");
             }
             if options.without_effect {
                 return Ok(NorthboundCommitResult {
@@ -746,7 +750,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    &format!("the device {refused} refused the change"),
+                    &format!("l'équipement {refused} a refusé la modification"),
                     None,
                     Vec::new(),
                 ));
@@ -802,7 +806,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "no confirmed commit pending",
+                    "aucun commit confirmé en attente",
                     None,
                     Vec::new(),
                 ));
@@ -822,7 +826,7 @@ mod tests {
                     return Err(protocol(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
-                        "the confirmed commit has no persist",
+                        "le commit confirmé n'a pas de persist",
                         None,
                         Vec::new(),
                     ));
@@ -832,7 +836,7 @@ mod tests {
                         return Err(protocol(
                             ErrorType::Application,
                             ErrorLabel::OperationFailed,
-                            "only the confirmed-commit session can confirm it",
+                            "seule la session du commit confirmé peut le confirmer",
                             None,
                             Vec::new(),
                         ));
@@ -949,7 +953,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -965,7 +969,7 @@ mod tests {
 
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls.push(format!("validate {}", datastore.name()));
+            state.calls.push(format!("valider {}", datastore.name()));
             let outcome = match datastore {
                 Datastore::Running => validate_set(&state.running),
                 Datastore::Candidate => validate_set(&state.candidate),
@@ -982,7 +986,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -995,7 +999,7 @@ mod tests {
 
         fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let Some(session) = identity.session else {
-                return Box::pin(ready(usage("session required")));
+                return Box::pin(ready(usage("session exigée")));
             };
             let mut state = self.acquire_lock();
             state
@@ -1005,7 +1009,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "a transaction is in progress",
+                    "une transaction est en cours",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1014,7 +1018,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "lock already held",
+                    "verrou déjà tenu",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1025,7 +1029,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "candidate contains changes from another session",
+                    "candidate contient des changements d'une autre session",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1057,7 +1061,7 @@ mod tests {
             Box::pin(ready(Err(protocol(
                 ErrorType::Protocol,
                 ErrorLabel::OperationFailed,
-                "lock not held by this session",
+                "verrou non tenu par cette session",
                 None,
                 Vec::new(),
             ))))
@@ -1130,14 +1134,14 @@ mod tests {
                 "/ex:echouer" => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "simulated failure",
+                    "panne simulée",
                     Some("panne-test"),
                     Vec::new(),
                 )),
                 _ => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationNotSupported,
-                    "unknown operation",
+                    "opération inconnue",
                     None,
                     Vec::new(),
                 )),
@@ -1150,7 +1154,7 @@ mod tests {
                 protocol(
                     ErrorType::Application,
                     ErrorLabel::InvalidValue,
-                    "module not served",
+                    "module non servi",
                     None,
                     Vec::new(),
                 )
@@ -1323,15 +1327,15 @@ mod tests {
             std::process::id(),
             FOLDERS.fetch_add(1, Ordering::SeqCst)
         ));
-        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("key folder: {e}"));
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("dossier de clé : {e}"));
         let pair = Ed25519Keypair::from_seed(&[7_u8; 32]);
         let key = PrivateKey::new(KeypairData::Ed25519(pair), "wp422t")
-            .unwrap_or_else(|e| panic!("host key: {e}"));
+            .unwrap_or_else(|e| panic!("clé d'hôte : {e}"));
         let text = key
             .to_openssh(LineEnding::LF)
-            .unwrap_or_else(|e| panic!("host key in OpenSSH format: {e}"));
+            .unwrap_or_else(|e| panic!("clé d'hôte au format OpenSSH : {e}"));
         let path = folder.join("hote_ed25519");
-        std::fs::write(&path, text.as_bytes()).unwrap_or_else(|e| panic!("write: {e}"));
+        std::fs::write(&path, text.as_bytes()).unwrap_or_else(|e| panic!("écriture : {e}"));
         (folder, path)
     }
 
@@ -1352,7 +1356,7 @@ mod tests {
             );
             config.algorithms = SshAlgorithms::by_default()
                 .restrict(None, None, Some(&["ssh-ed25519".to_owned()]), None)
-                .unwrap_or_else(|e| panic!("algorithms: {e:?}"));
+                .unwrap_or_else(|e| panic!("algorithmes : {e:?}"));
             let processing: Arc<dyn RpcProcessing> =
                 Arc::clone(&bench.ops) as Arc<dyn RpcProcessing>;
             let server = start_ssh_server(
@@ -1363,7 +1367,7 @@ mod tests {
                 &bench.context.limits,
             )
             .await
-            .unwrap_or_else(|e| panic!("SSH server start: {e:?}"));
+            .unwrap_or_else(|e| panic!("démarrage du serveur SSH : {e:?}"));
             SshBench {
                 bench,
                 server,
@@ -1423,18 +1427,18 @@ mod tests {
             russh::client::connect(config, ("127.0.0.1", port), Handle),
         )
         .await
-        .map_err(|_| "connection timeout".to_owned())?
-        .map_err(|e| format!("connection: {e}"))?;
+        .map_err(|_| "délai de connexion".to_owned())?
+        .map_err(|e| format!("connexion : {e}"))?;
         match tokio::time::timeout(
             Duration::from_secs(15),
             handle.authenticate_password(name, password),
         )
         .await
         {
-            Err(_) => Err("authentication timeout".to_owned()),
-            Ok(Err(e)) => Err(format!("authentication: {e}")),
+            Err(_) => Err("délai d'authentification".to_owned()),
+            Ok(Err(e)) => Err(format!("authentification : {e}")),
             Ok(Ok(r)) if r.success() => Ok(handle),
-            Ok(Ok(_)) => Err("authentication refused".to_owned()),
+            Ok(Ok(_)) => Err("authentification refusée".to_owned()),
         }
     }
 
@@ -1452,11 +1456,11 @@ mod tests {
             let channel = handle
                 .channel_open_session()
                 .await
-                .map_err(|e| format!("channel: {e}"))?;
+                .map_err(|e| format!("canal : {e}"))?;
             channel
                 .request_subsystem(true, "netconf")
                 .await
-                .map_err(|e| format!("subsystem: {e}"))?;
+                .map_err(|e| format!("sous-système : {e}"))?;
             Ok(Raw {
                 _handle: handle,
                 channel,
@@ -1557,10 +1561,10 @@ mod tests {
         async fn dialog(&self, name: &str, capabilities: &[&str]) -> Raw {
             let mut raw = Raw::netconf(self.port(), name, PASSWORD)
                 .await
-                .unwrap_or_else(|e| panic!("raw connection: {e}"));
+                .unwrap_or_else(|e| panic!("connexion brute : {e}"));
             assert!(
                 raw.wait_marker(END_10, Duration::from_secs(10)).await,
-                "server hello: {}",
+                "hello du serveur : {}",
                 raw.received()
             );
             let mut hello = hello_client(capabilities).into_bytes();
@@ -1625,7 +1629,7 @@ mod tests {
             .into_iter()
             .filter(|id| !cites.contains(id))
             .collect();
-        assert!(missing_list.is_empty(), "MUST not quoted: {missing_list:?}");
+        assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
     }
 
     // ================================================================== RFC 6242
@@ -1649,10 +1653,10 @@ mod tests {
                     && raw.received().contains("<hello");
                 assert!(
                     raw.wait_end(Duration::from_secs(5)).await,
-                    "the session of {name:?} must be terminated"
+                    "la session de {name:?} doit être coupée"
                 );
             }
-            assert!(!hello_received, "no hello for the name {name:?}");
+            assert!(!hello_received, "aucun hello pour le nom {name:?}");
         }
         bench.stop().await;
     }
@@ -1672,7 +1676,7 @@ mod tests {
         let channel = handle
             .channel_open_session()
             .await
-            .unwrap_or_else(|e| panic!("channel: {e}"));
+            .unwrap_or_else(|e| panic!("canal : {e}"));
         let request = channel.request_subsystem(true, "sftp").await;
         let mut other = Raw {
             _handle: handle,
@@ -1683,7 +1687,7 @@ mod tests {
         other.wait_end(Duration::from_secs(5)).await;
         assert!(
             request.is_err() || other.end || !other.received().contains("<hello"),
-            "sftp subsystem refused"
+            "sous-système sftp refusé"
         );
         assert!(!other.received().contains("<hello"), "{}", other.received());
         bench.stop().await;
@@ -1698,7 +1702,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(
             raw.wait_marker(END_10, Duration::from_secs(10)).await,
-            "server hello: {}",
+            "hello du serveur : {}",
             raw.received()
         );
         let received = raw.received();
@@ -1713,18 +1717,18 @@ mod tests {
     async fn rfc6242_4_2_must_1() {
         let bench = SshBench::start().await;
         let case: [(&str, &[u8]); 5] = [
-            ("size 0", b"\n#0\n"),
-            ("size > 4294967295", b"\n#4294967296\n"),
-            ("negative size", b"\n#-5\n"),
-            ("empty size", b"\n#\n"),
-            ("no chunk header", b"<rpc/>"),
+            ("taille 0", b"\n#0\n"),
+            ("taille > 4294967295", b"\n#4294967296\n"),
+            ("taille négative", b"\n#-5\n"),
+            ("taille vide", b"\n#\n"),
+            ("pas d'en-tête de morceau", b"<rpc/>"),
         ];
         for (name, bytes) in case {
             let mut raw = bench.dialog("alice", &[BASE_10, BASE_11]).await;
             assert!(raw.send(bytes).await);
             assert!(
                 raw.wait_end(Duration::from_secs(8)).await,
-                "{name} : the channel must close"
+                "{name} : le canal doit se fermer"
             );
             assert!(!raw.received().contains("<ok/>"), "{name}");
         }
@@ -1740,7 +1744,7 @@ mod tests {
         };
         let bench = SshBench::start_with(limits).await;
         let block = vec![b'a'; 5000];
-        for case in ["advertised maximum size", "a big chunk", "mode 1.0"] {
+        for case in ["taille maximale annoncée", "un gros morceau", "mode 1.0"] {
             let capabilities: &[&str] = if case == "mode 1.0" {
                 &[BASE_10]
             } else {
@@ -1749,12 +1753,12 @@ mod tests {
             let mut raw = bench.dialog("alice", capabilities).await;
             let brand = raw.everything.len();
             match case {
-                "advertised maximum size" => {
+                "taille maximale annoncée" => {
                     raw.send(b"\n#4294967295\n").await;
                     raw.send(&block).await;
                     raw.send(&block).await;
                 }
-                "a big chunk" => {
+                "un gros morceau" => {
                     raw.send(b"\n#100000\n").await;
                     for _ in 0..20 {
                         if !raw.send(&block).await {
@@ -1772,7 +1776,7 @@ mod tests {
             }
             assert!(
                 raw.wait_end(Duration::from_secs(10)).await,
-                "{case}: the session must close, without overflow"
+                "{case} : la session doit se fermer, sans débordement"
             );
             let received = String::from_utf8_lossy(&raw.everything[brand..]).into_owned();
             assert!(!received.contains("<ok/>"), "{case}");
@@ -1795,7 +1799,7 @@ mod tests {
             assert!(raw.send(&message).await);
             assert!(
                 wait_marks(&mut raw, n + 2, Duration::from_secs(10)).await,
-                "response {id}: {}",
+                "réponse {id} : {}",
                 raw.received()
             );
         }
@@ -1804,7 +1808,7 @@ mod tests {
         assert_eq!(
             received.matches("]]>]]>").count(),
             3,
-            "hello and two replies"
+            "hello et deux réponses"
         );
         assert!(received.trim_end().ends_with("]]>]]>"), "{received}");
         bench.stop().await;
@@ -1822,7 +1826,7 @@ mod tests {
         assert!(raw.send(&batch).await);
         assert!(
             raw.wait_end(Duration::from_secs(8)).await,
-            "the channel must close after close-session"
+            "le canal doit se fermer après close-session"
         );
         raw
     }
@@ -1848,7 +1852,7 @@ mod tests {
         assert!(received.contains("<ok/>"), "{received}");
         assert!(
             !received.contains("message-id=\"2\""),
-            "no other response: {received}"
+            "aucune autre réponse : {received}"
         );
         // Nothing was processed after close-session.
         assert_eq!(
@@ -1865,14 +1869,14 @@ mod tests {
         let bench = SshBench::start().await;
         for bogus in ["faux-1", "faux-2"] {
             let outcome = open_ssh(bench.port(), "alice", bogus).await;
-            assert!(outcome.is_err(), "wrong password rejected");
+            assert!(outcome.is_err(), "mauvais mot de passe refusé");
         }
         // No data exchange before authentication: no session, no hello.
         assert_eq!(bench.bench.context.sessions.count(), 0);
         let config = Arc::new(russh::client::Config::default());
         let mut handle = russh::client::connect(config, ("127.0.0.1", bench.port()), Handle)
             .await
-            .unwrap_or_else(|e| panic!("connection: {e}"));
+            .unwrap_or_else(|e| panic!("connexion : {e}"));
         let attempt = handle.authenticate_password("alice", "faux-3").await;
         assert!(attempt.map(|r| !r.success()).unwrap_or(true));
         if let Ok(channel) = handle.channel_open_session().await {

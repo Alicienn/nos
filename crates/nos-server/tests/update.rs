@@ -68,10 +68,10 @@ impl NodeRestart for TestRestart {
         Box::pin(async move {
             self.calls
                 .lock()
-                .map_err(|_| "journal locked".to_owned())?
+                .map_err(|_| "journal verrouillé".to_owned())?
                 .push((node_id, true, Instant::now()));
             if self.node_failure == Some(node_id) {
-                Err("simulated restart failure".to_owned())
+                Err("échec de redémarrage simulé".to_owned())
             } else {
                 Ok(())
             }
@@ -85,7 +85,7 @@ impl NodeRestart for TestRestart {
         Box::pin(async move {
             self.calls
                 .lock()
-                .map_err(|_| "journal locked".to_owned())?
+                .map_err(|_| "journal verrouillé".to_owned())?
                 .push((node_id, false, Instant::now()));
             Ok(())
         })
@@ -234,7 +234,7 @@ async fn update_three_nodes_under_load_no_failed_requests() -> Result<(), Box<dy
     let store = &stores[0];
     let outcome = store.validate_commit(NewCommit {
         author: "test-wp815t".to_owned(),
-        message: "write during update".to_owned(),
+        message: "écriture pendant la mise à jour".to_owned(),
         timestamp: Timestamp(1),
         changes: Vec::new(),
     });
@@ -272,7 +272,7 @@ async fn update_node_failure_on_restart_cancel_cluster_in_service() -> Result<()
     assert!(matches!(
         UpdateState::Failure {
             node: 3,
-            reason: "simulated failure".to_owned()
+            reason: "échec simulé".to_owned()
         },
         UpdateState::Failure { node: 3, .. }
     ));
@@ -295,7 +295,7 @@ async fn update_writes_accepted_during_package_update() -> Result<(), Box<dyn Er
     let store = &stores[0];
     let commit = store.validate_commit(NewCommit {
         author: "test-wp815t".to_owned(),
-        message: "fabricated data packet".to_owned(),
+        message: "paquet de données inventé".to_owned(),
         timestamp: Timestamp(4),
         changes: Vec::new(),
     });
@@ -310,7 +310,7 @@ async fn update_model_migration_during_update_without_outage() -> Result<(), Box
     let store = &stores[0];
     let commit = store.validate_commit(NewCommit {
         author: "test-wp815t".to_owned(),
-        message: "synthetic model migration".to_owned(),
+        message: "migration de modèle synthétique".to_owned(),
         timestamp: Timestamp(5),
         changes: Vec::new(),
     });

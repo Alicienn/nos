@@ -21,7 +21,7 @@ use yaml_serde::Value;
 
 const NS_BASE: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
 const DEVICE: &str = "sim-00001";
-const CLOCK_REASON: &str = "value read from the clock, varies on each read";
+const CLOCK_REASON: &str = "valeur lue sur l'horloge, varie a chaque lecture";
 const ALL: [Aspect; 3] = [Aspect::Config, Aspect::Exchanges, Aspect::Plan];
 
 const GET_CONFIG: &str = "<get-config><source><running/></source></get-config>";
@@ -44,14 +44,14 @@ fn fixture_path(relative: &str) -> String {
 fn read(path: &Path) -> String {
     match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(e) => panic!("reading {path:?} failed: {e}"),
+        Err(e) => panic!("lecture de {path:?} impossible : {e}"),
     }
 }
 
 fn xml(text: &str) -> NodeXml {
     match NodeXml::parse(text) {
         Ok(node) => node,
-        Err(e) => panic!("Invalid test XML ({e:?}): {text}"),
+        Err(e) => panic!("XML de test invalide ({e:?}) : {text}"),
     }
 }
 
@@ -63,14 +63,14 @@ fn rules_from(file: &str) -> ComparisonRules {
     let text = read(&fixtures().join("regles").join(file));
     match ComparisonRules::from_yaml(&text) {
         Ok(rules) => rules,
-        Err(e) => panic!("rules {file} refused: {e:?}"),
+        Err(e) => panic!("règles {file} refusées : {e:?}"),
     }
 }
 
 fn do_load(relative: &str) -> Capture {
     match Capture::do_load(&fixtures().join(relative)) {
         Ok(capture) => capture,
-        Err(e) => panic!("capture {relative} unreadable: {e:?}"),
+        Err(e) => panic!("capture {relative} illisible : {e:?}"),
     }
 }
 
@@ -166,7 +166,7 @@ fn nos_compare(arguments: &[String]) -> (i32, String) {
         .output()
     {
         Ok(output) => output,
-        Err(e) => panic!("starting nos-compare failed: {e}"),
+        Err(e) => panic!("lancement de nos-compare impossible : {e}"),
     };
     (
         output.status.code().unwrap_or(-1),
@@ -181,21 +181,21 @@ fn s(text: &str) -> String {
 fn yaml(text: &str) -> Value {
     match yaml_serde::from_str::<Value>(text) {
         Ok(value) => value,
-        Err(e) => panic!("Unreadable YAML ({e}):\n{text}"),
+        Err(e) => panic!("YAML illisible ({e}) :\n{text}"),
     }
 }
 
 fn key<'a>(value: &'a Value, name: &str) -> &'a Value {
     match value.get(name) {
         Some(found) => found,
-        None => panic!("key '{name}' missing from {value:?}"),
+        None => panic!("clé « {name} » absente de {value:?}"),
     }
 }
 
 fn list<'a>(value: &'a Value, name: &str) -> &'a Vec<Value> {
     match key(value, name).as_sequence() {
         Some(elements) => elements,
-        None => panic!("'{name}' is not a list in {value:?}"),
+        None => panic!("« {name} » n'est pas une liste dans {value:?}"),
     }
 }
 
@@ -204,19 +204,19 @@ fn text_of(value: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Number(count) => count.to_string(),
         Value::Bool(boolean) => boolean.to_string(),
-        other => panic!("unexpected YAML value: {other:?}"),
+        other => panic!("valeur YAML inattendue : {other:?}"),
     }
 }
 
 async fn play(file: &str, captures: &Path) -> ScenarioReport {
     let scenario = match Scenario::do_load(&fixtures().join(file)) {
         Ok(scenario) => scenario,
-        Err(e) => panic!("scenario {file} unreadable: {e:?}"),
+        Err(e) => panic!("scénario {file} illisible : {e:?}"),
     };
     let problems = scenario.verify();
-    assert!(problems.is_empty(), "problems: {problems:?}");
+    assert!(problems.is_empty(), "problèmes : {problems:?}");
     if let Err(e) = std::fs::create_dir_all(captures) {
-        panic!("capture folder impossible: {e}");
+        panic!("dossier de captures impossible : {e}");
     }
     let options = OptionsExecution {
         folder_captures: captures.to_path_buf(),
@@ -225,7 +225,7 @@ async fn play(file: &str, captures: &Path) -> ScenarioReport {
     };
     match scenario.execute(&options).await {
         Ok(report) => report,
-        Err(e) => panic!("error executing {file}: {e:?}"),
+        Err(e) => panic!("exécution de {file} en erreur : {e:?}"),
     }
 }
 
@@ -608,7 +608,7 @@ fn rule_ignore() {
     );
     assert!(
         report.ignored_entries[0].1.contains(CLOCK_REASON),
-        "reason: {}",
+        "raison : {}",
         report.ignored_entries[0].1
     );
     assert!(report.is_identical());
@@ -706,7 +706,7 @@ fn yaml_rule_fields() {
                    ignored_operations: [get-config]\n";
     let rules = match ComparisonRules::from_yaml(complete) {
         Ok(rules) => rules,
-        Err(e) => panic!("rules refused: {e:?}"),
+        Err(e) => panic!("règles refusées : {e:?}"),
     };
     assert_eq!(
         rules,
@@ -728,7 +728,7 @@ fn yaml_rule_fields() {
     assert_eq!(file.ignore[0].reason, CLOCK_REASON);
     assert_eq!(
         file.ignore[0].decision,
-        "accepted for trials, no effect on the configuration"
+        "accepte pour les essais, sans effet sur la configuration"
     );
     assert_eq!(file.ignored_attributes, vec![s("message-id")]);
 }
@@ -842,7 +842,7 @@ fn capture_round_trip() {
     );
     let reread_entry = match Capture::do_load(&destination) {
         Ok(capture) => capture,
-        Err(e) => panic!("reread impossible: {e:?}"),
+        Err(e) => panic!("relecture impossible : {e:?}"),
     };
     assert_eq!(reread_entry, origin);
     clean(&root);
@@ -1280,7 +1280,7 @@ fn binary_codes() {
 
     let (code, output) = nos_compare(&[fixture_path("differents/a"), fixture_path("differents/b")]);
     assert_eq!(code, 1);
-    assert!(output.contains("/system/horloge"), "output: {output}");
+    assert!(output.contains("/system/horloge"), "sortie : {output}");
 
     let (code, _) = nos_compare(&[fixture_path("inexistant/a"), fixture_path("inexistant/b")]);
     assert_eq!(code, 2);
@@ -1295,7 +1295,7 @@ fn binary_errors() {
 
     let invalid = fixture_path("invalide");
     let (code, _) = nos_compare(&[invalid.clone(), invalid]);
-    assert_eq!(code, 2, "Invalid XML");
+    assert_eq!(code, 2, "XML invalide");
 
     let (code, _) = nos_compare(&[
         fixture_path("identiques/a"),
@@ -1303,20 +1303,20 @@ fn binary_errors() {
         s("--rules"),
         fixture_path("regles/sans_raison.yaml"),
     ]);
-    assert_eq!(code, 2, "invalid rules");
+    assert_eq!(code, 2, "règles invalides");
 
     let (code, _) = nos_compare(&[]);
-    assert_eq!(code, 2, "without argument");
+    assert_eq!(code, 2, "sans argument");
 
     let (code, _) = nos_compare(&[fixture_path("identiques/a")]);
-    assert_eq!(code, 2, "a single folder");
+    assert_eq!(code, 2, "un seul dossier");
 
     let (code, _) = nos_compare(&[
         fixture_path("identiques/a"),
         fixture_path("identiques/b"),
         s("--unknown"),
     ]);
-    assert_eq!(code, 2, "unknown option");
+    assert_eq!(code, 2, "option inconnue");
 
     let (code, _) = nos_compare(&[
         fixture_path("identiques/a"),
@@ -1324,7 +1324,7 @@ fn binary_errors() {
         s("--aspects"),
         s("nimporte"),
     ]);
-    assert_eq!(code, 2, "unknown aspect");
+    assert_eq!(code, 2, "aspect inconnu");
 }
 
 // exigence: BRIEF-TEST-5
@@ -1345,11 +1345,11 @@ fn binary_options() {
         fixture_path("regles/ignorer_horloge.yaml"),
     ]);
     assert_eq!(code, 0, "--rules");
-    assert!(output.contains(CLOCK_REASON), "output: {output}");
+    assert!(output.contains(CLOCK_REASON), "sortie : {output}");
 
     let root = tmp("binary_options");
     if let Err(e) = std::fs::create_dir_all(&root) {
-        panic!("temporary folder impossible: {e}");
+        panic!("dossier temporaire impossible : {e}");
     }
     let report_differing = root.join("differents.yaml");
     let (code, _) = nos_compare(&[
@@ -1358,7 +1358,7 @@ fn binary_options() {
         s("--report"),
         report_differing.to_string_lossy().into_owned(),
     ]);
-    assert_eq!(code, 1, "--report on differences");
+    assert_eq!(code, 1, "--report sur des différences");
     let root_yaml = yaml(&read(&report_differing));
     assert_eq!(key(&root_yaml, "identique").as_bool(), Some(false));
     let differences = list(&root_yaml, "differences");
@@ -1373,7 +1373,7 @@ fn binary_options() {
         s("--report"),
         report_identical.to_string_lossy().into_owned(),
     ]);
-    assert_eq!(code, 0, "--report on identical captures");
+    assert_eq!(code, 0, "--report sur des captures identiques");
     let root_identical = yaml(&read(&report_identical));
     assert_eq!(key(&root_identical, "identique").as_bool(), Some(true));
     clean(&root);
@@ -1390,7 +1390,7 @@ async fn scenario_compare() {
     assert_eq!(report.name, "comparer_deux_simulateurs");
     assert_eq!(report.steps.len(), 9);
     for step in &report.steps {
-        assert_eq!(step.status, StepStatus::Successful, "step {}", step.name);
+        assert_eq!(step.status, StepStatus::Successful, "étape {}", step.name);
     }
     assert_eq!(report.steps[8].name, "comparer_a_b");
     for file in [
@@ -1412,7 +1412,7 @@ async fn scenario_compare_drift_expected() {
     assert!(report.succeeded, "{:?}", report.steps);
     assert_eq!(report.steps.len(), 9);
     for step in &report.steps {
-        assert_eq!(step.status, StepStatus::Successful, "step {}", step.name);
+        assert_eq!(step.status, StepStatus::Successful, "étape {}", step.name);
     }
     // The two captured configurations do differ.
     let a = read(&captures.join("a").join("config").join("sim-00001.xml"));
@@ -1430,7 +1430,7 @@ async fn scenario_compare_drift_rejected() {
     assert!(!report.succeeded);
     assert_eq!(report.steps.len(), 9);
     for step in &report.steps[..8] {
-        assert_eq!(step.status, StepStatus::Successful, "step {}", step.name);
+        assert_eq!(step.status, StepStatus::Successful, "étape {}", step.name);
     }
     assert_eq!(report.steps[8].name, "comparer_a_b");
     // §14.2: an unmet wait = Echouee with a non-empty message.

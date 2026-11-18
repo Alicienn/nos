@@ -29,11 +29,11 @@ fn configuration_j4_creates_restconf_only_if_section_present() -> Result<()> {
 
     assert!(
         configuration_active.restconf.is_some(),
-        "the portes.restconf section must create the RESTCONF gate"
+        "la section portes.restconf doit créer la porte RESTCONF"
     );
     assert!(
         configuration_inactive.restconf.is_none(),
-        "without a portes.restconf section, no RESTCONF gate must be created"
+        "sans section portes.restconf, aucune porte RESTCONF ne doit être créée"
     );
     Ok(())
 }
@@ -49,16 +49,16 @@ fn configuration_j4_uses_restconf_own_transport() -> Result<()> {
     let configuration = load_j4(&path)?;
     let restconf = configuration
         .restconf
-        .ok_or_else(|| anyhow::anyhow!("RESTCONF section missing"))?;
+        .ok_or_else(|| anyhow::anyhow!("section RESTCONF absente"))?;
     let transport_expected: SocketAddr = "127.0.0.2:18443".parse()?;
 
     assert_eq!(
         restconf.address, transport_expected,
-        "the RESTCONF listen address comes from its own section"
+        "l'adresse d'écoute RESTCONF vient de sa propre section"
     );
     assert_eq!(
         restconf.port, 18443,
-        "the RESTCONF port comes from its own section"
+        "le port RESTCONF vient de sa propre section"
     );
     Ok(())
 }

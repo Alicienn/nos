@@ -129,7 +129,7 @@ struct Bench {
 
 // exigence: BRIEF-SIG-3
 fn bench(authorize: bool) -> Bench {
-    let store = Arc::new(Store::in_memory().expected("in-memory store"));
+    let store = Arc::new(Store::in_memory().expected("magasin en mémoire"));
     let audit = Arc::new(
         AuditLog::open(Arc::clone(&store), ConfigAudit::default()).expected("journal d'audit"),
     );
@@ -148,15 +148,15 @@ fn bench(authorize: bool) -> Bench {
 
 // exigence: BRIEF-SIG-3
 fn actor(name: &str) -> ActorIdentity {
-    ActorIdentity::new_value(name, EntryListener::Cli).expected("test identity")
+    ActorIdentity::new_value(name, EntryListener::Cli).expected("identité de test")
 }
 
 // exigence: BRIEF-SIG-3
 fn content(schemas: &Arc<YangContext>, value: &str) -> ProposalContent {
     let mut tree = DataTree::new(Arc::clone(schemas));
-    let path = DataPath::parse("/wp720t-lab:systeme/nom").expected("YANG path");
-    tree.define_text(&path, value).expected("YANG value");
-    let id = DeviceId::new("routeur-laboratoire").expected("equipment identifier");
+    let path = DataPath::parse("/wp720t-lab:systeme/nom").expected("chemin YANG");
+    tree.define_text(&path, value).expected("valeur YANG");
+    let id = DeviceId::new("routeur-laboratoire").expected("identifiant équipement");
     let mut modifications = BTreeMap::new();
     modifications.insert(id, ModificationTarget::Wanted(tree));
     ProposalContent {
@@ -175,12 +175,12 @@ fn create(bench: &Bench, name: &str, value: &str) -> nos_txn::proposals::Proposa
             "Modification de laboratoire",
             Timestamp(1_800_000_000_000),
         )
-        .expected("proposal creation")
+        .expected("création de proposition")
 }
 
 // exigence: BRIEF-SIG-1
 fn compute(bench: &Bench, proposal: nos_txn::proposals::Proposal) -> nos_txn::proposals::Proposal {
-    let id = DeviceId::new("routeur-laboratoire").expected("equipment identifier");
+    let id = DeviceId::new("routeur-laboratoire").expected("identifiant équipement");
     let device = Device::new(
         "routeur-laboratoire",
         "127.0.0.1",
@@ -191,7 +191,7 @@ fn compute(bench: &Bench, proposal: nos_txn::proposals::Proposal) -> nos_txn::pr
         },
         "SHA256:empreinte-laboratoire",
     )
-    .expected("lab device")
+    .expected("équipement de laboratoire")
     .with_capabilities(vec![
         "urn:ietf:params:netconf:base:1.0".to_owned(),
         "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
@@ -203,15 +203,15 @@ fn compute(bench: &Bench, proposal: nos_txn::proposals::Proposal) -> nos_txn::pr
             "testeur",
             Timestamp(1_800_000_000_000),
         )
-        .expected("addition to inventory");
+        .expected("ajout à l’inventaire");
 
     let empty = DataTree::new(Arc::clone(&bench.schemas));
-    let difference = diff(&empty, &empty).expected("empty initial configuration");
+    let difference = diff(&empty, &empty).expected("configuration initiale vide");
     bench
         .store
         .validate_commit(NewCommit {
             author: "testeur".to_owned(),
-            message: "lab initial configuration".to_owned(),
+            message: "configuration initiale de laboratoire".to_owned(),
             timestamp: Timestamp(1_800_000_000_000),
             changes: vec![DeviceChange::Config {
                 device: id,
@@ -219,23 +219,23 @@ fn compute(bench: &Bench, proposal: nos_txn::proposals::Proposal) -> nos_txn::pr
                 difference,
             }],
         })
-        .expected("recording of initial configuration");
+        .expected("enregistrement de la configuration initiale");
 
     let profile_yaml = "name: profil-laboratoire\nbrand: exemple\nmodel: routeur-test\nfamily: test\n\
          support_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\n\
          modules:\n  source: get-schema\n  departure: [\"wp720t-lab\"]\n\
          target_datastore: running\nread_filters:\n  - '<systeme xmlns=\"urn:exemple:wp720t:lab\"/>'\n";
-    let profile = DeviceProfile::from_yaml(profile_yaml).expected("lab profile");
+    let profile = DeviceProfile::from_yaml(profile_yaml).expected("profil de laboratoire");
     let capabilities = Capabilities::from_uris(&[
         "urn:ietf:params:netconf:base:1.0".to_owned(),
         "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
     ])
-    .expected("lab capabilities");
+    .expected("capacités de laboratoire");
     let provider = CalculationProvider {
         schemas: Arc::clone(&bench.schemas),
         settings: profile
             .effective_settings(&capabilities)
-            .expected("laboratory settings"),
+            .expected("réglages de laboratoire"),
     };
     let connector = NetconfConnector::new();
     let locks = LockManager::new();
@@ -244,7 +244,7 @@ fn compute(bench: &Bench, proposal: nos_txn::proposals::Proposal) -> nos_txn::pr
     bench
         .workflow
         .compute_plan(&ctx, proposal.id, actor("auteur-lab"))
-        .expected("proposal plan computation")
+        .expected("calcul du plan de proposition")
 }
 
 // exigence: BRIEF-SIG-1
@@ -253,7 +253,7 @@ fn create_in_review(bench: &Bench, name: &str, value: &str) -> nos_txn::proposal
     bench
         .workflow
         .submit(proposal.id, actor("relecteur-lab"))
-        .expected("proposal review")
+        .expected("mise en revue de la proposition")
 }
 
 // exigence: BRIEF-SIG-1
@@ -286,7 +286,7 @@ fn test_prop_create_from_git_branch() {
         nos_store::git_export::ExportGit::new(nos_store::git_export::ConfigExportGit::new_value(
             std::env::temp_dir().join("wp720t-export"),
         ))
-        .expected("test Git repository");
+        .expected("dépôt Git de test");
     let outcome = bench.workflow.create_from_branch(
         &export,
         "branche-laboratoire",
@@ -325,8 +325,11 @@ fn test_prop_comment_plan_line() {
         None,
         "secret: valeur-confidentielle".to_owned(),
     );
-    assert!(outcome.is_ok(), "the general comment must be accepted");
-    let reread_entry = bench.workflow.read(proposal.id).expected("reread proposal");
+    assert!(outcome.is_ok(), "le commentaire général doit être accepté");
+    let reread_entry = bench
+        .workflow
+        .read(proposal.id)
+        .expected("relecture proposition");
     assert_eq!(reread_entry.comments.len(), 1);
     assert!(
         !reread_entry.comments[0]
@@ -345,8 +348,8 @@ fn test_prop_four_eyes_author_refused() {
         actor("auteur-lab"),
         computed
             .fingerprint_content
-            .ok_or("plan fingerprint missing")
-            .expected("computed fingerprint"),
+            .ok_or("empreinte de plan absente")
+            .expected("empreinte calculée"),
     );
     assert!(matches!(error, Err(ProposalError::SelfApprovalForbidden)));
 }
@@ -358,8 +361,8 @@ fn test_prop_approval_without_nacm_permission() {
     let proposal = create_in_review(&bench, "auteur-lab", "configuration-e");
     let fingerprint = proposal
         .fingerprint_content
-        .ok_or("plan fingerprint missing")
-        .expected("computed fingerprint");
+        .ok_or("empreinte de plan absente")
+        .expected("empreinte calculée");
     let error = bench
         .workflow
         .validate(proposal.id, actor("relecteur-lab"), fingerprint);
@@ -376,14 +379,14 @@ fn test_prop_approval_valid() {
     let proposal = create_in_review(&bench, "auteur-lab", "configuration-f");
     let fingerprint = proposal
         .fingerprint_content
-        .ok_or("plan fingerprint missing")
-        .expected("computed fingerprint");
+        .ok_or("empreinte de plan absente")
+        .expected("empreinte calculée");
     let outcome = bench
         .workflow
         .validate(proposal.id, actor("relecteur-lab"), fingerprint);
     assert!(
         outcome.is_ok(),
-        "a distinct authorized reviewer must be able to approve"
+        "un réviseur habilité distinct doit pouvoir approuver"
     );
     let approved_one = outcome.expected("approbation");
     assert_eq!(approved_one.status, ProposalStatus::Approved);
@@ -494,7 +497,7 @@ fn test_prop_blocked_by_rule() {
     bench.workflow.rules = Arc::new(
         RuleSet::compile(vec![RuleDefinition {
             name: "systeme-protege".into(),
-            description: "the lab's system container is protected".into(),
+            description: "le conteneur systeme du laboratoire est protégé".into(),
             severity: SeverityLevel::Blocked,
             kind: "touch".into(),
             pattern: Some("/**/systeme/**".into()),
@@ -504,13 +507,13 @@ fn test_prop_blocked_by_rule() {
             permission_exemption: None,
             permission_waiver: None,
         }])
-        .expected("laboratory blocking rule"),
+        .expected("règle bloquante de laboratoire"),
     );
     let proposal = create_in_review(&bench, "auteur-lab", "configuration-k");
     let fingerprint = proposal
         .fingerprint_content
-        .ok_or("plan fingerprint missing")
-        .expected("computed fingerprint");
+        .ok_or("empreinte de plan absente")
+        .expected("empreinte calculée");
     let outcome = bench
         .workflow
         .validate(proposal.id, actor("relecteur-lab"), fingerprint);
@@ -525,7 +528,7 @@ fn test_prop_reject_with_reason() {
     let rejection = bench
         .workflow
         .reject(proposal.id, actor("relecteur-lab"), "motif-laboratoire");
-    assert!(rejection.is_ok(), "the reasoned rejection must be logged");
+    assert!(rejection.is_ok(), "le rejet motivé doit être consigné");
     let rejected = rejection.expected("rejet");
     assert_eq!(rejected.status, ProposalStatus::RejectedProposal);
     assert_eq!(
@@ -547,16 +550,16 @@ fn test_prop_transitions_forbidden() {
         .reject(
             proposal.id,
             actor("relecteur-lab"),
-            "preliminary rejection to check the final state",
+            "rejet préalable pour vérifier l’état final",
         )
-        .expected("preliminary rejection");
+        .expected("rejet préalable");
     let error = bench.workflow.validate(
         rejected.id,
         actor("relecteur-lab"),
         rejected
             .fingerprint_content
-            .ok_or("plan fingerprint missing")
-            .expected("computed fingerprint"),
+            .ok_or("empreinte de plan absente")
+            .expected("empreinte calculée"),
     );
     assert!(matches!(error, Err(ProposalError::InvalidState { .. })));
 }
@@ -588,8 +591,11 @@ fn test_prop_audit_systematic() {
             after_index: None,
             limit: 10,
         })
-        .expected("audit events");
-    assert!(page.len() >= 2, "creation and comment must be audited");
+        .expected("événements d'audit");
+    assert!(
+        page.len() >= 2,
+        "création et commentaire doivent être audités"
+    );
 }
 
 #[tokio::test]
@@ -635,12 +641,12 @@ fn test_prop_list_paginated_bound() {
     let first_one = bench
         .workflow
         .list_entries(None, None, 1)
-        .expected("first page");
+        .expected("première page");
     assert_eq!(first_one.len(), 1);
     let following = bench
         .workflow
         .list_entries(None, Some(first_one[0].id), 1)
-        .expected("next page");
+        .expected("page suivante");
     assert_eq!(following.len(), 1);
     assert!(following[0].id > first_one[0].id);
     assert!(matches!(
@@ -667,7 +673,7 @@ proptest! {
     fn prop_propositions_securite_empreinte(value in any::<u64>()) {
         let id = ProposalIdentifier::from_value(value);
         let text = id.to_string();
-        let reread: ProposalIdentifier = text.parse().expected("reread identifier");
+        let reread: ProposalIdentifier = text.parse().expected("relecture identifiant");
         prop_assert_eq!(reread, id);
     }
 }

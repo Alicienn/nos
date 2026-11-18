@@ -46,7 +46,7 @@ fn tree() -> DataTree {
 fn instance(a: &DataTree, name: &str) -> DataPath {
     let raw = ok(
         DataPath::parse(&format!("/ex-ctx:services/service[nom='{name}']")),
-        "instance path",
+        "chemin de l'instance",
     );
     ok(raw.resolve(a.schema()), "résolution").0
 }
@@ -62,14 +62,14 @@ fn evaluate(a: &DataTree, departure: &DataPath, text: &str) -> XPathValue {
 fn chain(a: &DataTree, departure: &DataPath, text: &str) -> String {
     match evaluate(a, departure, text) {
         XPathValue::Chain(s) => s,
-        other => panic!("{text} : string expected, got {other:?}"),
+        other => panic!("{text} : chaîne attendue, reçu {other:?}"),
     }
 }
 
 fn nodes(a: &DataTree, departure: &DataPath, text: &str) -> Vec<String> {
     match evaluate(a, departure, text) {
         XPathValue::Nodes(n) => n.iter().map(ToString::to_string).collect(),
-        other => panic!("{text} : node set expected, got {other:?}"),
+        other => panic!("{text} : ensemble de nœuds attendu, reçu {other:?}"),
     }
 }
 
@@ -83,12 +83,12 @@ fn start_context_is_given_node() {
         assert_eq!(
             nodes(&a, &departure, "."),
             vec![departure.to_string()],
-            "'.' designates the given node ({name})"
+            "« . » désigne le nœud donné ({name})"
         );
         assert_eq!(
             nodes(&a, &departure, "current()"),
             vec![departure.to_string()],
-            "current() designates the given node ({name})"
+            "current() désigne le nœud donné ({name})"
         );
         // A relative path starts from this node: it reads the leaves of this instance, not those of another one.
         assert_eq!(chain(&a, &departure, "string(nom)"), name);

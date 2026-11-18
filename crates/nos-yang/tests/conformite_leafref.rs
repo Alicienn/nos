@@ -40,11 +40,11 @@ fn leafref_from_config_to_state_node_refused() {
     // control: the same reference to a configuration leaf is accepted
     assert!(
         compile(&module(true)),
-        "a configuration leafref to a configuration leaf must compile"
+        "un leafref de configuration vers une feuille de configuration doit compiler"
     );
     // the rule: a configuration leafref with require-instance true must target configuration
     assert!(
         !compile(&module(false)),
-        "a configuration leafref (require-instance true) pointing to a state node must be refused"
+        "un leafref de configuration (require-instance true) vers un nœud d'état doit être refusé"
     );
 }

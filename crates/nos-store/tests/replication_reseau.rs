@@ -40,7 +40,7 @@ fn common_authority() -> Result<&'static (String, String), Box<dyn Error>> {
     let _ = AUTHORITY.set((ca.pem(), ca_key.serialize_pem()));
     AUTHORITY
         .get()
-        .ok_or_else(|| "common authority missing".into())
+        .ok_or_else(|| "autorité commune absente".into())
 }
 
 fn certificates_signed(
@@ -155,7 +155,7 @@ fn writing(number_value: u64) -> Result<ReplicatedWrite, nos_store::errors::Stor
     Ok(ReplicatedWrite {
         commit: NewCommit {
             author: "testeur".to_owned(),
-            message: format!("change {number_value}"),
+            message: format!("changement {number_value}"),
             timestamp: Timestamp(1_800_000_000_000 + number_value),
             changes: vec![DeviceChange::Record {
                 device: nos_store::engine::DeviceId::new("routeur-test")?,
@@ -371,7 +371,7 @@ async fn rr_catch_up_by_snapshot_node_lagging() -> TestResult {
     let identical_items = catch_up_run(12_000).await?;
     assert!(
         identical_items,
-        "the lagging node must catch up via snapshot"
+        "le nœud en retard doit rattraper par instantané"
     );
     Ok(())
 }
@@ -382,7 +382,7 @@ async fn rr_catch_up_by_snapshot_hundred_thousand_machine_entries() -> TestResul
     let identical_items = catch_up_run(100_000).await?;
     assert!(
         identical_items,
-        "after 100,000 entries, all nodes have the same state"
+        "après 100 000 entrées, tous les nœuds ont le même état"
     );
     Ok(())
 }

@@ -214,7 +214,7 @@ fn template_root_config_template() {
     let source = format!(
         "<config-template xmlns=\"{NS}\" servicepoint=\"vpn-x\">\n  <a/>\n</config-template>\n"
     );
-    let t = Template::parse("services/vpn", &source).expect("valid template");
+    let t = Template::parse("services/vpn", &source).expect("template valide");
     assert_eq!(t.name(), "services/vpn");
     assert_eq!(t.servicepoint(), Some("vpn-x"));
     assert_eq!(t.callback_type(), CallbackType::Create);
@@ -227,17 +227,17 @@ fn template_root_config_template() {
         ..
     } = t.root()
     else {
-        panic!("the root must be an element");
+        panic!("la racine doit être un élément");
     };
     assert_eq!(name, "config-template");
     assert_eq!(namespace, NS);
     assert_eq!(*position, PositionTemplate::new_value("services/vpn", 1, 1));
     assert_eq!(sub.len(), 1);
     assert_eq!(element_name(&sub[0]), Some("a"));
-    assert_eq!(space(&sub[0]), Some(NS), "the namespace is inherited");
+    assert_eq!(space(&sub[0]), Some(NS), "l'espace de noms est hérité");
 
     let without_point = doc(&[ROOT, "  <a/>", END]);
-    let t = parse(&without_point).expect("template without service point");
+    let t = parse(&without_point).expect("template sans point de service");
     assert_eq!(t.servicepoint(), None);
     assert_eq!(t.callback_type(), CallbackType::Create);
 }
@@ -293,7 +293,7 @@ fn service_simple_tree_complete() {
     assert_eq!(
         space(link),
         Some("urn:exemple:interfaces"),
-        "the interface namespace is inherited by its children"
+        "l'espace de noms de l'interface est hérité par ses enfants"
     );
     assert_eq!(
         segments_of(link),
@@ -330,32 +330,36 @@ fn root_invalid_refused() {
     let other_space = r#"<config-template xmlns="urn:autre"/>"#;
     let case = [
         (
-            "other root name",
+            "autre nom de racine",
             format!("<autre xmlns=\"{NS}\"/>\n"),
             pos(1, 1),
         ),
         (
-            "root in another namespace",
+            "racine dans un autre espace de noms",
             format!("{other_space}\n"),
             pos(1, 1),
         ),
         (
-            "root without namespace",
+            "racine sans espace de noms",
             "<config-template/>\n".to_owned(),
             pos(1, 1),
         ),
         (
-            "root after the XML declaration and a comment",
+            "racine après la déclaration XML et un commentaire",
             format!("<?xml version=\"1.0\"?>\n<!-- note -->\n  {other_space}\n"),
             pos(3, 3),
         ),
-        ("empty document", String::new(), pos(1, 1)),
+        ("document vide", String::new(), pos(1, 1)),
         (
-            "comment-only document",
+            "document de commentaires seulement",
             "<!-- rien -->\n<!-- du tout -->\n".to_owned(),
             pos(1, 1),
         ),
-        ("whitespace-only document", "  \n\n".to_owned(), pos(1, 1)),
+        (
+            "document d'espaces seulement",
+            "  \n\n".to_owned(),
+            pos(1, 1),
+        ),
     ];
     for (name, source, expected_value) in case {
         let e = parse(&source).expect_err(name);
@@ -364,13 +368,13 @@ fn root_invalid_refused() {
             TemplateError::InvalidRoot {
                 position: expected_value
             },
-            "case: {name}"
+            "cas : {name}"
         );
     }
-    let e = parse("abc").expect_err("text that is not XML");
+    let e = parse("abc").expect_err("texte qui n'est pas du XML");
     assert!(
         matches!(&e, TemplateError::XmlInvalid { position, .. } if *position == pos(1, 1)),
-        "text without XML is an XML error at its first character: {e:?}"
+        "un texte sans XML est une erreur XML à son premier caractère : {e:?}"
     );
 }
 
@@ -407,7 +411,7 @@ fn cbtype_unknown_refused() {
                 name: name.to_owned(),
                 value: value.to_owned(),
             },
-            "attribute {name}"
+            "attribut {name}"
         );
     }
 }
@@ -432,7 +436,7 @@ fn brace_substitutions() {
         "<f>{'{'}</f>",
         END,
     ]);
-    let t = parse(&source).expect("valid template");
+    let t = parse(&source).expect("template valide");
     let line = children(t.root());
     // tunnel, a, b, c, d, e, f: seven elements
     assert_eq!(line.len(), 7);
@@ -453,29 +457,29 @@ fn brace_substitutions() {
     assert_eq!(
         segments_of(&line[1]),
         vec![expr("/x/y", 3, 4)],
-        "edge spaces removed from the expression"
+        "espaces de bord retirés de l'expression"
     );
     assert_eq!(
         segments_of(&line[2]),
         vec![stat("a}b")],
-        "a closing brace outside an expression is an ordinary character"
+        "une accolade fermante hors expression est un caractère ordinaire"
     );
     assert_eq!(
         segments_of(&line[3]),
         vec![stat("a & "), expr("/z", 5, 12)],
-        "the entity is decoded in the text, the column is counted in the raw file"
+        "l'entité est décodée dans le texte, la colonne se compte dans le fichier brut"
     );
     assert_eq!(
         segments_of(&line[4]),
         vec![expr("/x", 7, 5)],
-        "edge spaces and line breaks removed"
+        "espaces et sauts de ligne de bord retirés"
     );
     assert_eq!(
         form(&segments_of(&line[5])),
         vec!["{concat('}', /x)}".to_owned()],
-        "a closing brace inside a literal does not close the expression"
+        "une accolade fermante dans un littéral ne ferme pas l expression"
     );
-    let apostrophe = parse(&doc(&[ROOT, "<f>{'{'}</f>", END])).expect("literal brace");
+    let apostrophe = parse(&doc(&[ROOT, "<f>{'{'}</f>", END])).expect("accolade littérale");
     assert_eq!(
         segments_of(&children(apostrophe.root())[0]),
         vec![expr("'{'", 2, 4)]
@@ -487,24 +491,24 @@ fn brace_substitutions() {
 fn unclosed_brace_expression_error() {
     let case = [
         (
-            "unclosed brace",
+            "accolade non fermée",
             doc(&[ROOT, "<a>{/invalide</a>", END]),
             pos(2, 4),
         ),
-        ("empty brace", doc(&[ROOT, "<a>{}</a>", END]), pos(2, 4)),
+        ("accolade vide", doc(&[ROOT, "<a>{}</a>", END]), pos(2, 4)),
         (
-            "whitespace brace",
+            "accolade d'espaces",
             doc(&[ROOT, "<a>ab{   }</a>", END]),
             pos(2, 6),
         ),
         (
-            "unclosed brace in a statement",
+            "accolade non fermée dans une instruction",
             doc(&[ROOT, "<a>", "  <?if {/x?>", "  <?end?>", "</a>", END]),
             pos(3, 8),
         ),
         (
-            "unclosed brace after static text",
-            doc(&[ROOT, "<a>start {/x and end</a>", END]),
+            "accolade non fermée après un texte statique",
+            doc(&[ROOT, "<a>début {/x et fin</a>", END]),
             pos(2, 10),
         ),
     ];
@@ -512,7 +516,7 @@ fn unclosed_brace_expression_error() {
         let e = parse(&source).expect_err(name);
         assert!(
             matches!(&e, TemplateError::MalformedExpression { position, .. } if *position == expected_value),
-            "case {name}: {e:?}"
+            "cas {name} : {e:?}"
         );
     }
 }
@@ -525,7 +529,7 @@ fn cdata_is_ordinary_text() {
     assert_eq!(
         segments_of(&children(t.root())[0]),
         vec![stat("x<y & "), expr("/z", 2, 19)],
-        "the content of a CDATA section is taken as is, but an opening brace in it opens an expression"
+        "le contenu d'une section CDATA est pris tel quel, mais une accolade ouvrante y ouvre une expression"
     );
 }
 
@@ -534,17 +538,17 @@ fn cdata_is_ordinary_text() {
 fn mixed_content_rejected() {
     let case = [
         (
-            "text before a child",
+            "texte avant un enfant",
             doc(&[ROOT, "<a>texte<b/></a>", END]),
             pos(2, 4),
         ),
         (
-            "text after a child",
+            "texte après un enfant",
             doc(&[ROOT, "<a><b/>texte</a>", END]),
             pos(2, 8),
         ),
         (
-            "text alone on its line between elements",
+            "texte seul sur sa ligne entre éléments",
             doc(&[ROOT, "<a>", "  texte", "  <b/>", "</a>", END]),
             pos(3, 3),
         ),
@@ -553,7 +557,7 @@ fn mixed_content_rejected() {
         let e = parse(&source).expect_err(name);
         assert!(
             matches!(&e, TemplateError::XmlInvalid { position, .. } if *position == expected_value),
-            "case {name}: {e:?}"
+            "cas {name} : {e:?}"
         );
     }
 }
@@ -563,13 +567,13 @@ fn mixed_content_rejected() {
 fn instruction_in_text_refused() {
     let case = [
         (
-            "after text",
-            doc(&[ROOT, "<a>text<?set v = 1?>rest</a>", END]),
+            "après du texte",
+            doc(&[ROOT, "<a>texte<?set v = 1?>suite</a>", END]),
             pos(2, 9),
             "set",
         ),
         (
-            "right after the tag",
+            "juste après la balise",
             doc(&[ROOT, "<a>x<?set v = 1?></a>", END]),
             pos(2, 5),
             "set",
@@ -583,7 +587,7 @@ fn instruction_in_text_refused() {
                 position: expected_value,
                 name: instruction.to_owned()
             },
-            "case {name}"
+            "cas {name}"
         );
     }
 }
@@ -605,7 +609,7 @@ fn attributes_tags_operations() {
         "<f/>",
         END,
     ]);
-    let t = parse(&source).expect("five operations");
+    let t = parse(&source).expect("cinq opérations");
     let sub = children(t.root());
     assert_eq!(sub.len(), 6);
     let expected_all = [
@@ -623,7 +627,7 @@ fn attributes_tags_operations() {
                 operation: expected,
                 ..TemplateAttributes::default()
             }),
-            "element #{i}"
+            "élément n° {i}"
         );
     }
 }
@@ -633,7 +637,7 @@ fn attributes_tags_operations() {
 fn unknown_tags_refused() {
     let case = [
         (
-            "unknown tags",
+            "tags inconnu",
             doc(&[
                 ROOT,
                 r#"<ok tags="merge"/>"#,
@@ -647,7 +651,7 @@ fn unknown_tags_refused() {
             },
         ),
         (
-            "unknown child-tags",
+            "child-tags inconnu",
             doc(&[ROOT, r#"<a child-tags="autre"/>"#, END]),
             TemplateError::InvalidAttribute {
                 position: pos(2, 1),
@@ -656,7 +660,7 @@ fn unknown_tags_refused() {
             },
         ),
         (
-            "inherit neither true nor false",
+            "inherit ni true ni false",
             doc(&[ROOT, r#"<a inherit="peut-etre"/>"#, END]),
             TemplateError::InvalidAttribute {
                 position: pos(2, 1),
@@ -665,7 +669,7 @@ fn unknown_tags_refused() {
             },
         ),
         (
-            "unknown attribute",
+            "attribut inconnu",
             doc(&[ROOT, r#"<a couleur="bleu"/>"#, END]),
             TemplateError::InvalidAttribute {
                 position: pos(2, 1),
@@ -676,7 +680,7 @@ fn unknown_tags_refused() {
     ];
     for (name, source, expected_value) in case {
         let e = parse(&source).expect_err(name);
-        assert_eq!(e, expected_value, "case: {name}");
+        assert_eq!(e, expected_value, "cas : {name}");
     }
 }
 
@@ -691,7 +695,7 @@ fn child_tags_and_inherit() {
         r#"<d child-tags="delete" inherit="false"/>"#,
         END,
     ]);
-    let t = parse(&source).expect("child-tags and inherit");
+    let t = parse(&source).expect("child-tags et inherit");
     let sub = children(t.root());
     assert_eq!(sub.len(), 4);
     let a = attributes(&sub[0]).expect("élément");
@@ -707,7 +711,7 @@ fn child_tags_and_inherit() {
     assert_eq!(
         d.operation_children,
         Some(OperationTemplate::Deletion),
-        "with child-tags and inherit together, child-tags remains present (it wins at evaluation)"
+        "avec child-tags et inherit ensemble, child-tags reste présent (il l'emporte à l'évaluation)"
     );
 }
 
@@ -725,7 +729,7 @@ fn insert_and_guard() {
         "<ligne/>",
         END,
     ]);
-    let t = parse(&source).expect("insert and guard");
+    let t = parse(&source).expect("insert et guard");
     let sub = children(t.root());
     assert_eq!(sub.len(), 7);
     let expected_all = [
@@ -758,7 +762,7 @@ fn insert_and_guard() {
         TemplateAttributes::default(),
     ];
     for (i, expected) in expected_all.iter().enumerate() {
-        assert_eq!(attributes(&sub[i]), Some(expected), "line no. {}", i + 2);
+        assert_eq!(attributes(&sub[i]), Some(expected), "ligne n° {}", i + 2);
     }
 }
 
@@ -767,18 +771,10 @@ fn insert_and_guard() {
 fn insert_without_value_refused() {
     let case = [
         ("before sans value", r#"<ligne insert="before"/>"#, "insert"),
-        (
-            "after without value",
-            r#"<ligne insert="after"/>"#,
-            "insert",
-        ),
-        ("value without insert", r#"<ligne value="x"/>"#, "value"),
-        (
-            "guard without insert",
-            r#"<ligne guard="deny-all"/>"#,
-            "guard",
-        ),
-        ("unknown insert", r#"<ligne insert="milieu"/>"#, "insert"),
+        ("after sans value", r#"<ligne insert="after"/>"#, "insert"),
+        ("value sans insert", r#"<ligne value="x"/>"#, "value"),
+        ("guard sans insert", r#"<ligne guard="deny-all"/>"#, "guard"),
+        ("insert inconnu", r#"<ligne insert="milieu"/>"#, "insert"),
     ];
     for (name, line, attribute) in case {
         let source = doc(&[ROOT, "<ok/>", line, END]);
@@ -789,7 +785,7 @@ fn insert_without_value_refused() {
                 TemplateError::InvalidAttribute { position, name: n, .. }
                     if *position == pos(3, 1) && n == attribute
             ),
-            "case {name}: {e:?}"
+            "cas {name} : {e:?}"
         );
     }
 }
@@ -819,7 +815,7 @@ fn namespaces_and_prefixes() {
     assert_eq!(
         space(&sub[1]),
         Some(NS),
-        "a sibling's namespace is not the same as its neighbour's"
+        "l'espace de noms d'un frère n'est pas celui de son voisin"
     );
 
     let conflict = doc(&[
@@ -827,7 +823,7 @@ fn namespaces_and_prefixes() {
         r#"  <a xmlns:p="urn:autre"/>"#,
         END,
     ]);
-    let e = parse(&conflict).expect_err("same prefix, two spaces");
+    let e = parse(&conflict).expect_err("même préfixe, deux espaces");
     assert!(
         matches!(
             &e,
@@ -860,12 +856,12 @@ fn instructions_if_elif_else_end() {
         "</a>",
         END,
     ]);
-    let t = parse(&source).expect("if, else if, else");
+    let t = parse(&source).expect("si, sinon si, sinon");
     let a = &children(t.root())[0];
     assert_eq!(
         children(a).len(),
         1,
-        "spaces between statements are not kept"
+        "les espaces entre instructions ne sont pas gardés"
     );
     let Some(InstructionTemplate::If {
         branches,
@@ -873,7 +869,7 @@ fn instructions_if_elif_else_end() {
         position,
     }) = instruction(&children(a)[0])
     else {
-        panic!("expected: a Si block");
+        panic!("attendu : un bloc Si");
     };
     assert_eq!(*position, pos(3, 3));
     assert_eq!(branches.len(), 2);
@@ -881,32 +877,36 @@ fn instructions_if_elif_else_end() {
     assert_eq!(branches[0].1.len(), 1);
     assert_eq!(element_name(&branches[0].1[0]), Some("b"));
     assert_eq!(branches[1].0, vec![expr("/x > 0", 5, 10)]);
-    assert_eq!(branches[1].1.len(), 1, "the elif body is the nested If");
+    assert_eq!(
+        branches[1].1.len(),
+        1,
+        "le corps du elif est le Si imbriqué"
+    );
     let Some(InstructionTemplate::If {
         branches: internal_items,
         otherwise: sinon_interne,
         position: position_interne,
     }) = instruction(&branches[1].1[0])
     else {
-        panic!("expected: a nested Si");
+        panic!("attendu : un Si imbriqué");
     };
     assert_eq!(*position_interne, pos(6, 5));
     assert_eq!(internal_items.len(), 1);
     assert_eq!(internal_items[0].0, vec![expr("/y", 6, 10)]);
     assert_eq!(element_name(&internal_items[0].1[0]), Some("c"));
     assert_eq!(*sinon_interne, None);
-    let otherwise = otherwise.as_ref().expect("else branch");
+    let otherwise = otherwise.as_ref().expect("branche else");
     assert_eq!(otherwise.len(), 1);
     assert_eq!(element_name(&otherwise[0]), Some("d"));
 
-    let only = parse(&doc(&[ROOT, "<?if {/x}?><b/><?end?>", END])).expect("lone if");
+    let only = parse(&doc(&[ROOT, "<?if {/x}?><b/><?end?>", END])).expect("if seul");
     let Some(InstructionTemplate::If {
         branches,
         otherwise,
         ..
     }) = instruction(&children(only.root())[0])
     else {
-        panic!("expected: a Si block");
+        panic!("attendu : un bloc Si");
     };
     assert_eq!(branches.len(), 1);
     assert_eq!(*otherwise, None);
@@ -1005,7 +1005,7 @@ fn instruction_unexpected_refused() {
                 position: pos(c.line, c.column),
                 name: c.name.to_owned()
             },
-            "case: {} (line {})",
+            "cas : {} (ligne {})",
             c.name,
             c.line
         );
@@ -1015,7 +1015,7 @@ fn instruction_unexpected_refused() {
 // exigence: NSO-TEMPLATE-INSTRUCTION-05
 #[test]
 fn instruction_unknown_refused() {
-    let e = parse(&doc(&[ROOT, "  <?foo bar?>", END])).expect_err("unknown instruction");
+    let e = parse(&doc(&[ROOT, "  <?foo bar?>", END])).expect_err("instruction inconnue");
     assert_eq!(
         e,
         TemplateError::UnknownInstruction {
@@ -1037,35 +1037,35 @@ fn unclosed_instruction_error() {
     }
     let case = [
         Case {
-            name: "if without end in an element",
+            name: "if sans end dans un élément",
             lines: &[ROOT, "<a>", "  <?if {/x}?>", "  <b/>", "</a>", END],
             instruction: "if",
             line: 3,
             column: 3,
         },
         Case {
-            name: "foreach without end under the root",
+            name: "foreach sans end sous la racine",
             lines: &[ROOT, "  <?foreach {/l}?>", "  <b/>", END],
             instruction: "foreach",
             line: 2,
             column: 3,
         },
         Case {
-            name: "for without end",
+            name: "for sans end",
             lines: &[ROOT, "  <?for i=0; {$i < 2}; i={$i + 1}?>", "  <b/>", END],
             instruction: "for",
             line: 2,
             column: 3,
         },
         Case {
-            name: "end outside the opening element",
+            name: "end hors de l'élément de l'ouverture",
             lines: &[ROOT, "<a><?if {/x}?></a><?end?>", END],
             instruction: "if",
             line: 2,
             column: 4,
         },
         Case {
-            name: "macro without endmacro",
+            name: "macro sans endmacro",
             lines: &[ROOT, "  <?macro M?>", "  <a/>", END],
             instruction: "macro",
             line: 2,
@@ -1081,7 +1081,7 @@ fn unclosed_instruction_error() {
                 position: pos(c.line, c.column),
                 instruction: c.instruction.to_owned()
             },
-            "case: {}",
+            "cas : {}",
             c.name
         );
     }
@@ -1091,16 +1091,16 @@ fn unclosed_instruction_error() {
 #[test]
 fn read_error_wins_over_unclosed_instruction() {
     let opened = doc(&[ROOT, "  <?if {/x}?>", r#"  <a tags="x"/>"#, END]);
-    let e = parse(&opened).expect_err("invalid attribute in an open block");
+    let e = parse(&opened).expect_err("attribut invalide dans un bloc ouvert");
     assert!(
         matches!(&e, TemplateError::InvalidAttribute { position, .. } if *position == pos(3, 3)),
-        "an earlier read error wins over the unclosed statement: {e:?}"
+        "une erreur de lecture plus tôt gagne sur l'instruction non fermée : {e:?}"
     );
     let two = doc(&[ROOT, r#"  <a tags="x"/>"#, r#"  <b tags="y"/>"#, END]);
-    let e = parse(&two).expect_err("two invalid attributes");
+    let e = parse(&two).expect_err("deux attributs invalides");
     assert!(
         matches!(&e, TemplateError::InvalidAttribute { position, value, .. } if *position == pos(2, 3) && value == "x"),
-        "the first document error is returned: {e:?}"
+        "la première erreur du document est rendue : {e:?}"
     );
 }
 
@@ -1125,7 +1125,7 @@ fn loop_foreach() {
         position,
     }) = instruction(&children(a)[0])
     else {
-        panic!("expected: PourChaque");
+        panic!("attendu : PourChaque");
     };
     assert_eq!(*expression, exprt("/endpoints/endpoint", 3, 13));
     assert_eq!(*position, pos(3, 3));
@@ -1141,7 +1141,7 @@ fn loop_foreach() {
         "</a>",
         END,
     ]);
-    let e = parse(&without_braces).expect_err("foreach without braces");
+    let e = parse(&without_braces).expect_err("foreach sans accolades");
     assert!(
         matches!(
             &e,
@@ -1168,7 +1168,7 @@ fn loop_for_three_clauses() {
         "</a>",
         END,
     ]);
-    let t = parse(&source).expect("three-clause for");
+    let t = parse(&source).expect("for à trois clauses");
     let a = &children(t.root())[0];
     assert_eq!(children(a).len(), 3);
     let Some(InstructionTemplate::For {
@@ -1179,7 +1179,7 @@ fn loop_for_three_clauses() {
         position,
     }) = instruction(&children(a)[0])
     else {
-        panic!("expected: Pour");
+        panic!("attendu : Pour");
     };
     assert_eq!(*position, pos(3, 3));
     assert_eq!(
@@ -1208,7 +1208,7 @@ fn loop_for_three_clauses() {
         ..
     }) = instruction(&children(a)[1])
     else {
-        panic!("expected: Pour without initialization");
+        panic!("attendu : Pour sans initialisation");
     };
     assert_eq!(*initialization, None);
     assert_eq!(*condition, exprt("$i < 4", 6, 11));
@@ -1216,16 +1216,16 @@ fn loop_for_three_clauses() {
     assert_eq!(body.len(), 1);
 
     let Some(InstructionTemplate::For { condition, .. }) = instruction(&children(a)[2]) else {
-        panic!("expected: Pour with a ; in a literal");
+        panic!("attendu : Pour avec un ; dans un littéral");
     };
     assert_eq!(
         condition.text, "$i < 4 and /a = ';'",
-        "a ; inside braces or a literal does not separate clauses"
+        "un ; dans les accolades ou un littéral ne sépare pas les clauses"
     );
 
     let bad = [
         (
-            "condition missing",
+            "condition absente",
             doc(&[
                 ROOT,
                 "<a>",
@@ -1236,7 +1236,7 @@ fn loop_for_three_clauses() {
             ]),
         ),
         (
-            "only two clauses",
+            "deux clauses seulement",
             doc(&[
                 ROOT,
                 "<a>",
@@ -1247,7 +1247,7 @@ fn loop_for_three_clauses() {
             ]),
         ),
         (
-            "four clauses",
+            "quatre clauses",
             doc(&[
                 ROOT,
                 "<a>",
@@ -1262,7 +1262,7 @@ fn loop_for_three_clauses() {
         let e = parse(&source).expect_err(name);
         assert!(
             matches!(&e, TemplateError::MalformedExpression { position, .. } if *position == pos(3, 3)),
-            "case {name}: {e:?}"
+            "cas {name} : {e:?}"
         );
     }
 }
@@ -1281,7 +1281,7 @@ fn set_and_contexts() {
         "</a>",
         END,
     ]);
-    let t = parse(&source).expect("set and contexts");
+    let t = parse(&source).expect("set et contextes");
     let a = &children(t.root())[0];
     let instructions: Vec<&InstructionTemplate> =
         children(a).iter().filter_map(instruction).collect();
@@ -1324,28 +1324,25 @@ fn set_and_contexts() {
     );
 
     let bad = [
-        ("set without =", "  <?set pe?>"),
-        ("set with invalid name", "  <?set 1x = a?>"),
-        ("save-context without name", "  <?save-context?>"),
-        ("save-context with two names", "  <?save-context a b?>"),
-        (
-            "switch-context with invalid name",
-            "  <?switch-context 9z?>",
-        ),
-        ("else with an argument", "  <?if {/x}?><?else /y?><?end?>"),
+        ("set sans =", "  <?set pe?>"),
+        ("set au nom invalide", "  <?set 1x = a?>"),
+        ("save-context sans nom", "  <?save-context?>"),
+        ("save-context à deux noms", "  <?save-context a b?>"),
+        ("switch-context au nom invalide", "  <?switch-context 9z?>"),
+        ("else avec un argument", "  <?if {/x}?><?else /y?><?end?>"),
     ];
     for (name, line) in bad {
         let e = parse(&doc(&[ROOT, "<a>", line, "</a>", END])).expect_err(name);
         assert!(
             matches!(&e, TemplateError::MalformedExpression { position, .. } if position.line == 3),
-            "case {name}: {e:?}"
+            "cas {name} : {e:?}"
         );
-        let column = if name == "else with an argument" {
+        let column = if name == "else avec un argument" {
             15
         } else {
             3
         };
-        assert_eq!(e.position().column, column, "case {name}: column of the <?");
+        assert_eq!(e.position().column, column, "cas {name} : colonne du <?");
     }
 }
 
@@ -1364,7 +1361,7 @@ fn copy_tree_recognized() {
         })
     );
     let without = doc(&[ROOT, "<a>", "  <?copy-tree /modele?>", "</a>", END]);
-    let e = parse(&without).expect_err("copy-tree without braces");
+    let e = parse(&without).expect_err("copy-tree sans accolades");
     assert!(
         matches!(&e, TemplateError::MalformedExpression { position, .. } if *position == pos(3, 3)),
         "{e:?}"
@@ -1388,7 +1385,7 @@ fn if_ned_id_recognized() {
         "</a>",
         END,
     ]);
-    let t = parse(&source).expect("if-ned-id is recognized during parsing");
+    let t = parse(&source).expect("if-ned-id est reconnu à l'analyse");
     let a = &children(t.root())[0];
     assert_eq!(children(a).len(), 2);
     let Some(InstructionTemplate::IfNedId {
@@ -1397,7 +1394,7 @@ fn if_ned_id_recognized() {
         position,
     }) = instruction(&children(a)[0])
     else {
-        panic!("expected: SiNedId");
+        panic!("attendu : SiNedId");
     };
     assert_eq!(*position, pos(3, 3));
     assert_eq!(branches.len(), 2);
@@ -1415,7 +1412,7 @@ fn if_ned_id_recognized() {
         ..
     }) = instruction(&children(a)[1])
     else {
-        panic!("expected: SiNedId (pattern only)");
+        panic!("attendu : SiNedId (motif seul)");
     };
     assert_eq!(branches.len(), 1);
     assert_eq!(branches[0].0, NedIdKind::Pattern);
@@ -1441,13 +1438,13 @@ fn macros_definition_expansion() {
         "  </devices>",
         END,
     ]);
-    let t = parse(&source).expect("macro and two expansions");
+    let t = parse(&source).expect("macro et deux expansions");
     assert_eq!(t.macros(), vec!["Ligne".to_owned()]);
     let root = children(t.root());
     assert_eq!(
         root.len(),
         1,
-        "no definition or macro expansion in the tree"
+        "ni définition ni expansion de macro dans l'arbre"
     );
     let devices = &root[0];
     assert_eq!(element_name(devices), Some("devices"));
@@ -1455,7 +1452,7 @@ fn macros_definition_expansion() {
     assert_eq!(lines.len(), 2);
     assert!(
         lines.iter().all(|n| element_name(n) == Some("ligne")),
-        "the expansions are elements, no macro node: {lines:?}"
+        "les expansions sont des éléments, aucun nœud de macro : {lines:?}"
     );
     assert_eq!(position_element(&lines[0]), Some(&pos(6, 5)));
     assert_eq!(position_element(&lines[1]), Some(&pos(7, 5)));
@@ -1465,7 +1462,7 @@ fn macros_definition_expansion() {
     assert_eq!(
         form(&segments_of(&children(&lines[1])[1])),
         vec!["defaut"],
-        "the absent parameter takes its default value"
+        "le paramètre absent prend sa valeur par défaut"
     );
 }
 
@@ -1480,7 +1477,7 @@ fn macros_parameter_replacement() {
         "  <?expand D x='$x'?>",
         END,
     ]);
-    let t = parse(&source).expect("three expansions");
+    let t = parse(&source).expect("trois expansions");
     let sub = children(t.root());
     assert_eq!(sub.len(), 6);
     let expected_all = [
@@ -1509,7 +1506,7 @@ fn macro_chain_in_place_of_text() {
         "  <b><?expand Chaine p='{/y}'?></b>",
         END,
     ]);
-    let t = parse(&source).expect("string macro");
+    let t = parse(&source).expect("macro chaîne");
     let sub = children(t.root());
     assert_eq!(sub.len(), 2);
     assert_eq!(form(&segments_of(&sub[0])), vec!["valeur-z"]);
@@ -1525,7 +1522,7 @@ fn macro_missing_parameter() {
         "  <?expand Ligne nom='x'?>",
         END,
     ]);
-    let e = parse(&missing).expect_err("parameter without value");
+    let e = parse(&missing).expect_err("paramètre sans valeur");
     assert_eq!(
         e,
         TemplateError::MacroMissingParameter {
@@ -1540,7 +1537,7 @@ fn macro_missing_parameter() {
         "  <?expand Ligne id='a' bidon='b'?>",
         END,
     ]);
-    let e = parse(&unknown).expect_err("parameter does not exist");
+    let e = parse(&unknown).expect_err("paramètre qui n'existe pas");
     assert_eq!(
         e,
         TemplateError::InvalidAttribute {
@@ -1563,7 +1560,7 @@ fn macro_nested_refused() {
         "  <a/>",
         END,
     ]);
-    let e = parse(&nested_entry).expect_err("definition inside a definition");
+    let e = parse(&nested_entry).expect_err("définition dans une définition");
     assert_eq!(
         e,
         TemplateError::MacroNested {
@@ -1572,7 +1569,7 @@ fn macro_nested_refused() {
     );
 
     let t = Template::parse("macros", include_str!("fixtures/templates/macros.xml"))
-        .expect("a macro can call a macro defined before it");
+        .expect("une macro peut appeler une macro définie avant elle");
     assert_eq!(t.macros(), vec!["Etiquette".to_owned(), "Paire".to_owned()]);
     let devices = &children(t.root())[0];
     let config = &children(&children(devices)[0])[1];
@@ -1598,7 +1595,7 @@ fn macro_nested_refused() {
 #[test]
 fn macro_unknown_refused() {
     let absent = doc(&[ROOT, "  <?expand Absente?>", END]);
-    let e = parse(&absent).expect_err("macro never defined");
+    let e = parse(&absent).expect_err("macro jamais définie");
     assert_eq!(
         e,
         TemplateError::MacroUnknown {
@@ -1612,7 +1609,7 @@ fn macro_unknown_refused() {
         "  <?macro Plus?><a/><?endmacro?>",
         END,
     ]);
-    let e = parse(&lower).expect_err("macro defined below");
+    let e = parse(&lower).expect_err("macro définie plus bas");
     assert_eq!(
         e,
         TemplateError::MacroUnknown {
@@ -1641,14 +1638,14 @@ fn error_in_macro_quotes_call() {
     lines.push("  </devices>".to_owned());
     lines.push(END.to_owned());
     let source = format!("{}\n", lines.join("\n"));
-    let e = parse(&source).expect_err("unclosed brace in macro body");
+    let e = parse(&source).expect_err("accolade non fermée dans le corps de la macro");
     let TemplateError::InMacro { call, source } = &e else {
-        panic!("expected: DansMacro, got {e:?}");
+        panic!("attendu : DansMacro, obtenu {e:?}");
     };
     assert_eq!(*call, pos(19, 7));
     assert!(
         matches!(&**source, TemplateError::MalformedExpression { position, .. } if *position == pos(3, 8)),
-        "the source is the body error, at its position in the file: {source:?}"
+        "la source est l'erreur du corps, à sa position dans le fichier : {source:?}"
     );
     assert_eq!(*e.position(), pos(19, 7));
     assert!(e.to_string().starts_with("t.xml:19:7"), "{e}");
@@ -1659,9 +1656,9 @@ fn error_in_macro_quotes_call() {
         "  <?expand Casse?>",
         END,
     ]);
-    let e = parse(&letter_case).expect_err("unbalanced fragment");
+    let e = parse(&letter_case).expect_err("fragment mal équilibré");
     let TemplateError::InMacro { call, source } = &e else {
-        panic!("expected: DansMacro, got {e:?}");
+        panic!("attendu : DansMacro, obtenu {e:?}");
     };
     assert_eq!(*call, pos(3, 3));
     assert!(
@@ -1682,33 +1679,33 @@ fn xml_error_malformed() {
     let doctype = format!("<!DOCTYPE a>\n{ROOT}\n{END}\n");
     let case = [
         (
-            "tags out of order",
+            "balises mal ordonnées",
             doc(&[ROOT, "<a><b></a>", END]),
             pos(2, 7),
         ),
         (
-            "unclosed element at end of file: innermost",
+            "élément non fermé en fin de fichier : le plus intérieur",
             not_closed,
             pos(3, 5),
         ),
         (
-            "unknown entity",
+            "entité inconnue",
             doc(&[ROOT, "<a>&inconnue;</a>", END]),
             pos(2, 4),
         ),
         (
-            "duplicate attribute",
+            "attribut en double",
             doc(&[ROOT, r#"<a tags="merge" tags="delete"/>"#, END]),
             pos(2, 17),
         ),
-        ("second root", second_root, pos(3, 1)),
-        ("DOCTYPE rejected", doctype, pos(1, 1)),
+        ("seconde racine", second_root, pos(3, 1)),
+        ("DOCTYPE refusé", doctype, pos(1, 1)),
     ];
     for (name, source, expected_value) in case {
         let e = parse(&source).expect_err(name);
         assert!(
             matches!(&e, TemplateError::XmlInvalid { position, .. } if *position == expected_value),
-            "case {name}: {e:?}"
+            "cas {name} : {e:?}"
         );
     }
 }
@@ -1717,7 +1714,7 @@ fn xml_error_malformed() {
 #[test]
 fn character_positions_per_error() {
     let accented = doc(&[ROOT, r#"<d>é日本😀</d><a tags="x"/>"#, END]);
-    let e = parse(&accented).expect_err("invalid attribute after wide characters");
+    let e = parse(&accented).expect_err("attribut invalide après des caractères larges");
     assert_eq!(
         e,
         TemplateError::InvalidAttribute {
@@ -1725,20 +1722,20 @@ fn character_positions_per_error() {
             name: "tags".to_owned(),
             value: "x".to_owned(),
         },
-        "the column counts characters, not bytes or UTF-16 units"
+        "la colonne compte des caractères, ni des octets ni des unités UTF-16"
     );
     assert_eq!(e.position().to_string(), "t.xml:2:12");
     assert!(e.to_string().starts_with("t.xml:2:12"), "{e}");
 
     let expression = doc(&[ROOT, "<d>日本😀{/x</d>", END]);
-    let e = parse(&expression).expect_err("brace after wide characters");
+    let e = parse(&expression).expect_err("accolade après des caractères larges");
     assert!(
         matches!(&e, TemplateError::MalformedExpression { position, .. } if *position == pos(2, 7)),
         "{e:?}"
     );
 
     let instruction = doc(&[ROOT, "<d>é</d><?foo?>", END]);
-    let e = parse(&instruction).expect_err("unknown instruction after an accent");
+    let e = parse(&instruction).expect_err("instruction inconnue après un accent");
     assert_eq!(
         e,
         TemplateError::UnknownInstruction {
@@ -1749,28 +1746,24 @@ fn character_positions_per_error() {
 
     let tab = format!("{ROOT}\n\t<a tags=\"x\"/>\n{END}\n");
     let e = parse(&tab).expect_err("tabulation");
-    assert_eq!(*e.position(), pos(2, 2), "a tab counts as one column");
+    assert_eq!(*e.position(), pos(2, 2), "une tabulation vaut une colonne");
 
     let crlf = format!("{ROOT}\r\n  <a tags=\"x\"/>\r\n{END}\r\n");
-    let e = parse(&crlf).expect_err("line endings \\r\\n");
-    assert_eq!(
-        *e.position(),
-        pos(2, 3),
-        "\\r\\n counts as a single line break"
-    );
+    let e = parse(&crlf).expect_err("fins de ligne \\r\\n");
+    assert_eq!(*e.position(), pos(2, 3), "\\r\\n compte pour un seul saut");
 
     let mix = format!("{ROOT}\r\n\r  <a tags=\"x\"/>\r{END}");
-    let e = parse(&mix).expect_err("\\r\\n then \\r alone");
-    assert_eq!(*e.position(), pos(3, 3), "\\r alone is a line break");
+    let e = parse(&mix).expect_err("\\r\\n puis \\r seul");
+    assert_eq!(*e.position(), pos(3, 3), "\\r seul est un saut de ligne");
 
     let bom = "\u{feff}<autre/>\n";
-    let e = parse(bom).expect_err("invalid root after a BOM");
+    let e = parse(bom).expect_err("racine invalide après un BOM");
     assert_eq!(
         e,
         TemplateError::InvalidRoot {
             position: pos(1, 1)
         },
-        "the BOM is not counted"
+        "le BOM n'est pas compté"
     );
 }
 
@@ -1780,13 +1773,17 @@ fn declaration_xml_comments_and_bom_ignored() {
     let source = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- en-tête -->\n{ROOT}\n  <!-- note -->\n  <a/>\n{END}\n"
     );
-    let t = parse(&source).expect("declaration and comments");
+    let t = parse(&source).expect("déclaration et commentaires");
     assert_eq!(position_element(t.root()), Some(&pos(3, 1)));
-    assert_eq!(children(t.root()).len(), 1, "the comment is not a node");
+    assert_eq!(
+        children(t.root()).len(),
+        1,
+        "le commentaire n'est pas un nœud"
+    );
     assert_eq!(element_name(&children(t.root())[0]), Some("a"));
 
     let with_bom = format!("\u{feff}{ROOT}\n  <a/>\n{END}\n");
-    let t = parse(&with_bom).expect("BOM at start");
+    let t = parse(&with_bom).expect("BOM en tête");
     assert_eq!(position_element(t.root()), Some(&pos(1, 1)));
 }
 
@@ -1794,7 +1791,7 @@ fn declaration_xml_comments_and_bom_ignored() {
 #[test]
 fn size_and_depth_limits() {
     let too_huge = format!("<!--{}-->", "x".repeat(8 * 1024 * 1024));
-    let e = parse(&too_huge).expect_err("more than 8 MiB");
+    let e = parse(&too_huge).expect_err("plus de 8 Mio");
     assert_eq!(
         e,
         TemplateError::LimitExceeded {
@@ -1814,15 +1811,15 @@ fn size_and_depth_limits() {
         lines.push(END.to_owned());
         format!("{}\n", lines.join("\n"))
     };
-    assert!(parse(&nested(60)).is_ok(), "60 levels remain allowed");
-    let e = parse(&nested(200)).expect_err("more than 64 levels");
+    assert!(parse(&nested(60)).is_ok(), "60 niveaux restent permis");
+    let e = parse(&nested(200)).expect_err("plus de 64 niveaux");
     assert!(
         matches!(
             &e,
             TemplateError::LimitExceeded { position, limit: TemplateLimit::Depth }
                 if (65..=66).contains(&position.line)
         ),
-        "the error is at the element exceeding the limit: {e:?}"
+        "l'erreur est à l'élément qui dépasse la limite : {e:?}"
     );
 }
 
@@ -1837,7 +1834,7 @@ fn dependencies_listed_in_order() {
         "<?if {/d}?><i/><?end?>",
         END,
     ]);
-    let t = parse(&source).expect("valid template");
+    let t = parse(&source).expect("template valide");
     assert_eq!(t.dependencies(), vec!["/a/b", "$X", "/c", "/d"]);
 
     let attributes = doc(&[
@@ -1845,7 +1842,7 @@ fn dependencies_listed_in_order() {
         r#"<e insert="after" value="{/v}" guard="{/g}">{/t}</e>"#,
         END,
     ]);
-    let t = parse(&attributes).expect("value and guard");
+    let t = parse(&attributes).expect("value et guard");
     assert_eq!(t.dependencies(), vec!["/v", "/g", "/t"]);
 
     let macros = doc(&[
@@ -1856,11 +1853,11 @@ fn dependencies_listed_in_order() {
         "  <?expand M v='{/n}'?>",
         END,
     ]);
-    let t = parse(&macros).expect("macros expanded");
+    let t = parse(&macros).expect("macros développées");
     assert_eq!(
         t.dependencies(),
         vec!["/m", "/n"],
-        "expanded macro expressions count, without exact duplicates"
+        "les expressions des macros développées comptent, sans doublon exact"
     );
 }
 
@@ -1885,7 +1882,7 @@ fn dependencies_all_for_context_change() {
         t.dependencies()
     );
     let simple = doc(&[ROOT, "  <a>{/x}</a>", END]);
-    let t = parse(&simple).expect("without context change");
+    let t = parse(&simple).expect("sans changement de contexte");
     assert_eq!(t.dependencies(), vec!["/x"]);
 }
 
@@ -1898,7 +1895,7 @@ fn fixtures_of_corpus_parse() {
         assert_eq!(
             t.callback_type(),
             CallbackType::Create,
-            "reminder type of {name}"
+            "type de rappel de {name}"
         );
         assert_eq!(t.name(), name);
     }
@@ -2036,7 +2033,7 @@ proptest! {
                 Ok(t) => prop_assert_eq!(t.name(), "t.xml"),
                 Err(e) => prop_assert!(
                     error_within_bounds(&e, &lengths),
-                    "position outside the text: {e:?}"
+                    "position hors du texte : {e:?}"
                 ),
             }
         }
@@ -2062,8 +2059,8 @@ proptest! {
         let text = format!("{ROOT}<?macro M?><mm>m</mm><?endmacro?>{body}{END}");
         let first_one = Template::parse("t.xml", &text);
         let second = Template::parse("t.xml", &text);
-        prop_assert!(first_one.is_ok(), "valid template rejected: {:?}", first_one.as_ref().err());
-        prop_assert!(second.is_ok(), "valid template rejected: {:?}", second.as_ref().err());
+        prop_assert!(first_one.is_ok(), "template valide refusé : {:?}", first_one.as_ref().err());
+        prop_assert!(second.is_ok(), "template valide refusé : {:?}", second.as_ref().err());
         if let (Ok(a), Ok(b)) = (&first_one, &second) {
             prop_assert_eq!(a.root(), b.root());
             prop_assert_eq!(a.dependencies(), b.dependencies());

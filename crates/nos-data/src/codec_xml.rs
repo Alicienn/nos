@@ -460,7 +460,7 @@ fn translate_identityref_lexical(
                 return Err(DataError::InvalidValue {
                     path: node_path.clone(),
                     value: text.to_owned(),
-                    reason: format!("undeclared XML prefix '{p}'"),
+                    reason: format!("préfixe XML « {p} » non déclaré"),
                     label_app: None,
                 });
             }
@@ -471,7 +471,7 @@ fn translate_identityref_lexical(
                 return Err(DataError::InvalidValue {
                     path: node_path.clone(),
                     value: text.to_owned(),
-                    reason: "no default namespace for the identity".to_owned(),
+                    reason: "aucun espace de noms par défaut pour l'identité".to_owned(),
                     label_app: None,
                 });
             }
@@ -483,7 +483,7 @@ fn translate_identityref_lexical(
         return Err(DataError::InvalidValue {
             path: node_path.clone(),
             value: text.to_owned(),
-            reason: format!("no module for namespace '{space}'"),
+            reason: format!("aucun module pour l'espace de noms « {space} »"),
             label_app: None,
         });
     };
@@ -501,7 +501,7 @@ fn translate_instance_identifier_lexical(
         return Err(DataError::InvalidValue {
             path: node_path.clone(),
             value: text.to_owned(),
-            reason: "an instance-identifier must start with '/'".to_owned(),
+            reason: "un instance-identifier doit commencer par « / »".to_owned(),
             label_app: None,
         });
     }
@@ -519,7 +519,7 @@ fn translate_instance_identifier_lexical(
             return Err(DataError::InvalidValue {
                 path: node_path.clone(),
                 value: text.to_owned(),
-                reason: "not empty in instance-identifier".to_owned(),
+                reason: "pas vide dans l'instance-identifier".to_owned(),
                 label_app: None,
             });
         }
@@ -534,7 +534,7 @@ fn translate_instance_identifier_lexical(
                 return Err(DataError::InvalidValue {
                     path: node_path.clone(),
                     value: text.to_owned(),
-                    reason: format!("undeclared XML prefix '{p}' in instance-identifier"),
+                    reason: format!("préfixe XML « {p} » non déclaré dans l'instance-identifier"),
                     label_app: None,
                 });
             };
@@ -542,7 +542,7 @@ fn translate_instance_identifier_lexical(
                 return Err(DataError::InvalidValue {
                     path: node_path.clone(),
                     value: text.to_owned(),
-                    reason: format!("module not found for '{uri}'"),
+                    reason: format!("module introuvable pour « {uri} »"),
                     label_app: None,
                 });
             };
@@ -582,7 +582,7 @@ fn translate_instance_identifier_lexical(
                 return Err(DataError::InvalidValue {
                     path: node_path.clone(),
                     value: text.to_owned(),
-                    reason: "unclosed predicate in instance-identifier".to_owned(),
+                    reason: "prédicat non fermé dans l'instance-identifier".to_owned(),
                     label_app: None,
                 });
             };
@@ -597,7 +597,7 @@ fn translate_instance_identifier_lexical(
                         return Err(DataError::InvalidValue {
                             path: node_path.clone(),
                             value: text.to_owned(),
-                            reason: format!("undeclared XML prefix '{p}'"),
+                            reason: format!("préfixe XML « {p} » non déclaré"),
                             label_app: None,
                         });
                     };
@@ -605,7 +605,7 @@ fn translate_instance_identifier_lexical(
                         return Err(DataError::InvalidValue {
                             path: node_path.clone(),
                             value: text.to_owned(),
-                            reason: format!("module not found for '{uri}'"),
+                            reason: format!("module introuvable pour « {uri} »"),
                             label_app: None,
                         });
                     };
@@ -632,7 +632,7 @@ fn translate_instance_identifier_lexical(
         return Err(DataError::InvalidValue {
             path: node_path.clone(),
             value: text.to_owned(),
-            reason: format!("unexpected characters in instance-identifier: '{remains}'"),
+            reason: format!("caractères inattendus dans l'instance-identifier : « {remains} »"),
             label_app: None,
         });
     }
@@ -914,7 +914,7 @@ impl<'s> Decoder<'s> {
 
         if self.envelope_closed {
             return Err(err_malformed(
-                "element after closing NETCONF envelope".to_owned(),
+                "élément après la fermeture de l'envelope NETCONF".to_owned(),
             ));
         }
 
@@ -948,7 +948,7 @@ impl<'s> Decoder<'s> {
             Some(p) => match self.spaces.resolve_prefix(p) {
                 Some(u) => u.to_owned(),
                 None => {
-                    return Err(err_malformed(format!("undeclared XML prefix '{p}'")));
+                    return Err(err_malformed(format!("préfixe XML « {p} » non déclaré")));
                 }
             },
             None => self.spaces.default_space().to_owned(),
@@ -1034,7 +1034,7 @@ impl<'s> Decoder<'s> {
             return Err(DataError::IncompatibleKind {
                 path: parent_path,
                 reason: format!(
-                    "a child element '{local_tag}' cannot be nested in a leaf or leaf-list",
+                    "un élément enfant « {local_tag} » ne peut pas être imbriqué dans une feuille ou liste de feuilles",
                 ),
             });
         }
@@ -1141,7 +1141,7 @@ impl<'s> Decoder<'s> {
             if self.options.unknown_fields == Unknowns::Reject {
                 return Err(DataError::IncompatibleKind {
                     path: path_elem_base,
-                    reason: "kind not supported in J1".to_owned(),
+                    reason: "genre non pris en charge en J1".to_owned(),
                 });
             } else {
                 self.depth_ignored = 1;
@@ -1192,7 +1192,7 @@ impl<'s> Decoder<'s> {
                 Some(p) => match self.spaces.resolve_prefix(p) {
                     Some(u) => u,
                     None => {
-                        return Err(err_malformed(format!("undeclared XML prefix '{p}'")));
+                        return Err(err_malformed(format!("préfixe XML « {p} » non déclaré")));
                     }
                 },
                 None => "",
@@ -1200,7 +1200,7 @@ impl<'s> Decoder<'s> {
 
             if !seen_attributes.insert((a_uri.to_owned(), a_local.to_owned())) {
                 return Err(err_malformed(format!(
-                    "attribute '{a_local}' duplicated in namespace '{a_uri}'"
+                    "attribut « {a_local} » dupliqué dans l'espace de noms « {a_uri} »"
                 )));
             }
 
@@ -1345,7 +1345,7 @@ impl<'s> Decoder<'s> {
                 return Err(DataError::XmlMalformed {
                     line,
                     column,
-                    reason: "non-blank text outside any element".to_owned(),
+                    reason: "texte non blanc hors de tout élément".to_owned(),
                 });
             }
             return Ok(());
@@ -1357,7 +1357,7 @@ impl<'s> Decoder<'s> {
                 return Err(DataError::XmlMalformed {
                     line,
                     column,
-                    reason: "non-blank text directly in envelope".to_owned(),
+                    reason: "texte non blanc directement dans l'envelope".to_owned(),
                 });
             }
             return Ok(());
@@ -1376,7 +1376,7 @@ impl<'s> Decoder<'s> {
                 if !s.trim().is_empty() {
                     return Err(DataError::IncompatibleKind {
                         path: frame.path.clone(),
-                        reason: "text in a container or list".to_owned(),
+                        reason: "texte dans un conteneur ou une liste".to_owned(),
                     });
                 }
             }
@@ -1430,7 +1430,7 @@ impl<'s> Decoder<'s> {
                         return Err(DataError::InvalidValue {
                             path: frame.path.clone(),
                             value: frame.accented_text,
-                            reason: "the empty type must contain no text".to_owned(),
+                            reason: "le type empty ne doit contenir aucun texte".to_owned(),
                             label_app: None,
                         });
                     }
@@ -2134,7 +2134,7 @@ fn parse_xml_flow<'s>(
         return Err(DataError::XmlMalformed {
             line: 0,
             column: 0,
-            reason: "non-UTF-8 stream".to_owned(),
+            reason: "flux non UTF-8".to_owned(),
         });
     }
 
@@ -2157,7 +2157,7 @@ fn parse_xml_flow<'s>(
                         return Err(DataError::XmlMalformed {
                             line,
                             column,
-                            reason: format!("unsupported XML encoding: {enc_short}"),
+                            reason: format!("encodage XML non supporté : {enc_short}"),
                         });
                     }
                 }
@@ -2229,7 +2229,7 @@ fn parse_xml_flow<'s>(
         return Err(DataError::XmlMalformed {
             line,
             column,
-            reason: "tags not closed at end of document".to_owned(),
+            reason: "balises non fermées à la fin du document".to_owned(),
         });
     }
 
@@ -2480,7 +2480,7 @@ fn format_value_with_prefixes(
                         let a_apostrophe = v.contains('\'');
                         let has_quote = v.contains('"');
                         if a_apostrophe && has_quote {
-                            return Err(format!("value mixing both quote types: {v}"));
+                            return Err(format!("valeur mêlant les deux guillemets : {v}"));
                         }
                         out.push_str("[.=");
                         if a_apostrophe {
@@ -2499,7 +2499,7 @@ fn format_value_with_prefixes(
                             let a_apostrophe = v.contains('\'');
                             let has_quote = v.contains('"');
                             if a_apostrophe && has_quote {
-                                return Err(format!("key mixing both quote types: {v}"));
+                                return Err(format!("clé mêlant les deux guillemets : {v}"));
                             }
                             out.push('[');
                             if let Some(ref m) = step.module {
@@ -2832,7 +2832,7 @@ fn write_revision_node(
         .last_step()
         .ok_or_else(|| DataError::IncompatibleKind {
             path: n.path.clone(),
-            reason: "empty edit path".to_owned(),
+            reason: "chemin d'édition vide".to_owned(),
         })?;
 
     let name = &latest.name;
@@ -3214,7 +3214,7 @@ mod tests {
         .unwrap();
         match k2 {
             Predicate::Keys(keys) => assert_eq!(keys[0].1, "l'un"),
-            _ => panic!("expected Cles"),
+            _ => panic!("attendu Cles"),
         }
 
         let k3 = parse_yang_key(
@@ -3227,7 +3227,7 @@ mod tests {
         .unwrap();
         match k3 {
             Predicate::Keys(keys) => assert_eq!(keys[0].0, "nom"),
-            _ => panic!("expected Cles"),
+            _ => panic!("attendu Cles"),
         }
 
         // Invalid key: missing separator

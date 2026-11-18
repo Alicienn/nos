@@ -223,8 +223,8 @@ impl std::fmt::Display for ExtensionReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             ExtensionReason::NotDefined => "undefined extension",
-            ExtensionReason::MissingArgument => "missing argument",
-            ExtensionReason::UnexpectedArgument => "unexpected argument",
+            ExtensionReason::MissingArgument => "argument manquant",
+            ExtensionReason::UnexpectedArgument => "argument inattendu",
         })
     }
 }

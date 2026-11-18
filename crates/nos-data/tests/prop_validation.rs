@@ -102,7 +102,7 @@ fn build(modules: &[&str]) -> Arc<YangContext> {
     for m in modules {
         b = succeeded(b.add_module_text(m, FormatSource::Yang), "module de test");
     }
-    Arc::new(succeeded(b.compile(), "test schema compilation"))
+    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
 }
 
 fn ctx_v() -> Arc<YangContext> {
@@ -466,7 +466,7 @@ proptest! {
     fn l17_prop_arbres_valides(plan in plan_v()) {
         let a = build_v(&plan);
         let r = validate(&a, &OptionsValidation::default());
-        prop_assert!(r.is_ok(), "tree refused: {:?}\nplan: {:?}", r, plan);
+        prop_assert!(r.is_ok(), "arbre refusé : {:?}\nplan : {:?}", r, plan);
     }
 
     // L18
@@ -477,13 +477,13 @@ proptest! {
         let candidates = mandatory_removable(&plan);
         let (leaf, parent, name) = &candidates[choice % candidates.len()];
         let removes = a.delete(&cur_path(leaf));
-        prop_assert_eq!(removes.as_ref().ok(), Some(&true), "removal of {}", leaf);
+        prop_assert_eq!(removes.as_ref().ok(), Some(&true), "retrait de {}", leaf);
 
         let r = validate(&a, &OptionsValidation::default());
         match r {
-            Ok(()) => prop_assert!(false, "removal of {} not detected", leaf),
+            Ok(()) => prop_assert!(false, "retrait de {} non détecté", leaf),
             Err(report) => {
-                prop_assert_eq!(report.errors.len(), 1, "report: {:?}", report);
+                prop_assert_eq!(report.errors.len(), 1, "rapport : {:?}", report);
                 let e = &report.errors[0];
                 prop_assert_eq!(&e.path, &cur_path(parent));
                 prop_assert_eq!(
@@ -524,11 +524,11 @@ proptest! {
         // Every node of A is in the complete form, with the same value.
         for (path, v) in a.browse() {
             let n = c.obtain(&path);
-            prop_assert!(n.is_some(), "lost node: {}", path);
+            prop_assert!(n.is_some(), "nœud perdu : {}", path);
             prop_assert_eq!(
                 n.and_then(|x| x.value().cloned()),
                 v.value().cloned(),
-                "value changed: {}", path
+                "valeur changée : {}", path
             );
         }
 
@@ -539,16 +539,16 @@ proptest! {
             }
             match v.value() {
                 Some(val) => {
-                    prop_assert!(v.is_default(), "unmarked addition: {}", path);
+                    prop_assert!(v.is_default(), "ajout non marqué : {}", path);
                     prop_assert!(
                         v.schema().defaults().contains(&val.canonical_form()),
-                        "{} is not a fault of its node", path
+                        "{} n'est pas un défaut de son nœud", path
                     );
                 }
                 None => {
                     prop_assert!(
                         matches!(v.schema().kind(), NodeKind::Container { .. }),
-                        "unexpected addition: {}", path
+                        "ajout inattendu : {}", path
                     );
                 }
             }

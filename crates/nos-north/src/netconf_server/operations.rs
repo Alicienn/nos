@@ -109,7 +109,7 @@ pub struct XmlText(pub String);
 impl std::fmt::Debug for XmlText {
     /// Size only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TexteXml({} bytes)", self.0.len())
+        write!(f, "TexteXml({} octets)", self.0.len())
     }
 }
 
@@ -135,7 +135,7 @@ type XmlReadResult = (
 
 fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
     let source = std::str::from_utf8(bytes)
-        .map_err(|_| protocol(ErrorLabel::MalformedMessage, "XML non UTF-8", None, vec![]))?;
+        .map_err(|_| protocole(ErrorLabel::MalformedMessage, "XML non UTF-8", None, vec![]))?;
     let mut r = Reader::from_str(source);
     r.config_mut().trim_text(false);
     let mut stack: Vec<NodeXml> = Vec::new();
@@ -159,9 +159,9 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                 };
                 for a in e.attributes() {
                     let a = a.map_err(|_| {
-                        protocol(
+                        protocole(
                             ErrorLabel::MalformedMessage,
-                            "invalid XML attribute",
+                            "attribut XML invalide",
                             None,
                             vec![],
                         )
@@ -170,9 +170,9 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                     let v = a
                         .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                         .map_err(|_| {
-                            protocol(
+                            protocole(
                                 ErrorLabel::MalformedMessage,
-                                "invalid XML attribute",
+                                "attribut XML invalide",
                                 None,
                                 vec![],
                             )
@@ -271,9 +271,9 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                     }
                 } else {
                     if stack.len() >= 256 {
-                        return Err(protocol(
+                        return Err(protocole(
                             ErrorLabel::TooBig,
-                            "maximum XML depth exceeded",
+                            "profondeur XML maximale dépassée",
                             None,
                             vec![],
                         ));
@@ -295,9 +295,9 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
             }
             Ok(Event::GeneralRef(reference)) => {
                 let value = if let Some(character) = reference.resolve_char_ref().map_err(|_| {
-                    protocol(
+                    protocole(
                         ErrorLabel::MalformedMessage,
-                        "invalid XML reference",
+                        "référence XML invalide",
                         None,
                         vec![],
                     )
@@ -311,9 +311,9 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                         "apos" => '\'',
                         "quot" => '"',
                         _ => {
-                            return Err(protocol(
+                            return Err(protocole(
                                 ErrorLabel::MalformedMessage,
-                                "unsupported XML entity",
+                                "entité XML non prise en charge",
                                 None,
                                 vec![],
                             ));
@@ -326,9 +326,9 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
             }
             Ok(Event::End(_)) => {
                 let Some(n) = stack.pop() else {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::MalformedMessage,
-                        "unexpected XML closing",
+                        "fermeture XML inattendue",
                         None,
                         vec![],
                     ));
@@ -342,9 +342,9 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
             Ok(Event::Eof) => break,
             Ok(Event::Decl(_) | Event::Comment(_) | Event::DocType(_)) => {}
             Err(_) => {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorLabel::MalformedMessage,
-                    "malformed XML document",
+                    "document XML mal formé",
                     None,
                     vec![],
                 ));
@@ -353,17 +353,17 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
         }
     }
     if !stack.is_empty() {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::MalformedMessage,
-            "incomplete XML document",
+            "document XML incomplet",
             None,
             vec![],
         ));
     }
     let n = root.ok_or_else(|| {
-        protocol(
+        protocole(
             ErrorLabel::MalformedMessage,
-            "empty XML document",
+            "document XML vide",
             None,
             vec![],
         )
@@ -541,22 +541,22 @@ pub struct RpcRequest {
 /// ```no_run
 /// use nos_north::netconf_server::operations::parse_rpc;
 ///
-/// # fn example(bytes: &[u8]) -> Result<(), nos_north::errors::NorthError> {
+/// # fn exemple(bytes: &[u8]) -> Result<(), nos_north::errors::NorthError> {
 /// let r = parse_rpc(bytes)?;
 /// println!("{}", r.id_message);
 /// # Ok(()) }
 /// ```
 pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
     if bytes.len() > 16 * 1024 * 1024 {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::TooBig,
-            "rpc message too large",
+            "message rpc trop volumineux",
             None,
             vec![],
         ));
     }
     let _text = std::str::from_utf8(bytes).map_err(|_| {
-        protocol(
+        protocole(
             ErrorLabel::MalformedMessage,
             "message rpc non UTF-8",
             None,
@@ -565,9 +565,9 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
     })?;
     let (root, attributs_rpc, children, _) = read_xml(bytes)?;
     if root != "rpc" {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::MalformedMessage,
-            "the root must be rpc",
+            "la racine doit être rpc",
             None,
             vec![],
         ));
@@ -576,9 +576,9 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
         (k == "xmlns" || k.starts_with("xmlns:"))
             && v.as_ref() == "urn:ietf:params:xml:ns:netconf:base:1.0"
     }) {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::UnknownNamespace,
-            "unknown NETCONF namespace",
+            "espace de noms NETCONF inconnu",
             None,
             vec![],
         ));
@@ -588,17 +588,17 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
         .find(|(k, _)| k == "message-id")
         .map(|(_, v)| v.clone())
         .ok_or_else(|| {
-            protocol(
+            protocole(
                 ErrorLabel::MissingAttribute,
-                "message-id attribute required",
+                "attribut message-id requis",
                 None,
                 vec![],
             )
         })?;
     let op = children.first().ok_or_else(|| {
-        protocol(
+        protocole(
             ErrorLabel::MissingElement,
-            "NETCONF operation missing",
+            "opération NETCONF absente",
             None,
             vec![],
         )
@@ -679,9 +679,9 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
                 timeout_seconds: arg("confirm-timeout")
                     .map(|v| {
                         v.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
-                            protocol(
+                            protocole(
                                 ErrorLabel::InvalidValue,
-                                "confirm-timeout must be a positive integer",
+                                "confirm-timeout doit être un entier positif",
                                 None,
                                 vec![],
                             )
@@ -702,7 +702,12 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
                 arg("session-id")
                     .and_then(|v| v.parse().ok())
                     .ok_or_else(|| {
-                        protocol(ErrorLabel::InvalidValue, "invalid session-id", None, vec![])
+                        protocole(
+                            ErrorLabel::InvalidValue,
+                            "session-id invalide",
+                            None,
+                            vec![],
+                        )
                     })?,
             ),
             "get-schema" => OperationNetconf::GetSchema {
@@ -711,9 +716,9 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
                 format: arg("format").map(str::to_owned),
             },
             _ => {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorLabel::UnknownElement,
-                    "unknown NETCONF operation",
+                    "opération NETCONF inconnue",
                     None,
                     vec![],
                 ));
@@ -739,7 +744,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
 /// use nos_north::errors::NorthError;
 /// use nos_north::netconf_server::operations::error_response;
 ///
-/// let e = NorthError::Usage { message: "invalid filter".to_owned() };
+/// let e = NorthError::Usage { message: "filtre invalide".to_owned() };
 /// let attributes = vec![("message-id".to_owned(), "101".to_owned())];
 /// let xml = error_response(&attributes, &e);
 /// assert!(xml.contains("rpc-error"));
@@ -841,7 +846,7 @@ fn readable_message(error: &NorthError) -> String {
         text.push(c);
     }
     if text.trim().is_empty() {
-        "NETCONF operation failure".to_owned()
+        "échec de l'opération NETCONF".to_owned()
     } else {
         text
     }
@@ -1087,9 +1092,9 @@ fn append_bound(output: &mut String, value: &str, limit: usize) -> Result<(), No
         .checked_add(value.len())
         .is_none_or(|size| size > limit)
     {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::TooBig,
-            "serialized XML configuration too large",
+            "configuration XML sérialisée trop volumineuse",
             None,
             vec![],
         ));
@@ -1106,9 +1111,9 @@ fn add_xml_fragment(
     let limit = serialization_limit(16 * 1024 * 1024);
     let next_size = size.checked_add(fragment.len()).filter(|n| *n <= limit);
     let Some(next_size) = next_size else {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::TooBig,
-            "serialized XML configuration too large",
+            "configuration XML sérialisée trop volumineuse",
             None,
             vec![],
         ));
@@ -1526,9 +1531,9 @@ fn normalize_config_defaults(
             .checked_add(fragment.len())
             .is_none_or(|total| total > limit)
         {
-            return Err(protocol(
+            return Err(protocole(
                 ErrorLabel::TooBig,
-                "normalized XML configuration too large",
+                "configuration XML normalisée trop volumineuse",
                 None,
                 vec![],
             ));
@@ -1604,25 +1609,25 @@ fn normalize_node_defaults(
         if !matches!(lexical.as_ref(), "true" | "1")
             || !matches!(operation, "create" | "merge" | "replace")
         {
-            return Err(protocol(
+            return Err(protocole(
                 ErrorLabel::InvalidValue,
-                "wd:default attribute incompatible with the value or operation",
+                "attribut wd:default incompatible avec la valeur ou l'opération",
                 None,
                 vec![],
             ));
         }
         let node = schema.node(&path).map_err(|_| {
-            protocol(
+            protocole(
                 ErrorLabel::InvalidValue,
-                "node wd:default missing from schema",
+                "nœud wd:default absent du schéma",
                 None,
                 vec![],
             )
         })?;
         if !node.defaults().iter().any(|d| d == n.text.trim()) {
-            return Err(protocol(
+            return Err(protocole(
                 ErrorLabel::InvalidValue,
-                "wd:default requires the schema default value",
+                "wd:default exige la valeur par défaut du schéma",
                 None,
                 vec![],
             ));
@@ -1649,7 +1654,7 @@ fn normalize_node_defaults(
     }
     xml_node(&clone, rendered)
 }
-fn protocol(
+fn protocole(
     tag: ErrorLabel,
     message: &str,
     app_tag: Option<String>,
@@ -1670,7 +1675,7 @@ fn access_denial() -> NorthError {
         error_type: ErrorType::Application,
         label: ErrorLabel::AccessDenied,
         path: None,
-        message: "access denied".to_owned(),
+        message: "accès refusé".to_owned(),
         app_tag: None,
         info: Vec::new(),
     }
@@ -1693,15 +1698,15 @@ fn parse_ds(s: Option<&str>) -> Result<Datastore, NorthError> {
     match s.map(str::trim) {
         Some("running") => Ok(Datastore::Running),
         Some("candidate") => Ok(Datastore::Candidate),
-        Some("startup") | Some("url") => Err(protocol(
+        Some("startup") | Some("url") => Err(protocole(
             ErrorLabel::InvalidValue,
-            "NETCONF datastore not supported",
+            "datastore NETCONF non pris en charge",
             None,
             vec![],
         )),
-        _ => Err(protocol(
+        _ => Err(protocole(
             ErrorLabel::BadElement,
-            "invalid NETCONF datastore",
+            "datastore NETCONF invalide",
             None,
             vec![],
         )),
@@ -1709,9 +1714,9 @@ fn parse_ds(s: Option<&str>) -> Result<Datastore, NorthError> {
 }
 fn parse_store(n: &NodeXml, name: &str) -> Result<Datastore, NorthError> {
     let wrapper = n.children.iter().find(|e| e.name == name).ok_or_else(|| {
-        protocol(
+        protocole(
             ErrorLabel::MissingElement,
-            "source or target required",
+            "source ou cible requise",
             None,
             vec![],
         )
@@ -1728,9 +1733,9 @@ fn parse_defaults(s: Option<&str>) -> Result<Option<NetconfDefaultMode>, NorthEr
         Some("report-all") => Ok(Some(NetconfDefaultMode::ReportAll)),
         Some("trim") => Ok(Some(NetconfDefaultMode::Trim)),
         Some("report-all-tagged") => Ok(Some(NetconfDefaultMode::ReportAllTagged)),
-        Some(_) => Err(protocol(
+        Some(_) => Err(protocole(
             ErrorLabel::InvalidValue,
-            "invalid with-defaults mode",
+            "mode with-defaults invalide",
             None,
             vec![],
         )),
@@ -1740,9 +1745,9 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
     let Some(xml) = s else { return Ok(None) };
     let (root, attrs, children, _) = read_xml(xml.as_bytes())?;
     if root != "filter" {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::BadElement,
-            "invalid filter element",
+            "élément filter invalide",
             None,
             vec![],
         ));
@@ -1767,9 +1772,9 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
         }
         "xpath" => {
             if !children.is_empty() {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorLabel::InvalidValue,
-                    "an XPath filter cannot contain a subtree",
+                    "un filtre XPath ne peut contenir de sous-arbre",
                     None,
                     vec![],
                 ));
@@ -1779,17 +1784,17 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
                 .find(|(k, _)| k == "select")
                 .map(|(_, v)| Ok(Some(Filter::XPath(v.to_string()))))
                 .unwrap_or_else(|| {
-                    Err(protocol(
+                    Err(protocole(
                         ErrorLabel::MissingAttribute,
-                        "select required for an XPath filter",
+                        "select requis pour un filtre XPath",
                         None,
                         vec![],
                     ))
                 })
         }
-        _ => Err(protocol(
+        _ => Err(protocole(
             ErrorLabel::InvalidValue,
-            "invalid filter type",
+            "type de filtre invalide",
             None,
             vec![],
         )),
@@ -1797,9 +1802,9 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
 }
 fn parse_datastore(n: &NodeXml, name: &str, message_size: usize) -> Result<Store, NorthError> {
     let w = n.children.iter().find(|e| e.name == name).ok_or_else(|| {
-        protocol(
+        protocole(
             ErrorLabel::MissingElement,
-            "source or target required",
+            "source ou cible requise",
             None,
             vec![],
         )
@@ -1813,16 +1818,16 @@ fn parse_datastore(n: &NodeXml, name: &str, message_size: usize) -> Result<Store
     } else if let Some(d) = w.children.first() {
         parse_ds(Some(&d.name)).map(Store::Datastore)
     } else if w.name == "source" && w.attrs.iter().any(|(k, _)| k == "url") {
-        Err(protocol(
+        Err(protocole(
             ErrorLabel::OperationNotSupported,
-            "source url not supported",
+            "source url non prise en charge",
             None,
             vec![],
         ))
     } else {
-        Err(protocol(
+        Err(protocole(
             ErrorLabel::MissingElement,
-            "datastore or config required",
+            "datastore ou config requis",
             None,
             vec![],
         ))
@@ -1873,7 +1878,7 @@ pub fn capabilities_announced(content_id: &str) -> Vec<String> {
 /// use nos_north::netconf_server::operations::OperationsNetconf;
 /// use nos_north::tls::ListenersContext;
 ///
-/// # fn example(c: Arc<ListenersContext>) {
+/// # fn exemple(c: Arc<ListenersContext>) {
 /// let _ops = OperationsNetconf::new_items(c);
 /// # }
 /// ```
@@ -1885,7 +1890,7 @@ impl OperationsNetconf {
     /// Creates the layer. Written function.
     ///
     /// ```no_run
-    /// # fn example(c: std::sync::Arc<nos_north::tls::ListenersContext>) {
+    /// # fn exemple(c: std::sync::Arc<nos_north::tls::ListenersContext>) {
     /// let _ = nos_north::netconf_server::operations::OperationsNetconf::new_items(c);
     /// # }
     /// ```
@@ -1953,7 +1958,7 @@ impl RpcProcessing for OperationsNetconf {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             if let Err(error) = self.context.core.session_terminated(session.id).await {
-                tracing::error!(%error, session_id = session.id, "NETCONF session cleanup failure");
+                tracing::error!(%error, session_id = session.id, "échec du nettoyage de session NETCONF");
             }
         })
     }
@@ -2062,9 +2067,9 @@ impl OperationsNetconf {
                         .into_iter()
                         .fold(Prefixes::new(), |p, m| p.with(&m.path_prefix, &m.name));
                     let expression = Expression::parse(expression, &prefixes).map_err(|_| {
-                        protocol(
+                        protocole(
                             ErrorLabel::InvalidValue,
-                            "invalid XPath expression",
+                            "expression XPath invalide",
                             None,
                             vec![],
                         )
@@ -2075,9 +2080,9 @@ impl OperationsNetconf {
                             &nos_data::path::DataPath::root(),
                         ))
                         .map_err(|_| {
-                            protocol(
+                            protocole(
                                 ErrorLabel::InvalidValue,
-                                "the XPath filter must return a node set",
+                                "le filtre XPath doit rendre un ensemble de nœuds",
                                 None,
                                 vec![],
                             )
@@ -2106,9 +2111,9 @@ impl OperationsNetconf {
                                     &nos_data::path::DataPath::root(),
                                 ))
                                 .map_err(|_| {
-                                    protocol(
+                                    protocole(
                                         ErrorLabel::InvalidValue,
-                                        "the XPath filter must return a node set",
+                                        "le filtre XPath doit rendre un ensemble de nœuds",
                                         None,
                                         vec![],
                                     )
@@ -2185,18 +2190,18 @@ impl OperationsNetconf {
                     && default_operation != "none"
                     && default_operation != "replace"
                 {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::InvalidValue,
-                        "invalid default-operation",
+                        "default-operation invalide",
                         None,
                         vec![],
                     ));
                 }
                 let test_option = option_test.as_str();
                 if option_error != "rollback-on-error" {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::OperationNotSupported,
-                        "only rollback-on-error is supported",
+                        "seul rollback-on-error est pris en charge",
                         None,
                         vec![],
                     ));
@@ -2205,9 +2210,9 @@ impl OperationsNetconf {
                     && test_option != "set"
                     && test_option != "test-only"
                 {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::InvalidValue,
-                        "invalid test-option",
+                        "test-option invalide",
                         None,
                         vec![],
                     ));
@@ -2219,9 +2224,9 @@ impl OperationsNetconf {
                     .find(|n| n.name == "devices")
                     .map(|n| n.children.clone());
                 if device_contents.is_some() && roots.len() != 1 {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::InvalidValue,
-                        "config mixes server and device roots; send them separately",
+                        "config mélange des racines serveur et devices; envoyez-les séparément",
                         None,
                         vec![],
                     ));
@@ -2247,17 +2252,17 @@ impl OperationsNetconf {
                                 .find(|e| e.name == "name")
                                 .map(|e| e.text.trim())
                                 .ok_or_else(|| {
-                                    protocol(
+                                    protocole(
                                         ErrorLabel::MissingElement,
-                                        "missing device name",
+                                        "nom d'équipement manquant",
                                         None,
                                         vec![],
                                     )
                                 })?;
                             let id = nos_store::engine::DeviceId::new(name).map_err(|_| {
-                                protocol(
+                                protocole(
                                     ErrorLabel::InvalidValue,
-                                    "invalid device name",
+                                    "nom d'équipement invalide",
                                     None,
                                     vec![],
                                 )
@@ -2303,9 +2308,9 @@ impl OperationsNetconf {
                             .find(|e| e.name == "name")
                             .map(|e| e.text.trim())
                             .ok_or_else(|| {
-                                protocol(
+                                protocole(
                                     ErrorLabel::MissingElement,
-                                    "missing device name",
+                                    "nom d'équipement manquant",
                                     None,
                                     vec![],
                                 )
@@ -2315,17 +2320,17 @@ impl OperationsNetconf {
                             .iter()
                             .find(|e| e.name == "config")
                             .ok_or_else(|| {
-                                protocol(
+                                protocole(
                                     ErrorLabel::MissingElement,
-                                    "device configuration missing",
+                                    "configuration d'équipement manquante",
                                     None,
                                     vec![],
                                 )
                             })?;
                         let id = nos_store::engine::DeviceId::new(name).map_err(|_| {
-                            protocol(
+                            protocole(
                                 ErrorLabel::InvalidValue,
-                                "invalid device name",
+                                "nom d'équipement invalide",
                                 None,
                                 vec![],
                             )
@@ -2353,9 +2358,9 @@ impl OperationsNetconf {
                                     .iter()
                                     .all(|n| existing_config_path(n, "", &schema, tree))
                             }) {
-                                return Err(protocol(
+                                return Err(protocole(
                                     ErrorLabel::DataMissing,
-                                    "an ancestor of the equipment edit is absent",
+                                    "un ancêtre de l'édition d'équipement est absent",
                                     None,
                                     vec![],
                                 ));
@@ -2405,9 +2410,9 @@ impl OperationsNetconf {
                                     .all(|n| existing_config_path(n, "", &schema, tree))
                             });
                             if !present {
-                                return Err(protocol(
+                                return Err(protocole(
                                     ErrorLabel::DataMissing,
-                                    "an ancestor of the edit is absent",
+                                    "un ancêtre de l'édition est absent",
                                     None,
                                     vec![],
                                 ));
@@ -2465,9 +2470,9 @@ impl OperationsNetconf {
                         None => persist_id.is_none() && state.user == identity.name,
                     };
                     if !authorized {
-                        return Err(protocol(
+                        return Err(protocole(
                             ErrorLabel::InvalidValue,
-                            "incorrect confirmation credentials",
+                            "identifiants de confirmation incorrects",
                             None,
                             vec![],
                         ));
@@ -2483,9 +2488,9 @@ impl OperationsNetconf {
                     return Ok("<ok/>".into());
                 }
                 if !confirmed && persist_id.is_some() {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::InvalidValue,
-                        "persist-id without a confirmed commit in progress",
+                        "persist-id sans commit confirmé en cours",
                         None,
                         vec![],
                     ));
@@ -2528,25 +2533,25 @@ impl OperationsNetconf {
                 }
                 Ok("<ok/>".into())
             }
-            OperationNetconf::DeleteConfig => Err(protocol(
+            OperationNetconf::DeleteConfig => Err(protocole(
                 ErrorLabel::OperationNotSupported,
-                "delete-config is not supported",
+                "delete-config n'est pas pris en charge",
                 None,
                 vec![],
             )),
             OperationNetconf::CopyConfig { target, source } => {
                 if target == source {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::InvalidValue,
-                        "source and target identical",
+                        "source et cible identiques",
                         None,
                         vec![],
                     ));
                 }
                 let (Store::Datastore(source), Store::Datastore(target)) = (source, target) else {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::OperationNotSupported,
-                        "copy-config with inline config not supported",
+                        "copy-config avec config en ligne non pris en charge",
                         None,
                         vec![],
                     ));
@@ -2564,9 +2569,9 @@ impl OperationsNetconf {
                     )
                     .await?
                     .ok_or_else(|| {
-                        protocol(
+                        protocole(
                             ErrorLabel::DataMissing,
-                            "source configuration missing",
+                            "configuration source absente",
                             None,
                             vec![],
                         )
@@ -2604,9 +2609,9 @@ impl OperationsNetconf {
                 format,
             } => {
                 if format.as_deref().is_some_and(|f| f != "yang") {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::InvalidValue,
-                        "invalid schema format",
+                        "format de schéma invalide",
                         None,
                         vec![],
                     ));
@@ -2647,9 +2652,9 @@ impl OperationsNetconf {
             None
         };
         let Some(rpc) = parsed else {
-            return Err(protocol(
+            return Err(protocole(
                 ErrorLabel::OperationNotSupported,
-                "YANG RPC not supported",
+                "RPC YANG non prise en charge",
                 None,
                 vec![],
             ));
@@ -2749,7 +2754,7 @@ mod tests {
         let empty = NorthError::Usage {
             message: String::new(),
         };
-        assert!(error_response(&attributes, &empty).contains("NETCONF operation failure"));
+        assert!(error_response(&attributes, &empty).contains("échec de l&apos;opération NETCONF"));
     }
 
     use std::net::IpAddr;
@@ -2793,11 +2798,11 @@ mod tests {
         let start = std::time::Instant::now();
         let (_, _, roots, _) = read_xml(xml.as_bytes()).expect("XML correct");
         let duration = start.elapsed();
-        println!("XML read 15,000 prefixes + 100,000 children: {duration:?}");
+        println!("lecture XML 15 000 préfixes + 100 000 enfants: {duration:?}");
         assert_eq!(roots.len(), 100_000);
         assert!(
             duration < std::time::Duration::from_secs(20),
-            "read too slow: {duration:?}"
+            "lecture trop lente: {duration:?}"
         );
     }
 
@@ -2816,13 +2821,16 @@ mod tests {
             ));
         }
         rpc.push_str("</config></edit-config></rpc>");
-        assert!(rpc.len() < 16 * 1024 * 1024, "request outside load limit");
+        assert!(
+            rpc.len() < 16 * 1024 * 1024,
+            "requête hors limite de charge"
+        );
 
         let start = std::time::Instant::now();
         let response = ops.process_rpc(rpc.as_bytes(), &session).await;
         let duration = start.elapsed();
-        println!("traiter_rpc 15 000 prefixes + 20 000 roots: {duration:?}");
-        println!("traiter_rpc response size: {} bytes", response.xml.len());
+        println!("traiter_rpc 15 000 préfixes + 20 000 racines: {duration:?}");
+        println!("taille réponse traiter_rpc: {} octets", response.xml.len());
         assert!(duration < std::time::Duration::from_secs(30));
         assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
         assert!(response.xml.len() < 1024 * 1024);
@@ -2840,17 +2848,17 @@ mod tests {
             ));
         }
         rpc.push_str("</config></edit-config></rpc>");
-        assert!(rpc.len() < 64 * 1024, "realistic request too large");
+        assert!(rpc.len() < 64 * 1024, "requête réaliste trop volumineuse");
 
         let response = ops.process_rpc(rpc.as_bytes(), &session).await;
         let text = String::from_utf8_lossy(&response.xml);
         assert!(
             text.contains("<ok/>") || text.contains("<ok />"),
-            "response: {text}"
+            "réponse : {text}"
         );
         assert!(
             !text.contains("<error-tag>too-big</error-tag>"),
-            "response: {text}"
+            "réponse : {text}"
         );
     }
 
@@ -2872,14 +2880,14 @@ mod tests {
             let start = std::time::Instant::now();
             let response = ops.process_rpc(rpc.as_bytes(), &session).await;
             println!(
-                "traiter_rpc {count} nodes under URI ietf-interfaces: {:?}",
+                "traiter_rpc {count} nœuds sous URI ietf-interfaces: {:?}",
                 start.elapsed()
             );
             let text = String::from_utf8_lossy(&response.xml);
-            assert!(text.contains("<rpc-reply"), "response: {text}");
+            assert!(text.contains("<rpc-reply"), "réponse : {text}");
             assert!(
                 text.contains("<ok") || text.contains("<ok />"),
-                "edit-config of {count} interfaces rejected: {text}"
+                "edit-config de {count} interfaces refusé : {text}"
             );
         }
     }
@@ -2901,7 +2909,7 @@ mod tests {
         let start = std::time::Instant::now();
         let response = ops.process_rpc(direct.as_bytes(), &session).await;
         let direct_duration = start.elapsed();
-        println!("traiter_rpc 100 000 config siblings + 15 000 prefixes: {direct_duration:?}");
+        println!("traiter_rpc 100 000 config frères + 15 000 préfixes: {direct_duration:?}");
         assert!(direct_duration < std::time::Duration::from_secs(30));
         assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
 
@@ -2916,7 +2924,7 @@ mod tests {
         let response = ops.process_rpc(filter.as_bytes(), &session).await;
         let filter_duration = start.elapsed();
         println!(
-            "traiter_rpc 100 000 edit-config under filter + 15 000 prefixes: {filter_duration:?}"
+            "traiter_rpc 100 000 edit-config sous filter + 15 000 préfixes: {filter_duration:?}"
         );
         assert!(filter_duration < std::time::Duration::from_secs(30));
         assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
@@ -2957,14 +2965,14 @@ mod tests {
             let start = std::time::Instant::now();
             let response = ops.process_rpc(rpc.as_bytes(), &session).await;
             let duration = start.elapsed();
-            println!("traiter_rpc hostile expansion request: {duration:?}");
+            println!("traiter_rpc requête à expansion hostile: {duration:?}");
             assert!(duration < std::time::Duration::from_secs(30));
             assert!(rpc.len() < 11 * 1024 * 1024);
             assert!(response.xml.windows(10).any(|part| part == b"<rpc-reply"));
             let text = String::from_utf8_lossy(&response.xml);
             assert!(
                 text.contains("<error-tag>too-big</error-tag>"),
-                "response: {text}"
+                "réponse : {text}"
             );
         }
     }
@@ -2984,7 +2992,7 @@ mod tests {
                 .collect(),
             ..NodeXml::default()
         };
-        let xml = config_inner(&config, 6_000 * 4).expect("the configuration stays under 32 MiB");
+        let xml = config_inner(&config, 6_000 * 4).expect("la configuration reste sous 32 Mio");
         assert_eq!(
             xml.matches("<a xmlns=\"urn:ietf:params:xml:ns:yang:ietf-interfaces\"/>")
                 .count(),
@@ -3004,7 +3012,7 @@ mod tests {
                 FormatSource::Yang,
             )
             .and_then(ContextBuilder::compile)
-            .unwrap_or_else(|e| panic!("test schema: {e:?}"));
+            .unwrap_or_else(|e| panic!("schéma de test : {e:?}"));
         let root = format!("<top xmlns=\"{uri}\">{}</top>", "<a/>".repeat(3_000));
         let config = root.repeat(12);
         let outcome = normalize_config_defaults(&config, &schema, "merge");
@@ -3026,7 +3034,7 @@ mod tests {
                     FormatSource::Yang,
                 )
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let received_modifications = Arc::new(std::sync::Mutex::new(Vec::new()));
         let core = Arc::new(RpcReadCore {
@@ -3062,12 +3070,12 @@ mod tests {
         let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ex="urn:test" message-id="1"><edit-config><target><candidate/></target><config><top xmlns="urn:test"><ref>/ex:top/ex:item[ex:name='a']</ref></top></config></edit-config></rpc>"#;
         let response = ops.process_rpc(rpc, &session).await;
         let text = String::from_utf8_lossy(&response.xml);
-        assert!(text.contains("<ok"), "RPC response: {text}");
-        let received_items = received_modifications.lock().expect("test lock");
+        assert!(text.contains("<ok"), "réponse RPC : {text}");
+        let received_items = received_modifications.lock().expect("verrou test");
         assert_eq!(
             received_items.len(),
             1,
-            "the instance-identifier value reached the core"
+            "la valeur instance-identifier a atteint le cœur"
         );
     }
 
@@ -3099,7 +3107,7 @@ mod tests {
                     )
                 })
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let core = Arc::new(RpcReadCore {
             schema: Arc::clone(&schema),
@@ -3150,7 +3158,7 @@ mod tests {
             }],
             ..NodeXml::default()
         };
-        let inner = config_inner(&config, 1024).expect("configuration within the limit");
+        let inner = config_inner(&config, 1024).expect("configuration dans la limite");
         assert!(
             inner.contains("xmlns=\"urn:test\" nc:operation=\"delete\" xmlns:nc=\"urn:operation\"")
         );
@@ -3174,7 +3182,7 @@ mod tests {
             }],
             ..NodeXml::default()
         };
-        let inner = config_inner(&config, 1024).expect("configuration within the limit");
+        let inner = config_inner(&config, 1024).expect("configuration dans la limite");
         assert_eq!(
             inner,
             "<interface xmlns=\"urn:test\"><mtu>1</mtu></interface>"
@@ -3188,7 +3196,7 @@ mod tests {
             ..NodeXml::default()
         };
         assert_eq!(
-            config_inner(&without_space, 1024).expect("configuration without space"),
+            config_inner(&without_space, 1024).expect("configuration sans espace"),
             "<mtu/>"
         );
     }
@@ -3214,9 +3222,9 @@ mod tests {
             }],
             ..NodeXml::default()
         };
-        let inner = config_inner(&config, 1024).expect("configuration within the limit");
+        let inner = config_inner(&config, 1024).expect("configuration dans la limite");
         assert!(
-            inner.find("xmlns:a").expect("prefix a") < inner.find("xmlns:z").expect("prefix z")
+            inner.find("xmlns:a").expect("préfixe a") < inner.find("xmlns:z").expect("préfixe z")
         );
         assert_eq!(inner.matches("xmlns:").count(), 10);
     }
@@ -3236,7 +3244,7 @@ mod tests {
                     )
                 })
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let received_modifications = Arc::new(std::sync::Mutex::new(Vec::new()));
         let core = Arc::new(RpcReadCore {
@@ -3272,12 +3280,12 @@ mod tests {
         let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:x="urn:base" message-id="1"><edit-config><target><candidate/></target><config><top xmlns="urn:test"><type>x:ethernet</type></top></config></edit-config></rpc>"#;
         let response = ops.process_rpc(rpc, &session).await;
         let text = String::from_utf8_lossy(&response.xml);
-        assert!(text.contains("<ok"), "RPC response: {text}");
+        assert!(text.contains("<ok"), "réponse RPC : {text}");
         let rpc_redeclare = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:x="urn:wrong" message-id="2"><edit-config xmlns:x="urn:base"><target><candidate/></target><config><top xmlns="urn:test"><type>x:ethernet</type></top></config></edit-config></rpc>"#;
         let response = ops.process_rpc(rpc_redeclare, &session).await;
         let text = String::from_utf8_lossy(&response.xml);
-        assert!(text.contains("<ok"), "prefix redeclared in RPC: {text}");
-        let received_items = received_modifications.lock().expect("test lock");
+        assert!(text.contains("<ok"), "préfixe redéclaré dans RPC : {text}");
+        let received_items = received_modifications.lock().expect("verrou test");
         assert_eq!(
             received_items.as_slice(),
             ["identity-base:ethernet", "identity-base:ethernet"]
@@ -3302,9 +3310,9 @@ mod tests {
             };
         }
         let start = std::time::Instant::now();
-        let xml = serialize_node(&node).expect("node within the serialization limit");
+        let xml = serialize_node(&node).expect("noeud dans la limite de sérialisation");
         println!(
-            "serialization 255 levels + {} bytes: {:?}",
+            "sérialisation 255 niveaux + {} bytes: {:?}",
             text.len(),
             start.elapsed()
         );
@@ -3327,7 +3335,7 @@ mod tests {
 
     fn unused_error() -> NorthError {
         NorthError::Usage {
-            message: "unexpected call from test core".to_owned(),
+            message: "appel inattendu du cœur de test".to_owned(),
         }
     }
 
@@ -3336,8 +3344,8 @@ mod tests {
         let plan = nos_txn::plan::Plan {
             id: nos_txn::tracked::IdTransaction::new(),
             device: nos_store::engine::DeviceId::new("serveur")
-                .unwrap_or_else(|e| panic!("test identifier: {e:?}")),
-            version_base: nos_store::engine::CommitNumber::FIRST,
+                .unwrap_or_else(|e| panic!("identifiant de test : {e:?}")),
+            version_base: nos_store::engine::CommitNumber::PREMIER,
             target: nos_data::tree::IdDatastore::Running,
             difference: nos_data::diff::Difference::empty(Arc::clone(&schema)),
             desired: DataTree::new(Arc::clone(&schema)),
@@ -3519,7 +3527,7 @@ mod tests {
                     error_type: ErrorType::Application,
                     label: ErrorLabel::AccessDenied,
                     path: None,
-                    message: "refused by the test core".to_owned(),
+                    message: "refusé par le cœur de test".to_owned(),
                     app_tag: None,
                     info: Vec::new(),
                 })
@@ -3571,17 +3579,17 @@ mod tests {
                 FormatSource::Yang,
             )
             .and_then(ContextBuilder::compile)
-            .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+            .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let mut tree = DataTree::new(Arc::clone(&schema));
-        let path =
-            DataPath::parse("/test:top/description").unwrap_or_else(|e| panic!("test path: {e:?}"));
+        let path = DataPath::parse("/test:top/description")
+            .unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
         tree.define_text(&path, "R&D <centre> #")
-            .unwrap_or_else(|e| panic!("test data: {e:?}"));
+            .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
         let state =
-            DataPath::parse("/test:top/state").unwrap_or_else(|e| panic!("test path: {e:?}"));
+            DataPath::parse("/test:top/state").unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
         tree.define_text(&state, "up")
-            .unwrap_or_else(|e| panic!("test data: {e:?}"));
+            .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
         let core = Arc::new(RpcReadCore {
             schema,
             tree,
@@ -3617,11 +3625,11 @@ mod tests {
         let text = String::from_utf8_lossy(&response.xml);
         assert!(
             text.contains("R&amp;D &lt;centre&gt; #"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
         assert!(
             text.contains("<state xmlns=\"urn:test\">up</state>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
     }
 
@@ -3634,7 +3642,7 @@ mod tests {
                     FormatSource::Yang,
                 )
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let core = Arc::new(RpcReadCore {
             schema: Arc::clone(&schema),
@@ -3671,9 +3679,9 @@ mod tests {
         let text = String::from_utf8_lossy(&response.xml);
         assert!(
             !text.contains("<error-tag>malformed-message</error-tag>"),
-            "empty element rejected as invalid XML: {text}"
+            "élément vide rejeté comme XML invalide : {text}"
         );
-        assert!(text.contains("<rpc-error>"), "RPC response: {text}");
+        assert!(text.contains("<rpc-error>"), "réponse RPC : {text}");
     }
 
     #[tokio::test]
@@ -3686,7 +3694,7 @@ mod tests {
                     FormatSource::Yang,
                 )
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let confirmations = Arc::new(AtomicUsize::new(0));
         let candidate_preparations = Arc::new(AtomicUsize::new(0));
@@ -3723,14 +3731,14 @@ mod tests {
         let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="c"><commit><persist-id>zzz</persist-id></commit></rpc>"#;
         let response = ops.process_rpc(rpc, &session).await;
         let text = String::from_utf8_lossy(&response.xml);
-        assert!(text.contains("<rpc-error>"), "RPC response: {text}");
+        assert!(text.contains("<rpc-error>"), "réponse RPC : {text}");
         assert_eq!(confirmations.load(Ordering::SeqCst), 0);
         assert_eq!(candidate_preparations.load(Ordering::SeqCst), 0);
 
         let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="c2"><commit><persist-id>persistant</persist-id></commit></rpc>"#;
         let response = ops.process_rpc(rpc, &session).await;
         let text = String::from_utf8_lossy(&response.xml);
-        assert!(text.contains("<rpc-error>"), "RPC response: {text}");
+        assert!(text.contains("<rpc-error>"), "réponse RPC : {text}");
         assert_eq!(candidate_preparations.load(Ordering::SeqCst), 1);
         assert_eq!(confirmations.load(Ordering::SeqCst), 0);
     }
@@ -3750,7 +3758,7 @@ mod tests {
                     )
                 })
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let mut tree = DataTree::new(Arc::clone(&schema));
         for (path, value) in [
@@ -3759,9 +3767,9 @@ mod tests {
             ("/other:top/description", "hidden-desc"),
             ("/other:top/state", "hidden-state"),
         ] {
-            let path = DataPath::parse(path).unwrap_or_else(|e| panic!("test path: {e:?}"));
+            let path = DataPath::parse(path).unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
             tree.define_text(&path, value)
-                .unwrap_or_else(|e| panic!("test data: {e:?}"));
+                .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
         }
         let core = Arc::new(RpcReadCore {
             schema,
@@ -3799,17 +3807,17 @@ mod tests {
         assert_eq!(
             text.matches("<top xmlns=\"urn:test\">").count(),
             1,
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
         assert!(
             text.contains("<description xmlns=\"urn:test\">desc</description>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
         assert!(
             text.contains("<state xmlns=\"urn:test\">up</state>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
-        assert!(!text.contains("hidden-"), "RPC response: {text}");
+        assert!(!text.contains("hidden-"), "réponse RPC : {text}");
     }
 
     #[tokio::test]
@@ -3821,16 +3829,16 @@ mod tests {
                     FormatSource::Yang,
                 )
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let mut tree = DataTree::new(Arc::clone(&schema));
         for (path, value) in [
             ("/test:top/interface[name='a']/mtu", "1500"),
             ("/test:top/interface[name='b']/mtu", "9000"),
         ] {
-            let path = DataPath::parse(path).unwrap_or_else(|e| panic!("test path: {e:?}"));
+            let path = DataPath::parse(path).unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
             tree.define_text(&path, value)
-                .unwrap_or_else(|e| panic!("test data: {e:?}"));
+                .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
         }
         let core = Arc::new(RpcReadCore {
             schema,
@@ -3868,23 +3876,23 @@ mod tests {
         assert_eq!(
             text.matches("<interface xmlns=\"urn:test\">").count(),
             2,
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
         assert!(
             text.contains("<name xmlns=\"urn:test\">a</name>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
         assert!(
             text.contains("<mtu xmlns=\"urn:test\">1500</mtu>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
         assert!(
             text.contains("<name xmlns=\"urn:test\">b</name>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
         assert!(
             text.contains("<mtu xmlns=\"urn:test\">9000</mtu>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
     }
 
@@ -3897,12 +3905,13 @@ mod tests {
                     FormatSource::Yang,
                 )
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let mut tree = DataTree::new(Arc::clone(&schema));
-        let path = DataPath::parse("/test:hostname").unwrap_or_else(|e| panic!("test path: {e:?}"));
+        let path =
+            DataPath::parse("/test:hostname").unwrap_or_else(|e| panic!("chemin de test : {e:?}"));
         tree.define_text(&path, "edge-01")
-            .unwrap_or_else(|e| panic!("test data: {e:?}"));
+            .unwrap_or_else(|e| panic!("donnée de test : {e:?}"));
         let core = Arc::new(RpcReadCore {
             schema,
             tree,
@@ -3938,7 +3947,7 @@ mod tests {
         let text = String::from_utf8_lossy(&response.xml);
         assert!(
             text.contains("<hostname xmlns=\"urn:test\">edge-01</hostname>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
     }
 
@@ -3951,7 +3960,7 @@ mod tests {
                     FormatSource::Yang,
                 )
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let tree = DataTree::new(Arc::clone(&schema));
         let identity = Identity::new_value(
@@ -4002,11 +4011,11 @@ mod tests {
             let text = String::from_utf8_lossy(&response.xml);
             assert!(
                 text.contains("<error-type>application</error-type>"),
-                "RPC response: {text}"
+                "réponse RPC : {text}"
             );
             assert!(
                 text.contains("<error-tag>access-denied</error-tag>"),
-                "RPC response: {text}"
+                "réponse RPC : {text}"
             );
         }
         let core = Arc::new(RpcReadCore {
@@ -4030,11 +4039,11 @@ mod tests {
         let text = String::from_utf8_lossy(&response.xml);
         assert!(
             text.contains("<error-type>application</error-type>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
         assert!(
             text.contains("<error-tag>access-denied</error-tag>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
     }
 
@@ -4047,7 +4056,7 @@ mod tests {
                     FormatSource::Yang,
                 )
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("test schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma de test : {e:?}")),
         );
         let core = Arc::new(RpcReadCore {
             schema: Arc::clone(&schema),
@@ -4084,15 +4093,15 @@ mod tests {
         let text = String::from_utf8_lossy(&response.xml);
         assert!(
             text.contains("<error-tag>invalid-value</error-tag>"),
-            "RPC response: {text}"
+            "réponse RPC : {text}"
         );
-        assert!(text.contains("mixing of roots"), "RPC response: {text}");
+        assert!(text.contains("mélange des racines"), "réponse RPC : {text}");
     }
 
     #[test]
     fn parse_get_config_candidate() {
         let xml = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="42"><get-config><source><candidate/></source></get-config></rpc>"#;
-        let rpc = parse_rpc(xml).expect("valid test request");
+        let rpc = parse_rpc(xml).expect("requête de test valide");
         assert_eq!(rpc.id_message, "42");
         assert!(matches!(
             rpc.operation,
@@ -4105,9 +4114,9 @@ mod tests {
 
     #[test]
     fn translates_protocol_error_to_rpc_error() {
-        let error = protocol(
+        let error = protocole(
             ErrorLabel::InvalidValue,
-            "invalid value",
+            "valeur invalide",
             Some("bad-value".into()),
             vec![],
         );
@@ -4146,13 +4155,13 @@ mod tests {
     #[test]
     fn rpc_prefixed_and_subtree_filter_keeps_every_branch() {
         let rpc = br#"<nc:rpc xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="f"><nc:get-config><nc:source><nc:running/></nc:source><nc:filter type="subtree"><x:a xmlns:x="urn:a"><x:b/><x:c/></x:a></nc:filter></nc:get-config></nc:rpc>"#;
-        let request = parse_rpc(rpc).expect("Prefixed and complete RPC");
+        let request = parse_rpc(rpc).expect("RPC préfixée et complète");
         let OperationNetconf::GetConfig {
             filter: Some(Filter::Subject(filter)),
             ..
         } = request.operation
         else {
-            panic!("get-config with expected filter");
+            panic!("get-config avec filtre attendu");
         };
         assert!(filter.contains("<b"));
         assert!(filter.contains("<c"));
@@ -4162,7 +4171,7 @@ mod tests {
     #[test]
     fn rpc_parameters_separated_and_spaces_ignored() {
         let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="p"><edit-config><target><running/></target><test-option> set </test-option><error-option> rollback-on-error </error-option><config><a/></config></edit-config></rpc>"#;
-        let request = parse_rpc(rpc).expect("valid NETCONF options");
+        let request = parse_rpc(rpc).expect("options NETCONF valides");
         assert!(matches!(
             request.operation,
             OperationNetconf::EditConfig {

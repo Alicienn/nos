@@ -411,7 +411,7 @@ pub trait PluginCli: Send + Sync {
     ) -> Result<Vec<String>, ConnectionError> {
         Err(ConnectionError::PluginCliError {
             plugin: self.name().to_owned(),
-            message: "no reverse commands".to_owned(),
+            message: "pas de commandes inverses".to_owned(),
         })
     }
 
@@ -426,7 +426,7 @@ pub trait PluginCli: Send + Sync {
         if inverse_items.len() != applied_all.len() {
             return Err(ConnectionError::PluginCliError {
                 plugin: self.name().to_owned(),
-                message: "inconsistent count of reverse commands".to_owned(),
+                message: "nombre de commandes inverses incohérent".to_owned(),
             });
         }
         Ok(applied_all
@@ -447,7 +447,7 @@ pub trait PluginCli: Send + Sync {
     fn abandon_native(&self, _session: &mut dyn SessionCli) -> Result<(), ConnectionError> {
         Err(ConnectionError::PluginCliError {
             plugin: self.name().to_owned(),
-            message: "no native abort".to_owned(),
+            message: "pas d'abandon natif".to_owned(),
         })
     }
 }
@@ -492,7 +492,7 @@ impl CliPluginRegistry {
         if !valid_name(&name) {
             return Err(ConnectionError::PluginCliError {
                 plugin: name,
-                message: "invalid plugin name".to_owned(),
+                message: "nom de plugin invalide".to_owned(),
             });
         }
         if self.plugins.contains_key(&name) {
@@ -864,7 +864,7 @@ impl SupervisedCliSession {
             || plan.lines().len() > self.rules.max_lines_per_plan
         {
             return Err(session_denial(
-                "plan already enforced, session unusable or too many lines",
+                "plan déjà imposé, session inutilisable ou trop de lignes",
             ));
         }
         self.cursor_plan = 0;
@@ -895,10 +895,12 @@ impl SupervisedCliSession {
             || lines.is_empty()
             || lines.len() > self.rules.max_lines_per_plan
         {
-            return Err(session_denial("rollback allowed only after a failure"));
+            return Err(session_denial(
+                "retour arrière autorisé seulement après un échec",
+            ));
         }
         if lines.iter().any(|l| !line_valid(l, self.rules.line_max)) {
-            return Err(session_denial("invalid rollback line"));
+            return Err(session_denial("ligne de retour arrière invalide"));
         }
         self.return_allowed = lines;
         self.cursor_return = 0;
@@ -959,7 +961,7 @@ impl SupervisedCliSession {
             }
         }
         self.usable = false;
-        Err(plugin_error("", "resynchronization without prompt"))
+        Err(plugin_error("", "resynchronisation sans invite"))
     }
 }
 
@@ -983,7 +985,7 @@ impl SessionCli for SupervisedCliSession {
         {
             self.usable = false;
             return Err(session_denial(
-                "invalid line, session unusable or cancellation requested",
+                "ligne invalide, session inutilisable ou annulation demandée",
             ));
         }
         let rollback = self.return_active;
@@ -997,17 +999,17 @@ impl SessionCli for SupervisedCliSession {
                 .and_then(|p| line_plan(p, self.cursor_plan))
         };
         if self.plan_imposed.is_some() && expected != Some(line) && !self.validation_native_active {
-            return Err(session_denial("line outside the imposed plan"));
+            return Err(session_denial("ligne hors plan imposé"));
         }
         if self.validation_native_active
             && self.native_validation_lines.len() >= self.validation_native_max
         {
-            return Err(plugin_error("", "too many native validation lines"));
+            return Err(plugin_error("", "trop de lignes de validation native"));
         }
         if rollback && expected.is_none() {
             self.return_active = false;
             self.usable = false;
-            return Err(session_denial("rollback already completed"));
+            return Err(session_denial("retour arrière déjà terminé"));
         }
         let deadline = if rollback {
             self.return_deadline
@@ -1018,7 +1020,7 @@ impl SessionCli for SupervisedCliSession {
             .map(|e| e.saturating_duration_since(Instant::now()))
             .unwrap_or(self.rules.write_deadline);
         if remaining.is_zero() {
-            return Err(session_denial("write deadline exceeded"));
+            return Err(session_denial("échéance d'écriture dépassée"));
         }
         if let Err(e) = self.transport.write(format!("{line}\n").as_bytes()) {
             self.usable = false;
@@ -1114,7 +1116,7 @@ impl SessionCli for SupervisedCliSession {
             }
             if chunks.len() > remaining_buf {
                 self.usable = false;
-                return Err(plugin_error("", "output too large"));
+                return Err(plugin_error("", "sortie trop grande"));
             }
             add_queue(&mut queue, &chunks, scan_size);
             buffer.extend_from_slice(&chunks);
@@ -1127,7 +1129,7 @@ impl SessionCli for SupervisedCliSession {
                 pages = pages.saturating_add(1);
                 if pages > self.rules.pages_max {
                     self.usable = false;
-                    return Err(plugin_error("", "too many pages"));
+                    return Err(plugin_error("", "trop de pages"));
                 }
                 remove_marker(&mut queue, page);
                 let page = self.rules.pagination_response.as_bytes();
@@ -1189,7 +1191,7 @@ impl SupervisedCliSession {
                 return Err(ConnectionError::ClosedSession);
             }
             if chunks.len() > remaining {
-                return Err(plugin_error("", "output too large"));
+                return Err(plugin_error("", "sortie trop grande"));
             }
             add_queue(&mut queue, &chunks, scan_size);
             buffer.extend_from_slice(&chunks);
@@ -1201,7 +1203,7 @@ impl SupervisedCliSession {
             {
                 pages = pages.saturating_add(1);
                 if pages > self.rules.pages_max {
-                    return Err(plugin_error("", "too many pages"));
+                    return Err(plugin_error("", "trop de pages"));
                 }
                 remove_marker(&mut queue, page);
                 self.transport
@@ -1340,7 +1342,7 @@ fn call_plugin<T>(
             response: truncate_characters(&mask_line(&response, &[]), 512),
         }),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(plugin_error(plugin, "plugin panic")),
+        Err(_) => Err(plugin_error(plugin, "panique du plugin")),
     }
 }
 
@@ -1554,7 +1556,10 @@ pub fn build_cli_plan(
     let capabilities = match catch_unwind(AssertUnwindSafe(|| plugin.capabilities())) {
         Ok(c) => c,
         Err(_) => {
-            return Err(plugin_error(&name, "panic during capability reading"));
+            return Err(plugin_error(
+                &name,
+                "panique pendant la lecture des capacités",
+            ));
         }
     };
     build_cli_plan_with_capabilities(plugin, diff, rules, &name, capabilities).map_err(|(e, _)| e)
@@ -1572,7 +1577,7 @@ fn build_cli_plan_with_capabilities(
         Ok(Err(error)) => {
             return Err((mask_error(error, &capabilities.secret_patterns), false));
         }
-        Err(_) => return Err((plugin_error(name, "plugin panic"), true)),
+        Err(_) => return Err((plugin_error(name, "panique du plugin"), true)),
     };
     let plan = PlanCli {
         enter: capabilities.enter_config,
@@ -1584,7 +1589,7 @@ fn build_cli_plan_with_capabilities(
         || plan.lines().iter().any(|l| !line_valid(l, rules.line_max))
     {
         return Err((
-            plugin_error(name, "invalid plan or exceeds session limits"),
+            plugin_error(name, "plan invalide ou dépasse les limites de la session"),
             false,
         ));
     }
@@ -1619,7 +1624,10 @@ pub fn read_isolated_config(
         Ok(c) => c,
         Err(_) => {
             session.usable = false;
-            return Err(plugin_error(&name, "panic during capability reading"));
+            return Err(plugin_error(
+                &name,
+                "panique pendant la lecture des capacités",
+            ));
         }
     };
     let tree = match catch_unwind(AssertUnwindSafe(|| plugin.read_config(session, context))) {
@@ -1629,7 +1637,7 @@ pub fn read_isolated_config(
         }
         Err(_) => {
             session.usable = false;
-            return Err(plugin_error(&name, "panic during reading"));
+            return Err(plugin_error(&name, "panique pendant la lecture"));
         }
     };
     if tree.fingerprint_schema() != context.fingerprint() {
@@ -1679,7 +1687,10 @@ pub fn apply_with_return(
         Ok(c) => c,
         Err(_) => {
             session.usable = false;
-            return Err(plugin_error(&name, "panic during capability reading"));
+            return Err(plugin_error(
+                &name,
+                "panique pendant la lecture des capacités",
+            ));
         }
     };
     let mut plan = match build_cli_plan_with_capabilities(
@@ -1714,7 +1725,7 @@ pub fn apply_with_return(
             Ok(r) => r.map_err(|e| mask_error(e, &capabilities.secret_patterns)),
             Err(_) => {
                 session.usable = false;
-                Err(plugin_error(&name, "panic during application"))
+                Err(plugin_error(&name, "panique pendant l'application"))
             }
         };
     }
@@ -1731,7 +1742,7 @@ pub fn apply_with_return(
                 validation_native_succeeded = r.is_ok();
                 r
             }
-            Err(_) => Err(plugin_error(&name, "panic during native validation")),
+            Err(_) => Err(plugin_error(&name, "panique pendant la validation native")),
         };
         session.validation_native_active = false;
         let native_lines = std::mem::take(&mut session.native_validation_lines);
@@ -1762,7 +1773,7 @@ pub fn apply_with_return(
         }
     }
     if outcome.is_ok() && session.cursor_plan != plan.lines().len() {
-        outcome = Err(plugin_error(&name, "incomplete CLI cycle"));
+        outcome = Err(plugin_error(&name, "cycle CLI incomplet"));
     }
     if outcome.is_ok() {
         let parts = session.log.len().saturating_sub(log_start);
@@ -1771,7 +1782,7 @@ pub fn apply_with_return(
     }
     let cause = outcome
         .err()
-        .unwrap_or_else(|| plugin_error(&name, "CLI failure"));
+        .unwrap_or_else(|| plugin_error(&name, "échec CLI"));
     let cause = associate_plugin(cause, &name);
     session.usable = false;
     let write_parts = session.log.len().saturating_sub(log_start);
@@ -1883,9 +1894,9 @@ pub fn apply_with_return(
             return Err(ConnectionError::DeviceDesynchronized {
                 device: device.to_owned(),
                 reason: if after_validation {
-                    "failure after validation; state uncertain"
+                    "échec après validation; état incertain"
                 } else {
-                    "exit failure after rollback"
+                    "échec de sortie après retour arrière"
                 }
                 .to_owned(),
             });
@@ -1902,7 +1913,7 @@ pub fn apply_with_return(
         session.return_active = false;
         Err(ConnectionError::DeviceDesynchronized {
             device: device.to_owned(),
-            reason: "CLI failure without confirmed rollback".to_owned(),
+            reason: "échec CLI sans retour arrière confirmé".to_owned(),
         })
     }
 }
@@ -2044,7 +2055,10 @@ mod review_tests {
             Ok(DataTree::new(Arc::clone(context)))
         }
         fn compute_commands(&self, _diff: &Difference) -> Result<Vec<String>, ConnectionError> {
-            assert!(!self.panic_calculation, "panic during calculer_commandes");
+            assert!(
+                !self.panic_calculation,
+                "panique pendant calculer_commandes"
+            );
             if self.calculation_error {
                 return Err(plugin_error(
                     "revue-test",
@@ -2061,7 +2075,7 @@ mod review_tests {
             match self.mode {
                 ApplyMode::FailureAfterSend => {
                     session.send_line(&commands[0])?;
-                    Err(plugin_error("revue-test", "failure after send"))
+                    Err(plugin_error("revue-test", "échec après envoi"))
                 }
                 ApplyMode::Succeeds => {
                     for line in commands {
@@ -2072,7 +2086,7 @@ mod review_tests {
             }
         }
         fn capabilities(&self) -> CliPluginCapabilities {
-            assert!(!self.panic_capacities, "test panic in capacites");
+            assert!(!self.panic_capacities, "panique de test dans capacites");
             self.capabilities_fixtures()
         }
         fn inverse_commands(
@@ -2087,10 +2101,10 @@ mod review_tests {
             }
         }
         fn validate_native(&self, session: &mut dyn SessionCli) -> Result<(), ConnectionError> {
-            assert!(!self.panic_validation, "test panic in valider_natif");
+            assert!(!self.panic_validation, "panique de test dans valider_natif");
             if self.commit_validation_failed {
                 session.send_line("commit")?;
-                return Err(plugin_error("revue-test", "failure after commit"));
+                return Err(plugin_error("revue-test", "échec après commit"));
             }
             if self.commit_validation_succeeded {
                 session.send_line("commit")?;
@@ -2411,7 +2425,7 @@ mod review_tests {
         struct PluginNamePanic;
         impl PluginCli for PluginNamePanic {
             fn name(&self) -> &str {
-                panic!("secret name")
+                panic!("nom secret")
             }
             fn modules_yang(&self) -> &[ModuleYang] {
                 &[]
@@ -2474,7 +2488,7 @@ mod review_tests {
         for line in &lines {
             session.send_line(line).unwrap();
         }
-        eprintln!("10 000 supervised lines: {:?}", start.elapsed());
+        eprintln!("10 000 lignes supervisées: {:?}", start.elapsed());
         assert_eq!(writes.lock().unwrap().len(), 10_000);
         assert_eq!(session.cursor_plan, 10_000);
     }
@@ -2544,7 +2558,7 @@ mod review_tests {
         let err = build_cli_plan(&plugin, &diff, &CliSessionRules::by_default("#")).unwrap_err();
         let message = match err {
             ConnectionError::PluginCliError { message, .. } => message,
-            other => panic!("unexpected error: {other:?}"),
+            other => panic!("erreur inattendue: {other:?}"),
         };
         assert!(message.len() <= 512);
         assert!(!message.contains(&"x".repeat(64)));
@@ -2679,9 +2693,9 @@ mod review_tests {
     fn t20_log_out_of_plan_remains_bounded() {
         let (mut session, _) = session(None);
         for index_value in 0..(LOG_OUT_OF_PLAN_MAX + 1) {
-            session.send_line(&format!("line {index_value}")).unwrap();
+            session.send_line(&format!("ligne {index_value}")).unwrap();
         }
         assert_eq!(session.log().len(), LOG_OUT_OF_PLAN_TARGET + 1);
-        assert_eq!(session.log()[0], "line 10000");
+        assert_eq!(session.log()[0], "ligne 10000");
     }
 }

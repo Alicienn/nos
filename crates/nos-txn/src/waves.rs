@@ -196,22 +196,22 @@ impl WaveOptions {
         if self.confirmation_timeout < Duration::from_secs(1)
             || self.confirmation_timeout > Duration::from_secs(3600)
         {
-            return Err(invalid("delai_confirmation", "must be between 1 s and 1 h"));
+            return Err(invalid("delai_confirmation", "doit être entre 1 s et 1 h"));
         }
         if self.observation_timeout > Duration::from_secs(3600) {
-            return Err(invalid("delai_observation", "must be between 0 and 1 h"));
+            return Err(invalid("delai_observation", "doit être entre 0 et 1 h"));
         }
         if self.health_timeout < Duration::from_millis(1)
             || self.health_timeout > Duration::from_secs(600)
         {
-            return Err(invalid("delai_sante", "must be between 1 ms and 10 min"));
+            return Err(invalid("delai_sante", "doit être entre 1 ms et 10 min"));
         }
         for (field, value) in [
             ("delai_application_max", self.max_application_timeout),
             ("delai_reprise_max", self.max_resumption_timeout),
         ] {
             if value < Duration::from_millis(1) || value > Duration::from_secs(3600) {
-                return Err(invalid(field, "must be between 1 ms and 1 h"));
+                return Err(invalid(field, "doit être entre 1 ms et 1 h"));
             }
         }
         if self.max_rpc_confirmation_timeout < Duration::from_millis(1)
@@ -219,42 +219,38 @@ impl WaveOptions {
         {
             return Err(invalid(
                 "delai_confirmation_rpc_max",
-                "must be between 1 ms and 1 min",
+                "doit être entre 1 ms et 1 min",
             ));
         }
         if !(1..=256).contains(&self.parallelism_health) {
-            return Err(invalid("parallelisme_sante", "must be between 1 and 256"));
+            return Err(invalid("parallelisme_sante", "doit être entre 1 et 256"));
         }
         if self.threshold_tolerance > 100 {
-            return Err(invalid("seuil_tolerance", "must be between 0 and 100"));
+            return Err(invalid("seuil_tolerance", "doit être entre 0 et 100"));
         }
         if !(1..=DEVICES_MAX).contains(&device_count) {
-            return Err(invalid(
-                "nombre_equipements",
-                "must be between 1 and 10 000",
-            ));
+            return Err(invalid("nombre_equipements", "doit être entre 1 et 10 000"));
         }
         let waves = device_count / self.parallelism_health
             + usize::from(!device_count.is_multiple_of(self.parallelism_health));
         let probes_duration = self
             .health_timeout
             .checked_mul(
-                u32::try_from(waves).map_err(|_| {
-                    invalid("delai_confirmation", "duration computation out of bounds")
-                })?,
+                u32::try_from(waves)
+                    .map_err(|_| invalid("delai_confirmation", "calcul de durée hors limites"))?,
             )
-            .ok_or_else(|| invalid("delai_confirmation", "duration computation out of bounds"))?;
+            .ok_or_else(|| invalid("delai_confirmation", "calcul de durée hors limites"))?;
         let duration = self
             .observation_timeout
             .checked_add(probes_duration)
             .and_then(|v| v.checked_add(self.max_application_timeout))
             .and_then(|v| v.checked_add(self.max_resumption_timeout))
             .and_then(|v| v.checked_add(self.max_rpc_confirmation_timeout))
-            .ok_or_else(|| invalid("delai_confirmation", "duration computation out of bounds"))?;
+            .ok_or_else(|| invalid("delai_confirmation", "calcul de durée hors limites"))?;
         if duration >= self.confirmation_timeout {
             return Err(invalid(
                 "delai_confirmation",
-                "must strictly exceed the observation, application and recovery window",
+                "doit dépasser strictement la fenêtre d'observation, d'application et de reprise",
             ));
         }
         Ok(())
@@ -510,7 +506,7 @@ impl WaveDeployment {
     ///
     /// ```no_run
     /// use nos_txn::waves::{WaveDeployment, WavesStrategy};
-    /// # fn example(devs: Vec<nos_store::engine::DeviceId>) -> Result<(), nos_txn::errors::WavesError> {
+    /// # fn exemple(devs: Vec<nos_store::engine::DeviceId>) -> Result<(), nos_txn::errors::WavesError> {
     /// let plan = WaveDeployment::build(WavesStrategy::Canary, devs)?;
     /// assert_eq!(plan.waves[0].devices.len(), 1);
     /// # Ok(()) }
@@ -521,7 +517,7 @@ impl WaveDeployment {
             reason: reason.to_owned(),
         };
         if devices.len() > DEVICES_MAX {
-            return Err(error("equipements", "more than 10,000 devices"));
+            return Err(error("equipements", "plus de 10 000 équipements"));
         }
         let mut targets = devices;
         targets.sort();
@@ -547,20 +543,20 @@ impl WaveDeployment {
             }
             WavesStrategy::FixedSize(size) => {
                 if *size == 0 {
-                    return Err(error("taille", "must be greater than zero"));
+                    return Err(error("taille", "doit être supérieure à zéro"));
                 }
                 targets.chunks(*size).map(<[DeviceId]>::to_vec).collect()
             }
-            WavesStrategy::Percentage(percentage) => {
-                if !(1..=100).contains(percentage) {
-                    return Err(error("pourcentage", "must be between 1 and 100"));
+            WavesStrategy::Percentage(pourcentage) => {
+                if !(1..=100).contains(pourcentage) {
+                    return Err(error("pourcentage", "doit être entre 1 et 100"));
                 }
                 if targets.is_empty() {
                     Vec::new()
                 } else {
                     let n = targets.len();
-                    let size = n / 100 * usize::from(*percentage)
-                        + usize::from(!(n % 100 * usize::from(*percentage)).is_multiple_of(100));
+                    let size = n / 100 * usize::from(*pourcentage)
+                        + usize::from(!(n % 100 * usize::from(*pourcentage)).is_multiple_of(100));
                     let size = size.max(1);
                     targets.chunks(size).map(<[DeviceId]>::to_vec).collect()
                 }
@@ -570,26 +566,29 @@ impl WaveDeployment {
                 let mut groups = Vec::with_capacity(list.len());
                 for group in list {
                     if group.is_empty() {
-                        return Err(error("groupes", "a group is empty"));
+                        return Err(error("groupes", "un groupe est vide"));
                     }
                     for id in group {
                         if !set.contains(id) {
                             return Err(WavesError::UnknownTarget { device: id.clone() });
                         }
                         if !seen_items.insert(id.clone()) {
-                            return Err(error("groupes", "an equipment is repeated"));
+                            return Err(error("groupes", "un équipement est répété"));
                         }
                     }
                     groups.push(group.clone());
                 }
                 if seen_items != set {
-                    return Err(error("groupes", "the groups do not cover the whole target"));
+                    return Err(error(
+                        "groupes",
+                        "les groupes ne couvrent pas toute la cible",
+                    ));
                 }
                 groups
             }
         };
         if groups.len() > WAVES_MAX {
-            return Err(error("vagues", "more than 1,000 waves"));
+            return Err(error("vagues", "plus de 1 000 vagues"));
         }
         let waves = groups
             .into_iter()
@@ -614,7 +613,7 @@ impl WaveDeployment {
     /// `Rules`, `Cancelled`, `Audit`, `InvalidStrategy`.
     ///
     /// ```no_run
-    /// # async fn example<C: nos_connect::netconf_client::Connector>(d: &nos_txn::waves::WaveDeployment, ctx: &nos_txn::transaction::TransactionContext<'_, C>, p: &nos_txn::waves::WavePlan, s: &dyn nos_txn::waves::HealthControl) -> Result<(), nos_txn::errors::WavesError> {
+    /// # async fn exemple<C: nos_connect::netconf_client::Connector>(d: &nos_txn::waves::WaveDeployment, ctx: &nos_txn::transaction::TransactionContext<'_, C>, p: &nos_txn::waves::WavePlan, s: &dyn nos_txn::waves::HealthControl) -> Result<(), nos_txn::errors::WavesError> {
     /// let report = d.execute(ctx, p, s).await?;
     /// println!("{:?}", report.state);
     /// # Ok(()) }
@@ -627,7 +626,7 @@ impl WaveDeployment {
     ) -> Result<WavesReport, WavesError> {
         Err(WavesError::InvalidStrategy {
             field: "executer".to_owned(),
-            reason: "wave execution unavailable in this integration context".to_owned(),
+            reason: "exécution de vagues indisponible dans ce contexte d'intégration".to_owned(),
         })
     }
 
@@ -648,7 +647,7 @@ impl WaveDeployment {
     ) -> Result<WavesResumption, WavesError> {
         Err(WavesError::InvalidStrategy {
             field: "reprise".to_owned(),
-            reason: "resume persisted after shutdown unavailable in this integration context"
+            reason: "reprise persistée après arrêt indisponible dans ce contexte d'intégration"
                 .to_owned(),
         })
     }
@@ -665,7 +664,7 @@ mod tests {
             .map(|i| match DeviceId::new(&format!("unite-{i:04}")) {
                 Ok(id) => id,
                 Err(_) => DeviceId::new("id-invalide-de-test")
-                    .unwrap_or_else(|_| unreachable!("valid constant identifier")),
+                    .unwrap_or_else(|_| unreachable!("identifiant constant valide")),
             })
             .collect()
     }
@@ -704,7 +703,7 @@ mod tests {
         if let Ok(plan) = outcome {
             assert_eq!(plan.waves.len(), DEVICES_MAX / 50);
             eprintln!(
-                "partitioning measure {} devices: {:?}",
+                "mesure partitionnement {} équipements: {:?}",
                 DEVICES_MAX, duration
             );
         }
@@ -741,7 +740,7 @@ mod tests {
 
     // exigence: BRIEF-PRUD-1
     #[test]
-    fn rejects_incomplete_or_ambiguous_strategies() {
+    fn refuse_strategies_incompletes_ou_ambiguës() {
         let ids = ids(2);
         assert!(matches!(
             WaveDeployment::build(WavesStrategy::FixedSize(0), ids.clone()),
@@ -936,7 +935,7 @@ mod tests {
                 driver: WaveDriver::new(),
             };
             let rendered = format!("{deployment:?}");
-            assert!(rendered.contains("equipment: 0"));
+            assert!(rendered.contains("equipements: 0"));
             assert!(!rendered.contains("operateur-test"));
         }
     }

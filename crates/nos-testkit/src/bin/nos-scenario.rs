@@ -65,7 +65,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
         let mut value = |name: &str| {
             iter.next()
                 .cloned()
-                .ok_or_else(|| format!("{name} expects a value"))
+                .ok_or_else(|| format!("{name} attend une valeur"))
         };
         match option.as_str() {
             "--verify" => a.verify = true,
@@ -79,7 +79,7 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
                     other => return Err(format!("unknown filter: {other} (bench or standalone)")),
                 });
             }
-            other if other.starts_with("--") => return Err(format!("unknown option: {other}")),
+            other if other.starts_with("--") => return Err(format!("option inconnue : {other}")),
             path => a.paths.push(PathBuf::from(path)),
         }
     }
@@ -245,7 +245,7 @@ async fn main() -> ExitCode {
     if let (Some(file), false) = (&arguments.report, arguments.verify)
         && let Err(e) = std::fs::write(file, reports_in_yaml(&reports))
     {
-        eprintln!("cannot write {}: {e}", file.display());
+        eprintln!("écriture de {} impossible : {e}", file.display());
         code = code.max(3);
     }
     ExitCode::from(u8::try_from(code).unwrap_or(3))

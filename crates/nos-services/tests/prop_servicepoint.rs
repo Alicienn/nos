@@ -321,7 +321,7 @@ fn compute(
         .await
         {
             Ok(outcome) => outcome,
-            Err(e) => panic!("the computation task failed: {e}"),
+            Err(e) => panic!("la tâche de calcul a échoué : {e}"),
         }
     })
 }
@@ -330,7 +330,7 @@ fn compute(
 fn config_of<'a>(state: &'a State, device: &str) -> &'a DataTree {
     match state.configs.get(device) {
         Some(c) => c,
-        None => panic!("device {device} missing from the setup"),
+        None => panic!("équipement {device} absent du montage"),
     }
 }
 
@@ -376,7 +376,7 @@ proptest! {
         prop_assert_eq!(announcement.targets(), real.targets());
         let real_text = ok(
             make_preview(&real, None, PreviewFormat::Diff, &PreviewOptions::default()),
-            "real text",
+            "texte réel",
         );
         prop_assert_eq!(text, real_text);
         // and that is exactly what the callback wrote (the last write wins)
@@ -409,7 +409,7 @@ proptest! {
     fn p03_create_is_idempotent(writes in writes()) {
         let m = world(&writes);
         let prior = initial_state();
-        let first = ok(compute(&m, &prior, vec![create()]), "first create");
+        let first = ok(compute(&m, &prior, vec![create()]), "premier create");
         let created = next(&prior, true, &first);
         // same parameters, second run of create: nothing to send
         let second = ok(compute(&m, &created, vec![modify()]), "second create");

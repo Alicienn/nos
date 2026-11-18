@@ -40,7 +40,7 @@
 //! ```no_run
 //! use nos_north::restconf::data::{process, RestconfRequest};
 //!
-//! # async fn example(context: &nos_north::tls::ListenersContext, request: &RestconfRequest) {
+//! # async fn exemple(context: &nos_north::tls::ListenersContext, request: &RestconfRequest) {
 //! let response = process(context, request).await;
 //! println!("{}", response.status);
 //! # }
@@ -156,7 +156,7 @@ impl RestconfRequest {
     /// ```
     /// use nos_north::restconf::data::RestconfRequest;
     ///
-    /// # fn example(r: &RestconfRequest) {
+    /// # fn exemple(r: &RestconfRequest) {
     /// let _ = r.in_header("Content-Type");
     /// # }
     /// ```
@@ -267,7 +267,7 @@ pub struct ExtractionUri {
 /// ```no_run
 /// use nos_north::restconf::data::extract_device;
 ///
-/// # fn example() -> Result<(), nos_north::errors::NorthError> {
+/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
 /// let e = extract_device("/restconf/data/ncs:devices/device=r1/config/interface=eth0")?;
 /// assert!(e.device.is_some());
 /// # Ok(()) }
@@ -284,7 +284,10 @@ pub fn extract_device(uri: &str) -> Result<ExtractionUri, NorthError> {
             {
                 let id_text = decode_percent(parts[i + 1].strip_prefix("device=").unwrap_or(""))?;
                 let id = DeviceId::new(&id_text).map_err(|_| {
-                    protocol(ErrorLabel::InvalidValue, "invalid equipment identifier")
+                    protocole(
+                        ErrorLabel::InvalidValue,
+                        "identifiant d'équipement invalide",
+                    )
                 })?;
                 let remains = parts.get(i + 3..).unwrap_or_default().join("/");
                 return Ok(ExtractionUri {
@@ -312,7 +315,7 @@ pub fn extract_device(uri: &str) -> Result<ExtractionUri, NorthError> {
 /// ```no_run
 /// use nos_north::restconf::data::parse_uri;
 ///
-/// # fn example(server: &nos_yang::context::YangContext, device: &nos_yang::context::YangContext) -> Result<(), nos_north::errors::NorthError> {
+/// # fn exemple(server: &nos_yang::context::YangContext, device: &nos_yang::context::YangContext) -> Result<(), nos_north::errors::NorthError> {
 /// let r = parse_uri("/restconf/data/ncs:devices/device=r1/config", server, Some(device))?;
 /// println!("{r:?}");
 /// # Ok(()) }
@@ -337,18 +340,18 @@ pub fn parse_uri(
         return Ok(RestconfResource::Operations);
     }
     if !entry_path.starts_with("/restconf/data/") {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::InvalidValue,
-            "URI outside /restconf/data",
+            "URI hors de /restconf/data",
         ));
     }
     let extraction = extract_device(entry_path)?;
     let (schema, target, suffix) = match &extraction.device {
         Some((id, remains)) => {
             let Some(schema) = schema_device else {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorLabel::InvalidValue,
-                    "device schema not loaded",
+                    "schéma d'équipement non chargé",
                 ));
             };
             (schema, Some(id.clone()), remains.clone())
@@ -387,14 +390,14 @@ pub fn parse_uri(
 /// ```no_run
 /// use nos_north::restconf::data::{process, RestconfRequest};
 ///
-/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = process(c, r).await;
 /// # }
 /// ```
 pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> RestconfResponse {
     if request.uri.len() > context.limits.max_uri_length {
         let mut r = error_response(
-            &protocol(ErrorLabel::TooBig, "RESTCONF URI too long"),
+            &protocole(ErrorLabel::TooBig, "URI RESTCONF trop longue"),
             SituationHttp::General,
             format_accept(request),
         );
@@ -410,9 +413,9 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
         && !entry_path.starts_with("/restconf/operations/")
     {
         return error_response(
-            &protocol(
+            &protocole(
                 ErrorLabel::InvalidValue,
-                "URI outside the RESTCONF data space",
+                "URI hors de l'espace de données RESTCONF",
             ),
             SituationHttp::AbsentTargetResource,
             format_accept(request),
@@ -489,7 +492,7 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
 /// ```no_run
 /// use nos_north::restconf::data::{read, RestconfRequest};
 ///
-/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = read(c, r).await;
 /// # }
 /// ```
@@ -505,7 +508,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
     let extraction = match extract_device(&request.uri) {
         Ok(x) => x,
         Err(e) => {
-            let situation = if matches!(&e, NorthError::Protocol { message, .. } if message.contains("outside /restconf/data"))
+            let situation = if matches!(&e, NorthError::Protocol { message, .. } if message.contains("hors de /restconf/data"))
             {
                 SituationHttp::AbsentTargetResource
             } else {
@@ -536,9 +539,9 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
         Ok(RestconfResource::Data(c)) => c,
         Ok(_) => {
             let mut rep = error_response(
-                &protocol(
+                &protocole(
                     ErrorLabel::OperationNotSupported,
-                    "GET not supported on this resource",
+                    "GET non pris en charge sur cette ressource",
                 ),
                 SituationHttp::MethodDenied,
                 format_accept(request),
@@ -550,7 +553,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
             return rep;
         }
         Err(e) => {
-            let situation = if matches!(&e, NorthError::Protocol { message, .. } if message.contains("outside /restconf/data"))
+            let situation = if matches!(&e, NorthError::Protocol { message, .. } if message.contains("hors de /restconf/data"))
             {
                 SituationHttp::AbsentTargetResource
             } else {
@@ -697,7 +700,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
             return error_response(&e, SituationHttp::General, format_accept(request));
         }
         Err(e) => {
-            tracing::warn!(error = %e, "unreadable history: read served without ETag or Last-Modified");
+            tracing::warn!(error = %e, "historique illisible : lecture servie sans ETag ni Last-Modified");
             (String::new(), String::new())
         }
     };
@@ -719,7 +722,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
             Ok(diff) => diff,
             Err(_) => {
                 return error_response(
-                    &protocol(ErrorLabel::OperationFailed, "internal server error"),
+                    &protocole(ErrorLabel::OperationFailed, "erreur interne du serveur"),
                     SituationHttp::General,
                     format_accept(request),
                 );
@@ -728,7 +731,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
         let edition = diff.in_revision(nos_data::merge::Deletion::Delete);
         if apply_edition(&mut tree, &edition, DefaultOperation::Merge).is_err() {
             return error_response(
-                &protocol(ErrorLabel::OperationFailed, "internal server error"),
+                &protocole(ErrorLabel::OperationFailed, "erreur interne du serveur"),
                 SituationHttp::General,
                 format_accept(request),
             );
@@ -775,10 +778,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
     if let Some(selectors) = parameters.fields.as_deref() {
         if !selectors_valid(schema_read, resource.path(), selectors) {
             return error_response(
-                &protocol(
-                    ErrorLabel::InvalidValue,
-                    "fields designates an unknown node",
-                ),
+                &protocole(ErrorLabel::InvalidValue, "fields désigne un nœud inconnu"),
                 SituationHttp::General,
                 format_accept(request),
             );
@@ -787,10 +787,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
     } else if let Some(selectors) = parameters.exclude.as_deref() {
         if !selectors_valid(schema_read, resource.path(), selectors) {
             return error_response(
-                &protocol(
-                    ErrorLabel::InvalidValue,
-                    "exclude designates an unknown node",
-                ),
+                &protocole(ErrorLabel::InvalidValue, "exclude désigne un nœud inconnu"),
                 SituationHttp::General,
                 format_accept(request),
             );
@@ -818,7 +815,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
         && media_quality(accept, format) == 0.0
     {
         return error_response(
-            &protocol(ErrorLabel::InvalidValue, "no acceptable representation"),
+            &protocole(ErrorLabel::InvalidValue, "aucune représentation acceptable"),
             SituationHttp::RepresentationNotServed,
             format,
         );
@@ -963,9 +960,9 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
                 let count = instance_count(&tree, path);
                 if count.is_some_and(|n| n > 1) {
                     return error_response(
-                        &protocol(
+                        &protocole(
                             ErrorLabel::MalformedMessage,
-                            "XML cannot represent multiple instances in one response",
+                            "XML ne peut représenter plusieurs instances dans une réponse",
                         ),
                         SituationHttp::General,
                         format,
@@ -985,7 +982,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
             rep.in_headers.retain(|(_, value)| !value.is_empty());
             if rep.body.len() > context.limits.max_response_size {
                 return error_response(
-                    &protocol(ErrorLabel::TooBig, "RESTCONF response too large"),
+                    &protocole(ErrorLabel::TooBig, "réponse RESTCONF trop volumineuse"),
                     SituationHttp::ResponseTooBig,
                     format,
                 );
@@ -1316,9 +1313,9 @@ fn position_insertion(
             if point.steps().len() != parent.steps().len() + 1
                 || point.steps()[..parent.steps().len()] != *parent.steps()
             {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorLabel::InvalidValue,
-                    "point must designate a sibling of the created entry",
+                    "point doit désigner un frère de l'entrée créée",
                 ));
             }
             let mut predicate = point
@@ -1326,7 +1323,7 @@ fn position_insertion(
                 .last()
                 .map(|step| step.predicate.clone())
                 .filter(|predicate| !matches!(predicate, Predicate::NoneValue))
-                .ok_or_else(|| protocol(ErrorLabel::InvalidValue, "point without key"))?;
+                .ok_or_else(|| protocole(ErrorLabel::InvalidValue, "point sans clé"))?;
             let mut point_steps = point.steps().to_vec();
             if let Some(value) = match &predicate {
                 Predicate::DataValue(value) => Some(value.clone()),
@@ -1350,7 +1347,7 @@ fn position_insertion(
             }
             let point_effective = DataPath::from_steps(point_steps);
             if prior.obtain(&point_effective).is_none() {
-                return Err(protocol(ErrorLabel::InvalidValue, "point absent"));
+                return Err(protocole(ErrorLabel::InvalidValue, "point absent"));
             }
             if matches!(insertion, PositionInsertion::Before(_)) {
                 nos_data::tree::Position::Before(predicate)
@@ -1364,9 +1361,9 @@ fn position_insertion(
             .node(&schema_path_without_predicates(target))
             .is_ok_and(|n| n.ordered_by_user())
         {
-            return Err(protocol(
+            return Err(protocole(
                 ErrorLabel::InvalidValue,
-                "insert requires an ordered-by user list",
+                "insert exige une liste ordered-by user",
             ));
         }
         after
@@ -1383,18 +1380,18 @@ fn position_insertion(
             && matches!(change.kind, nos_data::diff::ChangeKind::Created { .. })
     });
     let Some(change) = insertion_change else {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::InvalidValue,
-            "entry to insert not found",
+            "entrée à insérer introuvable",
         ));
     };
     if !schema
         .node(&schema_path_without_predicates(&change.path))
         .is_ok_and(|n| n.ordered_by_user())
     {
-        return Err(protocol(
+        return Err(protocole(
             ErrorLabel::InvalidValue,
-            "insert requires an ordered-by user list",
+            "insert exige une liste ordered-by user",
         ));
     }
     if let nos_data::diff::ChangeKind::Created {
@@ -1417,7 +1414,7 @@ fn position_insertion(
 /// ```no_run
 /// use nos_north::restconf::data::{create, RestconfRequest};
 ///
-/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = create(c, r).await;
 /// # }
 /// ```
@@ -1451,7 +1448,7 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
     }
     if request.body.is_empty() {
         return error_response(
-            &protocol(ErrorLabel::MalformedMessage, "POST requires a body"),
+            &protocole(ErrorLabel::MalformedMessage, "POST exige un corps"),
             SituationHttp::General,
             format_accept(request),
         );
@@ -1462,9 +1459,9 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
     };
     if format == BodyFormat::Json && json_post_multiple(&request.body) {
         return error_response(
-            &protocol(
+            &protocole(
                 ErrorLabel::MalformedMessage,
-                "POST must contain a single instance",
+                "POST doit contenir une seule instance",
             ),
             SituationHttp::General,
             format,
@@ -1516,7 +1513,7 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
         .is_some_and(|entry_path| running.obtain(entry_path).is_some())
     {
         return error_response(
-            &protocol(ErrorLabel::DataExists, "the instance already exists"),
+            &protocole(ErrorLabel::DataExists, "l'instance existe déjà"),
             SituationHttp::General,
             format,
         );
@@ -1550,7 +1547,7 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
 /// ```no_run
 /// use nos_north::restconf::data::{replace, RestconfRequest};
 ///
-/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = replace(c, r).await;
 /// # }
 /// ```
@@ -1563,7 +1560,7 @@ pub async fn replace(context: &ListenersContext, request: &RestconfRequest) -> R
 /// ```no_run
 /// use nos_north::restconf::data::{modify, RestconfRequest};
 ///
-/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = modify(c, r).await;
 /// # }
 /// ```
@@ -1576,7 +1573,7 @@ pub async fn modify(context: &ListenersContext, request: &RestconfRequest) -> Re
 /// ```no_run
 /// use nos_north::restconf::data::{delete, RestconfRequest};
 ///
-/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = delete(c, r).await;
 /// # }
 /// ```
@@ -1590,9 +1587,9 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
     };
     if path.is_root() {
         return error_response(
-            &protocol(
+            &protocole(
                 ErrorLabel::InvalidValue,
-                "DELETE of the whole datastore is forbidden",
+                "DELETE du datastore entier interdit",
             ),
             SituationHttp::General,
             format_accept(request),
@@ -1618,9 +1615,9 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
             })
     {
         return error_response(
-            &protocol(
+            &protocole(
                 ErrorLabel::InvalidValue,
-                "DELETE must target a single list instance",
+                "DELETE doit viser une instance unique de liste",
             ),
             SituationHttp::General,
             format_accept(request),
@@ -1698,11 +1695,11 @@ pub fn error_response(
                 Vec::new(),
             ),
             _ => {
-                tracing::warn!(error = %e, "RESTCONF data error");
+                tracing::warn!(error = %e, "erreur de données RESTCONF");
                 (
                     ErrorLabel::OperationFailed,
                     ErrorType::Application,
-                    "internal server error".to_owned(),
+                    "erreur interne du serveur".to_owned(),
                     None,
                     None,
                     Vec::new(),
@@ -1712,7 +1709,7 @@ pub fn error_response(
         NorthError::Limit { limit, maximum } => (
             ErrorLabel::TooBig,
             ErrorType::Transport,
-            format!("limit {limit} exceeded (maximum {maximum})"),
+            format!("limite {limit} dépassée (maximum {maximum})"),
             None,
             None,
             Vec::new(),
@@ -1720,7 +1717,7 @@ pub fn error_response(
         NorthError::Authentication { .. } => (
             ErrorLabel::AccessDenied,
             ErrorType::Application,
-            "authentication refused".to_owned(),
+            "authentification refusée".to_owned(),
             None,
             None,
             Vec::new(),
@@ -1729,7 +1726,7 @@ pub fn error_response(
             nos_txn::errors::TxnError::DeviceNotSynchronized { .. } => (
                 ErrorLabel::OperationFailed,
                 ErrorType::Application,
-                "device never synchronized".to_owned(),
+                "équipement jamais synchronisé".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1737,7 +1734,7 @@ pub fn error_response(
             nos_txn::errors::TxnError::LockNotObtained { .. } => (
                 ErrorLabel::LockDenied,
                 ErrorType::Application,
-                "configuration lock unavailable".to_owned(),
+                "verrou de configuration indisponible".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1746,7 +1743,7 @@ pub fn error_response(
             | nos_txn::errors::TxnError::ConfirmationExpired { .. } => (
                 ErrorLabel::InUse,
                 ErrorType::Application,
-                "transaction in conflict".to_owned(),
+                "transaction en conflit".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1754,7 +1751,7 @@ pub fn error_response(
             nos_txn::errors::TxnError::UnknownDevice { .. } => (
                 ErrorLabel::InvalidValue,
                 ErrorType::Application,
-                "unknown device".to_owned(),
+                "équipement inconnu".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1769,11 +1766,11 @@ pub fn error_response(
             ),
             _ => (
                 {
-                    tracing::warn!(error = %e, "RESTCONF transaction error");
+                    tracing::warn!(error = %e, "erreur de transaction RESTCONF");
                     ErrorLabel::OperationFailed
                 },
                 ErrorType::Application,
-                "internal server error".to_owned(),
+                "erreur interne du serveur".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1782,7 +1779,7 @@ pub fn error_response(
         _ => (
             ErrorLabel::OperationFailed,
             ErrorType::Application,
-            "internal server error".to_owned(),
+            "erreur interne du serveur".to_owned(),
             None,
             None,
             Vec::new(),
@@ -1875,7 +1872,7 @@ pub fn error_response(
     rep
 }
 
-fn protocol(label: ErrorLabel, message: &str) -> NorthError {
+fn protocole(label: ErrorLabel, message: &str) -> NorthError {
     NorthError::Protocol {
         error_type: ErrorType::Application,
         label,
@@ -1891,10 +1888,10 @@ fn data_error(e: nos_data::errors::DataError, uri: bool) -> NorthError {
     let message = match &e {
         nos_data::errors::DataError::Validation(_) => e.to_string(),
         nos_data::errors::DataError::IncompatibleKind { reason, .. } => reason.clone(),
-        _ => "invalid RESTCONF data".to_owned(),
+        _ => "données RESTCONF invalides".to_owned(),
     };
     let message = if uri && matches!(tag, ErrorLabel::UnknownElement | ErrorLabel::InvalidValue) {
-        format!("resource absent: {message}")
+        format!("ressource absente : {message}")
     } else {
         message
     };
@@ -1927,7 +1924,7 @@ fn absent_target_error(error: NorthError) -> NorthError {
         _ => false,
     };
     if unknown {
-        protocol(ErrorLabel::InvalidValue, &error.to_string())
+        protocole(ErrorLabel::InvalidValue, &error.to_string())
     } else {
         error
     }
@@ -1951,21 +1948,26 @@ fn decode_percent(s: &str) -> Result<String, NorthError> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             if i + 2 >= bytes.len() {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorLabel::InvalidValue,
-                    "incomplete %xx escape in URI",
+                    "échappement %xx incomplet dans l'URI",
                 ));
             }
             if !bytes[i + 1].is_ascii_hexdigit() || !bytes[i + 2].is_ascii_hexdigit() {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorLabel::InvalidValue,
-                    "invalid %xx escape in URI",
+                    "échappement %xx invalide dans l'URI",
                 ));
             }
             let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
                 .ok()
                 .and_then(|v| u8::from_str_radix(v, 16).ok())
-                .ok_or_else(|| protocol(ErrorLabel::InvalidValue, "invalid %xx escape in URI"))?;
+                .ok_or_else(|| {
+                    protocole(
+                        ErrorLabel::InvalidValue,
+                        "échappement %xx invalide dans l'URI",
+                    )
+                })?;
             out.push(hex);
             i += 3;
         } else {
@@ -1973,8 +1975,12 @@ fn decode_percent(s: &str) -> Result<String, NorthError> {
             i += 1;
         }
     }
-    String::from_utf8(out)
-        .map_err(|_| protocol(ErrorLabel::InvalidValue, "the RESTCONF URI is not UTF-8"))
+    String::from_utf8(out).map_err(|_| {
+        protocole(
+            ErrorLabel::InvalidValue,
+            "l'URI RESTCONF n'est pas en UTF-8",
+        )
+    })
 }
 
 fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> {
@@ -1992,9 +1998,9 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
                     nos_yang::schema::NodeKind::List | nos_yang::schema::NodeKind::LeavesList
                 )
             }) {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorLabel::InvalidValue,
-                    "a list in the middle of the path requires a URI key",
+                    "une liste au milieu du chemin exige une clé URI",
                 ));
             }
         }
@@ -2020,7 +2026,7 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
         ));
         let node = schema
             .node(&base.to_string())
-            .map_err(|e| protocol(ErrorLabel::UnknownElement, &e.to_string()))?;
+            .map_err(|e| protocole(ErrorLabel::UnknownElement, &e.to_string()))?;
         let predicate = if let Some(raw) = raw {
             let values = raw
                 .split(',')
@@ -2030,9 +2036,9 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
                 nos_yang::schema::NodeKind::List => {
                     let keys = node.keys();
                     if keys.len() != values.len() {
-                        return Err(protocol(
+                        return Err(protocole(
                             ErrorLabel::InvalidValue,
-                            "incorrect number of URI keys",
+                            "nombre de clés URI incorrect",
                         ));
                     }
                     let mut canonical_forms = Vec::with_capacity(keys.len());
@@ -2040,7 +2046,7 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
                         let key_path = base.join(Step::simple(Some(node.module()), key.name()));
                         let key_schema = schema
                             .node(&key_path.to_string())
-                            .map_err(|e| protocol(ErrorLabel::InvalidValue, &e.to_string()))?;
+                            .map_err(|e| protocole(ErrorLabel::InvalidValue, &e.to_string()))?;
                         let value = nos_data::value::DataValue::from_lexical(key_schema, &value)
                             .map_err(|e| data_error(e, false))?
                             .canonical_form();
@@ -2055,15 +2061,15 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
                     Predicate::DataValue(value)
                 }
                 nos_yang::schema::NodeKind::LeavesList => {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::InvalidValue,
-                        "invalid leaf-list value",
+                        "valeur de leaf-list invalide",
                     ));
                 }
                 _ => {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorLabel::InvalidValue,
-                        "URI key on a non-list node",
+                        "clé URI sur un nœud non-list",
                     ));
                 }
             }
@@ -2121,9 +2127,9 @@ fn query_defaults(uri: &str) -> DefaultMode {
 
 fn absent(req: &RestconfRequest) -> RestconfResponse {
     error_response(
-        &protocol(
+        &protocole(
             ErrorLabel::InvalidValue,
-            "the requested resource does not exist",
+            "la ressource demandée n'existe pas",
         ),
         SituationHttp::AbsentTargetResource,
         format_accept(req),
@@ -2183,9 +2189,9 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
     }
     if req.body.is_empty() {
         return error_response(
-            &protocol(
+            &protocole(
                 ErrorLabel::MissingElement,
-                "a body is required for this method",
+                "un corps est obligatoire pour cette méthode",
             ),
             SituationHttp::General,
             format_accept(req),
@@ -2227,9 +2233,9 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
             .is_ok_and(|n| n.ordered_by_user())
     {
         return error_response(
-            &protocol(
+            &protocole(
                 ErrorLabel::InvalidValue,
-                "insert requires an ordered-by user list",
+                "insert exige une liste ordered-by user",
             ),
             SituationHttp::General,
             format,
@@ -2440,9 +2446,9 @@ async fn target_and_schema(
 fn format_entry(req: &RestconfRequest) -> Result<BodyFormat, RestconfResponse> {
     match req.in_header("Content-Type") {
         None => Err(error_response(
-            &protocol(
+            &protocole(
                 ErrorLabel::MalformedMessage,
-                "Missing Content-Type with a body",
+                "Content-Type absent avec un corps",
             ),
             SituationHttp::General,
             format_accept(req),
@@ -2450,7 +2456,10 @@ fn format_entry(req: &RestconfRequest) -> Result<BodyFormat, RestconfResponse> {
         Some(v) if v.starts_with("application/yang-data+json") => Ok(BodyFormat::Json),
         Some(v) if v.starts_with("application/yang-data+xml") => Ok(BodyFormat::Xml),
         Some(_) => Err(error_response(
-            &protocol(ErrorLabel::InvalidValue, "unsupported content type"),
+            &protocole(
+                ErrorLabel::InvalidValue,
+                "type de contenu non pris en charge",
+            ),
             SituationHttp::UnsupportedMediaType,
             format_accept(req),
         )),
@@ -2507,7 +2516,7 @@ fn decode_message_body(
                     {
                         Err(nos_data::errors::DataError::IncompatibleKind {
                             path: entry_path.clone(),
-                            reason: "the XML body must be limited to the URI resource".into(),
+                            reason: "le corps XML doit se limiter à la ressource URI".into(),
                         })
                     } else {
                         Ok(tree)
@@ -2538,7 +2547,7 @@ fn decode_message_body(
                     } else {
                         Err(nos_data::errors::DataError::IncompatibleKind {
                             path: parent_path,
-                            reason: "a single direct child is expected in the XML body".into(),
+                            reason: "un seul enfant direct est attendu dans le corps XML".into(),
                         })
                     }
                 }
@@ -3187,7 +3196,10 @@ async fn verify_preconditions(
     if !invalid {
         return None;
     }
-    let mut error = protocol(ErrorLabel::OperationFailed, "HTTP precondition not met");
+    let mut error = protocole(
+        ErrorLabel::OperationFailed,
+        "précondition HTTP non satisfaite",
+    );
     if let NorthError::Protocol { path: p, .. } = &mut error {
         *p = Some(path.to_string());
     }
@@ -3288,9 +3300,9 @@ async fn execute_write(
     match ctx.core.confirmation_state().await {
         Ok(Some(_)) => {
             return error_response(
-                &protocol(
+                &protocole(
                     ErrorLabel::InUse,
-                    "RESTCONF write rejected during a confirmed commit",
+                    "écriture RESTCONF refusée pendant un commit confirmé",
                 ),
                 SituationHttp::General,
                 format,
@@ -3317,9 +3329,9 @@ async fn execute_write(
     };
     if running_version != version_base {
         return error_response(
-            &protocol(
+            &protocole(
                 ErrorLabel::OperationFailed,
-                "the configuration changed during the request",
+                "la configuration a changé pendant la requête",
             ),
             SituationHttp::FalsePrecondition,
             format,
@@ -3357,7 +3369,7 @@ mod tests {
         authorize_fallback_server_root, date_http, date_seconds, decode_message_body,
         decode_percent, error_response, etag_condition_matches, extract_device, fingerprint_http,
         first_list_instance_path, json_post_multiple, location_post, location_post_tree,
-        must_include_state, process, protocol, root_target_read, selection_json_path, uri_to_path,
+        must_include_state, process, protocole, root_target_read, selection_json_path, uri_to_path,
         validate_uri_parameters,
     };
     use crate::errors::{ErrorLabel, SituationHttp};
@@ -3385,7 +3397,7 @@ mod tests {
 
     #[test]
     fn xml_error_escapes_message() {
-        let error = protocol(ErrorLabel::InvalidValue, "a < b & c");
+        let error = protocole(ErrorLabel::InvalidValue, "a < b & c");
         let response = error_response(&error, SituationHttp::General, BodyFormat::Xml);
         let body = String::from_utf8_lossy(&response.body);
         assert!(body.contains("a &lt; b &amp; c"));
@@ -3407,7 +3419,7 @@ mod tests {
     // exigence: RFC8040-4.3-MUST-2
     #[test]
     fn root_target_keeps_device() {
-        let id = DeviceId::new("r1").expect("valid test identifier");
+        let id = DeviceId::new("r1").expect("identifiant de test valide");
         let target = NorthboundTarget::Device {
             id: id.clone(),
             path: DataPath::root(),
@@ -3434,11 +3446,11 @@ mod tests {
         let mut tree = nos_data::tree::DataTree::new(schema);
         tree.builder()
             .insert("/ex-rest:top/item[id='1']/secret", Some("un"))
-            .expect("first valid list entry");
+            .expect("première entrée de liste valide");
         tree.builder()
             .insert("/ex-rest:top/item[id='2']/secret", Some("deux"))
-            .expect("valid second list entry");
-        let path = DataPath::parse("/ex-rest:top/item").expect("valid collection path");
+            .expect("seconde entrée de liste valide");
+        let path = DataPath::parse("/ex-rest:top/item").expect("chemin de collection valide");
         assert_eq!(
             first_list_instance_path(&tree, &path).map(|entry_path| entry_path.to_string()),
             Some("/ex-rest:top/item[id='1']".to_owned())
@@ -3470,12 +3482,12 @@ mod tests {
     #[test]
     fn authentication_error_is_generic() {
         let error = crate::errors::NorthError::Authentication {
-            reason: "wrong name or secret".to_owned(),
+            reason: "nom ou secret erroné".to_owned(),
         };
         let response = error_response(&error, SituationHttp::General, BodyFormat::Json);
         let body = String::from_utf8_lossy(&response.body);
-        assert!(body.contains("authentication refused"));
-        assert!(!body.contains("wrong name or secret"));
+        assert!(body.contains("authentification refusée"));
+        assert!(!body.contains("nom ou secret erroné"));
     }
 
     // The XML error format keeps path, app-tag and protocol info.
@@ -3486,7 +3498,7 @@ mod tests {
             error_type: crate::errors::ErrorType::Application,
             label: ErrorLabel::InvalidValue,
             path: Some("/ex:top/name".to_owned()),
-            message: "invalid value".to_owned(),
+            message: "valeur invalide".to_owned(),
             app_tag: Some("bad-name".to_owned()),
             info: vec![("hint".to_owned(), "corriger".to_owned())],
         };
@@ -3501,9 +3513,9 @@ mod tests {
     // exigence: RFC8040-4.3-MUST-4
     #[test]
     fn selection_json_does_not_take_homonym_member_other_parent() {
-        let entry_path = DataPath::parse("/ex:a/b/name").expect("valid path");
+        let entry_path = DataPath::parse("/ex:a/b/name").expect("chemin valide");
         let selected = selection_json_path(r#"{"ex:a":{"b":{"name":1},"name":2}}"#, &entry_path)
-            .expect("path found");
+            .expect("chemin trouvé");
         assert_eq!(selected, serde_json::json!({"name":1}));
     }
 
@@ -3528,11 +3540,11 @@ mod tests {
                    container top { list item { key "id"; leaf id { type uint16; } } } }"#,
                 nos_yang::context::FormatSource::Yang,
             )
-            .expect("valid module")
+            .expect("module valide")
             .compile()
-            .expect("valid schema");
+            .expect("schéma valide");
         let schema = std::sync::Arc::new(schema);
-        let parent = DataPath::parse("/ex-post:top").expect("valid parent");
+        let parent = DataPath::parse("/ex-post:top").expect("parent valide");
         let location = location_post(
             "/restconf/data/ex-post:top",
             &schema,
@@ -3549,7 +3561,7 @@ mod tests {
             &nos_data::codec_json::JsonDecodingContext::Child(parent.clone()),
             &nos_data::codec_json::JsonDecodingOptions::default(),
         )
-        .expect("valid POST tree");
+        .expect("arbre POST valide");
         let tree_location = location_post_tree("/restconf/data/ex-post:top", &parent, &decoded);
         assert_eq!(
             tree_location.as_deref(),
@@ -3568,9 +3580,9 @@ mod tests {
                        } }"#,
                     nos_yang::context::FormatSource::Yang,
                 )
-                .expect("valid module")
+                .expect("module valide")
                 .compile()
-                .expect("valid schema"),
+                .expect("schéma valide"),
         )
     }
 
@@ -3586,7 +3598,7 @@ mod tests {
 
     fn core_test_error() -> crate::errors::NorthError {
         crate::errors::NorthError::Usage {
-            message: "unexpected call in test core".into(),
+            message: "appel inattendu dans le cœur de test".into(),
         }
     }
 
@@ -3774,7 +3786,7 @@ mod tests {
                     error_type: crate::errors::ErrorType::Application,
                     label: ErrorLabel::AccessDenied,
                     path: None,
-                    message: "access denied".into(),
+                    message: "accès refusé".into(),
                     app_tag: None,
                     info: Vec::new(),
                 })
@@ -3867,15 +3879,16 @@ mod tests {
             &nos_data::codec_json::JsonDecodingContext::Data,
             &nos_data::codec_json::JsonDecodingOptions::default(),
         )
-        .expect("valid current tree");
+        .expect("arbre courant valide");
         let wanted = nos_data::codec_json::decoder_json(
             &schema,
             br#"{"ex-rest:top":{"added":"new"}}"#,
             &nos_data::codec_json::JsonDecodingContext::Data,
             &nos_data::codec_json::JsonDecodingOptions::default(),
         )
-        .expect("valid merge tree");
-        apply_body_write(&mut current, &wanted, &DataPath::root(), true).expect("valid root merge");
+        .expect("arbre de fusion valide");
+        apply_body_write(&mut current, &wanted, &DataPath::root(), true)
+            .expect("fusion racine valide");
         let json = nos_data::codec_json::encoder_json(
             &current,
             &nos_data::codec_json::JsonEncodingOptions::default(),
@@ -3889,7 +3902,7 @@ mod tests {
     #[test]
     fn xml_body_put_is_anchored_on_resource_uri() {
         let schema = schema_test();
-        let uri_path = DataPath::parse("/ex-rest:top/secret").expect("valid path");
+        let uri_path = DataPath::parse("/ex-rest:top/secret").expect("chemin valide");
         let mut request = crate::restconf::data::RestconfRequest {
             method: HttpMethod::Put,
             uri: "/restconf/data/ex-rest:top/secret".to_owned(),
@@ -3908,7 +3921,7 @@ mod tests {
             BodyFormat::Xml,
             nos_data::codec_json::JsonDecodingContext::Resource(uri_path.clone()),
         )
-        .expect("XML body matching the URI resource");
+        .expect("corps XML conforme à la ressource URI");
         assert!(decoded.obtain(&uri_path).is_some());
         request.body = br#"<other xmlns="urn:ex:rest">x</other>"#.to_vec();
         assert!(
@@ -3926,7 +3939,7 @@ mod tests {
     // exigence: RFC8040-4.3-MUST-9
     #[test]
     fn reading_device_cannot_use_server_target() {
-        let id = DeviceId::new("r1").expect("valid identifier");
+        let id = DeviceId::new("r1").expect("identifiant valide");
         let target = NorthboundTarget::Device {
             id,
             path: DataPath::root(),
@@ -3955,7 +3968,7 @@ mod tests {
     #[test]
     fn post_xml_contextualized_creates_location_and_unique_instance() {
         let schema = schema_test();
-        let parent = DataPath::parse("/ex-rest:top").expect("valid parent");
+        let parent = DataPath::parse("/ex-rest:top").expect("parent valide");
         let request = crate::restconf::data::RestconfRequest {
             method: HttpMethod::Post,
             uri: "/restconf/data/ex-rest:top".to_owned(),
@@ -3974,7 +3987,7 @@ mod tests {
             BodyFormat::Xml,
             nos_data::codec_json::JsonDecodingContext::Child(parent.clone()),
         )
-        .expect("valid XML child body");
+        .expect("corps enfant XML valide");
         assert_eq!(
             location_post_tree(&request.uri, &parent, &decoded).as_deref(),
             Some("/restconf/data/ex-rest:top/item=42")
@@ -3987,11 +4000,11 @@ mod tests {
     fn data_non_validation_errors_are_generic() {
         let error =
             crate::errors::NorthError::Data(Box::new(nos_data::errors::DataError::UnknownPath {
-                path: DataPath::parse("/ex-rest:secret").expect("valid path"),
+                path: DataPath::parse("/ex-rest:secret").expect("chemin valide"),
             }));
         let response = error_response(&error, SituationHttp::General, BodyFormat::Json);
         let body = String::from_utf8_lossy(&response.body);
-        assert!(body.contains("internal server error"));
+        assert!(body.contains("erreur interne du serveur"));
         assert!(!body.contains("ex-rest:secret"));
     }
 
@@ -4001,9 +4014,9 @@ mod tests {
     fn unknown_path_is_missing_resource() {
         let missing =
             crate::errors::NorthError::Data(Box::new(nos_data::errors::DataError::UnknownPath {
-                path: DataPath::parse("/ex-rest:secret").expect("valid path"),
+                path: DataPath::parse("/ex-rest:secret").expect("chemin valide"),
             }));
-        let other = protocol(ErrorLabel::InvalidValue, "other error");
+        let other = protocole(ErrorLabel::InvalidValue, "autre erreur");
         assert!(absent_path_error(&missing));
         assert!(!absent_path_error(&other));
     }
@@ -4040,9 +4053,9 @@ mod tests {
         };
         let response = error_response(&error, SituationHttp::General, BodyFormat::Xml);
         let body = String::from_utf8_lossy(&response.body);
-        let app = body.find("<error-app-tag>").expect("app tag present");
-        let entry_path = body.find("<error-path>").expect("path present");
-        let message = body.find("<error-message>").expect("message present");
+        let app = body.find("<error-app-tag>").expect("app tag présent");
+        let entry_path = body.find("<error-path>").expect("path présent");
+        let message = body.find("<error-message>").expect("message présent");
         assert!(app < entry_path && entry_path < message);
         assert!(!body.contains("error-severity"));
     }
@@ -4051,7 +4064,7 @@ mod tests {
     // exigence: RFC8040-3.4.1.2-MUST-2
     #[test]
     fn etag_varies_with_target_and_representation() {
-        let entry_path = DataPath::parse("/ex-rest:top").expect("valid path");
+        let entry_path = DataPath::parse("/ex-rest:top").expect("chemin valide");
         let identity = crate::tls::Identity::new_value(
             "tester",
             crate::tls::Method::Password,
@@ -4067,7 +4080,7 @@ mod tests {
         };
         let server = NorthboundTarget::Server(entry_path.clone());
         let device = NorthboundTarget::Device {
-            id: DeviceId::new("r1").expect("valid identifier"),
+            id: DeviceId::new("r1").expect("identifiant valide"),
             path: entry_path.clone(),
         };
         let base = fingerprint_http(
@@ -4108,7 +4121,7 @@ mod tests {
     #[test]
     fn uri_path_canonizes_keys_and_rejects_intermediate_list_without_key() {
         let schema = schema_test();
-        let entry_path = uri_to_path("ex-rest:top/item=0042", &schema).expect("Valid URI");
+        let entry_path = uri_to_path("ex-rest:top/item=0042", &schema).expect("URI valide");
         assert_eq!(
             entry_path.steps()[1].predicate,
             nos_data::path::Predicate::Keys(vec![("id".into(), "42".into())])
@@ -4190,7 +4203,7 @@ mod tests {
         assert_eq!(response.status, 400);
         assert!(
             String::from_utf8_lossy(&response.body)
-                .contains("the XML body must be limited to the URI resource")
+                .contains("le corps XML doit se limiter à la ressource URI")
         );
         assert_eq!(calls_plan.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(
@@ -4206,10 +4219,10 @@ mod tests {
         let schema = schema_test();
         let mut tree = nos_data::tree::DataTree::new(schema.clone());
         tree.define_text(
-            &DataPath::parse("/ex-rest:top/item[id='42']/id").expect("valid key path"),
+            &DataPath::parse("/ex-rest:top/item[id='42']/id").expect("chemin de clé valide"),
             "42",
         )
-        .expect("valid parent instance");
+        .expect("instance parentale valide");
         let context = request_context(schema.clone(), schema, tree, None);
         let response = process(
             &context,
@@ -4228,7 +4241,7 @@ mod tests {
             String::from_utf8_lossy(&response.body)
         );
         assert!(
-            !String::from_utf8_lossy(&response.body).contains("a single direct child is expected")
+            !String::from_utf8_lossy(&response.body).contains("un seul enfant direct est attendu")
         );
     }
 
@@ -4294,7 +4307,7 @@ mod tests {
         assert_eq!(
             calls_plan.load(std::sync::atomic::Ordering::SeqCst),
             1,
-            "creation plan requested"
+            "plan de création demandé"
         );
     }
 
@@ -4339,7 +4352,7 @@ mod tests {
                 .in_headers
                 .iter()
                 .any(|(n, _)| n == "ETag" || n == "Last-Modified"),
-            "no ETag or Last-Modified without history: {:?}",
+            "aucun ETag ni Last-Modified sans historique : {:?}",
             without.in_headers
         );
         let mut with = test_request(HttpMethod::Get, "/restconf/data", None, b"");
@@ -4347,7 +4360,7 @@ mod tests {
         let response = process(&context, &with).await;
         assert_ne!(
             response.status, 200,
-            "precondition without history accepted"
+            "précondition sans historique acceptée"
         );
     }
 
@@ -4360,16 +4373,16 @@ mod tests {
         for (id, secret) in [("41", "frere"), ("42", "cible")] {
             tree.define_text(
                 &DataPath::parse(&format!("/ex-rest:top/item[id='{id}']/id"))
-                    .expect("valid key path"),
+                    .expect("chemin de clé valide"),
                 id,
             )
-            .expect("valid instance key");
+            .expect("clé d'instance valide");
             tree.define_text(
                 &DataPath::parse(&format!("/ex-rest:top/item[id='{id}']/secret"))
-                    .expect("valid leaf path"),
+                    .expect("chemin de feuille valide"),
                 secret,
             )
-            .expect("valid leaf");
+            .expect("feuille valide");
         }
         let context = request_context(schema.clone(), schema, tree, None);
         let response = process(
@@ -4399,10 +4412,10 @@ mod tests {
         let schema = schema_test();
         let mut tree = nos_data::tree::DataTree::new(schema.clone());
         tree.define_text(
-            &DataPath::parse("/ex-rest:top/keep").expect("valid path"),
+            &DataPath::parse("/ex-rest:top/keep").expect("chemin valide"),
             "v",
         )
-        .expect("valid leaf");
+        .expect("feuille valide");
         let context = request_context(schema.clone(), schema, tree, None);
 
         let get = process(
@@ -4416,7 +4429,7 @@ mod tests {
             .iter()
             .find(|(name, _)| name == "ETag")
             .map(|(_, value)| value.clone())
-            .expect("GET ETag present");
+            .expect("ETag GET présent");
         assert!(!etag.starts_with("W/"));
 
         let mut put = test_request(
@@ -4432,7 +4445,7 @@ mod tests {
         put.in_headers
             .iter_mut()
             .find(|(name, _)| name == "If-Match")
-            .expect("If-Match present")
+            .expect("If-Match présent")
             .1 = format!("W/{etag}");
         let weak_put = process(&context, &put).await;
         assert_eq!(weak_put.status, 412);
@@ -4469,17 +4482,17 @@ mod tests {
                          container config; } } }"#,
                     nos_yang::context::FormatSource::Yang,
                 )
-                .expect("valid mount module")
+                .expect("module de montage valide")
                 .compile()
-                .expect("valid mount schema"),
+                .expect("schéma de montage valide"),
         );
         let mut running = nos_data::tree::DataTree::new(schema.clone());
         running
             .define_text(
-                &DataPath::parse("/ex-rest:top/item[id='42']/id").expect("valid key path"),
+                &DataPath::parse("/ex-rest:top/item[id='42']/id").expect("chemin de clé valide"),
                 "42",
             )
-            .expect("valid existing instance");
+            .expect("instance existante valide");
         let context = request_context(server, schema, running, None);
         let response = process(
             &context,
@@ -4505,15 +4518,15 @@ mod tests {
         let schema = schema_test();
         let mut tree = nos_data::tree::DataTree::new(schema.clone());
         tree.define_text(
-            &DataPath::parse("/ex-rest:top/secret").expect("valid target path"),
+            &DataPath::parse("/ex-rest:top/secret").expect("chemin cible valide"),
             "secret",
         )
-        .expect("valid target leaf");
+        .expect("feuille cible valide");
         tree.define_text(
-            &DataPath::parse("/ex-rest:top/other").expect("valid sibling path"),
+            &DataPath::parse("/ex-rest:top/other").expect("chemin frère valide"),
             "frère",
         )
-        .expect("valid sibling leaf");
+        .expect("feuille sœur valide");
         let context = request_context(schema.clone(), schema, tree, None);
         let mut request = test_request(
             HttpMethod::Get,
@@ -4532,7 +4545,8 @@ mod tests {
     #[test]
     fn xml_body_sub_list_instance_rebuilds_parent_keys() {
         let schema = schema_test();
-        let uri_path = uri_to_path("ex-rest:top/item=42/secret", &schema).expect("valid URI path");
+        let uri_path =
+            uri_to_path("ex-rest:top/item=42/secret", &schema).expect("chemin URI valide");
         let request = test_request(
             HttpMethod::Put,
             "/restconf/data/ex-rest:top/item=42/secret",
@@ -4545,7 +4559,7 @@ mod tests {
             BodyFormat::Xml,
             nos_data::codec_json::JsonDecodingContext::Resource(uri_path.clone()),
         )
-        .expect("the XML body is contextualized with the parent key");
+        .expect("le corps XML est contextualisé avec la clé parent");
         assert!(decoded.obtain(&uri_path).is_some());
     }
 
@@ -4554,10 +4568,10 @@ mod tests {
         let schema = schema_test();
         let mut tree = nos_data::tree::DataTree::new(schema.clone());
         tree.define_text(
-            &DataPath::parse("/ex-rest:top/secret").expect("valid existing path"),
+            &DataPath::parse("/ex-rest:top/secret").expect("chemin existant valide"),
             "avant",
         )
-        .expect("valid existing resource");
+        .expect("ressource existante valide");
         let context = request_context(schema.clone(), schema, tree, None);
         let mut request = test_request(
             HttpMethod::Put,
@@ -4591,10 +4605,10 @@ mod tests {
             }
             let entry_path = format!("/ex-rest:top/item[id='{id}']/secret");
             tree.define_text(
-                &DataPath::parse(&entry_path).expect("valid data path"),
+                &DataPath::parse(&entry_path).expect("chemin de donnée valide"),
                 &value,
             )
-            .expect("valid instance value");
+            .expect("valeur d'instance valide");
         }
         let context = request_context(schema.clone(), schema, tree, None);
         let request = test_request(
@@ -4606,7 +4620,7 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("valid measurement runtime");
+            .expect("runtime de mesure valide");
         let start = std::time::Instant::now();
         let response = runtime.block_on(process(&context, &request));
         let elapsed = start.elapsed();
@@ -4666,12 +4680,12 @@ mod tests {
         for id in 0..20_000 {
             let entry = format!("/ex-rest:top/item[id='{id}']");
             tree.define_text(
-                &DataPath::parse(&format!("{entry}/id")).expect("key path"),
+                &DataPath::parse(&format!("{entry}/id")).expect("chemin clé"),
                 &id.to_string(),
             )
             .expect("clé");
             tree.define_text(
-                &DataPath::parse(&format!("{entry}/secret")).expect("secret path"),
+                &DataPath::parse(&format!("{entry}/secret")).expect("chemin secret"),
                 "s",
             )
             .expect("secret");
@@ -4697,7 +4711,7 @@ mod tests {
         let items = json["ex-rest:item"]
             .as_array()
             .or_else(|| json["item"].as_array())
-            .expect("JSON list");
+            .expect("liste JSON");
         assert_eq!(items.len(), 20_000);
         assert!(items.iter().all(|item| item.as_object().is_some_and(|o| {
             o.len() == 2
@@ -4737,7 +4751,7 @@ mod tests {
     async fn exclude_on_instance_list_does_not_loop() {
         const CHILD: &str = "WP413_EXCLUDE_INSTANCE_CHILD";
         if std::env::var_os(CHILD).is_none() {
-            let executable = std::env::current_exe().expect("test binary available");
+            let executable = std::env::current_exe().expect("binaire du test disponible");
             let mut child = std::process::Command::new(executable)
                 .arg("--exact")
                 .arg("restconf::donnees::tests::exclude_sur_instance_liste_ne_boucle_pas")
@@ -4746,17 +4760,17 @@ mod tests {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
-                .expect("test subprocess started");
+                .expect("sous-processus de test lancé");
             let start = std::time::Instant::now();
             loop {
-                if let Some(status) = child.try_wait().expect("subprocess state readable") {
-                    assert!(status.success(), "the child test failed: {status}");
+                if let Some(status) = child.try_wait().expect("état du sous-processus lisible") {
+                    assert!(status.success(), "le test enfant a échoué: {status}");
                     return;
                 }
                 if start.elapsed() >= std::time::Duration::from_secs(2) {
                     let _ = child.kill();
                     let _ = child.wait();
-                    panic!("processing did not finish in two seconds");
+                    panic!("traiter n'a pas terminé en deux secondes");
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -4764,15 +4778,15 @@ mod tests {
         let schema = schema_test();
         let mut tree = nos_data::tree::DataTree::new(schema.clone());
         tree.define_text(
-            &DataPath::parse("/ex-rest:top/item[id='42']/id").expect("key path"),
+            &DataPath::parse("/ex-rest:top/item[id='42']/id").expect("chemin clé"),
             "42",
         )
-        .expect("key defined");
+        .expect("clé définie");
         tree.define_text(
-            &DataPath::parse("/ex-rest:top/item[id='42']/secret").expect("secret path"),
+            &DataPath::parse("/ex-rest:top/item[id='42']/secret").expect("chemin secret"),
             "visible",
         )
-        .expect("secret defined");
+        .expect("secret défini");
         let context = request_context(schema.clone(), schema, tree, None);
 
         for uri in [
@@ -4791,10 +4805,10 @@ mod tests {
         let schema = schema_test();
         let mut tree = nos_data::tree::DataTree::new(schema.clone());
         tree.define_text(
-            &DataPath::parse("/ex-rest:top/secret").expect("secret path"),
+            &DataPath::parse("/ex-rest:top/secret").expect("chemin secret"),
             "visible",
         )
-        .expect("secret defined");
+        .expect("secret défini");
         let context = request_context(schema.clone(), schema, tree, None);
         let wildcard = process(
             &context,
@@ -4870,7 +4884,7 @@ mod tests {
         )
         .await;
         assert_eq!(list.status, 200);
-        let json: serde_json::Value = serde_json::from_slice(&list.body).expect("Valid JSON");
+        let json: serde_json::Value = serde_json::from_slice(&list.body).expect("JSON valide");
         assert_eq!(json["ex-rest:item"], serde_json::json!([]));
     }
 
@@ -4889,22 +4903,23 @@ mod tests {
                        } }"#,
                     nos_yang::context::FormatSource::Yang,
                 )
-                .expect("valid module")
+                .expect("module valide")
                 .compile()
-                .expect("valid schema"),
+                .expect("schéma valide"),
         );
         let mut tree = nos_data::tree::DataTree::new(schema.clone());
         for (id, name) in [("a", "A"), ("b", "B")] {
             tree.define_text(
-                &DataPath::parse(&format!("/ex-rest:top/item[id='{id}']/id")).expect("key path"),
+                &DataPath::parse(&format!("/ex-rest:top/item[id='{id}']/id")).expect("chemin clé"),
                 id,
             )
-            .expect("key defined");
+            .expect("clé définie");
             tree.define_text(
-                &DataPath::parse(&format!("/ex-rest:top/item[id='{id}']/name")).expect("path name"),
+                &DataPath::parse(&format!("/ex-rest:top/item[id='{id}']/name"))
+                    .expect("chemin name"),
                 name,
             )
-            .expect("name defined");
+            .expect("name défini");
         }
         let calls_plan = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let context = request_context_with_counters(
@@ -4950,9 +4965,9 @@ mod tests {
                        } }"#,
                     nos_yang::context::FormatSource::Yang,
                 )
-                .expect("valid module")
+                .expect("module valide")
                 .compile()
-                .expect("valid schema"),
+                .expect("schéma valide"),
         );
         let mut tree = nos_data::tree::DataTree::new(schema.clone());
         for (entry_path, value) in [
@@ -4960,8 +4975,8 @@ mod tests {
             ("/ex-rest:top/composite[k1='alpha'][k2='beta']/k2", "beta"),
             ("/ex-rest:top/simple[id=\"O'Reilly\"]/id", "O'Reilly"),
         ] {
-            tree.define_text(&DataPath::parse(entry_path).expect("valid path"), value)
-                .expect("value defined");
+            tree.define_text(&DataPath::parse(entry_path).expect("chemin valide"), value)
+                .expect("valeur définie");
         }
         let calls_plan = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let context = request_context_with_counters(

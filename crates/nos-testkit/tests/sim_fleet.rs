@@ -126,7 +126,7 @@ fn address_of(fleet: &FleetHandle, name: &str) -> Res<SocketAddr> {
         .into_iter()
         .find(|(n, _)| n == name)
         .map(|(_, a)| a)
-        .ok_or_else(|| format!("device {name} not found").into())
+        .ok_or_else(|| format!("équipement {name} introuvable").into())
 }
 
 async fn accepts_one_connection(address: SocketAddr) -> bool {
@@ -142,7 +142,7 @@ async fn accepts_one_connection(address: SocketAddr) -> bool {
 
 fn memory() -> Res<u64> {
     resident_memory_bytes()
-        .ok_or_else(|| "resident memory unavailable (Linux or WSL2 required)".into())
+        .ok_or_else(|| "mémoire résidente indisponible (Linux ou WSL2 requis)".into())
 }
 
 // ---------------------------------------------------------------- XML responses
@@ -210,8 +210,8 @@ fn extract(buffer: &mut Vec<u8>) -> Option<String> {
 fn wait(reading: Read, context: &str) -> Res<String> {
     match reading {
         Read::Message(m) => Ok(m),
-        Read::Closed => Err(format!("channel closed: {context}").into()),
-        Read::Silence => Err(format!("no response: {context}").into()),
+        Read::Closed => Err(format!("canal fermé : {context}").into()),
+        Read::Silence => Err(format!("aucune réponse : {context}").into()),
     }
 }
 
@@ -223,7 +223,7 @@ impl Ssh {
             .authenticate_password(id.user.clone(), id.password.clone())
             .await?;
         if !auth.success() {
-            return Err("authentication refused".into());
+            return Err("authentification refusée".into());
         }
         let channel = handle.channel_open_session().await?;
         channel.request_subsystem(true, "netconf").await?;
@@ -240,7 +240,7 @@ impl Ssh {
             .await
         {
             Ok(outcome) => outcome,
-            Err(_) => Err("SSH connection timeout exceeded".into()),
+            Err(_) => Err("délai de connexion SSH dépassé".into()),
         }
     }
 
@@ -278,7 +278,7 @@ impl Ssh {
     async fn hello(&mut self) -> Res<String> {
         let server = wait(
             self.read(Duration::from_secs(10)).await,
-            "<hello> from the server",
+            "<hello> du serveur",
         )?;
         self.send(HELLO_CLIENT).await?;
         Ok(server)
@@ -318,17 +318,17 @@ async fn query(
         .and_then(|t| t.parse::<u32>().ok());
     assert!(
         session.is_some_and(|s| s > 0),
-        "session-id expected in the <hello>"
+        "session-id attendu dans le <hello>"
     );
     let capabilities = hello
         .child(Some(NS_NETCONF_BASE), "capabilities")
-        .ok_or("<capabilities> expected")?;
+        .ok_or("<capabilities> attendu")?;
     assert!(
         capabilities
             .named_children(Some(NS_NETCONF_BASE), "capability")
             .iter()
             .any(|c| c.text.as_deref() == Some(BASE_1_0)),
-        "base 1.0 must be announced"
+        "la base 1.0 doit être annoncée"
     );
 
     let start = Instant::now();
@@ -336,7 +336,7 @@ async fn query(
     let elapsed = start.elapsed();
     assert_eq!(response.name, "rpc-reply");
     assert_eq!(identifier_message(&response), Some(identifier.as_str()));
-    let data = data(&response).ok_or("<data> expected")?;
+    let data = data(&response).ok_or("<data> attendu")?;
     assert_eq!(data.children, expected);
     Ok((elapsed, data.children.clone()))
 }
@@ -357,13 +357,13 @@ async fn fleet_names_addresses() -> Res<()> {
     assert_eq!(names.last().map(String::as_str), Some("sim00010"));
 
     let addresses: HashSet<SocketAddr> = devices.iter().map(|(_, a)| *a).collect();
-    assert_eq!(addresses.len(), 10, "ten distinct addresses");
+    assert_eq!(addresses.len(), 10, "dix adresses distinctes");
     for (name, address) in &devices {
         assert_eq!(address.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_ne!(address.port(), 0);
         let sim = fleet
             .simulator(name)
-            .ok_or_else(|| format!("simulator {name} not found"))?;
+            .ok_or_else(|| format!("simulateur {name} introuvable"))?;
         assert_eq!(sim.name(), name);
         assert_eq!(sim.address(), *address);
     }
@@ -409,7 +409,7 @@ fn free_range(size: u16) -> Res<u16> {
             return Ok(base);
         }
     }
-    Err("no free port range found".into())
+    Err("aucune plage de ports libres trouvée".into())
 }
 
 // exigence: BRIEF-BANC-2
@@ -430,7 +430,7 @@ async fn fleet_base_port() -> Res<()> {
     for (_, address) in &devices {
         assert!(
             accepts_one_connection(*address).await,
-            "{address} must listen"
+            "{address} doit écouter"
         );
     }
     fleet.stop().await;
@@ -447,14 +447,14 @@ async fn fleet_configuration_invalid() -> Res<()> {
     let zero = Fleet::start(config_fleet(0, g.clone(), 0, BTreeMap::new())).await;
     assert!(
         matches!(zero, Err(SimulatorError::Configuration { .. })),
-        "zero devices: Configuration expected"
+        "zéro équipement : Configuration attendue"
     );
 
     // 65535 + 2 - 1 = 65536: beyond the last port.
     let too_high = Fleet::start(config_fleet(2, g, 65535, BTreeMap::new())).await;
     assert!(
         matches!(too_high, Err(SimulatorError::Configuration { .. })),
-        "port range out of bounds: Configuration expected"
+        "plage de ports hors limites : Configuration attendue"
     );
     Ok(())
 }
@@ -482,18 +482,18 @@ async fn fleet_overload() -> Res<()> {
     let (sluggish, _) = query(address_of(&fleet, "sim00003")?, &id, &initial.children).await?;
     assert!(
         sluggish >= ms(300),
-        "sim00003 replied in {sluggish:?}, within 300 ms"
+        "sim00003 a répondu en {sluggish:?}, avant 300 ms"
     );
     assert!(
         sluggish < ms(800),
-        "sim00003 replied in {sluggish:?}, well after 300 ms"
+        "sim00003 a répondu en {sluggish:?}, bien après 300 ms"
     );
 
     for neighbor in ["sim00002", "sim00004"] {
         let (fast, _) = query(address_of(&fleet, neighbor)?, &id, &initial.children).await?;
         assert!(
             fast < ms(300),
-            "{neighbor} replied in {fast:?}, it is not overloaded"
+            "{neighbor} a répondu en {fast:?}, il n'est pas surchargé"
         );
     }
     fleet.stop().await;
@@ -513,19 +513,19 @@ async fn fleet_config_shared_then_copied() -> Res<()> {
         "<edit-config><target><running/></target><config><systeme xmlns=\"{NS}\"><nom>modifie</nom></systeme></config></edit-config>"
     );
     let (_, response) = ssh.rpc_response(&body).await?;
-    assert!(is_ok(&response), "edit-config on sim00001: <ok/> expected");
+    assert!(is_ok(&response), "edit-config sur sim00001 : <ok/> attendu");
 
-    let first = fleet.simulator("sim00001").ok_or("sim00001 not found")?;
+    let first = fleet.simulator("sim00001").ok_or("sim00001 introuvable")?;
     assert_eq!(
         system_name(&first.config(Datastore::Running)).as_deref(),
         Some("modifie")
     );
     for other in ["sim00002", "sim00003"] {
-        let sim = fleet.simulator(other).ok_or("device not found")?;
+        let sim = fleet.simulator(other).ok_or("équipement introuvable")?;
         assert_eq!(
             sim.config(Datastore::Running),
             reference_copy,
-            "{other} must keep the initial configuration"
+            "{other} doit garder la configuration initiale"
         );
     }
     // Also checked end to end, over the network.
@@ -540,7 +540,8 @@ async fn fleet_config_shared_then_copied() -> Res<()> {
     assert_eq!(*initial, reference_copy);
     assert!(
         Arc::strong_count(&initial) >= 3,
-        "the initial configuration must remain shared by the unmodified devices \n         (references: {})",
+        "la configuration initiale doit rester partagée par les équipements non modifiés \
+         (références : {})",
         Arc::strong_count(&initial)
     );
     fleet.stop().await;
@@ -557,7 +558,7 @@ async fn fleet_stop() -> Res<()> {
     for (_, address) in &devices {
         assert!(
             accepts_one_connection(*address).await,
-            "{address} must listen before shutdown"
+            "{address} doit écouter avant l'arrêt"
         );
     }
     // A session opened during the shutdown is closed.
@@ -569,13 +570,13 @@ async fn fleet_stop() -> Res<()> {
     for (name, address) in &devices {
         assert!(
             !accepts_one_connection(*address).await,
-            "{name} ({address}) still accepts connections after shutdown"
+            "{name} ({address}) accepte encore des connexions après l'arrêt"
         );
     }
     let sequence = ssh.read(Duration::from_secs(5)).await;
     assert!(
         matches!(sequence, Read::Closed),
-        "the open session must be closed, got {sequence:?}"
+        "la session ouverte doit être fermée, obtenu {sequence:?}"
     );
     Ok(())
 }
@@ -605,12 +606,12 @@ async fn fleet_thousand() -> Res<()> {
     assert_eq!(fleet.count(), 1000);
     assert!(
         duration <= Duration::from_secs(10),
-        "start took {duration:?}, more than 10 s"
+        "démarrage en {duration:?}, plus de 10 s"
     );
     let added = after.saturating_sub(prior);
     assert!(
         added <= 128 * MIB,
-        "memory added: {} MiB, more than 128 MiB",
+        "mémoire ajoutée : {} Mio, plus de 128 Mio",
         added / MIB
     );
 
@@ -623,7 +624,7 @@ async fn fleet_thousand() -> Res<()> {
             .collect::<HashSet<_>>()
             .len(),
         1000,
-        "thousand distinct addresses"
+        "mille adresses distinctes"
     );
     assert_eq!(devices[0].0, "sim00001");
     assert_eq!(devices[999].0, "sim01000");
@@ -669,12 +670,12 @@ async fn fleet_memory_independent() -> Res<()> {
     let by_device_1000 = m2.saturating_sub(m1) / 1000;
     assert!(
         by_device_100 <= bound,
-        "100 devices : {} KiB per device, more than 128 KiB",
+        "100 équipements : {} Kio par équipement, plus de 128 Kio",
         by_device_100 / KIO
     );
     assert!(
         by_device_1000 <= bound,
-        "1 000 more devices : {} KiB per device, more than 128 KiB",
+        "1 000 équipements en plus : {} Kio par équipement, plus de 128 Kio",
         by_device_1000 / KIO
     );
     large.stop().await;
@@ -692,12 +693,15 @@ fn memory_linux() {
         return;
     }
     let Some(prior) = resident_memory_bytes() else {
-        panic!("on Linux, memoire_residente_octets() must return Some(n)");
+        panic!("sous Linux, memoire_residente_octets() doit renvoyer Some(n)");
     };
-    assert!(prior > MIB, "implausible resident memory: {prior} bytes");
+    assert!(
+        prior > MIB,
+        "mémoire résidente invraisemblable : {prior} octets"
+    );
     assert!(
         prior < 1024 * 1024 * MIB,
-        "implausible resident memory: {prior} bytes"
+        "mémoire résidente invraisemblable : {prior} octets"
     );
 
     // This is indeed the resident memory: 64 MiB touched makes it rise by at least 48 MiB.
@@ -706,7 +710,7 @@ fn memory_linux() {
     assert_eq!(block.len() as u64, 64 * MIB);
     assert!(
         during >= prior + 48 * MIB,
-        "before {prior}, during {during}: resident memory should have grown by at least 48 MiB"
+        "avant {prior}, pendant {during} : la mémoire résidente aurait dû monter d'au moins 48 Mio"
     );
 }
 
@@ -722,7 +726,7 @@ async fn fleet_files_limit() -> Res<()> {
     let flexible = line["Max open files".len()..]
         .split_whitespace()
         .next()
-        .ok_or("soft limit unreadable")?;
+        .ok_or("limite souple illisible")?;
     let limit = if flexible == "unlimited" {
         u64::MAX
     } else {
@@ -730,7 +734,7 @@ async fn fleet_files_limit() -> Res<()> {
     };
     assert!(
         limit >= 4096,
-        "raise ulimit -n to 4096 (current limit: {limit}): prerequisite for fleets of a thousand devices"
+        "augmenter ulimit -n à 4096 (limite actuelle : {limit}) : prérequis des flottes de mille équipements"
     );
 
     // With this limit, a fleet starts correctly.

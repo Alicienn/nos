@@ -163,33 +163,33 @@ impl EffectOnDevice {
 pub enum TxnError {
     /// The desired configuration violates the model (`validate`, scope `Config`); no plan is produced.
     /// The report gives all the faulty paths.
-    #[error("desired configuration refused: {0}")]
+    #[error("configuration voulue refusée : {0}")]
     ValidationDenied(ValidationReport),
 
     /// The actual plan violates a security rule; no message has been sent.
-    #[error("plan blocked by security rules: {}", .rules.join(", "))]
+    #[error("plan bloqué par les règles de sécurité : {}", .rules.join(", "))]
     BlockedPlan {
         /// Identifiers of the blocking rules (without configuration value).
         rules: Vec<String>,
     },
 
     /// The security check could not evaluate the plan.
-    #[error("rule evaluation not possible: {0}")]
+    #[error("évaluation des règles impossible : {0}")]
     Rules(#[source] RuleError),
 
     /// The audit log refused the commit; no configuration commit is written.
-    #[error("cannot audit the commit: {0}")]
+    #[error("audit du commit impossible : {0}")]
     Audit(#[source] Box<AuditError>),
 
     /// Error of `nos-data` **before any contact with the device** (no `From`: after the effect point,
     /// see `UnverifiedApplication`): different schemas (`SchemaDifferent`), edit not applicable
     /// (`apply_edition`), impossible encoding of `edit-config` (`InvalidAttribute`, because
     /// `encoder_edition_xml` returns a `Result`), difference not applicable.
-    #[error("data: {0}")]
+    #[error("données : {0}")]
     Data(DataError),
 
     /// `fingerprint_expected` (the one the user saw) is not that of the plan. No connection.
-    #[error("plan fingerprint: expected {expected_value}, computed {computed}")]
+    #[error("empreinte du plan : attendue {expected_value}, calculée {computed}")]
     DifferentFingerprint {
         /// Fingerprint announced to the user.
         expected_value: PlanFingerprint,
@@ -200,7 +200,7 @@ pub enum TxnError {
     /// The guarded copy is no longer at the version the plan was computed
     /// on (new synchronization, other transaction). No connection. `NSO-TXN-HORSBANDE-01`.
     #[error(
-        "device {device}: stale plan (computed on version {base}, the copy is at version {})",
+        "équipement {device} : plan périmé (calculé sur la version {base}, la copie est à la version {})",
         version_text(.present)
     )]
     ExpiredPlan {
@@ -220,7 +220,7 @@ pub enum TxnError {
     ///
     /// The text says, depending on the effect, `l'équipement est inchangé`, or `the device state is
     /// unknown: run check-sync`, or `the device was modified: run check-sync`.
-    #[error("device {device}: failure at step {step}: {source}; {}", advice_effect(.effect))]
+    #[error("équipement {device} : échec à l'étape {step} : {source} ; {}", advice_effect(.effect))]
     DeviceFailure {
         /// Device concerned.
         device: DeviceId,
@@ -235,7 +235,7 @@ pub enum TxnError {
     /// Steps succeeded but the re-read differs from the desired configuration. The device **is
     /// modified**; the copy and history are unchanged. `difference` goes from the desired configuration to
     /// the re-read (`+`: on the device only).
-    #[error("device {device}: verification failed, the re-read differs from the desired config ({} change(s)); the device was modified, the copy is unchanged", .difference.changes().len())]
+    #[error("équipement {device} : vérification échouée, la relecture diffère de la config voulue ({} changement(s)) ; l'équipement a été modifié, la copie est inchangée", .difference.changes().len())]
     VerificationFailed {
         /// Device concerned.
         device: DeviceId,
@@ -245,7 +245,7 @@ pub enum TxnError {
 
     /// Store error before any contact with the device (reading
     /// the copy, empty author, incompatible schema).
-    #[error("storage: {0}")]
+    #[error("stockage : {0}")]
     Storage(#[source] StorageError),
 
     /// Error of `nos-devices` before any contact with the device (missing credentials,
@@ -257,7 +257,7 @@ pub enum TxnError {
     /// differs from the guarded copy (change made outside the tool, `NSO-TXN-HORSBANDE-01`). Nothing
     /// was sent; the usual cleanup (`unlock`) took place. `difference` goes from the copy to
     /// the device (`+`: on the device only). Remedy: `sync-from`, then recompute the plan.
-    #[error("device {device}: out of sync, the device differs from the copy ({} change(s)); nothing was sent, run sync-from then recompute the plan", .difference.changes().len())]
+    #[error("équipement {device} : hors synchro, l'équipement diffère de la copie ({} changement(s)) ; rien n'a été envoyé, lancer sync-from puis recalculer le plan", .difference.changes().len())]
     OutOfSync {
         /// Device concerned.
         device: DeviceId,
@@ -270,7 +270,7 @@ pub enum TxnError {
     /// `unfinished_transactions`). No connection. Remedy: `check-sync`, then `sync-from` (which
     /// closes it explicitly) or `device <id> acknowledge`.
     #[error(
-        "device {device}: transaction {transaction} (commit {commit}) is not closed; run check-sync then sync-from"
+        "équipement {device} : la transaction {transaction} (commit {commit}) n'est pas close ; lancer check-sync puis sync-from"
     )]
     UnfinishedTransaction {
         /// Device concerned.
@@ -282,21 +282,21 @@ pub enum TxnError {
     },
 
     /// The device is not in the inventory.
-    #[error("device {device}: unknown to inventory")]
+    #[error("équipement {device} : inconnu de l'inventaire")]
     UnknownDevice {
         /// Requested name.
         device: DeviceId,
     },
 
     /// The device has no guarded copy: first do `sync-from`.
-    #[error("device {device}: no configuration copy, synchronize first")]
+    #[error("équipement {device} : aucune copie de configuration, synchroniser d'abord")]
     DeviceNotSynchronized {
         /// Device concerned.
         device: DeviceId,
     },
 
     /// WP106 contract addition: the plan is that of a device other than `eq`. No connection.
-    #[error("the plan is that of the device {plan}, not {provided}")]
+    #[error("le plan est celui de l'équipement {plan}, pas de {provided}")]
     DifferentDevice {
         /// Device of the plan.
         plan: DeviceId,
@@ -307,7 +307,7 @@ pub enum TxnError {
     /// WP106 contract addition: the device confirmed the steps (at least `commit`, or
     /// `edit-config` on target `running`) but the re-read failed (connection cut, unreadable XML,
     /// element outside schema). The device **is modified**, unverified; the copy is unchanged.
-    #[error("device {device}: change applied but not verified: {source}")]
+    #[error("équipement {device} : modification appliquée mais non vérifiée : {source}")]
     UnverifiedApplication {
         /// Device concerned.
         device: DeviceId,
@@ -319,7 +319,7 @@ pub enum TxnError {
     /// commit (`BaseObsolete` if another write went through, `Engine` "to reopen", disk full…).
     /// The copy did not take the change (see [`TxnError::copy_certainly_unchanged`]).
     #[error(
-        "device {device}: change applied and verified on the device, but the copy was not saved (base {base}): {source}"
+        "équipement {device} : modification appliquée et vérifiée sur l'équipement, mais la copie n'a pas été enregistrée (base {base}) : {source}"
     )]
     UnrecordedCopy {
         /// Device concerned.
@@ -331,7 +331,7 @@ pub enum TxnError {
     },
 
     /// WP106 contract addition: malformed fingerprint text (`FromStr` of `PlanFingerprint`).
-    #[error("invalid fingerprint {text:?}: {reason}")]
+    #[error("empreinte {text:?} invalide : {reason}")]
     InvalidFingerprint {
         /// Text received.
         text: String,
@@ -340,7 +340,7 @@ pub enum TxnError {
     },
 
     /// WP106 contract addition: malformed transaction identifier text.
-    #[error("invalid transaction identifier {text:?}: {reason}")]
+    #[error("identifiant de transaction {text:?} invalide : {reason}")]
     InvalidIdentifier {
         /// Text received.
         text: String,
@@ -358,7 +358,7 @@ pub enum TxnError {
     /// queue (if the request waits behind another). No connection, no
     /// commit: `Unchanged`. Remedy: retry later.
     #[error(
-        "device {device}: lock not acquired in {} ms (holder: {}, ahead in queue: {}); nothing was sent, retry later",
+        "équipement {device} : verrou non obtenu en {} ms (détenteur : {}, devant dans la file : {}) ; rien n'a été envoyé, relancer plus tard",
         .timeout.as_millis(),
         transaction_text(.holder),
         transaction_text(.ahead)
@@ -378,7 +378,7 @@ pub enum TxnError {
     /// re-entrant (waiting for oneself would be a deadlock):
     /// **immediate** refusal. Programming error of the caller; `Unchanged`.
     #[error(
-        "device {device}: transaction {owner} already holds this lock (locks are not re-entrant)"
+        "équipement {device} : la transaction {owner} tient déjà ce verrou (les verrous ne sont pas ré-entrants)"
     )]
     LockAlreadyHeld {
         /// Device whose lock is already held by the same owner.
@@ -393,7 +393,7 @@ pub enum TxnError {
     /// changed between `base` and `present` (`branches_different` of M3, WP202); empty if the
     /// difference could not be computed. No automatic retry in J2. `Unchanged`.
     #[error(
-        "device {device}: conflict, the copy moved from version {base} to version {} ({} branch(es) changed); nothing was sent, recompute the plan",
+        "équipement {device} : conflit, la copie est passée de la version {base} à la version {} ({} branche(s) changée(s)) ; rien n'a été envoyé, recalculer le plan",
         version_text(.present),
         .branches.len()
     )]
@@ -415,7 +415,7 @@ pub enum TxnError {
     /// `device <id> acknowledge`. `cause` is the error that triggered the abort. Effect:
     /// `Uncertain`.
     #[error(
-        "transaction {transaction} aborted, but the state of {} is not certain: run transaction reprendre or equipement <id> sync-from (abort cause: {cause})",
+        "transaction {transaction} abandonnée, mais l'état de {} n'est pas sûr : lancer transaction reprendre ou equipement <id> sync-from (cause de l'abandon : {cause})",
         devices_text(.devices)
     )]
     IncompleteAbandon {
@@ -431,7 +431,7 @@ pub enum TxnError {
     /// **after the end of the session** (`:confirmed-commit:1.1`, hence `persist`, absent: no
     /// `candidate`, or only `1.0`). Refused **before any connection**. `Unchanged`.
     #[error(
-        "device(s) {}: persistent confirmed commit (:confirmed-commit:1.1) not announced; nothing was sent",
+        "équipement(s) {} : commit confirmé persistant (:confirmed-commit:1.1) non annoncé ; rien n'a été envoyé",
         devices_text(.devices)
     )]
     UnsupportedConfirmation {
@@ -451,7 +451,7 @@ pub enum TxnError {
     /// J2: several confirmations are pending and
     /// no identifier was given. Nothing is sent.
     #[error(
-        "multiple pending confirmations ({}): provide the transaction ID",
+        "plusieurs confirmations en attente ({}) : donner l'identifiant de la transaction",
         transactions_text(.waiting)
     )]
     AmbiguousConfirmation {
@@ -463,7 +463,7 @@ pub enum TxnError {
     /// have returned (or will return) on their own (`RFC6241-8.4.1-MUST-1`).
     /// Nothing is sent: run `transaction resume` to observe it and close.
     #[error(
-        "transaction {transaction}: the confirmation expired (deadline {until} ms UTC); run transaction reprendre"
+        "transaction {transaction} : la confirmation a expiré (échéance {until} ms UTC) ; lancer transaction reprendre"
     )]
     ConfirmationExpired {
         /// Transaction concerned.
@@ -475,7 +475,7 @@ pub enum TxnError {
     /// J2: the token `persist` / `persist-id` is refused: invalid form (outside `[A-Za-z0-9._-]`, empty
     /// or more than 64 characters) or different from that of the pending transaction. The token is
     /// **not copied** into the message. Nothing is sent; the wait remains valid.
-    #[error("confirmation token refused: {reason}")]
+    #[error("jeton de confirmation refusé : {reason}")]
     InvalidToken {
         /// Target transaction, if known.
         transaction: Option<IdTransaction>,
@@ -485,18 +485,20 @@ pub enum TxnError {
 
     /// J2: the same transaction contains two changes
     /// for the same device (`Transaction::modify`). Nothing is computed.
-    #[error("device {device}: already modified in this transaction (only one change per device)")]
+    #[error(
+        "équipement {device} : déjà modifié dans cette transaction (une seule modification par équipement)"
+    )]
     DeviceAlreadyModified {
         /// Device given twice.
         device: DeviceId,
     },
 
     /// J2: the transaction contains no change. Nothing is computed or written.
-    #[error("empty transaction: no device change")]
+    #[error("transaction vide : aucune modification d'équipement")]
     EmptyTransaction,
 
     /// J2: inconsistent transaction settings (`TransactionSettings::verify`). Nothing is sent.
-    #[error("invalid transaction settings: {field}: {reason}")]
+    #[error("réglages de transaction invalides : {field} : {reason}")]
     InvalidSettings {
         /// Faulty field.
         field: String,
@@ -508,7 +510,7 @@ pub enum TxnError {
     /// time 1 of `schedule`). Unlike `ValidationDenied` of J1 (single-field variant, which locked J1 tests
     /// build and which is therefore not changed), this one **names the device**.
     /// No connection, no commit. Effect `Unchanged`; code 7.
-    #[error("device {device}: desired configuration rejected: {report}")]
+    #[error("équipement {device} : configuration voulue refusée : {report}")]
     DeviceValidationDenied {
         /// Device whose desired configuration is refused (the first in name order).
         device: DeviceId,
@@ -522,7 +524,7 @@ pub enum TxnError {
     /// Resume **refuses to overwrite it** unless explicit option (`--overwrite`). `difference` goes
     /// from the copy to the re-read; the marker stays open. Effect: `Uncertain`.
     #[error(
-        "device {device}: manual change detected after stop ({} change(s) relative to the copy); nothing was overwritten, rerun transaction resume --overwrite to revert to the copy",
+        "équipement {device} : changement manuel détecté après l'arrêt ({} changement(s) par rapport à la copie) ; rien n'a été écrasé, relancer transaction reprendre --overwrite pour revenir à la copie",
         .difference.changes().len()
     )]
     ManualChangeDetected {
@@ -539,13 +541,13 @@ pub enum TxnError {
 #[derive(Error)]
 pub enum CommitQueueError {
     /// A queue number designates no item.
-    #[error("unknown queue item {id}")]
+    #[error("élément de file {id} inconnu")]
     UnknownItem {
         /// Identifier sought.
         id: crate::commit_queue::IdElement,
     },
     /// The item is locked and cannot be resumed.
-    #[error("queue item {id} locked")]
+    #[error("élément de file {id} verrouillé")]
     LockedItem {
         /// Item identifier.
         id: crate::commit_queue::IdElement,
@@ -553,13 +555,13 @@ pub enum CommitQueueError {
         reason: String,
     },
     /// The item cannot be modified during its sending.
-    #[error("queue item {id} being sent")]
+    #[error("élément de file {id} en cours d'envoi")]
     InProgressItem {
         /// Item identifier.
         id: crate::commit_queue::IdElement,
     },
     /// A send failed for the indicated device.
-    #[error("queue item: sending to {device} failed")]
+    #[error("élément de file : envoi vers {device} échoué")]
     SendFailed {
         /// Targeted device.
         device: DeviceId,
@@ -567,7 +569,7 @@ pub enum CommitQueueError {
         reason: String,
     },
     /// The return of a finished item could not be prepared.
-    #[error("queue item {id}: rollback not possible for {} device(s)", .devices.len())]
+    #[error("élément de file {id} : retour arrière impossible pour {} équipement(s)", .devices.len())]
     QueueRollbackFailed {
         /// Identifier to reverse.
         id: crate::commit_queue::IdElement,
@@ -575,22 +577,22 @@ pub enum CommitQueueError {
         devices: Vec<DeviceId>,
     },
     /// The timeout has expired; the item may continue in the background.
-    #[error("queue item {id}: timeout exceeded")]
+    #[error("élément de file {id} : délai d'attente dépassé")]
     TimeoutExceeded {
         /// Expected identifier.
         id: crate::commit_queue::IdElement,
     },
     /// The persistent state of the queue is inconsistent or unreadable.
-    #[error("commit queue corrupted")]
+    #[error("file des commits corrompue")]
     CorruptQueue {
         /// Short cause, without sensitive data.
         reason: String,
     },
     /// Error of the existing M4 transactional path.
-    #[error("transaction: processing failed")]
+    #[error("transaction : échec du traitement")]
     Transaction(#[source] Box<TxnError>),
     /// Active capacity exceeded; no bytes were written and no sending started.
-    #[error("commit queue full: admission capacity exceeded")]
+    #[error("file des commits pleine : capacité d'admission dépassée")]
     FullQueue {
         /// Observed active items.
         elements: usize,
@@ -602,7 +604,7 @@ pub enum CommitQueueError {
         limit_bytes: usize,
     },
     /// Zero setting or deadline not representable by the clock.
-    #[error("invalid queue settings")]
+    #[error("réglages de la file invalides")]
     InvalidSettings,
 }
 
@@ -620,8 +622,8 @@ impl std::fmt::Debug for CommitQueueError {
                 .field("equipements", devices)
                 .finish(),
             Self::TimeoutExceeded { id } => f.debug_tuple("DelaiDepasse").field(id).finish(),
-            Self::CorruptQueue { .. } => f.write_str("FileCorrompue([cause redacted])"),
-            Self::Transaction(_) => f.write_str("Transaction([details redacted])"),
+            Self::CorruptQueue { .. } => f.write_str("FileCorrompue([cause expurgée])"),
+            Self::Transaction(_) => f.write_str("Transaction([détails expurgés])"),
             Self::FullQueue {
                 elements,
                 limit_items,
@@ -832,9 +834,9 @@ impl std::fmt::Debug for TxnError {
 
 fn advice_effect(effect: &EffectOnDevice) -> &'static str {
     match effect {
-        EffectOnDevice::Unchanged => "the device is unchanged",
-        EffectOnDevice::Uncertain => "the device state is unknown: run check-sync",
-        EffectOnDevice::Modified => "the device was modified: run check-sync",
+        EffectOnDevice::Unchanged => "l'équipement est inchangé",
+        EffectOnDevice::Uncertain => "l'état de l'équipement est inconnu : lancer check-sync",
+        EffectOnDevice::Modified => "l'équipement a été modifié : lancer check-sync",
     }
 }
 
@@ -868,8 +870,8 @@ fn devices_text(es: &[DeviceId]) -> String {
 
 fn unknown_confirmation_text(t: &Option<IdTransaction>) -> String {
     match t {
-        Some(id) => format!("transaction {id}: no pending confirmation for this identifier"),
-        None => "no confirmation pending".to_owned(),
+        Some(id) => format!("transaction {id} : aucune confirmation en attente de cet identifiant"),
+        None => "aucune confirmation en attente".to_owned(),
     }
 }
 
@@ -1000,7 +1002,7 @@ impl TxnError {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RuleError {
     /// Invalid pattern or definition; the set is not loaded.
-    #[error("rule {rule}: invalid expression ({reason})")]
+    #[error("règle {rule} : expression invalide ({reason})")]
     InvalidExpression {
         /// Faulty rule.
         rule: String,
@@ -1008,31 +1010,31 @@ pub enum RuleError {
         reason: String,
     },
     /// A device of the plan has no context.
-    #[error("device {device}: rule context missing")]
+    #[error("équipement {device} : contexte de règles absent")]
     AbsentContext {
         /// Device without context.
         device: DeviceId,
     },
     /// Two rules bear the same name.
-    #[error("rule {rule} defined twice")]
+    #[error("règle {rule} définie deux fois")]
     DuplicateRule {
         /// Duplicate name.
         rule: String,
     },
     /// Rule cited (exemption) but absent from the set.
-    #[error("unknown rule {rule}")]
+    #[error("règle {rule} inconnue")]
     UnknownRule {
         /// Cited name.
         rule: String,
     },
     /// Empty, too long or forbidden-character exemption justification.
-    #[error("exception: justification missing or invalid")]
+    #[error("dérogation : justification absente ou invalide")]
     JustificationAbsent,
     /// The author of the plan attempts to lift their own block.
-    #[error("the plan author cannot override its own block")]
+    #[error("l'auteur du plan ne peut pas déroger à son propre blocage")]
     ForbiddenWaiverPlanAuthor,
     /// The actor does not have the requested right.
-    #[error("user {user}: permission {permission} missing")]
+    #[error("utilisateur {user} : droit {permission} absent")]
     InsufficientPermissions {
         /// User.
         user: String,
@@ -1040,7 +1042,7 @@ pub enum RuleError {
         permission: String,
     },
     /// Exemption that does not target this plan (fingerprint) or is inconsistent.
-    #[error("invalid exception to {rule}: {reason}")]
+    #[error("dérogation à {rule} invalide : {reason}")]
     InvalidWaiver {
         /// Targeted rule.
         rule: String,
@@ -1048,7 +1050,7 @@ pub enum RuleError {
         reason: String,
     },
     /// Too many rules in the set.
-    #[error("{count} rules: at most {max}")]
+    #[error("{count} règles : au plus {max}")]
     TooManyRules {
         /// Number given.
         count: usize,
@@ -1070,7 +1072,7 @@ pub enum RuleError {
 #[derive(Debug, Error)]
 pub enum WavesError {
     /// Strategy or option out of bounds; nothing is sent.
-    #[error("invalid wave strategy: {field}: {reason}")]
+    #[error("stratégie de vagues invalide : {field} : {reason}")]
     InvalidStrategy {
         /// Faulty field.
         field: String,
@@ -1078,13 +1080,13 @@ pub enum WavesError {
         reason: String,
     },
     /// Device of a group absent from the target.
-    #[error("device {device}: not in deployment target")]
+    #[error("équipement {device} : absent de la cible du déploiement")]
     UnknownTarget {
         /// Unknown device.
         device: DeviceId,
     },
     /// The application of a wave fails (after return, depending on policy).
-    #[error("wave {wave}: application not possible: {source}")]
+    #[error("vague {wave} : application impossible : {source}")]
     Application {
         /// Wave number.
         wave: usize,
@@ -1094,7 +1096,7 @@ pub enum WavesError {
     },
     /// Negative health check; the return succeeded.
     #[error(
-        "wave {wave}: negative health check ({}); rollback performed",
+        "vague {wave} : contrôle de santé négatif ({}) ; retour effectué",
         devices_text(.devices)
     )]
     HealthFailure {
@@ -1104,7 +1106,7 @@ pub enum WavesError {
         devices: Vec<DeviceId>,
     },
     /// The return of a wave failed on M4.
-    #[error("wave {wave}: rollback impossible: {source}")]
+    #[error("vague {wave} : retour arrière impossible : {source}")]
     Rollback {
         /// Wave number.
         wave: usize,
@@ -1114,7 +1116,7 @@ pub enum WavesError {
     },
     /// Critical error: some devices could not be restored to their initial state.
     #[error(
-        "ALERT: rollback failed on {}; manual intervention required",
+        "ALERTE : retour arrière échoué sur {} ; intervention requise",
         devices_text(.devices)
     )]
     RollbackFailed {
@@ -1122,7 +1124,7 @@ pub enum WavesError {
         devices: Vec<DeviceId>,
     },
     /// The encoded inverse plan exceeds the contractual ceiling; no network message was sent.
-    #[error("reverse plan too large ({bytes_size} bytes, maximum {maximum})")]
+    #[error("plan inverse trop grand ({bytes_size} octets, maximum {maximum})")]
     InversePlanTooBig {
         /// Total size computed without copy allocation.
         bytes_size: usize,
@@ -1130,10 +1132,10 @@ pub enum WavesError {
         maximum: usize,
     },
     /// The deployment state could not be persisted; nothing is sent for this step.
-    #[error("cannot persist deployment state: {0}")]
+    #[error("persistance de l'état du déploiement impossible : {0}")]
     Persistence(#[source] Box<StorageError>),
     /// A security rule blocks the plan of a wave.
-    #[error("wave {wave}: plan blocked by the rules {}", .rules.join(", "))]
+    #[error("vague {wave} : plan bloqué par les règles {}", .rules.join(", "))]
     Rule {
         /// Wave number.
         wave: usize,
@@ -1141,19 +1143,19 @@ pub enum WavesError {
         rules: Vec<String>,
     },
     /// The operator cancelled the deployment.
-    #[error("deployment cancelled during wave {wave}")]
+    #[error("déploiement annulé pendant la vague {wave}")]
     Cancelled {
         /// Wave in progress.
         wave: usize,
     },
     /// The rules engine failed (context absent…).
-    #[error("rules: {0}")]
+    #[error("règles : {0}")]
     Rules(#[source] RuleError),
     /// The audit could not be written (fail-closed).
     #[error("audit impossible : {0}")]
     Audit(#[source] Box<AuditError>),
     /// Replay of the inverse plan after stop restored only part of the devices.
-    #[error("partial resume of deployment; state to examine for {} devices", .devices.len())]
+    #[error("reprise partielle du déploiement ; état à examiner pour {} équipements", .devices.len())]
     PartialResumption {
         /// Devices that were not restored with certainty.
         devices: Vec<DeviceId>,
@@ -1171,22 +1173,22 @@ pub enum WavesError {
 #[derive(Debug, Error)]
 pub enum ProposalError {
     /// Empty or inconsistent content.
-    #[error("invalid proposal: {reason}")]
+    #[error("proposition invalide : {reason}")]
     InvalidPlan {
         /// What is wrong.
         reason: String,
     },
     /// No actor identified.
-    #[error("actor missing")]
+    #[error("acteur absent")]
     AbsentActor,
     /// Unknown proposal.
-    #[error("proposal {id} not found")]
+    #[error("proposition {id} introuvable")]
     Absent {
         /// Identifier sought.
         id: String,
     },
     /// Forbidden transition from the current state.
-    #[error("forbidden transition: expected state {expected}, current state {current}")]
+    #[error("transition interdite : état attendu {expected}, état actuel {current}")]
     InvalidState {
         /// Expected state(s), in plain words.
         expected: String,
@@ -1194,7 +1196,7 @@ pub enum ProposalError {
         current: String,
     },
     /// The fingerprint presented by the reviewer differs from the current plan; no approval is created.
-    #[error("shown plan fingerprint differs from the current fingerprint")]
+    #[error("empreinte du plan montré différente de l'empreinte courante")]
     DifferentViewFingerprint {
         /// Fingerprint the reviewer saw and confirmed.
         view: PlanFingerprint,
@@ -1202,10 +1204,10 @@ pub enum ProposalError {
         current_entry: PlanFingerprint,
     },
     /// Four-eyes rule.
-    #[error("the author of a proposal cannot approve it")]
+    #[error("l'auteur d'une proposition ne peut pas l'approuver")]
     SelfApprovalForbidden,
     /// Missing NACM right.
-    #[error("user {user}: permission {permission} missing")]
+    #[error("utilisateur {user} : droit {permission} absent")]
     InsufficientPermissions {
         /// User.
         user: String,
@@ -1213,17 +1215,17 @@ pub enum ProposalError {
         permission: String,
     },
     /// Deployment of an unapproved proposal.
-    #[error("proposal not approved (state {current})")]
+    #[error("proposition non approuvée (état {current})")]
     NotApproved {
         /// Current state.
         current: String,
     },
     /// The application failed.
-    #[error("deployment impossible: {0}")]
+    #[error("déploiement impossible : {0}")]
     Application(#[source] Box<TxnError>),
     /// The recomputed plan differs from the approved plan; the proposal is stale.
     #[error(
-        "plan changed since approval (approved {approved_one}, recalculated {recalculated}): stale proposal"
+        "plan changé depuis l'approbation (approuvé {approved_one}, recalculé {recalculated}) : proposition périmée"
     )]
     PlanChange {
         /// Approved content fingerprint.
@@ -1232,47 +1234,47 @@ pub enum ProposalError {
         recalculated: PlanFingerprint,
     },
     /// A non-exempted `Blocked` verdict prohibits the approval.
-    #[error("blocked by rules {}", .rules.join(", "))]
+    #[error("bloquée par les règles {}", .rules.join(", "))]
     BlockedByRule {
         /// Rules at issue.
         rules: Vec<String>,
     },
     /// Comment on a line that does not exist in the plan.
-    #[error("unknown plan line")]
+    #[error("ligne de plan inconnue")]
     UnknownLine,
     /// File of a branch outside `devices/` and `services/`.
-    #[error("file outside tree: {path}")]
+    #[error("fichier hors arborescence : {path}")]
     FileOutOfTree {
         /// Relative path.
         path: String,
     },
     /// A service file exists on the branch, but the J7
     /// proposal format only carries per-device changes.
-    #[error("service file not supported by proposals: {path}")]
+    #[error("fichier de service non pris en charge par les propositions : {path}")]
     ServiceNotTakenOver {
         /// Relative path of the file; no configuration value.
         path: String,
     },
     /// Repeated concurrent writes during deployment; the proposal remains approved.
-    #[error("deployment aborted: the configuration keeps changing (retry)")]
+    #[error("déploiement abandonné : la configuration change sans cesse (réessayer)")]
     Concurrency,
     /// The rules engine failed.
-    #[error("rules: {0}")]
+    #[error("règles : {0}")]
     Rules(#[source] RuleError),
     /// The audit could not be written (fail-closed).
     #[error("audit impossible : {0}")]
     Audit(#[source] Box<AuditError>),
     /// Store error.
-    #[error("storage: {0}")]
+    #[error("stockage : {0}")]
     Storage(#[source] Box<StorageError>),
     /// Git repository error.
     #[error("Git : {0}")]
     Git(#[source] GitError),
     /// Wave-based deployment error.
-    #[error("waves: {0}")]
+    #[error("vagues : {0}")]
     Waves(#[source] Box<WavesError>),
     /// Refused text (title, comment, pattern).
-    #[error("{field} invalid: {reason}")]
+    #[error("{field} invalide : {reason}")]
     InvalidText {
         /// Field.
         field: String,
@@ -1280,7 +1282,7 @@ pub enum ProposalError {
         reason: String,
     },
     /// Invalid pagination limit; checked before any reservation or allocation.
-    #[error("limit exceeded for {field} (maximum {maximum})")]
+    #[error("limite dépassée pour {field} (maximum {maximum})")]
     LimitExceeded {
         /// Collection concerned.
         field: String,
@@ -1445,7 +1447,7 @@ mod tests {
     #[test]
     fn confirmation_unknown_shows_exactly_the_absent_target() {
         let without_target = TxnError::UnknownConfirmation { transaction: None };
-        assert_eq!(without_target.to_string(), "no confirmation pending");
+        assert_eq!(without_target.to_string(), "aucune confirmation en attente");
 
         let id = IdTransaction::from_value(42);
         let with_target = TxnError::UnknownConfirmation {
@@ -1453,7 +1455,7 @@ mod tests {
         };
         assert_eq!(
             with_target.to_string(),
-            format!("transaction {id}: no pending confirmation for this identifier")
+            format!("transaction {id} : aucune confirmation en attente de cet identifiant")
         );
     }
 

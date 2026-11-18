@@ -263,7 +263,7 @@ fn context() -> Arc<YangContext> {
         }
         match c.compile() {
             Ok(ctx) => Arc::new(ctx),
-            Err(e) => panic!("test schema: {e}"),
+            Err(e) => panic!("schéma de test : {e}"),
         }
     })
     .clone()
@@ -272,7 +272,7 @@ fn context() -> Arc<YangContext> {
 fn profile(modules: &[&str], deviations: Vec<DeviationOpenconfig>) -> DeviceProfile {
     let mut p = match DeviceProfile::from_yaml(PROFILE_J1) {
         Ok(p) => p,
-        Err(e) => panic!("test profile: {e}"),
+        Err(e) => panic!("profil de test : {e}"),
     };
     p.extensions.openconfig = Some(OpenconfigParameters {
         modules: modules.iter().map(|m| (*m).to_owned()).collect(),
@@ -288,7 +288,7 @@ fn profile_complete() -> DeviceProfile {
 fn profile_native() -> DeviceProfile {
     match DeviceProfile::from_yaml(PROFILE_J1) {
         Ok(p) => p,
-        Err(e) => panic!("test profile: {e}"),
+        Err(e) => panic!("profil de test : {e}"),
     }
 }
 
@@ -497,7 +497,7 @@ proptest! {
                 prop_assert!(!field.is_empty());
                 prop_assert!(!reason.is_empty());
             }
-            other => prop_assert!(false, "expected IntentionInvalide: {:?}", other),
+            other => prop_assert!(false, "attendu IntentionInvalide : {:?}", other),
         }
         let invalid = matches!(intention.validate(), Err(ConnectionError::IntentInvalid { .. }));
         prop_assert!(invalid);
@@ -519,7 +519,7 @@ proptest! {
                 prop_assert_eq!(profile, "exemple-oc".to_owned());
                 prop_assert_eq!(function, intention.function().name().to_owned());
             }
-            other => prop_assert!(false, "expected FonctionNonSupportee: {:?}", other),
+            other => prop_assert!(false, "attendu FonctionNonSupportee : {:?}", other),
         }
     }
 
@@ -538,7 +538,7 @@ proptest! {
             action: ActionDeviation::Relocate {
                 to: "/interfaces/interface/hardware-port/config/mtu".to_owned(),
             },
-            explanation: "made-up drift for the test".to_owned(),
+            explanation: "écart inventé pour le test".to_owned(),
         }];
         let p = profile(&ALL_MODULES, deviations);
         let standard = build_fragment(&ctx, &profile_complete(), &intention);

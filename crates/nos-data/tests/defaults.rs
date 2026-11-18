@@ -95,7 +95,7 @@ fn ctx() -> Arc<YangContext> {
             b.add_module_text(T_DEFAULTS, FormatSource::Yang),
             "module t-defauts",
         );
-        Arc::new(succeeded(b.compile(), "test schema compilation"))
+        Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
     }))
 }
 
@@ -513,7 +513,7 @@ fn t09_reduced_user_order_counts() {
 fn t10_reduced_containers() {
     // Container without presence that became empty: it disappears.
     let r = reduced_form(&t10_root());
-    assert!(r.is_empty(), "content: {:?}", content(&r));
+    assert!(r.is_empty(), "contenu : {:?}", content(&r));
 
     // Container with presence: it stays, without `period`.
     let r = reduced_form(&t10_presence());
@@ -547,7 +547,7 @@ fn t11_reduced_guards_case() {
     txt(&mut a, &format!("{G}/niveau"), "1");
     txt(&mut a, &format!("{G}/allure"), "lent");
     let r = reduced_form(&a);
-    assert!(r.is_empty(), "content: {:?}", content(&r));
+    assert!(r.is_empty(), "contenu : {:?}", content(&r));
 }
 
 // T12
@@ -556,7 +556,7 @@ fn t11_reduced_guards_case() {
 fn t12_explicit_removes_marks() {
     let a = t02();
     let e = explicit_form(&full_form(&a));
-    assert!(e == a, "content: {:?}", content(&e));
+    assert!(e == a, "contenu : {:?}", content(&e));
     assert!(without_brand(&e));
 
     // Empty tree: everything `full_form` added disappears, containers included.
@@ -579,14 +579,18 @@ fn t12_explicit_removes_marks() {
 fn t13_idempotence() {
     for (name, a) in all() {
         let c = full_form(&a);
-        assert_eq!(content(&full_form(&c)), content(&c), "complete on {name}");
+        assert_eq!(content(&full_form(&c)), content(&c), "complète sur {name}");
         let r = reduced_form(&a);
-        assert_eq!(content(&reduced_form(&r)), content(&r), "reduced on {name}");
+        assert_eq!(
+            content(&reduced_form(&r)),
+            content(&r),
+            "réduite sur {name}"
+        );
         let e = explicit_form(&full_form(&a));
         assert_eq!(
             content(&explicit_form(&e)),
             content(&e),
-            "explicit on {name}"
+            "explicite sur {name}"
         );
     }
 }
@@ -598,11 +602,11 @@ fn t14_equivalences() {
     for (name, a) in all() {
         assert!(
             reduced_form(&full_form(&a)) == reduced_form(&a),
-            "reduced(complete(A)) on {name}"
+            "réduite(complète(A)) sur {name}"
         );
         assert!(
             full_form(&reduced_form(&a)) == full_form(&a),
-            "complete(reduced(A)) on {name}"
+            "complète(réduite(A)) sur {name}"
         );
     }
 }
@@ -611,7 +615,7 @@ fn t14_equivalences() {
 fn mixed() -> DataTree {
     let mut a = tree();
     txt(&mut a, &format!("{}/mtu", i("a")), "1500");
-    txt(&mut a, &format!("{}/description", i("a")), "upstream link");
+    txt(&mut a, &format!("{}/description", i("a")), "lien amont");
     a
 }
 
@@ -659,7 +663,7 @@ fn t17_recovery_explicit() {
 
     // Server defaults (marked) are not reported.
     let v = view_recovery(&full_form(&a), DefaultMode::Explicit);
-    assert!(v == a, "content: {:?}", content(&v));
+    assert!(v == a, "contenu : {:?}", content(&v));
     assert!(without_brand(&v));
 }
 
@@ -685,7 +689,7 @@ fn t18_recovery_report_all_tagged() {
     );
     assert_eq!(
         leaf(&v, &format!("{}/description", i("a"))),
-        Some(("upstream link".to_owned(), false))
+        Some(("lien amont".to_owned(), false))
     );
 }
 
@@ -703,7 +707,7 @@ fn must_be_refused(uri: &str) {
         }) => {
             assert_eq!(received_entry, uri);
         }
-        other => panic!("{uri} : CapaciteInvalide expected, got {other:?}"),
+        other => panic!("{uri} : CapaciteInvalide attendue, obtenu {other:?}"),
     }
 }
 
@@ -724,7 +728,7 @@ fn t19_capacity_with_defaults() {
             also: vec![DefaultMode::ReportAll, DefaultMode::ReportAllBrands],
         })
     );
-    let c = c.unwrap_or_else(|| panic!("capability missing"));
+    let c = c.unwrap_or_else(|| panic!("capacité absente"));
     assert!(c.supported(DefaultMode::Explicit));
     assert!(c.supported(DefaultMode::ReportAllBrands));
     assert!(!c.supported(DefaultMode::Reduce));
@@ -796,7 +800,7 @@ fn t19b_capacity_read_rules() {
     assert_eq!(
         succeeded(
             parse("urn:ietf:params:netconf:capability:with-defaults:1.1?basic-mode=trim"),
-            "other version"
+            "autre version"
         ),
         None
     );
@@ -811,7 +815,7 @@ fn t19b_capacity_read_rules() {
     // The error carries the label `invalid-value`.
     match parse(URI) {
         Err(e) => assert_eq!(e.netconf_label(), "invalid-value"),
-        Ok(other) => panic!("expected refusal, got {other:?}"),
+        Ok(other) => panic!("refus attendu, obtenu {other:?}"),
     }
 }
 
@@ -822,11 +826,7 @@ fn t20_no_false_drift_trim() {
     // Kept copy: `active` written explicitly at its default value.
     let mut kept = tree();
     txt(&mut kept, &format!("{R}/actif"), "true");
-    txt(
-        &mut kept,
-        &format!("{}/description", i("a")),
-        "upstream link",
-    );
+    txt(&mut kept, &format!("{}/description", i("a")), "lien amont");
     txt(&mut kept, &format!("{}/mtu", i("a")), "1500");
 
     // Read from a device in `trim` mode: no default value.
@@ -834,7 +834,7 @@ fn t20_no_false_drift_trim() {
     txt(
         &mut read_trimmed,
         &format!("{}/description", i("a")),
-        "upstream link",
+        "lien amont",
     );
 
     // Read from a device in `report-all` mode: all default values are present.
@@ -845,7 +845,7 @@ fn t20_no_false_drift_trim() {
     txt(
         &mut read_all,
         &format!("{}/description", i("a")),
-        "upstream link",
+        "lien amont",
     );
     txt(&mut read_all, &format!("{}/mtu", i("a")), "1500");
     txt(&mut read_all, &format!("{}/etat", i("a")), "active");
@@ -862,11 +862,7 @@ fn t20_no_false_drift_trim() {
 
     // A real drift remains visible.
     let mut other = tree();
-    txt(
-        &mut other,
-        &format!("{}/description", i("a")),
-        "upstream link",
-    );
+    txt(&mut other, &format!("{}/description", i("a")), "lien amont");
     txt(&mut other, &format!("{}/mtu", i("a")), "9000");
     assert!(reduced_form(&kept) != reduced_form(&other));
     assert!(reduced_form(&read_trimmed) != reduced_form(&other));

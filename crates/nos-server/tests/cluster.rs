@@ -258,7 +258,7 @@ fn write_without_change(
 ) -> Result<nos_store::engine::CommitNumber, nos_store::errors::StorageError> {
     store.validate_commit(NewCommit {
         author: "test-wp815t".to_owned(),
-        message: format!("write {sequence}"),
+        message: format!("écriture {sequence}"),
         timestamp: Timestamp(sequence),
         changes: Vec::new(),
     })
@@ -287,7 +287,7 @@ fn index_leader(clusters: &[Cluster]) -> Result<usize, Box<dyn Error>> {
     clusters
         .iter()
         .position(|cluster| cluster.status().role == Role::Leader)
-        .ok_or_else(|| "elected leader missing".into())
+        .ok_or_else(|| "meneur élu absent".into())
 }
 
 async fn stop_leader_and_transfer(
@@ -298,7 +298,7 @@ async fn stop_leader_and_transfer(
         .pairs
         .iter()
         .find(|pair| pair.id != bench.clusters[leader].status().node_id)
-        .ok_or("no successor available")?
+        .ok_or("aucun successeur disponible")?
         .id;
     let old = bench.clusters.remove(leader);
     old.stop().await?;
@@ -306,7 +306,7 @@ async fn stop_leader_and_transfer(
         .clusters
         .iter()
         .position(|cluster| cluster.status().node_id == id_new_leader)
-        .ok_or("successor missing after leader stopped")?;
+        .ok_or("successeur absent après l'arrêt du meneur")?;
     bench.clusters[surviving]
         .transfer_leader(Some(id_new_leader))
         .await?;
@@ -320,7 +320,7 @@ async fn cl_write_denial_on_follower_with_leader_address() -> Result<(), Box<dyn
     let leader = cluster.nodes[0]
         .status()
         .leader
-        .ok_or("known leader missing")?
+        .ok_or("meneur connu absent")?
         .address;
     for node in &cluster.nodes {
         let outcome = node.refuse_if_follower();
@@ -371,7 +371,7 @@ async fn cl_read_on_follower_possible_and_delay_bounded() -> Result<(), Box<dyn 
         .nodes
         .iter()
         .position(|n| n.status().role == Role::Leader)
-        .ok_or("elected leader missing")?;
+        .ok_or("meneur élu absent")?;
     let follower = (leader + 1) % cluster.nodes.len();
     for sequence in 0..100 {
         let _ = write_without_change(&cluster.stores[leader], sequence)?;
@@ -389,7 +389,7 @@ async fn cl_up_to_date_read_goes_through_leader() -> Result<(), Box<dyn Error>> 
         .nodes
         .iter()
         .position(|n| n.status().role == Role::Leader)
-        .ok_or("elected leader missing")?;
+        .ok_or("meneur élu absent")?;
     let commit = write_without_change(&cluster.stores[leader], 1)?;
     let lu = cluster.nodes[leader].reading_up_to_date().await?;
     assert!(lu >= commit);

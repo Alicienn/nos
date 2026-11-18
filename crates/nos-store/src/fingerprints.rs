@@ -149,7 +149,7 @@ impl FromStr for BranchFingerprint {
         };
         if text.len() != 64 {
             return Err(invalid(format!(
-                "length {} instead of 64 characters",
+                "longueur {} au lieu de 64 caractères",
                 text.len()
             )));
         }
@@ -165,7 +165,7 @@ impl FromStr for BranchFingerprint {
                 (Some(g), Some(d)) => bytes[index] = (g << 4) | d,
                 _ => {
                     return Err(invalid(format!(
-                        "non-hexadecimal character at position {}",
+                        "caractère non hexadécimal à la position {}",
                         index * 2
                     )));
                 }
@@ -300,7 +300,7 @@ pub fn branches_different(
             .map(|(path, _)| path)
             .map_err(|e| StorageError::InvalidPath {
                 path: sub.clone(),
-                reason: format!("the path does not resolve in the tree schema: {e}"),
+                reason: format!("le chemin ne se résout pas dans le schéma des arbres : {e}"),
             })?
     };
     let changes = nos_data::diff::diff(a, b).map_err(StorageError::Data)?;
@@ -413,7 +413,7 @@ fn validate_path(schema: &Arc<YangContext>, path: &DataPath) -> Result<(), Stora
     }
     Err(StorageError::InvalidPath {
         path: path.clone(),
-        reason: "the path does not resolve in the provided schema".to_owned(),
+        reason: "le chemin ne se résout pas dans le schéma fourni".to_owned(),
     })
 }
 

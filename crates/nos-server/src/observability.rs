@@ -38,8 +38,8 @@ fn measures_j8() -> &'static Mutex<MeasuresDay8> {
 /// Updates the current role of this cluster node.
 pub fn observe_cluster_role(node: &str, role: &str) {
     let role = match role {
-        "leader" | "follower" | "candidate" | "learner" | "deactivated" => role,
-        _ => "unknown",
+        "meneur" | "suiveur" | "candidat" | "apprenant" | "desactive" => role,
+        _ => "inconnu",
     };
     let mut measures = measures_j8()
         .lock()
@@ -78,8 +78,8 @@ pub fn observe_cluster_election() {
 /// Updates the number of queue items for a stable state.
 pub fn observe_queue_items(state: &str, count: i64) {
     let state = match state {
-        "waiting" | "in_progress" | "done" | "failure" | "locked" => state,
-        _ => "other",
+        "en_attente" | "en_cours" | "termine" | "echec" | "verrouille" => state,
+        _ => "autre",
     };
     measures_j8()
         .lock()
@@ -115,7 +115,7 @@ pub fn resident_memory_bytes() -> Option<u64> {
 
 /// Creates a Raft proposal span without business data or configuration.
 pub fn span_cluster_propose(transaction_id: &str) -> tracing::Span {
-    tracing::info_span!("cluster.propose", transaction_id = %transaction_id.chars().take(128).collect::<String>())
+    tracing::info_span!("grappe.proposer", transaction_id = %transaction_id.chars().take(128).collect::<String>())
 }
 
 /// Creates a span for processing a queue item.
@@ -126,10 +126,10 @@ pub fn span_queue_element(id: u64) -> tracing::Span {
 /// Creates a fleet task span with a stable category.
 pub fn span_fleet_task(category: &str) -> tracing::Span {
     let category = match category {
-        "check_drifts" | "synchronize" | "custom" => category,
-        _ => "other",
+        "verifier_ecarts" | "synchroniser" | "personnalisee" => category,
+        _ => "autre",
     };
-    tracing::info_span!("fleet.task", category)
+    tracing::info_span!("flotte.tache", category)
 }
 
 /// Installs tracing and enables OTLP export if an endpoint is provided.
@@ -139,7 +139,8 @@ pub fn install_with_otlp(endpoint: Option<&str>) -> Result<()> {
 }
 
 fn install_otlp_level(level: &str, endpoint: Option<&str>) -> Result<()> {
-    let filter = level_filter(level).with_context(|| format!("invalid NOS_LOG value: {level}"))?;
+    let filter =
+        level_filter(level).with_context(|| format!("valeur NOS_LOG invalide : {level}"))?;
     let Some(endpoint) = endpoint else {
         tracing_subscriber::fmt()
             .with_max_level(filter)
@@ -147,7 +148,7 @@ fn install_otlp_level(level: &str, endpoint: Option<&str>) -> Result<()> {
             .with_writer(std::io::stderr)
             .with_span_events(events_span(filter))
             .try_init()
-            .map_err(|e| anyhow::anyhow!("failed to install tracing subscriber: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("impossible d'installer l'abonné tracing : {e}"))?;
         return Ok(());
     };
     let authority = endpoint
@@ -156,13 +157,13 @@ fn install_otlp_level(level: &str, endpoint: Option<&str>) -> Result<()> {
         .and_then(|remains| remains.split('/').next())
         .unwrap_or_default();
     if authority.is_empty() || authority.contains('@') || endpoint.chars().any(char::is_control) {
-        anyhow::bail!("invalid OTLP endpoint or one containing sensitive information");
+        anyhow::bail!("endpoint OTLP invalide ou contenant des informations sensibles");
     }
     let export = opentelemetry_otlp::SpanExporter::builder()
         .with_http()
         .with_endpoint(endpoint)
         .build()
-        .map_err(|_| anyhow::anyhow!("failed to initialize OTLP HTTP exporter"))?;
+        .map_err(|_| anyhow::anyhow!("initialisation de l'exporteur OTLP HTTP impossible"))?;
     let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
         .with_batch_exporter(export)
         .build();
@@ -180,7 +181,7 @@ fn install_otlp_level(level: &str, endpoint: Option<&str>) -> Result<()> {
         )
         .with(otel_layer)
         .try_init()
-        .map_err(|e| anyhow::anyhow!("failed to install OTLP tracing subscriber: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("impossible d'installer l'abonné tracing OTLP : {e}"))?;
     let _ = OTLP_PROVIDER.set(provider);
     Ok(())
 }
@@ -190,8 +191,8 @@ pub fn otlp_flush_before_output() -> Result<()> {
     if let Some(provider) = OTLP_PROVIDER.get() {
         provider
             .force_flush()
-            .context("flushing OTLP exporter before shutdown")?;
-        provider.shutdown().context("OTLP exporter shutdown")?;
+            .context("vidage de l'exporteur OTLP avant arrêt")?;
+        provider.shutdown().context("arrêt de l'exporteur OTLP")?;
     }
     Ok(())
 }
@@ -287,16 +288,16 @@ pub fn observe_delays_j7(audit_seconds: f64, git_commits: i64) {
 }
 
 /// Updates the number of active subscriptions for a protocol.
-pub fn observe_active_subscriptions(protocol: &str, count: i64) {
-    let protocol = match protocol {
-        "netconf5277" | "netconf8639" | "restconf-sse" => protocol,
-        _ => "other",
+pub fn observe_active_subscriptions(protocole: &str, count: i64) {
+    let protocole = match protocole {
+        "netconf5277" | "netconf8639" | "restconf-sse" => protocole,
+        _ => "autre",
     };
     measures_j7()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .subscriptions
-        .insert(protocol.to_owned(), count.max(0));
+        .insert(protocole.to_owned(), count.max(0));
 }
 
 /// Counts a detected drift or updates the number of waves in progress.
@@ -355,9 +356,9 @@ pub fn observe_python_callback(point: &str, duration: std::time::Duration) {
 pub fn observe_package_state(package: &str, state: &str) {
     let package = profile_label(package);
     let state = match state {
-        "active" => "active",
-        "error" => "error",
-        _ => "other",
+        "actif" => "actif",
+        "erreur" => "erreur",
+        _ => "autre",
     }
     .to_owned();
     let mut measures = measures_j6()
@@ -438,7 +439,7 @@ fn transport_label(transport: &str) -> &'static str {
         "netconf" => "netconf",
         "gnmi" => "gnmi",
         "cli" => "cli",
-        _ => "other",
+        _ => "autre",
     }
 }
 
@@ -450,7 +451,7 @@ fn profile_label(profile: &str) -> String {
     {
         profile.to_owned()
     } else {
-        "other".to_owned()
+        "autre".to_owned()
     }
 }
 
@@ -464,7 +465,7 @@ pub fn observer_transaction_j5(
 ) {
     let profile = profile_label(profile);
     let transport = transport_label(transport).to_owned();
-    let outcome = if success { "success" } else { "error" }.to_owned();
+    let outcome = if success { "succes" } else { "erreur" }.to_owned();
     let mut measures = measures_j5()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -523,7 +524,7 @@ pub fn observe_request_j4(
     duration: std::time::Duration,
 ) {
     let listener = listener_authorized(listener).to_owned();
-    let outcome = if success { "success" } else { "error" }.to_owned();
+    let outcome = if success { "succes" } else { "erreur" }.to_owned();
     let mut measures = measures_j4()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -581,7 +582,7 @@ fn listener_authorized(listener: &str) -> &'static str {
         "jsonrpc" => "jsonrpc",
         "netconf" => "netconf",
         "cli" => "cli",
-        _ => "other",
+        _ => "autre",
     }
 }
 
@@ -647,14 +648,15 @@ pub fn install() -> Result<()> {
 }
 
 fn install_with_level(level: &str) -> Result<()> {
-    let filter = level_filter(level).with_context(|| format!("invalid NOS_LOG value '{level}'"))?;
+    let filter =
+        level_filter(level).with_context(|| format!("valeur NOS_LOG invalide « {level} »"))?;
     tracing_subscriber::fmt()
         .with_max_level(filter)
         .with_ansi(std::io::stderr().is_terminal())
         .with_writer(std::io::stderr)
         .with_span_events(events_span(filter))
         .try_init()
-        .map_err(|e| anyhow::anyhow!("failed to install tracing subscriber: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("impossible d'installer l'abonné tracing : {e}"))?;
     Ok(())
 }
 
@@ -691,7 +693,7 @@ fn level_filter(level: &str) -> Result<LevelFilter> {
         "error" => Ok(LevelFilter::ERROR),
         "off" => Ok(LevelFilter::OFF),
         _ => anyhow::bail!(
-            "invalid NOS_LOG value '{level}': accepted levels: trace, debug, info, warn, error, off"
+            "valeur NOS_LOG invalide « {level} » : niveaux acceptés : trace, debug, info, warn, error, off"
         ),
     }
 }
@@ -710,8 +712,9 @@ pub fn write_service_metrics(
     let mut output = Vec::new();
     TextEncoder::new()
         .encode(&registry.gather(), &mut output)
-        .context("Prometheus metrics encoding")?;
-    std::fs::write(path, output).with_context(|| format!("writing metrics to {}", path.display()))
+        .context("encodage des métriques Prometheus")?;
+    std::fs::write(path, output)
+        .with_context(|| format!("écriture des métriques dans {}", path.display()))
 }
 
 fn metrics_registry(
@@ -723,24 +726,24 @@ fn metrics_registry(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let transactions_j5 = IntCounterVec::new(
         Opts::new(
-            "nos_device_transactions_total",
-            "J5 transactions per device, profile and transport",
+            "nos_equipement_transactions_total",
+            "Transactions par équipement J5, profil et transport",
         ),
-        &["transport", "profile", "outcome"],
+        &["transport", "profil", "resultat"],
     )?;
     let errors_j5 = IntCounterVec::new(
         Opts::new(
-            "nos_device_network_errors_total",
-            "Network errors per profile and transport J5",
+            "nos_equipement_erreurs_reseau_total",
+            "Erreurs réseau par profil et transport J5",
         ),
-        &["transport", "profile"],
+        &["transport", "profil"],
     )?;
     let durations_j5 = HistogramVec::new(
         HistogramOpts::new(
-            "nos_device_response_duration_seconds",
-            "Duration of transactions per profile and transport J5",
+            "nos_equipement_reponse_duree_secondes",
+            "Durée des transactions par profil et transport J5",
         ),
-        &["transport", "profile"],
+        &["transport", "profil"],
     )?;
     for ((transport, profile, outcome), count) in &measures_j5.transactions {
         transactions_j5
@@ -767,21 +770,21 @@ fn metrics_registry(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let python_relaunches = IntCounterVec::new(
-        Opts::new("nos_python_vm_restarts_total", "Python VM restarts"),
+        Opts::new("nos_python_vm_relances_total", "Relances des VM Python"),
         &["vm"],
     )?;
-    python_relaunches.with_label_values(&["none"]);
+    python_relaunches.with_label_values(&["aucune"]);
     for (vm, count) in &measures_j6.relaunches {
         python_relaunches.with_label_values(&[vm]).inc_by(*count);
     }
     let callback_durations = HistogramVec::new(
         HistogramOpts::new(
-            "nos_python_callback_duration_seconds",
-            "Duration of Python callbacks per service point",
+            "nos_python_rappel_duree_secondes",
+            "Durée des rappels Python par point de service",
         ),
         &["point"],
     )?;
-    callback_durations.with_label_values(&["none"]);
+    callback_durations.with_label_values(&["aucun"]);
     for (point, durations) in &measures_j6.callbacks {
         for duration in durations {
             callback_durations
@@ -790,11 +793,11 @@ fn metrics_registry(
         }
     }
     let packages_state = GaugeVec::new(
-        Opts::new("nos_packages_state", "State of loaded packages"),
-        &["package", "state"],
+        Opts::new("nos_paquets_etat", "État des paquets chargés"),
+        &["paquet", "etat"],
     )?;
     packages_state
-        .with_label_values(&["none", "unknown"])
+        .with_label_values(&["aucun", "inconnu"])
         .set(0.0);
     for ((package, state), value) in &measures_j6.packages {
         packages_state
@@ -809,26 +812,29 @@ fn metrics_registry(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let requests_j4 = IntCounterVec::new(
-        Opts::new("nos_requests_total", "Requests handled by gate and result"),
-        &["gate", "outcome"],
+        Opts::new(
+            "nos_requetes_total",
+            "Requêtes traitées par porte et résultat",
+        ),
+        &["porte", "resultat"],
     )?;
     let errors_j4 = IntCounterVec::new(
-        Opts::new("nos_errors_total", "Gate errors per error-tag"),
-        &["gate", "error_tag"],
+        Opts::new("nos_erreurs_total", "Erreurs des portes par error-tag"),
+        &["porte", "error_tag"],
     )?;
     let sessions_j4 = GaugeVec::new(
-        Opts::new("nos_sessions_open", "Sessions currently open per gate"),
-        &["gate"],
+        Opts::new(
+            "nos_sessions_ouvertes",
+            "Sessions actuellement ouvertes par porte",
+        ),
+        &["porte"],
     )?;
     let durations_j4 = HistogramVec::new(
-        HistogramOpts::new(
-            "nos_request_duration_seconds",
-            "Duration of requests per gate",
-        ),
-        &["gate"],
+        HistogramOpts::new("nos_requete_duree_secondes", "Durée des requêtes par porte"),
+        &["porte"],
     )?;
-    for listener in ["restconf", "jsonrpc", "netconf", "cli", "other"] {
-        for outcome in ["success", "error"] {
+    for listener in ["restconf", "jsonrpc", "netconf", "cli", "autre"] {
+        for outcome in ["succes", "erreur"] {
             requests_j4.with_label_values(&[listener, outcome]).inc_by(
                 measures_j4
                     .requests
@@ -879,28 +885,28 @@ fn metrics_registry(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let transactions = IntCounterVec::new(
-        Opts::new("nos_transactions_total", "J2 transactions executed"),
-        &["outcome"],
+        Opts::new("nos_transactions_total", "Transactions J2 exécutées"),
+        &["resultat"],
     )?;
-    transactions.with_label_values(&["success"]);
-    transactions.with_label_values(&["failure"]);
+    transactions.with_label_values(&["succes"]);
+    transactions.with_label_values(&["echec"]);
     let transaction_duration = Histogram::with_opts(HistogramOpts::new(
-        "nos_transaction_duration_seconds",
-        "End-to-end duration of J2 transaction commands",
+        "nos_transaction_duree_secondes",
+        "Durée de bout en bout des commandes de transaction J2",
     ))?;
     let waiting_lock = Histogram::with_opts(HistogramOpts::new(
-        "nos_lock_wait_seconds",
-        "Actual time spent in wait for a lock",
+        "nos_attente_verrou_secondes",
+        "Durée réellement passée à wait un verrou",
     ))?;
     let step_duration = Histogram::with_opts(HistogramOpts::new(
-        "nos_step_duration_seconds",
-        "Observed duration of J2 transaction steps",
+        "nos_etape_duree_secondes",
+        "Durée observée des étapes de transaction J2",
     ))?;
     transactions
-        .with_label_values(&["success"])
+        .with_label_values(&["succes"])
         .inc_by(measures.transactions_success);
     transactions
-        .with_label_values(&["failure"])
+        .with_label_values(&["echec"])
         .inc_by(measures.transactions_failure);
     for duration in &measures.transaction_durations {
         transaction_duration.observe(*duration);
@@ -919,8 +925,8 @@ fn metrics_registry(
     if !instances_by_point.is_empty() {
         let active_items = GaugeVec::new(
             prometheus::Opts::new(
-                "nos_services_active_instances",
-                "Number of service instances present in the store, per service point",
+                "nos_services_instances_actives",
+                "Nombre d'instances de service présentes dans le magasin, par point de service",
             ),
             &["point"],
         )?;
@@ -933,10 +939,10 @@ fn metrics_registry(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let denial = IntCounterVec::new(
-        Opts::new("nos_nacm_denials_total", "NACM denial by gate"),
-        &["gate"],
+        Opts::new("nos_nacm_refus_total", "Refus NACM par porte"),
+        &["porte"],
     )?;
-    for listener in ["netconf", "restconf", "jsonrpc", "cli", "other"] {
+    for listener in ["netconf", "restconf", "jsonrpc", "cli", "autre"] {
         denial.with_label_values(&[listener]).inc_by(
             measures_j7
                 .nacm_denial
@@ -946,8 +952,8 @@ fn metrics_registry(
         );
     }
     let alarms = GaugeVec::new(
-        Opts::new("nos_alarms_active", "Active alarms by severity"),
-        &["severity"],
+        Opts::new("nos_alarmes_actives", "Alarmes actives par gravité"),
+        &["severite"],
     )?;
     for severity in [
         "indeterminate",
@@ -966,39 +972,36 @@ fn metrics_registry(
         );
     }
     let audit_delay = prometheus::Gauge::with_opts(Opts::new(
-        "nos_audit_lag_seconds",
-        "Delay before audit log write",
+        "nos_audit_retard_secondes",
+        "Retard avant écriture du journal d'audit",
     ))?;
     audit_delay.set(measures_j7.audit_delay_seconds);
     let git_delay = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_git_lag_commits",
-        "Number of commits awaiting Git export",
+        "nos_git_retard_commits",
+        "Nombre de commits en attente d'export Git",
     ))?;
     git_delay.set(measures_j7.git_commits_delay);
     let subscriptions = GaugeVec::new(
-        Opts::new(
-            "nos_subscriptions_active",
-            "Active subscriptions by protocol",
-        ),
-        &["protocol"],
+        Opts::new("nos_abonnements_actifs", "Abonnements actifs par protocole"),
+        &["protocole"],
     )?;
-    for protocol in ["netconf5277", "netconf8639", "restconf-sse", "other"] {
-        subscriptions.with_label_values(&[protocol]).set(
+    for protocole in ["netconf5277", "netconf8639", "restconf-sse", "autre"] {
+        subscriptions.with_label_values(&[protocole]).set(
             measures_j7
                 .subscriptions
-                .get(protocol)
+                .get(protocole)
                 .copied()
                 .unwrap_or_default() as f64,
         );
     }
     let drifts = prometheus::IntCounter::with_opts(Opts::new(
-        "nos_drifts_detected_total",
-        "Configuration drift detected live",
+        "nos_ecarts_detectes_total",
+        "Écarts de configuration détectés en direct",
     ))?;
     drifts.inc_by(measures_j7.drifts_detected);
     let waves = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_waves_in_progress",
-        "Rolling deployments in progress",
+        "nos_vagues_en_cours",
+        "Déploiements par vagues en cours",
     ))?;
     waves.set(measures_j7.waves_in_progress);
     registry.register(Box::new(denial))?;
@@ -1012,59 +1015,62 @@ fn metrics_registry(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let role = GaugeVec::new(
-        Opts::new("nos_cluster_role", "Raft role of the local node"),
-        &["node", "role"],
+        Opts::new("nos_grappe_role", "Rôle Raft du nœud local"),
+        &["noeud", "role"],
     )?;
     if !measures.node.is_empty() && !measures.role.is_empty() {
         role.with_label_values(&[&measures.node, &measures.role])
             .set(1.0);
     }
     let delay = GaugeVec::new(
-        Opts::new("nos_cluster_lag_entries", "Raft log lag per peer"),
+        Opts::new(
+            "nos_grappe_retard_entrees",
+            "Retard du journal Raft par pair",
+        ),
         &["pair"],
     )?;
     for (pair, count) in &measures.delay {
         delay.with_label_values(&[pair]).set(*count as f64);
     }
     let elections = prometheus::IntCounter::with_opts(Opts::new(
-        "nos_cluster_elections_total",
-        "Observed Raft elections",
+        "nos_grappe_elections_total",
+        "Élections Raft observées",
     ))?;
     elections.inc_by(measures.elections);
     let elements = prometheus::IntGaugeVec::new(
-        Opts::new("nos_commit_queue_items", "Queue elements per state"),
-        &["state"],
+        Opts::new("nos_file_commits_elements", "Éléments de file par état"),
+        &["etat"],
     )?;
     for state in [
-        "waiting",
-        "in_progress",
-        "done",
-        "failure",
-        "locked",
-        "other",
+        "en_attente",
+        "en_cours",
+        "termine",
+        "echec",
+        "verrouille",
+        "autre",
     ] {
         elements
             .with_label_values(&[state])
             .set(measures.elements.get(state).copied().unwrap_or_default());
     }
     let memory_fleet = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_fleet_memory_bytes",
-        "Memory reserved for the fleet in bytes",
+        "nos_flotte_memoire_octets",
+        "Mémoire réservée à la flotte en octets",
     ))?;
     memory_fleet.set(i64::try_from(measures.fleet_memory).unwrap_or(i64::MAX));
     let connections = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_fleet_connections",
-        "Fleet connections currently open",
+        "nos_flotte_connexions",
+        "Connexions de flotte actuellement ouvertes",
     ))?;
     connections.set(measures.fleet_connections);
     let startup = Gauge::with_opts(Opts::new(
-        "nos_startup_seconds",
-        "Server startup duration in seconds",
+        "nos_demarrage_secondes",
+        "Durée du démarrage du serveur en secondes",
     ))?;
     startup.set(measures.startup_seconds);
     let rss = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_memory_resident_bytes",
-        "Process resident memory in bytes",
+        "nos_memoire_residente_octets",
+        "Mémoire résidente du processus en octets",
     ))?;
     rss.set(i64::try_from(resident_memory_bytes().unwrap_or_default()).unwrap_or(i64::MAX));
     registry.register(Box::new(role))?;
@@ -1118,7 +1124,7 @@ fn metrics_registry(
 pub async fn serve_metrics(address: SocketAddr) -> Result<tokio::task::JoinHandle<()>> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
-        .with_context(|| format!("metrics listening on {address}"))?;
+        .with_context(|| format!("écoute des métriques sur {address}"))?;
     let connections = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
     let (stopping, mut rx_arret) = tokio::sync::watch::channel(false);
     if let Some(previous) = METRICS_STOP.get() {
@@ -1135,7 +1141,7 @@ pub async fn serve_metrics(address: SocketAddr) -> Result<tokio::task::JoinHandl
             let accepted = match accepted {
                 Ok(accepted) => accepted,
                 Err(error) => {
-                    tracing::warn!(%error, "metrics exporter accept error");
+                    tracing::warn!(%error, "erreur accept exporteur métriques");
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     continue;
                 }
@@ -1184,25 +1190,25 @@ mod tests {
     fn metrics_j6_exist_and_sanitize_labels() {
         observe_python_relaunch("vm\nsecret");
         observe_python_callback("point-1", std::time::Duration::from_millis(5));
-        observe_package_state("paquet-1", "active");
+        observe_package_state("paquet-1", "actif");
         let registry = metrics_registry(&std::collections::BTreeMap::new())
-            .expect("Prometheus registry built");
+            .expect("registre Prometheus construit");
         let mut content = Vec::new();
         TextEncoder::new()
             .encode(&registry.gather(), &mut content)
-            .expect("metrics encoded");
-        let text = String::from_utf8(content).expect("metrics UTF-8");
-        assert!(text.contains("nos_python_vm_restarts_total"));
-        assert!(text.contains("nos_python_callback_duration_seconds"));
-        assert!(text.contains("nos_packages_state"));
+            .expect("métriques encodées");
+        let text = String::from_utf8(content).expect("métriques UTF-8");
+        assert!(text.contains("nos_python_vm_relances_total"));
+        assert!(text.contains("nos_python_rappel_duree_secondes"));
+        assert!(text.contains("nos_paquets_etat"));
         assert!(!text.contains("vm\nsecret"));
     }
 
     #[test]
     fn metrics_j8_names_and_labels() {
-        observe_cluster_role("noeud-1", "leader");
+        observe_cluster_role("noeud-1", "meneur");
         observe_cluster_delay("pair-2", 3);
-        observe_queue_items("waiting", 2);
+        observe_queue_items("en_attente", 2);
         observe_fleet(4096, 2);
         let registry = metrics_registry(&std::collections::BTreeMap::new()).expect("registre");
         let names = registry
@@ -1211,14 +1217,14 @@ mod tests {
             .map(|family| family.name().to_owned())
             .collect::<Vec<_>>();
         for name in [
-            "nos_cluster_role",
-            "nos_cluster_lag_entries",
-            "nos_cluster_elections_total",
-            "nos_commit_queue_items",
-            "nos_fleet_memory_bytes",
-            "nos_fleet_connections",
-            "nos_startup_seconds",
-            "nos_memory_resident_bytes",
+            "nos_grappe_role",
+            "nos_grappe_retard_entrees",
+            "nos_grappe_elections_total",
+            "nos_file_commits_elements",
+            "nos_flotte_memoire_octets",
+            "nos_flotte_connexions",
+            "nos_demarrage_secondes",
+            "nos_memoire_residente_octets",
         ] {
             assert!(names.iter().any(|nom_mesure| nom_mesure == name));
         }
@@ -1259,9 +1265,9 @@ mod tests {
     // exigence: BRIEF-SIG-4
     #[test]
     fn invalid_level_indicates_value() {
-        let error = validate_level("[").expect_err("invalid filter expected");
+        let error = validate_level("[").expect_err("filtre invalide attendu");
         assert!(error.to_string().contains("["));
-        let error = install_with_level("[").expect_err("invalid installation refused");
+        let error = install_with_level("[").expect_err("installation invalide refusée");
         assert!(error.to_string().contains("NOS_LOG"));
     }
 
@@ -1281,12 +1287,12 @@ mod tests {
     fn transaction_failure_increments_dedicated_counter() {
         let prior = measures_j2()
             .lock()
-            .expect("measures accessible")
+            .expect("mesures accessibles")
             .transactions_failure;
         observer_transaction_j2(false, std::time::Duration::from_millis(2));
         let after = measures_j2()
             .lock()
-            .expect("measures accessible")
+            .expect("mesures accessibles")
             .transactions_failure;
         assert_eq!(after, prior.saturating_add(1));
     }
@@ -1306,7 +1312,7 @@ mod tests {
     // exigence: BRIEF-SIG-4
     #[test]
     fn spans_transaction_and_steps_visible_in_debug() {
-        let filter = level_filter("debug").expect("valid debug level");
+        let filter = level_filter("debug").expect("niveau debug valide");
         let buffer = SharedBuffer::default();
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(filter)
@@ -1326,7 +1332,7 @@ mod tests {
             let _step_guard = span_step.enter();
         });
 
-        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("UTF-8 output");
+        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("sortie UTF-8");
         assert!(text.contains("transaction"));
         assert!(text.contains("transaction_id"));
         assert!(text.contains("0000000000000001"));
@@ -1336,45 +1342,43 @@ mod tests {
     // exigence: BRIEF-SIG-4
     #[test]
     fn exposure_prometheus_declares_j2_measures_without_device() {
-        let registry =
-            metrics_registry(&std::collections::BTreeMap::new()).expect("registry created");
+        let registry = metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
         let mut bytes = Vec::new();
         TextEncoder::new()
             .encode(&registry.gather(), &mut bytes)
-            .expect("encoding succeeded");
-        let text = String::from_utf8(bytes).expect("UTF-8 output");
+            .expect("encodage réussi");
+        let text = String::from_utf8(bytes).expect("sortie UTF-8");
         assert!(text.contains("nos_transactions_total"));
-        assert!(text.contains("nos_transaction_duration_seconds"));
-        assert!(text.contains("nos_lock_wait_seconds"));
-        assert!(text.contains("nos_step_duration_seconds"));
-        assert!(!text.contains("nos_services_active_instances"));
-        assert!(!text.contains("nos_services_template_evaluation_seconds"));
-        assert!(!text.contains("nos_services_devices_touched_total"));
-        assert!(text.contains("nos_requests_total"));
-        assert!(text.contains("nos_errors_total"));
-        assert!(text.contains("nos_sessions_open"));
+        assert!(text.contains("nos_transaction_duree_secondes"));
+        assert!(text.contains("nos_attente_verrou_secondes"));
+        assert!(text.contains("nos_etape_duree_secondes"));
+        assert!(!text.contains("nos_services_instances_actives"));
+        assert!(!text.contains("nos_services_evaluation_template_secondes"));
+        assert!(!text.contains("nos_services_equipements_touches_total"));
+        assert!(text.contains("nos_requetes_total"));
+        assert!(text.contains("nos_erreurs_total"));
+        assert!(text.contains("nos_sessions_ouvertes"));
         assert!(!text.contains("point=\"\""));
         assert!(!text.contains("equipement="));
     }
 
     #[test]
     fn transactions_and_steps_recorded_produce_samples() {
-        *measures_j2().lock().expect("J2 measures accessible") = MeasuresDay2::default();
+        *measures_j2().lock().expect("mesures J2 accessibles") = MeasuresDay2::default();
         observer_transaction_j2(true, std::time::Duration::from_millis(7));
         observe_step_j2(std::time::Duration::from_millis(3));
         observe_lock_wait(std::time::Duration::from_millis(1));
-        let registry =
-            metrics_registry(&std::collections::BTreeMap::new()).expect("registry created");
+        let registry = metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
         let mut bytes = Vec::new();
         TextEncoder::new()
             .encode(&registry.gather(), &mut bytes)
-            .expect("encoding succeeded");
-        let text = String::from_utf8(bytes).expect("UTF-8 output");
+            .expect("encodage réussi");
+        let text = String::from_utf8(bytes).expect("sortie UTF-8");
         for name in [
-            "nos_transactions_total{outcome=\"success\"}",
-            "nos_transaction_duration_seconds_count",
-            "nos_step_duration_seconds_count",
-            "nos_lock_wait_seconds_count",
+            "nos_transactions_total{resultat=\"succes\"}",
+            "nos_transaction_duree_secondes_count",
+            "nos_etape_duree_secondes_count",
+            "nos_attente_verrou_secondes_count",
         ] {
             let value = text
                 .lines()
@@ -1382,8 +1386,8 @@ mod tests {
                     line.strip_prefix(name)
                         .and_then(|sequence| sequence.trim().parse::<u64>().ok())
                 })
-                .expect("the declared metric must be present");
-            assert_eq!(value, 1, "{name} must expose exactly one sample");
+                .expect("la métrique déclarée doit être présente");
+            assert_eq!(value, 1, "{name} doit exposer exactement un échantillon");
         }
     }
 
@@ -1391,9 +1395,9 @@ mod tests {
     fn gauge_service_is_computed_with_real_point() {
         let path = std::env::temp_dir().join(format!("nos-metrics-point-{}", std::process::id()));
         let services = std::collections::BTreeMap::from([(String::from("pointB"), 2.0)]);
-        write_service_metrics(&path, &services).expect("metrics written");
-        let text = std::fs::read_to_string(&path).expect("readable metrics");
-        assert!(text.contains("nos_services_active_instances{point=\"pointB\"} 2"));
+        write_service_metrics(&path, &services).expect("métriques écrites");
+        let text = std::fs::read_to_string(&path).expect("métriques lisibles");
+        assert!(text.contains("nos_services_instances_actives{point=\"pointB\"} 2"));
         assert!(!text.contains("point=\"\""));
         let _ = std::fs::remove_file(path);
     }
@@ -1401,15 +1405,15 @@ mod tests {
     #[tokio::test]
     async fn file_and_endpoint_not_invent_service_measures() {
         let path = std::env::temp_dir().join(format!("nos-metrics-wp323-{}", std::process::id()));
-        write_metrics(&path).expect("metrics file written");
-        let text = std::fs::read_to_string(&path).expect("readable file");
-        assert!(!text.contains("nos_services_active_instances"));
+        write_metrics(&path).expect("fichier de métriques écrit");
+        let text = std::fs::read_to_string(&path).expect("fichier lisible");
+        assert!(!text.contains("nos_services_instances_actives"));
         let _ = std::fs::remove_file(&path);
 
-        let socket = std::net::TcpListener::bind("127.0.0.1:0").expect("local port available");
-        let address = socket.local_addr().expect("address read");
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").expect("port local disponible");
+        let address = socket.local_addr().expect("adresse lue");
         drop(socket);
-        let server = serve_metrics(address).await.expect("endpoint started");
+        let server = serve_metrics(address).await.expect("endpoint démarré");
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let mut flow = tokio::net::TcpStream::connect(address).await?;
@@ -1420,24 +1424,24 @@ mod tests {
             std::io::Result::Ok(response)
         })
         .await
-        .expect("bounded network request")
-        .expect("response received");
+        .expect("requête réseau bornée")
+        .expect("réponse reçue");
         server.abort();
-        let text = String::from_utf8(outcome).expect("UTF-8 response");
+        let text = String::from_utf8(outcome).expect("réponse UTF-8");
         assert!(text.contains("200 OK"));
-        assert!(!text.contains("nos_services_devices_touched_total"));
+        assert!(!text.contains("nos_services_equipements_touches_total"));
     }
 
     #[tokio::test]
     async fn endpoint_rejects_already_occupied_address() {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("local port reserved");
-        let address = socket.local_addr().expect("address read");
+            .expect("port local réservé");
+        let address = socket.local_addr().expect("adresse lue");
         let error = serve_metrics(address)
             .await
-            .expect_err("a busy port cannot host the metrics");
-        assert!(error.to_string().contains("metrics listener"));
+            .expect_err("un port occupé ne peut pas héberger les métriques");
+        assert!(error.to_string().contains("écoute des métriques"));
     }
 
     // exigence: BRIEF-SIG-4
@@ -1461,16 +1465,16 @@ mod tests {
             let span = span_service("modify", "pointB");
             span.record("transaction_id", "plan-reel-42");
             let _guard = span.enter();
-            tracing::info!("plan application");
+            tracing::info!("application du plan");
         });
-        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("UTF-8 output");
+        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("sortie UTF-8");
         assert!(text.contains("plan-reel-42"));
         assert!(text.contains("pointB"));
     }
 
     #[test]
     fn tracked_j4_bound_labels_and_expose_durations() {
-        *measures_j4().lock().expect("J4 measures accessible") = MeasuresDay4::default();
+        *measures_j4().lock().expect("mesures J4 accessibles") = MeasuresDay4::default();
         observe_request_j4(
             "porte-inconnue",
             false,
@@ -1479,17 +1483,16 @@ mod tests {
         );
         observer_session_j4("netconf", 1);
         observer_session_j4("netconf", -1);
-        let registry =
-            metrics_registry(&std::collections::BTreeMap::new()).expect("registry created");
+        let registry = metrics_registry(&std::collections::BTreeMap::new()).expect("registre créé");
         let mut output = Vec::new();
         TextEncoder::new()
             .encode(&registry.gather(), &mut output)
-            .expect("metrics encoded");
-        let text = String::from_utf8(output).expect("UTF-8 output");
-        assert!(text.contains("nos_requests_total{gate=\"other\",outcome=\"error\"} 1"));
-        assert!(text.contains("nos_errors_total{error_tag=\"in-use\",gate=\"other\"} 1"));
-        assert!(text.contains("nos_request_duration_seconds_count{gate=\"other\"} 1"));
-        assert!(text.contains("nos_sessions_open{gate=\"netconf\"} 0"));
+            .expect("métriques encodées");
+        let text = String::from_utf8(output).expect("sortie UTF-8");
+        assert!(text.contains("nos_requetes_total{porte=\"autre\",resultat=\"erreur\"} 1"));
+        assert!(text.contains("nos_erreurs_total{error_tag=\"in-use\",porte=\"autre\"} 1"));
+        assert!(text.contains("nos_requete_duree_secondes_count{porte=\"autre\"} 1"));
+        assert!(text.contains("nos_sessions_ouvertes{porte=\"netconf\"} 0"));
         let span = span_request_j4("restconf", "alice", "127.0.0.1:1000", Some("00-abc"));
         assert_eq!(
             span.metadata().map(|meta| meta.name()),
@@ -1507,32 +1510,32 @@ mod tests {
             true,
             std::time::Duration::from_millis(7),
         );
-        let registry =
-            metrics_registry(&std::collections::BTreeMap::new()).expect("metrics registry created");
+        let registry = metrics_registry(&std::collections::BTreeMap::new())
+            .expect("registre de métriques créé");
         let mut output = Vec::new();
         TextEncoder::new()
             .encode(&registry.gather(), &mut output)
-            .expect("metrics encoded");
-        let text = String::from_utf8(output).expect("UTF-8 output");
+            .expect("métriques encodées");
+        let text = String::from_utf8(output).expect("sortie UTF-8");
 
         assert!(text.contains(&format!(
-            "nos_device_transactions_total{{profile=\"{profile}\",outcome=\"error\",transport=\"gnmi\"}} 1"
+            "nos_equipement_transactions_total{{profil=\"{profile}\",resultat=\"erreur\",transport=\"gnmi\"}} 1"
         )));
         assert!(text.contains(&format!(
-            "nos_device_network_errors_total{{profile=\"{profile}\",transport=\"gnmi\"}} 1"
+            "nos_equipement_erreurs_reseau_total{{profil=\"{profile}\",transport=\"gnmi\"}} 1"
         )));
         assert!(text.contains(&format!(
-            "nos_device_response_duration_seconds_count{{profile=\"{profile}\",transport=\"gnmi\"}} 1"
+            "nos_equipement_reponse_duree_secondes_count{{profil=\"{profile}\",transport=\"gnmi\"}} 1"
         )));
     }
 
     #[test]
     fn labels_j5_bound_transport_and_profiles() {
         assert_eq!(transport_label("gnmi"), "gnmi");
-        assert_eq!(transport_label("autre-secret"), "other");
+        assert_eq!(transport_label("autre-secret"), "autre");
         assert_eq!(profile_label("juniper-junos"), "juniper-junos");
-        assert_eq!(profile_label("profile with spaces"), "other");
-        assert_eq!(profile_label(&"x".repeat(129)), "other");
+        assert_eq!(profile_label("profil avec espaces"), "autre");
+        assert_eq!(profile_label(&"x".repeat(129)), "autre");
     }
 
     #[test]
@@ -1544,18 +1547,18 @@ mod tests {
         observe_drift_j7();
         observe_waves_in_progress(1);
         let registry =
-            metrics_registry(&std::collections::BTreeMap::new()).expect("J7 registry created");
+            metrics_registry(&std::collections::BTreeMap::new()).expect("registre J7 créé");
         let mut output = Vec::new();
         TextEncoder::new()
             .encode(&registry.gather(), &mut output)
-            .expect("metrics encoded");
-        let text = String::from_utf8(output).expect("metrics UTF-8");
-        assert!(text.contains("nos_nacm_denials_total{gate=\"netconf\"} 1"));
-        assert!(text.contains("nos_alarms_active{severity=\"critical\"} 3"));
-        assert!(text.contains("nos_audit_lag_seconds 0.25"));
-        assert!(text.contains("nos_git_lag_commits 4"));
-        assert!(text.contains("nos_subscriptions_active{protocol=\"restconf-sse\"} 2"));
-        assert!(text.contains("nos_drifts_detected_total 1"));
-        assert!(text.contains("nos_waves_in_progress 1"));
+            .expect("métriques encodées");
+        let text = String::from_utf8(output).expect("métriques UTF-8");
+        assert!(text.contains("nos_nacm_refus_total{porte=\"netconf\"} 1"));
+        assert!(text.contains("nos_alarmes_actives{severite=\"critical\"} 3"));
+        assert!(text.contains("nos_audit_retard_secondes 0.25"));
+        assert!(text.contains("nos_git_retard_commits 4"));
+        assert!(text.contains("nos_abonnements_actifs{protocole=\"restconf-sse\"} 2"));
+        assert!(text.contains("nos_ecarts_detectes_total 1"));
+        assert!(text.contains("nos_vagues_en_cours 1"));
     }
 }

@@ -89,7 +89,7 @@ fn seed() -> [u8; 32] {
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future)
         .await
-        .unwrap_or_else(|_| panic!("test timeout exceeded"))
+        .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
 /// Waits (at most 10 s) for a condition to become true; returns its last value.
@@ -106,8 +106,8 @@ async fn wait(condition: impl Fn() -> bool) -> bool {
 
 /// A TCP port where nobody listens (reserved, then released immediately).
 fn port_closed() -> u16 {
-    let listen = ok(std::net::TcpListener::bind(("127.0.0.1", 0)), "free port");
-    ok(listen.local_addr(), "free port address").port()
+    let listen = ok(std::net::TcpListener::bind(("127.0.0.1", 0)), "port libre");
+    ok(listen.local_addr(), "adresse du port libre").port()
 }
 
 /// Resident memory of the process, in bytes (Linux only).
@@ -163,7 +163,7 @@ async fn transport_receives_in_chunks(
     };
     let mut transport = TransportNetconf::on_flow(client, timeouts);
     transport.pass_chunks();
-    ok(pair.write_all(bytes).await, "peer write");
+    ok(pair.write_all(bytes).await, "écriture du pair");
     let first = transport.receive().await;
     let second = transport.receive().await;
     let send = transport.send(b"<rpc/>").await;
@@ -191,12 +191,12 @@ async fn frame_hello_end_message() {
     assert_eq!(transport.mode(), FrameMode::EndOfMessage);
     ok(
         transport.send(HELLO_CLIENT.as_bytes()).await,
-        "sending hello",
+        "envoi du hello",
     );
     let mut received = vec![0u8; expected.len()];
     ok(
         bound(pair.read_exact(&mut received)).await,
-        "read on the peer side",
+        "lecture côté pair",
     );
     assert_eq!(received, expected);
 }
@@ -211,12 +211,12 @@ async fn frame_toggle_chunks_if_1_1_both_sides() {
     // Both <hello> messages announce base:1.1; they remain framed by ]]>]]>.
     ok(
         transport.send(HELLO_CLIENT.as_bytes()).await,
-        "sending hello",
+        "envoi du hello",
     );
     let mut received = vec![0u8; HELLO_CLIENT.len() + END_OF_MESSAGE.len()];
     ok(
         bound(pair.read_exact(&mut received)).await,
-        "reading the hello on the peer side",
+        "lecture du hello côté pair",
     );
     assert!(received.ends_with(END_OF_MESSAGE));
     ok(
@@ -225,9 +225,9 @@ async fn frame_toggle_chunks_if_1_1_both_sides() {
             FrameMode::EndOfMessage,
         ))
         .await,
-        "peer hello",
+        "hello du pair",
     );
-    let hello_pair = ok(bound(transport.receive()).await, "hello reception");
+    let hello_pair = ok(bound(transport.receive()).await, "réception du hello");
     assert_eq!(hello_pair, HELLO_SERVER_11.as_bytes());
     // The transport alone does not switch: it is the client that decides, after reading the <hello> messages.
     assert_eq!(transport.mode(), FrameMode::EndOfMessage);
@@ -236,21 +236,21 @@ async fn frame_toggle_chunks_if_1_1_both_sides() {
     assert_eq!(transport.mode(), FrameMode::Chunks);
 
     // Send direction: chunked frame.
-    ok(transport.send(b"<rpc/>").await, "send in chunks");
+    ok(transport.send(b"<rpc/>").await, "envoi en morceaux");
     let expected = b"\n#6\n<rpc/>\n##\n";
     let mut bytes = vec![0u8; expected.len()];
     ok(
         bound(pair.read_exact(&mut bytes)).await,
-        "reading the chunks",
+        "lecture des morceaux",
     );
     assert_eq!(bytes, expected.to_vec());
 
     // Receive direction: chunked frame.
     ok(
         pair.write_all(b"\n#12\n<rpc-reply/>\n##\n").await,
-        "peer response",
+        "réponse du pair",
     );
-    let response = ok(bound(transport.receive()).await, "chunked reception");
+    let response = ok(bound(transport.receive()).await, "réception en morceaux");
     assert_eq!(response, b"<rpc-reply/>".to_vec());
 }
 
@@ -261,12 +261,12 @@ async fn frame_remains_end_message_if_1_0() {
     let mut transport = TransportNetconf::on_flow(client, TransportTimeouts::default());
     ok(
         transport.send(HELLO_CLIENT.as_bytes()).await,
-        "sending hello",
+        "envoi du hello",
     );
     let mut received = vec![0u8; HELLO_CLIENT.len() + END_OF_MESSAGE.len()];
     ok(
         bound(pair.read_exact(&mut received)).await,
-        "reading the hello",
+        "lecture du hello",
     );
     // The peer announces only base:1.0: the client does not call passer_aux_morceaux.
     ok(
@@ -275,19 +275,19 @@ async fn frame_remains_end_message_if_1_0() {
             FrameMode::EndOfMessage,
         ))
         .await,
-        "peer hello",
+        "hello du pair",
     );
-    let hello_pair = ok(bound(transport.receive()).await, "hello reception");
+    let hello_pair = ok(bound(transport.receive()).await, "réception du hello");
     assert_eq!(hello_pair, HELLO_SERVER_10.as_bytes());
     assert_eq!(transport.mode(), FrameMode::EndOfMessage);
 
-    ok(transport.send(b"<rpc/>").await, "send at end of message");
+    ok(transport.send(b"<rpc/>").await, "envoi en fin de message");
     let mut bytes = vec![0u8; b"<rpc/>]]>]]>".len()];
-    ok(bound(pair.read_exact(&mut bytes)).await, "reading the rpc");
+    ok(bound(pair.read_exact(&mut bytes)).await, "lecture du rpc");
     assert_eq!(bytes, b"<rpc/>]]>]]>".to_vec());
 
     ok(pair.write_all(b"<rpc-reply/>]]>]]>").await, "réponse");
-    let response = ok(bound(transport.receive()).await, "rpc-reply reception");
+    let response = ok(bound(transport.receive()).await, "réception du rpc-reply");
     assert_eq!(response, b"<rpc-reply/>".to_vec());
     assert_eq!(transport.mode(), FrameMode::EndOfMessage);
 }
@@ -331,14 +331,14 @@ fn frame_chunks_read_byte_by_byte() {
     let mut before_the_end = 0usize;
     for (i, byte) in flow.iter().enumerate() {
         let output = decoder.push(&[*byte]);
-        assert!(output.is_ok(), "byte {i}: {output:?}");
+        assert!(output.is_ok(), "octet {i} : {output:?}");
         let mut output = output.unwrap_or_default();
         if i + 1 < flow.len() {
             before_the_end += output.len();
         }
         messages.append(&mut output);
     }
-    assert_eq!(before_the_end, 0, "no message before the last byte");
+    assert_eq!(before_the_end, 0, "aucun message avant le dernier octet");
     assert_eq!(messages, vec![b"<rpc/>x".to_vec()]);
 }
 
@@ -456,10 +456,10 @@ fn frame_chunks_huge_announced_without_allocation() {
     let duration = start.elapsed();
     assert!(matches!(pushed, Ok(ref messages) if messages.is_empty()));
     assert!(matches!(end, Err(ConnectionError::InvalidFrame { .. })));
-    assert!(duration < Duration::from_secs(1), "duration: {duration:?}");
+    assert!(duration < Duration::from_secs(1), "durée : {duration:?}");
     if let (Some(prior), Some(after)) = (prior, resident_memory()) {
         let increase = after.saturating_sub(prior);
-        assert!(increase < 64 * 1024 * 1024, "increase of {increase} bytes");
+        assert!(increase < 64 * 1024 * 1024, "hausse de {increase} octets");
     }
 }
 
@@ -534,7 +534,7 @@ async fn frame_message_too_big_refused() {
         response: Duration::from_secs(5),
     };
     let mut transport = TransportNetconf::on_flow(client, timeouts).with_limit(limit);
-    ok(pair.write_all(&flow_too_much).await, "peer write");
+    ok(pair.write_all(&flow_too_much).await, "écriture du pair");
     let received = transport.receive().await;
     let after = transport.receive().await;
     assert!(matches!(
@@ -562,7 +562,7 @@ fn frame_end_message_separator_cut() {
             let mut output = decoder.push(slice).unwrap_or_default();
             messages.append(&mut output);
         }
-        assert_eq!(messages, vec![b"<a/>".to_vec()], "outage at {outage}");
+        assert_eq!(messages, vec![b"<a/>".to_vec()], "coupure à {outage}");
     }
 }
 
@@ -673,7 +673,7 @@ proptest! {
         let mut output: Vec<Vec<u8>> = Vec::new();
         for slice in slices(&flow, &outages) {
             let pushed = decoder.push(slice);
-            prop_assert!(pushed.is_ok(), "error: {:?}", pushed);
+            prop_assert!(pushed.is_ok(), "erreur : {:?}", pushed);
             output.append(&mut pushed.unwrap_or_default());
         }
         prop_assert_eq!(output, vec![message.as_bytes().to_vec()]);
@@ -702,7 +702,7 @@ proptest! {
         let mut output: Vec<Vec<u8>> = Vec::new();
         for slice in slices(&flow, &outages) {
             let pushed = decoder.push(slice);
-            prop_assert!(pushed.is_ok(), "error: {:?}", pushed);
+            prop_assert!(pushed.is_ok(), "erreur : {:?}", pushed);
             output.append(&mut pushed.unwrap_or_default());
         }
         prop_assert_eq!(output, vec![bytes.to_vec()]);
@@ -722,7 +722,7 @@ proptest! {
         for slice in slices(&bytes, &outages) {
             match decoder.push(slice) {
                 Ok(mut output) => {
-                    prop_assert!(error.is_none(), "a call succeeds after an error");
+                    prop_assert!(error.is_none(), "un appel réussit après une erreur");
                     messages.append(&mut output);
                 }
                 Err(e) => {
@@ -732,7 +732,7 @@ proptest! {
                             ConnectionError::InvalidFrame { .. }
                                 | ConnectionError::MessageTooBig { .. }
                         ),
-                        "unexpected error: {:?}", e
+                        "erreur inattendue : {:?}", e
                     );
                     if let Some(first_one) = &error {
                         prop_assert_eq!(
@@ -757,7 +757,7 @@ proptest! {
                         Ok(Some(m)) => messages_autre.push(m),
                         Ok(None) => break,
                         Err(e) => {
-                            prop_assert!(false, "next failed: {:?}", e);
+                            prop_assert!(false, "suivant a échoué : {:?}", e);
                             break;
                         }
                     }
@@ -790,7 +790,7 @@ impl Sim {
                 password: password.clone(),
             },
         );
-        let handle = ok(Simulator::start(config).await, "simulator start");
+        let handle = ok(Simulator::start(config).await, "démarrage du simulateur");
         Sim {
             handle,
             user,
@@ -962,17 +962,17 @@ impl Spy {
         use russh::keys::{HashAlg, PrivateKey};
         let listen = ok(
             tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
-            "fake server listening",
+            "écoute du faux serveur",
         );
-        let port = ok(listen.local_addr(), "fake server address").port();
+        let port = ok(listen.local_addr(), "adresse du faux serveur").port();
         let key = ok(
             PrivateKey::new(KeypairData::Ed25519(Ed25519Keypair::from_seed(&seed())), ""),
-            "fake server's host key",
+            "clé d'hôte du faux serveur",
         );
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         let openssh_key = ok(
             key.public_key().to_openssh(),
-            "public key in OpenSSH format",
+            "clé publique au format OpenSSH",
         );
         let configuration = Arc::new(russh::server::Config {
             keys: vec![key],
@@ -1065,14 +1065,14 @@ async fn session_ssh_sub_system_netconf() {
     let target = spy.target(HostVerification::Fingerprint(spy.fingerprint.clone()));
     let mut transport = ok(
         connect(&target, TransportTimeouts::default()).await,
-        "connection to fake server",
+        "connexion au faux serveur",
     );
     assert_eq!(spy.requests(), vec!["sous-système:netconf".to_owned()]);
     ok(
         transport.send(HELLO_CLIENT.as_bytes()).await,
-        "sending hello",
+        "envoi du hello",
     );
-    let hello = ok(bound(transport.receive()).await, "hello reception");
+    let hello = ok(bound(transport.receive()).await, "réception du hello");
     assert_eq!(hello, HELLO_SERVER_11.as_bytes());
     // The fake server received the client's <hello>, followed by ]]>]]>.
     let expected = encode_frame(HELLO_CLIENT.as_bytes(), FrameMode::EndOfMessage);
@@ -1083,17 +1083,17 @@ async fn session_ssh_sub_system_netconf() {
     let sim = Sim::start().await;
     let mut transport = ok(
         connect(&sim.reliable_target(), TransportTimeouts::default()).await,
-        "connection to the simulator",
+        "connexion au simulateur",
     );
     ok(
         transport.send(HELLO_CLIENT.as_bytes()).await,
-        "sending hello",
+        "envoi du hello",
     );
-    let hello_sim = ok(bound(transport.receive()).await, "simulator hello");
+    let hello_sim = ok(bound(transport.receive()).await, "hello du simulateur");
     assert!(String::from_utf8_lossy(&hello_sim).contains("<hello"));
     assert!(
         wait(|| hellos_from_log(&sim.handle, Direction::Received) == 1).await,
-        "the simulator did not receive the client hello"
+        "le simulateur n'a pas reçu le hello du client"
     );
     assert_eq!(hellos_from_log(&sim.handle, Direction::Sent), 1);
     ok(transport.close().await, "fermeture");
@@ -1119,7 +1119,7 @@ async fn session_default_port_830() {
     assert_ne!(target.port, 830);
     let transport = ok(
         connect(&target, TransportTimeouts::default()).await,
-        "connection to the chosen port",
+        "connexion au port choisi",
     );
     assert_eq!(spy.requests(), vec!["sous-système:netconf".to_owned()]);
     ok(transport.close().await, "fermeture");
@@ -1132,7 +1132,7 @@ async fn session_host_key_expected_accepted() {
     let target = sim.reliable_target();
     let transport = ok(
         connect(&target, TransportTimeouts::default()).await,
-        "connection with the expected fingerprint",
+        "connexion avec l'empreinte attendue",
     );
     assert_eq!(transport.name(), target.address());
     assert_eq!(transport.mode(), FrameMode::EndOfMessage);
@@ -1150,12 +1150,12 @@ async fn session_host_key_known_hosts_accepted() {
             &path,
             format!("[127.0.0.1]:{} {}\n", spy.port, spy.openssh_key),
         ),
-        "known_hosts write",
+        "écriture du known_hosts",
     );
     let target = spy.target(HostVerification::KnownFile(path.clone()));
     let outcome = connect(&target, TransportTimeouts::default()).await;
     let _ = std::fs::remove_file(&path);
-    let transport = ok(outcome, "connection with known_hosts");
+    let transport = ok(outcome, "connexion avec known_hosts");
     assert_eq!(spy.requests(), vec!["sous-système:netconf".to_owned()]);
     ok(transport.close().await, "fermeture");
 }
@@ -1175,8 +1175,8 @@ async fn session_host_key_different_rejected() {
                 && fingerprint_expected.as_deref() == Some(OTHER_FINGERPRINT)
     ));
     let text = error.map(|e| e.to_string()).unwrap_or_default();
-    assert!(text.contains(&spy.fingerprint), "text: {text}");
-    assert!(text.contains(OTHER_FINGERPRINT), "text: {text}");
+    assert!(text.contains(&spy.fingerprint), "texte : {text}");
+    assert!(text.contains(OTHER_FINGERPRINT), "texte : {text}");
     // Nothing was sent to the server before the refusal: neither password nor subsystem.
     assert_eq!(spy.attempts(), 0);
     assert!(spy.requests().is_empty());
@@ -1191,7 +1191,7 @@ async fn session_host_key_unknown_rejected() {
     let path: PathBuf = std::env::temp_dir().join(random("nos-wp118t-kh-"));
     ok(
         std::fs::write(&path, format!("[192.0.2.1]:830 {}\n", spy.openssh_key)),
-        "known_hosts write",
+        "écriture du known_hosts",
     );
     let target = spy.target(HostVerification::KnownFile(path.clone()));
     let outcome = connect(&target, TransportTimeouts::default()).await;
@@ -1222,8 +1222,8 @@ async fn session_password_rejected() {
             if *user == sim.user && host.contains("127.0.0.1")
     ));
     let text = error.map(|e| e.to_string()).unwrap_or_default();
-    assert!(text.contains(&sim.user), "text: {text}");
-    assert!(text.contains("127.0.0.1"), "text: {text}");
+    assert!(text.contains(&sim.user), "texte : {text}");
+    assert!(text.contains("127.0.0.1"), "texte : {text}");
     assert_eq!(sim.handle.sessions_open(), 0);
     sim.handle.stop().await;
 }
@@ -1242,7 +1242,7 @@ async fn session_connection_refused() {
     let start = Instant::now();
     let outcome = connect(&target, TransportTimeouts::default()).await;
     let duration = start.elapsed();
-    assert!(duration < Duration::from_secs(5), "duration: {duration:?}");
+    assert!(duration < Duration::from_secs(5), "durée : {duration:?}");
     assert!(outcome.is_err());
     let error = outcome.err();
     assert!(matches!(
@@ -1250,7 +1250,10 @@ async fn session_connection_refused() {
         Some(ConnectionError::Network { .. })
     ));
     let text = error.map(|e| e.to_string()).unwrap_or_default();
-    assert!(text.contains(&format!("127.0.0.1:{port}")), "text: {text}");
+    assert!(
+        text.contains(&format!("127.0.0.1:{port}")),
+        "texte : {text}"
+    );
 }
 
 // exigence: RFC6241-8.1-MUST-1
@@ -1270,7 +1273,7 @@ async fn session_device_silent_timeout() {
     let duration = start.elapsed();
     assert!(
         duration >= Duration::from_secs(2) && duration <= Duration::from_secs(4),
-        "duration: {duration:?}"
+        "durée : {duration:?}"
     );
     assert!(matches!(
         received,
@@ -1291,19 +1294,19 @@ async fn session_clean_close() {
     );
     ok(
         transport.send(HELLO_CLIENT.as_bytes()).await,
-        "sending hello",
+        "envoi du hello",
     );
-    let _ = ok(bound(transport.receive()).await, "simulator hello");
+    let _ = ok(bound(transport.receive()).await, "hello du simulateur");
     assert!(
         wait(|| sim.handle.sessions_open() == 1).await,
-        "the simulator does not see the session"
+        "le simulateur ne voit pas la session"
     );
     // `close(self)` consumes the transport: a send after closing does not compile.
     let closing = transport.close().await;
-    assert!(closing.is_ok(), "closing: {closing:?}");
+    assert!(closing.is_ok(), "fermeture : {closing:?}");
     assert!(
         wait(|| sim.handle.sessions_open() == 0).await,
-        "the simulator does not see the end of the session"
+        "le simulateur ne voit pas la fin de session"
     );
     sim.handle.stop().await;
 }

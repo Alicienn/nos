@@ -51,7 +51,7 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future)
         .await
-        .unwrap_or_else(|_| panic!("test timeout exceeded"))
+        .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
 /// Random (hexadecimal) string preceded by `path_prefix`, generated at run time.
@@ -104,7 +104,7 @@ fn interfaces_of(data: &NodeXml) -> Vec<(String, String)> {
 fn interfaces(response: &RpcResponse) -> Vec<(String, String)> {
     match response.data.as_ref() {
         Some(data) => interfaces_of(data),
-        None => panic!("the response has no <data> element: {}", response.raw),
+        None => panic!("la réponse n'a pas d'élément <data> : {}", response.raw),
     }
 }
 
@@ -190,13 +190,13 @@ impl SimTest {
         } else {
             ConfigSimulator::new_value("sim-00001", authentication)
         };
-        config.schema = ok(LightSchema::from_yaml(SCHEMA), "lightweight test schema");
+        config.schema = ok(LightSchema::from_yaml(SCHEMA), "schéma léger de test");
         config.config_initial = Some(Arc::new(ok(
             NodeXml::parse(CONFIG_E1),
             "configuration de test",
         )));
         setting(&mut config);
-        let sim = ok(Simulator::start(config).await, "simulator start");
+        let sim = ok(Simulator::start(config).await, "démarrage du simulateur");
         SimTest {
             sim,
             user,
@@ -216,7 +216,7 @@ impl SimTest {
         };
         ok(
             bound(ClientNetconf::connect(params)).await,
-            "connection to the simulator",
+            "connexion au simulateur",
         )
     }
 
@@ -269,7 +269,7 @@ async fn edit_candidate(session: &mut SessionNetconf, name: &str, mtu: u32) -> R
                 OptionsEdition::default(),
             )
             .await,
-        "edit-config on candidate",
+        "edit-config sur candidate",
     )
 }
 
@@ -294,7 +294,7 @@ async fn candidate_announced() {
     for expected_value in [CAP_CANDIDATE, CAP_CONFIRMED_11, CAP_VALIDATE_11] {
         assert!(
             caps.iter().any(|c| c == expected_value),
-            "capability missing from <hello>: {expected_value}; announced: {caps:?}"
+            "capacité absente du <hello> : {expected_value} ; annoncées : {caps:?}"
         );
     }
     assert!(t.sim.capabilities().iter().any(|c| c == CAP_CONFIRMED_11));
@@ -307,7 +307,7 @@ async fn candidate_isolated() {
     let t = SimTest::j2().await;
     let mut a = t.session().await;
     let r = edit_candidate(&mut a, "e1", 1600).await;
-    assert!(r.ok, "edit-config on candidate: {}", r.raw);
+    assert!(r.ok, "edit-config sur candidate : {}", r.raw);
     let running = ok(
         a.get_config(Datastore::Running, None).await,
         "get-config running",
@@ -349,9 +349,9 @@ async fn commit_refused_if_lock_other_session() {
     let mut b = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let lock = ok(b.lock(Datastore::Running).await, "lock running");
-    assert!(lock.ok, "running lock held by B: {}", lock.raw);
+    assert!(lock.ok, "lock running par B : {}", lock.raw);
     let r = ok(a.commit().await, "commit de A");
-    assert!(!r.ok, "the commit should have been refused: {}", r.raw);
+    assert!(!r.ok, "le commit aurait dû être refusé : {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InUse]);
     assert_eq!(t.running(), initial());
     // The confirmed commit is refused in the same way.
@@ -361,7 +361,7 @@ async fn commit_refused_if_lock_other_session() {
     assert!(t.sim.confirmation_pending().is_none());
     // Lock released: the commit passes.
     assert!(ok(b.unlock(Datastore::Running).await, "unlock").ok);
-    assert!(ok(a.commit().await, "commit after unlock").ok);
+    assert!(ok(a.commit().await, "commit après unlock").ok);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     t.stop().await;
 
@@ -383,18 +383,18 @@ async fn commit_refuses_invalid_candidate_running_intact() {
     let mut a = t.session().await;
     let copy = ok(
         a.copy_config(Datastore::Candidate, INVALID_SOURCE).await,
-        "copy-config to candidate",
+        "copy-config vers candidate",
     );
     assert!(copy.ok, "copy-config : {}", copy.raw);
     let r = ok(a.commit().await, "commit");
-    assert!(!r.ok, "a commit of an invalid candidate must fail");
+    assert!(!r.ok, "un commit de candidate invalide doit échouer");
     assert!(!r.errors.is_empty());
     assert_eq!(t.running(), initial());
     // A confirmed commit fails in the same way and leaves nothing pending.
     let r = rpc(&mut a, &confirmed_commit(Some(60), None)).await;
     assert!(
         !r.ok,
-        "a confirmed commit of an invalid candidate must fail"
+        "un commit confirmé de candidate invalide doit échouer"
     );
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
@@ -414,7 +414,7 @@ async fn confirmed_commit_announced() {
         s.capabilities_server()
             .iter()
             .any(|c| c == CAP_CONFIRMED_11),
-        "announced capabilities: {:?}",
+        "capacités annoncées : {:?}",
         s.capabilities_server()
     );
     t.stop().await;
@@ -430,16 +430,16 @@ async fn confirmed_commit_not_announced_refused() {
         !a.capabilities_server()
             .iter()
             .any(|c| c.contains("confirmed-commit")),
-        "announced capabilities: {:?}",
+        "capacités annoncées : {:?}",
         a.capabilities_server()
     );
     assert!(
         !a.capabilities_server().iter().any(|c| c == CAP_VALIDATE_11),
-        "validate:1.1 must not be announced by `nouvelle`"
+        "validate:1.1 ne doit pas être annoncée par `nouvelle`"
     );
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = rpc(&mut a, &confirmed_commit(Some(30), None)).await;
-    assert!(!r.ok, "unannounced confirmed commit accepted: {}", r.raw);
+    assert!(!r.ok, "commit confirmé non annoncé accepté : {}", r.raw);
     assert!(!r.errors.is_empty());
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
@@ -453,7 +453,7 @@ async fn commit_confirmed_expired_return() {
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = rpc(&mut a, &confirmed_commit(Some(2), None)).await;
-    assert!(r.ok, "confirmed commit: {}", r.raw);
+    assert!(r.ok, "commit confirmé : {}", r.raw);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     assert!(t.sim.confirmation_pending().is_some());
     // Before the deadline: nothing moves.
@@ -476,7 +476,7 @@ async fn commit_confirmed_default_timeout_600() {
     let mut a = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = rpc(&mut a, &confirmed_commit(None, None)).await;
-    assert!(r.ok, "confirmed commit without delay: {}", r.raw);
+    assert!(r.ok, "commit confirmé sans délai : {}", r.raw);
     // The deadline is 600 s on the clock (manual, starting from zero).
     let waiting = t.sim.confirmation_pending();
     assert_eq!(waiting.map(|c| c.deadline), Some(seconds(600)));
@@ -484,10 +484,10 @@ async fn commit_confirmed_default_timeout_600() {
     assert_eq!(
         t.running(),
         pairs(&[("e1", "1600")]),
-        "revert too early (599 s)"
+        "retour trop tôt (599 s)"
     );
     t.sim.advance(seconds(2));
-    assert_eq!(t.running(), initial(), "no return to 601 s");
+    assert_eq!(t.running(), initial(), "pas de retour à 601 s");
     t.stop().await;
 }
 
@@ -548,7 +548,7 @@ async fn commit_confirmed_persist_other_session() {
     assert_eq!(
         waiting.and_then(|c| c.persist),
         Some("jeton".to_string()),
-        "the persist token must be kept"
+        "le jeton persist doit être gardé"
     );
     let r = ok(a.close_session().await, "close-session");
     assert!(r.ok);
@@ -562,7 +562,7 @@ async fn commit_confirmed_persist_other_session() {
     assert_eq!(interfaces(&view), pairs(&[("e1", "1600")]));
     // Another session confirms with the right token.
     let r = rpc(&mut b, &commit_persist_id("jeton")).await;
-    assert!(r.ok, "confirmation by persist-id: {}", r.raw);
+    assert!(r.ok, "confirmation par persist-id : {}", r.raw);
     assert!(t.sim.confirmation_pending().is_none());
     t.sim.advance(seconds(1000));
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
@@ -584,7 +584,7 @@ async fn commit_confirmed_bad_token() {
     assert!(ok(a.close_session().await, "close-session").ok);
     assert_eq!(t.wait_sessions(1).await, 1);
     let r = rpc(&mut b, &commit_persist_id("faux")).await;
-    assert!(!r.ok, "wrong persist-id accepted: {}", r.raw);
+    assert!(!r.ok, "mauvais persist-id accepté : {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
     // The pending confirmation remains, with its token.
     let waiting = t.sim.confirmation_pending();
@@ -592,7 +592,7 @@ async fn commit_confirmed_bad_token() {
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     // A simple commit by B (without persist-id) does not confirm either: the token is missing.
     let r = ok(b.commit().await, "commit simple de B");
-    assert!(!r.ok, "commit without persist-id accepted: {}", r.raw);
+    assert!(!r.ok, "commit sans persist-id accepté : {}", r.raw);
     assert!(t.sim.confirmation_pending().is_some());
     // Expiry brings back the earlier state.
     t.sim.advance(seconds(31));
@@ -609,7 +609,11 @@ async fn commit_confirmed_without_persist_other_session_refused() {
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     assert!(rpc(&mut a, &confirmed_commit(Some(30), None)).await.ok);
     let r = ok(b.commit().await, "commit de B");
-    assert!(!r.ok, "confirmation by another session accepted: {}", r.raw);
+    assert!(
+        !r.ok,
+        "confirmation par une autre session acceptée : {}",
+        r.raw
+    );
     assert_eq!(tags(&r), vec![TagError::OperationFailed]);
     // `running` remains provisional and the confirmation remains pending.
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
@@ -644,7 +648,7 @@ async fn commit_confirmed_extended_by_new_commit_confirmed() {
     assert_eq!(
         t.running(),
         pairs(&[("e1", "1600"), ("e2", "1400")]),
-        "the timeout did not restart at the new confirmed commit"
+        "le délai n'a pas repris au nouveau commit confirmé"
     );
     // At t = 16 s: the deadline has passed; the changes of **both** commits are undone.
     t.sim.advance(seconds(4));
@@ -668,7 +672,7 @@ async fn cancel_commit_same_session() {
     let r = rpc(&mut b, &cancel_commit(None)).await;
     assert!(
         !r.ok,
-        "cancel-commit by another session accepted: {}",
+        "cancel-commit par une autre session accepté : {}",
         r.raw
     );
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
@@ -696,13 +700,13 @@ async fn cancel_commit_persist_id_other_session() {
     assert_eq!(t.wait_sessions(1).await, 1);
     // Wrong token: refused, nothing is undone.
     let r = rpc(&mut b, &cancel_commit(Some("faux"))).await;
-    assert!(!r.ok, "wrong persist-id accepted: {}", r.raw);
+    assert!(!r.ok, "mauvais persist-id accepté : {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     assert!(t.sim.confirmation_pending().is_some());
     // Right token: immediate return.
     let r = rpc(&mut b, &cancel_commit(Some("jeton"))).await;
-    assert!(r.ok, "cancel-commit with the right token: {}", r.raw);
+    assert!(r.ok, "cancel-commit avec le bon jeton : {}", r.raw);
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
     t.stop().await;
@@ -716,7 +720,7 @@ async fn cancel_commit_without_pending_commit() {
     let r = rpc(&mut a, &cancel_commit(None)).await;
     assert!(
         !r.ok,
-        "cancel-commit without pending commit accepted: {}",
+        "cancel-commit sans commit en attente accepté : {}",
         r.raw
     );
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
@@ -777,9 +781,9 @@ async fn commit_confirmed_restart_restores() {
         let mut c = t.session().await;
         let r = ok(
             c.lock(Datastore::Running).await,
-            "running lock after restart",
+            "lock running après redémarrage",
         );
-        assert!(r.ok, "lock not forgotten: {}", r.raw);
+        assert!(r.ok, "verrou non oublié : {}", r.raw);
         // No automatic rollback to wait for.
         t.sim.advance(seconds(1000));
         assert_eq!(t.running(), initial());
@@ -799,13 +803,13 @@ async fn validate_announcement_and_ok() {
     let mut a = t.session().await;
     assert!(
         a.capabilities_server().iter().any(|c| c == CAP_VALIDATE_11),
-        "announced capabilities: {:?}",
+        "capacités annoncées : {:?}",
         a.capabilities_server()
     );
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = rpc(&mut a, VALIDATE_CANDIDATE).await;
-    assert!(r.ok, "validate of a valid candidate: {}", r.raw);
-    assert!(r.raw.contains("<ok"), "<ok/> expected: {}", r.raw);
+    assert!(r.ok, "validate d'une candidate valide : {}", r.raw);
+    assert!(r.raw.contains("<ok"), "<ok/> attendu : {}", r.raw);
     // `validate` changes nothing.
     assert_eq!(t.running(), initial());
     assert_eq!(t.candidate(), pairs(&[("e1", "1600")]));
@@ -840,7 +844,7 @@ async fn validate_candidate_invalid() {
     let r = rpc(&mut a, VALIDATE_CANDIDATE).await;
     assert!(
         !r.ok,
-        "validate of an invalid candidate accepted: {}",
+        "validate d'une candidate invalide accepté : {}",
         r.raw
     );
     assert!(!r.errors.is_empty());
@@ -879,7 +883,7 @@ async fn no_regression_simple_commit_j0() {
         assert!(edit_candidate(&mut a, "e5", 1100).await.ok);
         let mut b = t.session().await;
         let r = ok(b.lock(Datastore::Candidate).await, "lock candidate");
-        assert!(!r.ok, "lock on a modified candidate granted (j2 = {j2})");
+        assert!(!r.ok, "lock d'une candidate modifiée accordé (j2 = {j2})");
         t.stop().await;
     }
 }
@@ -896,11 +900,11 @@ async fn fallback_1_0_announced() {
     let caps = s.capabilities_server().to_vec();
     assert!(
         caps.iter().any(|c| c == CAP_CONFIRMED_10),
-        "confirmed-commit:1.0 missing: {caps:?}"
+        "confirmed-commit:1.0 absente : {caps:?}"
     );
     assert!(
         !caps.iter().any(|c| c == CAP_CONFIRMED_11),
-        "confirmed-commit:1.1 must not be announced: {caps:?}"
+        "confirmed-commit:1.1 ne doit pas être annoncée : {caps:?}"
     );
     t.stop().await;
 }
@@ -913,12 +917,16 @@ async fn fallback_1_0_confirmation_same_session() {
     let mut b = t.session().await;
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     let r = rpc(&mut a, &confirmed_commit(Some(30), None)).await;
-    assert!(r.ok, "confirmed commit 1.0: {}", r.raw);
+    assert!(r.ok, "commit confirmé 1.0 : {}", r.raw);
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     assert!(t.sim.confirmation_pending().is_some());
     // Another session cannot confirm.
     let r = ok(b.commit().await, "commit de B");
-    assert!(!r.ok, "confirmation by another session accepted: {}", r.raw);
+    assert!(
+        !r.ok,
+        "confirmation par une autre session acceptée : {}",
+        r.raw
+    );
     assert_eq!(t.running(), pairs(&[("e1", "1600")]));
     // The same session confirms.
     let r = ok(a.commit().await, "commit de A");
@@ -937,7 +945,7 @@ async fn fallback_1_0_refuses_persist_persist_id_cancel_commit() {
     assert!(edit_candidate(&mut a, "e1", 1600).await.ok);
     // `<persist>` refused: nothing is applied.
     let r = rpc(&mut a, &confirmed_commit(Some(30), Some("jeton"))).await;
-    assert!(!r.ok, "persist accepted in 1.0: {}", r.raw);
+    assert!(!r.ok, "persist accepté en 1.0 : {}", r.raw);
     assert_eq!(tags(&r), vec![TagError::OperationNotSupported]);
     assert_eq!(t.running(), initial());
     assert!(t.sim.confirmation_pending().is_none());
@@ -1027,14 +1035,18 @@ async fn extension_same_session() {
     t.sim.advance(seconds(5));
     // Another session cannot extend a wait without `persist`.
     let r = rpc(&mut b, &commit_extended(10, None, None)).await;
-    assert!(!r.ok, "extension by another session accepted: {}", r.raw);
+    assert!(
+        !r.ok,
+        "prolongation par une autre session acceptée : {}",
+        r.raw
+    );
     assert_eq!(
         t.sim.confirmation_pending().map(|c| c.deadline),
         Some(seconds(10))
     );
     // The same session extends at t = 5 s: new deadline 15 s, the wait remains.
     let r = rpc(&mut a, &commit_extended(10, None, None)).await;
-    assert!(r.ok, "extension: {}", r.raw);
+    assert!(r.ok, "prolongation : {}", r.raw);
     let waiting = t.sim.confirmation_pending();
     assert_eq!(waiting.as_ref().map(|c| c.deadline), Some(seconds(15)));
     assert_eq!(waiting.map(|c| c.persist), Some(None));
@@ -1043,7 +1055,7 @@ async fn extension_same_session() {
     assert_eq!(
         t.running(),
         pairs(&[("e1", "1600")]),
-        "revert to the old deadline despite the extension"
+        "retour à l'ancienne échéance malgré la prolongation"
     );
     assert!(t.sim.confirmation_pending().is_some());
     // After the new one (t = 16 s): return to the state from before.
@@ -1075,7 +1087,7 @@ async fn extension_with_persist_id_and_new_token() {
             &commit_extended(20, Some("ancien"), Some("nouveau")),
         )
         .await;
-        assert!(r.ok, "extension: {}", r.raw);
+        assert!(r.ok, "prolongation : {}", r.raw);
         let waiting = t.sim.confirmation_pending();
         assert_eq!(
             waiting.as_ref().and_then(|c| c.persist.clone()),
@@ -1094,13 +1106,13 @@ async fn extension_with_persist_id_and_new_token() {
         // Only the new token confirms or cancels.
         if confirm {
             let r = rpc(&mut b, &commit_persist_id("nouveau")).await;
-            assert!(r.ok, "confirmation with the new token: {}", r.raw);
+            assert!(r.ok, "confirmation avec le nouveau jeton : {}", r.raw);
             assert!(t.sim.confirmation_pending().is_none());
             t.sim.advance(seconds(1000));
             assert_eq!(t.running(), pairs(&[("e1", "1600")]));
         } else {
             let r = rpc(&mut b, &cancel_commit(Some("nouveau"))).await;
-            assert!(r.ok, "cancellation with the new token: {}", r.raw);
+            assert!(r.ok, "annulation avec le nouveau jeton : {}", r.raw);
             assert_eq!(t.running(), initial());
             assert!(t.sim.confirmation_pending().is_none());
         }
@@ -1124,7 +1136,11 @@ async fn extension_unknown_token_refused() {
     assert_eq!(t.wait_sessions(1).await, 1);
     let prior = t.sim.confirmation_pending();
     let r = rpc(&mut b, &commit_extended(100, Some("faux"), Some("autre"))).await;
-    assert!(!r.ok, "extension with an unknown token accepted: {}", r.raw);
+    assert!(
+        !r.ok,
+        "prolongation avec un jeton inconnu acceptée : {}",
+        r.raw
+    );
     assert_eq!(tags(&r), vec![TagError::InvalidValue]);
     // The wait is unchanged: same token, same deadline.
     assert_eq!(t.sim.confirmation_pending(), prior);

@@ -109,7 +109,7 @@ module t-reseau {
         ($text:expr) => {
             ControlValue::JsonIetf($text.as_bytes().to_vec())
                 .to_json()
-                .expect("Valid test JSON")
+                .expect("JSON de test valide")
         };
     }
 
@@ -120,9 +120,9 @@ module t-reseau {
                 GnmiValue::JsonIetf(bytes) | GnmiValue::Json(bytes) => {
                     ControlValue::JsonIetf(bytes.clone())
                         .to_json()
-                        .expect("Valid JSON in the gNMI value")
+                        .expect("JSON valide dans la valeur gNMI")
                 }
-                other => panic!("JSON value expected, got {other:?}"),
+                other => panic!("valeur JSON attendue, obtenu {other:?}"),
             }
         };
     }
@@ -138,14 +138,14 @@ module t-reseau {
                 .add_module_text(YANG_NETWORK, FormatSource::Yang)
                 .expect("module t-reseau")
                 .compile()
-                .expect("test schema compilation");
+                .expect("compilation du schéma de test");
             Arc::new(c)
         })
         .clone()
     }
 
     fn p(text: &str) -> DataPath {
-        DataPath::parse(text).expect("test path M2")
+        DataPath::parse(text).expect("chemin M2 de test")
     }
 
     fn tree() -> DataTree {
@@ -153,7 +153,7 @@ module t-reseau {
     }
 
     fn txt(a: &mut DataTree, path: &str, text: &str) {
-        a.define_text(&p(path), text).expect("test value");
+        a.define_text(&p(path), text).expect("valeur de test");
     }
 
     fn value_of(a: &DataTree, path: &str) -> Option<DataValue> {
@@ -170,7 +170,8 @@ module t-reseau {
         operation: Option<OperationKind>,
         value: Option<DataValue>,
     ) {
-        e.add(&p(path), operation, value, None).expect("test edit");
+        e.add(&p(path), operation, value, None)
+            .expect("édition de test");
     }
 
     // ------------------------------------------------------------------ helpers: gNMI paths
@@ -210,7 +211,7 @@ module t-reseau {
     fn error<T: std::fmt::Debug>(outcome: Result<T, ConnectionError>) -> ConnectionError {
         match outcome {
             Err(e) => e,
-            Ok(v) => panic!("an error was expected, got {v:?}"),
+            Ok(v) => panic!("une erreur était attendue, obtenu {v:?}"),
         }
     }
 
@@ -300,7 +301,9 @@ module t-reseau {
         let tls = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS");
         let mut c = config(&tls);
         adapt(&mut c);
-        let sim = GnmiSimulator::start(c).await.expect("simulator start");
+        let sim = GnmiSimulator::start(c)
+            .await
+            .expect("démarrage du simulateur");
         Bench { sim, tls }
     }
 
@@ -331,7 +334,7 @@ module t-reseau {
     async fn connect(b: &Bench) -> ClientGnmi {
         ClientGnmi::connect(params(b))
             .await
-            .expect("connection to the simulator")
+            .expect("connexion au simulateur")
     }
 
     fn requests(b: &Bench, rpc: RpcGnmi) -> Vec<CapturedGnmiRequest> {
@@ -483,7 +486,7 @@ module t-reseau {
             let mut p = params_to(&b, VerificationTls::Fingerprint(text.clone()));
             p.tls_name = "autre-nom.exemple.test".to_owned();
             let client = ClientGnmi::connect(p).await;
-            assert!(client.is_ok(), "fingerprint {text}: {client:?}");
+            assert!(client.is_ok(), "empreinte {text} : {client:?}");
         }
     }
 
@@ -492,7 +495,7 @@ module t-reseau {
     async fn n02_unknown_certificate_refused() {
         let b = bench().await;
         // Another test authority: the server certificate does not chain to it.
-        let other = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("other fixture");
+        let other = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("autre fixture");
         let p = params_to(&b, VerificationTls::Authority(other.pem_authority.clone()));
         let e = error(ClientGnmi::connect(p).await);
         assert!(is_certificate_invalid(&e), "{e:?}");
@@ -522,7 +525,7 @@ module t-reseau {
         let b = bench().await;
         let mut path: PathBuf = std::env::temp_dir();
         path.push(format!("nos-gnmi-ca-{}-{NS}.pem", std::process::id()));
-        std::fs::write(&path, &b.tls.pem_authority).expect("writing test PEM");
+        std::fs::write(&path, &b.tls.pem_authority).expect("écriture du PEM de test");
         let good =
             ClientGnmi::connect(params_to(&b, VerificationTls::AuthorityFile(path.clone()))).await;
         let _ = std::fs::remove_file(&path);
@@ -579,7 +582,7 @@ module t-reseau {
             let e = error(ClientGnmi::connect(p).await);
             assert!(
                 matches!(e.cause(), ConnectionError::InvalidCertificate { .. }),
-                "fingerprint {text:?}: {e:?}"
+                "empreinte {text:?} : {e:?}"
             );
         }
     }
@@ -601,51 +604,51 @@ module t-reseau {
         assert!(base().verify().is_ok());
         // Fields refused by `DeniedOperation`.
         let denial: Vec<(&str, Modification)> = vec![
-            ("empty host", Box::new(|p| p.host.clear())),
-            ("empty TLS name", Box::new(|p| p.tls_name.clear())),
+            ("hôte vide", Box::new(|p| p.host.clear())),
+            ("nom TLS vide", Box::new(|p| p.tls_name.clear())),
             ("port nul", Box::new(|p| p.port = 0)),
             (
-                "connection timeout is zero",
+                "délai de connexion nul",
                 Box::new(|p| p.timeouts.connection = Duration::ZERO),
             ),
             (
-                "connection timeout of more than one hour",
+                "délai de connexion de plus d'une heure",
                 Box::new(|p| p.timeouts.connection = Duration::from_secs(3601)),
             ),
             (
-                "response timeout is zero",
+                "délai de réponse nul",
                 Box::new(|p| p.timeouts.response = Duration::ZERO),
             ),
             (
-                "response timeout of more than one hour",
+                "délai de réponse de plus d'une heure",
                 Box::new(|p| p.timeouts.response = Duration::from_secs(3601)),
             ),
             (
-                "received message max is zero",
+                "message reçu max nul",
                 Box::new(|p| p.limits.max_received_message = 0),
             ),
             (
-                "message sent max is zero",
+                "message envoyé max nul",
                 Box::new(|p| p.limits.max_sent_message = 0),
             ),
-            ("zero max paths", Box::new(|p| p.limits.max_paths = 0)),
+            ("chemins max nul", Box::new(|p| p.limits.max_paths = 0)),
             (
                 "notifications max nul",
                 Box::new(|p| p.limits.notifications_max = 0),
             ),
-            ("zero JSON depth", Box::new(|p| p.limits.json_max_depth = 0)),
-            ("null JSON nodes", Box::new(|p| p.limits.json_max_nodes = 0)),
             (
-                "null elements per path",
+                "profondeur JSON nulle",
+                Box::new(|p| p.limits.json_max_depth = 0),
+            ),
+            ("nœuds JSON nuls", Box::new(|p| p.limits.json_max_nodes = 0)),
+            (
+                "éléments par chemin nuls",
                 Box::new(|p| p.limits.elements_by_path_max = 0),
             ),
+            ("nom max nul", Box::new(|p| p.limits.max_name = 0)),
+            ("clé max nulle", Box::new(|p| p.limits.max_key = 0)),
             (
-                "max name length is zero",
-                Box::new(|p| p.limits.max_name = 0),
-            ),
-            ("zero max key", Box::new(|p| p.limits.max_key = 0)),
-            (
-                "JSON encoding required",
+                "encodage exigé JSON",
                 Box::new(|p| p.encoding_required = GnmiEncoding::Json),
             ),
         ];
@@ -691,7 +694,7 @@ module t-reseau {
     #[tokio::test]
     async fn n04_tls_invalid_refused() {
         // Expired certificate: refused by both verification modes.
-        let tls = FixtureTls::generate(&OptionsFixtureTls::expired()).expect("fixture expired");
+        let tls = FixtureTls::generate(&OptionsFixtureTls::expired()).expect("fixture expirée");
         let sim = GnmiSimulator::start(config(&tls))
             .await
             .expect("simulateur");
@@ -705,7 +708,7 @@ module t-reseau {
             assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         }
         // Undeclared authority: another authority, another certificate.
-        let other = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("other fixture");
+        let other = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("autre fixture");
         let e = error(
             ClientGnmi::connect(params_to(
                 &b,
@@ -812,11 +815,11 @@ module t-reseau {
         let all_traces = traces();
         for secret in [bogus_password, PWD, bogus_key] {
             for display in &displays {
-                assert!(!display.contains(secret), "secret in: {display}");
+                assert!(!display.contains(secret), "secret dans : {display}");
             }
             assert!(
                 !all_traces.contains(secret),
-                "a secret appeared in the traces"
+                "un secret est apparu dans les traces"
             );
         }
         // The password in metadata is never seen by the observer either.
@@ -868,7 +871,7 @@ module t-reseau {
         let _ = task.await;
         let bytes = received.lock().map(|v| v.clone()).unwrap_or_default();
         // The first byte is a TLS handshake (0x16), never the plaintext HTTP/2 preface.
-        assert!(bytes.len() > 5, "the client sent nothing: {e:?}");
+        assert!(bytes.len() > 5, "le client n'a rien envoyé : {e:?}");
         assert_eq!(bytes[0], 0x16);
         assert!(!bytes.windows(3).any(|f| f == b"PRI"));
         assert!(!bytes.windows(PWD.len()).any(|f| f == PWD.as_bytes()));
@@ -919,9 +922,9 @@ module t-reseau {
         assert_eq!(operation(&e), "connexion");
         match e.cause() {
             ConnectionError::UnsupportedFunction { function, .. } => {
-                assert_eq!(function, "JSON_IETF encoding");
+                assert_eq!(function, "encodage JSON_IETF");
             }
-            other => panic!("Expected FonctionNonSupportee, got {other:?}"),
+            other => panic!("FonctionNonSupportee attendue, obtenu {other:?}"),
         }
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         // Nothing other than `Capabilities` was requested.
@@ -964,11 +967,11 @@ module t-reseau {
         ];
         for (text, origin, expected) in case {
             let m2 = p(text);
-            let g = GnmiPath::from_data_path(&m2, origin.clone()).expect("M2 to gNMI");
+            let g = GnmiPath::from_data_path(&m2, origin.clone()).expect("M2 vers gNMI");
             assert_eq!(g.to_string(), expected);
             assert_eq!(g.origin, origin);
             // Lossless round trip.
-            let returned = g.to_data_path(&c).expect("gNMI to M2");
+            let returned = g.to_data_path(&c).expect("gNMI vers M2");
             assert_eq!(
                 returned.to_string(),
                 m2.to_string(),
@@ -982,7 +985,7 @@ module t-reseau {
             &p("/t-reseau:systeme/serveurs[.='ntp1']"),
             GnmiOrigin::Openconfig,
         )
-        .expect("M2 to gNMI");
+        .expect("M2 vers gNMI");
         assert_eq!(g.elements, vec![el("systeme"), ek("serveurs", ".", "ntp1")]);
         // The root.
         let root = GnmiPath::root(GnmiOrigin::Native);
@@ -1009,7 +1012,7 @@ module t-reseau {
                 "interface",
                 Predicate::Keys(vec![("name".to_owned(), name.to_owned())]),
             ));
-        let g = GnmiPath::from_data_path(&m2, GnmiOrigin::Native).expect("M2 to gNMI");
+        let g = GnmiPath::from_data_path(&m2, GnmiOrigin::Native).expect("M2 vers gNMI");
         assert_eq!(
             g.elements[1].keys.get("name").map(String::as_str),
             Some(name)
@@ -1019,7 +1022,7 @@ module t-reseau {
             GnmiPath::parse(&g.to_string(), GnmiOrigin::Native).expect("analyse"),
             g
         );
-        assert_eq!(g.to_data_path(&c).expect("gNMI to M2"), m2);
+        assert_eq!(g.to_data_path(&c).expect("gNMI vers M2"), m2);
     }
 
     // exigence: gNMI-spec-2.2.2-MUST-1, BRIEF-TEST-7
@@ -1046,7 +1049,7 @@ module t-reseau {
         // Limits: 64 elements, name of 256 bytes, key value of 1,024 bytes, text of 4,096.
         let sixty_four = format!("/{}", vec!["a"; 64].join("/"));
         assert_eq!(
-            analysis(&sixty_four).expect("64 elements").elements.len(),
+            analysis(&sixty_four).expect("64 éléments").elements.len(),
             64
         );
         let sixty_five = format!("/{}", vec!["a"; 65].join("/"));
@@ -1069,13 +1072,13 @@ module t-reseau {
             ConnectionError::InvalidGnmiPath { .. }
         ));
         // Wildcard: allowed in parsing (read), refused in M2.
-        let wildcard = analysis("/interfaces/interface[name=*]/mtu").expect("read wildcard");
+        let wildcard = analysis("/interfaces/interface[name=*]/mtu").expect("joker de lecture");
         assert!(wildcard.has_wildcard());
         assert!(matches!(
             error(wildcard.to_data_path(&c)),
             ConnectionError::InvalidGnmiPath { .. }
         ));
-        let sub_tree = analysis("/interfaces/...").expect("wildcard ...");
+        let sub_tree = analysis("/interfaces/...").expect("joker ...");
         assert!(sub_tree.has_wildcard());
         // Resolution: unknown node, missing key.
         for text in [
@@ -1104,7 +1107,8 @@ module t-reseau {
         txt(&mut a, &format!("{eth0}/delta"), "-5");
         txt(&mut a, &format!("{eth0}/poids"), "1.50");
         txt(&mut a, &format!("{eth0}/vitesse"), "100");
-        a.create(&p(&format!("{eth0}/boucle"))).expect("leaf empty");
+        a.create(&p(&format!("{eth0}/boucle")))
+            .expect("feuille empty");
         a.define_leaf(
             &p(&format!("{eth0}/type")),
             DataValue::Identityref(Identity::new_value("t-types", "cuivre")),
@@ -1203,7 +1207,7 @@ module t-reseau {
             &format!("{eth0}/debit"),
             GnmiValue::Scalar(GnmiScalar::UnsignedInteger(u64::MAX)),
         )
-        .expect("unsigned integer");
+        .expect("entier non signé");
         assert_eq!(
             value_of(&a, &format!("{eth0}/debit")),
             Some(DataValue::Uint64(u64::MAX))
@@ -1291,7 +1295,7 @@ module t-reseau {
             ],
             deletions: Vec::new(),
         };
-        let absolutes = n.absolute_paths().expect("prefix and path");
+        let absolutes = n.absolute_paths().expect("préfixe et chemin");
         assert_eq!(absolutes.len(), 2);
         assert_eq!(absolutes[0].path, iface_path("eth0", Some("mtu")));
         assert_eq!(absolutes[1].path, iface_path("eth0", Some("description")));
@@ -1320,7 +1324,7 @@ module t-reseau {
                 value: GnmiValue::JsonIetf(b"2".to_vec()),
             },
         ];
-        let absolutes = repeated.absolute_paths().expect("last winner");
+        let absolutes = repeated.absolute_paths().expect("dernier gagnant");
         assert_eq!(absolutes.len(), 2);
         assert_eq!(absolutes[0].path, iface_path("eth0", Some("description")));
         assert_eq!(absolutes[1].path, iface_path("eth0", Some("mtu")));
@@ -1418,7 +1422,7 @@ module t-reseau {
         );
         let bytes =
             encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encodage");
-        let request = decode_set_request(&bytes).expect("independent decoding");
+        let request = decode_set_request(&bytes).expect("décodage indépendant");
         assert!(
             request
                 .path_prefix
@@ -1435,7 +1439,7 @@ module t-reseau {
         // With `target`: the origin goes into the prefix and into no path (gNMI-spec-2.7-MUST-2).
         let mut options = OptionsProjection::new_items(GnmiOrigin::Openconfig);
         options.target = Some("eos1".to_owned());
-        let plan = PlanSet::from_edition(&e, &options).expect("projection with target");
+        let plan = PlanSet::from_edition(&e, &options).expect("projection avec cible");
         assert_eq!(plan.target.as_deref(), Some("eos1"));
         assert!(
             plan.deletions
@@ -1444,8 +1448,8 @@ module t-reseau {
         );
         let bytes =
             encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encodage");
-        let request = decode_set_request(&bytes).expect("independent decoding");
-        let path_prefix = request.path_prefix.as_ref().expect("prefix with target");
+        let request = decode_set_request(&bytes).expect("décodage indépendant");
+        let path_prefix = request.path_prefix.as_ref().expect("préfixe avec target");
         assert_eq!(path_prefix.target.as_deref(), Some("eos1"));
         assert_eq!(path_prefix.origin.as_deref(), Some("openconfig"));
         let paths = request
@@ -1522,7 +1526,7 @@ module t-reseau {
         let request = gets[0]
             .request_get()
             .expect("décodage")
-            .expect("a GetRequest");
+            .expect("un GetRequest");
         assert_eq!(request.paths.len(), 3);
         assert_eq!(request.data_type, ControlDataType::Config);
         assert_eq!(
@@ -1547,11 +1551,11 @@ module t-reseau {
         // One notification per requested path, in order.
         assert_eq!(notifications.len(), 2);
         assert_eq!(notifications[0].timestamp_ns, NS);
-        let absolutes = notifications[0].absolute_paths().expect("absolute paths");
+        let absolutes = notifications[0].absolute_paths().expect("chemins absolus");
         assert_eq!(absolutes.len(), 1);
         assert_eq!(absolutes[0].path, path);
         assert_eq!(json_of!(&absolutes[0].value), jv!("\"pe1\""));
-        let vlans = notifications[1].absolute_paths().expect("absolute paths");
+        let vlans = notifications[1].absolute_paths().expect("chemins absolus");
         assert_eq!(vlans[0].path, oc(vec![el("vlan")]));
         assert_eq!(
             json_of!(&vlans[0].value),
@@ -1616,7 +1620,7 @@ module t-reseau {
                 assert_eq!(*code, 5);
                 assert!(message.chars().count() <= 513);
             }
-            other => panic!("Expected GnmiStatut, got {other:?}"),
+            other => panic!("GnmiStatut attendue, obtenu {other:?}"),
         }
         // A definitive refusal of a `Get` does not close the session.
         assert!(client.is_usable());
@@ -1642,7 +1646,7 @@ module t-reseau {
             let b = bench().await;
             b.sim
                 .replace_data("openconfig", jv!(json))
-                .expect("out-of-band data");
+                .expect("données hors bande");
             let mut client = connect(&b).await.with_schema(ctx());
             let e = error(
                 client
@@ -1720,7 +1724,7 @@ module t-reseau {
             format!("[{}]", elements.join(","))
         };
         let ok = decode_gnmi_value(&c, &servers, &GnmiValue::JsonIetf(array(1000).into_bytes()))
-            .expect("1 000 elements");
+            .expect("1 000 éléments");
         assert!(
             ok.obtain(&p("/t-reseau:systeme/serveurs[.='s999']"))
                 .is_some()
@@ -1743,7 +1747,7 @@ module t-reseau {
         let bulk = format!(r#"{{"systeme":{{"nom-hote":"{}"}}}}"#, "x".repeat(20_000));
         b.sim
             .replace_data("openconfig", jv!(bulk))
-            .expect("out-of-band data");
+            .expect("données hors bande");
         let mut p = params(&b);
         p.limits.max_received_message = 4096;
         let mut client = ClientGnmi::connect(p)
@@ -1845,12 +1849,12 @@ module t-reseau {
         assert!(outcome.timestamp_ns > 0);
 
         let sets = requests(&b, RpcGnmi::Set);
-        assert_eq!(sets.len(), 1, "a plan = exactly one SetRequest");
+        assert_eq!(sets.len(), 1, "un plan = exactement un SetRequest");
         let observed_items = sensor.sent_from(OperationGnmi::Set);
         assert_eq!(observed_items.len(), 1);
         assert_eq!(
             observed_items[0], sets[0].bytes,
-            "observed bytes = received bytes"
+            "octets observés = octets reçus"
         );
         assert_eq!(
             decoder_message_gnmi(&sets[0].bytes, GnmiMessageKind::WriteRequest).expect("décodage"),
@@ -1860,7 +1864,7 @@ module t-reseau {
         let request = sets[0]
             .request_set()
             .expect("décodage")
-            .expect("a SetRequest");
+            .expect("un SetRequest");
         assert_eq!(request.deletions.len(), 1);
         assert_eq!(request.replacements.len(), 1);
         assert_eq!(request.updates.len(), 2);
@@ -1988,7 +1992,7 @@ module t-reseau {
         );
         assert_eq!(json_of!(&plan.updates[0].value), jv!("\"pe2\""));
         // An empty edit gives an empty plan.
-        let empty = PlanSet::from_edition(&edition(), &options).expect("empty edit");
+        let empty = PlanSet::from_edition(&edition(), &options).expect("édition vide");
         assert!(empty.is_empty());
         assert_eq!(empty, PlanSet::default());
     }
@@ -2026,13 +2030,13 @@ module t-reseau {
                 position: nos_data::tree::Position::First,
             }),
         )
-        .expect("edit with insertion");
+        .expect("édition avec insertion");
         let err = error(PlanSet::from_edition(&e, &options));
         match err {
             ConnectionError::UnsupportedFunction { function, .. } => {
                 assert_eq!(function, "insertion ordered-by user");
             }
-            other => panic!("Expected FonctionNonSupportee, got {other:?}"),
+            other => panic!("FonctionNonSupportee attendue, obtenu {other:?}"),
         }
         // Encoding other than `JSON_IETF`: refused.
         let mut e = edition();
@@ -2058,7 +2062,7 @@ module t-reseau {
             &edition(),
             &OptionsProjection::new_items(GnmiOrigin::Openconfig),
         )
-        .expect("empty edit");
+        .expect("édition vide");
         assert!(e.is_empty());
         let b = bench().await;
         let sensor = Arc::new(Sensor::default());
@@ -2072,7 +2076,7 @@ module t-reseau {
                 ..PlanSet::default()
             },
         ] {
-            let r = client.apply(&plan).await.expect("empty plan");
+            let r = client.apply(&plan).await.expect("plan vide");
             assert_eq!(r, nos_connect::gnmi::SetResult::empty());
             assert!(r.operations.is_empty());
             assert_eq!(r.effect(), WriteEffect::Unchanged);
@@ -2110,15 +2114,15 @@ module t-reseau {
                 message,
                 details,
             } => {
-                assert_eq!(*code, 3, "faulty operation code, not ABORTED");
+                assert_eq!(*code, 3, "code de l'opération fautive, pas ABORTED");
                 assert!(message.chars().count() <= 513);
                 // The simulator gives no details: the client invents no rank.
                 assert!(!details.contains("opération"), "{details}");
             }
-            other => panic!("Expected GnmiStatut, got {other:?}"),
+            other => panic!("GnmiStatut attendue, obtenu {other:?}"),
         }
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
-        assert_eq!(b.sim.data("openconfig"), prior, "initial state preserved");
+        assert_eq!(b.sim.data("openconfig"), prior, "état initial préservé");
         // Definitive refusal: the session stays usable, a valid write passes afterwards.
         assert!(client.is_usable());
         let good = PlanSet {
@@ -2154,9 +2158,9 @@ module t-reseau {
             ConnectionError::GnmiStatus { code, details, .. } => {
                 // The first operation carries ABORTED (10): the error is that of the second one.
                 assert_eq!(*code, 3);
-                assert!(details.contains("operation 2/2: update"), "{details}");
+                assert!(details.contains("opération 2/2 : update"), "{details}");
             }
-            other => panic!("Expected GnmiStatut, got {other:?}"),
+            other => panic!("GnmiStatut attendue, obtenu {other:?}"),
         }
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
         assert_eq!(b.sim.data("openconfig"), prior);
@@ -2171,14 +2175,14 @@ module t-reseau {
         for code in 1..=16 {
             b.sim.define_failures(vec![failure_set(GnmiEffect::Status {
                 code,
-                message: "scheduled failure".to_owned(),
+                message: "panne programmée".to_owned(),
             })]);
             let mut client = connect(&b).await;
             let e = error(client.apply(&plan).await);
             attempts += 1;
             match e.cause() {
                 ConnectionError::GnmiStatus { code: received, .. } => assert_eq!(*received, code),
-                other => panic!("Expected GnmiStatut {code}, got {other:?}"),
+                other => panic!("GnmiStatut {code} attendue, obtenu {other:?}"),
             }
             let expected = match code {
                 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16 => WriteEffect::Unchanged,
@@ -2190,9 +2194,9 @@ module t-reseau {
                 assert!(!client.is_usable(), "code {code}");
                 match e.cause() {
                     ConnectionError::GnmiStatus { details, .. } => {
-                        assert!(details.contains("uncertain result"), "{details}");
+                        assert!(details.contains("résultat incertain"), "{details}");
                     }
-                    other => panic!("Expected GnmiStatut, got {other:?}"),
+                    other => panic!("GnmiStatut attendue, obtenu {other:?}"),
                 }
             }
             // No retry, whatever the code.
@@ -2238,12 +2242,12 @@ module t-reseau {
         let eth0 = list
             .iter()
             .find(|i| i["name"] == "eth0")
-            .expect("eth0 recreated");
+            .expect("eth0 recréée");
         assert_eq!(*eth0, jv!(r#"{"name":"eth0","mtu":1400}"#));
         let eth1 = list
             .iter()
             .find(|i| i["name"] == "eth1")
-            .expect("eth1 intact");
+            .expect("eth1 intacte");
         assert_eq!(*eth1, jv!(r#"{"name":"eth1","mtu":9000}"#));
         // `replace` before `update`: the replacement removed the servers, the update has the last word.
         assert_eq!(data["systeme"], jv!(r#"{"nom-hote":"pe10"}"#));

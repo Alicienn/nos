@@ -63,7 +63,7 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
         return error_for(
             request,
             ErrorLabel::InvalidValue,
-            "unknown discovery resource",
+            "ressource de découverte inconnue",
         );
     }
     let query = request
@@ -75,7 +75,7 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
         return error_for(
             request,
             ErrorLabel::InvalidValue,
-            "invalid discovery parameter",
+            "paramètre de découverte invalide",
         );
     }
     let head = request.method == HttpMethod::Head;
@@ -153,7 +153,7 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
         _ => error_for(
             request,
             ErrorLabel::InvalidValue,
-            "unknown discovery resource",
+            "ressource de découverte inconnue",
         ),
     }
 }
@@ -227,7 +227,7 @@ async fn serve_schema(
         return error_for(
             request,
             ErrorLabel::InvalidValue,
-            "invalid schema identifier",
+            "identifiant de schéma invalide",
         );
     };
     let schema = context.core.schema_server();
@@ -236,7 +236,7 @@ async fn serve_schema(
             .as_deref()
             .is_none_or(|r| m.revision.as_deref() == Some(r))
     }) else {
-        let mut rep = error_for(request, ErrorLabel::InvalidValue, "schema module missing");
+        let mut rep = error_for(request, ErrorLabel::InvalidValue, "module de schéma absent");
         rep.status = 404;
         return rep;
     };
@@ -244,7 +244,7 @@ async fn serve_schema(
         return error_for(
             request,
             ErrorLabel::AccessDenied,
-            "YANG text not distributed",
+            "texte YANG non distribué",
         );
     }
     match tokio::time::timeout(
@@ -256,9 +256,11 @@ async fn serve_schema(
     .await
     {
         Ok(Ok(source)) => text_response(200, "application/yang", source, head),
-        Ok(Err(_)) | Err(_) => {
-            error_for(request, ErrorLabel::InvalidValue, "YANG source unavailable")
-        }
+        Ok(Err(_)) | Err(_) => error_for(
+            request,
+            ErrorLabel::InvalidValue,
+            "source YANG indisponible",
+        ),
     }
 }
 
@@ -465,7 +467,7 @@ fn forbidden_method(req: &RestconfRequest) -> RestconfResponse {
     let mut r = error_for(
         req,
         ErrorLabel::OperationNotSupported,
-        "HTTP method not allowed for discovery",
+        "méthode HTTP interdite pour la découverte",
     );
     r.status = 405;
     r.in_headers
@@ -505,7 +507,7 @@ mod tests {
 
     fn failure<T: Send + 'static>() -> FutureCore<'static, T> {
         Box::pin(std::future::ready(Err(NorthError::Usage {
-            message: "unexpected call".into(),
+            message: "appel inattendu".into(),
         })))
     }
 
@@ -616,7 +618,7 @@ mod tests {
                 error_type: ErrorType::Application,
                 label: ErrorLabel::AccessDenied,
                 path: None,
-                message: "read refused".into(),
+                message: "lecture refusée".into(),
                 app_tag: None,
                 info: Vec::new(),
             })
@@ -633,7 +635,7 @@ mod tests {
             _: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Usage {
-                message: "unused".into(),
+                message: "non utilisé".into(),
             })
         }
         fn verify_public_key(
@@ -644,7 +646,7 @@ mod tests {
             _: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Usage {
-                message: "unused".into(),
+                message: "non utilisé".into(),
             })
         }
         fn identity_from_certificate(
@@ -654,7 +656,7 @@ mod tests {
             _: Listener,
         ) -> Result<Identity, NorthError> {
             Err(NorthError::Usage {
-                message: "unused".into(),
+                message: "non utilisé".into(),
             })
         }
     }
@@ -676,7 +678,7 @@ mod tests {
 
     #[tokio::test]
     async fn dummy_core_refuses_calls_outside_read_discovery() {
-        let schema = Arc::new(ContextBuilder::new().compile().expect("valid schema"));
+        let schema = Arc::new(ContextBuilder::new().compile().expect("schéma valide"));
         let core = ReadRefusalCore {
             schema,
             calls_authorize: AtomicUsize::new(0),
@@ -688,7 +690,7 @@ mod tests {
             Listener::Restconf,
         );
         let target = NorthboundTarget::Server(nos_data::path::DataPath::root());
-        let device = DeviceId::new("sim1").expect("valid identifier");
+        let device = DeviceId::new("sim1").expect("identifiant valide");
         assert!(core.schema_device(&device).await.is_err());
         assert!(core.list_devices().await.is_err());
         assert!(
@@ -743,7 +745,7 @@ mod tests {
     // exigence: RFC8040-1.3-MUST-1
     #[tokio::test]
     async fn reading_root_data_is_authorized_before_serving_library() {
-        let schema = ContextBuilder::new().compile().expect("valid schema");
+        let schema = ContextBuilder::new().compile().expect("schéma valide");
         let core = Arc::new(ReadRefusalCore {
             schema: Arc::new(schema),
             calls_authorize: AtomicUsize::new(0),
@@ -758,7 +760,7 @@ mod tests {
 
     #[tokio::test]
     async fn discovery_error_reads_accept_with_case_and_q() {
-        let schema = Arc::new(ContextBuilder::new().compile().expect("valid schema"));
+        let schema = Arc::new(ContextBuilder::new().compile().expect("schéma valide"));
         let core = Arc::new(ReadRefusalCore {
             schema,
             calls_authorize: AtomicUsize::new(0),
@@ -789,7 +791,7 @@ mod tests {
 
     #[test]
     fn content_id_is_stable_for_schema() {
-        let schema = ContextBuilder::new().compile().expect("valid empty schema");
+        let schema = ContextBuilder::new().compile().expect("schéma vide valide");
         let a = yang_library(&schema);
         let b = yang_library(&schema);
         assert_eq!(a["content-id"], b["content-id"]);
@@ -798,7 +800,7 @@ mod tests {
     // exigence: RFC8525-4-MUST-2
     #[test]
     fn revisions_absent_omitted_and_xml_repeated_entries() {
-        let schema = ContextBuilder::new().compile().expect("valid empty schema");
+        let schema = ContextBuilder::new().compile().expect("schéma vide valide");
         let state = modules_state(&schema);
         assert!(
             state["module"]
@@ -820,10 +822,10 @@ mod tests {
                 "module ex { namespace \"urn:ex\"; prefix ex; feature option; }",
                 nos_yang::context::FormatSource::Yang,
             )
-            .expect("valid YANG module")
+            .expect("module YANG valide")
             .activate_features("ex", &["option"])
             .compile()
-            .expect("declared feature");
+            .expect("fonctionnalité déclarée");
         let state = modules_state(&schema);
         let module = &state["module"][0];
         assert_eq!(module["feature"], serde_json::json!(["option"]));

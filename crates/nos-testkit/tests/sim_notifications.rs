@@ -147,7 +147,7 @@ async fn test_sim_establish_subscription_rfc8639() -> Result<(), Box<dyn Error>>
     let sim = engine()?;
     sim.open_session(21);
     let response = sim.process_rpc(21, &rpc("<sn:establish-subscription><stream>NETCONF</stream><stream-filter><type>subtree</type><select xmlns=\"urn:exemple:test:notifications\">evenement</select></stream-filter></sn:establish-subscription>"), false, Duration::ZERO);
-    let response = response.ok_or_else(|| std::io::Error::other("RPC not recognized"))??;
+    let response = response.ok_or_else(|| std::io::Error::other("RPC non reconnue"))??;
     let id = response
         .child(Some(NS_SUBSCRIBED_NOTIFICATIONS), "id")
         .and_then(|n| n.text.as_deref());
@@ -168,7 +168,7 @@ async fn test_sim_delete_subscription_rfc8639() -> Result<(), Box<dyn Error>> {
             false,
             Duration::ZERO,
         )
-        .ok_or_else(|| std::io::Error::other("RPC not recognized"))??;
+        .ok_or_else(|| std::io::Error::other("RPC non reconnue"))??;
     let id = rep
         .child(Some(NS_SUBSCRIBED_NOTIFICATIONS), "id")
         .and_then(|n| n.text.as_deref())
@@ -197,7 +197,7 @@ async fn test_sim_kill_concurrent_subscription() -> Result<(), Box<dyn Error>> {
             false,
             Duration::ZERO,
         )
-        .ok_or_else(|| std::io::Error::other("RPC not recognized"))??;
+        .ok_or_else(|| std::io::Error::other("RPC non reconnue"))??;
     let id = rep
         .child(Some(NS_SUBSCRIBED_NOTIFICATIONS), "id")
         .and_then(|n| n.text.as_deref())

@@ -107,7 +107,7 @@ fn common_authority() -> Result<&'static (String, String), Box<dyn Error>> {
     let _ = AUTHORITY.set((ca.pem(), ca_key.serialize_pem()));
     AUTHORITY
         .get()
-        .ok_or_else(|| "common authority missing".into())
+        .ok_or_else(|| "autorité commune absente".into())
 }
 
 fn certificates_signed(

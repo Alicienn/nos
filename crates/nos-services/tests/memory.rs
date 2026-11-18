@@ -65,7 +65,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("expected result, got error {e:?}"),
+            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
         }
     }
 }
@@ -307,7 +307,7 @@ fn replay(c: &mut DevicesState, modifications: &[ModificationInstance]) {
             continue;
         }
         let Some(a) = c.get_mut(&m.device) else {
-            panic!("device {} missing from configs", m.device);
+            panic!("équipement {} absent des configs", m.device);
         };
         match (m.operation, &m.value) {
             (Deletion, _) => {
@@ -1232,7 +1232,7 @@ fn memory_record_strict_and_error_order() {
         &mut c,
         &Effects::new(vec![
             effective("r1", &vrf("A"), Creation, None),
-            effective("r1", &mtu("e0"), Merge, txt("not a number")),
+            effective("r1", &mtu("e0"), Merge, txt("pas un nombre")),
         ]),
     );
     assert!(matches!(r, Err(ServiceError::Data(_))));
@@ -1448,7 +1448,7 @@ fn memory_corrupted_bytes() {
     assert!(corrupted_entry(&ServiceMemory::from_bytes(&[])));
     assert!(
         (0..bytes.len()).all(|n| corrupted_entry(&ServiceMemory::from_bytes(&bytes[..n]))),
-        "a truncation was accepted"
+        "une troncature a été acceptée"
     );
     // Without the header `NOSM`.
     let mut bad = bytes.clone();
@@ -1626,6 +1626,6 @@ fn memory_from_annexes_refused_inconsistencies() {
             i2.clone(),
             a2[..n].to_vec()
         )]))),
-        "a truncated annex was accepted"
+        "une annexe tronquée a été acceptée"
     );
 }

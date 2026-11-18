@@ -226,18 +226,18 @@ mod tests {
             .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(EXAMPLE_DEV_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
-            .unwrap_or_else(|e| panic!("server schema: {e:?}"));
+            .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
         if let Some(text) = supplement {
             c = c
                 .add_module_text(text, FormatSource::Yang)
-                .unwrap_or_else(|e| panic!("extra module: {e:?}"));
+                .unwrap_or_else(|e| panic!("module supplémentaire : {e:?}"));
             if text.contains("feature extra-fn") {
                 c = c.activate_features("ex-extra", &["extra-fn"]);
             }
         }
         Arc::new(
             c.compile()
-                .unwrap_or_else(|e| panic!("server schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}")),
         )
     }
 
@@ -247,7 +247,7 @@ mod tests {
             let device = ContextBuilder::new()
                 .add_module_text(DEVICE_YANG, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("device schema: {e:?}"));
+                .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
             Schemas {
                 server: compile_server(None),
                 device: Arc::new(device),
@@ -258,17 +258,17 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("path '{text}': {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("set {path} = {value}: {e:?}"));
+            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
         tree.create(&cur_path(path))
-            .unwrap_or_else(|e| panic!("create {path}: {e:?}"));
+            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
     /// Initial content of `running` on the server.
@@ -322,7 +322,7 @@ mod tests {
     }
 
     fn device_id(name: &str) -> DeviceId {
-        DeviceId::new(name).unwrap_or_else(|e| panic!("device {name}: {e:?}"))
+        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
     }
 
     fn test_settings() -> EffectiveSettings {
@@ -337,7 +337,7 @@ mod tests {
         }
     }
 
-    fn protocol(
+    fn protocole(
         error_type: ErrorType,
         label: ErrorLabel,
         message: &str,
@@ -539,10 +539,10 @@ mod tests {
             if let Some(v) = state.locks.get(name)
                 && identity.session != Some(v.session)
             {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "the datastore is locked by another session",
+                    "le datastore est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ));
@@ -555,7 +555,7 @@ mod tests {
         if let Some(c) = state.confirmation.take() {
             state.running = c.prior;
             state.version_running += 1;
-            note_commit(state, "systeme", "rollback");
+            note_commit(state, "systeme", "retour arrière");
             state.returns += 1;
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
@@ -599,7 +599,11 @@ mod tests {
                     history_log: Vec::new(),
                 }),
             };
-            note_commit(&mut core.acquire_lock(), "systeme", "initial configuration");
+            note_commit(
+                &mut core.acquire_lock(),
+                "systeme",
+                "configuration initiale",
+            );
             core
         }
 
@@ -686,10 +690,10 @@ mod tests {
             state.calls.push("preparer_plan_candidate".to_owned());
             verify_write(&state, identity, true)?;
             if state.base_candidate != state.version_running {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "running changed since candidate synchronization",
+                    "running a changé depuis la synchronisation de candidate",
                     Some("candidate-perime"),
                     Vec::new(),
                 ));
@@ -707,11 +711,11 @@ mod tests {
             let mut state = self.acquire_lock();
             state.calls.push("apply_plan".to_owned());
             let Some(prepare) = state.last.take() else {
-                return usage("appliquer_plan without preparer_plan");
+                return usage("appliquer_plan sans preparer_plan");
             };
             verify_write(&state, identity, prepare.from_candidate)?;
             if prepare.fingerprint != plan.fingerprint {
-                return usage("the applied plan is not the one that was prepared");
+                return usage("le plan appliqué n'est pas celui qui a été préparé");
             }
             if options.without_effect {
                 return Ok(NorthboundCommitResult {
@@ -732,10 +736,10 @@ mod tests {
                 .iter()
                 .find(|id| state.refused_items.contains(*id))
             {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    &format!("the device {refused} refused the change"),
+                    &format!("l'équipement {refused} a refusé la modification"),
                     None,
                     Vec::new(),
                 ));
@@ -788,10 +792,10 @@ mod tests {
         ) -> Res<()> {
             let mut state = self.acquire_lock();
             let Some(confirmation) = state.confirmation.as_ref() else {
-                return Err(protocol(
+                return Err(protocole(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "no confirmed commit pending",
+                    "aucun commit confirmé en attente",
                     None,
                     Vec::new(),
                 ));
@@ -799,7 +803,7 @@ mod tests {
             match (&confirmation.persist, persist_id) {
                 (Some(expected), Some(received)) if expected == received => {}
                 (Some(_), _) => {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
                         "persist-id incorrect",
@@ -808,20 +812,20 @@ mod tests {
                     ));
                 }
                 (None, Some(_)) => {
-                    return Err(protocol(
+                    return Err(protocole(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
-                        "the confirmed commit has no persist",
+                        "le commit confirmé n'a pas de persist",
                         None,
                         Vec::new(),
                     ));
                 }
                 (None, None) => {
                     if confirmation.session != identity.session {
-                        return Err(protocol(
+                        return Err(protocole(
                             ErrorType::Application,
                             ErrorLabel::OperationFailed,
-                            "only the confirmed-commit session can confirm it",
+                            "seule la session du commit confirmé peut le confirmer",
                             None,
                             Vec::new(),
                         ));
@@ -837,7 +841,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ the core trait
+    // ------------------------------------------------------------------ the Coeur trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -935,10 +939,10 @@ mod tests {
             if let Some(v) = state.locks.get("candidate")
                 && identity.session != Some(v.session)
             {
-                return Box::pin(ready(Err(protocol(
+                return Box::pin(ready(Err(protocole(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -954,7 +958,7 @@ mod tests {
 
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls.push(format!("validate {}", datastore.name()));
+            state.calls.push(format!("valider {}", datastore.name()));
             let outcome = match datastore {
                 Datastore::Running => validate_set(&state.running),
                 Datastore::Candidate => validate_set(&state.candidate),
@@ -968,10 +972,10 @@ mod tests {
             if let Some(v) = state.locks.get("candidate")
                 && identity.session != Some(v.session)
             {
-                return Box::pin(ready(Err(protocol(
+                return Box::pin(ready(Err(protocole(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -984,26 +988,26 @@ mod tests {
 
         fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let Some(session) = identity.session else {
-                return Box::pin(ready(usage("session required")));
+                return Box::pin(ready(usage("session exigée")));
             };
             let mut state = self.acquire_lock();
             state
                 .calls
                 .push(format!("poser_verrou {}", datastore.name()));
             if state.transaction_in_progress {
-                return Box::pin(ready(Err(protocol(
+                return Box::pin(ready(Err(protocole(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "a transaction is in progress",
+                    "une transaction est en cours",
                     None,
                     in_progress_by(0),
                 ))));
             }
             if let Some(v) = state.locks.get(datastore.name()) {
-                return Box::pin(ready(Err(protocol(
+                return Box::pin(ready(Err(protocole(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "lock already held",
+                    "verrou déjà tenu",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1011,10 +1015,10 @@ mod tests {
             if datastore == Datastore::Candidate
                 && state.candidate_modified_by.is_some_and(|s| s != session)
             {
-                return Box::pin(ready(Err(protocol(
+                return Box::pin(ready(Err(protocole(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "candidate contains changes from another session",
+                    "candidate contient des changements d'une autre session",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1043,10 +1047,10 @@ mod tests {
                 state.locks.remove(datastore.name());
                 return Box::pin(ready(Ok(())));
             }
-            Box::pin(ready(Err(protocol(
+            Box::pin(ready(Err(protocole(
                 ErrorType::Protocol,
                 ErrorLabel::OperationFailed,
-                "lock not held by this session",
+                "verrou non tenu par cette session",
                 None,
                 Vec::new(),
             ))))
@@ -1116,17 +1120,17 @@ mod tests {
                 "/ex:redemarrer" => Ok(None),
                 "/ex:calculer" => output(r#"{"ex:output":{"resultat":42}}"#),
                 "/ex:ping" => output(r#"{"ex:output":{"pong":"pong"}}"#),
-                "/ex:echouer" => Err(protocol(
+                "/ex:echouer" => Err(protocole(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "simulated failure",
+                    "panne simulée",
                     Some("panne-test"),
                     Vec::new(),
                 )),
-                _ => Err(protocol(
+                _ => Err(protocole(
                     ErrorType::Application,
                     ErrorLabel::OperationNotSupported,
-                    "unknown operation",
+                    "opération inconnue",
                     None,
                     Vec::new(),
                 )),
@@ -1136,10 +1140,10 @@ mod tests {
 
         fn source_module(&self, name: &str, revision: Option<&str>) -> FutureCore<'_, String> {
             let unknown = || {
-                protocol(
+                protocole(
                     ErrorType::Application,
                     ErrorLabel::InvalidValue,
-                    "module not served",
+                    "module non servi",
                     None,
                     Vec::new(),
                 )
@@ -1330,7 +1334,7 @@ mod tests {
 
     fn value_json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("invalid JSON body ({e}): {}", text(r)))
+            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
     /// The member of `v` named `name`, with or without module prefix.
@@ -1342,7 +1346,7 @@ mod tests {
     }
 
     fn require_status(r: &RestconfResponse, status: u16) {
-        assert_eq!(r.status, status, "body: {}", text(r));
+        assert_eq!(r.status, status, "corps : {}", text(r));
     }
 
     // ------------------------------------------------------------------ YANG library (RFC 8525, RFC 7895)
@@ -1366,12 +1370,12 @@ mod tests {
         require_status(&r, 200);
         let ms = member(&value_json(&r), "modules-state")
             .cloned()
-            .unwrap_or_else(|| panic!("modules-state member: {}", text(&r)));
+            .unwrap_or_else(|| panic!("membre modules-state : {}", text(&r)));
         let modules = ms
             .get("module")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_else(|| panic!("module list: {ms}"));
+            .unwrap_or_else(|| panic!("liste module : {ms}"));
         (ms, modules)
     }
 
@@ -1385,7 +1389,7 @@ mod tests {
         v.get(name)
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .unwrap_or_else(|| panic!("member {name}: {v}"))
+            .unwrap_or_else(|| panic!("membre {name} : {v}"))
     }
 
     // ------------------------------------------------------------------ requirements inventory
@@ -1443,7 +1447,7 @@ mod tests {
             .into_iter()
             .filter(|id| !cites.contains(id))
             .collect();
-        assert!(missing_list.is_empty(), "MUST not quoted: {missing_list:?}");
+        assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
     }
 
     // ================================================================== RFC 7895
@@ -1512,7 +1516,7 @@ mod tests {
         let bench = Bench::new();
         bench.core.add_module(EXAMPLE_EXTRA_YANG);
         let (_, modules) = modules_state(&bench).await;
-        let extra = named_entry(&modules, "ex-extra").expect("listed module ex-extra");
+        let extra = named_entry(&modules, "ex-extra").expect("module ex-extra listé");
         let functions: Vec<&str> = extra
             .get("feature")
             .and_then(Value::as_array)
@@ -1520,7 +1524,7 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(functions, vec!["extra-fn"], "{extra}");
         // A module with no active feature lists none.
-        let example = named_entry(&modules, "ex").expect("listed module ex");
+        let example = named_entry(&modules, "ex").expect("module ex listé");
         assert!(
             example
                 .get("feature")
@@ -1535,7 +1539,7 @@ mod tests {
     async fn rfc7895_1_must_3() {
         let bench = Bench::new();
         let (_, modules) = modules_state(&bench).await;
-        let example = named_entry(&modules, "ex").expect("listed module ex");
+        let example = named_entry(&modules, "ex").expect("module ex listé");
         let deviations = example
             .get("deviation")
             .and_then(Value::as_array)
@@ -1555,7 +1559,7 @@ mod tests {
         assert_eq!(
             member_text(&ms1, "module-set-id"),
             member_text(&ms2, "module-set-id"),
-            "no change: identical"
+            "sans changement : identique"
         );
         bench.core.add_module(EXAMPLE_EXTRA_YANG);
         let (ms3, _) = modules_state(&bench).await;
@@ -1588,11 +1592,11 @@ mod tests {
         expected_values.sort();
         assert_eq!(
             read_items, expected_values,
-            "one entry per module and revision"
+            "une entrée par module et révision"
         );
-        let mut unique_constraints = read_items.clone();
-        unique_constraints.dedup();
-        assert_eq!(unique_constraints, read_items, "no duplicate entry");
+        let mut uniques = read_items.clone();
+        uniques.dedup();
+        assert_eq!(uniques, read_items, "aucune entrée en double");
     }
 
     // exigence: RFC7895-2.2-MUST-1
@@ -1600,11 +1604,11 @@ mod tests {
     async fn rfc7895_2_2_must_1() {
         let bench = Bench::new();
         let (_, modules) = modules_state(&bench).await;
-        let example = named_entry(&modules, "ex").expect("listed module ex");
+        let example = named_entry(&modules, "ex").expect("module ex listé");
         let deviation = example["deviation"][0].clone();
         // The deviation module appears in the list with the same name and revision.
         let list = named_entry(&modules, &member_text(&deviation, "name"))
-            .expect("listed deviation module");
+            .expect("module de déviation listé");
         assert_eq!(
             member_text(list, "revision"),
             member_text(&deviation, "revision")
@@ -1624,7 +1628,7 @@ mod tests {
             member_text(&after, "module-set-id")
         );
         assert!(named_entry(&modules, "ex-dev2").is_some());
-        let example = named_entry(&modules, "ex").expect("listed module ex");
+        let example = named_entry(&modules, "ex").expect("module ex listé");
         assert_eq!(
             example["deviation"].as_array().map(Vec::len),
             Some(2),

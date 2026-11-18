@@ -60,7 +60,7 @@ module t-reseau {
         ($text:expr) => {
             ControlValue::JsonIetf($text.as_bytes().to_vec())
                 .to_json()
-                .expect("Valid test JSON")
+                .expect("JSON de test valide")
         };
     }
 
@@ -80,7 +80,7 @@ module t-reseau {
     fn error<T: std::fmt::Debug>(outcome: Result<T, ConnectionError>) -> ConnectionError {
         match outcome {
             Err(e) => e,
-            Ok(v) => panic!("an error was expected, got {v:?}"),
+            Ok(v) => panic!("une erreur était attendue, obtenu {v:?}"),
         }
     }
 
@@ -331,7 +331,7 @@ module t-reseau {
                             .unwrap_or_default();
                         Ok(Response::new(rep))
                     }
-                    _ => Err(Status::unimplemented("not handled by the fake server")),
+                    _ => Err(Status::unimplemented("non géré par le faux serveur")),
                 }
             })
         }
@@ -380,14 +380,14 @@ module t-reseau {
 
     async fn fake_server() -> Fake {
         let tls = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("fixture TLS");
-        let reserve = std::net::TcpListener::bind("127.0.0.1:0").expect("free port");
+        let reserve = std::net::TcpListener::bind("127.0.0.1:0").expect("port libre");
         let port = reserve.local_addr().expect("adresse").port();
         drop(reserve);
         let state = Arc::new(FakeState::default());
         let identity = Identity::from_pem(&tls.certificate_pem, tls.private_key_pem.value());
         let server = Server::builder()
             .tls_config(ServerTlsConfig::new().identity(identity))
-            .expect("fake server TLS configuration")
+            .expect("configuration TLS du faux serveur")
             .add_service(FakeGnmi {
                 state: state.clone(),
             });
@@ -417,7 +417,7 @@ module t-reseau {
     async fn client_false(f: &Fake) -> ClientGnmi {
         ClientGnmi::connect(params_port(&f.tls, f.port, timeouts(10, 20)))
             .await
-            .expect("connection to fake server")
+            .expect("connexion au faux serveur")
     }
 
     // ================================================================== simulator
@@ -454,12 +454,12 @@ module t-reseau {
         assert_eq!(operation(&e), "get", "{e:?}");
         match e.cause() {
             ConnectionError::TimeoutExceeded { operation, .. } => assert_eq!(operation, "get"),
-            other => panic!("Expected DelaiDepasse, got {other:?}"),
+            other => panic!("DelaiDepasse attendue, obtenu {other:?}"),
         }
         // The configured timeout (1 s) is respected: neither immediately nor never.
         assert!(elapsed >= Duration::from_millis(800), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
-        assert!(heartbeats.load(Ordering::SeqCst) >= 10, "executor frozen");
+        assert!(heartbeats.load(Ordering::SeqCst) >= 10, "exécuteur gelé");
         // A read writes nothing.
         assert_eq!(e.effect_writing(), WriteEffect::Unchanged);
     }
@@ -503,9 +503,9 @@ module t-reseau {
         assert_eq!(operation(&e), "set", "{e:?}");
         match e.cause() {
             ConnectionError::GnmiStatus { details, .. } => {
-                assert!(details.contains("uncertain result"), "{details}");
+                assert!(details.contains("résultat incertain"), "{details}");
             }
-            other => panic!("Expected GnmiStatut, got {other:?}"),
+            other => panic!("GnmiStatut attendue, obtenu {other:?}"),
         }
         assert_eq!(e.effect_writing(), WriteEffect::Uncertain);
         assert!(!client.is_usable());
@@ -551,7 +551,7 @@ module t-reseau {
         assert_eq!(operation(&e), "set", "{e:?}");
         match e.cause() {
             ConnectionError::TimeoutExceeded { operation, .. } => assert_eq!(operation, "set"),
-            other => panic!("Expected DelaiDepasse, got {other:?}"),
+            other => panic!("DelaiDepasse attendue, obtenu {other:?}"),
         }
         assert!(elapsed >= Duration::from_millis(800), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
@@ -696,7 +696,7 @@ module t-reseau {
             .await
             .expect("connexion");
         let start = Instant::now();
-        let r = client.apply(&plan_simple()).await.expect("Slow Set");
+        let r = client.apply(&plan_simple()).await.expect("Set lent");
         assert!(start.elapsed() >= Duration::from_millis(1400));
         assert_eq!(r.operations.len(), 1);
         assert!(client.is_usable());
@@ -725,10 +725,7 @@ module t-reseau {
         let f = fake_server().await;
         *f.state.set_response.lock().expect("verrou") = set_response(&[1, 3]);
         let mut client = client_false(&f).await;
-        let r = client
-            .apply(&plan_two())
-            .await
-            .expect("consistent response");
+        let r = client.apply(&plan_two()).await.expect("réponse cohérente");
         assert_eq!(r.operations.len(), 2);
         // The fake server received exactly one `SetRequest`.
         assert_eq!(f.state.sets_received.lock().expect("verrou").len(), 1);
@@ -747,7 +744,7 @@ module t-reseau {
             assert_eq!(operation(&e), "set", "{e:?}");
             assert!(
                 matches!(e.cause(), ConnectionError::InvalidSetResponse { .. }),
-                "{} result(s): {e:?}",
+                "{} résultat(s) : {e:?}",
                 operations.len()
             );
             // The request left: the effect is uncertain, the session is unusable, no replay.
@@ -837,7 +834,7 @@ module t-reseau {
         let a = client
             .read(&paths, GnmiDataType::Config)
             .await
-            .expect("valid response");
+            .expect("réponse valide");
         assert!(a.size() > 0);
         assert_eq!(
             client.capabilities_negotiated().encodings,

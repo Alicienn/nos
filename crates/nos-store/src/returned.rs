@@ -229,7 +229,7 @@ impl PrepareReturn {
             let Some(config) = present else {
                 return Err(StorageError::RollbackImpossible {
                     device: returned.device.clone(),
-                    reason: "the configuration was removed since preparation".to_owned(),
+                    reason: "la configuration a été retirée depuis la préparation".to_owned(),
                 });
             };
 
@@ -282,7 +282,7 @@ impl PrepareReturn {
 /// assert_eq!(return_message(CommitNumber(1)), "return to version 1");
 /// ```
 pub fn return_message(target: CommitNumber) -> String {
-    format!("revert to version {target}")
+    format!("retour vers la version {target}")
 }
 
 impl Snapshot<'_> {
@@ -361,7 +361,7 @@ impl Snapshot<'_> {
                 if named_entry {
                     return Err(StorageError::RollbackImpossible {
                         device,
-                        reason: format!("no configuration at version {target}"),
+                        reason: format!("aucune configuration à la version {target}"),
                     });
                 }
                 if fingerprint_current.is_some() {
@@ -376,7 +376,7 @@ impl Snapshot<'_> {
                 if named_entry {
                     return Err(StorageError::RollbackImpossible {
                         device,
-                        reason: "the configuration was removed since the target version".to_owned(),
+                        reason: "la configuration a été retirée depuis la version cible".to_owned(),
                     });
                 }
                 ignored_fields.push(IgnoredDevice {
@@ -408,7 +408,7 @@ impl Snapshot<'_> {
                 if matches!(scope, ReturnScope::Devices(_)) {
                     return Err(StorageError::RollbackImpossible {
                         device,
-                        reason: "the configuration was removed since the target version".to_owned(),
+                        reason: "la configuration a été retirée depuis la version cible".to_owned(),
                     });
                 }
                 ignored_fields.push(IgnoredDevice {
@@ -422,14 +422,14 @@ impl Snapshot<'_> {
                 .ok_or_else(|| StorageError::Corrupted {
                     table: "versions".to_owned(),
                     key: format!("({}, {})", device, target),
-                    reason: "schema fingerprint present but configuration missing".to_owned(),
+                    reason: "empreinte de schéma présente mais configuration absente".to_owned(),
                 })?;
             let difference = diff(&present.tree, &tree_target).map_err(StorageError::Data)?;
             let fingerprint_current = fingerprint_tree(&present.tree, &DataPath::root())
                 .ok_or_else(|| StorageError::Corrupted {
                     table: "configs".to_owned(),
                     key: device.to_string(),
-                    reason: "the configuration root fingerprint is absent".to_owned(),
+                    reason: "l'empreinte de la racine de la configuration est absente".to_owned(),
                 })?;
             results.push(DeviceRollback {
                 device,
@@ -501,9 +501,9 @@ mod tests {
         Arc::new(
             ContextBuilder::new()
                 .add_module_text(&text, FormatSource::Yang)
-                .expect("add the schema")
+                .expect("ajouter le schéma")
                 .compile()
-                .expect("compile the schema"),
+                .expect("compiler le schéma"),
         )
     }
 
@@ -520,21 +520,24 @@ mod tests {
 
     #[test]
     fn return_message_includes_target_number() {
-        assert_eq!(return_message(CommitNumber(42)), "revert to version 42");
+        assert_eq!(
+            return_message(CommitNumber(42)),
+            "retour vers la version 42"
+        );
     }
 
     #[test]
     fn return_impossible_precedes_schema_errors() {
         let old = context("2026-01-01");
         let current = context("2026-02-01");
-        let store = Store::in_memory().expect("in-memory store");
-        let r1 = DeviceId::new("r1").expect("identifier r1");
+        let store = Store::in_memory().expect("magasin en mémoire");
+        let r1 = DeviceId::new("r1").expect("identifiant r1");
         let tree_old = DataTree::new(Arc::clone(&old));
-        let difference_old = diff(&tree_old, &tree_old).expect("old difference");
+        let difference_old = diff(&tree_old, &tree_old).expect("différence ancienne");
         store
             .validate_commit(NewCommit {
                 author: "test".to_owned(),
-                message: "add r1 in old schema".to_owned(),
+                message: "ajout r1 en ancien schéma".to_owned(),
                 timestamp: Timestamp(1),
                 changes: vec![
                     DeviceChange::Record {
@@ -548,14 +551,14 @@ mod tests {
                     },
                 ],
             })
-            .expect("first commit");
+            .expect("premier commit");
 
         let tree_current = DataTree::new(Arc::clone(&current));
-        let difference_current = diff(&tree_current, &tree_current).expect("current difference");
+        let difference_current = diff(&tree_current, &tree_current).expect("différence actuelle");
         store
             .validate_commit(NewCommit {
                 author: "test".to_owned(),
-                message: "rewrite of r1 to new schema".to_owned(),
+                message: "réécriture de r1 en nouveau schéma".to_owned(),
                 timestamp: Timestamp(2),
                 changes: vec![
                     DeviceChange::Record {
@@ -579,16 +582,16 @@ mod tests {
             .prepare_return(
                 CommitNumber(1),
                 &super::ReturnScope::Devices(vec![
-                    DeviceId::new("r1").expect("identifier r1"),
-                    DeviceId::new("r9").expect("identifier r9"),
+                    DeviceId::new("r1").expect("identifiant r1"),
+                    DeviceId::new("r9").expect("identifiant r9"),
                 ]),
                 &current,
             )
-            .expect_err("r9 cannot be returned");
+            .expect_err("r9 est impossible à retourner");
         assert!(matches!(
             error,
             crate::errors::StorageError::RollbackImpossible { device, .. }
-                if device == DeviceId::new("r9").expect("identifier r9")
+                if device == DeviceId::new("r9").expect("identifiant r9")
         ));
     }
 }

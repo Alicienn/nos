@@ -41,14 +41,14 @@ impl SessionCli {
         let _ = self.channel.close().await;
         let _ = self
             .handle
-            .disconnect(russh::Disconnect::ByApplication, "end of scenario", "")
+            .disconnect(russh::Disconnect::ByApplication, "fin du scénario", "")
             .await;
     }
 }
 
 pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), Failure> {
     let Action::CliSsh { lines, timeout_s } = &step.action else {
-        return Err(execution(step, "inconsistent SSH CLI action"));
+        return Err(execution(step, "action CLI SSH incohérente"));
     };
     let timeout = if let Some(s) = timeout_s {
         Duration::from_secs(*s)
@@ -78,21 +78,21 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
             let session = engine
                 .sessions_ssh
                 .get_mut(&key)
-                .ok_or_else(|| execution(step, "CLI session gone"))?;
+                .ok_or_else(|| execution(step, "session CLI disparue"))?;
             tokio::time::timeout(
                 timeout,
                 session.channel.data_bytes(format!("{line}\r").into_bytes()),
             )
             .await
-            .map_err(|_| execution(step, "SSH send timeout exceeded"))?
-            .map_err(|_| execution(step, "cannot send SSH command"))?;
+            .map_err(|_| execution(step, "délai d'envoi SSH dépassé"))?
+            .map_err(|_| execution(step, "envoi de commande SSH impossible"))?;
             &mut session.channel
         };
         let rep = read_up_to_prompt(channel, timeout, prompt_exact.as_deref())
             .await
             .map_err(|_| {
                 waiting(format!(
-                    "step '{}': CLI prompt not received in time",
+                    "étape « {} » : invite CLI non reçue dans le délai",
                     step.name
                 ))
             })?;
@@ -113,7 +113,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
                 position += i + fragment.len();
             } else {
                 return Err(waiting(format!(
-                    "expected CLI output missing or in wrong order: {}",
+                    "sortie CLI attendue absente ou dans le mauvais ordre : {}",
                     engine.mask(&fragment)
                 )));
             }
@@ -126,7 +126,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
                 .is_some_and(|l| normalize_prompt(l) == normalize_prompt(&prompt))
             {
                 return Err(waiting(format!(
-                    "expected final prompt '{}', got '{}'",
+                    "invite finale attendue « {} », obtenue « {} »",
                     engine.mask(&prompt),
                     normalized_value
                         .trim_end()
@@ -149,7 +149,7 @@ pub(super) async fn execute(engine: &mut Engine<'_>, step: &Step) -> Result<(), 
 
 pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result<(), Failure> {
     let Action::CliSsh { lines, timeout_s } = &step.action else {
-        return Err(execution(step, "inconsistent parallel SSH CLI action"));
+        return Err(execution(step, "action CLI SSH parallèle incohérente"));
     };
     let timeout = if let Some(s) = timeout_s {
         Duration::from_secs(*s)
@@ -162,13 +162,13 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
     let name = step
         .target
         .as_deref()
-        .ok_or_else(|| execution(step, "SSH target missing"))?;
+        .ok_or_else(|| execution(step, "cible SSH absente"))?;
     let target = match engine.scenario.targets.get(name) {
         Some(Target::Ssh(c)) => c,
         _ => {
             return Err(execution(
                 step,
-                "parallel SSH target missing or incompatible",
+                "cible SSH parallèle absente ou incompatible",
             ));
         }
     };
@@ -178,7 +178,7 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
     let pin = target
         .fingerprint
         .as_deref()
-        .ok_or_else(|| execution(step, "SSH fingerprint missing"))?;
+        .ok_or_else(|| execution(step, "empreinte SSH absente"))?;
     let pin = engine.resolve(pin, step)?;
     let port = engine.count_u16(&target.port, step)?;
     let config = Arc::new(client::Config::default());
@@ -191,30 +191,30 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
         ),
     )
     .await
-    .map_err(|_| execution(step, "SSH connection timeout exceeded"))?
-    .map_err(|_| execution(step, "SSH connection or host key verification refused"))?;
+    .map_err(|_| execution(step, "délai de connexion SSH dépassé"))?
+    .map_err(|_| execution(step, "connexion SSH ou vérification de clé d'hôte refusée"))?;
     let auth = tokio::time::timeout(timeout, handle.authenticate_password(user, password))
         .await
-        .map_err(|_| execution(step, "SSH authentication timeout exceeded"))?
-        .map_err(|_| execution(step, "SSH authentication not possible"))?;
+        .map_err(|_| execution(step, "délai d'authentification SSH dépassé"))?
+        .map_err(|_| execution(step, "authentification SSH impossible"))?;
     if !auth.success() {
-        return Err(execution(step, "SSH authentication refused"));
+        return Err(execution(step, "authentification SSH refusée"));
     }
     let channel = tokio::time::timeout(timeout, handle.channel_open_session())
         .await
-        .map_err(|_| execution(step, "SSH channel open timeout exceeded"))?
-        .map_err(|_| execution(step, "failed to open SSH channel"))?;
+        .map_err(|_| execution(step, "délai d'ouverture du canal SSH dépassé"))?
+        .map_err(|_| execution(step, "ouverture du canal SSH impossible"))?;
     tokio::time::timeout(
         timeout,
         channel.request_pty(true, "xterm", 80, 24, 0, 0, &[]),
     )
     .await
-    .map_err(|_| execution(step, "SSH terminal request timeout exceeded"))?
-    .map_err(|_| execution(step, "SSH terminal request refused"))?;
+    .map_err(|_| execution(step, "délai de demande de terminal SSH dépassé"))?
+    .map_err(|_| execution(step, "demande de terminal SSH refusée"))?;
     tokio::time::timeout(timeout, channel.request_shell(true))
         .await
-        .map_err(|_| execution(step, "SSH shell open timeout exceeded"))?
-        .map_err(|_| execution(step, "SSH shell opening refused"))?;
+        .map_err(|_| execution(step, "délai d'ouverture du shell SSH dépassé"))?
+        .map_err(|_| execution(step, "ouverture du shell SSH refusée"))?;
     let mut session = SessionCli {
         handle,
         channel,
@@ -222,7 +222,7 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
     };
     let welcome = read_up_to_prompt(&mut session.channel, timeout, None)
         .await
-        .map_err(|_| waiting(format!("step '{}': SSH prompt missing", step.name)))?;
+        .map_err(|_| waiting(format!("étape « {} » : invite SSH absente", step.name)))?;
     let mut output = String::new();
     output.push_str(&engine.mask(&remove_ansi(&welcome)));
     let prompt = step
@@ -238,13 +238,13 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
             session.channel.data_bytes(format!("{line}\r").into_bytes()),
         )
         .await
-        .map_err(|_| execution(step, "SSH send timeout exceeded"))?
-        .map_err(|_| execution(step, "cannot send SSH command"))?;
+        .map_err(|_| execution(step, "délai d'envoi SSH dépassé"))?
+        .map_err(|_| execution(step, "envoi de commande SSH impossible"))?;
         let response = read_up_to_prompt(&mut session.channel, timeout, prompt.as_deref())
             .await
             .map_err(|_| {
                 waiting(format!(
-                    "step '{}': CLI prompt not received in time",
+                    "étape « {} » : invite CLI non reçue dans le délai",
                     step.name
                 ))
             })?;
@@ -258,7 +258,7 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
                 pos += i + fragment.len();
             } else {
                 return Err(waiting(format!(
-                    "expected CLI output missing: {}",
+                    "sortie CLI attendue absente : {}",
                     engine.mask(&fragment)
                 )));
             }
@@ -267,7 +267,7 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
             let last = output.lines().last().unwrap_or("").trim();
             if normalize_prompt(last) != normalize_prompt(&prompt) {
                 return Err(waiting(format!(
-                    "expected final prompt '{}'",
+                    "invite finale attendue « {} »",
                     engine.mask(&prompt)
                 )));
             }
@@ -279,7 +279,7 @@ pub(super) async fn execute_parallel(engine: &Engine<'_>, step: &Step) -> Result
 
 fn verify_timeout(step: &Step, timeout: Duration) -> Result<(), Failure> {
     if tokio::time::Instant::now().checked_add(timeout).is_none() {
-        Err(execution(step, "SSH timeout too large for the clock"))
+        Err(execution(step, "délai SSH trop grand pour l'horloge"))
     } else {
         Ok(())
     }
@@ -296,10 +296,10 @@ async fn connect(
         Some(_) => {
             return Err(execution(
                 step,
-                format!("target '{}': an SSH target is required", key.0),
+                format!("cible « {} » : une cible SSH est requise", key.0),
             ));
         }
-        None => return Err(execution(step, format!("unknown target '{}'", key.0))),
+        None => return Err(execution(step, format!("cible « {} » inconnue", key.0))),
     };
     let host = engine.resolve(&target.host, step)?;
     let user = engine.resolve(&target.user, step)?;
@@ -307,7 +307,7 @@ async fn connect(
     let fingerprint = target
         .fingerprint
         .as_deref()
-        .ok_or_else(|| execution(step, "SSH fingerprint missing"))?;
+        .ok_or_else(|| execution(step, "empreinte SSH absente"))?;
     let fingerprint = engine.resolve(fingerprint, step)?;
     let port = engine.count_u16(&target.port, step)?;
     let config = Arc::new(client::Config::default());
@@ -316,33 +316,33 @@ async fn connect(
         client::connect(config, (host.as_str(), port), HostVerify { fingerprint }),
     )
     .await
-    .map_err(|_| execution(step, "SSH connection timeout exceeded"))?
-    .map_err(|_| execution(step, "SSH connection or host key verification refused"))?;
+    .map_err(|_| execution(step, "délai de connexion SSH dépassé"))?
+    .map_err(|_| execution(step, "connexion SSH ou vérification de clé d'hôte refusée"))?;
     let auth = tokio::time::timeout(
         Duration::from_secs(10),
         handle.authenticate_password(user, password),
     )
     .await
-    .map_err(|_| execution(step, "SSH authentication timeout exceeded"))?
-    .map_err(|_| execution(step, "SSH authentication not possible"))?;
+    .map_err(|_| execution(step, "délai d'authentification SSH dépassé"))?
+    .map_err(|_| execution(step, "authentification SSH impossible"))?;
     if !auth.success() {
-        return Err(execution(step, "SSH authentication refused"));
+        return Err(execution(step, "authentification SSH refusée"));
     }
     let channel = tokio::time::timeout(timeout, handle.channel_open_session())
         .await
-        .map_err(|_| execution(step, "SSH channel open timeout exceeded"))?
-        .map_err(|_| execution(step, "failed to open SSH channel"))?;
+        .map_err(|_| execution(step, "délai d'ouverture du canal SSH dépassé"))?
+        .map_err(|_| execution(step, "ouverture du canal SSH impossible"))?;
     tokio::time::timeout(
         timeout,
         channel.request_pty(true, "xterm", 80, 24, 0, 0, &[]),
     )
     .await
-    .map_err(|_| execution(step, "SSH terminal request timeout exceeded"))?
-    .map_err(|_| execution(step, "SSH terminal request refused"))?;
+    .map_err(|_| execution(step, "délai de demande de terminal SSH dépassé"))?
+    .map_err(|_| execution(step, "demande de terminal SSH refusée"))?;
     tokio::time::timeout(timeout, channel.request_shell(true))
         .await
-        .map_err(|_| execution(step, "SSH shell open timeout exceeded"))?
-        .map_err(|_| execution(step, "SSH shell opening refused"))?;
+        .map_err(|_| execution(step, "délai d'ouverture du shell SSH dépassé"))?
+        .map_err(|_| execution(step, "ouverture du shell SSH refusée"))?;
     let mut session = SessionCli {
         handle,
         channel,
@@ -350,7 +350,7 @@ async fn connect(
     };
     let welcome = read_up_to_prompt(&mut session.channel, timeout, None)
         .await
-        .map_err(|_| waiting(format!("step '{}': SSH prompt missing", step.name)))?;
+        .map_err(|_| waiting(format!("étape « {} » : invite SSH absente", step.name)))?;
     session.output.push_str(&remove_ansi(&welcome));
     engine.sessions_ssh.insert(key.clone(), session);
     Ok(())

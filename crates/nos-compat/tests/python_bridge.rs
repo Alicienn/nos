@@ -6,7 +6,7 @@
 //! by `DefinitionVm::command`. The tests require `python3` with `grpcio` and `protobuf`: if they are missing, the
 //! test fails with an explicit message.
 //!
-//! Observation: each VM writes "notes" (one `key<TAB>value...` line per event) into a file
+//! Observation: each VM writes "notes" (one `clusteré<TAB>value...` line per event) into a file
 //! in the temporary folder; the server log is captured by a global `tracing` subscriber; the calls from
 //! the VM to the transaction arrive in a spy that implements `ServiceTransactionAccess`.
 
@@ -34,7 +34,7 @@ use nos_services::servicepoint::{
 // ================================================================== test VM script
 
 /// Test VM: talks to the bridge through the gRPC stubs of `ncs._proto`; no NSO code. Arguments:
-/// the notes file, then options `key=value` (`key@<n>=value`: only for the nth launch, counting from 0).
+/// the notes file, then options `clusteré=value` (`clusteré@<n>=value`: only for the nth launch, counting from 0).
 /// The behavior of a `create` comes from option `create`, or from the service path `/m-<mode>/...`.
 const SCRIPT_VM: &str = r##"# VM de test de WP612T, ecrite par les tests (jamais livree).
 import os
@@ -507,16 +507,16 @@ fn env_python() -> &'static EnvPython {
             .args(["-c", code])
             .output()
             .unwrap_or_else(|e| {
-                panic!("python3 is required by the bridge tests (documented test environment): {e}")
+                panic!("python3 est requis par les tests du pont (environnement de test documenté) : {e}")
             });
         assert!(
             output.status.success(),
-            "python3 must be able to import grpcio and protobuf (human action: pip install --user grpcio protobuf): {}",
+            "python3 doit pouvoir importer grpcio et protobuf (action humaine : pip install --user grpcio protobuf) : {}",
             String::from_utf8_lossy(&output.stderr)
         );
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         let lines: Vec<&str> = text.lines().map(str::trim).collect();
-        assert!(lines.len() >= 4, "unexpected python3 output: {text}");
+        assert!(lines.len() >= 4, "sortie inattendue de python3 : {text}");
         let mut paths = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("python")];
         for l in &lines[1..] {
             let p = PathBuf::from(l);
@@ -603,7 +603,8 @@ impl Folder {
         let n = N.fetch_add(1, Ordering::SeqCst);
         let p = std::env::temp_dir().join(format!("nos612-{}-{n}-{label}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap_or_else(|e| panic!("temporary folder {}: {e}", p.display()));
+        fs::create_dir_all(&p)
+            .unwrap_or_else(|e| panic!("dossier temporaire {} : {e}", p.display()));
         Folder(p)
     }
 }
@@ -628,9 +629,11 @@ impl Bench {
         let folder = Folder::new(label);
         let script = folder.0.join("vm_test.py");
         let intruder = folder.0.join("intrus.py");
-        fs::write(&script, SCRIPT_VM).unwrap_or_else(|e| panic!("script write: {e}"));
-        fs::write(&intruder, INTRUDER_SCRIPT).unwrap_or_else(|e| panic!("intruder write: {e}"));
-        fs::create_dir_all(folder.0.join("etat")).unwrap_or_else(|e| panic!("state folder: {e}"));
+        fs::write(&script, SCRIPT_VM).unwrap_or_else(|e| panic!("écriture du script : {e}"));
+        fs::write(&intruder, INTRUDER_SCRIPT)
+            .unwrap_or_else(|e| panic!("écriture de l'intrus : {e}"));
+        fs::create_dir_all(folder.0.join("etat"))
+            .unwrap_or_else(|e| panic!("dossier d'état : {e}"));
         Bench {
             folder,
             script,
@@ -739,7 +742,7 @@ impl Bench {
             }
             assert!(
                 start.elapsed() < Duration::from_secs(30),
-                "VM {vm} did not write {n} note(s) '{key}' within 30 s; notes: {:?}",
+                "la VM {vm} n'a pas écrit {n} note(s) « {key} » en 30 s ; notes : {:?}",
                 self.notes(vm)
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -811,7 +814,7 @@ impl ServiceTransactionAccess for Spy {
         path: &'a str,
     ) -> FutureCallback<'a, Result<Option<String>, ServiceError>> {
         Box::pin(async move {
-            self.note(format!("read {path}"));
+            self.note(format!("lire {path}"));
             if let Some(d) = self.slowness_read {
                 let _guard = Guard(&self.read_abandoned);
                 tokio::time::sleep(d).await;
@@ -850,7 +853,7 @@ impl ServiceTransactionAccess for Spy {
 
     fn exists<'a>(&'a self, path: &'a str) -> FutureCallback<'a, Result<bool, ServiceError>> {
         Box::pin(async move {
-            self.note(format!("exists {path}"));
+            self.note(format!("existe {path}"));
             Ok(true)
         })
     }
@@ -862,7 +865,7 @@ impl ServiceTransactionAccess for Spy {
         _batch_size: u32,
     ) -> FutureCallback<'a, Result<KeyBatch, ServiceError>> {
         Box::pin(async move {
-            self.note(format!("list {path}"));
+            self.note(format!("lister {path}"));
             Ok(KeyBatch {
                 keys: vec![vec!["a".to_owned()], vec!["b".to_owned()]],
                 resumption: None,
@@ -935,8 +938,8 @@ fn context(point: &str, path: &str, props: Properties, access: Arc<Spy>) -> Call
 async fn start(config: ConfigBridge) -> PythonBridge {
     match tokio::time::timeout(LIMIT, PythonBridge::start(config)).await {
         Ok(Ok(p)) => p,
-        Ok(Err(e)) => panic!("start failed: {e:?}"),
-        Err(_) => panic!("start blocked for more than 30 s"),
+        Ok(Err(e)) => panic!("start a échoué : {e:?}"),
+        Err(_) => panic!("start bloqué plus de 30 s"),
     }
 }
 
@@ -944,8 +947,8 @@ async fn launch(bridge: &PythonBridge, definition: DefinitionVm) -> IdVm {
     let name = definition.name.clone();
     match tokio::time::timeout(LIMIT, bridge.launch_vm(definition)).await {
         Ok(Ok(id)) => id,
-        Ok(Err(e)) => panic!("launch_vm({name}) failed: {e:?}"),
-        Err(_) => panic!("launch_vm({name}) blocked for more than 30 s"),
+        Ok(Err(e)) => panic!("launch_vm({name}) a échoué : {e:?}"),
+        Err(_) => panic!("launch_vm({name}) bloqué plus de 30 s"),
     }
 }
 
@@ -956,7 +959,7 @@ async fn create(
     let callback = bridge.callback_for(&ctx.point);
     match tokio::time::timeout(LIMIT, callback.create(ctx)).await {
         Ok(r) => r,
-        Err(_) => panic!("create blocked for more than 30 s"),
+        Err(_) => panic!("create bloqué plus de 30 s"),
     }
 }
 
@@ -980,7 +983,7 @@ async fn wait_status(
         }
         assert!(
             start.elapsed() < limit,
-            "VM {vm} is not {status:?} after {limit:?}: {:?}",
+            "la VM {vm} n'est pas {status:?} après {limit:?} : {:?}",
             state_of(bridge, vm)
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1010,7 +1013,7 @@ async fn wait_dead(pids: &[u32], limit: Duration) {
     while pids.iter().any(|p| alive(*p)) {
         assert!(
             start.elapsed() < limit,
-            "processes still alive after {limit:?}: {:?}",
+            "processus encore vivants après {limit:?} : {:?}",
             pids.iter().filter(|p| alive(**p)).collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1056,8 +1059,8 @@ async fn intruder(
         .kill_on_drop(true);
     let output = match tokio::time::timeout(LIMIT, cmd.output()).await {
         Ok(Ok(s)) => s,
-        Ok(Err(e)) => panic!("starting the intruder: {e}"),
-        Err(_) => panic!("intruder blocked for more than 30 s"),
+        Ok(Err(e)) => panic!("lancement de l'intrus : {e}"),
+        Err(_) => panic!("intrus bloqué plus de 30 s"),
     };
     String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -1145,11 +1148,11 @@ async fn vm_ready_after_hello_and_callbacks() {
     assert_eq!(state.relaunches, 0);
     assert!(state.last_error.is_none(), "{state:?}");
     let hello = bench.wait_notes("prete", "bonjour", 1).await[0].clone();
-    assert_eq!(hello[0], "0", "Hello accepted: {hello:?}");
-    assert_eq!(hello[2], "21000", "delai_requete_ms forwarded");
-    assert_eq!(hello[3], "1500", "delai_arret_ms forwarded");
-    assert_eq!(hello[4], "8", "rappels_simultanes_max transmitted");
-    assert_eq!(hello[10], "6.1.21", "emulated NSO version");
+    assert_eq!(hello[0], "0", "Bonjour accepté : {hello:?}");
+    assert_eq!(hello[2], "21000", "delai_requete_ms transmis");
+    assert_eq!(hello[3], "1500", "delai_arret_ms transmis");
+    assert_eq!(hello[4], "8", "rappels_simultanes_max transmis");
+    assert_eq!(hello[10], "6.1.21", "version de NSO émulée");
     let components = bench.notes_of("prete", "composant");
     assert_eq!(
         components,
@@ -1157,7 +1160,7 @@ async fn vm_ready_after_hello_and_callbacks() {
             vec!["paquet-prete", "c1", "pa.main.C1", ""],
             vec!["paquet-prete", "c2", "pa.main.C2", ""],
         ],
-        "components rendered in the order of DefinitionVm::composants"
+        "composants rendus dans l'ordre de DefinitionVm::composants"
     );
     assert!(!bench.notes_of("prete", "flux_ouvert").is_empty());
     let statuses: Vec<VmComponentStatus> = state.components.iter().map(|c| c.status).collect();
@@ -1180,7 +1183,7 @@ async fn protocol_version_different_denied() {
         bridge.launch_vm(bench.definition("version", &["version=2"])),
     )
     .await
-    .unwrap_or_else(|_| panic!("launch_vm blocked"));
+    .unwrap_or_else(|_| panic!("launch_vm bloqué"));
     match r {
         Err(CompatError::ProtocolVersion {
             expected_value,
@@ -1189,13 +1192,16 @@ async fn protocol_version_different_denied() {
             assert_eq!(expected_value, VERSION_PROTOCOL);
             assert_eq!(received_entry, 2);
         }
-        other => panic!("VersionProtocole expected: {other:?}"),
+        other => panic!("VersionProtocole attendu : {other:?}"),
     }
     let pids = bench.pids("version");
-    assert!(!pids.is_empty(), "the VM was started");
+    assert!(!pids.is_empty(), "la VM a été lancée");
     wait_dead(&pids, Duration::from_secs(10)).await;
     for b in bench.notes_of("version", "bonjour") {
-        assert_eq!(b[0], "7", "CODE_ERREUR_VERSION_PROTOCOLE in BonjourReponse");
+        assert_eq!(
+            b[0], "7",
+            "CODE_ERREUR_VERSION_PROTOCOLE dans BonjourReponse"
+        );
     }
     assert!(bench.notes_of("version", "flux_ouvert").is_empty());
     assert!(bench.notes_of("version", "point").is_empty());
@@ -1204,7 +1210,10 @@ async fn protocol_version_different_denied() {
         context("pt-version", "/v{1}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
-    assert!(r.is_err(), "no data served by a refused VM: {r:?}");
+    assert!(
+        r.is_err(),
+        "aucune donnée servie par une VM refusée : {r:?}"
+    );
     assert!(bench.notes_of("version", "create").is_empty());
     if let Some(e) = state_of(&bridge, "version") {
         assert_ne!(e.status, VmStatus::Ready);
@@ -1235,14 +1244,14 @@ async fn token_absent_or_false_refused() {
         ]
     );
     for (attempt, code) in &attempts {
-        assert_eq!(code, "UNAUTHENTICATED", "{attempt} must be refused");
+        assert_eq!(code, "UNAUTHENTICATED", "{attempt} doit être refusé");
     }
     assert!(
         !bridge
             .points_recorded()
             .iter()
             .any(|p| p.point == "pt-intrus"),
-        "no data accepted from the intruder"
+        "aucune donnée acceptée de l'intrus"
     );
     let start = Instant::now();
     loop {
@@ -1255,20 +1264,26 @@ async fn token_absent_or_false_refused() {
         }
         assert!(
             start.elapsed() < Duration::from_secs(10),
-            "the token refusal must be logged (named VM)"
+            "le refus du jeton doit être journalisé (VM nommée)"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let j = log();
-    assert!(!j.contains(&bogus), "the presented token is never logged");
-    assert!(!j.contains(&is_true), "the real token is never logged");
+    assert!(
+        !j.contains(&bogus),
+        "le jeton présenté n'est jamais journalisé"
+    );
+    assert!(
+        !j.contains(&is_true),
+        "le vrai jeton n'est jamais journalisé"
+    );
     let spy = Arc::new(Spy::default());
     let r = create(
         &bridge,
         context("pt-jeton-vm", "/j{1}", Vec::new(), spy.clone()),
     )
     .await;
-    assert!(r.is_ok(), "the legitimate VM still serves: {r:?}");
+    assert!(r.is_ok(), "la VM légitime sert toujours : {r:?}");
     assert!(!spy.calls().iter().any(|a| a.contains("intrus")));
     bridge.stop().await;
 }
@@ -1304,17 +1319,17 @@ async fn token_differs_each_launch() {
     bench.wait_notes("jetons", "pid", 3).await;
     wait_ready(&bridge, "jetons").await;
     let tokens = bench.env_of("jetons", "NOS_PONT_JETON");
-    assert_eq!(tokens.len(), 3, "one token per launch");
+    assert_eq!(tokens.len(), 3, "un jeton par lancement");
     for j in &tokens {
-        assert!(is_hex_64(j), "64-character hexadecimal token");
+        assert!(is_hex_64(j), "jeton de 64 caractères hexadécimaux");
     }
-    let unique_constraints: HashSet<&String> = tokens.iter().collect();
-    assert_eq!(unique_constraints.len(), 3, "never the same token twice");
+    let uniques: HashSet<&String> = tokens.iter().collect();
+    assert_eq!(uniques.len(), 3, "jamais deux fois le même jeton");
     let address = bench.notes_of("jetons", "adresse")[2][0].clone();
     let attempts = intruder(&bench, &address, "jetons", &[&tokens[0], &tokens[1]]).await;
     assert_eq!(attempts.len(), 8);
     for (attempt, code) in attempts.iter().filter(|(n, _)| !n.ends_with("-sans")) {
-        assert_eq!(code, "UNAUTHENTICATED", "old token refused: {attempt}");
+        assert_eq!(code, "UNAUTHENTICATED", "ancien jeton refusé : {attempt}");
     }
     let r = create(
         &bridge,
@@ -1338,19 +1353,19 @@ async fn socket_directory_permissions() {
 
     // Folder created as 0700, owned by the server.
     let bridge = start(config.clone()).await;
-    let m = fs::symlink_metadata(&rep).unwrap_or_else(|e| panic!("bridge folder missing: {e}"));
+    let m = fs::symlink_metadata(&rep).unwrap_or_else(|e| panic!("dossier du pont absent : {e}"));
     assert!(m.is_dir());
-    assert_eq!(m.mode() & 0o777, 0o700, "bridge folder at 0700");
-    assert_eq!(m.uid(), me, "bridge folder owned by the server owner");
+    assert_eq!(m.mode() & 0o777, 0o700, "dossier du pont en 0700");
+    assert_eq!(m.uid(), me, "dossier du pont au propriétaire du serveur");
     launch(&bridge, bench.definition("droits", &[])).await;
     wait_ready(&bridge, "droits").await;
     let address = PathBuf::from(&bench.wait_notes("droits", "adresse", 1).await[0][0]);
     assert!(
         address.starts_with(&rep),
-        "socket in bridge directory: {}",
+        "socket dans le dossier du pont : {}",
         address.display()
     );
-    let ms = fs::symlink_metadata(&address).unwrap_or_else(|e| panic!("socket missing: {e}"));
+    let ms = fs::symlink_metadata(&address).unwrap_or_else(|e| panic!("socket absente : {e}"));
     assert!(ms.file_type().is_socket(), "socket Unix");
     assert_eq!(ms.uid(), me);
     bridge.stop().await;
@@ -1366,12 +1381,12 @@ async fn socket_directory_permissions() {
     match PythonBridge::start(config.clone()).await {
         Err(CompatError::InvalidBridgeDirectory { directory, reason }) => {
             assert_eq!(directory, rep);
-            assert!(reason.contains("droits"), "reason: {reason}");
+            assert!(reason.contains("droits"), "raison : {reason}");
         }
-        other => panic!("Expected PontRepertoireInvalide: {:?}", other.err()),
+        other => panic!("PontRepertoireInvalide attendu : {:?}", other.err()),
     }
     let m = fs::metadata(&rep).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(m.mode() & 0o777, 0o755, "no silent fix");
+    assert_eq!(m.mode() & 0o777, 0o755, "aucun correctif silencieux");
 
     // Symbolic link: refused.
     fs::remove_dir_all(&rep).unwrap_or_else(|e| panic!("{e}"));
@@ -1383,9 +1398,9 @@ async fn socket_directory_permissions() {
     std::os::unix::fs::symlink(&elsewhere, &rep).unwrap_or_else(|e| panic!("{e}"));
     match PythonBridge::start(config.clone()).await {
         Err(CompatError::InvalidBridgeDirectory { reason, .. }) => {
-            assert!(reason.contains("lien"), "reason: {reason}");
+            assert!(reason.contains("lien"), "raison : {reason}");
         }
-        other => panic!("Expected PontRepertoireInvalide: {:?}", other.err()),
+        other => panic!("PontRepertoireInvalide attendu : {:?}", other.err()),
     }
 
     // Something other than a folder: refused.
@@ -1393,9 +1408,9 @@ async fn socket_directory_permissions() {
     fs::write(&rep, b"pas un dossier").unwrap_or_else(|e| panic!("{e}"));
     match PythonBridge::start(config.clone()).await {
         Err(CompatError::InvalidBridgeDirectory { reason, .. }) => {
-            assert!(reason.contains("dossier"), "reason: {reason}");
+            assert!(reason.contains("dossier"), "raison : {reason}");
         }
-        other => panic!("Expected PontRepertoireInvalide: {:?}", other.err()),
+        other => panic!("PontRepertoireInvalide attendu : {:?}", other.err()),
     }
 
     // Stale socket from a previous run: deleted at startup.
@@ -1408,11 +1423,11 @@ async fn socket_directory_permissions() {
     let stale = rep.join("vieux.sock");
     drop(
         std::os::unix::net::UnixListener::bind(&stale)
-            .unwrap_or_else(|e| panic!("stale socket: {e}")),
+            .unwrap_or_else(|e| panic!("socket périmée : {e}")),
     );
     assert!(stale.exists());
     let bridge = start(config).await;
-    assert!(!stale.exists(), "stale socket removed by start");
+    assert!(!stale.exists(), "socket périmée supprimée par start");
     bridge.stop().await;
 }
 
@@ -1449,26 +1464,23 @@ async fn no_tcp_port_open() {
         .collect();
     assert!(
         after.is_subset(&prior),
-        "no new TCP listening port for the server: {:?}",
+        "aucun nouveau port TCP à l'écoute pour le serveur : {:?}",
         after.difference(&prior).collect::<Vec<_>>()
     );
     for vm in ["tcp-a", "tcp-b"] {
         let pid = bench.pids(vm)[0].to_string();
         assert!(
             listen.intersection(&inodes_sockets(&pid)).next().is_none(),
-            "no TCP listening port for VM {vm}"
+            "aucun port TCP à l'écoute pour la VM {vm}"
         );
         let address = PathBuf::from(&bench.notes_of(vm, "adresse")[0][0]);
         let m = fs::symlink_metadata(&address).unwrap_or_else(|e| panic!("{e}"));
-        assert!(
-            m.file_type().is_socket(),
-            "the bridge talks over a Unix socket"
-        );
+        assert!(m.file_type().is_socket(), "le pont parle par socket Unix");
     }
     let unix = fs::read_to_string("/proc/net/unix").unwrap_or_default();
     assert!(
         unix.contains(&config_rep(&bench)),
-        "bridge Unix sockets listening"
+        "sockets Unix du pont à l'écoute"
     );
     bridge.stop().await;
 }
@@ -1487,7 +1499,7 @@ async fn create_with_writes_and_properties() {
     let spy = Arc::new(Spy::default());
     let entry = properties(&[
         ("a", "1"),
-        ("b", "text with spaces"),
+        ("b", "texte avec espaces"),
         ("vide", ""),
         ("unicode", "\u{e9}t\u{e9}=\u{2713}"),
     ]);
@@ -1503,22 +1515,22 @@ async fn create_with_writes_and_properties() {
             ("/ex:a{1}/b".to_owned(), "un".to_owned()),
             ("/ex:a{1}/c".to_owned(), "deux".to_owned()),
         ],
-        "writes received in order"
+        "écritures reçues dans l'ordre"
     );
     assert_eq!(
         r.properties,
-        properties(&[("cle-1", "value 1"), ("cle-2", "\u{e9}=2"), ("vide", "")]),
-        "properties rendered identically"
+        properties(&[("cle-1", "valeur 1"), ("cle-2", "\u{e9}=2"), ("vide", "")]),
+        "propriétés rendues à l'identique"
     );
     let create = bench.wait_notes("ecr", "create", 1).await[0].clone();
-    assert_eq!(create[1], "pt-ecr", "point passed");
-    assert_eq!(create[2], "/ex:svc{s1}", "path of the transmitted service");
-    assert_ne!(create[3], "0", "non-zero transaction identifier");
+    assert_eq!(create[1], "pt-ecr", "point transmis");
+    assert_eq!(create[2], "/ex:svc{s1}", "chemin du service transmis");
+    assert_ne!(create[3], "0", "identifiant de transaction non nul");
     let received_items: Vec<(String, String)> = create[6..]
         .chunks(2)
         .map(|c| (c[0].clone(), c.get(1).cloned().unwrap_or_default()))
         .collect();
-    assert_eq!(received_items, entry, "input proplist intact");
+    assert_eq!(received_items, entry, "proplist d'entrée intacte");
     assert_eq!(
         bench.notes_of("ecr", "ecritures"),
         vec![vec!["0".to_owned(), "0".to_owned()]]
@@ -1549,8 +1561,8 @@ async fn calls_vm_during_create() {
             .unwrap_or_default()
     };
     assert_eq!(one("session")[0], "0", "OuvrirSession");
-    assert_ne!(one("session")[1], "0", "session identifier");
-    assert_eq!(one("attache")[0], "0", "OuvrirTransaction attached");
+    assert_ne!(one("session")[1], "0", "identifiant de session");
+    assert_eq!(one("attache")[0], "0", "OuvrirTransaction rattachée");
     assert_ne!(one("attache")[1], "0");
     assert_eq!(one("lire"), vec!["0", "True", "v-lu"], "Lire");
     assert_eq!(one("ecrire"), vec!["0"], "Ecrire");
@@ -1559,25 +1571,25 @@ async fn calls_vm_during_create() {
     assert_eq!(
         one("schema"),
         vec!["0", "liste", "2", "nom"],
-        "Schema (list)"
+        "Schema (liste)"
     );
     assert_eq!(one("template"), vec!["0"], "AppliquerTemplate");
     assert_eq!(one("journal"), vec!["0"], "Journal");
     assert_eq!(one("fermer_tx"), vec!["0"], "FermerTransaction");
-    assert_ne!(one("tx_faux")[0], "0", "invented transaction: error");
+    assert_ne!(one("tx_faux")[0], "0", "transaction inventée : erreur");
     let completed = bench.wait_notes("appels", "tx_finie", 1).await[0].clone();
-    assert_ne!(completed[0], "0", "transaction of a finished create: error");
+    assert_ne!(completed[0], "0", "transaction d'un create fini : erreur");
     assert_eq!(
         spy.calls(),
         vec![
-            "read /ex:l".to_owned(),
+            "lire /ex:l".to_owned(),
             "ecrire /ex:w=9".to_owned(),
-            "exists /ex:e".to_owned(),
-            "list /ex:liste".to_owned(),
+            "existe /ex:e".to_owned(),
+            "lister /ex:liste".to_owned(),
             "schema /ex:liste".to_owned(),
             "template tpl-1".to_owned(),
         ],
-        "each call relayed to the create transaction, nothing else"
+        "chaque appel relayé à la transaction du create, rien d'autre"
     );
     let templates = spy.templates.lock().map(|t| t.clone()).unwrap_or_default();
     assert_eq!(templates.len(), 1);
@@ -1622,19 +1634,19 @@ async fn fifty_create_in_parallel() {
     for (i, path, spy, task) in tasks {
         let r = match tokio::time::timeout(LIMIT, task).await {
             Ok(Ok(r)) => r,
-            Ok(Err(e)) => panic!("task {i}: {e}"),
-            Err(_) => panic!("create {i} blocked"),
+            Ok(Err(e)) => panic!("tâche {i} : {e}"),
+            Err(_) => panic!("create {i} bloqué"),
         };
         let r = r.unwrap_or_else(|e| panic!("create {i} : {e:?}"));
         assert_eq!(
             r.properties,
             properties(&[("i", &i.to_string()), ("chemin", &path), ("ecrire", "0")]),
-            "response linked to its request"
+            "réponse rattachée à sa demande"
         );
         assert_eq!(
             spy.writes(),
             vec![("/r".to_owned(), path.clone())],
-            "write attached to the right transaction"
+            "écriture rattachée à la bonne transaction"
         );
     }
     let max = bench
@@ -1643,11 +1655,8 @@ async fn fifty_create_in_parallel() {
         .filter_map(|n| n[0].parse::<u32>().ok())
         .max()
         .unwrap_or(0);
-    assert!(max <= 8, "never more than 8 callbacks in flight: {max}");
-    assert!(
-        max >= 2,
-        "callbacks processed in parallel (threading): {max}"
-    );
+    assert!(max <= 8, "jamais plus de 8 rappels en vol : {max}");
+    assert!(max >= 2, "rappels traités en parallèle (threading) : {max}");
     assert_eq!(bench.notes_of("cinquante", "create").len(), 50);
     bridge.stop().await;
 }
@@ -1677,17 +1686,17 @@ async fn traceparent_propagated() {
     assert_eq!(
         received_list[0].as_deref(),
         Some("4bf92f3577b34da6a3ce929d0e0e4736"),
-        "same trace identifier passed to the VM: {:?}",
+        "même identifiant de trace transmis à la VM : {:?}",
         creates[0]
     );
     let t2 = received_list[1]
         .clone()
-        .unwrap_or_else(|| panic!("traceparent created by server: {:?}", creates[1]));
+        .unwrap_or_else(|| panic!("traceparent créé par le serveur : {:?}", creates[1]));
     let t3 = received_list[2]
         .clone()
-        .unwrap_or_else(|| panic!("traceparent created by server: {:?}", creates[2]));
+        .unwrap_or_else(|| panic!("traceparent créé par le serveur : {:?}", creates[2]));
     assert_ne!(t2, "0".repeat(32));
-    assert_ne!(t2, t3, "a new trace per create without traceparent");
+    assert_ne!(t2, t3, "une trace neuve par create sans traceparent");
     bridge.stop().await;
 }
 
@@ -1710,35 +1719,35 @@ async fn stop_vm_timeout_configurable() {
     let start = Instant::now();
     tokio::time::timeout(LIMIT, bridge.stop_vm(&own))
         .await
-        .unwrap_or_else(|_| panic!("arreter_vm blocked"))
+        .unwrap_or_else(|_| panic!("arreter_vm bloqué"))
         .unwrap_or_else(|e| panic!("arreter_vm : {e:?}"));
     let duration = start.elapsed();
     assert!(
         duration < Duration::from_millis(1800),
-        "the VM that finishes in 300 ms does not wait the full delay: {duration:?}"
+        "la VM qui finit en 300 ms n'attend pas tout le délai : {duration:?}"
     );
     let stopping = bench.notes_of("arret-propre", "arret");
-    assert_eq!(stopping.len(), 1, "arreter sent on the stream");
-    assert_eq!(stopping[0][1], "2000", "stop timeout passed");
+    assert_eq!(stopping.len(), 1, "arreter envoyé sur le flux");
+    assert_eq!(stopping[0][1], "2000", "délai d'arrêt transmis");
     assert_eq!(
         bench.notes_of("arret-propre", "fin_propre").len(),
         1,
-        "clean end"
+        "fin propre"
     );
 
     let start = Instant::now();
     tokio::time::timeout(LIMIT, bridge.stop_vm(&stubborn))
         .await
-        .unwrap_or_else(|_| panic!("arreter_vm blocked"))
+        .unwrap_or_else(|_| panic!("arreter_vm bloqué"))
         .unwrap_or_else(|e| panic!("arreter_vm : {e:?}"));
     let duration = start.elapsed();
     assert!(
         duration >= Duration::from_millis(1800),
-        "the VM that ignores arreter times out after its delay: {duration:?}"
+        "la VM qui ignore arreter a son délai : {duration:?}"
     );
     assert!(
         duration < Duration::from_secs(8),
-        "then it is killed: {duration:?}"
+        "puis elle est tuée : {duration:?}"
     );
     let pids: Vec<u32> = ["arret-propre", "arret-tetue"]
         .iter()
@@ -1746,7 +1755,7 @@ async fn stop_vm_timeout_configurable() {
         .collect();
     wait_dead(&pids, Duration::from_secs(5)).await;
     for a in &addresses {
-        assert!(!a.exists(), "socket removed: {}", a.display());
+        assert!(!a.exists(), "socket supprimée : {}", a.display());
     }
     for vm in ["arret-propre", "arret-tetue"] {
         assert_eq!(
@@ -1778,12 +1787,12 @@ async fn stop_timeout_default_one_second() {
     let start = Instant::now();
     tokio::time::timeout(LIMIT, bridge.stop_vm(&id))
         .await
-        .unwrap_or_else(|_| panic!("arreter_vm blocked"))
+        .unwrap_or_else(|_| panic!("arreter_vm bloqué"))
         .unwrap_or_else(|e| panic!("arreter_vm : {e:?}"));
     let duration = start.elapsed();
     assert!(
         duration >= Duration::from_millis(800) && duration < Duration::from_secs(5),
-        "default stop timeout of one second: {duration:?}"
+        "délai d'arrêt par défaut d'une seconde : {duration:?}"
     );
     assert_eq!(bench.notes_of("defaut", "arret")[0][1], "1000");
     wait_dead(&bench.pids("defaut"), Duration::from_secs(5)).await;
@@ -1807,38 +1816,41 @@ async fn log_of_vm_bounded() {
     let line = |pattern: &str| -> String {
         j.lines()
             .find(|l| l.contains(pattern))
-            .unwrap_or_else(|| panic!("line '{pattern}' missing from the server log"))
+            .unwrap_or_else(|| panic!("ligne « {pattern} » absente du journal du serveur"))
             .to_owned()
     };
     assert!(
         line("STDOUT-COURTE-MARQUE").contains("vm:vmjournal:stdout"),
-        "stdout line attached to the VM"
+        "ligne de stdout rattachée à la VM"
     );
     let long = line("STDERR-LONGUE-");
     assert!(long.contains("vm:vmjournal:stderr"));
     assert!(
         !j.contains(&"x".repeat(101)),
-        "stderr line truncated to 100 bytes"
+        "ligne de stderr tronquée à 100 octets"
     );
     let rpc = line("JOURNAL-RPC-MARQUE");
     assert!(
         rpc.contains("vmjournal") && rpc.contains("paquet-journal"),
-        "Log line attached to the VM and package: {rpc}"
+        "ligne de Journal rattachée à la VM et au paquet : {rpc}"
     );
-    assert!(!j.contains(&"y".repeat(101)), "Log truncated to 100 bytes");
+    assert!(
+        !j.contains(&"y".repeat(101)),
+        "Journal tronqué à 100 octets"
+    );
     let ctl = line("CTL-");
     assert!(
         !ctl.contains('\u{1b}') && !ctl.contains('\0') && !ctl.contains('\r'),
-        "control characters replaced: {ctl:?}"
+        "caractères de contrôle remplacés : {ctl:?}"
     );
     let displayed = line("JETON-AFFICHE=");
-    assert!(displayed.contains("***"), "masked token: {displayed}");
-    assert!(!j.contains(&token), "the token is never logged");
+    assert!(displayed.contains("***"), "jeton masqué : {displayed}");
+    assert!(!j.contains(&token), "le jeton n'est jamais journalisé");
     let burst = j.lines().filter(|l| l.contains("RAFALE-")).count();
-    assert!(burst >= 1, "part of the burst is logged");
+    assert!(burst >= 1, "une partie de la rafale est journalisée");
     assert!(
         burst <= 200,
-        "rate limited (20 lines per second): {burst} lines out of 2000"
+        "débit borné (20 lignes par seconde) : {burst} lignes sur 2000"
     );
     bridge.stop().await;
 }
@@ -1854,11 +1866,11 @@ async fn two_vm_independent() {
     wait_ready(&bridge, "deux-b").await;
     let address_a = bench.notes_of("deux-a", "adresse")[0][0].clone();
     let address_b = bench.notes_of("deux-b", "adresse")[0][0].clone();
-    assert_ne!(address_a, address_b, "one socket per VM");
+    assert_ne!(address_a, address_b, "une socket par VM");
     assert_ne!(
         bench.env_of("deux-a", "NOS_PONT_JETON"),
         bench.env_of("deux-b", "NOS_PONT_JETON"),
-        "one token per VM"
+        "un jeton par VM"
     );
     for vm in ["deux-a", "deux-b"] {
         let r = create(
@@ -1878,10 +1890,10 @@ async fn two_vm_independent() {
     let pid_b = bench.pids("deux-b")[0];
     tokio::time::timeout(LIMIT, bridge.stop_vm(&a))
         .await
-        .unwrap_or_else(|_| panic!("arreter_vm blocked"))
+        .unwrap_or_else(|_| panic!("arreter_vm bloqué"))
         .unwrap_or_else(|e| panic!("{e:?}"));
     wait_dead(&[pid_a], Duration::from_secs(5)).await;
-    assert!(alive(pid_b), "stopping A does not affect B");
+    assert!(alive(pid_b), "arrêter A ne touche pas B");
     assert_eq!(
         state_of(&bridge, "deux-b").map(|e| e.status),
         Some(VmStatus::Ready)
@@ -1891,8 +1903,8 @@ async fn two_vm_independent() {
         context("pt-deux-b", "/d{2}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
-    assert!(r.is_ok(), "B still serves: {r:?}");
-    assert_eq!(bench.pids("deux-b").len(), 1, "B never restarted");
+    assert!(r.is_ok(), "B sert toujours : {r:?}");
+    assert_eq!(bench.pids("deux-b").len(), 1, "B jamais relancée");
     bridge.stop().await;
 }
 
@@ -1920,7 +1932,7 @@ async fn environment_of_vm() {
             "PATH",
             "PYTHONPATH"
         ],
-        "exactly six variables"
+        "exactement six variables"
     );
     assert_eq!(
         bench.env_of("envvm", "NOS_VM_NOM"),
@@ -1939,19 +1951,19 @@ async fn environment_of_vm() {
         .collect();
     assert_eq!(
         pythonpath, expected,
-        "bridge paths first, then package paths"
+        "chemins du pont en tête, puis ceux du paquet"
     );
     let path = bench.env_of("envvm", "PATH")[0].clone();
     if let Ok(home) = std::env::var("HOME")
         && !home.is_empty()
     {
-        assert!(!path.contains(&home), "Minimal PATH, without HOME: {path}");
+        assert!(!path.contains(&home), "PATH minimal, sans HOME : {path}");
     }
     assert!(!path.contains(".cargo"), "PATH minimal : {path}");
     let cwd = PathBuf::from(&bench.notes_of("envvm", "cwd")[0][0]);
     assert!(
         cwd.starts_with(&rep),
-        "current folder in the bridge folder: {}",
+        "dossier courant dans le dossier du pont : {}",
         cwd.display()
     );
 
@@ -1982,10 +1994,10 @@ async fn request_and_new_session_timeouts() {
     launch(&bridge, bench.definition("delais", &["session=1"])).await;
     wait_ready(&bridge, "delais").await;
     let hello = bench.notes_of("delais", "bonjour")[0].clone();
-    assert_eq!(hello[1], "500", "distinct new session timeout");
-    assert_eq!(hello[2], "900", "distinct request timeout");
+    assert_eq!(hello[1], "500", "délai de nouvelle session distinct");
+    assert_eq!(hello[2], "900", "délai de requête distinct");
     let session = bench.notes_of("delais", "session")[0].clone();
-    assert_eq!(session[0], "0", "OuvrirSession within its deadline");
+    assert_eq!(session[0], "0", "OuvrirSession dans son délai");
     assert_ne!(session[1], "0");
 
     let spy = Arc::new(Spy {
@@ -2001,11 +2013,11 @@ async fn request_and_new_session_timeouts() {
     let duration = start.elapsed();
     match r {
         Err(ExternalCallbackError::TimeoutExceeded { timeout_ms }) => assert_eq!(timeout_ms, 900),
-        other => panic!("Expected DelaiDepasse: {other:?}"),
+        other => panic!("DelaiDepasse attendu : {other:?}"),
     }
     assert!(
         duration >= Duration::from_millis(800) && duration < Duration::from_secs(6),
-        "request timeout applied: {duration:?}"
+        "délai de requête appliqué : {duration:?}"
     );
     let abandon = spy
         .read_abandoned
@@ -2015,17 +2027,17 @@ async fn request_and_new_session_timeouts() {
     match abandon {
         Some(t) => assert!(
             t.duration_since(start) < Duration::from_secs(6),
-            "Slow read aborted on timeout"
+            "Lire lent abandonné au délai"
         ),
-        None => panic!("the slow Lire was not abandoned"),
+        None => panic!("le Lire lent n'a pas été abandonné"),
     }
     let error = state_of(&bridge, "delais")
         .and_then(|e| e.last_error)
-        .unwrap_or_else(|| panic!("last expected error"));
+        .unwrap_or_else(|| panic!("dernière erreur attendue"));
     assert!(error.class_name.contains("DelaiDepasse"), "{error:?}");
     assert!(
         error.message.contains("requete"),
-        "call named 'requete': {error:?}"
+        "appel nommé « requete » : {error:?}"
     );
     assert!(bridge.counters().exceeded_timeouts >= 1);
     bridge.stop().await;
@@ -2053,13 +2065,13 @@ async fn vms_state_exposes_fields() {
     .await
     {
         Ok(Ok(_)) | Ok(Err(CompatError::VmStartup { .. })) => {}
-        other => panic!("starting e-echec: {other:?}"),
+        other => panic!("lancement de e-echec : {other:?}"),
     }
     wait_ready(&bridge, "e-prete").await;
     wait_ready(&bridge, "e-arretee").await;
     tokio::time::timeout(LIMIT, bridge.stop_vm(&stopped))
         .await
-        .unwrap_or_else(|_| panic!("arreter_vm blocked"))
+        .unwrap_or_else(|_| panic!("arreter_vm bloqué"))
         .unwrap_or_else(|e| panic!("{e:?}"));
     wait_status(
         &bridge,
@@ -2074,7 +2086,7 @@ async fn vms_state_exposes_fields() {
     assert_eq!(
         names,
         vec!["e-arretee", "e-echec", "e-prete"],
-        "sorted by name"
+        "triés par nom"
     );
     let ready_flag = &states[2];
     assert_eq!(ready_flag.status, VmStatus::Ready);
@@ -2090,20 +2102,20 @@ async fn vms_state_exposes_fields() {
     assert_eq!(states[0].status, VmStatus::WasHalted);
     let failure = &states[1];
     assert_eq!(failure.status, VmStatus::InFailure);
-    assert!(failure.relaunches >= 1, "retries counted: {failure:?}");
+    assert!(failure.relaunches >= 1, "relances comptées : {failure:?}");
     let error = failure
         .last_error
         .clone()
-        .unwrap_or_else(|| panic!("last error of the failed VM"));
+        .unwrap_or_else(|| panic!("dernière erreur de la VM en échec"));
     assert!(!error.class_name.is_empty());
 
     let text = format!("{states:?}");
     for vm in ["e-prete", "e-arretee", "e-echec"] {
         for token in bench.env_of(vm, "NOS_PONT_JETON") {
-            assert!(!text.contains(&token), "never the token in state");
+            assert!(!text.contains(&token), "jamais le jeton dans l'état");
         }
         for address in bench.notes_of(vm, "adresse") {
-            assert!(!text.contains(&address[0]), "never the address in state");
+            assert!(!text.contains(&address[0]), "jamais l'adresse dans l'état");
         }
     }
     bridge.stop().await;
@@ -2119,21 +2131,21 @@ async fn multiprocessing_handled_as_threading() {
     launch(&bridge, def).await;
     wait_ready(&bridge, "vmmulti").await;
     let hello = bench.notes_of("vmmulti", "bonjour")[0].clone();
-    assert_eq!(hello[5], "1", "requested model: MULTIPROCESSING");
-    assert_eq!(hello[6], "0", "effective model: THREADING");
+    assert_eq!(hello[5], "1", "modèle demandé : MULTIPROCESSING");
+    assert_eq!(hello[6], "0", "modèle effectif : THREADING");
     let r = create(
         &bridge,
         context("pt-vmmulti", "/mp{1}", Vec::new(), Arc::new(Spy::default())),
     )
     .await;
     assert!(r.is_ok(), "{r:?}");
-    assert_eq!(bench.pids("vmmulti").len(), 1, "a single process");
+    assert_eq!(bench.pids("vmmulti").len(), 1, "un seul processus");
     let j = log();
     assert!(
         j.lines().any(|l| l.contains("WARN")
             && l.to_lowercase().contains("multiprocessing")
             && (l.contains("vmmulti") || l.contains("paquet-vmmulti"))),
-        "warning in the server log"
+        "avertissement dans le journal du serveur"
     );
     bridge.stop().await;
 }
@@ -2171,13 +2183,13 @@ async fn recording_of_points_and_component_state() {
     assert_eq!(points_other.len(), 2);
     assert_ne!(
         points_other[0][1], "0",
-        "pt-a already taken by another VM: rejected"
+        "pt-a déjà pris par une autre VM : refusé"
     );
-    assert_eq!(points_other[1][1], "0", "pt-c accepted");
+    assert_eq!(points_other[1][1], "0", "pt-c accepté");
 
     let points = bridge.points_recorded();
     let names: Vec<&str> = points.iter().map(|p| p.point.as_str()).collect();
-    assert_eq!(names, vec!["pt-a", "pt-b", "pt-c"], "sorted by point");
+    assert_eq!(names, vec!["pt-a", "pt-b", "pt-c"], "triés par point");
     assert_eq!(points[0].vm, IdVm::new("pts"));
     assert_eq!(points[0].class_name, "pa.main.A");
     assert!(points[0].pre_modification && !points[0].post_modification);
@@ -2214,7 +2226,7 @@ async fn recording_of_points_and_component_state() {
     assert_eq!(served, vec!["pt-a".to_owned(), "pt-b".to_owned()]);
     assert!(bench.notes_of("pts-autre", "create").is_empty());
 
-    let state = state_of(&bridge, "pts").unwrap_or_else(|| panic!("VM pts missing"));
+    let state = state_of(&bridge, "pts").unwrap_or_else(|| panic!("VM pts absente"));
     assert_eq!(state.components.len(), 2);
     assert_eq!(state.components[0].component, "c1");
     assert_eq!(state.components[0].status, VmComponentStatus::Starts);
@@ -2224,9 +2236,9 @@ async fn recording_of_points_and_component_state() {
     let error = state.components[1]
         .error
         .clone()
-        .unwrap_or_else(|| panic!("failed component error"));
+        .unwrap_or_else(|| panic!("erreur du composant en échec"));
     assert_eq!(error.class_name, "RuntimeError");
-    assert_eq!(error.message, "setup failed");
+    assert_eq!(error.message, "setup a echoue");
     assert!(error.trace.starts_with("Traceback") && error.trace.contains('\n'));
     bridge.stop().await;
 }
@@ -2250,7 +2262,7 @@ async fn callback_for_unknown_point() {
         )),
     )
     .await
-    .unwrap_or_else(|_| panic!("create blocked"));
+    .unwrap_or_else(|_| panic!("create bloqué"));
     assert!(
         matches!(r, Err(ExternalCallbackError::Absent)),
         "RappelAbsent : {r:?}"
@@ -2258,7 +2270,7 @@ async fn callback_for_unknown_point() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         bench.notes_of("inconnu", "create").is_empty(),
-        "nothing is sent to a VM"
+        "rien n'est envoyé à une VM"
     );
     bridge.stop().await;
 }

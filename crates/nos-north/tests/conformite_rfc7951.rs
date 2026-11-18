@@ -226,18 +226,18 @@ mod tests {
             .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(EXAMPLE_DEV_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
-            .unwrap_or_else(|e| panic!("server schema: {e:?}"));
+            .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
         if let Some(text) = supplement {
             c = c
                 .add_module_text(text, FormatSource::Yang)
-                .unwrap_or_else(|e| panic!("extra module: {e:?}"));
+                .unwrap_or_else(|e| panic!("module supplémentaire : {e:?}"));
             if text.contains("feature extra-fn") {
                 c = c.activate_features("ex-extra", &["extra-fn"]);
             }
         }
         Arc::new(
             c.compile()
-                .unwrap_or_else(|e| panic!("server schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}")),
         )
     }
 
@@ -247,7 +247,7 @@ mod tests {
             let device = ContextBuilder::new()
                 .add_module_text(DEVICE_YANG, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("device schema: {e:?}"));
+                .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
             Schemas {
                 server: compile_server(None),
                 device: Arc::new(device),
@@ -258,17 +258,17 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("path '{text}': {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("set {path} = {value}: {e:?}"));
+            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
         tree.create(&cur_path(path))
-            .unwrap_or_else(|e| panic!("create {path}: {e:?}"));
+            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
@@ -327,7 +327,7 @@ mod tests {
     }
 
     fn device_id(name: &str) -> DeviceId {
-        DeviceId::new(name).unwrap_or_else(|e| panic!("device {name}: {e:?}"))
+        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
     }
 
     fn test_settings() -> EffectiveSettings {
@@ -547,7 +547,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "the datastore is locked by another session",
+                    "le datastore est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ));
@@ -560,7 +560,7 @@ mod tests {
         if let Some(c) = state.confirmation.take() {
             state.running = c.prior;
             state.version_running += 1;
-            note_commit(state, "systeme", "rollback");
+            note_commit(state, "systeme", "retour arrière");
             state.returns += 1;
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
@@ -604,7 +604,11 @@ mod tests {
                     history_log: Vec::new(),
                 }),
             };
-            note_commit(&mut core.acquire_lock(), "systeme", "initial configuration");
+            note_commit(
+                &mut core.acquire_lock(),
+                "systeme",
+                "configuration initiale",
+            );
             core
         }
 
@@ -696,7 +700,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "running changed since candidate synchronization",
+                    "running a changé depuis la synchronisation de candidate",
                     Some("candidate-perime"),
                     Vec::new(),
                 ));
@@ -714,11 +718,11 @@ mod tests {
             let mut state = self.acquire_lock();
             state.calls.push("apply_plan".to_owned());
             let Some(prepare) = state.last.take() else {
-                return usage("appliquer_plan without preparer_plan");
+                return usage("appliquer_plan sans preparer_plan");
             };
             verify_write(&state, identity, prepare.from_candidate)?;
             if prepare.fingerprint != plan.fingerprint {
-                return usage("the applied plan is not the one that was prepared");
+                return usage("le plan appliqué n'est pas celui qui a été préparé");
             }
             if options.without_effect {
                 return Ok(NorthboundCommitResult {
@@ -742,7 +746,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    &format!("the device {refused} refused the change"),
+                    &format!("l'équipement {refused} a refusé la modification"),
                     None,
                     Vec::new(),
                 ));
@@ -798,7 +802,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "no confirmed commit pending",
+                    "aucun commit confirmé en attente",
                     None,
                     Vec::new(),
                 ));
@@ -818,7 +822,7 @@ mod tests {
                     return Err(protocol(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
-                        "the confirmed commit has no persist",
+                        "le commit confirmé n'a pas de persist",
                         None,
                         Vec::new(),
                     ));
@@ -828,7 +832,7 @@ mod tests {
                         return Err(protocol(
                             ErrorType::Application,
                             ErrorLabel::OperationFailed,
-                            "only the confirmed-commit session can confirm it",
+                            "seule la session du commit confirmé peut le confirmer",
                             None,
                             Vec::new(),
                         ));
@@ -945,7 +949,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -961,7 +965,7 @@ mod tests {
 
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls.push(format!("validate {}", datastore.name()));
+            state.calls.push(format!("valider {}", datastore.name()));
             let outcome = match datastore {
                 Datastore::Running => validate_set(&state.running),
                 Datastore::Candidate => validate_set(&state.candidate),
@@ -978,7 +982,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -991,7 +995,7 @@ mod tests {
 
         fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let Some(session) = identity.session else {
-                return Box::pin(ready(usage("session required")));
+                return Box::pin(ready(usage("session exigée")));
             };
             let mut state = self.acquire_lock();
             state
@@ -1001,7 +1005,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "a transaction is in progress",
+                    "une transaction est en cours",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1010,7 +1014,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "lock already held",
+                    "verrou déjà tenu",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1021,7 +1025,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "candidate contains changes from another session",
+                    "candidate contient des changements d'une autre session",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1053,7 +1057,7 @@ mod tests {
             Box::pin(ready(Err(protocol(
                 ErrorType::Protocol,
                 ErrorLabel::OperationFailed,
-                "lock not held by this session",
+                "verrou non tenu par cette session",
                 None,
                 Vec::new(),
             ))))
@@ -1126,14 +1130,14 @@ mod tests {
                 "/ex:echouer" => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "simulated failure",
+                    "panne simulée",
                     Some("panne-test"),
                     Vec::new(),
                 )),
                 _ => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationNotSupported,
-                    "unknown operation",
+                    "opération inconnue",
                     None,
                     Vec::new(),
                 )),
@@ -1146,7 +1150,7 @@ mod tests {
                 protocol(
                     ErrorType::Application,
                     ErrorLabel::InvalidValue,
-                    "module not served",
+                    "module non servi",
                     None,
                     Vec::new(),
                 )
@@ -1364,7 +1368,7 @@ mod tests {
 
     fn value_json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("invalid JSON body ({e}): {}", text(r)))
+            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
     /// The member of `v` named `name`, with or without module prefix.
@@ -1398,7 +1402,7 @@ mod tests {
             .and_then(|e| e.as_array())
             .and_then(|a| a.first())
             .cloned()
-            .unwrap_or_else(|| panic!("no error body: {}", text(r)))
+            .unwrap_or_else(|| panic!("pas de corps d'erreur : {}", text(r)))
     }
 
     fn label(r: &RestconfResponse) -> String {
@@ -1410,7 +1414,7 @@ mod tests {
     }
 
     fn require_status(r: &RestconfResponse, status: u16) {
-        assert_eq!(r.status, status, "body: {}", text(r));
+        assert_eq!(r.status, status, "corps : {}", text(r));
     }
 
     // ------------------------------------------------------------------ requirements inventory
@@ -1468,7 +1472,7 @@ mod tests {
             .into_iter()
             .filter(|id| !cites.contains(id))
             .collect();
-        assert!(missing_list.is_empty(), "MUST not quoted: {missing_list:?}");
+        assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
     }
 
     // ================================================================== RFC 7951
@@ -1479,7 +1483,7 @@ mod tests {
         require_status(&r, 200);
         member(&value_json(&r), "top")
             .cloned()
-            .unwrap_or_else(|| panic!("top member: {}", text(&r)))
+            .unwrap_or_else(|| panic!("membre top : {}", text(&r)))
     }
 
     /// `PUT /restconf/data/example:top` of a JSON body; returns the response.
@@ -1522,11 +1526,11 @@ mod tests {
         let body = value_json(&r);
         assert!(
             body.get("ex:top").is_some(),
-            "first qualified level: {body}"
+            "premier niveau qualifié : {body}"
         );
         assert!(
             body["ex:top"].get("ex-aug:bonus").is_some(),
-            "qualified module change: {body}"
+            "changement de module qualifié : {body}"
         );
         // Input: an unqualified name at the first level, or at module change, is refused.
         let r = replace_top(&bench, r#"{"top":{"nom":"x"}}"#).await;
@@ -1546,7 +1550,7 @@ mod tests {
     async fn rfc7951_4_must_3() {
         let bench = Bench::new();
         let top = read_top(&bench).await;
-        let object_value = top.as_object().expect("top object");
+        let object_value = top.as_object().expect("objet top");
         // Same module as the parent: simple name, without prefix.
         assert!(object_value.contains_key("nom"), "{top}");
         assert!(object_value.contains_key("item"), "{top}");
@@ -1556,10 +1560,10 @@ mod tests {
                 .keys()
                 .filter(|k| k.contains(':'))
                 .all(|k| k == "ex-aug:bonus"),
-            "only members of another module are qualified: {top}"
+            "seuls les membres d'un autre module sont qualifiés : {top}"
         );
         // In list entries too.
-        let item = top["item"][0].as_object().expect("list entry");
+        let item = top["item"][0].as_object().expect("entrée de liste");
         assert!(item.keys().all(|k| !k.contains(':')), "{item:?}");
         // Input: the simple name is accepted.
         let r = replace_top(&bench, r#"{"ex:top":{"nom":"simple"}}"#).await;
@@ -1593,7 +1597,7 @@ mod tests {
         let r = bench.send(get("/restconf/data/ex:top")).await;
         assert!(
             std::str::from_utf8(&r.body).is_ok(),
-            "response in valid UTF-8"
+            "réponse en UTF-8 valide"
         );
     }
 
@@ -1628,11 +1632,11 @@ mod tests {
         let top = read_top(&bench).await;
         let ids: Vec<&str> = top["ordre"]
             .as_array()
-            .expect("order list")
+            .expect("liste ordre")
             .iter()
             .filter_map(|e| e["id"].as_str())
             .collect();
-        assert_eq!(ids, vec!["y", "z", "x"], "order kept: {top}");
+        assert_eq!(ids, vec!["y", "z", "x"], "ordre conservé : {top}");
         // A system-ordered list does not have this guarantee: the list `item` remains readable.
         let r = bench.send(get("/restconf/data/ex:top/ordre")).await;
         require_status(&r, 200);
@@ -1698,11 +1702,11 @@ mod tests {
         let r = replace_top(&bench, r#"{"ex:top":{"u":42}}"#).await;
         require_status(&r, 204);
         let top = read_top(&bench).await;
-        assert_eq!(top["u"], serde_json::json!(42), "count: {top}");
+        assert_eq!(top["u"], serde_json::json!(42), "nombre : {top}");
         let r = replace_top(&bench, r#"{"ex:top":{"u":"42"}}"#).await;
         require_status(&r, 204);
         let top = read_top(&bench).await;
-        assert_eq!(top["u"], serde_json::json!("42"), "string: {top}");
+        assert_eq!(top["u"], serde_json::json!("42"), "chaîne : {top}");
         let r = replace_top(&bench, r#"{"ex:top":{"u":"texte"}}"#).await;
         require_status(&r, 204);
         assert_eq!(read_top(&bench).await["u"], serde_json::json!("texte"));

@@ -319,7 +319,7 @@ impl Edition {
         let Some(last) = step.last() else {
             return Err(DataError::IncompatibleKind {
                 path: DataPath::root(),
-                reason: "the root is not a node".to_owned(),
+                reason: "la racine n'est pas un nœud".to_owned(),
             });
         };
         let normalized_path = DataPath::from_steps(step.iter().map(|p| p.step.clone()).collect());
@@ -330,7 +330,7 @@ impl Edition {
                 if value.is_some() {
                     return Err(DataError::IncompatibleKind {
                         path: normalized_path,
-                        reason: "a container or list carries no value".to_owned(),
+                        reason: "un conteneur ou une liste ne porte pas de valeur".to_owned(),
                     });
                 }
             }
@@ -342,7 +342,7 @@ impl Edition {
                     ) {
                         return Err(DataError::IncompatibleKind {
                             path: normalized_path,
-                            reason: "required value for a leaf".to_owned(),
+                            reason: "valeur obligatoire pour une feuille".to_owned(),
                         });
                     }
                 }
@@ -356,7 +356,8 @@ impl Edition {
                 None => {
                     return Err(DataError::IncompatibleKind {
                         path: normalized_path,
-                        reason: "required value for a leaf-list entry".to_owned(),
+                        reason: "valeur obligatoire pour une entrée de liste de feuilles"
+                            .to_owned(),
                     });
                 }
                 Some(v) => {
@@ -366,7 +367,7 @@ impl Edition {
                     if last.keys.first() != Some(v) {
                         return Err(DataError::IncompatibleKind {
                             path: normalized_path,
-                            reason: "the value differs from the entry's predicate".to_owned(),
+                            reason: "la valeur diffère du prédicat de l'entrée".to_owned(),
                         });
                     }
                 }
@@ -374,7 +375,7 @@ impl Edition {
             _ => {
                 return Err(DataError::IncompatibleKind {
                     path: normalized_path,
-                    reason: "unsupported node kind".to_owned(),
+                    reason: "genre de nœud non supporté".to_owned(),
                 });
             }
         }
@@ -546,14 +547,16 @@ fn verify_instance(
         let (normalized, _) = c.resolve(schema).map_err(|e| DataError::InvalidValue {
             path: leaf_path.clone(),
             value: value.canonical_form(),
-            reason: format!("invalid instance-identifier: {e}"),
+            reason: format!("instance-identifier invalide : {e}"),
             label_app: None,
         })?;
         if normalized != *c {
             return Err(DataError::InvalidValue {
                 path: leaf_path.clone(),
                 value: value.canonical_form(),
-                reason: format!("non-normalized instance-identifier (expected form: {normalized})"),
+                reason: format!(
+                    "instance-identifier non normalisé (forme attendue : {normalized})"
+                ),
                 label_app: None,
             });
         }
@@ -602,7 +605,7 @@ struct ListOrder {
 /// Reports (in test profile) a cancellation that could not be done; the cancellation cannot
 /// return an error (the error returned to the caller is the one that caused the abort).
 fn verify_cancel<T: std::fmt::Debug>(r: Result<T, DataError>) {
-    debug_assert!(r.is_ok(), "cancellation impossible: {r:?}");
+    debug_assert!(r.is_ok(), "annulation impossible : {r:?}");
 }
 
 impl OperationInverse {
@@ -949,7 +952,7 @@ fn apply_node_edition(
         if child.path.parent().as_ref() != Some(&node.path) {
             return Err(DataError::IncompatibleKind {
                 path: child.path.clone(),
-                reason: "the child path does not extend the parent's".to_owned(),
+                reason: "le chemin de l'enfant ne prolonge pas celui du parent".to_owned(),
             });
         }
     }
@@ -968,19 +971,19 @@ fn apply_node_edition(
             if child.path != expected {
                 return Err(DataError::IncompatibleKind {
                     path: child.path.clone(),
-                    reason: "invalid key path".to_owned(),
+                    reason: "chemin de clé invalide".to_owned(),
                 });
             }
             if child.operation.is_some() || child.insertion.is_some() {
                 return Err(DataError::IncompatibleKind {
                     path: child.path.clone(),
-                    reason: "a key cannot carry either an operation or an insertion".to_owned(),
+                    reason: "une clé ne peut porter ni opération ni insertion".to_owned(),
                 });
             }
             let Some(ref val) = child.value else {
                 return Err(DataError::IncompatibleKind {
                     path: child.path.clone(),
-                    reason: "key value required".to_owned(),
+                    reason: "valeur de clé obligatoire".to_owned(),
                 });
             };
             let latest = node
@@ -988,7 +991,7 @@ fn apply_node_edition(
                 .last_step()
                 .ok_or_else(|| DataError::IncompatibleKind {
                     path: node.path.clone(),
-                    reason: "entry without step".to_owned(),
+                    reason: "entrée sans étape".to_owned(),
                 })?;
             match &latest.predicate {
                 Predicate::Keys(pairs) => {
@@ -996,14 +999,14 @@ fn apply_node_edition(
                     if val_predicate != Some(&val.canonical_form()) {
                         return Err(DataError::InvalidPredicate {
                             path: child.path.clone(),
-                            reason: "the key value differs from the predicate".to_owned(),
+                            reason: "la valeur de clé diffère du prédicat".to_owned(),
                         });
                     }
                 }
                 _ => {
                     return Err(DataError::InvalidPredicate {
                         path: node.path.clone(),
-                        reason: "invalid list predicate".to_owned(),
+                        reason: "prédicat de liste invalide".to_owned(),
                     });
                 }
             }
@@ -1015,7 +1018,7 @@ fn apply_node_edition(
             if node.value.is_some() {
                 return Err(DataError::IncompatibleKind {
                     path: node.path.clone(),
-                    reason: "value forbidden on container or list".to_owned(),
+                    reason: "valeur interdite sur conteneur ou liste".to_owned(),
                 });
             }
         }
@@ -1028,7 +1031,7 @@ fn apply_node_edition(
                 if !erasure_direct {
                     return Err(DataError::IncompatibleKind {
                         path: node.path.clone(),
-                        reason: "required value for a leaf".to_owned(),
+                        reason: "valeur obligatoire pour une feuille".to_owned(),
                     });
                 }
             }
@@ -1042,7 +1045,7 @@ fn apply_node_edition(
             let Some(ref v) = node.value else {
                 return Err(DataError::IncompatibleKind {
                     path: node.path.clone(),
-                    reason: "required value for a leaf-list entry".to_owned(),
+                    reason: "valeur obligatoire pour une entrée de liste de feuilles".to_owned(),
                 });
             };
             v.conforms_to(schema_node)
@@ -1053,21 +1056,21 @@ fn apply_node_edition(
                 .last_step()
                 .ok_or_else(|| DataError::IncompatibleKind {
                     path: node.path.clone(),
-                    reason: "entry without step".to_owned(),
+                    reason: "entrée sans étape".to_owned(),
                 })?;
             match &latest.predicate {
                 Predicate::DataValue(s) => {
                     if *s != v.canonical_form() {
                         return Err(DataError::InvalidPredicate {
                             path: node.path.clone(),
-                            reason: "the value differs from the predicate".to_owned(),
+                            reason: "la valeur diffère du prédicat".to_owned(),
                         });
                     }
                 }
                 _ => {
                     return Err(DataError::InvalidPredicate {
                         path: node.path.clone(),
-                        reason: "invalid leaf-list predicate".to_owned(),
+                        reason: "prédicat de liste de feuilles invalide".to_owned(),
                     });
                 }
             }
@@ -1179,7 +1182,7 @@ fn apply_node_edition(
                         .clone()
                         .ok_or_else(|| DataError::IncompatibleKind {
                             path: node.path.clone(),
-                            reason: "missing value for leaf".to_owned(),
+                            reason: "valeur manquante pour feuille".to_owned(),
                         })?;
                     tree.define_leaf(&node.path, val)?;
                 }
@@ -1237,7 +1240,7 @@ fn apply_node_edition(
                                 .clone()
                                 .ok_or_else(|| DataError::IncompatibleKind {
                                     path: node.path.clone(),
-                                    reason: "missing value for leaf".to_owned(),
+                                    reason: "valeur manquante pour feuille".to_owned(),
                                 })?;
                         tree.define_leaf(&node.path, val)?;
                     }
@@ -1293,7 +1296,7 @@ fn apply_node_edition(
                                 .clone()
                                 .ok_or_else(|| DataError::IncompatibleKind {
                                     path: node.path.clone(),
-                                    reason: "missing value for leaf".to_owned(),
+                                    reason: "valeur manquante pour feuille".to_owned(),
                                 })?;
                         tree.define_leaf(&node.path, val)?;
                     }
@@ -1362,7 +1365,7 @@ fn apply_node_edition(
                     .clone()
                     .ok_or_else(|| DataError::IncompatibleKind {
                         path: node.path.clone(),
-                        reason: "missing value for leaf".to_owned(),
+                        reason: "valeur manquante pour feuille".to_owned(),
                     })?;
                 tree.define_leaf(&node.path, val)?;
             }
@@ -1585,7 +1588,7 @@ module t-heritage {
     fn ctx_test() -> Arc<YangContext> {
         let c = ContextBuilder::new()
             .add_module_text(YANG_TEST, FormatSource::Yang)
-            .expect("yang valid")
+            .expect("yang valide")
             .compile()
             .expect("compile");
         Arc::new(c)
@@ -1597,7 +1600,8 @@ module t-heritage {
         let c = ctx_test();
         let mut tree = DataTree::new(Arc::clone(&c));
         let child_f = DataPath::parse("/t-heritage:c1/c2/c3/feuille").expect("chemin");
-        tree.define_text(&child_f, "initial").expect("set initial");
+        tree.define_text(&child_f, "initial")
+            .expect("definir initiale");
         assert_eq!(tree.size(), 4);
 
         let mut ed = Edition::new_value(Arc::clone(&c));
@@ -1607,17 +1611,17 @@ module t-heritage {
             None,
             None,
         )
-        .expect("add c1");
+        .expect("ajouter c1");
         ed.add(
             &child_f,
             None,
             Some(DataValue::Chain("nouveau".to_owned())),
             None,
         )
-        .expect("add leaf");
+        .expect("ajouter feuille");
 
         apply_edition(&mut tree, &ed, DefaultOperation::Merge).expect("appliquer");
-        let view_f = tree.obtain(&child_f).expect("leaf present");
+        let view_f = tree.obtain(&child_f).expect("feuille presente");
         assert_eq!(
             view_f.value(),
             Some(&DataValue::Chain("nouveau".to_owned()))
@@ -1900,14 +1904,14 @@ module t-defauts {
     fn ctx_defaults() -> Arc<YangContext> {
         let c = ContextBuilder::new()
             .add_module_text(T_DEFAULTS, FormatSource::Yang)
-            .expect("yang valid")
+            .expect("yang valide")
             .compile()
             .expect("compile");
         Arc::new(c)
     }
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("valid path")
+        DataPath::parse(text).expect("chemin valide")
     }
 
     /// Path and "default" mark of each node, in order (equality `==` ignores the marks).
@@ -1923,7 +1927,7 @@ module t-defauts {
             None,
             None,
         )
-        .expect("add failure");
+        .expect("ajouter l'échec");
     }
 
     #[test]
@@ -1943,12 +1947,12 @@ module t-defauts {
             Some(DataValue::Uint16(9000)),
             None,
         )
-        .expect("add mtu");
+        .expect("ajouter mtu");
         add_failure(&mut ed);
 
         let res = apply_edition(&mut tree, &ed, DefaultOperation::Merge);
         assert!(matches!(res, Err(DataError::MissingData { .. })));
-        let view = tree.obtain(&mtu).expect("mtu present");
+        let view = tree.obtain(&mtu).expect("mtu présent");
         assert_eq!(view.value(), Some(&DataValue::Uint16(1500)));
         assert!(view.is_default());
         assert_eq!(tree, copy);
@@ -1974,7 +1978,7 @@ module t-defauts {
             Some(DataValue::Uint16(7)),
             None,
         )
-        .expect("add vs");
+        .expect("ajouter vs");
         add_failure(&mut ed);
 
         let res = apply_edition(&mut tree, &ed, DefaultOperation::Merge);
@@ -2008,7 +2012,7 @@ module t-defauts {
                 position: Position::First,
             }),
         )
-        .expect("add seen");
+        .expect("ajouter vu");
         add_failure(&mut ed);
 
         let res = apply_edition(&mut tree, &ed, DefaultOperation::Merge);
@@ -2085,7 +2089,7 @@ module t-defauts {
         assert_eq!(ok.size(), copy.size() - 2 * 3_000);
         assert!(
             duration.as_secs() < 5,
-            "appliquer_edition took {duration:?}"
+            "appliquer_edition a pris {duration:?}"
         );
 
         // Failure at the end: the tree (order included) is returned as it was.
@@ -2109,7 +2113,7 @@ module t-defauts {
         );
         assert!(
             duration.as_secs() < 8,
-            "failure and cancellation took {duration:?}"
+            "échec et annulation ont pris {duration:?}"
         );
     }
 }

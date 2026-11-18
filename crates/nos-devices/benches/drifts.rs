@@ -102,7 +102,7 @@ fn two_variables() -> ((String, String), (String, String)) {
     }
     assert!(
         found_items.len() == 2,
-        "two environment variables from {candidates:?} are needed to authenticate the simulator"
+        "il faut deux variables d'environnement parmi {candidates:?} pour authentifier le simulateur"
     );
     let b = found_items.remove(1);
     let a = found_items.remove(0);
@@ -276,7 +276,7 @@ fn drifts_simulator_50k(c: &mut Criterion) {
                         black_box(&store),
                     )
                     .await,
-                    "discrepancy check",
+                    "vérification d'écarts",
                 )
             });
             black_box(report);

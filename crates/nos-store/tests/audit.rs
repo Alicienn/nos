@@ -13,13 +13,13 @@ use nos_store::errors::AuditError;
 
 // exigence: BRIEF-SIG-3
 fn store() -> Arc<Store> {
-    Arc::new(Store::in_memory().unwrap_or_else(|e| panic!("memory store: {e:?}")))
+    Arc::new(Store::in_memory().unwrap_or_else(|e| panic!("magasin mémoire : {e:?}")))
 }
 
 // exigence: BRIEF-SIG-3
 fn actor(name: &str) -> ActorIdentity {
     ActorIdentity::new_value(name, EntryListener::Restconf)
-        .unwrap_or_else(|e| panic!("identity {name}: {e:?}"))
+        .unwrap_or_else(|e| panic!("identité {name} : {e:?}"))
 }
 
 // exigence: BRIEF-SIG-3
@@ -50,22 +50,22 @@ fn audit_redacts_unfiltered_ned_trace() {
     let j = log(&m);
     let secret = "valeur-test-ned-72d4";
     let mut e = event("operateur", 10, EventKind::Action);
-    e.details = vec![format!("device response password {secret}\nnormal state")];
+    e.details = vec![format!("réponse équipement password {secret}\nétat normal")];
 
     let proof = j.record(&e);
-    assert!(proof.is_ok(), "the event must be accepted");
+    assert!(proof.is_ok(), "l'événement doit être accepté");
     let entries = j.list_entries(&AuditFilter::page(10));
-    assert!(entries.is_ok(), "the lookup must succeed");
+    assert!(entries.is_ok(), "la consultation doit réussir");
     let rendered = format!("{:?}", entries);
     assert!(
         !rendered.contains(secret),
-        "the raw trace must not be returned"
+        "la trace brute ne doit pas être rendue"
     );
     let lines = entries.unwrap_or_default();
     assert_eq!(lines.len(), 1);
     assert!(
         !lines[0].event.details[0].contains(secret),
-        "the stored trace must be masked"
+        "la trace stockée doit être masquée"
     );
     assert!(lines[0].event.details[0].contains("password ***"));
 }
@@ -95,9 +95,9 @@ fn test_audit_write_complete() {
     });
 
     let added = j.record(&e);
-    assert!(added.is_ok(), "the full write must succeed");
+    assert!(added.is_ok(), "l'écriture complète doit réussir");
     let found = j.list_entries(&AuditFilter::page(10));
-    assert!(found.is_ok(), "the read-back must succeed");
+    assert!(found.is_ok(), "la relecture doit réussir");
     let lines = found.unwrap_or_default();
     assert_eq!(lines.len(), 1);
     let lu = &lines[0].event;
@@ -119,7 +119,7 @@ fn test_audit_events_sessions() {
     let j = log(&m);
     let mut failure = event("inconnu", 3, EventKind::AuthenticationFailure);
     failure.outcome = Outcome::Failure {
-        cause: "invalid identifiers".to_owned(),
+        cause: "identifiants invalides".to_owned(),
     };
     let batch = [
         event("alice", 1, EventKind::Connection),
@@ -127,7 +127,10 @@ fn test_audit_events_sessions() {
         failure,
     ];
     let outcome = j.record_batch(&batch);
-    assert!(outcome.is_ok(), "session events must be written");
+    assert!(
+        outcome.is_ok(),
+        "les événements de session doivent être écrits"
+    );
     let list = j.list_entries(&AuditFilter::page(10)).unwrap_or_default();
     assert_eq!(
         list.iter().map(|x| x.event.kind).collect::<Vec<_>>(),
@@ -158,7 +161,7 @@ fn test_audit_filters_multiple() {
             operation: nos_store::audit::OperationPath::Modify,
             value: None,
         });
-        assert!(j.record(&e).is_ok(), "each entry must be added");
+        assert!(j.record(&e).is_ok(), "chaque entrée doit être ajoutée");
     }
     let mut filter = AuditFilter::page(1);
     filter.since = Some(Timestamp(10));
@@ -168,9 +171,9 @@ fn test_audit_filters_multiple() {
     filter.path_prefix = Some("/lab:interfaces".to_owned());
     filter.listener = Some(EntryListener::Restconf);
     let results = j.list_entries(&filter);
-    assert!(results.is_ok(), "the combined filter must be accepted");
+    assert!(results.is_ok(), "le filtre combiné doit être accepté");
     let page = results.unwrap_or_default();
-    assert_eq!(page.len(), 1, "the page respects its limit");
+    assert_eq!(page.len(), 1, "la page respecte sa limite");
     assert_eq!(page[0].event.timestamp, Timestamp(10));
 }
 
@@ -182,8 +185,8 @@ fn test_audit_correlation_history() {
     let mut e = event("alice", 77, EventKind::Commit);
     e.transaction = Some("txn-historique-77".to_owned());
     let r = j.validate_commit_audited(commit_empty("alice", 77), &[e]);
-    assert!(r.is_ok(), "commit and audit must be atomic");
-    let (number_value, _) = r.unwrap_or_else(|err| panic!("audited commit: {err:?}"));
+    assert!(r.is_ok(), "commit et audit doivent être atomiques");
+    let (number_value, _) = r.unwrap_or_else(|err| panic!("commit audité : {err:?}"));
     let lines = j.list_entries(&AuditFilter::page(10)).unwrap_or_default();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].event.commit, Some(number_value));
@@ -209,12 +212,12 @@ fn test_audit_masking_secrets() {
     e.details.push(format!("token {secret}"));
     assert!(
         j.record(&e).is_ok(),
-        "the entry must be recorded after masking"
+        "l'entrée doit être enregistrée après masquage"
     );
     let text = format!("{:?}", j.list_entries(&AuditFilter::page(10)));
     assert!(
         !text.contains(secret),
-        "no sensitive plaintext value must leak"
+        "aucune valeur sensible en clair ne doit sortir"
     );
     let lu = j.list_entries(&AuditFilter::page(10)).unwrap_or_default();
     assert_eq!(lu[0].event.paths[0].value.as_deref(), Some("***"));
@@ -230,7 +233,7 @@ fn test_audit_chain_integrity_valid() {
         assert!(j.record(&event("robot", n, EventKind::Action)).is_ok());
     }
     let proof = j.verify_chain(None);
-    assert!(proof.is_ok(), "the unaltered chain must be valid");
+    assert!(proof.is_ok(), "la chaîne sans altération doit être valide");
     assert_eq!(proof.map(|p| p.count).unwrap_or_default(), 1_000);
 }
 
@@ -244,11 +247,13 @@ fn test_audit_chain_tampering_detected() {
     let key = annex_entry_key(1);
     let mut bytes = m
         .read_annex(&key)
-        .unwrap_or_else(|e| panic!("annex read: {e:?}"))
+        .unwrap_or_else(|e| panic!("lecture annexe : {e:?}"))
         .unwrap_or_default();
-    assert!(!bytes.is_empty(), "the encoded entry must exist");
+    assert!(!bytes.is_empty(), "l'entrée encodée doit exister");
     bytes[0] ^= 0x01;
-    let mut tx = m.writing().unwrap_or_else(|e| panic!("annex write: {e:?}"));
+    let mut tx = m
+        .writing()
+        .unwrap_or_else(|e| panic!("écriture annexe : {e:?}"));
     assert!(
         tx.add(DeviceChange::Annex {
             key,
@@ -259,7 +264,7 @@ fn test_audit_chain_tampering_detected() {
     assert!(
         tx.validate(
             "auditeur".to_owned(),
-            "test alteration".to_owned(),
+            "altération de test".to_owned(),
             Timestamp(2)
         )
         .is_ok()
@@ -267,7 +272,7 @@ fn test_audit_chain_tampering_detected() {
     let error = j.verify_chain(None);
     assert!(
         matches!(error, Err(AuditError::AlteredChain { index: 1, .. })),
-        "the first corrupted entry must be reported"
+        "la première entrée altérée doit être signalée"
     );
 }
 
@@ -284,13 +289,13 @@ fn test_audit_atomicity_with_commit() {
     let outcome = j.validate_commit_audited(commit_failure, &event_item);
     assert!(
         matches!(outcome, Err(AuditError::Storage(_))),
-        "a refused commit must be propagated"
+        "un commit refusé doit être propagé"
     );
     assert!(
         j.list_entries(&AuditFilter::page(10))
             .unwrap_or_default()
             .is_empty(),
-        "no success audit must survive the rejected commit"
+        "aucun audit de succès ne doit survivre au commit refusé"
     );
     let limit = ConfigAudit {
         quota_bytes: Some(1),
@@ -301,11 +306,11 @@ fn test_audit_atomicity_with_commit() {
     let outcome = j_full.validate_commit_audited(commit_empty("alice", 2), &event_item);
     assert!(
         matches!(outcome, Err(AuditError::FullDisk { .. })),
-        "a refused audit must cancel the commit"
+        "un audit refusé doit annuler le commit"
     );
     assert!(
         m.last_commit().unwrap_or(None).is_none(),
-        "the refused commit must not be written"
+        "le commit refusé ne doit pas être écrit"
     );
 }
 
@@ -317,7 +322,7 @@ fn test_audit_failure_disk_full() {
         log(&m)
             .record(&event("alice", 0, EventKind::Action))
             .is_ok(),
-        "an initial entry must be present before saturation"
+        "une entrée initiale doit être présente avant la saturation"
     );
     let config = ConfigAudit {
         quota_bytes: Some(1),
@@ -328,27 +333,27 @@ fn test_audit_failure_disk_full() {
     let outcome = j.record(&event("alice", 1, EventKind::Action));
     assert!(
         matches!(outcome, Err(AuditError::FullDisk { .. })),
-        "the quota must reject the write"
+        "le quota doit refuser l'écriture"
     );
     let lines = j
         .list_entries(&AuditFilter::page(10))
-        .unwrap_or_else(|e| panic!("read after quota refusal: {e:?}"));
-    assert_eq!(lines.len(), 1, "the initial entry must remain alone");
+        .unwrap_or_else(|e| panic!("lecture après refus par quota : {e:?}"));
+    assert_eq!(lines.len(), 1, "l'entrée initiale doit rester seule");
     assert_eq!(
         lines[0].event,
         event("alice", 0, EventKind::Action),
-        "alice's initial entry number 0 must remain intact"
+        "l'entrée initiale d'alice numéro 0 doit rester intacte"
     );
     assert!(
         j.verify_chain(None).is_ok(),
-        "the earlier chain remains intact"
+        "la chaîne antérieure reste intègre"
     );
     let resumption = log(&m);
     assert!(
         resumption
             .record(&event("alice", 2, EventKind::Action))
             .is_ok(),
-        "the store remains usable after simulated quota"
+        "le magasin reste utilisable après quota simulé"
     );
 }
 
@@ -360,31 +365,32 @@ fn test_audit_failure_abrupt_stop() {
     let _ = std::fs::remove_dir_all(&folder);
     assert!(
         std::fs::create_dir_all(&folder).is_ok(),
-        "the test directory must be created"
+        "le dossier de test doit être créé"
     );
     let path = folder.join("audit.redb");
     let m = Arc::new(
-        Store::open(&path, StoreOptions::default()).unwrap_or_else(|e| panic!("opening: {e:?}")),
+        Store::open(&path, StoreOptions::default()).unwrap_or_else(|e| panic!("ouverture : {e:?}")),
     );
     let j = log(&m);
     assert!(j.record(&event("alice", 1, EventKind::Commit)).is_ok());
     drop(j);
     drop(m);
     let m2 = Arc::new(
-        Store::open(&path, StoreOptions::default()).unwrap_or_else(|e| panic!("reopening: {e:?}")),
+        Store::open(&path, StoreOptions::default())
+            .unwrap_or_else(|e| panic!("réouverture : {e:?}")),
     );
     let j2 = log(&m2);
     let proof = j2.verify_chain(None);
     assert!(
         proof.is_ok(),
-        "after reopening the chain must be complete or without the last entry"
+        "après réouverture la chaîne doit être complète ou sans la dernière entrée"
     );
     assert!(matches!(proof.map(|p| p.count), Ok(1) | Ok(0)));
     drop(j2);
     drop(m2);
     assert!(
         std::fs::remove_dir_all(&folder).is_ok(),
-        "cleanup of the test directory"
+        "nettoyage du dossier de test"
     );
 }
 
@@ -403,7 +409,7 @@ fn test_audit_policy_retention() {
     assert_eq!(
         purges.unwrap_or_default(),
         3,
-        "entries older than the instant are purged"
+        "les entrées antérieures à l'instant sont purgées"
     );
     let remaining_items = j.list_entries(&AuditFilter::page(10)).unwrap_or_default();
     assert!(
@@ -413,7 +419,7 @@ fn test_audit_policy_retention() {
     );
     assert!(
         j.verify_chain(None).is_ok(),
-        "the chain remains verifiable from its anchor"
+        "la chaîne reste vérifiable depuis son ancre"
     );
 }
 
@@ -428,7 +434,7 @@ fn test_audit_performance_volume() {
             .collect::<Vec<_>>();
         assert!(
             j.record_batch(&events).is_ok(),
-            "each batch of 10,000 entries must succeed"
+            "chaque lot de 10 000 entrées doit réussir"
         );
     }
     let mut filter = AuditFilter::page(100);
@@ -436,11 +442,11 @@ fn test_audit_performance_volume() {
     let start = Instant::now();
     let page = j.list_entries(&filter);
     let duration = start.elapsed();
-    assert!(page.is_ok(), "the filtered page must be obtained");
+    assert!(page.is_ok(), "la page filtrée doit être obtenue");
     assert_eq!(page.map(|p| p.len()).unwrap_or_default(), 100);
     assert!(
         duration < Duration::from_millis(200),
-        "a page of 100 out of 100,000 must stay under 200 ms; duration={duration:?}"
+        "une page de 100 sur 100 000 doit rester sous 200 ms; durée={duration:?}"
     );
 }
 
@@ -465,16 +471,19 @@ fn test_audit_concurrency_writes() {
         results
             .iter()
             .all(|r| r.as_ref().is_ok_and(|x| x.iter().all(Result::is_ok))),
-        "all concurrent writes must succeed"
+        "toutes les écritures concurrentes doivent réussir"
     );
     let chain = j.verify_chain(None);
-    assert!(chain.is_ok(), "concurrent writes must form a single chain");
+    assert!(
+        chain.is_ok(),
+        "les écritures concurrentes doivent former une chaîne unique"
+    );
     assert_eq!(chain.map(|p| p.count).unwrap_or_default(), 128);
     let list = j.list_entries(&AuditFilter::page(128)).unwrap_or_default();
     assert_eq!(list.len(), 128);
     assert!(
         list.windows(2).all(|w| w[0].index < w[1].index),
-        "the index order must be total and increasing"
+        "l'ordre d'index doit être total et croissant"
     );
 }
 
@@ -486,19 +495,19 @@ fn test_audit_pages_and_users_bounded() {
     for (name, time) in [("zoe", 10), ("alice", 20), ("zoe", 30)] {
         assert!(
             j.record(&event(name, time, EventKind::Action)).is_ok(),
-            "each entry must be written"
+            "chaque entrée doit être écrite"
         );
     }
 
     let zero_error = j.list_entries(&AuditFilter::page(0));
     assert!(
         matches!(zero_error, Err(AuditError::InvalidFilter { .. })),
-        "a zero-size page should typically be refused"
+        "une page de taille zéro doit être refusée typiquement"
     );
 
     let first_one = j
         .list_entries(&AuditFilter::page(1))
-        .unwrap_or_else(|error| panic!("first page: {error:?}"));
+        .unwrap_or_else(|error| panic!("première page : {error:?}"));
     assert_eq!(first_one.len(), 1);
     assert_eq!(first_one[0].event.actor.user, "zoe");
 
@@ -506,38 +515,38 @@ fn test_audit_pages_and_users_bounded() {
     following.after_index = Some(first_one[0].index);
     let second = j
         .list_entries(&following)
-        .unwrap_or_else(|error| panic!("page after cursor: {error:?}"));
+        .unwrap_or_else(|error| panic!("page après curseur : {error:?}"));
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].event.actor.user, "alice");
     assert!(second[0].index > first_one[0].index);
 
     let page_max = j
         .list_entries(&AuditFilter::page(1_000))
-        .unwrap_or_else(|error| panic!("maximum page: {error:?}"));
+        .unwrap_or_else(|error| panic!("page maximale : {error:?}"));
     assert_eq!(page_max.len(), 3);
     assert!(page_max.windows(2).all(|w| w[0].index < w[1].index));
 
     let too_large_error = j.list_entries(&AuditFilter::page(1_001));
     assert!(
         matches!(too_large_error, Err(AuditError::InvalidFilter { .. })),
-        "a page above 1,000 should typically be refused"
+        "une page au-dessus de 1 000 doit être refusée typiquement"
     );
 
     // Orchestrator correction (2026-11-15): signature of contract WP701 (3rd pass), paginated by cursor.
     let users = j
         .users(None, 1_000)
-        .unwrap_or_else(|error| panic!("users: {error:?}"));
+        .unwrap_or_else(|error| panic!("utilisateurs : {error:?}"));
     assert_eq!(
         users.into_iter().collect::<Vec<_>>(),
         vec!["alice".to_owned(), "zoe".to_owned()],
-        "users must be distinct and deterministically ordered"
+        "les utilisateurs doivent être distincts et ordonnés de façon déterministe"
     );
     let sequence = j
         .users(Some("alice"), 1_000)
-        .unwrap_or_else(|error| panic!("users after alice: {error:?}"));
+        .unwrap_or_else(|error| panic!("utilisateurs après alice : {error:?}"));
     assert_eq!(
         sequence,
         vec!["zoe".to_owned()],
-        "the cursor resumes strictly after the given user"
+        "le curseur reprend strictement après l'utilisateur donné"
     );
 }

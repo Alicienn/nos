@@ -25,7 +25,7 @@ fn build() -> YangContext {
         .and_then(|c| c.compile());
     match r {
         Ok(c) => c,
-        Err(e) => panic!("common context compilation failed: {e}"),
+        Err(e) => panic!("compilation du contexte commun impossible : {e}"),
     }
 }
 
@@ -37,7 +37,7 @@ fn ctx() -> &'static YangContext {
 fn n(path: &str) -> NodeSchema<'static> {
     match ctx().node(path) {
         Ok(x) => x,
-        Err(e) => panic!("node {path} not found: {e}"),
+        Err(e) => panic!("nœud {path} introuvable : {e}"),
     }
 }
 
@@ -52,7 +52,7 @@ fn res(name: &str) -> NodeSchema<'static> {
 fn named_child<'c>(parent: NodeSchema<'c>, name: &str) -> NodeSchema<'c> {
     match parent.children().into_iter().find(|e| e.name() == name) {
         Some(e) => e,
-        None => panic!("child {name} missing from {}", parent.name()),
+        None => panic!("enfant {name} absent de {}", parent.name()),
     }
 }
 
@@ -63,14 +63,14 @@ fn names(v: &[NodeSchema<'_>]) -> Vec<String> {
 fn type_of(x: NodeSchema<'static>) -> nos_yang::schema::LeafType<'static> {
     match x.leaf_type() {
         Some(t) => t,
-        None => panic!("{} has no type", x.name()),
+        None => panic!("{} n'a pas de type", x.name()),
     }
 }
 
 fn canonical(x: NodeSchema<'static>, text: &str) -> CanonicalValue {
     match x.canonize(text) {
         Ok(v) => v,
-        Err(e) => panic!("'{text}' rejected for {}: {e}", x.name()),
+        Err(e) => panic!("« {text} » refusé pour {} : {e}", x.name()),
     }
 }
 
@@ -78,7 +78,7 @@ fn accepted(x: NodeSchema<'static>, text: &str, expected: &str) {
     assert_eq!(
         canonical(x, text).text,
         expected,
-        "value {text:?} for {}",
+        "valeur {text:?} pour {}",
         x.name()
     );
 }
@@ -95,7 +95,7 @@ fn refused(x: NodeSchema<'static>, text: &str) {
             assert!(!reason.is_empty());
         }
         other => panic!(
-            "ValeurInvalide expected for {text:?} on {}, received {other:?}",
+            "ValeurInvalide attendue pour {text:?} sur {}, reçu {other:?}",
             x.name()
         ),
     }
@@ -161,7 +161,7 @@ fn s02_invalid_path() {
                 assert_eq!(path, bad);
                 assert!(!reason.is_empty());
             }
-            other => panic!("CheminSchemaInvalide expected for {bad:?}, received {other:?}"),
+            other => panic!("CheminSchemaInvalide attendue pour {bad:?}, reçu {other:?}"),
         }
     }
     for absent in [
@@ -396,7 +396,7 @@ fn s09_transparent_choices() {
 #[test]
 fn s10_round_trip_paths() {
     let all = all();
-    assert_eq!(all.len(), 59, "node count of the full traversal");
+    assert_eq!(all.len(), 59, "nombre de nœuds du parcours complet");
     let paths: BTreeSet<String> = all.iter().map(|x| x.schema_path()).collect();
     for expected in [
         "/ex-reseau:reseau/interface/mtu",
@@ -407,7 +407,7 @@ fn s10_round_trip_paths() {
         "/ex-reseau:alerte/message",
         "/ex-reseau:reseau/etat/compteur",
     ] {
-        assert!(paths.contains(expected), "{expected} not reached");
+        assert!(paths.contains(expected), "{expected} non atteint");
     }
     // The rank follows the depth-first, prefix-order traversal of the implemented modules (modules sorted,
     // data then rpc then notifications): it equals the index in that traversal.
@@ -423,7 +423,7 @@ fn s10_round_trip_paths() {
         assert_eq!(reread.map(|r| r.id()), Ok(x.id()), "{}", x.schema_path());
         assert!(
             seen_items.insert(x.id()),
-            "duplicate identifier for {}",
+            "identifiant en double pour {}",
             x.schema_path()
         );
     }
@@ -462,7 +462,7 @@ fn s11_credentials() {
         .count();
     assert!(
         accepted_items <= 3,
-        "{accepted_items} foreign identifiers accepted"
+        "{accepted_items} identifiants étrangers acceptés"
     );
     assert!(accepted_items < all().len());
 }
@@ -816,7 +816,7 @@ fn s25_canonize_strings_enum_bits() {
     refused(state, "");
 
     let flags = iface("drapeaux");
-    accepted(flags, "c has", "a c");
+    accepted(flags, "c a", "a c");
     accepted(flags, "c b a", "a b c");
     accepted(flags, "a", "a");
     accepted(flags, "", "");
@@ -905,7 +905,7 @@ fn s27_canonize_leafref_empty_binary() {
     assert_eq!(v.text, valid);
     assert_eq!(v.kind, TypeKind::InstanceIdentifier);
     refused(id_local, "/ex-reseau:absent");
-    refused(id_local, "not a path");
+    refused(id_local, "pas un chemin");
 }
 
 // exigence: BRIEF-TEST-3

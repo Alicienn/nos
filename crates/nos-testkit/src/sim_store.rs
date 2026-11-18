@@ -223,7 +223,7 @@ impl NodeXml {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum XmlError {
     /// Malformed XML.
-    #[error("Malformed XML at line {line}, column {column}: {message}")]
+    #[error("XML mal formé à la ligne {line}, colonne {column} : {message}")]
     Syntax {
         /// Line (starting at 1).
         line: usize,
@@ -233,23 +233,23 @@ pub enum XmlError {
         message: String,
     },
     /// The document contains no element.
-    #[error("empty XML document")]
+    #[error("document XML vide")]
     Empty,
     /// The document contains more than one root element.
-    #[error("multiple root elements")]
+    #[error("plusieurs éléments racine")]
     MultipleRoots,
     /// The document declares a document type (RFC 6241 §3.2).
-    #[error("document type declaration not allowed")]
+    #[error("déclaration de type de document interdite")]
     ForbiddenDtd,
     /// A prefix is not bound to any namespace.
-    #[error("unknown prefix: {path_prefix}")]
+    #[error("préfixe inconnu : {path_prefix}")]
     UnknownPrefix {
         /// The unresolved prefix.
         path_prefix: String,
     },
     /// The XML is well formed but an expected field is missing or has a value not allowed
     /// (for example a `<rpc-error>` without `error-tag`).
-    #[error("field '{field}' invalid: {reason}")]
+    #[error("champ « {field} » invalide : {reason}")]
     InvalidField {
         /// Field name (`error-tag`, `error-type`...).
         field: String,
@@ -297,7 +297,7 @@ impl Selector {
             message: message.to_string(),
         };
         if !text.starts_with('/') {
-            return Err(error(1, "the path must start with '/'"));
+            return Err(error(1, "le chemin doit commencer par « / »"));
         }
         let c: Vec<char> = text.chars().collect();
         let at = |i: usize| c.get(i).copied();
@@ -311,7 +311,7 @@ impl Selector {
                 i += 1;
             }
             if i == start {
-                return Err(error(i + 1, "empty or invalid step name"));
+                return Err(error(i + 1, "nom d'étape vide ou invalide"));
             }
             let name: String = c[start..i].iter().collect();
             let mut predicate = None;
@@ -322,12 +322,12 @@ impl Selector {
                     i += 1;
                 }
                 if at(i) != Some('=') || i == key_start {
-                    return Err(error(i + 1, "predicate '[enfant='valeur']' expected"));
+                    return Err(error(i + 1, "prédicat « [enfant='valeur'] » attendu"));
                 }
                 let key: String = c[key_start..i].iter().collect();
                 i += 1;
                 if at(i) != Some('\'') {
-                    return Err(error(i + 1, "single-quoted value expected"));
+                    return Err(error(i + 1, "valeur entre apostrophes attendue"));
                 }
                 i += 1;
                 let value_start = i;
@@ -335,12 +335,12 @@ impl Selector {
                     i += 1;
                 }
                 if at(i).is_none() {
-                    return Err(error(i + 1, "missing closing apostrophe"));
+                    return Err(error(i + 1, "apostrophe fermante manquante"));
                 }
                 let value: String = c[value_start..i].iter().collect();
                 i += 1;
                 if at(i) != Some(']') {
-                    return Err(error(i + 1, "']' expected"));
+                    return Err(error(i + 1, "« ] » attendu"));
                 }
                 i += 1;
                 predicate = Some((key, value));
@@ -349,7 +349,7 @@ impl Selector {
             match at(i) {
                 None => break,
                 Some('/') => i += 1,
-                Some(_) => return Err(error(i + 1, "unexpected character")),
+                Some(_) => return Err(error(i + 1, "caractère inattendu")),
             }
         }
         Ok(Selector { steps })
@@ -420,18 +420,18 @@ impl LightPath {
             reason: reason.to_string(),
         };
         let Some(mut remains) = text.strip_prefix('/') else {
-            return Err(error("the path must start with '/'"));
+            return Err(error("le chemin doit commencer par « / »"));
         };
         let mut segments = Vec::new();
         loop {
             let (space, after) = match remains.strip_prefix('{') {
                 Some(r) => {
                     let Some(end) = r.find('}') else {
-                        return Err(error("'}' missing after the namespace"));
+                        return Err(error("« } » manquant après l'espace de noms"));
                     };
                     let uri = &r[..end];
                     if uri.is_empty() {
-                        return Err(error("empty namespace"));
+                        return Err(error("espace de noms vide"));
                     }
                     (Some(uri.to_string()), &r[end + 1..])
                 }
@@ -440,7 +440,7 @@ impl LightPath {
             let name_end = after.find('/').unwrap_or(after.len());
             let name = &after[..name_end];
             if name.is_empty() || name.contains(['{', '}']) {
-                return Err(error("empty or invalid local name"));
+                return Err(error("nom local vide ou invalide"));
             }
             segments.push((space, name.to_string()));
             if name_end >= after.len() {
@@ -548,13 +548,13 @@ impl LightSchema {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SchemaError {
     /// The YAML is invalid.
-    #[error("lightweight schema: invalid YAML: {message}")]
+    #[error("schéma léger : YAML invalide : {message}")]
     Yaml {
         /// Message from the YAML parser.
         message: String,
     },
     /// A path is malformed.
-    #[error("lightweight schema: invalid path '{path}': {reason}")]
+    #[error("schéma léger : chemin invalide « {path} » : {reason}")]
     Path {
         /// The faulty path, as written.
         path: String,
@@ -725,7 +725,7 @@ impl fmt::Display for RpcError {
             "rpc-error {} (type {}) : {}",
             self.tag.as_text(),
             type_text(self.error_type),
-            self.message.as_deref().unwrap_or("without message")
+            self.message.as_deref().unwrap_or("sans message")
         )
     }
 }
@@ -812,14 +812,17 @@ impl RpcError {
             Some("protocol") => ErrorType::Protocol,
             Some("application") => ErrorType::Application,
             Some(other) => {
-                return Err(invalid("error-type", format!("unknown value '{other}'")));
+                return Err(invalid(
+                    "error-type",
+                    format!("valeur inconnue « {other} »"),
+                ));
             }
-            None => return Err(invalid("error-type", "field missing".to_string())),
+            None => return Err(invalid("error-type", "champ absent".to_string())),
         };
         let tag = match text("error-tag") {
             Some(t) => TagError::from_text(t)
-                .ok_or_else(|| invalid("error-tag", format!("unknown value '{t}'")))?,
-            None => return Err(invalid("error-tag", "field missing".to_string())),
+                .ok_or_else(|| invalid("error-tag", format!("valeur inconnue « {t} »")))?,
+            None => return Err(invalid("error-tag", "champ absent".to_string())),
         };
         let severity = match text("error-severity") {
             Some("error") => Severity::Error,
@@ -827,10 +830,10 @@ impl RpcError {
             Some(other) => {
                 return Err(invalid(
                     "error-severity",
-                    format!("unknown value '{other}'"),
+                    format!("valeur inconnue « {other} »"),
                 ));
             }
-            None => return Err(invalid("error-severity", "field missing".to_string())),
+            None => return Err(invalid("error-severity", "champ absent".to_string())),
         };
         let raw = |name: &str| child(name).and_then(|e| e.text.clone());
         Ok(RpcError {
@@ -876,7 +879,7 @@ impl SubtreeFilter {
         if let Some(other) = filter_type.filter(|t| *t != "subtree") {
             return Err(protocol_error(
                 TagError::OperationNotSupported,
-                &format!("unhandled filter type: {other}"),
+                &format!("type de filtre non géré : {other}"),
             ));
         }
         Ok(SubtreeFilter {
@@ -1055,7 +1058,7 @@ impl SimulatedStore {
                 return Err(protocol_error(
                     TagError::BadElement,
                     &format!(
-                        "the initial configuration must have <data> as its root, not <{}>",
+                        "la configuration initiale doit avoir pour racine <data>, pas <{}>",
                         config.name
                     ),
                 ));
@@ -1142,7 +1145,7 @@ impl SimulatedStore {
         if config.name != "config" {
             return Err(vec![protocol_error(
                 TagError::BadElement,
-                &format!("the root must be <config>, not <{}>", config.name),
+                &format!("la racine doit être <config>, pas <{}>", config.name),
             )]);
         }
         self.verify_write(ds, session).map_err(|e| vec![e])?;
@@ -1217,7 +1220,7 @@ impl SimulatedStore {
                 if origin == target {
                     return Err(protocol_error(
                         TagError::InvalidValue,
-                        "the source and target of <copy-config> are the same datastore",
+                        "la source et la cible de <copy-config> sont le même datastore",
                     ));
                 }
                 Arc::clone(data)
@@ -1226,7 +1229,7 @@ impl SimulatedStore {
                 if config.name != "config" {
                     return Err(protocol_error(
                         TagError::BadElement,
-                        &format!("the root must be <config>, not <{}>", config.name),
+                        &format!("la racine doit être <config>, pas <{}>", config.name),
                     ));
                 }
                 let mut data = data_empties();
@@ -1260,7 +1263,7 @@ impl SimulatedStore {
         if ds == Datastore::Running {
             return Err(protocol_error(
                 TagError::OperationNotSupported,
-                "the running datastore cannot be deleted",
+                "le datastore running ne peut pas être supprimé",
             ));
         }
         self.verify_write(ds, session)?;
@@ -1356,7 +1359,7 @@ impl SimulatedStore {
         if let Some(holder) = self.lock_holder(ds) {
             let mut error = protocol_error(
                 TagError::LockDenied,
-                &format!("lock already held by session {holder}"),
+                &format!("verrou déjà tenu par la session {holder}"),
             );
             error.info.push(
                 NodeXml::element(Some(NS_NETCONF_BASE), "session-id")
@@ -1367,7 +1370,7 @@ impl SimulatedStore {
         if ds == Datastore::Candidate && self.candidate_modified() {
             return Err(protocol_error(
                 TagError::OperationFailed,
-                "candidate contains unvalidated changes",
+                "candidate contient des changements non validés",
             ));
         }
         *self.lock_mutable(ds) = Some(session);
@@ -1395,7 +1398,7 @@ impl SimulatedStore {
         if self.lock_holder(ds) != Some(session) {
             return Err(protocol_error(
                 TagError::OperationFailed,
-                "the session does not hold the lock on this datastore",
+                "la session ne tient pas le verrou de ce datastore",
             ));
         }
         *self.lock_mutable(ds) = None;
@@ -1503,7 +1506,7 @@ impl SimulatedStore {
         match self.lock_holder(ds) {
             Some(holder) if holder != session => Err(protocol_error(
                 TagError::InUse,
-                &format!("datastore locked by session {holder}"),
+                &format!("datastore verrouillé par la session {holder}"),
             )),
             _ => Ok(()),
         }
@@ -1513,7 +1516,7 @@ impl SimulatedStore {
         if data.name != "data" {
             return Err(protocol_error(
                 TagError::BadElement,
-                "the config root must be <data>",
+                "la racine de configuration doit être <data>",
             ));
         }
         fn browse(
@@ -1534,7 +1537,7 @@ impl SimulatedStore {
                     {
                         return Err(protocol_error(
                             TagError::MissingElement,
-                            &format!("key '{key}' missing from entry <{}>", node.name),
+                            &format!("clé « {key} » absente de l'entrée <{}>", node.name),
                         ));
                     }
                 }
@@ -1586,7 +1589,7 @@ fn application_error(tag: TagError, message: &str, path: Option<String>) -> RpcE
 fn ds_absent() -> RpcError {
     protocol_error(
         TagError::OperationNotSupported,
-        "datastore not available on this device",
+        "datastore non disponible sur cet équipement",
     )
 }
 
@@ -1699,7 +1702,7 @@ impl Engine<'_> {
             other => {
                 let mut error = protocol_error(
                     TagError::BadAttribute,
-                    &format!("unknown operation attribute value: {other}"),
+                    &format!("valeur d'attribut operation inconnue : {other}"),
                 );
                 error.path = Some(self.running_path());
                 self.signal(error);
@@ -1722,7 +1725,7 @@ impl Engine<'_> {
                 let Some(leaf) = element.children.iter().find(|e| e.name == *key) else {
                     return Err(application_error(
                         TagError::MissingElement,
-                        &format!("key '{key}' missing from list entry"),
+                        &format!("clé « {key} » absente de l'entrée de liste"),
                         Some(self.running_path()),
                     ));
                 };
@@ -1780,7 +1783,7 @@ impl Engine<'_> {
         match (operation, position) {
             (EffectiveOp::Create, Some(_)) => self.signal(application_error(
                 TagError::DataExists,
-                "the data already exists",
+                "la donnée existe déjà",
                 Some(self.running_path()),
             )),
             (EffectiveOp::Create | EffectiveOp::Merge | EffectiveOp::Replace, None) => {
@@ -1807,7 +1810,7 @@ impl Engine<'_> {
             (EffectiveOp::Delete, None) | (EffectiveOp::NoneEntry, None) => {
                 self.signal(application_error(
                     TagError::DataMissing,
-                    "the data does not exist",
+                    "la donnée n'existe pas",
                     Some(self.running_path()),
                 ))
             }
@@ -2019,7 +2022,7 @@ fn decode_entities(raw: &str) -> Result<String, String> {
         output.push_str(&remains[..i]);
         let after = &remains[i + 1..];
         let Some(j) = after.find(';') else {
-            return Err("unterminated entity reference".to_string());
+            return Err("référence d'entité non terminée".to_string());
         };
         let name = &after[..j];
         let character = match name {
@@ -2037,7 +2040,7 @@ fn decode_entities(raw: &str) -> Result<String, String> {
                 });
                 number_value
                     .and_then(char::from_u32)
-                    .ok_or_else(|| format!("unknown entity: &{name};"))?
+                    .ok_or_else(|| format!("entité inconnue : &{name};"))?
             }
         };
         output.push(character);
@@ -2127,10 +2130,10 @@ impl<'a> Parser<'a> {
             self.skip_blanks();
             if self.starts_with("<?") {
                 self.pos += 2;
-                self.skip_until("?>", "processing instruction not terminated")?;
+                self.skip_until("?>", "instruction de traitement non terminée")?;
             } else if self.starts_with("<!--") {
                 self.pos += 4;
-                self.skip_until("-->", "comment not terminated")?;
+                self.skip_until("-->", "commentaire non terminé")?;
             } else if self.starts_with("<!DOCTYPE") {
                 return Err(XmlError::ForbiddenDtd);
             } else {
@@ -2145,7 +2148,7 @@ impl<'a> Parser<'a> {
             None => return Err(XmlError::Empty),
             Some(b'<') if self.item_start() => {}
             Some(_) => {
-                return Err(self.error(self.pos, "unexpected content outside the root element"));
+                return Err(self.error(self.pos, "contenu inattendu hors de l'élément racine"));
             }
         }
         let root = self.content()?;
@@ -2153,14 +2156,14 @@ impl<'a> Parser<'a> {
         match self.current() {
             None => Ok(root),
             Some(b'<') if self.item_start() => Err(XmlError::MultipleRoots),
-            Some(_) => Err(self.error(self.pos, "unexpected content after the root element")),
+            Some(_) => Err(self.error(self.pos, "contenu inattendu après l'élément racine")),
         }
     }
 
     fn read_name(&mut self) -> Result<String, XmlError> {
         let start = self.pos;
         if !self.current().is_some_and(is_name_start) {
-            return Err(self.error(start, "expected XML name"));
+            return Err(self.error(start, "nom XML attendu"));
         }
         while self.current().is_some_and(|b| {
             !is_blank(b) && !matches!(b, b'=' | b'>' | b'/' | b'<' | b'"' | b'\'' | b'&')
@@ -2207,7 +2210,7 @@ impl<'a> Parser<'a> {
         let auto_closed = loop {
             self.skip_blanks();
             match self.current() {
-                None => return Err(self.error(start, "unterminated tag")),
+                None => return Err(self.error(start, "balise non terminée")),
                 Some(b'>') => {
                     self.pos += 1;
                     break false;
@@ -2217,37 +2220,37 @@ impl<'a> Parser<'a> {
                         self.pos += 2;
                         break true;
                     }
-                    return Err(self.error(self.pos, "'/' unexpected in a tag"));
+                    return Err(self.error(self.pos, "« / » inattendu dans une balise"));
                 }
                 Some(_) => {
                     let name = self.read_name()?;
                     self.skip_blanks();
                     if self.current() != Some(b'=') {
-                        return Err(self.error(self.pos, "'=' expected after the attribute name"));
+                        return Err(self.error(self.pos, "« = » attendu après le nom d'attribut"));
                     }
                     self.pos += 1;
                     self.skip_blanks();
                     let quote = match self.current() {
                         Some(q @ (b'"' | b'\'')) => q,
                         _ => {
-                            return Err(self.error(self.pos, "attribute value without quotes"));
+                            return Err(self.error(self.pos, "valeur d'attribut sans guillemets"));
                         }
                     };
                     self.pos += 1;
                     let value_start = self.pos;
                     let remains = self.text.get(self.pos..).unwrap_or("");
                     let Some(end) = remains.find(char::from(quote)) else {
-                        return Err(self.error(start, "unterminated attribute value"));
+                        return Err(self.error(start, "valeur d'attribut non terminée"));
                     };
                     let raw = remains.get(..end).unwrap_or("");
                     if raw.contains('<') {
-                        return Err(self.error(value_start, "'<' not allowed in a value"));
+                        return Err(self.error(value_start, "« < » interdit dans une valeur"));
                     }
                     self.pos += end + 1;
                     let value = decode_entities(raw)
                         .map_err(|message| self.error(value_start, &message))?;
                     if raw_list.iter().any(|(n, _)| *n == name) {
-                        return Err(self.error(start, "duplicate attribute"));
+                        return Err(self.error(start, "attribut en double"));
                     }
                     raw_list.push((name, value));
                 }
@@ -2309,22 +2312,22 @@ impl<'a> Parser<'a> {
         loop {
             let start = self.pos;
             if self.current().is_none() {
-                return Err(self.error(start, "unexpected end of document"));
+                return Err(self.error(start, "fin de document inattendue"));
             }
             if self.starts_with("</") {
                 self.pos += 2;
                 let remains = self.text.get(self.pos..).unwrap_or("");
                 let Some(end) = remains.find('>') else {
-                    return Err(self.error(start, "unterminated closing tag"));
+                    return Err(self.error(start, "balise fermante non terminée"));
                 };
                 let name = remains.get(..end).unwrap_or("").trim();
                 let correct = stack.last().is_some_and(|c| c.qualified_name == name);
                 if !correct {
-                    return Err(self.error(start, "unexpected closing tag"));
+                    return Err(self.error(start, "balise fermante inattendue"));
                 }
                 self.pos += end + 1;
                 let Some(frame) = stack.pop() else {
-                    return Err(self.error(start, "unexpected closing tag"));
+                    return Err(self.error(start, "balise fermante inattendue"));
                 };
                 self.scopes
                     .truncate(self.scopes.len().saturating_sub(frame.declarations));
@@ -2336,12 +2339,12 @@ impl<'a> Parser<'a> {
                 }
             } else if self.starts_with("<!--") {
                 self.pos += 4;
-                self.skip_until("-->", "comment not terminated")?;
+                self.skip_until("-->", "commentaire non terminé")?;
             } else if self.starts_with("<![CDATA[") {
                 self.pos += 9;
                 let remains = self.text.get(self.pos..).unwrap_or("");
                 let Some(end) = remains.find("]]>") else {
-                    return Err(self.error(start, "unterminated CDATA section"));
+                    return Err(self.error(start, "section CDATA non terminée"));
                 };
                 let raw = remains.get(..end).unwrap_or("");
                 self.pos += end + 3;
@@ -2352,12 +2355,12 @@ impl<'a> Parser<'a> {
                 }
             } else if self.starts_with("<?") {
                 self.pos += 2;
-                self.skip_until("?>", "processing instruction not terminated")?;
+                self.skip_until("?>", "instruction de traitement non terminée")?;
             } else if self.starts_with("<!") {
-                return Err(self.error(start, "unexpected declaration in an element"));
+                return Err(self.error(start, "déclaration inattendue dans un élément"));
             } else if self.current() == Some(b'<') {
                 if !self.item_start() {
-                    return Err(self.error(start, "'<' unexpected"));
+                    return Err(self.error(start, "« < » inattendu"));
                 }
                 match self.open()? {
                     Opening::Empty(node) => {
@@ -2367,7 +2370,7 @@ impl<'a> Parser<'a> {
                     }
                     Opening::Frame(frame) => {
                         if stack.len() >= MAX_DEPTH {
-                            return Err(self.error(start, "elements nested too deeply"));
+                            return Err(self.error(start, "éléments trop imbriqués"));
                         }
                         stack.push(frame);
                     }
@@ -2607,27 +2610,27 @@ impl SimulatedStore {
                 (Some(_), _) => {
                     return Err(protocol_error(
                         TagError::InvalidValue,
-                        "persist-id missing or incorrect to extend the confirmation",
+                        "persist-id absent ou incorrect pour prolonger la confirmation",
                     ));
                 }
                 (None, None) if waiting.session == session => {}
                 (None, None) => {
                     return Err(protocol_error(
                         TagError::OperationFailed,
-                        "a confirmation without persist must stay on the original session",
+                        "une confirmation sans persist doit rester sur la session d'origine",
                     ));
                 }
                 (None, Some(_)) => {
                     return Err(protocol_error(
                         TagError::InvalidValue,
-                        "persist-id given without a pending persist",
+                        "persist-id fourni sans persist en attente",
                     ));
                 }
             }
         } else if persist_id.is_some() {
             return Err(protocol_error(
                 TagError::InvalidValue,
-                "persist-id given without a pending confirmation",
+                "persist-id fourni sans confirmation en attente",
             ));
         }
         let prior = self
@@ -2682,7 +2685,7 @@ impl SimulatedStore {
             if persist_id.is_some() {
                 return Err(protocol_error(
                     TagError::InvalidValue,
-                    "persist-id given without a pending confirmation",
+                    "persist-id fourni sans confirmation en attente",
                 ));
             }
             self.validate_candidate_datastore(session)
@@ -2708,7 +2711,10 @@ impl SimulatedStore {
         persist_id: Option<&str>,
     ) -> Result<(), RpcError> {
         let waiting = self.confirmation.clone().ok_or_else(|| {
-            protocol_error(TagError::InvalidValue, "no confirmed commit is pending")
+            protocol_error(
+                TagError::InvalidValue,
+                "aucun commit confirmé n'est en attente",
+            )
         })?;
         self.verify_identity_confirmation(&waiting, session, persist_id)?;
         self.restore_confirmation();
@@ -2800,16 +2806,16 @@ impl SimulatedStore {
             (Some(expected), Some(received)) if expected == received => Ok(()),
             (Some(_), _) => Err(protocol_error(
                 TagError::InvalidValue,
-                "persist-id missing or incorrect",
+                "persist-id absent ou incorrect",
             )),
             (None, None) if waiting.session == session => Ok(()),
             (None, None) => Err(protocol_error(
                 TagError::OperationFailed,
-                "the confirmation must come from the original session",
+                "la confirmation doit venir de la session d'origine",
             )),
             (None, Some(_)) => Err(protocol_error(
                 TagError::InvalidValue,
-                "persist-id given without persist",
+                "persist-id fourni sans persist",
             )),
         }
     }
@@ -2943,7 +2949,7 @@ mod tests {
             })
         ));
         let message = NodeXml::parse("<a></b>").unwrap_err().to_string();
-        assert!(message.contains("line 1"), "{message}");
+        assert!(message.contains("ligne 1"), "{message}");
     }
 
     // exigence: BRIEF-BANC-2
@@ -3112,12 +3118,12 @@ mod tests {
     #[test]
     fn rpc_error_display_and_xml() {
         let e = protocol_error(TagError::InUse, "occupé");
-        assert_eq!(e.to_string(), "rpc-error in-use (type protocol): busy");
+        assert_eq!(e.to_string(), "rpc-error in-use (type protocol) : occupé");
         let without_message = RpcError {
             message: None,
             ..e.clone()
         };
-        assert!(without_message.to_string().ends_with("without message"));
+        assert!(without_message.to_string().ends_with("sans message"));
         let names: Vec<String> = e.to_xml().children.iter().map(|n| n.name.clone()).collect();
         assert_eq!(
             names,

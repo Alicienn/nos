@@ -96,14 +96,14 @@ impl Fleet {
         } = config;
         if count == 0 {
             return Err(SimulatorError::Configuration {
-                reason: "a fleet must contain at least one device".to_string(),
+                reason: "une flotte doit contenir au moins un équipement".to_string(),
             });
         }
         if port_base != 0 {
             let last = u64::from(port_base).saturating_add(count as u64 - 1);
             if last > u64::from(u16::MAX) {
                 return Err(SimulatorError::Configuration {
-                    reason: format!("ports {port_base} to {last}: beyond port {}", u16::MAX),
+                    reason: format!("ports {port_base} à {last} : au-delà du port {}", u16::MAX),
                 });
             }
         }
@@ -152,7 +152,7 @@ impl Fleet {
                         first_error = Some((
                             0,
                             SimulatorError::Internal {
-                                reason: format!("startup task interrupted: {e}"),
+                                reason: format!("tâche de démarrage interrompue : {e}"),
                             },
                         ));
                     }
@@ -323,7 +323,7 @@ mod tests {
     #[tokio::test]
     async fn index_and_lookup_names() {
         let Ok(f) = Fleet::start(fleet(3, 0)).await else {
-            panic!("the fleet must start");
+            panic!("la flotte doit démarrer");
         };
         let names: Vec<String> = f.devices().into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, vec!["t-00001", "t-00002", "t-00003"]);

@@ -259,8 +259,8 @@ impl LockManager {
         timeout: Option<Duration>,
     ) -> Result<LockGuard, TxnError> {
         if keys.is_empty() {
-            tracing::debug!(transaction_id = %owner, devices = "", "lock request");
-            tracing::debug!(transaction_id = %owner, duree_attente_us = 0u128, devices = "", "locks acquired");
+            tracing::debug!(transaction_id = %owner, devices = "", "demande de verrous");
+            tracing::debug!(transaction_id = %owner, duree_attente_us = 0u128, devices = "", "verrous obtenus");
             return Ok(LockGuard {
                 keys: BTreeSet::new(),
                 owner,
@@ -308,11 +308,11 @@ impl LockManager {
             held
         };
         if let Some(device) = already_held {
-            tracing::debug!(transaction_id = %owner, devices = %names, %device, "re-entrance refused");
+            tracing::debug!(transaction_id = %owner, devices = %names, %device, "ré-entrance refusée");
             registration.active = false;
             return Err(TxnError::LockAlreadyHeld { device, owner });
         }
-        tracing::debug!(transaction_id = %owner, devices = %names, "lock request");
+        tracing::debug!(transaction_id = %owner, devices = %names, "demande de verrous");
         let wakeups = {
             let mut state = acquire_lock(&self.internal);
             schedule(&mut state)
@@ -333,7 +333,7 @@ impl LockManager {
             if obtained {
                 registration.active = false;
                 let duration = start.elapsed();
-                tracing::debug!(transaction_id = %owner, devices = %names, duree_attente_us = duration.as_micros(), "locks acquired");
+                tracing::debug!(transaction_id = %owner, devices = %names, duree_attente_us = duration.as_micros(), "verrous obtenus");
                 return Ok(LockGuard {
                     keys: keys.clone(),
                     owner,
@@ -341,7 +341,7 @@ impl LockManager {
                 });
             }
             if !event_wait {
-                tracing::debug!(transaction_id = %owner, devices = %names, "waiting for locks");
+                tracing::debug!(transaction_id = %owner, devices = %names, "attente de verrous");
                 event_wait = true;
             }
             let outcome = match deadline {
@@ -400,7 +400,7 @@ impl LockManager {
                 registration.active = false;
                 remove_request(&self.internal, id);
                 let timeout = timeout.unwrap_or_default();
-                tracing::debug!(transaction_id = %owner, device = %device, duree_attente_us = start.elapsed().as_micros(), "lock timeout exceeded");
+                tracing::debug!(transaction_id = %owner, device = %device, duree_attente_us = start.elapsed().as_micros(), "délai de verrou dépassé");
                 return Err(TxnError::LockNotObtained {
                     device,
                     holder,
@@ -508,7 +508,7 @@ impl Drop for LockGuard {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(",");
-            tracing::debug!(transaction_id = %self.owner, devices = %names, "locks released");
+            tracing::debug!(transaction_id = %self.owner, devices = %names, "verrous libérés");
         }
         wake(released_items.1);
     }
@@ -585,7 +585,9 @@ mod tests {
         }
         let duration = start.elapsed();
         let mean = duration / 1000;
-        eprintln!("lock measure without waiting: 1000 acquisitions in {duration:?}, mean {mean:?}");
+        eprintln!(
+            "mesure verrous sans attente : 1000 acquisitions en {duration:?}, moyenne {mean:?}"
+        );
         assert!(mean < Duration::from_millis(50));
     }
 }

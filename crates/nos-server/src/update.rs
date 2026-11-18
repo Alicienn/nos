@@ -177,14 +177,14 @@ impl UpdateOrchestration {
                 fix_failure(
                     &self.state,
                     step.node_id,
-                    "the node was not synchronized before the restart",
+                    "le nœud n'était pas synchronisé avant le redémarrage",
                 );
                 return Err(ClusterError::NodeNotReturned { id: step.node_id });
             }
             match tokio::time::timeout(NODE_TIMEOUT, self.restart.refresh(step.node_id)).await {
                 Ok(Ok(())) => {}
                 _ => {
-                    fix_failure(&self.state, step.node_id, "node restart failure");
+                    fix_failure(&self.state, step.node_id, "échec du redémarrage du nœud");
                     let _ = tokio::time::timeout(NODE_TIMEOUT, self.restart.restore(step.node_id))
                         .await;
                     restore_started(&self.restart, &self.state).await;
@@ -198,7 +198,7 @@ impl UpdateOrchestration {
                 fix_failure(
                     &self.state,
                     step.node_id,
-                    "the restarted node has not come back synchronized",
+                    "le nœud redémarré n'est pas revenu synchronisé",
                 );
                 restore_started(&self.restart, &self.state).await;
                 return Err(ClusterError::NodeNotReturned { id: step.node_id });
@@ -208,7 +208,7 @@ impl UpdateOrchestration {
             fix_failure(
                 &self.state,
                 self.plan.steps.last().map_or(0, |step| step.node_id),
-                "protocol activation failure",
+                "échec de l'activation du protocole",
             );
             return Err(error);
         }
@@ -224,7 +224,7 @@ impl UpdateOrchestration {
             .map(|e| e.state.clone())
             .unwrap_or(UpdateState::Failure {
                 node: 0,
-                reason: "state unavailable".to_owned(),
+                reason: "état indisponible".to_owned(),
             })
     }
     /// Cancels before activation and restores the node already modified.
@@ -242,7 +242,7 @@ impl UpdateOrchestration {
                 .await
                 .map_or(true, |r| r.is_err())
             {
-                fix_failure(&self.state, id, "node restore failure");
+                fix_failure(&self.state, id, "échec de restauration du nœud");
                 return Err(ClusterError::NodeNotReturned { id });
             }
         }
@@ -312,10 +312,10 @@ mod tests {
             Box::pin(async move {
                 self.calls
                     .lock()
-                    .map_err(|_| "journal locked".to_owned())?
+                    .map_err(|_| "journal verrouillé".to_owned())?
                     .push((node_id, true));
                 if self.update_failure == Some(node_id) {
-                    Err("simulated failure".to_owned())
+                    Err("échec simulé".to_owned())
                 } else {
                     Ok(())
                 }
@@ -329,10 +329,10 @@ mod tests {
             Box::pin(async move {
                 self.calls
                     .lock()
-                    .map_err(|_| "journal locked".to_owned())?
+                    .map_err(|_| "journal verrouillé".to_owned())?
                     .push((node_id, false));
                 if self.restoration_failure == Some(node_id) {
-                    Err("simulated failure".to_owned())
+                    Err("échec simulé".to_owned())
                 } else {
                     Ok(())
                 }
@@ -612,7 +612,7 @@ mod tests {
         orchestration.launch().await?;
 
         let duration = start.elapsed();
-        eprintln!("measure WP815, update of five nodes: {duration:?}");
+        eprintln!("mesure WP815, mise à jour de cinq nœuds: {duration:?}");
         assert_eq!(orchestration.state(), UpdateState::ActiveProtocol);
         Ok(())
     }

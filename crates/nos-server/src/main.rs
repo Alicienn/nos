@@ -70,11 +70,11 @@ struct ClusterServerAlarms;
 
 impl nos_server::cluster::ClusterAlarmSignal for ClusterServerAlarms {
     fn raise(&self, alarm_type: &'static str, node: Option<u64>, _text: &str) {
-        tracing::warn!(alarm = alarm_type, node, "cluster alarm active");
+        tracing::warn!(alarm = alarm_type, node, "alarme de grappe active");
     }
 
     fn erase(&self, alarm_type: &'static str, node: Option<u64>) {
-        tracing::info!(alarm = alarm_type, node, "cluster alarm cleared");
+        tracing::info!(alarm = alarm_type, node, "alarme de grappe effacée");
     }
 }
 
@@ -82,7 +82,7 @@ impl nos_server::cluster::ClusterAlarmSignal for ClusterServerAlarms {
 async fn main() -> ExitCode {
     let outcome = launch().await;
     if let Err(error) = observability::otlp_flush_before_output() {
-        tracing::warn!(error = %error, "cannot flush OTLP before shutdown");
+        tracing::warn!(error = %error, "vidage OTLP avant arrêt impossible");
     }
     ExitCode::from(exit_code(outcome))
 }
@@ -91,7 +91,7 @@ fn exit_code(outcome: anyhow::Result<u8>) -> u8 {
     match outcome {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("error: {error:#}");
+            eprintln!("erreur : {error:#}");
             2
         }
     }
@@ -114,10 +114,10 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
     }
     if arguments.first().is_some_and(|a| a == "--verify-config") {
         let Some(path) = arguments.get(1) else {
-            anyhow::bail!("--verify-config expects a YAML file");
+            anyhow::bail!("--verify-config attend un fichier YAML");
         };
         if arguments.len() != 2 {
-            anyhow::bail!("--verify-config accepts a single YAML file");
+            anyhow::bail!("--verify-config accepte un seul fichier YAML");
         }
         verify_configuration_j4(std::path::Path::new(path))?;
         let milestone = if std::path::Path::new(path)
@@ -145,7 +145,7 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
                 "J4"
             }
         };
-        println!("valid configuration {milestone}: {path}");
+        println!("configuration {milestone} valide : {path}");
         return Ok(0);
     }
     if arguments.iter().any(|a| a == "serve") {
@@ -162,8 +162,8 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
     let server = Server::open(&server_configuration)?;
     if j6
         && let (Ok(packages), Ok(state)) = (
-            std::env::var("NOS_J6_PACKAGES"),
-            std::env::var("NOS_J6_STATE"),
+            std::env::var("NOS_J6_PAQUETS"),
+            std::env::var("NOS_J6_ETAT"),
         )
     {
         let loader = std::sync::Arc::new(nos_compat::loader::Loader::new(
@@ -173,13 +173,13 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
             },
         ));
         let mut paths = vec![std::path::PathBuf::from(packages)];
-        if let Ok(racine_test) = std::env::var("NOS_J6_PACKAGES_TEST") {
+        if let Ok(racine_test) = std::env::var("NOS_J6_PAQUETS_TEST") {
             paths.push(std::path::PathBuf::from(racine_test).join("base"));
         }
         loader
             .do_load(&paths)
             .await
-            .map_err(|e| anyhow::anyhow!("loading packages: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("chargement des paquets : {e}"))?;
         server.attach_loader_j6(loader);
     }
     let _metrics_server = if let Some(address) = configuration.metrics {
@@ -202,7 +202,7 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
         } => code,
         signal = wait_termination() => {
             signal?;
-            eprintln!("stop requested; if the effect of the transaction is uncertain, run `transaction resume`");
+            eprintln!("arrêt demandé ; si l'effet de la transaction est incertain, lancer `transaction resume`");
             130
         }
     };
@@ -214,7 +214,7 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
             match server.active_service_instances() {
                 Ok(instances) => instances,
                 Err(error) => {
-                    tracing::warn!(error = %error, "failed to compute service instance metrics");
+                    tracing::warn!(error = %error, "impossible de calculer les métriques des instances de service");
                     Default::default()
                 }
             }
@@ -222,7 +222,7 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
             Default::default()
         };
         if let Err(error) = observability::write_service_metrics(path, &instances) {
-            tracing::warn!(error = %error, "failed to write metrics file");
+            tracing::warn!(error = %error, "impossible d'écrire le fichier de métriques");
         }
     }
     Ok(code)
@@ -248,7 +248,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         .any(|argument| argument == "--help" || argument == "-h")
     {
         println!(
-            "nos-server serve --config <file.yaml> [--data <folder>] [--schema-cache <folder>] [--profiles <folder>] [--with-package-reload|--with-package-reload-force|--with-reload-packages]\nStarts RESTCONF, JSON-RPC, NETCONF and CLI. Reload options are informational only: paths are re-read at each startup."
+            "nos-server serve --config <file.yaml> [--data <folder>] [--schema-cache <folder>] [--profiles <folder>] [--with-package-reload|--with-package-reload-force|--with-reload-packages]\nDémarre RESTCONF, JSON-RPC, NETCONF et CLI. Les options de rechargement sont informatives : les chemins sont relus à chaque démarrage."
         );
         return Ok(());
     }
@@ -265,7 +265,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             "--with-package-reload" | "--with-package-reload-force" | "--with-reload-packages" => {
                 tracing::info!(
                     option = arguments[index],
-                    "package reload option accepted; paths are re-read at startup"
+                    "option de rechargement des paquets acceptée ; les chemins sont relus au démarrage"
                 );
                 index += 1;
             }
@@ -273,9 +273,9 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 let option = arguments[index].as_str();
                 let value = arguments
                     .get(index + 1)
-                    .ok_or_else(|| anyhow::anyhow!("{option} expects a value"))?;
+                    .ok_or_else(|| anyhow::anyhow!("{option} attend une valeur"))?;
                 if value.starts_with("--") {
-                    anyhow::bail!("{option} expects a value");
+                    anyhow::bail!("{option} attend une valeur");
                 }
                 let target = match option {
                     "--config" => &mut path,
@@ -284,22 +284,22 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                     _ => &mut profiles,
                 };
                 if target.replace(std::path::PathBuf::from(value)).is_some() {
-                    anyhow::bail!("{option} is given twice");
+                    anyhow::bail!("{option} est donné deux fois");
                 }
                 index += 2;
             }
-            option => anyhow::bail!("unknown option for serve: {option}"),
+            option => anyhow::bail!("option inconnue pour servir : {option}"),
         }
     }
-    let path = path.ok_or_else(|| anyhow::anyhow!("serve requires --config <file.yaml>"))?;
+    let path = path.ok_or_else(|| anyhow::anyhow!("servir exige --config <fichier.yaml>"))?;
     match std::env::var("NCS_RELOAD_PACKAGES").as_deref() {
         Ok("true" | "force" | "false") => tracing::info!(
-            "NCS_RELOAD_PACKAGES accepted; package paths are re-read at each startup"
+            "NCS_RELOAD_PACKAGES accepté ; les chemins de paquets sont relus à chaque démarrage"
         ),
-        Ok(_) => tracing::warn!("NCS_RELOAD_PACKAGES contains an unknown value; ignored"),
+        Ok(_) => tracing::warn!("NCS_RELOAD_PACKAGES contient une valeur inconnue ; ignorée"),
         Err(std::env::VarError::NotPresent) => {}
         Err(std::env::VarError::NotUnicode(_)) => {
-            tracing::warn!("NCS_RELOAD_PACKAGES is not a UTF-8 value; ignored")
+            tracing::warn!("NCS_RELOAD_PACKAGES n'est pas une valeur UTF-8 ; ignorée")
         }
     }
     verify_configuration_j4(&path)?;
@@ -317,22 +317,22 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let restconf = j4
         .restconf
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("portes.restconf missing"))?;
+        .ok_or_else(|| anyhow::anyhow!("portes.restconf absente"))?;
     let netconf = j4
         .netconf
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("portes.netconf missing"))?;
+        .ok_or_else(|| anyhow::anyhow!("portes.netconf absente"))?;
     let cli = j4
         .cli
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("portes.cli missing"))?;
+        .ok_or_else(|| anyhow::anyhow!("portes.cli absente"))?;
     let metrics = match j4.metrics_j4.as_ref() {
         Some(m) if m.address.ip().is_loopback() => {
             Some(observability::serve_metrics(m.address).await?)
         }
-        Some(_) => {
-            anyhow::bail!("the remote metrics exporter with TLS is not available in this binary")
-        }
+        Some(_) => anyhow::bail!(
+            "l'exporteur métriques distant avec TLS n'est pas disponible dans ce binaire"
+        ),
         None => None,
     };
     // The J7 sections are validated before anything is opened: a wrong value stops the start.
@@ -437,11 +437,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     if let Some(node) = &cluster_node {
         let status = node.status();
         let role = match status.role {
-            nos_store::replication::Role::Leader => "leader",
-            nos_store::replication::Role::Follower => "follower",
-            nos_store::replication::Role::Candidate => "candidate",
-            nos_store::replication::Role::Learner => "learner",
-            nos_store::replication::Role::Deactivated => "deactivated",
+            nos_store::replication::Role::Leader => "meneur",
+            nos_store::replication::Role::Follower => "suiveur",
+            nos_store::replication::Role::Candidate => "candidat",
+            nos_store::replication::Role::Learner => "apprenant",
+            nos_store::replication::Role::Deactivated => "desactive",
         };
         observability::observe_cluster_role(&status.node_id.to_string(), role);
         for member in &status.members {
@@ -454,7 +454,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         loop {
             interval.tick().await;
             if base_persistence.persist_alarms_j7().is_err() {
-                tracing::warn!("J7 alarm persistence failure; retry scheduled");
+                tracing::warn!("échec de persistance des alarmes J7; nouvelle tentative planifiée");
             }
         }
     });
@@ -496,7 +496,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     let served = nos_server::server_schema::build(source_ncs.as_ref(), &base.package_yang_files())?;
     for (package, reason) in &served.refused {
-        tracing::warn!(package = %package, error = %reason, "package YANG models missing from the served schema");
+        tracing::warn!(package = %package, error = %reason, "modèles YANG du paquet absents du schéma servi");
     }
     let schema = served.schema;
     let package_modules = served.package_modules;
@@ -508,7 +508,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     .with_package_modules(package_modules);
     if let Some(valeur_nacm) = j4.j7.nacm.as_ref() {
         let nacm = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)
-            .map_err(|error| anyhow::anyhow!("invalid NACM configuration: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("configuration NACM invalide : {error}"))?;
         core = core.avec_nacm_equipements(nacm);
     }
     let core = Arc::new(core);
@@ -543,7 +543,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         tls: {
             let mut t = ConfigTls::new_value(restconf.certificate.clone(), restconf.key.clone());
             t.client_authorities = restconf.client_authority.clone();
-            t.require_client_certificate = restconf.client_certificate == "require";
+            t.require_client_certificate = restconf.client_certificate == "exiger";
             t.name_rules = restconf.certificate_rules.clone();
             t.cache_duration = std::time::Duration::from_secs(j4.cache_duration_s);
             t
@@ -553,7 +553,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     };
     let listeners = nos_north::restconf::start_listeners(&listeners_configuration, context).await?;
     observability::observe_startup(startup_start.elapsed());
-    tracing::info!(https = %listeners.https_address(), netconf = %listeners.netconf_address(), cli = %listeners.cli_address(), "J4 gates ready");
+    tracing::info!(https = %listeners.https_address(), netconf = %listeners.netconf_address(), cli = %listeners.cli_address(), "portes J4 prêtes");
     #[cfg(unix)]
     loop {
         tokio::select! {
@@ -570,11 +570,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 if j4.compat.is_some() {
                     use nos_north::commands::PackagesEngine;
                     match base.reload_packages(false).await {
-                        Ok(report) => tracing::info!(added_items = report.added_items, removed_entries = report.removed_entries, modifies = report.modifies, "package reload requested by SIGHUP"),
-                        Err(error) => tracing::warn!(error = %error, "package reload refused"),
+                        Ok(report) => tracing::info!(added_items = report.added_items, removed_entries = report.removed_entries, modifies = report.modifies, "rechargement des paquets demandé par SIGHUP"),
+                        Err(error) => tracing::warn!(error = %error, "rechargement des paquets refusé"),
                     }
                 } else {
-                    tracing::info!("SIGHUP received; no J6 package loader is configured");
+                    tracing::info!("SIGHUP reçu ; aucun chargeur de paquets J6 n'est configuré");
                 }
             }
         }
@@ -600,7 +600,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     task_alarm_persistence.abort();
     let _ = task_alarm_persistence.await;
     if base.persist_alarms_j7().is_err() {
-        tracing::warn!("cannot flush final J7 alarms");
+        tracing::warn!("vidage final des alarmes J7 impossible");
     }
     if let Some(bridge) = python_bridge {
         bridge.stop().await;
@@ -612,7 +612,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     if let Some(node) = cluster_node {
         Arc::try_unwrap(node)
-            .map_err(|_| anyhow::anyhow!("the Raft node is still referenced at shutdown"))?
+            .map_err(|_| anyhow::anyhow!("le nœud Raft est encore référencé à l'arrêt"))?
             .stop()
             .await?;
     }
@@ -635,7 +635,7 @@ fn schema_sources_collect(
             Err(_) if depth > 0 => return Ok(()),
             Err(error) => {
                 return Err(error)
-                    .with_context(|| format!("reading the YANG directory {}", folder.display()));
+                    .with_context(|| format!("lecture du dossier YANG {}", folder.display()));
             }
         };
         let mut paths: Vec<std::path::PathBuf> =
@@ -659,12 +659,12 @@ fn schema_sources_collect(
                 None => (stem.to_owned(), None),
             };
             let metadata = std::fs::metadata(&path)
-                .with_context(|| format!("reading the YANG file {}", path.display()))?;
+                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
             if metadata.len() > 16 * 1024 * 1024 {
-                anyhow::bail!("the YANG file {} exceeds 16 MiB", path.display());
+                anyhow::bail!("le fichier YANG {} dépasse 16 Mio", path.display());
             }
             let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("reading the YANG file {}", path.display()))?;
+                .with_context(|| format!("lecture du fichier YANG {}", path.display()))?;
             sources.entry(key).or_insert(text);
         }
         Ok(())
@@ -677,12 +677,12 @@ fn read_pem_j8(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
     const LIMIT: u64 = 1_048_576;
     let file = std::fs::File::open(path)?;
     if file.metadata()?.len() > LIMIT {
-        anyhow::bail!("cluster TLS file larger than 1 MiB");
+        anyhow::bail!("fichier TLS de grappe supérieur à 1 Mio");
     }
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT {
-        anyhow::bail!("cluster TLS file larger than 1 MiB");
+        anyhow::bail!("fichier TLS de grappe supérieur à 1 Mio");
     }
     Ok(bytes)
 }
@@ -723,14 +723,14 @@ async fn start_compat_j6(
     loader
         .do_load(&compat.package_paths)
         .await
-        .map_err(|e| anyhow::anyhow!("loading J6 packages: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("chargement des paquets J6 : {e}"))?;
     let site = std::process::Command::new(&compat.command)
         .args([
             "-c",
             "import site, sys; print(sys.executable); print(site.getusersitepackages())",
         ])
         .output()
-        .with_context(|| format!("searching Python dependencies with {}", compat.command))?;
+        .with_context(|| format!("recherche des dépendances Python avec {}", compat.command))?;
     let mut configuration = ConfigBridge {
         state_directory: compat.state_directory.clone(),
         emulated_ncs_version: compat.emulated_ncs_version.clone(),
@@ -795,20 +795,20 @@ async fn start_compat_j6(
     }
     std::fs::create_dir_all(&compat.state_directory).with_context(|| {
         format!(
-            "creation of J6 state directory {}",
+            "création du répertoire d'état J6 {}",
             compat.state_directory.display()
         )
     })?;
     let bridge = std::sync::Arc::new(
         PythonBridge::start(configuration)
             .await
-            .map_err(|e| anyhow::anyhow!("J6 Python bridge start: {e}"))?,
+            .map_err(|e| anyhow::anyhow!("démarrage du pont Python J6 : {e}"))?,
     );
     for definition in loader.definitions_vm() {
         bridge
             .launch_vm(definition)
             .await
-            .map_err(|e| anyhow::anyhow!("failed to start a Python VM: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("démarrage d'une VM Python : {e}"))?;
     }
     for point in bridge.points_recorded() {
         let callback = bridge.callback_for(&point.point);
@@ -818,7 +818,7 @@ async fn start_compat_j6(
         observability::observe_package_state(&state.name, state.status.text());
     }
     server.attach_j6(loader, std::sync::Arc::clone(&bridge));
-    tracing::info!("J6 packages loaded and Python VMs started");
+    tracing::info!("paquets J6 chargés et VM Python démarrées");
     Ok(bridge)
 }
 
@@ -829,20 +829,21 @@ fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
         .as_ref()
         .is_some_and(|m| !m.address.ip().is_loopback())
     {
-        anyhow::bail!("the remote metrics exporter with TLS is not available in this binary");
+        anyhow::bail!(
+            "l'exporteur métriques distant avec TLS n'est pas disponible dans ce binaire"
+        );
     }
-    let restconf = configuration
-        .restconf
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("portes.restconf is required to validate the J4 server"))?;
+    let restconf = configuration.restconf.as_ref().ok_or_else(|| {
+        anyhow::anyhow!("portes.restconf est obligatoire pour valider le serveur J4")
+    })?;
     let mut tls = ConfigTls::new_value(restconf.certificate.clone(), restconf.key.clone());
     tls.client_authorities = restconf.client_authority.clone();
-    tls.require_client_certificate = restconf.client_certificate == "require";
+    tls.require_client_certificate = restconf.client_certificate == "exiger";
     tls.name_rules = restconf.certificate_rules.clone();
     tls.cache_duration = std::time::Duration::from_secs(configuration.cache_duration_s);
-    if restconf.client_certificate != "none" && tls.client_authorities.is_none() {
+    if restconf.client_certificate != "non" && tls.client_authorities.is_none() {
         anyhow::bail!(
-            "portes.restconf.autorite_clients is required if client certificates are enabled"
+            "portes.restconf.autorite_clients est obligatoire si les certificats clients sont activés"
         );
     }
     nos_north::tls::config_server(&tls)
@@ -852,11 +853,11 @@ fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
         ("cli", configuration.cli.as_ref()),
     ] {
         let Some(listener) = listener else {
-            anyhow::bail!("portes.{name} is required for the J4 server");
+            anyhow::bail!("portes.{name} est obligatoire pour le serveur J4");
         };
         if !listener.host_key.is_file() {
             anyhow::bail!(
-                "portes.{name}.cle_hote not found: {}",
+                "portes.{name}.cle_hote introuvable : {}",
                 listener.host_key.display()
             );
         }
@@ -864,7 +865,7 @@ fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
     if let Some(compat) = &configuration.compat {
         for path in &compat.package_paths {
             if !path.exists() {
-                anyhow::bail!("compat.chemins_paquets not found: {}", path.display());
+                anyhow::bail!("compat.chemins_paquets introuvable : {}", path.display());
             }
         }
     }
@@ -875,14 +876,14 @@ fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
             ("grappe.autorite", &cluster.authority),
         ] {
             if !file.is_file() {
-                anyhow::bail!("{name} not found: {}", file.display());
+                anyhow::bail!("{name} introuvable : {}", file.display());
             }
         }
         let authority = read_bounded_tls_file(&cluster.authority, "autorité")?;
         let certificate = read_bounded_tls_file(&cluster.certificate, "certificat")?;
         let key = read_bounded_tls_file(&cluster.key, "clé")?;
         nos_store::replication::network::NodeCertificates::from_pem(&authority, &certificate, &key)
-            .map_err(|_| anyhow::anyhow!("invalid cluster TLS certificate, key or authority"))?;
+            .map_err(|_| anyhow::anyhow!("certificat, clé ou autorité TLS de grappe invalide"))?;
     }
     Ok(())
 }
@@ -891,14 +892,14 @@ fn read_bounded_tls_file(path: &std::path::Path, nature: &str) -> anyhow::Result
     use std::io::Read;
     const LIMIT: u64 = 1_048_576;
     let file = std::fs::File::open(path)
-        .map_err(|_| anyhow::anyhow!("opening cluster TLS {nature} failed"))?;
+        .map_err(|_| anyhow::anyhow!("ouverture du {nature} TLS de grappe impossible"))?;
     if file.metadata()?.len() > LIMIT {
-        anyhow::bail!("{nature} cluster TLS file larger than 1 MiB");
+        anyhow::bail!("fichier {nature} TLS de grappe supérieur à 1 Mio");
     }
     let mut content = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut content)?;
     if content.len() as u64 > LIMIT {
-        anyhow::bail!("{nature} cluster TLS file larger than 1 MiB");
+        anyhow::bail!("fichier {nature} TLS de grappe supérieur à 1 Mio");
     }
     Ok(content)
 }
@@ -911,7 +912,7 @@ fn prepare_command(
     }
     let (configuration, command) = config::load_j2(arguments)?;
     if configuration.otlp.is_some() && help_only(&command) {
-        anyhow::bail!("--otlp does not apply to a help command");
+        anyhow::bail!("--otlp ne s'applique pas à une commande d'aide");
     }
     if help_only(&command) {
         return Ok(None);
@@ -996,7 +997,8 @@ fn parse_generate_profile(
     let id = command
         .get(1)
         .ok_or_else(|| GENERATE_PROFILE_USAGE.to_owned())?;
-    let id = nos_store::engine::DeviceId::new(id).map_err(|_| "invalid device name".to_owned())?;
+    let id =
+        nos_store::engine::DeviceId::new(id).map_err(|_| "nom d'équipement invalide".to_owned())?;
     let mut rest = command.iter().skip(3);
     let name = rest
         .next()
@@ -1055,7 +1057,7 @@ async fn execute_generate_profile(
             0
         }
         Err(error) => {
-            let _ = writeln!(errors, "Error: {error}");
+            let _ = writeln!(errors, "Erreur : {error}");
             1
         }
     }
@@ -1063,7 +1065,7 @@ async fn execute_generate_profile(
 
 fn help_j3() -> String {
     format!(
-        "\nJ3 options:\n  --packages <directory>   Load service packages at startup\n  --service-substitute <file> Load the declarative service substitute\n\n{}",
+        "\nOptions J3 :\n  --packages <dossier>   Charger les paquets de services au démarrage\n  --service-substitute <fichier> Charger le substitut déclaratif de services\n\n{}",
         help_services()
     )
 }
@@ -1108,7 +1110,7 @@ mod tests {
         ]);
         assert!(is_generate_profile_command(&command));
         let Ok((id, options)) = parse_generate_profile(&command) else {
-            panic!("valid arguments refused");
+            panic!("arguments valides refusés");
         };
         assert_eq!(id.as_str(), "r1");
         assert_eq!(options.name, "mon-profil");
@@ -1134,14 +1136,14 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nos-schema-sources-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let yang = root.join("example-package").join("src").join("yang");
-        std::fs::create_dir_all(&yang).expect("temporary folder created");
+        std::fs::create_dir_all(&yang).expect("dossier temporaire créé");
         std::fs::write(yang.join("example-svc.yang"), "module example-svc {}").expect("écriture");
         std::fs::write(
             yang.join("example-types@2025-01-01.yang"),
             "module example-types {}",
         )
         .expect("écriture");
-        std::fs::write(yang.join("notes.txt"), "not YANG").expect("écriture");
+        std::fs::write(yang.join("notes.txt"), "pas du YANG").expect("écriture");
         let mut sources = std::collections::HashMap::new();
         schema_sources_collect(&root, &mut sources).expect("lecture");
         assert_eq!(sources.len(), 2);
@@ -1172,18 +1174,18 @@ mod tests {
     fn preparation_reads_options_and_propagates_config_errors() {
         let path = std::env::temp_dir().join(format!("nos-main-paquets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("temporary folder created");
+        std::fs::create_dir_all(&path).expect("dossier temporaire créé");
         let options = args(&[
             "--packages",
-            path.to_str().expect("UTF-8 path"),
+            path.to_str().expect("chemin UTF-8"),
             "--data",
             "/tmp/nos-main-data",
             "service",
             "list",
         ]);
-        let Some((configuration, command)) = prepare_command(&options).expect("valid options")
+        let Some((configuration, command)) = prepare_command(&options).expect("options valides")
         else {
-            panic!("a service command must continue startup");
+            panic!("une commande service doit continuer le démarrage");
         };
         assert_eq!(configuration.packages, Some(path.clone()));
         assert_eq!(configuration.data, PathBuf::from("/tmp/nos-main-data"));
@@ -1192,12 +1194,12 @@ mod tests {
         assert!(prepare_command(&args(&["--otlp", "https://collector.example", "help"])).is_err());
         assert!(
             prepare_command(&args(&["--help"]))
-                .expect("help before configuration")
+                .expect("aide avant configuration")
                 .is_none()
         );
         assert!(
             prepare_command(&args(&["--data", "/tmp/nos-main-help", "help"]))
-                .expect("help after configuration")
+                .expect("aide après configuration")
                 .is_none()
         );
         let _ = std::fs::remove_dir_all(path);
@@ -1230,7 +1232,7 @@ mod tests {
     fn launch_result_becomes_expected_process_code() {
         assert_eq!(exit_code(Ok(0)), 0);
         assert_eq!(exit_code(Ok(130)), 130);
-        assert_eq!(exit_code(Err(anyhow::anyhow!("config failure"))), 2);
+        assert_eq!(exit_code(Err(anyhow::anyhow!("échec config"))), 2);
     }
 
     #[tokio::test]
@@ -1239,22 +1241,22 @@ mod tests {
         let packages = root.join("packages");
         let profiles = root.join("profils");
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&packages).expect("empty packages folder created");
-        std::fs::create_dir_all(&profiles).expect("empty profiles folder created");
+        std::fs::create_dir_all(&packages).expect("dossier de paquets vide créé");
+        std::fs::create_dir_all(&profiles).expect("dossier de profils vide créé");
         let arguments = args(&[
             "--data",
-            root.join("donnees").to_str().expect("UTF-8 path"),
+            root.join("donnees").to_str().expect("chemin UTF-8"),
             "--schema-cache",
-            root.join("cache").to_str().expect("UTF-8 path"),
+            root.join("cache").to_str().expect("chemin UTF-8"),
             "--profiles",
-            profiles.to_str().expect("UTF-8 path"),
+            profiles.to_str().expect("chemin UTF-8"),
             "--packages",
-            packages.to_str().expect("UTF-8 path"),
+            packages.to_str().expect("chemin UTF-8"),
             "service",
             "list",
         ]);
         let outcome = launch_with(arguments).await;
-        assert_eq!(outcome.expect("startup without packet succeeds"), 0);
+        assert_eq!(outcome.expect("le démarrage sans paquet réussit"), 0);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1263,7 +1265,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nos-main-metrics-{}", std::process::id()));
         let profiles = root.join("profils");
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&profiles).expect("empty profiles folder created");
+        std::fs::create_dir_all(&profiles).expect("dossier de profils vide créé");
         let metrics = root.join("metrics.prom");
         let base = [
             "--data".to_owned(),
@@ -1277,21 +1279,18 @@ mod tests {
         ];
         let mut service = base.to_vec();
         service.extend(args(&["--metrics", "127.0.0.1:0", "service", "list"]));
-        assert_eq!(
-            launch_with(service).await.expect("service list executed"),
-            0
-        );
-        let text = std::fs::read_to_string(&metrics).expect("service metrics file created");
+        assert_eq!(launch_with(service).await.expect("service list exécuté"), 0);
+        let text = std::fs::read_to_string(&metrics).expect("fichier de métriques service créé");
         assert!(text.contains("nos_transactions_total"));
-        assert!(!text.contains("nos_services_active_instances"));
+        assert!(!text.contains("nos_services_instances_actives"));
 
         let mut transaction = base.to_vec();
         transaction.extend(args(&["transaction", "plan"]));
         let code = launch_with(transaction)
             .await
-            .expect("an invalid transaction command returns a code");
+            .expect("une commande transaction invalide renvoie un code");
         assert_ne!(code, 0);
-        let text = std::fs::read_to_string(&metrics).expect("file J2 rewritten");
+        let text = std::fs::read_to_string(&metrics).expect("fichier J2 réécrit");
         assert!(text.contains("nos_transactions_total"));
         let _ = std::fs::remove_dir_all(root);
     }

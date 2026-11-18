@@ -88,7 +88,7 @@ struct Folder(PathBuf);
 impl Folder {
     fn new() -> Folder {
         let path = std::env::temp_dir().join(random("nos-wp121t-inv-"));
-        ok(std::fs::create_dir_all(&path), "folder creation");
+        ok(std::fs::create_dir_all(&path), "création du dossier");
         Folder(path)
     }
 
@@ -114,18 +114,18 @@ struct Credentials {
 fn in_child(test: &str) -> Result<Credentials, Output> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Ok(Credentials {
-            user: ok(std::env::var(VAR_USER), "user variable"),
-            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
+            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
+            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
         });
     }
-    let exe = ok(std::env::current_exe(), "test binary");
+    let exe = ok(std::env::current_exe(), "binaire de test");
     let output = Command::new(exe)
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
         .env(VAR_CHILD, test)
         .env(VAR_USER, random("u"))
         .env(VAR_PASSWORD, random("mdp"))
         .output();
-    Err(ok(output, "starting the child test"))
+    Err(ok(output, "lancement du test enfant"))
 }
 
 /// The child succeeded and ran exactly one test (a filter that matches nothing fails).
@@ -147,7 +147,7 @@ fn schema() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_YANG, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "module compilation"))
+    Arc::new(ok(builder.compile(), "compilation du module"))
 }
 
 fn source() -> CredentialsSource {
@@ -160,7 +160,7 @@ fn source() -> CredentialsSource {
 fn device(name: &str) -> Device {
     ok(
         Device::new(name, "192.0.2.10", PROFILE, source(), FINGERPRINT),
-        "device construction",
+        "construction de l'équipement",
     )
 }
 
@@ -169,7 +169,7 @@ fn profiles() -> Vec<String> {
 }
 
 fn id(name: &str) -> DeviceId {
-    ok(device_name(name), "device name")
+    ok(device_name(name), "nom d'équipement")
 }
 
 fn timestamp(n: u64) -> Timestamp {
@@ -181,7 +181,7 @@ fn write_config(store: &Store, schema: &Arc<YangContext>, eq: &DeviceId) {
     let empty = DataTree::new(Arc::clone(schema));
     let mut full = DataTree::new(Arc::clone(schema));
     let path = ok(DataPath::parse("/nos-wp121t:conf/nom"), "chemin");
-    ok(full.define_text(&path, "a"), "set the name");
+    ok(full.define_text(&path, "a"), "définir le nom");
     let difference = ok(diff(&empty, &full), "différence");
     ok(
         store.validate_commit(NewCommit {
@@ -218,7 +218,7 @@ async fn inventory_add_reread() {
     let inventory = Inventory::on(&store);
     let r1 = device("r1");
     assert_eq!(DEFAULT_PORT, 830);
-    assert_eq!(r1.port, 830, "port omitted: 830 by default");
+    assert_eq!(r1.port, 830, "port omis : 830 par défaut");
 
     let number_value = ok(
         inventory.add(r1.clone(), &profiles(), "alice", timestamp(1)),
@@ -229,7 +229,7 @@ async fn inventory_add_reread() {
     assert_eq!(number_value, CommitNumber(1));
 
     let reread = present(ok(inventory.obtain(&id("r1")), "obtenir"), "r1");
-    assert_eq!(reread, r1, "reread identically");
+    assert_eq!(reread, r1, "relu à l'identique");
     assert_eq!(reread.port, 830);
     assert_eq!(reread.host, "192.0.2.10");
     assert_eq!(reread.profile, PROFILE);
@@ -246,13 +246,13 @@ async fn inventory_invalid_name() {
     for name in ["", "a b", "a/b", long.as_str(), too_long_by_one.as_str()] {
         match device_name(name) {
             Err(DeviceError::InvalidName { name: refused, .. }) => {
-                assert_eq!(refused, name, "the error gives the refused name");
+                assert_eq!(refused, name, "l'erreur donne le nom refusé");
             }
-            other => panic!("name {name:?}: expected NomInvalide, got {other:?}"),
+            other => panic!("nom {name:?} : NomInvalide attendue, reçu {other:?}"),
         }
         match Device::new(name, "192.0.2.10", PROFILE, source(), FINGERPRINT) {
             Err(DeviceError::InvalidName { name: refused, .. }) => assert_eq!(refused, name),
-            other => panic!("name {name:?}: expected NomInvalide, got {other:?}"),
+            other => panic!("nom {name:?} : NomInvalide attendue, reçu {other:?}"),
         }
     }
     // 64 characters: accepted (contract limit)
@@ -268,7 +268,7 @@ async fn inventory_duplicate_name() {
     let first = device("r1");
     ok(
         inventory.add(first.clone(), &profiles(), "alice", timestamp(1)),
-        "first addition",
+        "premier ajout",
     );
     let last = ok(store.last_commit(), "dernier");
 
@@ -276,7 +276,7 @@ async fn inventory_duplicate_name() {
     second.host = "192.0.2.99".to_owned();
     match inventory.add(second, &profiles(), "alice", timestamp(2)) {
         Err(DeviceError::Duplicate { id: duplicate }) => assert_eq!(duplicate.as_str(), "r1"),
-        other => panic!("Expected Doublon, got {other:?}"),
+        other => panic!("Doublon attendue, reçu {other:?}"),
     }
     // the first is unchanged and nothing is written
     assert_eq!(
@@ -300,7 +300,7 @@ async fn inventory_invalid_fields() {
     let mut case: Vec<(&str, Device)> = Vec::new();
     let mut without_host = device("r1");
     without_host.host = String::new();
-    case.push(("empty host", without_host));
+    case.push(("hôte vide", without_host));
     case.push(("port 0", device("r1").with_port(0)));
     for variable in ["", "1abc", "a-b", "a b"] {
         let mut e = device("r1");
@@ -308,32 +308,28 @@ async fn inventory_invalid_fields() {
             user: variable.to_owned(),
             password: VAR_PASSWORD.to_owned(),
         };
-        case.push(("invalid user variable", e));
+        case.push(("variable d'utilisateur invalide", e));
         let mut e = device("r1");
         e.identifiers = CredentialsSource::Environment {
             user: VAR_USER.to_owned(),
             password: variable.to_owned(),
         };
-        case.push(("invalid password variable", e));
+        case.push(("variable de mot de passe invalide", e));
     }
     for (name, e) in case {
         match inventory.add(e.clone(), &profiles(), "alice", timestamp(1)) {
             Err(DeviceError::InventoryInvalid { reason }) => {
                 assert!(
                     reason.contains("r1"),
-                    "{name} : the reason names the device: {reason}"
+                    "{name} : la raison nomme l'équipement : {reason}"
                 );
             }
-            other => panic!("{name} ({e:?}): InventaireInvalide expected, got {other:?}"),
+            other => panic!("{name} ({e:?}) : InventaireInvalide attendue, reçu {other:?}"),
         }
         assert!(e.validate().is_err(), "{name}");
     }
     assert!(ok(inventory.list_entries(), "lister").is_empty());
-    assert_eq!(
-        ok(store.last_commit(), "dernier"),
-        None,
-        "nothing is written"
-    );
+    assert_eq!(ok(store.last_commit(), "dernier"), None, "rien n'est écrit");
     // valid variable names (a letter or `_`, then letters, digits, `_`) are accepted
     let mut valid = device("r2");
     valid.identifiers = CredentialsSource::Environment {
@@ -357,9 +353,9 @@ async fn inventory_unknown_profile() {
             known_items: lists,
         }) => {
             assert_eq!(profile, "inexistant");
-            assert_eq!(lists, known_items, "the error lists the known profiles");
+            assert_eq!(lists, known_items, "l'erreur liste les profils connus");
         }
-        other => panic!("Expected ProfilInconnu, got {other:?}"),
+        other => panic!("ProfilInconnu attendue, reçu {other:?}"),
     }
     assert!(ok(inventory.list_entries(), "lister").is_empty());
     assert_eq!(ok(store.last_commit(), "dernier"), None);
@@ -378,19 +374,19 @@ async fn inventory_remove() {
     );
     write_config(&store, &schema, &r1);
     assert!(
-        ok(store.read_config(&r1, &schema), "read the config").is_some(),
-        "the copy is readable before removal"
+        ok(store.read_config(&r1, &schema), "lire la config").is_some(),
+        "la copie est lisible avant le retrait"
     );
 
     let prior = ok(store.last_commit(), "dernier");
     let number_value = ok(inventory.remove(&r1, "alice", timestamp(2)), "retirer");
     assert_eq!(Some(number_value), ok(store.last_commit(), "dernier"));
-    assert!(Some(number_value) > prior, "the withdrawal is a commit");
+    assert!(Some(number_value) > prior, "le retrait est un commit");
     assert!(ok(inventory.list_entries(), "lister").is_empty());
     assert!(ok(inventory.obtain(&r1), "obtenir").is_none());
     assert!(
-        ok(store.read_config(&r1, &schema), "read the config").is_none(),
-        "the config copy is no longer readable"
+        ok(store.read_config(&r1, &schema), "lire la config").is_none(),
+        "la copie de config n'est plus lisible"
     );
 }
 
@@ -403,13 +399,9 @@ async fn inventory_remove_absent() {
         Err(DeviceError::UnknownDevice { id: unknown }) => {
             assert_eq!(unknown.as_str(), "r9");
         }
-        other => panic!("Expected EquipementInconnu, got {other:?}"),
+        other => panic!("EquipementInconnu attendue, reçu {other:?}"),
     }
-    assert_eq!(
-        ok(store.last_commit(), "dernier"),
-        None,
-        "nothing is written"
-    );
+    assert_eq!(ok(store.last_commit(), "dernier"), None, "rien n'est écrit");
 }
 
 // exigence: NSO-DEVICE-ARBRE-01
@@ -456,7 +448,7 @@ async fn inventory_secret_never_stored() {
             "ajouter",
         );
         // reading the credentials and caching the capabilities store nothing secret
-        let target = ok(Inventory::ssh_target(&r1), "SSH target");
+        let target = ok(Inventory::ssh_target(&r1), "cible SSH");
         assert_eq!(target.user, ids.user);
         ok(
             inventory.memorize_capabilities(
@@ -468,12 +460,12 @@ async fn inventory_secret_never_stored() {
             "capacités",
         );
     }
-    let bytes = ok(std::fs::read(&file), "reading the base file");
+    let bytes = ok(std::fs::read(&file), "lecture du fichier de base");
     assert!(!bytes.is_empty());
     let secret = ids.password.as_bytes();
     assert!(
         !bytes.windows(secret.len()).any(|f| f == secret),
-        "the password appears in the base file"
+        "le mot de passe apparaît dans le fichier de base"
     );
 }
 
@@ -505,14 +497,14 @@ async fn inventory_variable_absent() {
     match Inventory::ssh_target(&r1) {
         Err(DeviceError::AbsentCredentials { device, variable }) => {
             assert_eq!(device.as_str(), "r1");
-            assert_eq!(variable, absent, "the error names the variable");
+            assert_eq!(variable, absent, "l'erreur nomme la variable");
         }
-        other => panic!("Expected IdentifiantsAbsents, got {other:?}"),
+        other => panic!("IdentifiantsAbsents attendue, reçu {other:?}"),
     }
     // the error displays no value
     let message = match Inventory::ssh_target(&r1) {
         Err(e) => format!("{e} {e:?}"),
-        Ok(_) => panic!("the variable is missing"),
+        Ok(_) => panic!("la variable est absente"),
     };
     assert!(!message.contains(&ids.user));
 
@@ -535,7 +527,7 @@ async fn inventory_variable_absent() {
         Err(DeviceError::AbsentCredentials { variable, .. }) => {
             assert_eq!(variable, without_user);
         }
-        other => panic!("Expected IdentifiantsAbsents, got {other:?}"),
+        other => panic!("IdentifiantsAbsents attendue, reçu {other:?}"),
     }
 }
 
@@ -550,7 +542,7 @@ async fn inventory_secret_never_displayed() {
         }
     };
     let r1 = device("r1");
-    let target = ok(Inventory::ssh_target(&r1), "SSH target");
+    let target = ok(Inventory::ssh_target(&r1), "cible SSH");
     // the credentials are indeed resolved: the user is the one from the environment
     assert_eq!(target.user, ids.user);
     assert_eq!(target.host, "192.0.2.10");
@@ -570,7 +562,7 @@ async fn inventory_secret_never_displayed() {
     for output in &outputs {
         assert!(
             !output.contains(secret),
-            "the password appears in '{output}'"
+            "le mot de passe apparaît dans « {output} »"
         );
     }
 }

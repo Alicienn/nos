@@ -162,7 +162,7 @@ fn leaves_text(
     let view = context
         .data()
         .obtain(context.instance())
-        .ok_or_else(|| failure(point, "instance absent from data"))?;
+        .ok_or_else(|| failure(point, "instance absente des données"))?;
     let mut leaves = BTreeMap::new();
     for child in view.children() {
         if let Some(DataValue::Chain(text)) = child.value() {
@@ -179,7 +179,7 @@ fn field<'a>(
 ) -> Result<&'a String, ServiceError> {
     leaves
         .get(name)
-        .ok_or_else(|| failure(point, format!("leaf {name} absent")))
+        .ok_or_else(|| failure(point, format!("feuille {name} absente")))
 }
 
 /// `vpn`: one interface `<name du vpn>` per device of its `link`, plus the common AS. Reads
@@ -191,7 +191,7 @@ impl ServiceCallback for VpnCallback {
         let data = context.data();
         let view = data
             .obtain(context.instance())
-            .ok_or_else(|| failure(POINT_VPN, "instance absent from data"))?;
+            .ok_or_else(|| failure(POINT_VPN, "instance absente des données"))?;
         let mut name = None;
         let mut links = Vec::new();
         for child in view.children() {
@@ -214,7 +214,7 @@ impl ServiceCallback for VpnCallback {
                 _ => {}
             }
         }
-        let name = name.ok_or_else(|| failure(POINT_VPN, "name missing"))?;
+        let name = name.ok_or_else(|| failure(POINT_VPN, "nom absent"))?;
         let as_global = read_u32(POINT_VPN, data, &format!("/{MODULE_SVC}:globaux/as"))?;
         let mut effects = Vec::new();
         for (device, throughput) in links {
@@ -373,7 +373,7 @@ impl Data {
             let c = path(&format!("/{MODULE_SVC}:liens/lien[nom='{link}']/debit"));
             ok(
                 a.define_leaf(&c, DataValue::Uint32(*throughput)),
-                "global link",
+                "lien global",
             );
         }
         if let Some(note) = &self.note {
@@ -391,7 +391,7 @@ impl Data {
                 ));
                 ok(
                     a.define_leaf(&c, DataValue::Uint32(*throughput)),
-                    "VPN link",
+                    "lien du vpn",
                 );
             }
         }
@@ -585,7 +585,7 @@ impl World {
                 BRIDGE_PROBE,
                 Implementation::Callback(Arc::new(BridgeCallback)),
             ),
-            "bridge point",
+            "point pont",
         );
         ok(
             registry.record(
@@ -645,7 +645,7 @@ fn create_all(world: &World, spec: Data) -> (State, PlanService) {
             memory: &memory,
             operations: &operations,
         }),
-        "compute (creation)",
+        "calculer (création)",
     );
     let state = State {
         configs: with_targets(&configs, &plan),
@@ -921,7 +921,7 @@ fn execute(case: &Case) -> Execution {
     let world = World::new(case.names());
     let (state, _) = create_all(&world, prior);
     let tree_after = after.tree(&world.svc);
-    let difference: Difference = ok(diff(&state.data, &tree_after), "data difference");
+    let difference: Difference = ok(diff(&state.data, &tree_after), "différence des données");
     let touched = engine.touched_instances(&difference, &state.memory);
     let plan = ok(
         engine.recalculate(
@@ -956,7 +956,7 @@ fn config_of(configs: &DevicesState, world: &World, device: &str) -> DataTree {
 fn same_configs(world: &World, a: &DevicesState, b: &DevicesState) -> bool {
     world.names.iter().all(|name| {
         let (x, y) = (config_of(a, world, name), config_of(b, world, name));
-        ok(diff(&x, &y), "config difference").is_empty()
+        ok(diff(&x, &y), "différence de configs").is_empty()
     })
 }
 
@@ -979,7 +979,7 @@ fn evaluate_only(world: &World, state: &State, instance: &IdInstance, point: &st
             memory: &memory,
             operations: &operations,
         }),
-        "compute (instance only)",
+        "calculer (instance seule)",
     );
     plan.targets().clone()
 }
@@ -1007,7 +1007,7 @@ proptest! {
         let targets: BTreeSet<String> = e.plan.targets().keys().cloned().collect();
         prop_assert_eq!(targets, expected_all);
         for (name, difference) in e.plan.differences() {
-            prop_assert!(!difference.is_empty(), "empty difference for {}", name);
+            prop_assert!(!difference.is_empty(), "différence vide pour {}", name);
         }
     }
 
@@ -1015,10 +1015,10 @@ proptest! {
     #[test]
     fn prop_recalcul_partiel_egal_complet(case in case_strategy()) {
         let e = execute(&case);
-        let finals = with_targets(&e.prior.configs, &e.plan);
+        let finales = with_targets(&e.prior.configs, &e.plan);
         prop_assert!(
-            same_configs(&e.world, &finals, &e.complete.configs),
-            "the partial recomputation differs from the full recomputation"
+            same_configs(&e.world, &finales, &e.complete.configs),
+            "le recalcul partiel diffère du recalcul complet"
         );
     }
 
@@ -1032,7 +1032,7 @@ proptest! {
             if !same_configs(&e.world, &prior, &after) {
                 prop_assert!(
                     e.touched.contains(&instance),
-                    "instance {} forgotten while its plan changes",
+                    "instance {} oubliée alors que son plan change",
                     instance
                 );
             }

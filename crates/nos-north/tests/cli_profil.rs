@@ -287,7 +287,7 @@ impl Core for MockCore {
             .iter()
             .any(|(u, a)| *u == identity.name && *a == action);
         if is_denied {
-            Err(protocol_error(ErrorLabel::AccessDenied, "access denied"))
+            Err(protocol_error(ErrorLabel::AccessDenied, "accès refusé"))
         } else {
             Ok(())
         }
@@ -325,7 +325,7 @@ impl Core for MockCore {
                 Err(protocol_error(ErrorLabel::OperationFailed, &msg))
             } else {
                 let text = reply.unwrap_or_else(|| {
-                    format!("proposed profile: profils/{profile_name}/profil.yaml\n")
+                    format!("profil proposé : profils/{profile_name}/profil.yaml\n")
                 });
                 Ok(DeviceResult {
                     text,
@@ -523,7 +523,7 @@ async fn cprof_la_sortie_du_coeur_est_rendue_avec_retours_de_ligne_de_terminal()
     let bench = Bench::new();
     bench.core.add_device("sros1");
     bench.core.set_reply(
-        "proposed profile: profils/mon-profil/profil.yaml\nwarning: filters to complete\n",
+        "profil proposé : profils/mon-profil/profil.yaml\navertissement : filtres à compléter\n",
     );
     let mut term = bench.operational("alice");
     let raw = term
@@ -556,7 +556,7 @@ async fn cprof_nom_de_profil_manquant_donne_une_erreur_d_usage_sans_appel() {
     ] {
         let out = term.command(bad).await;
         assert!(
-            out.contains("Erreur") && out.contains("usage:"),
+            out.contains("Erreur") && out.contains("usage :"),
             "expected usage error for {bad:?}, got: {out:?}"
         );
     }
@@ -612,15 +612,15 @@ async fn cprof_droit_d_ecriture_refuse_aucun_appel_au_coeur() {
 async fn cprof_erreur_du_coeur_affichee_avec_le_prefixe_erreur() {
     let bench = Bench::new();
     bench.core.add_device("sros1");
-    bench.core.fail_with("the profile already exists");
+    bench.core.fail_with("le profil existe déjà");
     let mut term = bench.operational("alice");
     let out = term
         .command("devices device sros1 generate-profile mon-profil")
         .await;
     assert_eq!(bench.core.calls().len(), 1);
     assert!(
-        out.contains("Erreur : ") && out.contains("the profile already exists"),
-        "expected 'Error: <message>', got: {out:?}"
+        out.contains("Erreur : ") && out.contains("le profil existe déjà"),
+        "expected 'Erreur : <message>', got: {out:?}"
     );
 }
 

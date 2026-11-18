@@ -107,7 +107,7 @@ impl<T, E: Debug> Expected<T> for Result<T, E> {
     fn expected(self) -> T {
         match self {
             Ok(v) => v,
-            Err(e) => panic!("expected result, got error {e:?}"),
+            Err(e) => panic!("résultat attendu, obtenu l'erreur {e:?}"),
         }
     }
 }
@@ -116,7 +116,7 @@ impl<T> Expected<T> for Option<T> {
     fn expected(self) -> T {
         match self {
             Some(v) => v,
-            None => panic!("value expected, got None"),
+            None => panic!("valeur attendue, obtenu None"),
         }
     }
 }
@@ -308,7 +308,7 @@ fn plan(a: &DataTree, b: &DataTree, r: &EffectiveSettings) -> Plan {
 
 fn error(r: Result<Plan, TxnError>) -> TxnError {
     match r {
-        Ok(p) => panic!("unexpected plan: {p:?}"),
+        Ok(p) => panic!("plan inattendu : {p:?}"),
         Err(e) => e,
     }
 }
@@ -438,7 +438,7 @@ fn plan_empty_if_no_change() {
     assert!(empty.load.is_empty());
     assert!(empty.native().is_empty());
     assert!(empty.is_empty());
-    assert_eq!(empty.summary(), "no change\n");
+    assert_eq!(empty.summary(), "aucun changement\n");
 
     // B differs from A only by a default value set explicitly (mtu = 1500).
     let b = base_a(&c).f(&l("eth1", "mtu"), "1500").end();
@@ -834,7 +834,7 @@ fn plan_candidate_without_lock_denied() {
             TxnError::Device(inner) => {
                 assert!(matches!(*inner, DeviceError::IncompatibleProfile { .. }));
             }
-            other => panic!("Expected Equipement(ProfilIncompatible), got {other:?}"),
+            other => panic!("Equipement(ProfilIncompatible) attendu, obtenu {other:?}"),
         }
     }
 }
@@ -859,7 +859,7 @@ fn plan_target_impossible() {
     .expected();
     let denial = profile.effective_settings(&capabilities(false, true, true));
     match denial {
-        Ok(r) => panic!("unexpected settings: {r:?}"),
+        Ok(r) => panic!("réglages inattendus : {r:?}"),
         Err(e) => assert!(matches!(
             e.cause(),
             ConnectionError::IncompatibleProfile { .. }
@@ -874,7 +874,7 @@ fn plan_target_impossible() {
         TxnError::Device(inner) => {
             assert!(matches!(*inner, DeviceError::IncompatibleProfile { .. }));
         }
-        other => panic!("Expected Equipement(ProfilIncompatible), got {other:?}"),
+        other => panic!("Equipement(ProfilIncompatible) attendu, obtenu {other:?}"),
     }
 }
 
@@ -895,16 +895,16 @@ fn plan_target_invalid_denied() {
         Err(DataError::InvalidValue { path, .. }) => {
             assert!(path.to_string().ends_with("/mtu"));
         }
-        other => panic!("ValeurInvalide expected, got {other:?}"),
+        other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
     }
 
     // List entry without its key: refused at construction, with the path.
-    match b.define_text(&p("/t-plan:interface/description"), "without key") {
+    match b.define_text(&p("/t-plan:interface/description"), "sans clé") {
         Err(DataError::MissingKeys { path, .. })
         | Err(DataError::InvalidPredicate { path, .. }) => {
             assert!(path.to_string().contains("interface"));
         }
-        other => panic!("missing key expected, got {other:?}"),
+        other => panic!("clé manquante attendue, obtenu {other:?}"),
     }
 
     // Leaf `mandatory` absent: B builds, `compute_plan` refuses it and gives the path.
@@ -917,7 +917,7 @@ fn plan_target_invalid_denied() {
                     && matches!(&x.kind, ValidationKind::MissingMandatory { name } if name == "seuil")
             }));
         }
-        other => panic!("ValidationRefusee expected, got {other:?}"),
+        other => panic!("ValidationRefusee attendue, obtenu {other:?}"),
     }
 
     // Even when A and B are equal: invalid B remains refused (contract, §2.4).
@@ -942,7 +942,7 @@ fn plan_unknown_device() {
     ));
     match e {
         TxnError::UnknownDevice { device } => assert_eq!(device, id()),
-        other => panic!("Expected EquipementInconnu, got {other:?}"),
+        other => panic!("EquipementInconnu attendu, obtenu {other:?}"),
     }
 }
 
@@ -964,7 +964,7 @@ fn plan_never_synced() {
     ));
     match e {
         TxnError::DeviceNotSynchronized { device } => assert_eq!(device, id()),
-        other => panic!("Expected EquipementNonSynchronise, got {other:?}"),
+        other => panic!("EquipementNonSynchronise attendu, obtenu {other:?}"),
     }
 }
 
@@ -1235,12 +1235,12 @@ fn plan_display_text() {
 
     let summary = p.summary();
     let lines: Vec<&str> = summary.lines().collect();
-    assert!(lines.contains(&format!("- {}/description = old", cur_path("eth0")).as_str()));
-    assert!(lines.contains(&format!("+ {}/description = new", cur_path("eth0")).as_str()));
+    assert!(lines.contains(&format!("- {}/description = ancienne", cur_path("eth0")).as_str()));
+    assert!(lines.contains(&format!("+ {}/description = nouvelle", cur_path("eth0")).as_str()));
     assert!(lines.contains(&format!("+ {}/mtu = 1400", cur_path("lo1")).as_str()));
 
     let expected = format!(
-        "device: r1\nbase version: 12\nfingerprint: {}\nsteps: lock candidate, get-config running, edit-config candidate, validate candidate, commit, unlock candidate\n\nchanges:\n{}\nnative:\n{}\n",
+        "équipement : r1\nversion de base : 12\nempreinte : {}\nétapes : lock candidate, get-config running, edit-config candidate, validate candidate, commit, unlock candidate\n\nchangements :\n{}\nnatif :\n{}\n",
         p.fingerprint, summary, native
     );
     assert_eq!(p.display(), expected);
@@ -1249,7 +1249,7 @@ fn plan_display_text() {
     let empty = plan(&a, &a.clone(), &r);
     let text = empty.display();
     let expected_empty = format!(
-        "device: r1\nbase version: 12\nfingerprint: {}\nsteps: none\n\nchanges:\nno change\n",
+        "équipement : r1\nversion de base : 12\nempreinte : {}\nétapes : aucune\n\nchangements :\naucun changement\n",
         empty.fingerprint
     );
     assert_eq!(text.trim_end(), expected_empty.trim_end());
@@ -1270,9 +1270,9 @@ fn plan_readable_summary() {
     let summary = p.summary();
     assert!(summary.ends_with('\n'));
     let lines: Vec<&str> = summary.lines().collect();
-    assert!(lines.contains(&format!("- {} = old", l("eth0", "description")).as_str()));
-    assert!(lines.contains(&format!("+ {} = new", l("eth0", "description")).as_str()));
-    assert!(lines.contains(&format!("+ {} = loop", l("lo1", "description")).as_str()));
+    assert!(lines.contains(&format!("- {} = ancienne", l("eth0", "description")).as_str()));
+    assert!(lines.contains(&format!("+ {} = nouvelle", l("eth0", "description")).as_str()));
+    assert!(lines.contains(&format!("+ {} = boucle", l("lo1", "description")).as_str()));
     assert!(lines.contains(&format!("+ {} = 1400", l("lo1", "mtu")).as_str()));
     // Each line is a `+`, a `-` or a `>`; nothing about what does not change.
     assert!(
@@ -1299,9 +1299,9 @@ fn plan_native_identical_to_bytes() {
 
     // The "native" text of the display is the payload, byte for byte, plus a `\n`.
     let text = p.display();
-    let (_, native) = match text.split_once("\nnative:\n") {
+    let (_, native) = match text.split_once("\nnatif :\n") {
         Some(x) => x,
-        None => panic!("native section missing from {text}"),
+        None => panic!("section natif absente de {text}"),
     };
     let mut expected = p.load.clone();
     expected.push(b'\n');

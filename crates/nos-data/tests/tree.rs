@@ -82,7 +82,7 @@ fn context(with_aug: bool) -> Arc<YangContext> {
     } else {
         b
     };
-    Arc::new(succeeded(b.compile(), "test schema compilation"))
+    Arc::new(succeeded(b.compile(), "compilation du schéma de test"))
 }
 
 fn ctx() -> Arc<YangContext> {
@@ -122,7 +122,7 @@ fn created(a: &mut DataTree, path: &str) -> bool {
 fn view<'a>(a: &'a DataTree, path: &str) -> NodeView<'a> {
     match a.obtain(&cur_path(path)) {
         Some(v) => v,
-        None => panic!("node missing: {path}"),
+        None => panic!("nœud absent : {path}"),
     }
 }
 
@@ -227,7 +227,7 @@ fn a03_define_text() {
             assert_eq!(path, cur_path(&format!("{}/mtu", i("a"))));
             assert_eq!(value, "9217");
         }
-        other => panic!("ValeurInvalide expected, got {other:?}"),
+        other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
     }
     assert_eq!(
         value_of(&a, &format!("{}/mtu", i("a"))),
@@ -244,7 +244,7 @@ fn a04_type_incompatible() {
     for bad_value in [DataValue::Chain("x".to_owned()), DataValue::Uint16(9217)] {
         match a.define_leaf(&cur_path(&mtu), bad_value.clone()) {
             Err(DataError::InvalidValue { .. }) => {}
-            other => panic!("ValeurInvalide expected for {bad_value:?}, got {other:?}"),
+            other => panic!("ValeurInvalide attendue pour {bad_value:?}, obtenu {other:?}"),
         }
         assert!(a.is_empty());
         assert_eq!(a.size(), 0);
@@ -269,7 +269,7 @@ fn a05_kind_incompatible() {
     let mut a = tree();
     match a.define_leaf(&cur_path(R), DataValue::Uint16(1)) {
         Err(DataError::IncompatibleKind { path, .. }) => assert_eq!(path, cur_path(R)),
-        other => panic!("Expected GenreIncompatible, got {other:?}"),
+        other => panic!("GenreIncompatible attendue, obtenu {other:?}"),
     }
     // Leaf-list without predicate [.='…']: refused by path resolution.
     let groups = format!("{}/groupes", i("a"));
@@ -278,13 +278,13 @@ fn a05_kind_incompatible() {
             assert_eq!(path, cur_path(&groups));
             assert_eq!(keys, vec_text(&["."]));
         }
-        other => panic!("ClesManquantes expected, got {other:?}"),
+        other => panic!("ClesManquantes attendue, obtenu {other:?}"),
     }
     // Predicate different from the value.
     let g_x = format!("{}/groupes[.='x']", i("a"));
     match a.define_leaf(&cur_path(&g_x), DataValue::Chain("y".to_owned())) {
         Err(DataError::InvalidPredicate { path, .. }) => assert_eq!(path, cur_path(&g_x)),
-        other => panic!("Expected PredicatInvalide, got {other:?}"),
+        other => panic!("PredicatInvalide attendue, obtenu {other:?}"),
     }
     // A container does not take text.
     assert!(matches!(
@@ -303,19 +303,19 @@ fn a06_key_immutable() {
     let prior = a.clone();
     match a.define_leaf(&cur_path(&name), DataValue::Chain("b".to_owned())) {
         Err(DataError::ImmutableKey { path }) => assert_eq!(path, cur_path(&name)),
-        other => panic!("CleImmuable expected, got {other:?}"),
+        other => panic!("CleImmuable attendue, obtenu {other:?}"),
     }
     assert_eq!(a, prior);
     // Same value: no effect.
     succeeded(
         a.define_leaf(&cur_path(&name), DataValue::Chain("a".to_owned())),
-        "identical key",
+        "clé identique",
     );
     assert_eq!(a, prior);
     assert_eq!(a.size(), prior.size());
     match a.delete(&cur_path(&name)) {
         Err(DataError::ImmutableKey { path }) => assert_eq!(path, cur_path(&name)),
-        other => panic!("CleImmuable expected, got {other:?}"),
+        other => panic!("CleImmuable attendue, obtenu {other:?}"),
     }
     assert_eq!(a, prior);
     assert!(exists(&a, &name));
@@ -357,7 +357,7 @@ fn a08_create() {
     let mtu = format!("{}/mtu", i("a"));
     match a.create(&cur_path(&mtu)) {
         Err(DataError::IncompatibleKind { path, .. }) => assert_eq!(path, cur_path(&mtu)),
-        other => panic!("Expected GenreIncompatible, got {other:?}"),
+        other => panic!("GenreIncompatible attendue, obtenu {other:?}"),
     }
     assert!(!exists(&a, &mtu));
 }
@@ -396,7 +396,7 @@ fn a10_no_empty_container() {
     // A presence-less container is not created empty.
     match a.create(&cur_path(R)) {
         Err(DataError::IncompatibleKind { path, .. }) => assert_eq!(path, cur_path(R)),
-        other => panic!("Expected GenreIncompatible, got {other:?}"),
+        other => panic!("GenreIncompatible attendue, obtenu {other:?}"),
     }
     assert!(a.is_empty());
     // List entries remain; presence-less containers disappear with their last child.
@@ -514,7 +514,7 @@ fn a14_order_user() {
             &cur_path(&format!("{}/groupes[.='z']", i("x"))),
             DataValue::Chain("z".to_owned()),
         ),
-        "existing group",
+        "groupe existant",
     );
     assert_eq!(entries(&a, &i("x"), "groupes"), vec_text(&["z", "a"]));
 }
@@ -556,7 +556,7 @@ fn a15_place() {
     // Moving an existing entry forward and backward.
     succeeded(
         a.place(&cur_path(&rule(25)), Position::After(key_seq(20))),
-        "after 20",
+        "apres 20",
     );
     assert_eq!(
         entries(&a, R, "regle"),
@@ -564,7 +564,7 @@ fn a15_place() {
     );
     succeeded(
         a.place(&cur_path(&rule(30)), Position::Before(key_seq(5))),
-        "before 5",
+        "avant 5",
     );
     assert_eq!(
         entries(&a, R, "regle"),
@@ -572,7 +572,7 @@ fn a15_place() {
     );
     // The content of a moved entry is kept.
     txt(&mut a, &format!("{}/action", rule(10)), "refuser");
-    succeeded(a.place(&cur_path(&rule(10)), Position::First), "first 10");
+    succeeded(a.place(&cur_path(&rule(10)), Position::First), "premier 10");
     assert_eq!(
         value_of(&a, &format!("{}/action", rule(10))),
         Some(DataValue::Enumeration("refuser".to_owned()))
@@ -584,14 +584,14 @@ fn a15_place() {
             assert_eq!(path, cur_path(&rule(40)));
             assert_eq!(reference, "[seq='99']");
         }
-        other => panic!("Expected InstanceManquante, got {other:?}"),
+        other => panic!("InstanceManquante attendue, obtenu {other:?}"),
     }
     assert_eq!(a, prior);
     assert!(!exists(&a, &rule(40)));
     // Self-reference.
     match a.place(&cur_path(&rule(5)), Position::Before(key_seq(5))) {
         Err(DataError::InvalidAttribute { path, .. }) => assert_eq!(path, cur_path(&rule(5))),
-        other => panic!("AttributInvalide expected, got {other:?}"),
+        other => panic!("AttributInvalide attendue, obtenu {other:?}"),
     }
     assert_eq!(a, prior);
 }
@@ -641,7 +641,7 @@ fn a16_place_list_leaves() {
             assert_eq!(path, cur_path(&g("g40")));
             assert_eq!(reference, "[.='g99']");
         }
-        other => panic!("Expected InstanceManquante, got {other:?}"),
+        other => panic!("InstanceManquante attendue, obtenu {other:?}"),
     }
     assert_eq!(a, prior);
 }
@@ -655,7 +655,7 @@ fn a17_place_list_system() {
     let prior = a.clone();
     match a.place(&cur_path(&i("c")), Position::First) {
         Err(DataError::IncompatibleKind { path, .. }) => assert_eq!(path, cur_path(&i("c"))),
-        other => panic!("Expected GenreIncompatible, got {other:?}"),
+        other => panic!("GenreIncompatible attendue, obtenu {other:?}"),
     }
     assert_eq!(a, prior);
     let e = format!("{}/etiquettes[.='x']", i("a"));
@@ -823,7 +823,7 @@ fn a21_view_node() {
     for e in &children {
         let found = match entry.child(&e.step()) {
             Some(r) => r,
-            None => panic!("child {} not found", e.path()),
+            None => panic!("enfant {} introuvable", e.path()),
         };
         assert_eq!(found.path(), e.path());
         assert_eq!(found.value(), e.value());
@@ -876,7 +876,7 @@ fn a22_subtree_and_graft() {
     let prior = target.clone();
     match target.graft(&cur_path(&i("b")), sub) {
         Err(DataError::InvalidPredicate { .. }) => {}
-        other => panic!("Expected PredicatInvalide, got {other:?}"),
+        other => panic!("PredicatInvalide attendue, obtenu {other:?}"),
     }
     assert_eq!(target, prior);
 }
@@ -946,7 +946,7 @@ fn a24_schema_different() {
             assert_eq!(expected, has_fingerprint);
             assert_eq!(found, other.fingerprint_schema());
         }
-        r => panic!("SchemaDifferent expected, got {r:?}"),
+        r => panic!("SchemaDifferent attendue, obtenu {r:?}"),
     }
     assert_eq!(a, prior);
 }

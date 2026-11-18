@@ -55,7 +55,7 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 }
 
 fn some<T>(option: Option<T>, context: &str) -> T {
-    option.unwrap_or_else(|| panic!("{context}: missing value"))
+    option.unwrap_or_else(|| panic!("{context} : valeur absente"))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -66,14 +66,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(120), future)
         .await
-        .unwrap_or_else(|_| panic!("test timeout exceeded"))
+        .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
 /// Waits until a condition becomes true (at most 8 s).
 async fn wait_until(context: &str, condition: impl Fn() -> bool) {
     let limit = Instant::now() + Duration::from_secs(8);
     while !condition() {
-        assert!(Instant::now() < limit, "condition never reached: {context}");
+        assert!(
+            Instant::now() < limit,
+            "condition jamais atteinte : {context}"
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
@@ -103,7 +106,10 @@ struct Temp(PathBuf);
 impl Temp {
     fn new() -> Temp {
         let path = std::env::temp_dir().join(random("portes-"));
-        ok(std::fs::create_dir_all(&path), "temporary folder creation");
+        ok(
+            std::fs::create_dir_all(&path),
+            "création du dossier temporaire",
+        );
         Temp(path)
     }
 
@@ -114,7 +120,7 @@ impl Temp {
     fn write(&self, name: &str, content: &str) {
         ok(
             std::fs::write(self.0.join(name), content),
-            "writing a test file",
+            "écriture d'un fichier de test",
         );
     }
 }
@@ -212,7 +218,7 @@ fn options(captures: &Path, password: &str) -> OptionsExecution {
 }
 
 async fn play(text: &str, folder: &Path, captures: &Path, password: &str) -> Outcome {
-    let scenario = ok(Scenario::parse(text, folder), "parsing test scenario");
+    let scenario = ok(Scenario::parse(text, folder), "analyse du scénario de test");
     scenario.execute(&options(captures, password)).await
 }
 
@@ -232,19 +238,19 @@ fn failure_of(outcome: &Outcome) -> Option<(Option<String>, String)> {
 
 fn require_success(outcome: &Outcome, context: &str) {
     if let Some((step, text)) = failure_of(outcome) {
-        panic!("{context}: unexpected failure at step {step:?}: {text}");
+        panic!("{context} : échec inattendu à l'étape {step:?} : {text}");
     }
 }
 
 /// Requires a failure at step `step`; returns the text of the message.
 fn require_failure(outcome: &Outcome, step: &str, context: &str) -> String {
     match failure_of(outcome) {
-        None => panic!("{context}: step '{step}' should have failed"),
+        None => panic!("{context} : l'étape « {step} » aurait dû échouer"),
         Some((name, text)) => {
             assert_eq!(
                 name.as_deref(),
                 Some(step),
-                "{context}: the failure must name the step '{step}' ({text})"
+                "{context} : l'échec doit nommer l'étape « {step} » ({text})"
             );
             text
         }
@@ -260,10 +266,10 @@ fn all_text(outcome: &Outcome) -> String {
 }
 
 fn duration_of(outcome: &Outcome, step: &str) -> u64 {
-    let report = ok(outcome.as_ref(), "expected report");
+    let report = ok(outcome.as_ref(), "rapport attendu");
     some(
         report.steps.iter().find(|e| e.name == step),
-        "step missing from report",
+        "étape absente du rapport",
     )
     .duration_ms
 }
@@ -272,7 +278,7 @@ fn without_secret(text: &str, secrets: &[&str], context: &str) {
     for secret in secrets {
         assert!(
             !text.contains(secret),
-            "{context}: the secret '{secret}' is visible in: {text}"
+            "{context} : le secret « {secret} » est visible dans : {text}"
         );
     }
 }
@@ -353,7 +359,7 @@ fn text_problems(text: &str, folder: &Path) -> Vec<Problem> {
     match Scenario::parse(text, folder) {
         Ok(scenario) => scenario.verify(),
         Err(ScenarioError::Invalid { problems, .. }) => problems,
-        Err(other) => panic!("unexpected error (neither valid nor invalid): {other}"),
+        Err(other) => panic!("erreur inattendue (ni valide ni invalide) : {other}"),
     }
 }
 
@@ -499,27 +505,27 @@ struct Pki {
 
 impl Pki {
     fn new_value() -> Pki {
-        let ca_key = ok(KeyPair::generate(), "authority key");
+        let ca_key = ok(KeyPair::generate(), "clé de l'autorité");
         let mut ca_params = ok(
             CertificateParams::new(Vec::<String>::new()),
-            "authority parameters",
+            "paramètres de l'autorité",
         );
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         ca_params
             .distinguished_name
             .push(DnType::CommonName, random("autorite-de-test-"));
-        let ca = ok(ca_params.self_signed(&ca_key), "authority certificate");
+        let ca = ok(ca_params.self_signed(&ca_key), "certificat de l'autorité");
         let emitter = Issuer::from_params(&ca_params, &ca_key);
-        let key = ok(KeyPair::generate(), "server key");
+        let key = ok(KeyPair::generate(), "clé du serveur");
         let mut params = ok(
             CertificateParams::new(vec!["127.0.0.1".to_string()]),
-            "server parameters",
+            "paramètres du serveur",
         );
         params
             .distinguished_name
             .push(DnType::CommonName, random("serveur-de-test-"));
-        let cert = ok(params.signed_by(&key, &emitter), "server certificate");
+        let cert = ok(params.signed_by(&key, &emitter), "certificat du serveur");
         Pki {
             ca_pem: ca.pem(),
             cert: cert.der().clone(),
@@ -673,8 +679,8 @@ async fn serve_https(flow: TcpStream, acceptance: TlsAcceptor, state: Arc<HttpsS
 }
 
 async fn start_https(pki: &Pki, settings: Settings, manager: Manager) -> FakeHttps {
-    let listener = ok(TcpListener::bind(("127.0.0.1", 0)).await, "HTTPS listener");
-    let port = ok(listener.local_addr(), "listener address").port();
+    let listener = ok(TcpListener::bind(("127.0.0.1", 0)).await, "écouteur HTTPS");
+    let port = ok(listener.local_addr(), "adresse de l'écouteur").port();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ok(
         ok(
@@ -684,7 +690,7 @@ async fn start_https(pki: &Pki, settings: Settings, manager: Manager) -> FakeHtt
         )
         .with_no_client_auth()
         .with_single_cert(vec![pki.cert.clone()], pki.key.clone_key()),
-        "fake server TLS configuration",
+        "configuration TLS du faux serveur",
     );
     let acceptance = TlsAcceptor::from(Arc::new(config));
     let state = Arc::new(HttpsState {
@@ -803,7 +809,7 @@ fn session_id_of(request: &Req) -> Option<String> {
 
 fn rpc_error(error_type: &str) -> (serde_json::Value, Option<String>) {
     (
-        serde_json::json!({"error": {"code": -32000, "type": error_type, "message": "test error"}}),
+        serde_json::json!({"error": {"code": -32000, "type": error_type, "message": "erreur de test"}}),
         None,
     )
 }
@@ -940,10 +946,13 @@ impl FakeCli {
 
 /// Ed25519 private key drawn at random (generated by `rcgen`).
 fn ed25519_key() -> PrivateKey {
-    let pair = ok(KeyPair::generate_for(&rcgen::PKCS_ED25519), "test host key");
+    let pair = ok(
+        KeyPair::generate_for(&rcgen::PKCS_ED25519),
+        "clé d'hôte de test",
+    );
     ok(
         russh::keys::decode_secret_key(&pair.serialize_pem(), None),
-        "host key decoding",
+        "décodage de la clé d'hôte",
     )
 }
 
@@ -1115,8 +1124,8 @@ impl Handler for CliManager {
 async fn start_cli(password: &str, settings: CliSettings) -> FakeCli {
     let key = ed25519_key();
     let fingerprint = fingerprint_key(&key);
-    let listener = ok(TcpListener::bind(("127.0.0.1", 0)).await, "SSH listener");
-    let port = ok(listener.local_addr(), "listener address").port();
+    let listener = ok(TcpListener::bind(("127.0.0.1", 0)).await, "écouteur SSH");
+    let port = ok(listener.local_addr(), "adresse de l'écouteur").port();
     let state = Arc::new(CliState {
         password: password.to_string(),
         settings,
@@ -1242,15 +1251,15 @@ async fn step_restconf_get_status_and_body() {
                 "",
             ))
             .await;
-        require_success(&ok_, "GET compliant");
+        require_success(&ok_, "GET conforme");
         let log = bench.server.log();
-        assert_eq!(log.len(), 1, "a single request expected");
+        assert_eq!(log.len(), 1, "une seule requête attendue");
         assert_eq!(log[0].method, "GET");
         assert_eq!(log[0].path(), "/restconf/data/ex:top");
         assert_eq!(
             log[0].in_header("authorization"),
             Some(basic("admin", &bench.password)),
-            "the Basic header must be sent"
+            "l'en-tête Basic doit être envoyé"
         );
 
         // status mismatch: the failure names the step, the expected (200) and the obtained (404)
@@ -1262,10 +1271,10 @@ async fn step_restconf_get_status_and_body() {
                 "",
             ))
             .await;
-        let text = require_failure(&status, "lire_absent", "status mismatch");
+        let text = require_failure(&status, "lire_absent", "écart de statut");
         assert!(
             text.contains("200") && text.contains("404"),
-            "expected and got: {text}"
+            "attendu et obtenu : {text}"
         );
         without_secret(
             &all_text(&status),
@@ -1274,7 +1283,7 @@ async fn step_restconf_get_status_and_body() {
                 &b64(format!("admin:{}", bench.password).as_bytes(), true),
                 "Authorization",
             ],
-            "status failure",
+            "échec de statut",
         );
 
         // body mismatch
@@ -1286,7 +1295,7 @@ async fn step_restconf_get_status_and_body() {
                 "",
             ))
             .await;
-        require_failure(&body, "lire_autre", "body mismatch");
+        require_failure(&body, "lire_autre", "écart de corps");
         without_secret(
             &all_text(&body),
             &[
@@ -1294,7 +1303,7 @@ async fn step_restconf_get_status_and_body() {
                 &b64(format!("admin:{}", bench.password).as_bytes(), true),
                 "Authorization",
             ],
-            "body failure",
+            "échec de corps",
         );
     })
     .await;
@@ -1327,14 +1336,14 @@ async fn step_restconf_put_json_body_and_file() {
             step_rc("ecrire_fichier", file, r#"{"status": 204}"#, "")
         );
         let outcome = bench.play(&steps).await;
-        require_success(&outcome, "PUT json then file");
+        require_success(&outcome, "PUT json puis fichier");
         let log = bench.server.log();
-        assert_eq!(log.len(), 2, "two PUTs expected");
+        assert_eq!(log.len(), 2, "deux PUT attendus");
         for request in &log {
             assert_eq!(
                 request.in_header("content-type").as_deref(),
                 Some("application/yang-data+json"),
-                "the given Content-Type is the one sent (RFC 8040 §5.2)"
+                "le Content-Type donné est celui envoyé (RFC 8040 §5.2)"
             );
             assert_eq!(request.json(), Some(json_of(r#"{"ex:top": {"name": "R2"}}"#)));
         }
@@ -1364,11 +1373,11 @@ async fn step_restconf_status_among() {
                 "",
             ))
             .await;
-        require_success(&conflict, "409 is part of [204, 409]");
+        require_success(&conflict, "409 fait partie de [204, 409]");
         let nominal = bench
             .play(&step_rc("delete", &put("/restconf/data/ex:ok"), among, ""))
             .await;
-        require_success(&nominal, "204 is part of [204, 409]");
+        require_success(&nominal, "204 fait partie de [204, 409]");
         let failure = bench
             .play(&step_rc(
                 "delete",
@@ -1377,10 +1386,10 @@ async fn step_restconf_status_among() {
                 "",
             ))
             .await;
-        let text = require_failure(&failure, "delete", "500 outside [204, 409]");
+        let text = require_failure(&failure, "delete", "500 hors de [204, 409]");
         assert!(
             text.contains("500"),
-            "the obtained status must appear: {text}"
+            "le statut obtenu doit figurer : {text}"
         );
     })
     .await;
@@ -1444,32 +1453,32 @@ async fn step_restconf_expected_headers_body() {
             ),
         ]
         .concat();
-        require_success(&bench.play(&positives).await, "expectations met");
+        require_success(&bench.play(&positives).await, "attendus satisfaits");
 
         let xml = get("/restconf/data/ex:xml");
         let negatives = [
             (
-                "header value differs",
+                "en-tête de valeur différente",
                 top.clone(),
                 r#"{"headers_contain": {"location": "/autre"}}"#,
             ),
             (
-                "header missing",
+                "en-tête absent",
                 top.clone(),
                 r#"{"headers_contain": {"x-absent": "1"}}"#,
             ),
             (
-                "subtree value different",
+                "valeur du sous-arbre différente",
                 top.clone(),
                 r#"{"json_body_contains": {"ex:top": {"name": "R9"}}}"#,
             ),
             (
-                "key missing from the response",
+                "clé absente de la réponse",
                 top.clone(),
                 r#"{"json_body_contains": {"ex:top": {"absent": 1}}}"#,
             ),
-            ("non-empty body", top.clone(), r#"{"empty_body": true}"#),
-            ("Different XML", xml, r#"{"equal_xml": "faux.xml"}"#),
+            ("corps non vide", top.clone(), r#"{"empty_body": true}"#),
+            ("XML différent", xml, r#"{"equal_xml": "faux.xml"}"#),
         ];
         for (case, action, expected) in &negatives {
             let outcome = bench.play(&step_rc("verify", action, expected, "")).await;
@@ -1498,12 +1507,12 @@ async fn step_restconf_encoded_parameters() {
             step_rc("deja_encode", &already_encoded, r#"{"status": 200}"#, ""),
         ]
         .concat();
-        require_success(&bench.play(&steps).await, "parameters and encoded path");
+        require_success(&bench.play(&steps).await, "paramètres et chemin encodé");
         let log = bench.server.log();
         assert_eq!(log.len(), 2);
 
         let raw = log[0].request();
-        assert!(raw.is_ascii(), "the request must be encoded as %xx: {raw}");
+        assert!(raw.is_ascii(), "la requête doit être encodée en %xx : {raw}");
         assert_eq!(log[0].path(), "/restconf/data/ex:top");
         let mut parameters = parameters_of(raw);
         parameters.sort();
@@ -1513,13 +1522,13 @@ async fn step_restconf_encoded_parameters() {
                 ("depth".to_string(), "1".to_string()),
                 ("fields".to_string(), value.to_string()),
             ],
-            "values decoded only once ({raw})"
+            "valeurs décodées une seule fois ({raw})"
         );
 
         assert_eq!(
             log[1].path(),
             "/restconf/data/ex:top/liste=a%2Fb",
-            "an already encoded path is not encoded twice"
+            "un chemin déjà encodé n'est pas encodé deux fois"
         );
     })
     .await;
@@ -1541,31 +1550,31 @@ async fn step_restconf_tls_always_verified() {
         );
 
         // check: the authority that signed the certificate is accepted
-        require_success(&bench.play(&steps).await, "certificate authority");
+        require_success(&bench.play(&steps).await, "autorité du certificat");
 
         // a certificate not signed by the given authority is refused: connection error
         let other = Pki::new_value();
         bench.tmp.write("autre_ca.pem", &other.ca_pem);
         let prior = bench.server.log().len();
         let refused = bench.play_with("authority: autre_ca.pem", &steps).await;
-        require_failure(&refused, "lire", "different authority");
+        require_failure(&refused, "lire", "autorité différente");
         assert_eq!(
             bench.server.log().len(),
             prior,
-            "no HTTP request must be sent if TLS verification fails"
+            "aucune requête HTTP ne doit partir si la vérification TLS échoue"
         );
 
         // `verifier_tls: false` does not exist: refused by static verification
         let without = bench.text("authority: ca.pem", &steps);
         assert!(
             text_problems(&without, bench.tmp.path()).is_empty(),
-            "the reference scenario must be valid"
+            "le scénario de référence doit être valide"
         );
         let with = bench.text("authority: ca.pem\n    verifier_tls: false", &steps);
         let problems = text_problems(&with, bench.tmp.path());
         assert!(
             cite(&problems, "verifier_tls"),
-            "expected refusal: {problems:?}"
+            "refus attendu : {problems:?}"
         );
     })
     .await;
@@ -1590,17 +1599,17 @@ async fn step_restconf_certificate_fingerprint() {
 
         require_success(
             &bench.play_with(&auth(&fingerprint), &steps).await,
-            "exact certificate fingerprint",
+            "empreinte exacte du certificat",
         );
         let other = Pki::new_value().fingerprint();
         for (case, spurious) in [
-            ("fingerprint of another certificate", other),
+            ("empreinte d'un autre certificat", other),
             (
-                "prefix of the correct fingerprint",
+                "préfixe de la bonne empreinte",
                 fingerprint[..fingerprint.len() - 8].to_string(),
             ),
             (
-                "correct fingerprint followed by a character",
+                "bonne empreinte suivie d'un caractère",
                 format!("{fingerprint}A"),
             ),
         ] {
@@ -1628,7 +1637,7 @@ async fn step_restconf_basic_without_secret_in_report() {
         );
 
         let outcome = bench.play(&steps).await;
-        require_success(&outcome, "Basic authentication");
+        require_success(&outcome, "authentification Basic");
         assert_eq!(
             bench.server.log()[0].in_header("authorization"),
             Some(basic("admin", &bench.password))
@@ -1637,7 +1646,7 @@ async fn step_restconf_basic_without_secret_in_report() {
         without_secret(
             &all_text(&outcome),
             &[&bench.password, &token],
-            "success report",
+            "rapport de réussite",
         );
 
         // wrong password: 401 and no secret in the failure message
@@ -1645,13 +1654,13 @@ async fn step_restconf_basic_without_secret_in_report() {
         let text = bench.text("authority: ca.pem", &steps);
         let scenario = ok(Scenario::parse(&text, bench.tmp.path()), "analyse");
         let denial = scenario.execute(&options(&bench.captures, &bogus)).await;
-        let message = require_failure(&denial, "lire", "wrong password");
-        assert!(message.contains("401"), "status obtained: {message}");
+        let message = require_failure(&denial, "lire", "mot de passe faux");
+        assert!(message.contains("401"), "statut obtenu : {message}");
         let token_false = b64(format!("admin:{bogus}").as_bytes(), true);
         without_secret(
             &all_text(&denial),
             &[&bogus, &token_false, &bench.password, "Basic "],
-            "failure report",
+            "rapport d'échec",
         );
 
         // a literal password is refused by static verification
@@ -1659,15 +1668,12 @@ async fn step_restconf_basic_without_secret_in_report() {
             &format!("\"${{{VAR_PASSWD}}}\""),
             "\"motdepasse-litteral-de-test\"",
         );
-        assert_ne!(literal, text, "the replacement must target the password");
+        assert_ne!(literal, text, "le remplacement doit viser le mot de passe");
         let problems = text_problems(&literal, bench.tmp.path());
-        assert!(
-            cite(&problems, "password"),
-            "expected refusal: {problems:?}"
-        );
+        assert!(cite(&problems, "password"), "refus attendu : {problems:?}");
         assert!(
             text_problems(&text, bench.tmp.path()).is_empty(),
-            "the version with ${{VAR}} must be valid"
+            "la version avec ${{VAR}} doit être valide"
         );
     })
     .await;
@@ -1697,13 +1703,13 @@ async fn step_restconf_response_capture() {
         ]
         .concat();
         let outcome = bench.play(&steps).await;
-        require_success(&outcome, "capture then replay");
+        require_success(&outcome, "capture puis relecture");
         let capture = bench.captures.join("http").join("reponse.json");
-        let content = ok(std::fs::read_to_string(&capture), "capture written to the captures folder");
-        assert_eq!(json_of(&content), json_of(TOP_JSON), "capture content");
+        let content = ok(std::fs::read_to_string(&capture), "capture écrite dans le dossier de captures");
+        assert_eq!(json_of(&content), json_of(TOP_JSON), "contenu de la capture");
         let replayed = bench.server.log();
         assert_eq!(replayed.len(), 2);
-        assert_eq!(replayed[1].json(), Some(json_of(TOP_JSON)), "the capture is read by the next step");
+        assert_eq!(replayed[1].json(), Some(json_of(TOP_JSON)), "la capture est relue par l'étape suivante");
     })
     .await;
 }
@@ -1725,19 +1731,19 @@ async fn step_max_duration_ms() {
 
         // timeout too short: failure
         let too_short = bench.play(&step(50)).await;
-        let text = require_failure(&too_short, "lire", "50 ms bound");
-        assert!(text.contains("50"), "the bound must appear: {text}");
+        let text = require_failure(&too_short, "lire", "borne de 50 ms");
+        assert!(text.contains("50"), "la borne doit figurer : {text}");
 
         // generous timeout: succeeds, and the measured duration is in the report
         let large = bench.play(&step(20_000)).await;
-        require_success(&large, "20 s bound");
+        require_success(&large, "borne de 20 s");
         let duration = duration_of(&large, "lire");
         assert!(
             (250..20_000).contains(&duration),
-            "plausible measured duration (slow server of 300 ms): {duration} ms"
+            "durée mesurée plausible (serveur lent de 300 ms) : {duration} ms"
         );
         let yaml = ok(large.as_ref(), "rapport").to_yaml();
-        assert!(yaml.contains("duration_ms"), "duration written to the report: {yaml}");
+        assert!(yaml.contains("duration_ms"), "durée écrite dans le rapport : {yaml}");
 
         // parallel group: the timeout applies to the whole group
         let branch = format!(
@@ -1750,10 +1756,10 @@ async fn step_max_duration_ms() {
             )
         };
         let short_group = bench.play(&group(100)).await;
-        require_failure(&short_group, "groupe", "repetition group out of bound");
+        require_failure(&short_group, "groupe", "groupe de répétitions hors borne");
         let wide_group = bench.play(&group(60_000)).await;
-        require_success(&wide_group, "group within the bound");
-        assert!(duration_of(&wide_group, "groupe") >= 250, "group duration measured");
+        require_success(&wide_group, "groupe dans la borne");
+        assert!(duration_of(&wide_group, "groupe") >= 250, "durée du groupe mesurée");
     })
     .await;
 }
@@ -1776,12 +1782,12 @@ async fn step_restconf_silent_server() {
         let start = Instant::now();
         let outcome = bench.play(&steps).await;
         let elapsed = start.elapsed();
-        require_failure(&outcome, "lire", "silent server");
+        require_failure(&outcome, "lire", "serveur muet");
         assert!(
             elapsed < Duration::from_secs(15),
-            "no blocking: {elapsed:?}"
+            "aucun blocage : {elapsed:?}"
         );
-        assert_eq!(bench.server.log().len(), 1, "the request was sent");
+        assert_eq!(bench.server.log().len(), 1, "la requête est bien partie");
     })
     .await;
 }
@@ -1796,11 +1802,18 @@ async fn step_jsonrpc_session_cookie() {
     bound(async {
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
         let steps = [
-            step_rpc("connexion_a", "main", "login", &login_params(), "", ""),
+            step_rpc(
+                "connexion_a",
+                "principale",
+                "login",
+                &login_params(),
+                "",
+                "",
+            ),
             step_rpc("connexion_b", "autre", "login", &login_params(), "", ""),
             step_rpc(
                 "appel_a",
-                "main",
+                "principale",
                 "get_system_setting",
                 r#"{"operation": "version"}"#,
                 r#"{"result_contains": {"cookie": "sid-1"}}"#,
@@ -1816,7 +1829,7 @@ async fn step_jsonrpc_session_cookie() {
             ),
         ]
         .concat();
-        require_success(&bench.play(&steps).await, "two sessions, two cookies");
+        require_success(&bench.play(&steps).await, "deux sessions, deux cookies");
         let log = bench.server.log();
         assert_eq!(log.len(), 4);
         for request in &log {
@@ -1825,14 +1838,14 @@ async fn step_jsonrpc_session_cookie() {
                 request
                     .in_header("content-type")
                     .is_some_and(|t| t.starts_with("application/json")),
-                "Expected JSON Content-Type: {:?}",
+                "Content-Type JSON attendu : {:?}",
                 request.in_header("content-type")
             );
-            let body = some(request.json(), "JSON-RPC body");
+            let body = some(request.json(), "corps JSON-RPC");
             assert_eq!(body["jsonrpc"], "2.0");
             assert!(
                 body["id"].is_number() || body["id"].is_string(),
-                "id present: {body}"
+                "id présent : {body}"
             );
         }
         let cookies: Vec<Option<String>> = log.iter().map(session_id_of).collect();
@@ -1844,7 +1857,7 @@ async fn step_jsonrpc_session_cookie() {
                 Some("sid-1".to_string()),
                 Some("sid-2".to_string())
             ],
-            "each session replays its own cookie, never another's"
+            "chaque session rejoue son propre cookie, jamais celui d'une autre"
         );
         assert_eq!(
             log[0].json().map(|j| j["method"].clone()),
@@ -1862,38 +1875,45 @@ async fn step_jsonrpc_error_type() {
         let expected = r#"{"error_type": "session.invalid_sessionid"}"#;
 
         // without connection: the session error is the one that is expected
-        let without_session = step_rpc("echec", "main", "commit", r#"{"th": 1}"#, expected, "");
+        let without_session = step_rpc(
+            "echec",
+            "principale",
+            "commit",
+            r#"{"th": 1}"#,
+            expected,
+            "",
+        );
         require_success(
             &bench.play(&without_session).await,
-            "error of the expected type",
+            "erreur du type attendu",
         );
 
         // with connection: the response carries a result, the expectation of an error fails
         let with_session = [
-            step_rpc("connexion", "main", "login", &login_params(), "", ""),
-            step_rpc("echec", "main", "get", r#"{"th": 1}"#, expected, ""),
+            step_rpc("connexion", "principale", "login", &login_params(), "", ""),
+            step_rpc("echec", "principale", "get", r#"{"th": 1}"#, expected, ""),
         ]
         .concat();
         require_failure(
             &bench.play(&with_session).await,
             "echec",
-            "result instead of an error",
+            "résultat au lieu d'une erreur",
         );
 
         // an error of another type is not the one that is expected
         let other_type = [
-            step_rpc("connexion", "main", "login", &login_params(), "", ""),
-            step_rpc("echec", "main", "inconnue", "{}", expected, ""),
+            step_rpc("connexion", "principale", "login", &login_params(), "", ""),
+            step_rpc("echec", "principale", "inconnue", "{}", expected, ""),
         ]
         .concat();
         let text = require_failure(
             &bench.play(&other_type).await,
             "echec",
-            "error of another type",
+            "erreur d'un autre type",
         );
         assert!(
             text.contains("rpc.method.not_found") || text.contains("session.invalid_sessionid"),
-            "the message must cite an error type: {text}"
+            "le message doit citer un type d'error : {text}"
         );
     })
     .await;
@@ -1904,8 +1924,16 @@ async fn step_jsonrpc_error_type() {
 async fn step_jsonrpc_result_and_cookie_set() {
     bound(async {
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
-        let login =
-            |expected: &str| step_rpc("connexion", "main", "login", &login_params(), expected, "");
+        let login = |expected: &str| {
+            step_rpc(
+                "connexion",
+                "principale",
+                "login",
+                &login_params(),
+                expected,
+                "",
+            )
+        };
 
         require_success(
             &bench
@@ -1913,21 +1941,21 @@ async fn step_jsonrpc_result_and_cookie_set() {
                     r#"{"result_contains": {"extra": {"n": 1}}, "cookie_set": true}"#,
                 ))
                 .await,
-            "result subtree and cookie set",
+            "sous-arbre du résultat et cookie posé",
         );
         for (case, expected) in [
-            ("different value", r#"{"result_contains": {"ok": false}}"#),
-            ("missing key", r#"{"result_contains": {"inconnue": 1}}"#),
+            ("valeur différente", r#"{"result_contains": {"ok": false}}"#),
+            ("clé absente", r#"{"result_contains": {"inconnue": 1}}"#),
         ] {
             require_failure(&bench.play(&login(expected)).await, "connexion", case);
         }
 
         // a call that sets no cookie does not satisfy `cookie_set`
         let without_cookie = [
-            step_rpc("connexion", "main", "login", &login_params(), "", ""),
+            step_rpc("connexion", "principale", "login", &login_params(), "", ""),
             step_rpc(
                 "appel",
-                "main",
+                "principale",
                 "get",
                 r#"{"th": 1}"#,
                 r#"{"cookie_set": true}"#,
@@ -1938,7 +1966,7 @@ async fn step_jsonrpc_result_and_cookie_set() {
         require_failure(
             &bench.play(&without_cookie).await,
             "appel",
-            "no Set-Cookie in the response",
+            "aucun Set-Cookie dans la réponse",
         );
         let failure = failure_of(&bench.play(&without_cookie).await);
         assert_eq!(failure.and_then(|(name, _)| name).as_deref(), Some("appel"));
@@ -1951,11 +1979,11 @@ async fn step_jsonrpc_result_and_cookie_set() {
 async fn step_jsonrpc_retain_variable() {
     bound(async {
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
-        let connection = step_rpc("connexion", "main", "login", &login_params(), "", "");
+        let connection = step_rpc("connexion", "principale", "login", &login_params(), "", "");
         let keep = |selector: &str| {
             step_rpc(
                 "garder",
-                "main",
+                "principale",
                 "new_trans",
                 r#"{"db": "running"}"#,
                 "",
@@ -1964,7 +1992,7 @@ async fn step_jsonrpc_retain_variable() {
         };
         let using = step_rpc(
             "utiliser",
-            "main",
+            "principale",
             "commit",
             r#"{"th": "${TH}"}"#,
             r#"{"result_contains": {"th_recu": "t-42"}}"#,
@@ -1972,23 +2000,23 @@ async fn step_jsonrpc_retain_variable() {
         );
 
         let good = [connection.clone(), keep("resultat.th"), using.clone()].concat();
-        require_success(&bench.play(&good).await, "variable kept then used");
-        let latest = some(bench.server.log().last().cloned(), "last request");
+        require_success(&bench.play(&good).await, "variable retenue puis utilisée");
+        let latest = some(bench.server.log().last().cloned(), "dernière requête");
         assert_eq!(
             some(latest.json(), "body")["params"]["th"],
             "t-42",
-            "${{TH}} is replaced by the retained value"
+            "${{TH}} est remplacée par la valeur retenue"
         );
 
         let absent = [connection, keep("resultat.inexistant"), using].concat();
         let text = require_failure(
             &bench.play(&absent).await,
             "garder",
-            "selector missing from response",
+            "sélecteur absent de la réponse",
         );
         assert!(
             text.contains("inexistant") || text.contains("TH"),
-            "the failure must name the selector or the variable: {text}"
+            "l'échec doit nommer le sélecteur ou la variable : {text}"
         );
     })
     .await;
@@ -1998,13 +2026,13 @@ async fn step_jsonrpc_retain_variable() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn step_jsonrpc_id_or_version_false() {
     bound(async {
-        let steps = step_rpc("connexion", "main", "login", &login_params(), "", "");
+        let steps = step_rpc("connexion", "principale", "login", &login_params(), "", "");
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
-        require_success(&bench.play(&steps).await, "compliant response");
+        require_success(&bench.play(&steps).await, "réponse conforme");
         for (case, default_value) in [
-            ("id differs from that of the request", DefaultValue::FakeId),
-            ("jsonrpc field missing", DefaultValue::WithoutVersion),
-            ("jsonrpc differs from 2.0", DefaultValue::FalseVersion),
+            ("id différent de celui de la requête", DefaultValue::FakeId),
+            ("champ jsonrpc absent", DefaultValue::WithoutVersion),
+            ("jsonrpc différent de 2.0", DefaultValue::FalseVersion),
         ] {
             let bench = bench_jsonrpc("", default_value).await;
             require_failure(&bench.play(&steps).await, "connexion", case);
@@ -2021,25 +2049,25 @@ async fn step_jsonrpc_cookie_secured() {
     bound(async {
         let steps = step_rpc(
             "connexion",
-            "main",
+            "principale",
             "login",
             &login_params(),
             r#"{"cookie_set": true, "cookie_secure": true}"#,
             "",
         );
         let secured = bench_jsonrpc("; Secure; HttpOnly", DefaultValue::NoneValue).await;
-        require_success(&secured.play(&steps).await, "Secure and HttpOnly cookie");
+        require_success(&secured.play(&steps).await, "cookie Secure et HttpOnly");
 
         let bare = bench_jsonrpc("", DefaultValue::NoneValue).await;
         let text = require_failure(
             &bare.play(&steps).await,
             "connexion",
-            "cookie without Secure or HttpOnly",
+            "cookie sans Secure ni HttpOnly",
         );
         let low = text.to_lowercase();
         assert!(
             low.contains("secure") || low.contains("httponly"),
-            "the message must say what is missing from the cookie: {text}"
+            "le message doit dire ce qui manque au cookie : {text}"
         );
     })
     .await;
@@ -2061,7 +2089,7 @@ async fn step_cli_ssh_lines_and_prompt() {
 
         let good = step_cli(
             "configurer",
-            "main",
+            "principale",
             action,
             &expected(
                 r#"["Entering configuration mode", "Commit complete"]"#,
@@ -2069,36 +2097,40 @@ async fn step_cli_ssh_lines_and_prompt() {
             ),
             "",
         );
-        require_success(&bench.play(&good).await, "lines, output and prompt");
+        require_success(&bench.play(&good).await, "lignes, sortie et invite");
         assert_eq!(
             bench.server.lines(),
             vec!["configure", "ex top name R2", "commit"]
         );
         assert!(
             bench.server.state.pty.load(Ordering::SeqCst),
-            "pty-req expected"
+            "pty-req attendu"
         );
         assert!(
             bench.server.state.shell.load(Ordering::SeqCst),
-            "shell expected"
+            "shell attendu"
         );
         assert!(
             !bench.server.state.exec.load(Ordering::SeqCst),
-            "never an exec command"
+            "jamais de commande exec"
         );
 
         for (case, contains, prompt) in [
             (
-                "output in wrong order",
+                "sortie dans le mauvais ordre",
                 r#"["Commit complete", "Entering configuration mode"]"#,
                 "(config)#",
             ),
-            ("text absent from output", r#"["introuvable"]"#, "(config)#"),
-            ("other final prompt", r#"["Commit complete"]"#, "(oper)#"),
+            (
+                "texte absent de la sortie",
+                r#"["introuvable"]"#,
+                "(config)#",
+            ),
+            ("autre invite finale", r#"["Commit complete"]"#, "(oper)#"),
         ] {
             let step = step_cli(
                 "configurer",
-                "main",
+                "principale",
                 action,
                 &expected(contains, prompt),
                 "",
@@ -2120,14 +2152,14 @@ async fn step_cli_ssh_ansi_sequences_removed() {
         .await;
         let step = step_cli(
             "afficher",
-            "main",
+            "principale",
             r#"{"lines": ["configure", "show version"], "timeout_s": 3}"#,
             r#"{"output_contains": ["version 1.2.3"], "final_prompt": "(config)#"}"#,
             "",
         );
         require_success(
             &bench.play(&step).await,
-            "ANSI sequences (colors, title, erase) removed before comparison",
+            "séquences ANSI (couleurs, titre, effacement) retirées avant comparaison",
         );
         assert!(failure_of(&bench.play(&step).await).is_none());
     })
@@ -2141,7 +2173,7 @@ async fn step_cli_ssh_prompt_not_received() {
         let bench = SshBench::normal().await;
         let step = step_cli(
             "bloquer",
-            "main",
+            "principale",
             r#"{"lines": ["bloque"], "timeout_s": 2}"#,
             r#"{"final_prompt": "(config)#"}"#,
             "",
@@ -2149,12 +2181,12 @@ async fn step_cli_ssh_prompt_not_received() {
         let start = Instant::now();
         let outcome = bench.play(&step).await;
         let elapsed = start.elapsed();
-        require_failure(&outcome, "bloquer", "prompt never received");
+        require_failure(&outcome, "bloquer", "invite jamais reçue");
         assert!(
             elapsed < Duration::from_secs(20),
-            "failure after delai_s, without blocking: {elapsed:?}"
+            "échec après delai_s, sans blocage : {elapsed:?}"
         );
-        wait_until("SSH session closed after the failure", || {
+        wait_until("session SSH fermée après l'échec", || {
             bench.server.closed_ones() >= bench.server.connections()
                 && bench.server.connections() >= 1
         })
@@ -2170,28 +2202,31 @@ async fn step_cli_ssh_host_key_fingerprint() {
         let bench = SshBench::normal().await;
         let step = step_cli(
             "afficher",
-            "main",
+            "principale",
             r#"{"lines": ["show version"], "timeout_s": 3}"#,
             r#"{"output_contains": ["version 1.2.3"]}"#,
             "",
         );
-        require_success(&bench.play(&step).await, "exact host key fingerprint");
+        require_success(
+            &bench.play(&step).await,
+            "empreinte exacte de la clé d'hôte",
+        );
         let correct = bench.server.fingerprint.clone();
         assert!(
             correct.starts_with("SHA256:"),
-            "fingerprint format: {correct}"
+            "format de l'empreinte : {correct}"
         );
         lock(&bench.server.state.received_passwords).clear();
 
         let other = fingerprint_key(&ed25519_key());
         for (case, spurious) in [
-            ("different host key", other),
+            ("clé d'hôte différente", other),
             (
-                "prefix of the correct fingerprint",
+                "préfixe de la bonne empreinte",
                 correct[..correct.len() - 8].to_string(),
             ),
             (
-                "correct fingerprint followed by a character",
+                "bonne empreinte suivie d'un caractère",
                 format!("{correct}A"),
             ),
         ] {
@@ -2199,7 +2234,7 @@ async fn step_cli_ssh_host_key_fingerprint() {
             require_failure(&outcome, "afficher", case);
             assert!(
                 lock(&bench.server.state.received_passwords).is_empty(),
-                "{case}: the password must never be sent to an unverified host"
+                "{case} : le mot de passe ne doit jamais être envoyé à un hôte non vérifié"
             );
         }
     })
@@ -2221,13 +2256,13 @@ async fn step_cli_ssh_password_never_written() {
         );
         let step = step_cli(
             "privilege",
-            "main",
+            "principale",
             &lines,
             r#"{"output_contains": ["Privileged mode"]}"#,
             "    capture_as: cli/sortie.txt\n",
         );
         let outcome = bench.play(&step).await;
-        require_success(&outcome, "password requested by the CLI");
+        require_success(&outcome, "mot de passe demandé par la CLI");
         assert_eq!(
             bench.server.lines(),
             vec![
@@ -2235,35 +2270,35 @@ async fn step_cli_ssh_password_never_written() {
                 bench.password.clone(),
                 "show version".to_string()
             ],
-            "the CLI receives the real password"
+            "la CLI reçoit le vrai mot de passe"
         );
         assert_eq!(
             *lock(&bench.server.state.received_passwords),
             vec![bench.password.clone()],
-            "SSH authentication uses the target's password"
+            "l'authentification SSH utilise le mot de passe de la cible"
         );
         without_secret(&all_text(&outcome), &[&bench.password], "rapport");
         let capture = ok(
             std::fs::read_to_string(bench.captures.join("cli").join("sortie.txt")),
-            "captured output",
+            "sortie capturée",
         );
         assert!(
             capture.contains("Privileged mode"),
-            "the output is captured: {capture}"
+            "la sortie est capturée : {capture}"
         );
-        without_secret(&capture, &[&bench.password], "captured output");
+        without_secret(&capture, &[&bench.password], "sortie capturée");
 
         // a failure does not show the password either
         let failure = step_cli(
             "privilege",
-            "main",
+            "principale",
             &lines,
             r#"{"output_contains": ["texte-introuvable"]}"#,
             "",
         );
         let denial = bench.play(&failure).await;
-        require_failure(&denial, "privilege", "text absent from output");
-        without_secret(&all_text(&denial), &[&bench.password], "failure message");
+        require_failure(&denial, "privilege", "texte absent de la sortie");
+        without_secret(&all_text(&denial), &[&bench.password], "message d'échec");
     })
     .await;
 }
@@ -2275,14 +2310,14 @@ async fn step_cli_ssh_session_kept_between_steps() {
         let bench = SshBench::normal().await;
         let configure = step_cli(
             "configurer",
-            "main",
+            "principale",
             r#"{"lines": ["configure"], "timeout_s": 3}"#,
             "",
             "",
         );
         let validate = step_cli(
             "valider",
-            "main",
+            "principale",
             r#"{"lines": ["ex top name R2", "commit"], "timeout_s": 3}"#,
             r#"{"output_contains": ["Commit complete"], "final_prompt": "(config)#"}"#,
             "",
@@ -2293,14 +2328,14 @@ async fn step_cli_ssh_session_kept_between_steps() {
             &bench
                 .play(&[configure.clone(), validate.clone()].concat())
                 .await,
-            "session kept",
+            "session gardée",
         );
         assert_eq!(
             bench.server.connections(),
             1,
-            "a single SSH connection for the main session"
+            "une seule connexion SSH pour la session principale"
         );
-        wait_until("session closed at the end of the scenario", || {
+        wait_until("session fermée à la fin du scénario", || {
             bench.server.closed_ones() == 1
         })
         .await;
@@ -2308,14 +2343,14 @@ async fn step_cli_ssh_session_kept_between_steps() {
         // failure of the first step: the session is closed anyway
         let failure = step_cli(
             "configurer",
-            "main",
+            "principale",
             r#"{"lines": ["configure"], "timeout_s": 3}"#,
             r#"{"output_contains": ["texte-introuvable"]}"#,
             "",
         );
         let outcome = bench.play(&[failure, validate.clone()].concat()).await;
-        require_failure(&outcome, "configurer", "failure during scenario");
-        wait_until("session closed despite the failure", || {
+        require_failure(&outcome, "configurer", "échec en cours de scénario");
+        wait_until("session fermée malgré l'échec", || {
             bench.server.connections() == 2 && bench.server.closed_ones() == 2
         })
         .await;
@@ -2330,9 +2365,9 @@ async fn step_cli_ssh_session_kept_between_steps() {
         );
         require_success(
             &bench.play(&[configure, has_side, validate].concat()).await,
-            "main session kept during another session's step",
+            "session principale gardée pendant l'étape d'une autre session",
         );
-        wait_until("two new connections, all closed", || {
+        wait_until("deux nouvelles connexions, toutes fermées", || {
             bench.server.connections() == 4 && bench.server.closed_ones() == 4
         })
         .await;
@@ -2374,26 +2409,26 @@ async fn parallel_step_concurrent_branches() {
             "",
         );
         let outcome = bench.play(&steps).await;
-        require_success(&outcome, "two branches, twenty repetitions");
+        require_success(&outcome, "deux branches, vingt répétitions");
         assert!(
             bench.server.max_concurrent() >= 2,
-            "the branches must run at the same time (observed maximum: {})",
+            "les branches doivent s'exécuter en même temps (maximum observé : {})",
             bench.server.max_concurrent()
         );
         assert_eq!(
             bench.server.count("/restconf/data/ex:a"),
             20,
-            "one request per repetition (branch a)"
+            "une requête par répétition (branche a)"
         );
         assert_eq!(
             bench.server.count("/restconf/data/ex:b"),
             20,
-            "one request per repetition (branch b)"
+            "une requête par répétition (branche b)"
         );
         assert_eq!(
             bench.server.terminated_items(),
             40,
-            "the step finishes when all branches have finished"
+            "l'étape finit quand toutes les branches ont fini"
         );
     })
     .await;
@@ -2434,17 +2469,17 @@ async fn parallel_step_expected_by_branch() {
         );
         require_success(
             &bench.play(&steps).await,
-            "each branch has its own expected result",
+            "chaque branche a son propre attendu",
         );
         assert_eq!(
             counter.load(Ordering::SeqCst),
             6,
-            "six requests for branch a"
+            "six requêtes pour la branche a"
         );
         assert_eq!(
             bench.server.count("/restconf/data/ex:b"),
             6,
-            "six requests for branch b"
+            "six requêtes pour la branche b"
         );
     })
     .await;
@@ -2492,31 +2527,27 @@ async fn parallel_step_failure_named_branch() {
             "",
         );
         let outcome = bench.play(&steps).await;
-        let text = require_failure(
-            &outcome,
-            "concurrence",
-            "a branch outside its expected value",
-        );
+        let text = require_failure(&outcome, "concurrence", "une branche hors de son attendu");
         let low = text.to_lowercase();
         assert!(
             low.contains("branche"),
-            "the message must name the branch: {text}"
+            "le message doit nommer la branche : {text}"
         );
         assert!(
             digit_after(&text, "branche", &['4', '3']),
-            "faulty branch number (4th, or 3 if counting from 0): {text}"
+            "numéro de la branche fautive (4e, ou 3 si l'on compte depuis 0) : {text}"
         );
         assert!(
             low.contains("etition"),
-            "the message must name the repetition: {text}"
+            "le message doit nommer la répétition : {text}"
         );
         assert!(
             digit_after(&text, "etition", &['7', '6']),
-            "faulty repetition number (7th, or 6 if counting from 0): {text}"
+            "numéro de la répétition fautive (7e, ou 6 si l'on compte depuis 0) : {text}"
         );
         assert!(
             text.contains("200") && text.contains("500"),
-            "expected and got: {text}"
+            "attendu et obtenu : {text}"
         );
     })
     .await;
@@ -2531,13 +2562,13 @@ fn parallel_step_limits_refused_by_verify() {
         match Scenario::do_load(&path) {
             Ok(scenario) => scenario.verify(),
             Err(ScenarioError::Invalid { problems, .. }) => problems,
-            Err(other) => panic!("{file} : unexpected error: {other}"),
+            Err(other) => panic!("{file} : erreur inattendue : {other}"),
         }
     };
     let limits = do_load("valides", "parallele_limites.yaml");
     assert!(
         limits.is_empty(),
-        "1 000 repetitions and 16 branches are allowed : {:?}",
+        "1 000 répétitions et 16 branches sont permis : {:?}",
         limits.iter().map(|p| p.message.clone()).collect::<Vec<_>>()
     );
 
@@ -2547,7 +2578,7 @@ fn parallel_step_limits_refused_by_verify() {
             .iter()
             .any(|p| p.step.as_deref() == Some("concurrence"))
             && cite(&too_much, "repetitions"),
-        "1 001 repetitions : rejection expected with the step and field : {too_much:?}"
+        "1 001 répétitions : refus attendu avec l'étape et le champ : {too_much:?}"
     );
     let branches = do_load("invalides", "parallele_trop_de_branches.yaml");
     assert!(
@@ -2555,7 +2586,7 @@ fn parallel_step_limits_refused_by_verify() {
             .iter()
             .any(|p| p.step.as_deref() == Some("concurrence"))
             && cite(&branches, "branches"),
-        "17 branches : rejection expected with the step and field : {branches:?}"
+        "17 branches : refus attendu avec l'étape et le champ : {branches:?}"
     );
 
     // the binary also refuses, with code 2
@@ -2568,9 +2599,9 @@ fn parallel_step_limits_refused_by_verify() {
                     .join("parallele_trop_de_repetitions.yaml"),
             )
             .output(),
-        "starting nos-scenario",
+        "lancement de nos-scenario",
     );
-    assert_eq!(output.status.code(), Some(2), "--verify : expected code 2");
+    assert_eq!(output.status.code(), Some(2), "--verify : code 2 attendu");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2584,18 +2615,18 @@ fn verify_binary(path: &Path) -> (i32, String) {
             .arg("--verify")
             .arg(path)
             .output(),
-        "starting nos-scenario",
+        "lancement de nos-scenario",
     );
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
-    (some(output.status.code(), "exit code"), text)
+    (some(output.status.code(), "code de sortie"), text)
 }
 
 fn problems_file(sub: &str, file: &str) -> Vec<Problem> {
     match Scenario::do_load(&fixtures().join(sub).join(file)) {
         Ok(scenario) => scenario.verify(),
         Err(ScenarioError::Invalid { problems, .. }) => problems,
-        Err(other) => panic!("{file} : unexpected error (YAML or read): {other}"),
+        Err(other) => panic!("{file} : erreur inattendue (YAML ou lecture) : {other}"),
     }
 }
 
@@ -2618,24 +2649,20 @@ fn verify_valid_scenario_accepted() {
         let problems = problems_file("valides", file);
         assert!(
             problems.is_empty(),
-            "{file} : unexpected problems {:?}",
+            "{file} : problèmes inattendus {:?}",
             messages(&problems)
         );
         let (code, text) = verify_binary(&valid_items.join(file));
-        assert_eq!(code, 0, "{file} : --verify must return 0: {text}");
+        assert_eq!(code, 0, "{file} : --verify doit répondre 0 : {text}");
     }
     let scenario = ok(
         Scenario::do_load(&valid_items.join("portes_valides.yaml")),
         "chargement",
     );
-    assert_eq!(
-        scenario.targets.len(),
-        2,
-        "an http target and an ssh target"
-    );
-    assert_eq!(scenario.steps.len(), 9, "the nine steps are read");
+    assert_eq!(scenario.targets.len(), 2, "une cible http et une cible ssh");
+    assert_eq!(scenario.steps.len(), 9, "les neuf étapes sont lues");
     let (code, text) = verify_binary(&valid_items);
-    assert_eq!(code, 0, "valid scenarios folder: {text}");
+    assert_eq!(code, 0, "dossier des scénarios valides : {text}");
 }
 
 /// (file, faulty step if the defect is in a step, fragments of which one must appear).
@@ -2661,7 +2688,7 @@ fn verify_invalid_scenarios_denied() {
     let invalid_items = fixtures().join("invalides");
     for (file, step, fragments) in INVALID_ONES {
         let problems = problems_file("invalides", file);
-        assert!(!problems.is_empty(), "{file} : no problem reported");
+        assert!(!problems.is_empty(), "{file} : aucun problème signalé");
         let quote_one = |p: &Problem| {
             let low = p.message.to_lowercase();
             fragments.iter().any(|f| low.contains(&f.to_lowercase()))
@@ -2674,20 +2701,20 @@ fn verify_invalid_scenarios_denied() {
         };
         assert!(
             good,
-            "{file} : the problem must target {step:?} and cite one of {fragments:?}: {:?}",
+            "{file} : le problème doit viser {step:?} et citer l'un de {fragments:?} : {:?}",
             messages(&problems)
         );
 
         // the binary refuses (code 2) and prints a line that cites the file and the fault
         let (code, text) = verify_binary(&invalid_items.join(file));
-        assert_eq!(code, 2, "{file} : exit code 2 expected: {text}");
+        assert_eq!(code, 2, "{file} : code 2 attendu : {text}");
         let marker = step.unwrap_or(fragments[0]).to_lowercase();
         assert!(
             text.lines()
                 .any(|l| l.contains(file) && l.to_lowercase().contains(&marker)),
-            "{file} : a line must cite the file and '{marker}': {text}"
+            "{file} : une ligne doit citer le fichier et « {marker} » : {text}"
         );
-        without_secret(&text, &["motdepasse-litteral"], "--verify output");
+        without_secret(&text, &["motdepasse-litteral"], "sortie de --verify");
     }
 }
 
@@ -2706,14 +2733,14 @@ fn verify_step_denied_on_bad_target() {
             problems
                 .iter()
                 .any(|p| p.step.as_deref() == Some(step) && cite(std::slice::from_ref(p), target)),
-            "{file} : the problem must target the step '{step}' and cite the target '{target}': {:?}",
+            "{file} : le problème doit viser l'étape « {step} » et citer la cible « {target} » : {:?}",
             messages(&problems)
         );
         let (code, text) = verify_binary(&invalid_items.join(file));
         assert_eq!(code, 2, "{file} : {text}");
         assert!(
             text.lines().any(|l| l.contains(file) && l.contains(step)),
-            "{file} : a line must cite the file and the step: {text}"
+            "{file} : une ligne doit citer le fichier et l'étape : {text}"
         );
     }
 }
@@ -2731,7 +2758,7 @@ fn verify_requirements_denied_as_group() {
         let problems = problems_file("invalides", file);
         assert!(
             cite(&problems, fragment) || cite(&problems, "requirements"),
-            "{file} : rejection expected, with the field or identifier: {:?}",
+            "{file} : refus attendu, avec le champ ou l'identifiant : {:?}",
             messages(&problems)
         );
         let (code, text) = verify_binary(&invalid_items.join(file));
@@ -2756,11 +2783,11 @@ fn debug_targets_masked() {
     let folder = Path::new(".");
     let with_reference = ok(
         Scenario::parse(&text(&reference), folder),
-        "parse (reference)",
+        "analyse (référence)",
     );
     let with_literal = ok(
         Scenario::parse(&text(&format!("\"{literal}\"")), folder),
-        "parse (literal)",
+        "analyse (littéral)",
     );
 
     for (case, scenario) in [("référence", &with_reference), ("littéral", &with_literal)] {
@@ -2769,34 +2796,34 @@ fn debug_targets_masked() {
             let output = format!("{target:?}");
             assert!(
                 output.contains("***"),
-                "{case}/{name}: the password is replaced by ***: {output}"
+                "{case}/{name} : le mot de passe est remplacé par *** : {output}"
             );
             without_secret(
                 &output,
                 &[&literal, VAR_PASSWD],
-                &format!("Target debug {name} ({case})"),
+                &format!("Debug de la cible {name} ({case})"),
             );
         }
         let everything = format!("{scenario:?}");
         without_secret(
             &everything,
             &[&literal, VAR_PASSWD],
-            &format!("Scenario debug ({case})"),
+            &format!("Debug du scénario ({case})"),
         );
     }
 
     // comparison without Debug: `assert!(a == b)`
     let still = ok(
         Scenario::parse(&text(&reference), folder),
-        "parse (reference, bis)",
+        "analyse (référence, bis)",
     );
     assert!(
         with_reference.targets == still.targets,
-        "two reads of the same text are equal"
+        "deux lectures du même texte sont égales"
     );
     assert!(
         with_reference.targets != with_literal.targets,
-        "a different password gives a different target"
+        "un mot de passe différent donne une cible différente"
     );
 }
 
@@ -2814,28 +2841,28 @@ proptest! {
         repetitions in 1u32..=1000,
         length in 0usize..2000,
     ) {
-        let typed = |r: &Result<Scenario, ScenarioError>| {
+        let typee = |r: &Result<Scenario, ScenarioError>| {
             matches!(r, Ok(_) | Err(ScenarioError::Yaml { .. }) | Err(ScenarioError::Invalid { .. }))
         };
         let folder = Path::new(".");
 
         // any text
         let outcome = Scenario::parse(&raw, folder);
-        prop_assert!(typed(&outcome), "untyped error: {outcome:?}");
+        prop_assert!(typee(&outcome), "erreur non typée : {outcome:?}");
 
         // unknown keys, mixed types, very long names
         let long = "a".repeat(length);
-        let crossed = format!(
+        let croise = format!(
             "version: 1\nname: z\ndescription: d\nrequirements: [BRIEF-TEST-4]\ntargets:\n  nos: {{type: http, host: 127.0.0.1, port: [1], user: admin, password: \"${{V}}\", fingerprint: 5}}\n  {long}: {{type: ssh, host: {value:?}, port: \"x\"}}\nsteps:\n  - name: {long}b\n    target: nos\n    restconf: {{method: [GET], path: {{a: 1}}, {key}: {value:?}}}\n    expected: {{status: \"x\", {key}: {value:?}}}\n  - name: c\n    target: nos\n    parallel: {{repetitions: -1, branches: {value:?}}}\n"
         );
-        let outcome = Scenario::parse(&crossed, folder);
-        prop_assert!(typed(&outcome), "untyped error: {outcome:?}");
+        let outcome = Scenario::parse(&croise, folder);
+        prop_assert!(typee(&outcome), "erreur non typée : {outcome:?}");
 
         // a well-formed scenario with the new step types is accepted
         let valid = format!(
             "version: 1\nname: z\ndescription: d\nrequirements: [BRIEF-TEST-4]\ntargets:\n  nos: {{type: http, host: 127.0.0.1, port: 8888, user: admin, password: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\n  cli: {{type: ssh, host: 127.0.0.1, port: 2024, user: admin, password: \"${{V}}\", fingerprint: \"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}\nsteps:\n  - name: a\n    target: nos\n    restconf: {{method: {method}, path: /restconf/data/{word}}}\n    expected: {{status_among: [200, 204]}}\n  - name: b\n    parallel: {{repetitions: {repetitions}, branches: [{{target: nos, restconf: {{method: GET, path: /restconf/data/{word}}}}}]}}\n  - name: c\n    target: cli\n    cli_ssh: {{lines: [{word}], timeout_s: 5}}\n"
         );
         let outcome = Scenario::parse(&valid, folder);
-        prop_assert!(outcome.is_ok(), "well-formed scenario rejected: {outcome:?}");
+        prop_assert!(outcome.is_ok(), "scénario bien formé refusé : {outcome:?}");
     }
 }

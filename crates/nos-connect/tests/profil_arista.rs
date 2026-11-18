@@ -98,7 +98,7 @@ fn error_of<T: std::fmt::Debug>(
     context: &str,
 ) -> ConnectionError {
     match outcome {
-        Ok(v) => panic!("{context}: unexpected success ({v:?})"),
+        Ok(v) => panic!("{context} : succès inattendu ({v:?})"),
         Err(e) => e,
     }
 }
@@ -113,7 +113,7 @@ fn some<T>(option: Option<T>, context: &str) -> T {
 fn repository_profile() -> DeviceProfile {
     ok(
         DeviceProfile::do_load(&root_repository().join("profils/arista-eos")),
-        "arista-eos profile",
+        "profil arista-eos",
     )
 }
 
@@ -199,7 +199,7 @@ fn notifications_text(notifications: &[NotificationGnmi]) -> String {
 }
 
 fn data_canonical(sim: &GnmiSimulatorHandle) -> String {
-    some(sim.data("openconfig"), "openconfig data").to_string()
+    some(sim.data("openconfig"), "données openconfig").to_string()
 }
 
 /// Observer that keeps the exact bytes sent.
@@ -389,7 +389,7 @@ async fn start_fake(
 ) -> Fake {
     let fixture = ok(
         FixtureTls::generate(&OptionsFixtureTls::by_default()),
-        "test certificate",
+        "certificat de test",
     );
     let mut config = ConfigGnmiSimulator::new_value("eos-sim-513", fixture.identity_server());
     config.authentication = GnmiAuthentication::Credentials(vec![GnmiIdentifier {
@@ -408,7 +408,10 @@ async fn start_fake(
     config.quirks.origin_mandatory = true;
     config.quirks.details_set_precise = details_set_precise;
     config.timestamp_fixed_ns = Some(1_700_000_000_000_000_000);
-    let sim = ok(GnmiSimulator::start(config).await, "simulator start");
+    let sim = ok(
+        GnmiSimulator::start(config).await,
+        "démarrage du simulateur",
+    );
     Fake { sim, fixture }
 }
 
@@ -458,7 +461,7 @@ fn schema_yang() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(MODULE_INTERFACES, FormatSource::Yang),
         "module de test",
     );
-    Arc::new(ok(builder.compile(), "test schema compilation"))
+    Arc::new(ok(builder.compile(), "compilation du schéma de test"))
 }
 
 /// Fake EOS + connected client (schema, observer).
@@ -474,7 +477,7 @@ impl Bench {
         let capture = Arc::new(Capture::default());
         let client = ok(
             ClientGnmi::connect(parameters(&bogus)).await,
-            "connection to fake EOS",
+            "connexion au faux EOS",
         )
         .with_schema(schema_yang())
         .with_observer(capture.clone());
@@ -502,7 +505,7 @@ impl Bench {
     }
 
     async fn apply(&mut self, plan: &PlanSet) {
-        let outcome = ok(self.client.apply(plan).await, "plan application");
+        let outcome = ok(self.client.apply(plan).await, "application du plan");
         assert_eq!(outcome.operations.len(), plan.operation_count());
     }
 }
@@ -522,14 +525,14 @@ fn p01_loading_arista_profile() {
     assert_eq!(profile.support_level, SupportLevel::Simulator);
     assert!(
         matches!(profile.transport_principal(), ProfileTransport::Gnmi(_)),
-        "the primary transport must be gNMI"
+        "le transport principal doit être gNMI"
     );
     assert!(profile.validate_structure().is_ok());
     assert_eq!(
-        ok(profile.effective_write_strategy(), "write strategy"),
+        ok(profile.effective_write_strategy(), "stratégie d'écriture"),
         WriteStrategy::SetGnmi
     );
-    let gnmi = some(profile.parameters_gnmi(), "gNMI parameters");
+    let gnmi = some(profile.parameters_gnmi(), "paramètres gNMI");
     assert_eq!(gnmi.encoding, GnmiEncoding::JsonIetf);
     assert_eq!(gnmi.origin, GnmiOrigin::Openconfig);
     assert_eq!(gnmi.port, 6030);
@@ -537,7 +540,7 @@ fn p01_loading_arista_profile() {
     for module in OPENCONFIG_MODELS {
         assert!(
             gnmi.required_models.iter().any(|m| m == module),
-            "required model missing from the profile: {module}"
+            "modèle requis absent du profil : {module}"
         );
     }
     let openconfig = some(profile.extensions.openconfig.as_ref(), "section openconfig");
@@ -559,7 +562,7 @@ fn p01_loading_arista_profile() {
     // The repository registry knows the profile, and the central registry cites it.
     let registry = ok(
         ProfileRegistry::from_directory(&root_repository().join("profils")),
-        "profile registry",
+        "registre des profils",
     );
     assert!(registry.obtain("arista-eos").is_some());
     let registry_text = ok(
@@ -582,11 +585,11 @@ async fn p02_validation_models_openconfig_required() {
     );
     let capabilities = client.capabilities_negotiated().clone();
     assert!(profile.recognizes_gnmi(&capabilities));
-    let settings = ok(profile.gnmi_settings(&capabilities), "gNMI settings");
+    let settings = ok(profile.gnmi_settings(&capabilities), "réglages gNMI");
     assert_eq!(settings.encoding, GnmiEncoding::JsonIetf);
     assert_eq!(settings.origin, GnmiOrigin::Openconfig);
     let mut registry = ProfileRegistry::new();
-    ok(registry.add(profile.clone()), "addition to registry");
+    ok(registry.add(profile.clone()), "ajout au registre");
     let recognized = ok(registry.recognize_gnmi(&capabilities), "reconnaissance");
     assert_eq!(recognized.name, "arista-eos");
     let _ = client.close().await;
@@ -609,7 +612,7 @@ async fn p02_validation_models_openconfig_required() {
     );
     assert!(
         matches!(&error, ConnectionError::ModelAbsent { module, .. } if module.contains("vlan")),
-        "expected ModeleAbsent(vlan), got: {error:?}"
+        "attendu ModeleAbsent(vlan), reçu : {error:?}"
     );
     let _ = client.close().await;
     without_vlan.sim.stop().await;
@@ -618,11 +621,11 @@ async fn p02_validation_models_openconfig_required() {
     let without_ietf = start_fake(&OPENCONFIG_MODELS, vec![ControlEncoding::Json], true).await;
     let error = error_of(
         ClientGnmi::connect(parameters(&without_ietf)).await,
-        "JSON_IETF encoding missing",
+        "encodage JSON_IETF absent",
     );
     assert!(
         matches!(error.cause(), ConnectionError::UnsupportedFunction { function, .. } if function.contains("JSON_IETF")),
-        "expected FonctionNonSupportee(JSON_IETF), got: {error:?}"
+        "attendu FonctionNonSupportee(JSON_IETF), reçu : {error:?}"
     );
     without_ietf.sim.stop().await;
 }
@@ -636,7 +639,7 @@ async fn p03_read_get_tree_openconfig() {
             .client
             .read(&[path("/interfaces")], GnmiDataType::Config)
             .await,
-        "reading /interfaces",
+        "lecture de /interfaces",
     );
     let base = "/nos-test-interfaces:interfaces/interface[name='Ethernet1']/config";
     let read = |suffix: &str| {
@@ -653,7 +656,7 @@ async fn p03_read_get_tree_openconfig() {
         DataPath::parse(
             "/nos-test-interfaces:interfaces/interface[name='Ethernet3']/config/enabled",
         ),
-        "Ethernet3 path",
+        "chemin Ethernet3",
     );
     assert!(tree.obtain(&other).is_some());
     // A read has no effect: no Set was sent.
@@ -682,7 +685,7 @@ async fn p04_projection_plan_set_unique() {
             &edition,
             &OptionsProjection::new_items(GnmiOrigin::Openconfig),
         ),
-        "edition projection",
+        "projection de l'édition",
     );
     // A single operation `update`, at the deepest single-child path, nothing else.
     assert!(plan.deletions.is_empty());
@@ -693,7 +696,7 @@ async fn p04_projection_plan_set_unique() {
         path("/interfaces/interface[name=Ethernet1]/config")
     );
     let GnmiValue::JsonIetf(bytes) = &plan.updates[0].value else {
-        panic!("an update value must be in JSON_IETF");
+        panic!("la valeur d'un update doit être en JSON_IETF");
     };
     assert_eq!(
         canonical(bytes),
@@ -703,7 +706,10 @@ async fn p04_projection_plan_set_unique() {
     // The displayed plan: one line per operation, the update announced.
     let displayed = plan.describe(Some(&schema), &MaskedValues::by_default());
     assert_eq!(displayed.lines().count(), 1);
-    assert!(displayed.starts_with("update "), "plan shown: {displayed}");
+    assert!(
+        displayed.starts_with("update "),
+        "plan affiché : {displayed}"
+    );
 
     // What is sent is the plan: a single Set, identical bytes on the client side and the device side.
     bench.apply(&plan).await;
@@ -720,7 +726,7 @@ async fn p04_projection_plan_set_unique() {
     assert_eq!(received_list, sent_all);
     let decode = ok(
         decoder_message_gnmi(&sent_all[0], GnmiMessageKind::WriteRequest),
-        "decoding of the Set sent",
+        "décodage du Set envoyé",
     );
     assert!(matches!(&decode, MessageGnmi::WriteRequest(p) if *p == plan));
 
@@ -748,11 +754,11 @@ async fn p05_failure_transaction_set_rollback() {
     ]);
     let error = error_of(
         bench.client.apply(&plan).await,
-        "Set with out-of-range value",
+        "Set avec valeur hors plage",
     );
     assert!(
         matches!(error.cause(), ConnectionError::GnmiStatus { code: 3, .. }),
-        "expected INVALID_ARGUMENT (3), got: {error:?}"
+        "attendu INVALID_ARGUMENT (3), reçu : {error:?}"
     );
     assert_eq!(error.effect_writing(), WriteEffect::Unchanged);
     // The device has not moved a byte, and the message shows no secret.
@@ -789,18 +795,18 @@ async fn p06_simulator_arista_silent() {
         client
             .read_notifications(&[path("/interfaces")], GnmiDataType::Config)
             .await,
-        "Get of a silent device",
+        "Get d'un équipement muet",
     );
     let elapsed = start.elapsed();
     assert!(
         matches!(error.cause(), ConnectionError::TimeoutExceeded { operation, .. } if operation == "get"),
-        "expected DelaiDepasse(get), got: {error:?}"
+        "attendu DelaiDepasse(get), reçu : {error:?}"
     );
     assert!(
         elapsed >= Duration::from_millis(1000),
-        "too short: {elapsed:?}"
+        "trop court : {elapsed:?}"
     );
-    assert!(elapsed < Duration::from_secs(30), "too long: {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "trop long : {elapsed:?}");
     assert_eq!(error.effect_writing(), WriteEffect::Unchanged);
 
     // Write without response: uncertain result, session unusable, no retry.
@@ -814,17 +820,17 @@ async fn p06_simulator_arista_silent() {
         "\"nos-test-p06\"",
     )]);
     let start = Instant::now();
-    let error = error_of(client.apply(&plan).await, "Set on a silent device");
+    let error = error_of(client.apply(&plan).await, "Set d'un équipement muet");
     let elapsed = start.elapsed();
     assert!(
         matches!(error.cause(), ConnectionError::TimeoutExceeded { operation, .. } if operation == "set"),
-        "expected DelaiDepasse(set), got: {error:?}"
+        "attendu DelaiDepasse(set), reçu : {error:?}"
     );
     assert!(
         elapsed >= Duration::from_millis(1000),
-        "too short: {elapsed:?}"
+        "trop court : {elapsed:?}"
     );
-    assert!(elapsed < Duration::from_secs(30), "too long: {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "trop long : {elapsed:?}");
     assert_eq!(error.effect_writing(), WriteEffect::Uncertain);
     assert!(!client.is_usable());
     assert_eq!(data_canonical(&bogus.sim), prior);
@@ -848,7 +854,7 @@ fn p07_absence_files_yang_builder() {
             .to_ascii_lowercase();
         assert!(
             extension != "yang" && extension != "yin",
-            "YANG model in the profile: {}",
+            "modèle YANG dans le profil : {}",
             file.display()
         );
     }
@@ -859,7 +865,7 @@ fn p07_absence_files_yang_builder() {
             !text
                 .lines()
                 .any(|l| l.trim_start().starts_with("module ") && l.trim_end().ends_with('{')),
-            "YANG model text in {}",
+            "texte de modèle YANG dans {}",
             file.display()
         );
         assert!(
@@ -871,7 +877,7 @@ fn p07_absence_files_yang_builder() {
                     && !low.contains(": ~")
                     && !low.trim_end().ends_with(':')
             }),
-            "literal secret in {}",
+            "secret littéral dans {}",
             file.display()
         );
     }
@@ -901,7 +907,7 @@ async fn b01_connection_gnmi_tls_eos() {
     }
     let new_items = ok(
         bench.client.capabilities().await,
-        "new Capabilities request",
+        "nouvelle demande Capabilities",
     );
     assert_eq!(
         new_items.encodings,
@@ -914,10 +920,10 @@ async fn b01_connection_gnmi_tls_eos() {
         verification: VerificationTls::Fingerprint("00".repeat(32)),
         ..parameters(&bench.bogus)
     };
-    let error = error_of(ClientGnmi::connect(bad_value).await, "wrong fingerprint");
+    let error = error_of(ClientGnmi::connect(bad_value).await, "empreinte fausse");
     assert!(
         matches!(error.cause(), ConnectionError::InvalidCertificate { .. }),
-        "expected CertificatInvalide, got: {error:?}"
+        "attendu CertificatInvalide, reçu : {error:?}"
     );
     bench.end().await;
 }
@@ -1034,10 +1040,10 @@ async fn b07_rejection_invalid_value_eos() {
         "/interfaces/interface[name=Ethernet2]/config/mtu",
         "100000",
     )]);
-    let error = error_of(bench.client.apply(&plan).await, "MTU out of range");
+    let error = error_of(bench.client.apply(&plan).await, "MTU hors plage");
     assert!(
         matches!(error.cause(), ConnectionError::GnmiStatus { code, .. } if *code != 0),
-        "expected a gRPC error status, got: {error:?}"
+        "attendu un statut gRPC d'erreur, reçu : {error:?}"
     );
     assert_eq!(error.effect_writing(), WriteEffect::Unchanged);
     assert_eq!(data_canonical(&bench.bogus.sim), prior);
@@ -1065,7 +1071,7 @@ async fn b08_external_change_detection() {
             .bogus
             .sim
             .write_out_of_band(&target, json!("\"nos-test-externe\"")),
-        "out-of-band write",
+        "écriture hors bande",
     );
     let after = bench
         .read_text("/interfaces/interface[name=Ethernet2]")

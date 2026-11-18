@@ -206,10 +206,10 @@ fn element(segment: &str) -> Result<ControlItem, TestkitError> {
     while let Some(r) = remains.strip_prefix('[') {
         let end = r
             .find(']')
-            .ok_or_else(|| internal_error("unclosed bracket"))?;
+            .ok_or_else(|| internal_error("crochet non fermé"))?;
         let (k, v) = r[..end]
             .split_once('=')
-            .ok_or_else(|| internal_error("key without value"))?;
+            .ok_or_else(|| internal_error("clé sans valeur"))?;
         keys.insert(k.to_string(), v.to_string());
         remains = &r[end + 1..];
     }
@@ -524,9 +524,9 @@ impl State {
                 },
             );
             let message = if self.d.elsewhere_denial {
-                "internal target error".to_string()
+                "erreur interne de la cible".to_string()
             } else {
-                format!("INVALID_ARGUMENT: update operation {cur_path} rejected")
+                format!("INVALID_ARGUMENT : opération update {cur_path} refusée")
             };
             return Ok(Err(message));
         }
@@ -663,7 +663,7 @@ impl FakeServer {
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
         Err(TestkitError::TimeoutExceeded {
-            operation: "silent device".to_string(),
+            operation: "équipement muet".to_string(),
         })
     }
 }
@@ -711,7 +711,7 @@ impl ServerDriver for FakeServer {
                         e.copy = e.config.clone();
                     }
                     let message = match &e.d.leak {
-                        Some(f) => format!("accepted ({f})"),
+                        Some(f) => format!("accepté ({f})"),
                         None => "accepté".to_string(),
                     };
                     Ok(ApplicationResult {
@@ -785,8 +785,8 @@ impl DeviceProbe for FakeProbe {
             let e = self.world.lock();
             if e.d.capabilities_in_error {
                 let reason = match &e.d.leak {
-                    Some(f) => format!("certificate rejected ({f})"),
-                    None => "certificate rejected".to_string(),
+                    Some(f) => format!("certificat refusé ({f})"),
+                    None => "certificat refusé".to_string(),
                 };
                 return Err(TestkitError::Tls { reason });
             }
@@ -810,7 +810,7 @@ impl DeviceProbe for FakeProbe {
             }
             if in_error {
                 return Err(TestkitError::Transport {
-                    reason: "read impossible".to_string(),
+                    reason: "lecture impossible".to_string(),
                 });
             }
             Ok(value)
@@ -822,8 +822,8 @@ impl DeviceProbe for FakeProbe {
             let e = self.world.lock();
             if e.d.schema_in_error {
                 let reason = match &e.d.leak {
-                    Some(f) => format!("source unreachable (authentication {f})"),
-                    None => "source unreachable".to_string(),
+                    Some(f) => format!("source injoignable (authentification {f})"),
+                    None => "source injoignable".to_string(),
                 };
                 return Err(TestkitError::Transport { reason });
             }
@@ -1064,7 +1064,7 @@ fn outcome(c: KitControl, verdict: Verdict) -> ControlResult {
         proof_level: (c == KitControl::Kit06 && verdict == Verdict::Succeeded)
             .then_some(ProofLevel::ReceivedBytes),
         duration_ms: 5,
-        diagnostic: "simulated control".to_string(),
+        diagnostic: "contrôle simulé".to_string(),
         proofs: Vec::new(),
     }
 }
@@ -1256,37 +1256,37 @@ async fn k01_control_format_invalid() -> Res {
 
     let variants: Vec<(&str, String)> = vec![
         (
-            "required field missing",
+            "champ obligatoire manquant",
             GNMI_PROFILE.replace("name: banc-gnmi\n", ""),
         ),
-        ("unknown field", format!("{GNMI_PROFILE}champ_inconnu: 1\n")),
+        ("champ inconnu", format!("{GNMI_PROFILE}champ_inconnu: 1\n")),
         (
-            "invalid level",
+            "niveau invalide",
             GNMI_PROFILE.replace("communautaire", "platine"),
         ),
         (
-            "transport and transports",
+            "transport et transports",
             format!(
                 "{GNMI_PROFILE}transports: [{{ type: gnmi, port: 1, read_paths: [\"/a\"] }}]\n"
             ),
         ),
         (
-            "inconsistent strategy",
+            "stratégie incohérente",
             GNMI_PROFILE.replace("type: set-gnmi", "type: candidate-commit"),
         ),
         (
-            "without read paths",
+            "sans chemins de lecture",
             GNMI_PROFILE.replace("read_paths: [\"/interfaces\"]", "read_paths: []"),
         ),
         (
-            "declared fragment missing",
+            "fragment déclaré absent",
             GNMI_PROFILE.replace("fragments/interface.yaml", "fragments/absent.yaml"),
         ),
         (
-            "fragment escaping the directory",
+            "fragment qui sort du dossier",
             GNMI_PROFILE.replace("fragments/interface.yaml", "../x.yaml"),
         ),
-        ("unreadable yaml", "name: [not closed\n".to_string()),
+        ("yaml illisible", "name: [pas fermé\n".to_string()),
     ];
     for (name, text) in &variants {
         let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
@@ -1326,12 +1326,12 @@ async fn k02_control_cleanliness_secret_present() -> Res {
     let secret = "Zx9-valeur-connue";
     let dirty_items: Vec<(&str, &str, String)> = vec![
         (
-            "yang builder",
+            "yang constructeur",
             "ancien.yang",
             "module x { namespace urn:x; prefix x; }\n".to_string(),
         ),
         (
-            "PEM private key",
+            "clé privée PEM",
             "cles/cle.pem",
             // Header split in two: the legal checker refuses the whole header in the repository.
             concat!(
@@ -1342,7 +1342,7 @@ async fn k02_control_cleanliness_secret_present() -> Res {
             .to_string(),
         ),
         (
-            "OpenSSH private key",
+            "clé privée OpenSSH",
             "cles/id",
             concat!(
                 "-----BEGIN OPENSSH ",
@@ -1352,19 +1352,19 @@ async fn k02_control_cleanliness_secret_present() -> Res {
             .to_string(),
         ),
         (
-            "field mot_de_passe",
+            "champ mot_de_passe",
             "notes.yaml",
             "mot_de_passe: valeur-de-test-123\n".to_string(),
         ),
         (
-            "token field",
+            "champ jeton",
             "notes.yaml",
-            "token: valeur-de-test-123\n".to_string(),
+            "jeton: valeur-de-test-123\n".to_string(),
         ),
         (
-            "known secret",
+            "secret connu",
             "LISEZMOI.md",
-            format!("connection with {secret} on the bench\n"),
+            format!("connexion avec {secret} sur le banc\n"),
         ),
     ];
     let own = Bench::gnmi(TargetNature::TestkitSimulator)?;
@@ -1544,7 +1544,7 @@ async fn k06_control_plan_differs_from_request() -> Res {
     assert!(!r.proofs.is_empty());
     assert!(
         bench.set_count() >= 1,
-        "at least one Set received for the application"
+        "au moins un Set reçu pour l'application"
     );
 
     // Nominal on an image: the proof is that of the effect, written as such.
@@ -1555,19 +1555,16 @@ async fn k06_control_plan_differs_from_request() -> Res {
 
     // Defects, on the simulator.
     let defaults: Vec<(&str, Setting)> = vec![
+        ("plan affiché différent de la requête", default_plan_false),
         (
-            "displayed plan differs from the request",
-            default_plan_false,
-        ),
-        (
-            "plan and request wrong in the same way",
+            "plan et requête faux de la même façon",
             default_plan_and_request_false,
         ),
-        ("plan in a different order", default_plan_order),
-        ("show written", default_display_written),
-        ("two Sets for one application", default_two_set),
-        ("empty journal", default_log_empty),
-        ("write lost", default_write_lost),
+        ("plan dans un autre ordre", default_plan_order),
+        ("afficher écrit", default_display_written),
+        ("deux Set pour une application", default_two_set),
+        ("journal vide", default_log_empty),
+        ("écriture perdue", default_write_lost),
     ];
     for (name, set) in defaults {
         let bench = Bench::gnmi(TargetNature::TestkitSimulator)?;
@@ -1689,7 +1686,7 @@ fn k06b_comparison_plan_request_and_fragment() -> Res {
     // Different value: drift, with the path and without the value.
     let other = request_nominal(op, &json!({ "name": "Ethernet1", "mtu": 1500 }))?;
     let Err(diagnostic) = plan_equal_request(&plan, &other, &fragment, op) else {
-        return Err("a different value must be refused".into());
+        return Err("une valeur différente doit être refusée".into());
     };
     assert!(diagnostic.contains("Ethernet1"), "{diagnostic}");
     assert!(
@@ -1780,7 +1777,7 @@ fn k06b_comparison_plan_request_and_fragment() -> Res {
             .is_some_and(|o| o.path.equivalent(&expected))
     );
     assert!(matches!(
-        DisplayedPlan::from_gnmi_text("delete everything else"),
+        DisplayedPlan::from_gnmi_text("delete tout le reste"),
         Err(TestkitError::Protocol { .. })
     ));
 
@@ -1855,10 +1852,10 @@ async fn k08_control_atomicity_violation_detected() -> Res {
     assert!(bench.set_count() >= 2);
 
     let defaults: Vec<(&str, Setting)> = vec![
-        ("partial change left", default_non_atomic),
-        ("invalid transaction accepted", default_accepted_invalid),
+        ("changement partiel laissé", default_non_atomic),
+        ("transaction invalide acceptée", default_accepted_invalid),
         (
-            "refusal not targeting the invalid operation",
+            "refus qui ne vise pas l'opération invalide",
             default_denial_elsewhere,
         ),
     ];
@@ -2052,7 +2049,7 @@ async fn k12_control_resilience_failure_silent() -> Res {
     assert!(start.elapsed() < Duration::from_secs(30));
     assert!(
         !bench.world.lock().silent,
-        "the target must be brought back online"
+        "la cible doit être remise en voix"
     );
 
     // Server that no longer answers: the check concludes to failure within its timeouts.
@@ -2061,15 +2058,15 @@ async fn k12_control_resilience_failure_silent() -> Res {
     let start = Instant::now();
     let r = tokio::time::timeout(Duration::from_secs(40), blocked.control(KitControl::Kit12))
         .await
-        .map_err(|_| "KIT-12 blocked itself on a silent server")??;
+        .map_err(|_| "KIT-12 s'est lui-même bloqué sur un serveur muet")??;
     assert_eq!(r.verdict, Verdict::Failed);
     assert!(
         start.elapsed() < Duration::from_secs(30),
-        "the check's timeout must be respected"
+        "le délai du contrôle doit être tenu"
     );
     assert!(
         !blocked.world.lock().silent,
-        "the target is brought back online even after a failure"
+        "la cible est remise en voix même après un échec"
     );
 
     // Server that goes down during the silence.
@@ -2303,7 +2300,7 @@ async fn n03_status_certified_requires_signature() -> Res {
     ));
     assert_eq!(std::fs::read(&registry)?, prior);
     // Unauthorized signer.
-    let other = vec!["Other Person".to_string()];
+    let other = vec!["Autre Personne".to_string()];
     assert!(matches!(
         apply_human_signature(&registry, &bench.profile, &signature, &other),
         Err(TestkitError::Signature { .. })
@@ -2516,7 +2513,7 @@ async fn n06_nature_comes_from_probe() -> Res {
     let mut short = Bench::gnmi(TargetNature::TestkitSimulator)?;
     short.options.secrets_known = vec![SecretGnmi::new("xy!7")];
     let Err(error) = short.audit().await else {
-        return Err("a secret shorter than 6 bytes must be refused".into());
+        return Err("un secret de moins de 6 octets doit être refusé".into());
     };
     assert!(matches!(error, TestkitError::Configuration { .. }));
     assert!(!error.to_string().contains("xy!7"));
@@ -2577,7 +2574,7 @@ async fn r01_report_without_secret() -> Res {
     write(
         bench.root(),
         "LISEZMOI.md",
-        &format!("bench password: {s1}\n"),
+        &format!("mot de passe du banc : {s1}\n"),
     )?;
     let report = bench.audit().await?;
     let json = report.to_json()?;
@@ -2588,13 +2585,13 @@ async fn r01_report_without_secret() -> Res {
         assert!(!markdown.contains(form), "Markdown : {form}");
         assert!(!debug.contains(form), "Debug : {form}");
     }
-    for forbidden in [
+    for interdit in [
         "valeur-non-declaree-77",
         "autre-valeur-88",
         "NOS_VARIABLE_MOT_DE_PASSE_TEST",
     ] {
-        assert!(!json.contains(forbidden), "JSON: {forbidden}");
-        assert!(!markdown.contains(forbidden), "Markdown: {forbidden}");
+        assert!(!json.contains(interdit), "JSON : {interdit}");
+        assert!(!markdown.contains(interdit), "Markdown : {interdit}");
     }
     for c in report.checks() {
         for form in &all_of_them {
@@ -2619,7 +2616,7 @@ async fn r01_report_without_secret() -> Res {
     // `mask_secrets`: three forms, words of the single list up to the
     // end of the line, secrets too short are ignored.
     for form in &all_of_them {
-        let masked = mask_secrets(&format!("before {form} after"), &secrets);
+        let masked = mask_secrets(&format!("avant {form} après"), &secrets);
         assert!(!masked.contains(form), "{form}");
         assert!(masked.contains("***"), "{form}");
         assert!(
@@ -2627,9 +2624,9 @@ async fn r01_report_without_secret() -> Res {
             "{masked}"
         );
     }
-    let line = mask_secrets("user=a password=valeur-x-123\nrest without secret", &[]);
+    let line = mask_secrets("user=a password=valeur-x-123\nsuite sans secret", &[]);
     assert!(!line.contains("valeur-x-123"), "{line}");
-    assert!(line.contains("suite without secret"), "{line}");
+    assert!(line.contains("suite sans secret"), "{line}");
     for word in SECRET_WORDS {
         let m = mask_secrets(
             &format!("x {} = valeur-secrete-999", word.to_uppercase()),
@@ -2637,18 +2634,18 @@ async fn r01_report_without_secret() -> Res {
         );
         assert!(!m.contains("valeur-secrete-999"), "{word} : {m}");
     }
-    let short = mask_secrets("the word abc remains", &[SecretGnmi::new("abc")]);
-    assert_eq!(short, "the word abc remains");
+    let short = mask_secrets("le mot abc reste", &[SecretGnmi::new("abc")]);
+    assert_eq!(short, "le mot abc reste");
     assert_eq!(mask_secrets("", &secrets), "");
     assert_eq!(
-        mask_secrets("nothing to hide here", &secrets),
-        "nothing to hide here"
+        mask_secrets("rien à cacher ici", &secrets),
+        "rien à cacher ici"
     );
 
     // A report whose diagnostic carries a secret: refused at construction, or written masked.
     let mut list = all_succeeded();
     if let Some(r) = list.first_mut() {
-        r.diagnostic = format!("failure with {s1} and password=valeur-non-declaree-77");
+        r.diagnostic = format!("échec avec {s1} et password=valeur-non-declaree-77");
     }
     match report_summary(
         "p",
@@ -2732,7 +2729,7 @@ fn r02_update_registry_targeted() -> Res {
     assert!(pa.is_some() && problem.is_some() && pg.is_some());
     assert!(
         pa < problem && problem < pg,
-        "the input order is kept, the new one comes after"
+        "l'ordre des entrées est conservé, la nouvelle est à la suite"
     );
 
     // Idempotent: redoing the same audit does not change the rest.
@@ -2775,7 +2772,7 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
     write(
         &root,
         "fragments/interface.yaml",
-        &format!("{FRAGMENT_INTERFACE}# modified\n"),
+        &format!("{FRAGMENT_INTERFACE}# modifié\n"),
     )?;
     let e2 = fingerprint_profile(&profile)?;
     assert_ne!(e1, e2);
@@ -2783,18 +2780,18 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
     assert_eq!(
         e1,
         fingerprint_profile(&profile)?,
-        "reverting to original content gives the same fingerprint"
+        "revenir au contenu d'origine rend la même empreinte"
     );
     write(&root, "signature-certification.yaml", "signer: x\n")?;
     assert_eq!(
         e1,
         fingerprint_profile(&profile)?,
-        "the signature is excluded from the fingerprint"
+        "la signature est exclue de l'empreinte"
     );
     std::fs::remove_file(root.join("signature-certification.yaml"))?;
     write(&root, "autre.txt", "contenu")?;
     let e3 = fingerprint_profile(&profile)?;
-    assert_ne!(e1, e3, "an added file changes the fingerprint");
+    assert_ne!(e1, e3, "un fichier ajouté change l'empreinte");
     std::fs::remove_file(root.join("autre.txt"))?;
     // `ab` + `c` is not `a` + `bc`: path, length and bytes are delimited.
     let d1 = folder.path().join("d1");
@@ -2890,7 +2887,7 @@ fn r03_invalidation_on_fingerprint_change() -> Res {
     ));
     // Unreadable registry: error, not a state.
     let letter_case = folder.path().join("casse.yaml");
-    std::fs::write(&letter_case, "profiles: [not closed\n")?;
+    std::fs::write(&letter_case, "profiles: [pas fermé\n")?;
     assert!(profile_registry_state(&letter_case, "profil-a", &e1).is_err());
     Ok(())
 }
@@ -2947,16 +2944,16 @@ fn r04_json_report_edit_refused() -> Res {
 
     // A JSON altered to display a higher level is refused (levels are recalculated).
     let edits: Vec<(&str, Edit)> = vec![
-        ("level reached", edit_level_reached),
-        ("assigned level", edit_level_assigned),
+        ("niveau atteint", edit_level_reached),
+        ("niveau attribué", edit_level_assigned),
         ("certifié", edit_certified),
         ("verdict", edit_verdict),
         ("certification", edit_certification),
         ("version de format", edit_version),
     ];
-    for (name, edit) in edits {
+    for (name, retouche) in edits {
         let mut copy = v.clone();
-        edit(&mut copy);
+        retouche(&mut copy);
         let r = ConformanceReport::from_json(&serde_json::to_string(&copy)?);
         assert!(r.is_err(), "{name}");
     }
@@ -2976,11 +2973,11 @@ fn r04_json_report_edit_refused() -> Res {
     let mut double = all_succeeded();
     double.push(outcome(KitControl::Kit01, Verdict::Succeeded));
     assert!(report_summary("p", &fingerprint, TargetNature::ImageBuilder, double, false).is_err());
-    assert!(ConformanceReport::from_json("not json").is_err());
+    assert!(ConformanceReport::from_json("pas du json").is_err());
 
     // Markdown: title, the 14 checks.
     let md = report.to_markdown();
-    assert!(md.contains("Compliance report"));
+    assert!(md.contains("Rapport de conformité"));
     for c in KitControl::all() {
         assert!(md.contains(&c.code()), "{}", c.code());
     }
@@ -3150,7 +3147,7 @@ fn r05_registry_rules_of_level() -> Res {
     // Unknown format version, or unreadable YAML: error, file unchanged.
     for (name, content) in [
         ("version", "version_format: 99\nprofiles: {}\n"),
-        ("yaml", "profiles: [not closed\n"),
+        ("yaml", "profiles: [pas fermé\n"),
     ] {
         let f = folder.path().join(format!("{name}.yaml"));
         std::fs::write(&f, content)?;

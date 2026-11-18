@@ -27,8 +27,8 @@ fn tm_module_twenty_mib_accepted() {
     let context = ContextBuilder::new()
         .add_module_text(&text, FormatSource::Yang)
         .and_then(ContextBuilder::compile);
-    let context = context.expect("a valid 20 MiB YANG module must compile");
-    assert_eq!(context.node("/m:a").expect("node /m:a present").name(), "a");
+    let context = context.expect("un module YANG valide de 20 Mio doit compiler");
+    assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a");
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-04
@@ -42,10 +42,10 @@ fn tm_module_beyond_64_mib_refused() {
         Err(YangError::Syntax { message, .. }) => {
             assert!(
                 message.contains("67108864"),
-                "message without expected ceiling: {message}"
+                "message sans plafond attendu : {message}"
             );
         }
-        other => panic!("Syntax with 67108864-byte limit expected, got {other:?}"),
+        other => panic!("Syntaxe avec le plafond de 67108864 octets attendue, obtenu {other:?}"),
     }
 }
 
@@ -57,14 +57,14 @@ fn tm_module_exactly_64_mib_accepted_or_refused_without_panic() {
         .add_module_text(&text, FormatSource::Yang)
         .and_then(ContextBuilder::compile);
     match outcome {
-        Ok(context) => assert_eq!(context.node("/m:a").expect("node /m:a present").name(), "a"),
+        Ok(context) => assert_eq!(context.node("/m:a").expect("nœud /m:a présent").name(), "a"),
         Err(YangError::Syntax { message, .. }) => assert!(
-            !message.contains("67108864") && !message.contains("maximum size"),
-            "the exact module must not be rejected for its size: {message}"
+            !message.contains("67108864") && !message.contains("taille maximale"),
+            "le module exact ne doit pas être refusé pour sa taille : {message}"
         ),
         Err(error) => assert!(
-            !error.to_string().contains("maximum size"),
-            "the exact module must not be rejected for its size: {error}"
+            !error.to_string().contains("taille maximale"),
+            "le module exact ne doit pas être refusé pour sa taille : {error}"
         ),
     }
 }

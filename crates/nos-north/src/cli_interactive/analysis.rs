@@ -232,7 +232,7 @@ impl std::fmt::Debug for CliCommand {
             CliCommand::Empty => f.write_str("Vide"),
             CliCommand::Show { source, .. } => write!(f, "Show({source:?})"),
             CliCommand::Configure => f.write_str("Configurer"),
-            CliCommand::Define { target, .. } => write!(f, "Definir({target:?}, masked value)"),
+            CliCommand::Define { target, .. } => write!(f, "Definir({target:?}, valeur masquée)"),
             CliCommand::Delete { target } => write!(f, "Supprimer({target:?})"),
             CliCommand::Validate => f.write_str("Valider"),
             CliCommand::Commit { without_effect, .. } => {
@@ -294,10 +294,10 @@ pub fn targeted_device(
     context: &CliContext,
 ) -> Result<Option<DeviceId>, AnalysisError> {
     if let Some(position) = position_control(line) {
-        return Err(error(position, "control character not allowed", vec![]));
+        return Err(error(position, "caractère de contrôle interdit", vec![]));
     }
     if comment_incomplete(line) {
-        return Err(error(line.len(), "comment /* */ not closed", vec![]));
+        return Err(error(line.len(), "commentaire /* */ non fermé", vec![]));
     }
     let line = remove_comment(line);
     let body = first_unquoted_pipe(line)
@@ -340,9 +340,13 @@ fn device_from_tokens(
     }
     let ts = ts.get(i..).unwrap_or(&[]);
     if let Some(start) = device_prefix_start(ts) {
-        return DeviceId::new(&ts[start + 2].text)
-            .map(Some)
-            .map_err(|_| error(ts[start + 2].start, "invalid equipment identifier", vec![]));
+        return DeviceId::new(&ts[start + 2].text).map(Some).map_err(|_| {
+            error(
+                ts[start + 2].start,
+                "identifiant d'équipement invalide",
+                vec![],
+            )
+        });
     }
     if let Some(NorthboundTarget::Device { id, .. }) = &context.position {
         return Ok(Some(id.clone()));
@@ -394,20 +398,20 @@ fn parse_internal(
     target_show: bool,
 ) -> Result<CliCommand, AnalysisError> {
     if line.len() >= 1_048_576 {
-        return Err(error(0, "line too long (limit 1 MiB)", vec![]));
+        return Err(error(0, "ligne trop longue (limite 1 Mio)", vec![]));
     }
     if let Some(position) = position_control(line) {
-        return Err(error(position, "control character not allowed", vec![]));
+        return Err(error(position, "caractère de contrôle interdit", vec![]));
     }
     if comment_incomplete(line) {
-        return Err(error(line.len(), "comment /* */ not closed", vec![]));
+        return Err(error(line.len(), "commentaire /* */ non fermé", vec![]));
     }
     let line = remove_comment(line);
     let (body, filters) = split_pipe(line)?;
     let mut ts = lex(body)?;
     if ts.is_empty() {
         if !filters.is_empty() {
-            return Err(error(0, "a filter requires a show command", vec![]));
+            return Err(error(0, "un filtre exige une commande show", vec![]));
         }
         return Ok(CliCommand::Empty);
     }
@@ -418,7 +422,7 @@ fn parse_internal(
     {
         return Err(error(
             ts[0].start,
-            "built-in command not allowed in a show target",
+            "commande intégrée interdite dans une cible show",
             vec![],
         ));
     }
@@ -473,7 +477,7 @@ fn parse_internal(
                     .map(|x| (*x).to_owned())
                     .collect::<Vec<_>>();
                 expected.extend(schema_matches);
-                return Err(error(ts[0].start, "ambiguous prefix", expected));
+                return Err(error(ts[0].start, "préfixe ambigu", expected));
             }
         }
         if candidates.len() == 1 && !schema_exact {
@@ -484,13 +488,17 @@ fn parse_internal(
     if target_show && ["no", "do", "show"].contains(&word(0)) {
         return Err(error(
             ts[0].start,
-            "built-in command not allowed in a show target",
+            "commande intégrée interdite dans une cible show",
             vec![],
         ));
     }
     let command_show = word(0) == "show" || (word(0) == "do" && word(1) == "show");
     if !filters.is_empty() && !command_show {
-        return Err(error(ts[0].start, "output filters require show", vec![]));
+        return Err(error(
+            ts[0].start,
+            "les filtres de sortie exigent show",
+            vec![],
+        ));
     }
     if context.mode == ModeCli::Operational
         && ts.len() == 1
@@ -503,7 +511,7 @@ fn parse_internal(
         let rest_body = &body[ts[0].start + first_raw_len..];
         let nested = lex(rest_body)?;
         if nested.first().is_some_and(|t| t.text == "do") {
-            return Err(error(ts[0].start, "nested do is forbidden", vec![]));
+            return Err(error(ts[0].start, "do imbriqué interdit", vec![]));
         }
         let rest = &line[ts[0].start + first_raw_len..];
         let offset = ts[0].start.saturating_add(first_raw_len);
@@ -531,7 +539,7 @@ fn parse_internal(
     }
     if context.mode == ModeCli::Configuration {
         match word(0) {
-            "configure" => return Err(error(ts[0].start, "configure is already active", vec![])),
+            "configure" => return Err(error(ts[0].start, "configure est déjà actif", vec![])),
             "top" if ts.len() == 1 && !target_show => return Ok(CliCommand::Root),
             "up" if ts.len() == 1 && !target_show => return Ok(CliCommand::Mount),
             "validate" if ts.len() == 1 && !target_show => return Ok(CliCommand::Validate),
@@ -543,7 +551,7 @@ fn parse_internal(
                 return word(2)
                     .parse::<u64>()
                     .map(|n| CliCommand::Back(CommitNumber(n)))
-                    .map_err(|_| error(ts[2].start, "invalid commit number", vec![]));
+                    .map_err(|_| error(ts[2].start, "numéro de commit invalide", vec![]));
             }
             "show" if !target_show => {
                 return parse_show(
@@ -574,7 +582,7 @@ fn parse_internal(
             "configure" => {
                 return Err(error(
                     ts[0].start,
-                    "unexpected arguments after configure",
+                    "arguments inattendus après configure",
                     vec![],
                 ));
             }
@@ -590,7 +598,7 @@ fn parse_internal(
     let device_ref = device_from_tokens(&ts, context)?
         .or_else(|| context.position.as_ref().and_then(|c| c.device().cloned()));
     let (schema, base) = if let Some(id) = device_ref {
-        let s = schema_device.ok_or_else(|| error(0, "device schema required", vec![]))?;
+        let s = schema_device.ok_or_else(|| error(0, "schéma d'équipement requis", vec![]))?;
         (
             s,
             if prefix_device {
@@ -620,7 +628,7 @@ fn parse_internal(
     if let NorthboundTarget::Device { .. } = &base
         && schema_device.is_none()
     {
-        return Err(error(0, "device schema required", vec![]));
+        return Err(error(0, "schéma d'équipement requis", vec![]));
     }
     let mut idx = start;
     // Input prefix into the server/device.
@@ -649,9 +657,9 @@ fn parse_internal(
                 return Err(error(
                     ts[idx].start,
                     if v.len() > 1 {
-                        "ambiguous word"
+                        "mot ambigu"
                     } else {
-                        "unknown or unexpected word"
+                        "mot inconnu ou inattendu"
                     },
                     v,
                 ));
@@ -660,7 +668,7 @@ fn parse_internal(
         if context.mode == ModeCli::Configuration && !node.is_config() && !target_show {
             return Err(error(
                 ts[idx].start,
-                "read-only node in configuration mode",
+                "nœud en lecture seule dans le mode configuration",
                 vec![],
             ));
         }
@@ -677,7 +685,7 @@ fn parse_internal(
                     if idx >= ts.len() {
                         return Err(error(
                             line.len(),
-                            "list key missing",
+                            "clé de liste manquante",
                             vec![key.name().to_owned()],
                         ));
                     }
@@ -685,13 +693,13 @@ fn parse_internal(
                     if !val.cite && (val.text.contains("..") || val.text.contains(',')) {
                         let parts = val.text.split(',').collect::<Vec<_>>();
                         if parts.len() > 100000 {
-                            return Err(error(val.start, "interval too large", vec![]));
+                            return Err(error(val.start, "intervalle trop grand", vec![]));
                         }
                         idx += 1;
                         if context.mode == ModeCli::Operational && word(0) != "show" {
                             return Err(error(
                                 val.start,
-                                "interval write reserved for configuration mode",
+                                "écriture par intervalle réservée au mode configuration",
                                 vec![],
                             ));
                         }
@@ -714,7 +722,7 @@ fn parse_internal(
                     vals.push((
                         key.name().to_owned(),
                         key.canonize(&val.text)
-                            .map_err(|_| error(val.start, "invalid list key", vec![]))?
+                            .map_err(|_| error(val.start, "clé de liste invalide", vec![]))?
                             .text,
                     ));
                     idx += 1;
@@ -728,7 +736,7 @@ fn parse_internal(
                     if idx >= ts.len() {
                         return Err(error(
                             line.len(),
-                            "leaf-list value expected",
+                            "valeur de leaf-list attendue",
                             vec!["valeur".into()],
                         ));
                     }
@@ -742,7 +750,7 @@ fn parse_internal(
                         if idx >= ts.len() || values.is_empty() {
                             return Err(error(
                                 line.len(),
-                                "value list incomplete",
+                                "liste de valeurs incomplète",
                                 vec!["]".into()],
                             ));
                         }
@@ -753,7 +761,7 @@ fn parse_internal(
                                 node.canonize(&value).map(|v| v.text).map_err(|_| {
                                     error(
                                         ts[idx.saturating_sub(1)].start,
-                                        "invalid leaf-list value",
+                                        "valeur de leaf-list invalide",
                                         vec![],
                                     )
                                 })
@@ -779,7 +787,7 @@ fn parse_internal(
                         {
                             return Err(error(
                                 line.len(),
-                                "value list incomplete",
+                                "liste de valeurs incomplète",
                                 vec!["]".into()],
                             ));
                         }
@@ -792,7 +800,7 @@ fn parse_internal(
                                 node.canonize(&value).map(|v| v.text).map_err(|_| {
                                     error(
                                         ts[idx.saturating_sub(1)].start,
-                                        "invalid leaf-list value",
+                                        "valeur de leaf-list invalide",
                                         vec![],
                                     )
                                 })
@@ -802,7 +810,9 @@ fn parse_internal(
                     } else {
                         let v = node
                             .canonize(&ts[idx].text)
-                            .map_err(|_| error(ts[idx].start, "invalid leaf-list value", vec![]))?
+                            .map_err(|_| {
+                                error(ts[idx].start, "valeur de leaf-list invalide", vec![])
+                            })?
                             .text;
                         idx += 1;
                         v
@@ -823,7 +833,7 @@ fn parse_internal(
                     if context.mode == ModeCli::Operational {
                         return Err(error(
                             ts.last().map(|t| t.start).unwrap_or(0),
-                            "deletion reserved for configuration mode",
+                            "suppression réservée au mode configuration",
                             vec![],
                         ));
                     }
@@ -834,7 +844,7 @@ fn parse_internal(
                     if idx < ts.len() {
                         return Err(error(
                             ts[idx].start,
-                            "this leaf does not accept a value",
+                            "cette feuille n'accepte pas de valeur",
                             vec![],
                         ));
                     }
@@ -850,7 +860,7 @@ fn parse_internal(
                 if idx >= ts.len() {
                     return Err(error(
                         line.len(),
-                        "missing value",
+                        "valeur manquante",
                         vec![
                             format!(
                                 "{:?}",
@@ -866,7 +876,7 @@ fn parse_internal(
                 if val.text.chars().any(char::is_control) {
                     return Err(error(
                         val.start,
-                        "value containing a control character",
+                        "valeur contenant un caractère de contrôle",
                         vec![],
                     ));
                 }
@@ -877,14 +887,14 @@ fn parse_internal(
                             .leaf_type()
                             .map(|t| t.enumerations().into_iter().map(|x| x.0).collect())
                             .unwrap_or_default();
-                        error(val.start, "invalid value for the YANG type", expected)
+                        error(val.start, "valeur invalide pour le type YANG", expected)
                     })?
                     .text;
                 idx += 1;
                 if idx < ts.len() {
                     return Err(error(
                         ts[idx].start,
-                        "unexpected word after the value",
+                        "mot inattendu après la valeur",
                         vec![],
                     ));
                 }
@@ -892,7 +902,7 @@ fn parse_internal(
                 if context.mode == ModeCli::Operational && !target_show {
                     return Err(error(
                         val.start,
-                        "an assignment requires configuration mode",
+                        "une affectation exige le mode configuration",
                         vec!["configure".into()],
                     ));
                 }
@@ -913,7 +923,7 @@ fn parse_internal(
                 if deletion {
                     return Err(error(
                         ts[idx.saturating_sub(1)].start,
-                        "an action cannot be deleted",
+                        "une action ne peut pas être supprimée",
                         vec![],
                     ));
                 }
@@ -926,19 +936,22 @@ fn parse_internal(
                         .unwrap_or(node);
                     while idx < ts.len() {
                         let children = parent_arg.children_data();
-                        let arg = resolve_word(&children, &ts[idx].text)
-                            .map_err(|att| error(ts[idx].start, "unknown action argument", att))?;
+                        let arg = resolve_word(&children, &ts[idx].text).map_err(|att| {
+                            error(ts[idx].start, "argument d'action inconnu", att)
+                        })?;
                         idx += 1;
                         if idx >= ts.len() {
                             return Err(error(
                                 line.len(),
-                                "missing argument value",
+                                "valeur d'argument manquante",
                                 vec![arg.name().to_owned()],
                             ));
                         }
                         let value = arg
                             .canonize(&ts[idx].text)
-                            .map_err(|_| error(ts[idx].start, "invalid argument value", vec![]))?
+                            .map_err(|_| {
+                                error(ts[idx].start, "valeur d'argument invalide", vec![])
+                            })?
                             .text;
                         arguments.push((arg.name().to_owned(), value));
                         idx += 1;
@@ -955,7 +968,7 @@ fn parse_internal(
     if n == 0 {
         return Err(error(
             ts.get(start).map(|t| t.start).unwrap_or(0),
-            "unknown command",
+            "commande inconnue",
             schema.roots().iter().map(|x| x.name().to_owned()).collect(),
         ));
     }
@@ -963,7 +976,7 @@ fn parse_internal(
     if context.mode == ModeCli::Operational && !target_show {
         return Err(error(
             line.len(),
-            "an assignment requires configuration mode",
+            "une affectation exige le mode configuration",
             vec!["configure".into()],
         ));
     }
@@ -1079,7 +1092,7 @@ pub fn complete_now(
         }
         return prop_words(
             v.into_iter().map(str::to_owned).collect(),
-            "Output filter",
+            "Filtre de sortie",
             ProposalKind::Command,
         );
     }
@@ -1111,7 +1124,7 @@ pub fn complete_now(
                 .map(|s| s.to_string())
                 .filter(|s| s.starts_with(&path_prefix))
                 .collect(),
-            "CLI command",
+            "Commande CLI",
             ProposalKind::Command,
         );
         if context.mode == ModeCli::Configuration {
@@ -1151,7 +1164,7 @@ pub fn complete_now(
                 .filter(|x| x.starts_with(&path_prefix))
                 .map(str::to_owned)
                 .collect(),
-            "CLI command",
+            "Commande CLI",
             ProposalKind::Command,
         );
     }
@@ -1173,7 +1186,7 @@ pub fn complete_now(
                 .filter(|x| x.starts_with(&path_prefix))
                 .map(str::to_owned)
                 .collect(),
-            "Show command",
+            "Commande show",
             ProposalKind::Command,
         );
     }
@@ -1196,7 +1209,7 @@ pub fn complete_now(
                 .filter(|x| x.starts_with(&path_prefix))
                 .map(str::to_owned)
                 .collect(),
-            "Rollback command",
+            "Commande rollback",
             ProposalKind::Command,
         );
     }
@@ -1261,7 +1274,7 @@ pub fn complete_now(
                 if idx >= complete.len() {
                     return vec![Proposal {
                         text: "<clé>".into(),
-                        help: Some("Key value expected".into()),
+                        help: Some("Valeur de clé attendue".into()),
                         kind: ProposalKind::DataValue,
                     }];
                 }
@@ -1307,7 +1320,7 @@ pub fn complete_now(
             .map(|text| Proposal {
                 text,
                 help: Some(format!(
-                    "YANG value: {}",
+                    "Valeur YANG : {}",
                     n.leaf_type()
                         .map(|t| format!("{:?}", t.kind()).to_lowercase())
                         .unwrap_or_default()
@@ -1507,11 +1520,11 @@ fn lex(s: &str) -> Result<Vec<Token>, AnalysisError> {
             if c == b'\\' {
                 i += 1;
                 if i >= b.len() {
-                    return Err(error(i - 1, "trailing backslash", vec![]));
+                    return Err(error(i - 1, "barre oblique inverse finale", vec![]));
                 }
                 let x = b[i];
                 if matches!(x, b'8' | b'9') && !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
-                    return Err(error(i - 1, "invalid octal escape", vec![]));
+                    return Err(error(i - 1, "échappement octal invalide", vec![]));
                 }
                 if x == b'\n' {
                     i += 1;
@@ -1579,10 +1592,10 @@ fn lex(s: &str) -> Result<Vec<Token>, AnalysisError> {
             }
         }
         if quote != 0 {
-            return Err(error(start, "unclosed quote", vec![]));
+            return Err(error(start, "guillemet non fermé", vec![]));
         }
         if v.chars().any(char::is_control) {
-            return Err(error(start, "control character not allowed", vec![]));
+            return Err(error(start, "caractère de contrôle interdit", vec![]));
         }
         out.push(Token {
             text: v,
@@ -1604,7 +1617,7 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
     for (part, relative) in parts {
         let t = part.trim();
         if t.is_empty() {
-            return Err(error(pos + 1 + relative, "empty filter", vec![]));
+            return Err(error(pos + 1 + relative, "filtre vide", vec![]));
         }
         let offset = pos + 1 + relative + part.len().saturating_sub(part.trim_start().len());
         let ft = lex(t).map_err(|mut e| {
@@ -1624,7 +1637,7 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
             )
         });
         if ft.iter().any(|token| token.text.len() > 4096) {
-            return Err(error(offset, "filter text too long", vec![]));
+            return Err(error(offset, "texte de filtre trop long", vec![]));
         }
         let known = [
             "count",
@@ -1649,7 +1662,7 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
         } else {
             return Err(error(
                 offset,
-                "unknown or ambiguous filter",
+                "filtre inconnu ou ambigu",
                 known.iter().map(|x| x.to_string()).collect(),
             ));
         };
@@ -1663,14 +1676,14 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
                     .get(2)
                     .and_then(|x| x.text.parse::<usize>().ok())
                     .filter(|n| *n <= 100_000)
-                    .ok_or_else(|| error(offset, "invalid include context", vec![]))?;
+                    .ok_or_else(|| error(offset, "contexte include invalide", vec![]))?;
                 let text = ft
                     .get(3)
                     .map(|x| x.text.clone())
                     .filter(|x| !x.is_empty())
-                    .ok_or_else(|| error(offset, "missing include text", vec![]))?;
+                    .ok_or_else(|| error(offset, "texte include manquant", vec![]))?;
                 if ft.len() != 4 {
-                    return Err(error(offset, "extra words after include", vec![]));
+                    return Err(error(offset, "mots en trop après include", vec![]));
                 }
                 OutputFilter::IncludeContext(n, text)
             }
@@ -1688,7 +1701,7 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
             }
             "display" if ["json", "xml", "keypath", "xpath", "curly-braces"].contains(&v) => {
                 if ft.len() != 2 {
-                    return Err(error(offset, "extra words after display", vec![]));
+                    return Err(error(offset, "mots en trop après display", vec![]));
                 }
                 OutputFilter::Display(v.to_owned())
             }
@@ -1697,7 +1710,7 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
             _ => {
                 return Err(error(
                     offset,
-                    "unknown output filter",
+                    "filtre de sortie inconnu",
                     vec![
                         "count".into(),
                         "exclude".into(),
@@ -1981,14 +1994,14 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
         match ts[i].text.as_str() {
             "confirmed" => {
                 if !seen_items.insert("confirmed") {
-                    return Err(error(ts[i].start, "commit option repeated", vec![]));
+                    return Err(error(ts[i].start, "option commit répétée", vec![]));
                 }
                 i += 1;
                 if i < ts.len()
                     && let Ok(n) = ts[i].text.parse::<u32>()
                 {
                     if n == 0 {
-                        return Err(error(ts[i].start, "confirmed timeout is zero", vec![]));
+                        return Err(error(ts[i].start, "délai confirmed nul", vec![]));
                     }
                     confirmed = Some(n);
                     i += 1;
@@ -1999,7 +2012,7 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
             }
             "dry-run" => {
                 if !seen_items.insert("dry-run") {
-                    return Err(error(ts[i].start, "commit option repeated", vec![]));
+                    return Err(error(ts[i].start, "option commit répétée", vec![]));
                 }
                 without_effect = true;
                 i += 1;
@@ -2007,7 +2020,7 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
             "comment" | "label" if i + 1 < ts.len() => {
                 let key = ts[i].text.as_str();
                 if !seen_items.insert(key) {
-                    return Err(error(ts[i].start, "commit option repeated", vec![]));
+                    return Err(error(ts[i].start, "option commit répétée", vec![]));
                 }
                 let val = ts[i + 1].text.clone();
                 if key == "comment" {
@@ -2017,7 +2030,7 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
                 }
                 i += 2;
             }
-            _ => return Err(error(ts[i].start, "unknown commit option", vec![])),
+            _ => return Err(error(ts[i].start, "option commit inconnue", vec![])),
         }
     }
     Ok(CliCommand::Commit {
@@ -2074,7 +2087,7 @@ fn parse_show(
                 ts[i]
                     .text
                     .parse::<usize>()
-                    .map_err(|_| error(ts[i].start, "invalid history limit", vec![]))?
+                    .map_err(|_| error(ts[i].start, "limite d'historique invalide", vec![]))?
                     .min(1000),
             )
         } else {
@@ -2103,7 +2116,7 @@ fn parse_show(
             .as_ref()
             .is_some_and(|c| matches!(c, NorthboundTarget::Device { .. }));
         let schema_target = if prefix_device || device_position {
-            eq.ok_or_else(|| error(offset, "device schema required", vec![]))?
+            eq.ok_or_else(|| error(offset, "schéma d'équipement requis", vec![]))?
         } else {
             s
         };
@@ -2140,7 +2153,7 @@ fn parse_show(
         let Some(c) = &target else {
             return Err(error(
                 ts.last().map(|x| x.start).unwrap_or(0),
-                "tab requires a list",
+                "tab nécessite une liste",
                 vec![],
             ));
         };
@@ -2149,7 +2162,7 @@ fn parse_show(
         if kind != Some(NodeKind::List) {
             return Err(error(
                 ts.last().map(|x| x.start).unwrap_or(0),
-                "tab requires a list",
+                "tab nécessite une liste",
                 vec![],
             ));
         }
@@ -2160,7 +2173,7 @@ fn parse_show(
     {
         return Err(error(
             ts.last().map(|x| x.start).unwrap_or(0),
-            "select reserved for operational mode",
+            "select réservé au mode opérationnel",
             vec![],
         ));
     }
@@ -2209,21 +2222,21 @@ fn parse_multi(
         pos,
     } = spec;
     if node.keys().is_empty() {
-        return Err(error(pos, "the list has no key", vec![]));
+        return Err(error(pos, "la liste ne possède pas de clé", vec![]));
     }
     let mut values = Vec::new();
     let mut total = 0usize;
     let mut bytes = 0usize;
     for part in parts {
         if part.is_empty() {
-            return Err(error(pos, "malformed interval", vec![]));
+            return Err(error(pos, "intervalle mal formé", vec![]));
         }
         if let Some((a, b)) = part.split_once("..") {
             if b.contains("..") || a.is_empty() || b.is_empty() {
-                return Err(error(pos, "malformed interval", vec![]));
+                return Err(error(pos, "intervalle mal formé", vec![]));
             }
             if a.len() > WIDTH_MAX_BOUND || b.len() > WIDTH_MAX_BOUND {
-                return Err(error(pos, "interval bound too long", vec![]));
+                return Err(error(pos, "borne d'intervalle trop longue", vec![]));
             }
             let (pa, na) = alpha_number(a);
             let (problem, count) = alpha_number(b);
@@ -2233,11 +2246,11 @@ fn parse_multi(
                 problem
             };
             if pa != problem || na.is_none() || count.is_none() {
-                return Err(error(pos, "incompatible interval bounds", vec![]));
+                return Err(error(pos, "bornes d'intervalle incompatibles", vec![]));
             }
             let (start, end) = (na.unwrap_or(0), count.unwrap_or(0));
             if end < start {
-                return Err(error(pos, "inverted interval", vec![]));
+                return Err(error(pos, "intervalle inversé", vec![]));
             }
             let count = usize::try_from(end - start)
                 .ok()
@@ -2245,12 +2258,12 @@ fn parse_multi(
                 .unwrap_or(100001);
             total = total.checked_add(count).unwrap_or(100001);
             if total > 100000 {
-                return Err(error(pos, "interval exceeds 100000 values", vec![]));
+                return Err(error(pos, "intervalle supérieur à 100000 valeurs", vec![]));
             }
             let value_width = a.len().max(pa.len().saturating_add(end.to_string().len()));
             bytes = bytes.saturating_add(count.saturating_mul(value_width));
             if bytes > BYTES_MAX_VALUES {
-                return Err(error(pos, "interval too large", vec![]));
+                return Err(error(pos, "intervalle trop volumineux", vec![]));
             }
             for n in start..=end {
                 let width = a.len().saturating_sub(pa.len());
@@ -2259,11 +2272,11 @@ fn parse_multi(
         } else {
             total = total.saturating_add(1);
             if total > 100000 {
-                return Err(error(pos, "interval exceeds 100000 values", vec![]));
+                return Err(error(pos, "intervalle supérieur à 100000 valeurs", vec![]));
             }
             bytes = bytes.saturating_add(part.len());
             if bytes > BYTES_MAX_VALUES {
-                return Err(error(pos, "interval too large", vec![]));
+                return Err(error(pos, "intervalle trop volumineux", vec![]));
             }
             values.push(part.to_owned());
         }
@@ -2275,14 +2288,14 @@ fn parse_multi(
         .chain(remains.iter().map(|t| t.text.len()))
         .fold(0usize, usize::saturating_add);
     if by_target.saturating_mul(values.len()) > BYTES_MAX_COPIES {
-        return Err(error(pos, "interval too large", vec![]));
+        return Err(error(pos, "intervalle trop volumineux", vec![]));
     }
     let mut targets = Vec::with_capacity(values.len());
     let mut value_leaf = None;
     for value in values {
         let canonical = key
             .canonize(&value)
-            .map_err(|_| error(pos, "invalid interval key", vec![]))?
+            .map_err(|_| error(pos, "clé d'intervalle invalide", vec![]))?
             .text;
         let mut keys = previous_keys.clone();
         keys.push((key.name().to_owned(), canonical));
@@ -2293,12 +2306,16 @@ fn parse_multi(
                 if show {
                     break;
                 }
-                return Err(error(pos, "list key missing after the interval", vec![]));
+                return Err(error(
+                    pos,
+                    "clé de liste manquante après l'intervalle",
+                    vec![],
+                ));
             };
             let key = keys_list[keys.len()];
             let canonical = key
                 .canonize(&val.text)
-                .map_err(|_| error(val.start, "invalid list key", vec![]))?
+                .map_err(|_| error(val.start, "clé de liste invalide", vec![]))?
                 .text;
             keys.push((key.name().to_owned(), canonical));
             remaining_idx += 1;
@@ -2311,7 +2328,7 @@ fn parse_multi(
         while i < remains.len() {
             let children = parent.map(|p| p.children_data()).unwrap_or_default();
             let child = resolve_word(&children, &remains[i].text)
-                .map_err(|att| error(remains[i].start, "unknown interval node", att))?;
+                .map_err(|att| error(remains[i].start, "nœud de l'intervalle inconnu", att))?;
             i += 1;
             let mut es = path.steps().to_vec();
             es.push(Step::new_value(
@@ -2324,21 +2341,17 @@ fn parse_multi(
             if child.kind() == NodeKind::Leaf {
                 if i < remains.len() {
                     let canonical = child.canonize(&remains[i].text).map_err(|_| {
-                        error(
-                            remains[i].start,
-                            "value outside the YANG type domain",
-                            vec![],
-                        )
+                        error(remains[i].start, "valeur hors domaine du type YANG", vec![])
                     })?;
                     value_leaf = Some(canonical.text);
                     i += 1;
                 } else if !show && child.leaf_type().map(|t| t.kind()) != Some(TypeKind::Empty) {
-                    return Err(error(pos, "missing value after the interval", vec![]));
+                    return Err(error(pos, "valeur manquante après l'intervalle", vec![]));
                 }
                 if i < remains.len() {
                     return Err(error(
                         remains[i].start,
-                        "unexpected word after the value",
+                        "mot inattendu après la valeur",
                         vec![],
                     ));
                 }
@@ -2462,7 +2475,7 @@ mod tests {
             target: position, ..
         } = parse_line("top port 1", &ctx, schema(), Some(schema())).expect("position YANG")
         else {
-            panic!("device position expected");
+            panic!("position équipement attendue");
         };
         ctx.position = Some(position);
         let result = parse_line("show mtu", &ctx, schema(), Some(schema())).expect("show");
@@ -2471,7 +2484,7 @@ mod tests {
             ..
         } = result
         else {
-            panic!("show target expected");
+            panic!("cible show attendue");
         };
         assert!(matches!(
             &target,
@@ -2494,7 +2507,7 @@ mod tests {
         let mut nested = cfg();
         let CliCommand::Define { target, .. } = analysis("zone", &cfg()).expect("position YANG")
         else {
-            panic!("YANG position expected");
+            panic!("position YANG attendue");
         };
         nested.position = Some(target);
         let after_do = complete_now("do ", &nested, schema(), None);
@@ -2512,9 +2525,9 @@ mod tests {
     #[test]
     fn range_first_key_of_double_list_and_missing_value() {
         // exigence: NSO-CLI-INTERVALLE-02
-        let parsed = analysis("top link A1..A3 B cost 5", &cfg()).expect("first key range");
+        let parsed = analysis("top link A1..A3 B cost 5", &cfg()).expect("plage première clé");
         let CliCommand::MultipleTargets { targets, value, .. } = parsed else {
-            panic!("multiple targets expected");
+            panic!("cibles multiples attendues");
         };
         assert_eq!(targets.len(), 3);
         assert!(targets.iter().all(|c| {
@@ -2528,14 +2541,14 @@ mod tests {
     #[test]
     fn leaf_list_without_brackets_canonized() {
         // exigence: NSO-CLI-CONFIG-01
-        let parsed = analysis("top tags abc", &cfg()).expect("leaf-list without brackets");
+        let parsed = analysis("top tags abc", &cfg()).expect("leaf-list sans crochets");
         let CliCommand::Define { target, .. } = parsed else {
-            panic!("expected assignment");
+            panic!("affectation attendue");
         };
         assert!(target.path().to_string().contains("abc"));
-        let parsed = analysis("top tags [1]", &cfg()).expect("leaf-list with brackets");
+        let parsed = analysis("top tags [1]", &cfg()).expect("leaf-list crochetée");
         let CliCommand::Define { target, .. } = parsed else {
-            panic!("expected assignment");
+            panic!("affectation attendue");
         };
         assert!(target.path().to_string().contains("1"));
     }
@@ -2576,7 +2589,7 @@ mod tests {
         // exigence: NSO-CLI-CONFIG-01
         for (line, name) in [("top nums [1]", "nums"), ("top tags [1]", "tags")] {
             let CliCommand::Define { target, .. } = analysis(line, &cfg()).expect(line) else {
-                panic!("expected assignment");
+                panic!("affectation attendue");
             };
             assert_eq!(
                 target.path(),
@@ -2595,7 +2608,7 @@ mod tests {
         let CliCommand::MultipleTargets { targets, .. } =
             analysis("top link A1..A3 B cost 5", &cfg()).expect("plage")
         else {
-            panic!("multiple targets expected");
+            panic!("cibles multiples attendues");
         };
         let expected = (1..=3)
             .map(|n| {
@@ -2609,9 +2622,9 @@ mod tests {
         assert_eq!(paths(&targets), expected);
         let line = "devices device r2 config top port 1..2 mtu 5";
         let CliCommand::MultipleTargets { targets, .. } =
-            parse_line(line, &cfg(), schema(), Some(schema())).expect("device range")
+            parse_line(line, &cfg(), schema(), Some(schema())).expect("plage équipement")
         else {
-            panic!("multiple targets expected");
+            panic!("cibles multiples attendues");
         };
         assert_eq!(
             targets,
@@ -2635,7 +2648,7 @@ mod tests {
             multiple_targets, ..
         } = analysis("show top port 1..3", &op()).expect("show plage")
         else {
-            panic!("show expected");
+            panic!("show attendu");
         };
         assert_eq!(
             paths(&multiple_targets),
@@ -2648,9 +2661,9 @@ mod tests {
         );
         let CliCommand::Show {
             multiple_targets, ..
-        } = analysis("show top link A1..A3", &op()).expect("partial key in a show")
+        } = analysis("show top link A1..A3", &op()).expect("clé partielle dans un show")
         else {
-            panic!("show expected");
+            panic!("show attendu");
         };
         assert_eq!(
             paths(&multiple_targets),
@@ -2692,7 +2705,7 @@ mod tests {
         // exigence: NSO-CLI-AFFICHAGE-04
         for line in ["show no port 1", "show no top port 1"] {
             let e = analysis(line, &op()).expect_err(line);
-            assert_eq!(e.message, "built-in command not allowed in a show target");
+            assert_eq!(e.message, "commande intégrée interdite dans une cible show");
             assert_eq!(e.position, 5);
         }
     }
@@ -2710,9 +2723,9 @@ mod tests {
     fn header_device_only_with_provided_schema() {
         // exigence: NSO-CLI-PIPE-03
         let e = parse_line("devices device r2 config", &cfg(), schema(), Some(schema()))
-            .expect_err("missing path");
-        assert_ne!(e.message, "device schema required");
-        assert_eq!(e.message, "unknown command");
+            .expect_err("chemin manquant");
+        assert_ne!(e.message, "schéma d'équipement requis");
+        assert_eq!(e.message, "commande inconnue");
         assert_eq!(e.expected_all, ["top", "zone"]);
     }
 
@@ -2721,8 +2734,8 @@ mod tests {
         // exigence: NSO-CLI-INTERVALLE-04
         let start = std::time::Instant::now();
         let line = format!("top port {}1..100000", "0".repeat(500_000));
-        let e = analysis(&line, &cfg()).expect_err("bound too long");
-        assert_eq!(e.message, "interval bound too long");
+        let e = analysis(&line, &cfg()).expect_err("borne trop longue");
+        assert_eq!(e.message, "borne d'intervalle trop longue");
         let line = format!("top port {}1..3", "0".repeat(500_000));
         assert!(analysis(&line, &cfg()).is_err());
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
@@ -2732,8 +2745,8 @@ mod tests {
     fn range_rejects_product_count_times_width_too_large() {
         // exigence: NSO-CLI-INTERVALLE-04
         let line = format!("top port {}1..100000", "0".repeat(59));
-        let e = analysis(&line, &cfg()).expect_err("too large");
-        assert_eq!(e.message, "interval too large");
+        let e = analysis(&line, &cfg()).expect_err("trop volumineux");
+        assert_eq!(e.message, "intervalle trop volumineux");
         assert!(analysis("top port 1..100000", &cfg()).is_ok());
     }
 
@@ -2754,7 +2767,7 @@ mod tests {
                 ..
             } = parse_line(line, &op(), schema(), Some(schema())).expect(line)
             else {
-                panic!("show target expected");
+                panic!("cible show attendue");
             };
             assert_eq!(
                 target,
@@ -2779,9 +2792,9 @@ mod tests {
     fn do_realigns_positions_and_keeps_raw_length() {
         // exigence: NSO-CLI-MODE-07
         let line = "d show top unknown";
-        let e = analysis(line, &cfg()).expect_err("unknown node after do");
+        let e = analysis(line, &cfg()).expect_err("nœud inconnu après do");
         assert_eq!(e.position, line.find("unknown").expect("position"));
-        let token = lex(r"d\o").expect("escaped token").remove(0);
+        let token = lex(r"d\o").expect("token échappé").remove(0);
         assert_eq!(token.text, "do");
         assert_eq!(token.raw_len, 3);
     }
@@ -2789,8 +2802,8 @@ mod tests {
     #[test]
     fn abbreviation_ambiguous_command_with_yang_root() {
         // exigence: NSO-CLI-COMPLETION-01
-        let e = analysis("t", &cfg()).expect_err("ambiguous prefix");
-        assert_eq!(e.message, "ambiguous prefix");
+        let e = analysis("t", &cfg()).expect_err("préfixe ambigu");
+        assert_eq!(e.message, "préfixe ambigu");
         assert!(e.expected_all.iter().any(|x| x == "top"));
     }
 
@@ -2821,7 +2834,7 @@ mod tests {
         // exigence: NSO-CLI-INTERVALLE-02
         let c = analysis("top link A 1..3 cost 5", &cfg()).expect("plage");
         let CliCommand::MultipleTargets { targets, value, .. } = c else {
-            panic!("multiple targets expected");
+            panic!("cibles multiples attendues");
         };
         assert_eq!(targets.len(), 3);
         assert!(
@@ -2841,21 +2854,21 @@ mod tests {
     fn show_key_cited_preserves_punctuation_and_offset() {
         // exigence: NSO-CLI-ECHAPPEMENT-01
         let line = "show top link \"A..B,|!\" C";
-        let c = analysis(line, &op()).expect("quoted key");
+        let c = analysis(line, &op()).expect("clé citée");
         let CliCommand::Show {
             target: Some(target),
             ..
         } = c
         else {
-            panic!("show target expected");
+            panic!("cible show attendue");
         };
         let path = target.path().to_string();
         assert!(path.contains("A..B,|!"), "{path}");
-        let e = analysis("show top unknown", &op()).expect_err("node missing");
+        let e = analysis("show top unknown", &op()).expect_err("nœud absent");
         assert_eq!(e.position, 9);
         let filters = "show | count | include";
-        let e = analysis(filters, &op()).expect_err("filter text missing");
-        assert_eq!(e.position, filters.find("include").expect("filter word"));
+        let e = analysis(filters, &op()).expect_err("texte de filtre absent");
+        assert_eq!(e.position, filters.find("include").expect("mot filtre"));
     }
 
     #[test]
@@ -2863,7 +2876,7 @@ mod tests {
         // exigence: NSO-CLI-INTERVALLE-01
         let c = analysis("top link A a01..a05 cost 5", &cfg()).expect("plage");
         let CliCommand::MultipleTargets { targets, .. } = c else {
-            panic!("multiple targets expected");
+            panic!("cibles multiples attendues");
         };
         assert!(
             targets
@@ -2883,7 +2896,7 @@ mod tests {
         // exigence: NSO-CLI-INTERVALLE-05
         let c = analysis("top port 1..3 mtu 01400", &cfg()).expect("plage");
         let CliCommand::MultipleTargets { targets, value, .. } = c else {
-            panic!("multiple targets expected");
+            panic!("cibles multiples attendues");
         };
         assert_eq!(targets.len(), 3);
         assert!(
@@ -2900,7 +2913,7 @@ mod tests {
         assert!(analysis("top port nope mtu 1", &cfg()).is_err());
         let c = analysis("top nums [ 001 2 003 ]", &cfg()).expect("leaf-list");
         let CliCommand::Define { target, .. } = c else {
-            panic!("expected assignment");
+            panic!("affectation attendue");
         };
         assert!(target.path().to_string().contains("1 2 3"));
         assert!(analysis("top nums [1 2", &cfg()).is_err());
@@ -2911,9 +2924,9 @@ mod tests {
         // exigence: NSO-CLI-ECHAPPEMENT-04
         assert!(analysis("top comment abc\u{0001}def", &cfg()).is_err());
         assert!(analysis("show | include \"x\u{0001}y\"", &op()).is_err());
-        let c = analysis("top comment \\888", &cfg()).expect("literal escape");
+        let c = analysis("top comment \\888", &cfg()).expect("échappement littéral");
         let CliCommand::Define { value, .. } = c else {
-            panic!("expected assignment");
+            panic!("affectation attendue");
         };
         assert_eq!(value.as_deref(), Some("888"));
         assert!(analysis("top comment \\", &cfg()).is_err());
@@ -2927,16 +2940,16 @@ mod tests {
             multiple_targets, ..
         } = c
         else {
-            panic!("show expected");
+            panic!("show attendu");
         };
         assert_eq!(multiple_targets.len(), 3);
         let c = analysis("show top port", &op()).expect("show liste");
         let CliCommand::Show { target, .. } = c else {
-            panic!("show expected");
+            panic!("show attendu");
         };
         assert!(
             target
-                .expect("list target")
+                .expect("cible liste")
                 .path()
                 .to_string()
                 .contains("port")
@@ -2948,7 +2961,7 @@ mod tests {
         // exigence: NSO-CLI-COMMANDE-10
         let c = analysis("top restart delay 5 other 6", &op()).expect("action");
         let CliCommand::Action { arguments, .. } = c else {
-            panic!("expected action");
+            panic!("action attendue");
         };
         assert_eq!(
             arguments,
@@ -2961,7 +2974,7 @@ mod tests {
         // exigence: NSO-CLI-ANNOTATION-01
         let c = analysis("top name abc!def", &cfg()).expect("valeur");
         let CliCommand::Define { value, .. } = c else {
-            panic!("expected assignment");
+            panic!("affectation attendue");
         };
         assert_eq!(value.as_deref(), Some("abc!def"));
     }
@@ -2984,7 +2997,7 @@ mod tests {
         let CliCommand::Show { filters, .. } =
             analysis("do show configuration | include x", &cfg()).expect("do show")
         else {
-            panic!("show expected");
+            panic!("show attendu");
         };
         assert_eq!(filters, vec![OutputFilter::Include("x".into())]);
         assert!(analysis("top name x | include y", &cfg()).is_err());
@@ -2996,7 +3009,7 @@ mod tests {
     #[test]
     fn show_preserves_path_and_completion_prefixes() {
         // exigence: NSO-CLI-COMPLETION-01
-        let e = analysis("show top unrecognized", &op()).expect_err("invalid node");
+        let e = analysis("show top unrecognized", &op()).expect_err("nœud invalide");
         assert!("show top unrecognized".is_char_boundary(e.position));
         let p = complete_now("zo", &cfg(), schema(), None);
         assert!(p.iter().any(|x| x.text == "zone"));
@@ -3041,7 +3054,7 @@ mod tests {
         let schema = ContextBuilder::new()
             .add_module_text(&yang, FormatSource::Yang)
             .and_then(ContextBuilder::compile)
-            .expect("synthetic schema");
+            .expect("schéma synthétique");
         let ctx = cfg();
         for run in 1..=2 {
             let start = std::time::Instant::now();

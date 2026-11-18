@@ -56,7 +56,7 @@ fn schema() -> Arc<YangContext> {
                 .and_then(ContextBuilder::compile);
             match context {
                 Ok(c) => Arc::new(c),
-                Err(e) => panic!("invalid example model: {e}"),
+                Err(e) => panic!("modèle d'exemple invalide : {e}"),
             }
         })
         .clone()
@@ -66,10 +66,10 @@ fn config_device() -> DataTree {
     let mut tree = DataTree::new(schema());
     let path = match DataPath::parse("/ex-eq:ex/top/name") {
         Ok(c) => c,
-        Err(e) => panic!("invalid test path: {e}"),
+        Err(e) => panic!("chemin de test invalide : {e}"),
     };
     if let Err(e) = tree.define_text(&path, "ROUTEUR-SIM") {
-        panic!("cannot prepare: {e}");
+        panic!("préparation impossible : {e}");
     }
     tree
 }
@@ -77,7 +77,7 @@ fn config_device() -> DataTree {
 fn id(name: &str) -> DeviceId {
     match DeviceId::new(name) {
         Ok(i) => i,
-        Err(e) => panic!("invalid test identifier {name}: {e}"),
+        Err(e) => panic!("identifiant de test invalide {name} : {e}"),
     }
 }
 
@@ -121,7 +121,7 @@ fn not_connected<T: Send + 'static>() -> FutureCore<'static, T> {
     Box::pin(async {
         Err(protocol_error(
             ErrorLabel::OperationNotSupported,
-            "test double: operation not used by these tests",
+            "doublure : opération non utilisée par ces tests",
             None,
         ))
     })
@@ -190,7 +190,7 @@ impl Core for DeviceCore {
             } else {
                 Err(protocol_error(
                     ErrorLabel::DataMissing,
-                    "device models missing: run sync-from",
+                    "modèles de l'équipement absents : lancer sync-from",
                     None,
                 ))
             }
@@ -213,7 +213,7 @@ impl Core for DeviceCore {
             if error {
                 Err(protocol_error(
                     ErrorLabel::OperationFailed,
-                    "inventory unavailable",
+                    "inventaire indisponible",
                     None,
                 ))
             } else {
@@ -358,7 +358,7 @@ impl Core for DeviceCore {
         if refused {
             Err(protocol_error(
                 ErrorLabel::AccessDenied,
-                "access denied",
+                "accès refusé",
                 None,
             ))
         } else {
@@ -384,7 +384,7 @@ impl Core for DeviceCore {
         let outcome = if follower {
             Err(protocol_error(
                 ErrorLabel::OperationFailed,
-                &format!("operation impossible, resource unavailable; leader: {LEADER_ADDRESS}"),
+                &format!("opération impossible, ressource indisponible; meneur : {LEADER_ADDRESS}"),
                 Some("pas-meneur"),
             ))
         } else {
@@ -417,7 +417,7 @@ impl DeviceCore {
                 {
                     return Err(protocol_error(
                         ErrorLabel::MissingElement,
-                        &format!("{name} : address, profile and credentials are required"),
+                        &format!("{name} : adresse, profil et identifiants sont obligatoires"),
                         None,
                     ));
                 }
@@ -429,10 +429,10 @@ impl DeviceCore {
             }
             DeviceRequest::Remove(i) => {
                 existing_nodes.remove(i.as_str());
-                ok(format!("{i} : removed\n"))
+                ok(format!("{i} : retiré\n"))
             }
             DeviceRequest::RecoverHostKeys(i) => {
-                ok(format!("{i} : host key recorded {TEST_FINGERPRINT}\n"))
+                ok(format!("{i} : clé d'hôte enregistrée {TEST_FINGERPRINT}\n"))
             }
             DeviceRequest::SyncFrom(i) => {
                 self.synchronized
@@ -440,14 +440,12 @@ impl DeviceCore {
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(i.as_str().to_owned());
                 ok(format!(
-                    "{i} : synchronized (version 7: 3 created, 0 deleted, 0 modified, 0 moved; 3 node(s))\n"
+                    "{i} : synchronisé (version 7 : 3 créé(s), 0 supprimé(s), 0 modifié(s), 0 déplacé(s) ; 3 nœud(s))\n"
                 ))
             }
-            DeviceRequest::CheckSync(i) => ok(format!("{i} : in phase\n")),
+            DeviceRequest::CheckSync(i) => ok(format!("{i} : en phase\n")),
             DeviceRequest::CompareConfig(i) => Ok(DeviceResult {
-                text: format!(
-                    "{i} : difference\n- ex top name ANCIEN\n+ ex top name ROUTEUR-SIM\n"
-                ),
+                text: format!("{i} : écart\n- ex top name ANCIEN\n+ ex top name ROUTEUR-SIM\n"),
                 succeeded: false,
             }),
         }
@@ -600,7 +598,7 @@ async fn ceqa_aide_apres_devices_device_liste_les_equipements_du_coeur() {
     let help = bytes(&mut terminal, b"?").await;
     assert!(
         help.contains("sros1"),
-        "help must list the known device: {help:?}"
+        "l'aide doit lister l'équipement connu : {help:?}"
     );
 }
 
@@ -614,7 +612,7 @@ async fn ceqa_aide_apres_no_devices_device_liste_les_equipements() {
     let help = bytes(&mut terminal, b"?").await;
     assert!(
         help.contains("sros1"),
-        "deletion help must list devices: {help:?}"
+        "l'aide de suppression doit lister les équipements : {help:?}"
     );
 }
 
@@ -640,7 +638,7 @@ async fn ceqa_aide_apres_le_nom_en_configuration_liste_champs_et_actions() {
                 "config"
             ]
         ),
-        "expected fields and actions: {help:?}"
+        "champs et actions attendus : {help:?}"
     );
 }
 
@@ -657,7 +655,7 @@ async fn ceqa_aide_apres_le_nom_en_operationnel_ne_liste_que_les_actions() {
                 &help,
                 &["address", "port", "profile", "credentials", "config"]
             ),
-        "only actions are allowed in operational mode: {help:?}"
+        "seules les actions sont permises en mode opérationnel : {help:?}"
     );
 }
 
@@ -670,7 +668,7 @@ async fn ceqa_aide_apres_ssh_propose_fetch_host_keys() {
     let help = bytes(&mut terminal, b"?").await;
     assert!(
         help.contains("fetch-host-keys"),
-        "the SSH command must be offered: {help:?}"
+        "la commande SSH doit être proposée : {help:?}"
     );
 }
 
@@ -683,7 +681,7 @@ async fn ceqa_aide_pour_un_nom_nouveau_propose_les_champs_de_declaration() {
     let help = bytes(&mut terminal, b"?").await;
     assert!(
         contient_tous(&help, &["address", "port", "profile", "credentials", "ssh"]),
-        "declaration help does not depend on prior existence: {help:?}"
+        "l'aide de déclaration ne dépend pas de l'existence préalable : {help:?}"
     );
 }
 
@@ -696,7 +694,7 @@ async fn ceqa_tab_complete_un_nom_d_equipement_unique() {
     let _ = bytes(&mut terminal, b"devices device sr\t sync-from\r").await;
     assert!(
         matches!(bench.core.requests().as_slice(), [DeviceRequest::SyncFrom(id)] if id.as_str() == "sros1"),
-        "Tab must complete the name before the action: {:?}",
+        "Tab doit compléter le nom avant l'action : {:?}",
         bench.core.requests()
     );
 }
@@ -714,7 +712,7 @@ async fn ceqa_tab_complete_une_action_puis_entree_appelle_le_coeur() {
             calls.as_slice(),
             [Call { name, listener: Listener::Cli, session: Some(_), request: DeviceRequest::SyncFrom(_) }] if name == "alice"
         ),
-        "Tab then Enter must call SyncFrom with the CLI identity: {calls:?}"
+        "Tab puis Entrée doit appeler SyncFrom avec l'identité CLI : {calls:?}"
     );
 }
 
@@ -757,7 +755,7 @@ async fn ceqa_droit_d_ecriture_refuse_masque_les_commandes_d_ecriture() {
                     "sync-from"
                 ]
             ),
-        "help must respect write permission: {help:?}"
+        "l'aide doit respecter le droit d'écriture : {help:?}"
     );
 }
 
@@ -772,10 +770,10 @@ async fn ceqa_erreur_de_liste_d_equipements_n_empeche_pas_la_saisie() {
     let _ = bytes(&mut terminal, b"\x15").await;
     let sequence = bytes(&mut terminal, b"configure\r").await;
     assert!(
-        !help.contains("inventory unavailable")
+        !help.contains("inventaire indisponible")
             && !help.contains("sros1")
             && sequence.contains("configure")
             && sequence.contains("(config)#"),
-        "an inventory error stays silent and the session accepts the rest: help={help:?}, sequence={sequence:?}"
+        "une erreur d'inventaire reste silencieuse et la session accepte la suite : aide={help:?}, suite={sequence:?}"
     );
 }

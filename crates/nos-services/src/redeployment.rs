@@ -239,12 +239,12 @@ mod tests {
     fn instance_absent_is_signaled_by_redeploy() {
         let context = ContextBuilder::new()
             .compile()
-            .unwrap_or_else(|e| panic!("empty schema: {e}"));
+            .unwrap_or_else(|e| panic!("schéma vide : {e}"));
         let data = DataTree::new(Arc::new(context));
         let configs = DevicesState::new();
         let memory = ServiceMemory::new_value();
         let path = DataPath::parse("/svc:item[name='absent']")
-            .unwrap_or_else(|e| panic!("invalid path: {e}"));
+            .unwrap_or_else(|e| panic!("chemin invalide : {e}"));
         let instance = IdInstance::from_path(&path);
         let entry = CycleEntry {
             data: &data,
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn device_absent_from_rereads_is_empty() {
         let path = DataPath::parse("/unit:config/unit:value")
-            .unwrap_or_else(|e| panic!("invalid path: {e}"));
+            .unwrap_or_else(|e| panic!("chemin invalide : {e}"));
         let modification = ModificationInstance {
             device: "r1".to_owned(),
             path: path.clone(),
@@ -290,14 +290,14 @@ mod tests {
         let drift = ServiceDrift {
             device: "r1".to_owned(),
             path: DataPath::parse("/unit:config/unit:value")
-                .unwrap_or_else(|e| panic!("invalid path: {e}")),
+                .unwrap_or_else(|e| panic!("chemin invalide: {e}")),
             expected: Some("secret-expected".to_owned()),
             found: Some("secret-found".to_owned()),
         };
         let rendered = format!("{drift:?}");
         assert!(!rendered.contains("secret-expected"));
         assert!(!rendered.contains("secret-found"));
-        assert!(rendered.contains("expected: true") && rendered.contains("finds: true"));
+        assert!(rendered.contains("attendu: true") && rendered.contains("trouve: true"));
     }
 
     #[test]
@@ -312,9 +312,9 @@ mod tests {
                 nos_yang::context::FormatSource::Yang,
             ))
             .and_then(ContextBuilder::compile)
-            .unwrap_or_else(|e| panic!("invalid service schema: {e}"));
+            .unwrap_or_else(|e| panic!("schéma de service invalide : {e}"));
         let path = DataPath::parse("/svc:services/vpn[name='v1']")
-            .unwrap_or_else(|e| panic!("invalid instance path: {e}"));
+            .unwrap_or_else(|e| panic!("chemin d'instance invalide : {e}"));
         assert_eq!(
             resolve_service_point(&schema, &path).as_deref(),
             Some("vpn-p1")
@@ -335,17 +335,17 @@ mod tests {
                     nos_yang::context::FormatSource::Yang,
                 )
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("invalid measurement schema: {e}")),
+                .unwrap_or_else(|e| panic!("schéma de mesure invalide : {e}")),
         );
         let xml = "<config xmlns=\"urn:perf\"/>";
         let config = decoder_xml(&schema_config, xml.as_bytes(), &DecodingOptions::default())
-            .unwrap_or_else(|e| panic!("invalid measurement config: {e}"));
+            .unwrap_or_else(|e| panic!("config de mesure invalide : {e}"));
         let mut configs = DevicesState::new();
         configs.insert("r1".to_owned(), config);
         let effects = (0..20_000)
             .map(|i| {
                 let path = DataPath::parse(&format!("/perf:config/item[name='n{i}']/value"))
-                    .unwrap_or_else(|e| panic!("invalid measurement path: {e}"));
+                    .unwrap_or_else(|e| panic!("chemin de mesure invalide : {e}"));
                 DeviceEffect {
                     device: "r1".to_owned(),
                     path,
@@ -358,15 +358,15 @@ mod tests {
         let mut memory = ServiceMemory::new_value();
         let instance = IdInstance::from_path(
             &DataPath::parse("/svc:item[name='perf']")
-                .unwrap_or_else(|e| panic!("invalid measurement instance: {e}")),
+                .unwrap_or_else(|e| panic!("instance de mesure invalide : {e}")),
         );
         memory
             .record(&instance, &mut configs, &Effects::new(effects))
-            .unwrap_or_else(|e| panic!("invalid measurement memory: {e}"));
+            .unwrap_or_else(|e| panic!("mémoire de mesure invalide : {e}"));
         let data = DataTree::new(Arc::new(
             ContextBuilder::new()
                 .compile()
-                .unwrap_or_else(|e| panic!("invalid empty schema: {e}")),
+                .unwrap_or_else(|e| panic!("schéma vide invalide : {e}")),
         ));
         let entry = CycleEntry {
             data: &data,
@@ -378,10 +378,10 @@ mod tests {
         for attempt in 1..=2 {
             let start = Instant::now();
             let sync = verify_sync(&cycle, &entry, &configs, &instance)
-                .unwrap_or_else(|e| panic!("measurement check: {e}"));
+                .unwrap_or_else(|e| panic!("vérification de mesure : {e}"));
             let duration = start.elapsed();
             eprintln!(
-                "verifier_synchro 20,000 leaves, attempt {attempt}: {} ns",
+                "verifier_synchro 20 000 feuilles, essai {attempt} : {} ns",
                 duration.as_nanos()
             );
             assert_eq!(sync, ServiceSyncState::Synced);

@@ -213,7 +213,7 @@ impl DataPath {
             )),
             None => Err(DataError::IncompatibleKind {
                 path: DataPath::root(),
-                reason: "the root is not a node".to_owned(),
+                reason: "la racine n'est pas un nœud".to_owned(),
             }),
         }
     }
@@ -445,14 +445,14 @@ impl<'t> Parser<'t> {
             self.pos += 1;
             Ok(())
         } else {
-            Err(self.error(self.pos, &format!("'{}' expected", char::from(expected))))
+            Err(self.error(self.pos, &format!("« {} » attendu", char::from(expected))))
         }
     }
 
     fn identifier(&mut self) -> Result<&'t str, DataError> {
         let start = self.pos;
         if !self.current().is_some_and(is_identifier_start) {
-            return Err(self.error(start, "expected identifier"));
+            return Err(self.error(start, "identifiant attendu"));
         }
         while self.current().is_some_and(is_identifier_sequence) {
             self.pos += 1;
@@ -463,7 +463,7 @@ impl<'t> Parser<'t> {
     /// `/` alone (the root) or `/step/step...`.
     fn path(&mut self) -> Result<Vec<Step>, DataError> {
         if self.current() != Some(b'/') {
-            return Err(self.error(0, "the path must start with '/'"));
+            return Err(self.error(0, "le chemin doit commencer par « / »"));
         }
         self.pos = 1;
         let mut steps = Vec::new();
@@ -476,7 +476,7 @@ impl<'t> Parser<'t> {
             match self.current() {
                 None => return Ok(steps),
                 Some(b'/') => self.pos += 1,
-                Some(_) => return Err(self.error(self.pos, "unexpected character after a step")),
+                Some(_) => return Err(self.error(self.pos, "caractère inattendu après un pas")),
             }
         }
     }
@@ -499,7 +499,7 @@ impl<'t> Parser<'t> {
             None => match current_module {
                 Some(m) => m.clone(),
                 None => {
-                    return Err(self.error(start, "the first step must carry its module"));
+                    return Err(self.error(start, "le premier pas doit porter son module"));
                 }
             },
         };
@@ -537,7 +537,7 @@ impl<'t> Parser<'t> {
                 _ => {
                     return Err(self.error(
                         start,
-                        "incompatible predicates ('.' cannot be combined with a key or with itself)",
+                        "prédicats incompatibles (« . » ne se combine ni avec une clé ni avec lui-même)",
                     ));
                 }
             }
@@ -572,7 +572,7 @@ impl<'t> Parser<'t> {
                         self.pos = start + length + 1;
                         Ok(remains.get(..length).unwrap_or("").to_owned())
                     }
-                    None => Err(self.error(self.bytes.len(), "missing closing apostrophe")),
+                    None => Err(self.error(self.bytes.len(), "apostrophe fermante manquante")),
                 }
             }
             Some(b'"') => {
@@ -590,16 +590,19 @@ impl<'t> Parser<'t> {
                             Some((_, 'n')) => value.push('\n'),
                             Some((_, 't')) => value.push('\t'),
                             Some((j, _)) => {
-                                return Err(self.error(start + j, "unknown escape"));
+                                return Err(self.error(start + j, "échappement inconnu"));
                             }
                             None => break,
                         },
                         other => value.push(other),
                     }
                 }
-                Err(self.error(self.bytes.len(), "missing closing quote"))
+                Err(self.error(self.bytes.len(), "guillemet fermant manquant"))
             }
-            _ => Err(self.error(self.pos, "single-quoted or double-quoted value expected")),
+            _ => Err(self.error(
+                self.pos,
+                "valeur entre apostrophes ou entre guillemets attendue",
+            )),
         }
     }
 }
@@ -693,7 +696,7 @@ pub(crate) fn resolve_step<'c>(
         NodeKind::Container { .. } | NodeKind::Leaf => {
             if step.predicate != Predicate::NoneValue {
                 return Err(predicate_invalid(format!(
-                    "'{}' accepts no predicate",
+                    "« {} » n'accepte aucun prédicat",
                     step.name
                 )));
             }
@@ -711,7 +714,7 @@ pub(crate) fn resolve_step<'c>(
         | NodeKind::Output => {
             return Err(DataError::IncompatibleKind {
                 path: written(),
-                reason: format!("'{}' is not representable data", step.name),
+                reason: format!("« {} » n'est pas une donnée représentable", step.name),
             });
         }
     };
@@ -757,7 +760,7 @@ fn resolve_leaf_list(
         Predicate::Keys(_) => Err(DataError::InvalidPredicate {
             path: written(),
             reason: format!(
-                "'{}' is a list of leaves: the predicate is [.='valeur']",
+                "« {} » est une liste de feuilles : le prédicat est « [.='valeur'] »",
                 step.name
             ),
         }),
@@ -783,7 +786,7 @@ fn resolve_list(
     if keys.is_empty() {
         return Err(DataError::IncompatibleKind {
             path: written(),
-            reason: format!("the list '{}' has no key", step.name),
+            reason: format!("la liste « {} » n'a pas de clé", step.name),
         });
     }
     let pairs = match &step.predicate {
@@ -795,7 +798,7 @@ fn resolve_list(
         }
         Predicate::DataValue(_) => {
             return Err(predicate_invalid(format!(
-                "'{}' is a list: the predicate yields its keys",
+                "« {} » est une liste : le prédicat donne ses clés",
                 step.name
             )));
         }
@@ -803,10 +806,10 @@ fn resolve_list(
     };
     for (i, (name, _)) in pairs.iter().enumerate() {
         if !keys.iter().any(|c| c.name() == name) {
-            return Err(predicate_invalid(format!("'{name}' is not a key")));
+            return Err(predicate_invalid(format!("« {name} » n'est pas une clé")));
         }
         if pairs.iter().take(i).any(|(other, _)| other == name) {
-            return Err(predicate_invalid(format!("the key '{name}' is repeated")));
+            return Err(predicate_invalid(format!("la clé « {name} » est répétée")));
         }
     }
     let mut ordered_values: Vec<(NodeSchema<'_>, &str)> = Vec::with_capacity(keys.len());
@@ -853,7 +856,7 @@ mod tests {
     use crate::value::attempts::context;
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).expect("valid path")
+        DataPath::parse(text).expect("chemin valide")
     }
 
     fn key(name: &str, value: &str) -> Predicate {
@@ -870,7 +873,7 @@ mod tests {
                 assert_eq!(t, text);
                 (position, reason)
             }
-            other => panic!("{text:?} should give CheminSyntaxe, got {other:?}"),
+            other => panic!("{text:?} devait donner CheminSyntaxe, obtenu {other:?}"),
         }
     }
 
@@ -1059,7 +1062,7 @@ mod tests {
                     assert_eq!(path, cur_path(t));
                     assert!(!reason.is_empty());
                 }
-                other => panic!("{t} should give GenreIncompatible, got {other:?}"),
+                other => panic!("{t} devait donner GenreIncompatible, obtenu {other:?}"),
             }
         }
         // Root: not a node.
@@ -1104,7 +1107,7 @@ mod tests {
                 assert_eq!(value, "x");
                 assert_eq!(path, cur_path("/t-unite:racine/libres[.='x']"));
             }
-            other => panic!("ValeurInvalide expected, got {other:?}"),
+            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
         }
         // Invalid value for the second key: the error path keeps the keys
         // in the order of `key`, the first canonical, the second as written.
@@ -1116,7 +1119,7 @@ mod tests {
                     "/t-unite:racine/voisin[adresse='+7x'][vrf='r']"
                 );
             }
-            other => panic!("ValeurInvalide expected, got {other:?}"),
+            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
         }
         match cur_path("/t-unite:racine/voisin[vrf='r'][adresse='x']").resolve(&c) {
             Err(DataError::InvalidValue { path, .. }) => {
@@ -1125,14 +1128,14 @@ mod tests {
                     "/t-unite:racine/voisin[adresse='x'][vrf='r']"
                 );
             }
-            other => panic!("ValeurInvalide expected, got {other:?}"),
+            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
         }
         match cur_path("/t-unite:racine/voisin[adresse='+7'][vrf='r']").resolve(&c) {
             Ok((n, _)) => assert_eq!(
                 n.to_string(),
                 "/t-unite:racine/voisin[adresse='7'][vrf='r']"
             ),
-            other => panic!("expected resolution, got {other:?}"),
+            other => panic!("résolution attendue, obtenu {other:?}"),
         }
     }
 
@@ -1151,7 +1154,7 @@ mod tests {
             Step::simple(Some("t-unite"), "racine"),
             Step::simple(None, "nom-hote"),
         ]);
-        let (normalized, node) = inherits.resolve(&c).expect("inherited module");
+        let (normalized, node) = inherits.resolve(&c).expect("module hérité");
         assert_eq!(node.name(), "nom-hote");
         assert_eq!(normalized, cur_path("/t-unite:racine/nom-hote"));
         // Names that are not identifiers: never interpreted as a schema path.

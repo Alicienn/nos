@@ -17,7 +17,7 @@ mod tests {
         (0..count)
             .map(|i| {
                 DeviceId::new(&format!("noeud-{i:05}"))
-                    .unwrap_or_else(|e| panic!("invalid test identifier: {e}"))
+                    .unwrap_or_else(|e| panic!("identifiant de test invalide: {e}"))
             })
             .collect()
     }
@@ -25,7 +25,7 @@ mod tests {
     // exigence: BRIEF-PRUD-1
     fn plan(strategy: WavesStrategy, count: usize) -> nos_txn::waves::WavePlan {
         WaveDeployment::build(strategy, ids(count))
-            .unwrap_or_else(|e| panic!("test split rejected: {e}"))
+            .unwrap_or_else(|e| panic!("découpage de test refusé: {e}"))
     }
 
     // exigence: BRIEF-PRUD-1, BRIEF-SIG-1
@@ -69,7 +69,7 @@ mod tests {
             vec![target[1].clone()],
         ];
         let explicit = WaveDeployment::build(WavesStrategy::Groups(groups.clone()), target)
-            .unwrap_or_else(|e| panic!("explicit groups refused: {e}"));
+            .unwrap_or_else(|e| panic!("groupes explicites refusés: {e}"));
         assert_eq!(
             explicit
                 .waves
@@ -175,7 +175,7 @@ mod tests {
                 probe: "controle-test".to_owned(),
                 detail: error.to_owned(),
             };
-            assert!(!outcome.healthy, "{error} must not count as healthy");
+            assert!(!outcome.healthy, "{error} ne doit pas compter comme sain");
         }
         assert!(WaveOptions::default().verify(1).is_ok());
     }
@@ -260,7 +260,7 @@ mod tests {
         fn prop_vagues_invariance_echec_global(count in 1usize..40, size in 1usize..10) {
             let p = WaveDeployment::build(WavesStrategy::FixedSize(size), ids(count));
             prop_assert!(p.is_ok());
-            let p = p.unwrap_or_else(|e| panic!("valid split rejected: {e}"));
+            let p = p.unwrap_or_else(|e| panic!("découpage valide refusé: {e}"));
             let targets: BTreeSet<_> = p.waves.iter().flat_map(|v| v.devices.iter().cloned()).collect();
             prop_assert_eq!(targets.len(), count);
             prop_assert!(p.waves.windows(2).all(|w| w[0].number_value < w[1].number_value));
@@ -271,7 +271,7 @@ mod tests {
         fn prop_vagues_ordonnancement_sequentiel(count in 1usize..80, size in 1usize..12) {
             let p = WaveDeployment::build(WavesStrategy::FixedSize(size), ids(count));
             prop_assert!(p.is_ok());
-            let p = p.unwrap_or_else(|e| panic!("valid split rejected: {e}"));
+            let p = p.unwrap_or_else(|e| panic!("découpage valide refusé: {e}"));
             prop_assert_eq!(p.waves.iter().map(|v| v.number_value).collect::<Vec<_>>(), (1..=p.waves.len()).collect::<Vec<_>>());
             prop_assert!(p.waves.iter().all(|v| !v.devices.is_empty()));
         }

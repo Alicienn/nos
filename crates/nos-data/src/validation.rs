@@ -77,7 +77,7 @@ fn validate_non_config(view: NodeView<'_>, errors: &mut Vec<ValidationError>) {
             path: view.path(),
             kind: ValidationKind::NodeNotConfig,
             message: format!(
-                "the node '{}' is config false and forbidden in Config scope",
+                "le nœud '{}' est config false et interdit en portée Config",
                 view.name()
             ),
         });
@@ -133,7 +133,7 @@ fn verify_node_mandatory(
                                 name: schema_node.name().to_owned(),
                             },
                             message: format!(
-                                "mandatory leaf '{}' missing under {}",
+                                "feuille obligatoire '{}' manquante sous {}",
                                 schema_node.name(),
                                 parent_data_path
                             ),
@@ -160,7 +160,7 @@ fn verify_node_mandatory(
                                 name: schema_node.name().to_owned(),
                             },
                             message: format!(
-                                "mandatory choice '{}' without case under {}",
+                                "choix obligatoire '{}' sans cas sous {}",
                                 schema_node.name(),
                                 parent_data_path
                             ),
@@ -365,12 +365,12 @@ fn data_error_to_validation_error(
                 value,
                 reason: reason.clone(),
             },
-            message: format!("invalid value for {node_path}: {reason}"),
+            message: format!("valeur invalide pour {node_path} : {reason}"),
         },
         DataError::UnknownPath { path } => ValidationError {
             path,
             kind: ValidationKind::NodeUnknown,
-            message: format!("the node '{node_path}' does not exist in the new schema"),
+            message: format!("le nœud '{node_path}' n'existe pas dans le nouveau schéma"),
         },
         DataError::MissingKeys { path, keys } => {
             let first_key = keys.first().cloned().unwrap_or_default();
@@ -378,13 +378,13 @@ fn data_error_to_validation_error(
             ValidationError {
                 path,
                 kind: ValidationKind::MissingKey { name: first_key },
-                message: format!("missing key(s) [{keys_str}] for {node_path}"),
+                message: format!("clé(s) manquante(s) [{keys_str}] pour {node_path}"),
             }
         }
         DataError::NodeNotConfig { path } => ValidationError {
             path,
             kind: ValidationKind::NodeNotConfig,
-            message: format!("the node '{node_path}' is non-config"),
+            message: format!("le nœud '{node_path}' est non-config"),
         },
         other => {
             let cur_path = other.path().cloned().unwrap_or_else(|| node_path.clone());
@@ -396,7 +396,7 @@ fn data_error_to_validation_error(
             ValidationError {
                 path: cur_path,
                 kind,
-                message: format!("error while rebuilding {node_path}: {msg}"),
+                message: format!("erreur lors de la reconstruction de {node_path} : {msg}"),
             }
         }
     }
@@ -486,7 +486,7 @@ pub fn revalidate_in(
                 errors.push(ValidationError {
                     path: path.clone(),
                     kind: ValidationKind::NodeUnknown,
-                    message: format!("the node '{path}' does not exist in the new schema"),
+                    message: format!("le nœud '{path}' n'existe pas dans le nouveau schéma"),
                 });
                 unknown_paths.insert(path.clone());
                 continue;
@@ -499,7 +499,7 @@ pub fn revalidate_in(
                 path: path.clone(),
                 kind: ValidationKind::NodeNotConfig,
                 message: format!(
-                    "the node '{path}' became config false and is forbidden in Config scope"
+                    "le nœud '{path}' est devenu config false et est interdit en portée Config"
                 ),
             });
             non_config_paths.insert(path.clone());
@@ -528,7 +528,7 @@ pub fn revalidate_in(
                             name: cle_cible.name().to_owned(),
                         },
                         message: format!(
-                            "the key '{}' is missing for entry {}",
+                            "la clé '{}' est manquante pour l'entrée {}",
                             cle_cible.name(),
                             path
                         ),
@@ -551,7 +551,7 @@ pub fn revalidate_in(
                         value: txt.clone(),
                         reason: reason.clone(),
                     },
-                    message: format!("the value '{txt}' is not valid for {path}: {reason}"),
+                    message: format!("la valeur '{txt}' n'est pas valide pour {path} : {reason}"),
                 });
             }
         }
@@ -704,7 +704,7 @@ fn expression_error(path: DataPath, reason: String) -> ValidationError {
         kind: ValidationKind::InvalidExpression {
             reason: reason.clone(),
         },
-        message: format!("invalid template expression: {reason}"),
+        message: format!("expression du modèle invalide : {reason}"),
     }
 }
 
@@ -774,7 +774,7 @@ fn evaluate_whens(
     for path in &cyclic {
         errors.push(expression_error(
             path.clone(),
-            "circular dependency between when expressions".to_owned(),
+            "dépendance circulaire entre expressions when".to_owned(),
         ));
         results.insert(path.clone(), true);
     }
@@ -832,7 +832,7 @@ fn evaluate_whens(
             for (path, _) in next_items.drain(..) {
                 errors.push(expression_error(
                     path.clone(),
-                    "circular dependency between when expressions".to_owned(),
+                    "dépendance circulaire entre expressions when".to_owned(),
                 ));
                 results.insert(path, true);
             }
@@ -876,7 +876,7 @@ fn verify_leafref(
     let Some(text) = ty.leafref_path() else {
         errors.push(expression_error(
             path.clone(),
-            "leafref path missing from compiled schema".to_owned(),
+            "path leafref absent du schéma compilé".to_owned(),
         ));
         return;
     };
@@ -904,7 +904,7 @@ fn verify_leafref(
                         value: canonical_form.clone(),
                     },
                     message: format!(
-                        "the leafref value '{canonical_form}' of {path} designates no instance"
+                        "la valeur leafref '{canonical_form}' de {path} ne désigne aucune instance"
                     ),
                 });
             }
@@ -990,7 +990,7 @@ fn verify_unique(
             for (_, (first_one, duplicates)) in groups {
                 for (path, leaves) in duplicates.into_iter().skip(1) {
                     let names = clause.join(", ");
-                    errors.push(ValidationError { path: path.clone(), kind: ValidationKind::NonUniqueValue { other_entry: first_one.clone(), leaves: leaves.clone() }, message: format!("uniqueness violated: entries {first_one} and {path} have the same values for {names}") });
+                    errors.push(ValidationError { path: path.clone(), kind: ValidationKind::NonUniqueValue { other_entry: first_one.clone(), leaves: leaves.clone() }, message: format!("unicité violée : les entrées {first_one} et {path} ont les mêmes valeurs pour {names}") });
                 }
             }
         }
@@ -1094,7 +1094,7 @@ fn verify_recursive_bound(
                         found: n,
                     },
                     message: format!(
-                        "the list '{}' under {} contains {n} item(s), minimum {}",
+                        "la liste '{}' sous {} contient {n} élément(s), minimum {}",
                         schema.name(),
                         parent,
                         schema.min_elements()
@@ -1112,7 +1112,7 @@ fn verify_recursive_bound(
                         found: n,
                     },
                     message: format!(
-                        "the list '{}' under {} contains {n} item(s), maximum {max}",
+                        "la liste '{}' sous {} contient {n} élément(s), maximum {max}",
                         schema.name(),
                         parent
                     ),
@@ -1220,7 +1220,7 @@ pub fn validate_complete(
                         expression: when.constraint.text.clone(),
                     },
                     message: format!(
-                        "the node {path} is present although when '{}' is false",
+                        "le nœud {path} est présent alors que when '{}' est faux",
                         when.constraint.text
                     ),
                 });
@@ -1239,7 +1239,7 @@ pub fn validate_complete(
                             app_model_label: constraint.application_label.clone(),
                         },
                         message: constraint.error_message.clone().unwrap_or_else(|| {
-                            format!("must '{}' false on {}", constraint.text, path)
+                            format!("must '{}' faux sur {}", constraint.text, path)
                         }),
                     }),
                     Err(reason) => errors.push(expression_error(path.clone(), reason)),
@@ -1319,7 +1319,7 @@ pub fn validate_modifications(
                     expected: tree.fingerprint_schema(),
                     found: difference.fingerprint_schema(),
                 },
-                message: "the difference and the tree use different schemas".to_owned(),
+                message: "la différence et l'arbre utilisent des schémas différents".to_owned(),
             }],
         });
     }
@@ -1418,7 +1418,7 @@ pub fn apply_deletions(
                 return Err(ValidationReport {
                     errors: vec![expression_error(
                         p,
-                        "automatic deletion not possible".to_owned(),
+                        "suppression automatique impossible".to_owned(),
                     )],
                 });
             }
@@ -1434,7 +1434,7 @@ pub fn apply_deletions(
     Err(ValidationReport {
         errors: vec![expression_error(
             DataPath::root(),
-            "removing the conditional nodes does not reach a fixed point".to_owned(),
+            "la suppression des nœuds conditionnels n'atteint pas de point fixe".to_owned(),
         )],
     })
 }
@@ -1477,7 +1477,7 @@ mod tests {
         let ctx = ctx_test();
         let a = DataTree::new(ctx);
         let res = validate(&a, &OptionsValidation::default());
-        assert!(res.is_err(), "empty tree must have errors");
+        assert!(res.is_err(), "arbre vide doit avoir des erreurs");
         let r = match res {
             Err(rep) => rep,
             Ok(_) => unreachable!(),
@@ -1536,10 +1536,10 @@ mod tests {
         let a = DataTree::new(ctx);
         if let Err(rep) = validate(&a, &OptionsValidation::default()) {
             for w in rep.errors.windows(2) {
-                assert!(w[0] < w[1], "the report must be strictly sorted");
+                assert!(w[0] < w[1], "le rapport doit être strictement trié");
             }
         } else {
-            panic!("should fail");
+            panic!("devrait échouer");
         }
     }
 
@@ -1559,7 +1559,7 @@ mod tests {
         let res = revalidate_in(&a, &ctx);
         assert!(
             res.is_err(),
-            "revalider_dans must validate in Config scope even if the fingerprints are identical"
+            "revalider_dans doit valider en portée Config même si les empreintes sont identiques"
         );
     }
 
@@ -1617,8 +1617,8 @@ mod tests {
         "#;
         let b = ContextBuilder::new()
             .add_module_text(YANG, FormatSource::Yang)
-            .expect("module state");
-        let ctx = Arc::new(b.compile().expect("compilation state"));
+            .expect("module état");
+        let ctx = Arc::new(b.compile().expect("compilation état"));
         let tree = DataTree::new(ctx);
         let outcome = validate(&tree, &OptionsValidation { scope: Scope::All });
         assert!(outcome.is_err());
@@ -1637,8 +1637,8 @@ mod tests {
         "#;
         let b = ContextBuilder::new()
             .add_module_text(YANG, FormatSource::Yang)
-            .expect("target module");
-        let target = b.compile().expect("target compilation");
+            .expect("module cible");
+        let target = b.compile().expect("compilation cible");
         let path = DataPath::from_steps(vec![Step::simple(Some("autre-module"), "racine")]);
         assert!(matches!(
             find_node_in_schema(&target, &path),
@@ -1669,8 +1669,8 @@ mod tests {
         let source = Arc::new(b_source.compile().expect("compilation source"));
         let b_target = ContextBuilder::new()
             .add_module_text(TARGET, FormatSource::Yang)
-            .expect("target module");
-        let target = Arc::new(b_target.compile().expect("target compilation"));
+            .expect("module cible");
+        let target = Arc::new(b_target.compile().expect("compilation cible"));
         let mut tree = DataTree::new(source);
         tree.define_text(
             &DataPath::parse("/test-ancetre:racine/retire/detail").unwrap(),
@@ -1684,7 +1684,7 @@ mod tests {
         .unwrap();
         let report = match revalidate_in(&tree, &target) {
             Err(r) => r,
-            Ok(_) => panic!("the revalidation must fail"),
+            Ok(_) => panic!("la revalidation doit échouer"),
         };
         assert_eq!(report.errors.len(), 2);
         assert!(
@@ -1733,7 +1733,7 @@ mod tests {
         let b_target = ContextBuilder::new()
             .add_module_text(TARGET, FormatSource::Yang)
             .expect("cible");
-        let target = Arc::new(b_target.compile().expect("target compilation"));
+        let target = Arc::new(b_target.compile().expect("compilation cible"));
         let mut tree = DataTree::new(source);
         tree.define_text(
             &DataPath::parse("/test-reconstr:racine/simple/valeur").unwrap(),
@@ -1785,28 +1785,28 @@ mod tests {
         let context = Arc::new(
             ContextBuilder::new()
                 .add_module_text(SOURCE, FormatSource::Yang)
-                .expect("measurement module")
+                .expect("module de mesure")
                 .compile()
-                .expect("measurement model compilation"),
+                .expect("compilation du modèle de mesure"),
         );
         let mut prior = DataTree::new(context);
         for id in 0..50_000 {
             let path = DataPath::parse(&format!(
                 "/test-mesure-validation:config/item[id='{id}']/valeur"
             ))
-            .expect("measurement path");
+            .expect("chemin de mesure");
             prior
                 .define_text(&path, "valeur")
-                .expect("measurement insertion");
+                .expect("insertion de mesure");
         }
         assert_eq!(prior.size(), 150_001);
         let mut after = prior.clone();
         let touch = DataPath::parse("/test-mesure-validation:config/item[id='0']/valeur")
-            .expect("modified path");
+            .expect("chemin modifié");
         after
             .define_text(&touch, "modifiee")
-            .expect("measurement modification");
-        let difference = crate::diff::diff(&prior, &after).expect("measurement difference");
+            .expect("modification de mesure");
+        let difference = crate::diff::diff(&prior, &after).expect("différence de mesure");
         let options = OptionsValidationComplete::default();
 
         let start = std::time::Instant::now();
@@ -1818,7 +1818,7 @@ mod tests {
 
         assert_eq!(complete_result, partial_result);
         println!(
-            "validation 50,000 entries: complete={duration_complete:?}, partial={partial_duration:?}, report={:.2}x",
+            "validation 50 000 entrées : complète={duration_complete:?}, partielle={partial_duration:?}, rapport={:.2}x",
             duration_complete.as_secs_f64() / partial_duration.as_secs_f64()
         );
     }

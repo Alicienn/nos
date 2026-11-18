@@ -14,7 +14,7 @@ use nos_txn::locks::LockManager;
 use nos_txn::tracked::IdTransaction;
 
 fn eq(name: &str) -> DeviceId {
-    DeviceId::new(name).unwrap_or_else(|e| panic!("identifier {name}: {e:?}"))
+    DeviceId::new(name).unwrap_or_else(|e| panic!("identifiant {name} : {e:?}"))
 }
 
 fn keys(names: &[&str]) -> BTreeSet<DeviceId> {
@@ -45,14 +45,14 @@ async fn conc_disjoint_transactions_hold_their_locks_at_same_time() {
         .unwrap_or_else(|e| panic!("T3 : {e:?}"));
 
     let state = v.state();
-    assert!(state.waits.is_empty(), "nobody is waiting: {state:?}");
-    assert_eq!(state.holders.len(), 4, "four devices kept");
+    assert!(state.waits.is_empty(), "personne n'attend : {state:?}");
+    assert_eq!(state.holders.len(), 4, "quatre équipements tenus");
     assert_eq!(state.holders.get(&eq("r1")), Some(&t(1)));
     assert_eq!(state.holders.get(&eq("r2")), Some(&t(2)));
     assert_eq!(state.holders.get(&eq("r3")), Some(&t(2)));
     assert_eq!(state.holders.get(&eq("r4")), Some(&t(3)));
     drop((g1, g2, g3));
-    assert!(v.state().is_empty(), "everything is rendered");
+    assert!(v.state().is_empty(), "tout est rendu");
 }
 
 // exigence: NSO-TXN-CONCURRENCE-01
@@ -72,7 +72,7 @@ async fn conc_only_overlap_waits() {
             assert_eq!(device, eq("r2"));
             assert_eq!(holder, Some(t(1)));
         }
-        other => panic!("VerrouNonObtenu expected, got {other:?}"),
+        other => panic!("VerrouNonObtenu attendu, obtenu {other:?}"),
     }
     // r3, which T2 did not obtain, was not held by anyone.
     assert_eq!(v.state().holders.get(&eq("r3")), None);
@@ -97,12 +97,15 @@ async fn lock_limited_to_plan_devices() {
     // Neither more nor less than the devices of the plan.
     assert_eq!(g.keys(), &plan);
     let held_locks: BTreeSet<DeviceId> = v.state().holders.keys().cloned().collect();
-    assert_eq!(held_locks, plan, "only the devices in the plan are locked");
+    assert_eq!(
+        held_locks, plan,
+        "seuls les équipements du plan sont verrouillés"
+    );
     // A device outside the plan remains available for another transaction.
     let other = v
         .acquire(&keys(&["r1", "r3", "r4"]), t(8), Some(Duration::ZERO))
         .await
-        .unwrap_or_else(|e| panic!("out of plan: {e:?}"));
+        .unwrap_or_else(|e| panic!("hors plan : {e:?}"));
     assert_eq!(v.state().holders.len(), 5);
     drop(other);
     drop(g);

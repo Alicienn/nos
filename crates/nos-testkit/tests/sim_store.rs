@@ -111,7 +111,7 @@ mod help {
                     .iter()
                     .map(|f| (f.name.clone(), f.text.clone().unwrap_or_default()))
                     .collect();
-                assert!(outcome.insert(name, leaves).is_none(), "duplicate entry");
+                assert!(outcome.insert(name, leaves).is_none(), "entrée dupliquée");
             }
         }
         outcome
@@ -195,7 +195,7 @@ mod help {
 
     /// Checks that a single error has this `error-tag`.
     pub fn single_tag(errors: &[RpcError], tag: TagError) {
-        assert_eq!(errors.len(), 1, "a single error expected");
+        assert_eq!(errors.len(), 1, "une seule erreur attendue");
         assert_eq!(errors[0].tag, tag);
     }
 }
@@ -242,7 +242,7 @@ fn xml_namespaces_resolved() {
     assert_eq!(a.name, "a");
     assert!(
         a.attributes.is_empty(),
-        "xmlns declarations are not attributes"
+        "les déclarations xmlns ne sont pas des attributs"
     );
     assert_eq!(a.children.len(), 1);
     assert_eq!(a.children[0].namespace_names.as_deref(), Some("urn:y"));
@@ -292,17 +292,17 @@ fn xml_declaration_comments_cdata_and_blanks() {
     )
     .unwrap();
     assert_eq!(a.name, "a");
-    assert_eq!(a.text, None, "whitespace text nodes are removed");
+    assert_eq!(a.text, None, "les nœuds de texte blancs sont supprimés");
     assert_eq!(a.children.len(), 3);
     assert_eq!(
         a.children[0].text.as_deref(),
         Some(" x "),
-        "leaf text kept as is"
+        "texte des feuilles conservé tel quel"
     );
     assert_eq!(
         a.children[1].text.as_deref(),
         Some("<y>"),
-        "CDATA becomes text"
+        "CDATA devient du texte"
     );
     assert_eq!(a.children[2].text, None);
 }
@@ -354,7 +354,7 @@ fn xml_syntax() {
     for bad in ["<a><b></a>", "<a", "<a></b>", "<a attr=1/>"] {
         assert!(
             matches!(NodeXml::parse(bad), Err(XmlError::Syntax { .. })),
-            "should be a syntax error: {bad}"
+            "devrait être une erreur de syntaxe : {bad}"
         );
     }
 }
@@ -512,7 +512,7 @@ fn selector_syntax_invalid() {
     for bad in ["interfaces", "/a[b=c]", "/a[b='c'", "", "/a//b"] {
         assert!(
             matches!(Selector::parse(bad), Err(XmlError::Syntax { .. })),
-            "should be refused: {bad:?}"
+            "devrait être refusé : {bad:?}"
         );
     }
 }
@@ -534,7 +534,7 @@ fn light_path_parse() {
                 LightPath::parse(bad),
                 Err(SchemaError::Path { ref path, .. }) if path == bad
             ),
-            "should be refused: {bad:?}"
+            "devrait être refusé : {bad:?}"
         );
     }
 }
@@ -594,7 +594,7 @@ fn complete_error() -> RpcError {
         severity: Severity::Error,
         app_tag: Some("mon-app-tag".to_string()),
         path: Some("/interfaces/interface[name='e1']".to_string()),
-        message: Some("lock held < by & others".to_string()),
+        message: Some("verrou tenu < par & autrui".to_string()),
         info: vec![NodeXml::element(Some(NS_NETCONF_BASE), "session-id").with_text("3")],
     }
 }
@@ -621,7 +621,7 @@ fn rpc_error_round_trip() {
     );
     assert_eq!(
         text("error-message").as_deref(),
-        Some("lock held < by & others")
+        Some("verrou tenu < par & autrui")
     );
     let info = xml.child(Some(NS_NETCONF_BASE), "error-info").unwrap();
     assert_eq!(info.children.len(), 1);
@@ -1446,7 +1446,7 @@ fn copy_config_to_candidate() {
     assert_eq!(data.children, config.children);
     assert_eq!(entries(&data), expected(&[("e9", Some("9"), None)]));
     assert!(m.candidate_modified());
-    assert_eq!(running(&m), config_initial(), "running does not move");
+    assert_eq!(running(&m), config_initial(), "running ne bouge pas");
 }
 
 // exigence: BRIEF-BANC-2
@@ -1470,7 +1470,7 @@ fn copy_datastore_to_datastore() {
     add_e8(&mut m, 1, Datastore::Running);
     assert!(
         m.candidate_modified(),
-        "running changed, candidate remained behind"
+        "running a changé, candidate est restée derrière"
     );
     m.do_copy(
         1,
@@ -1541,7 +1541,7 @@ fn candidate_commit() {
     assert_eq!(
         running(&m),
         config_initial(),
-        "running does not move before commit"
+        "running ne bouge pas avant le commit"
     );
     assert!(!entries(&running(&m)).contains_key("e8"));
     m.validate_candidate_datastore(1).unwrap();
@@ -1609,7 +1609,7 @@ fn lock_denied() {
             .info
             .iter()
             .any(|n| n.name == "session-id" && n.text.as_deref() == Some("1")),
-        "error-info must carry the session-id of the holder"
+        "error-info doit porter le session-id du détenteur"
     );
     // The holding session also cannot re-take its own lock.
     let error = m.acquire_lock(Datastore::Running, 1).unwrap_err();
@@ -1760,7 +1760,7 @@ fn snapshot_is_a_copy() {
     assert_eq!(
         prior,
         config_initial(),
-        "the snapshot does not follow the store"
+        "l'instantané ne suit pas le magasin"
     );
     assert_ne!(m.snapshot(Datastore::Running), prior);
 }

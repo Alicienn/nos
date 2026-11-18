@@ -59,12 +59,12 @@ impl NodeCertificates {
         key: &[u8],
     ) -> Result<Self, StorageError> {
         let authority = verify_pem(authority, "CERTIFICATE", "autorité")?;
-        let certificate = verify_pem(certificate, "CERTIFICATE", "node certificate")?;
+        let certificate = verify_pem(certificate, "CERTIFICATE", "certificat du nœud")?;
         let key_is_valid = contains_marker(key, concat!("-----BEGIN ", "PRIVATE KEY-----"))
             || contains_marker(key, concat!("-----BEGIN ", "RSA PRIVATE KEY-----"))
             || contains_marker(key, concat!("-----BEGIN ", "EC PRIVATE KEY-----"));
         if !key_is_valid || !contains_marker(key, "-----END ") {
-            return Err(pem_error("private key", "PEM block missing or incomplete"));
+            return Err(pem_error("clé privée", "bloc PEM absent ou incomplet"));
         }
         Ok(Self {
             authority,
@@ -91,14 +91,14 @@ fn verify_pem(data: &[u8], type_pem: &str, field: &str) -> Result<Vec<u8>, Stora
     let start = format!("-----BEGIN {type_pem}-----");
     let end = format!("-----END {type_pem}-----");
     if data.is_empty() || !contains_marker(data, &start) || !contains_marker(data, &end) {
-        return Err(pem_error(field, "PEM block missing or incomplete"));
+        return Err(pem_error(field, "bloc PEM absent ou incomplet"));
     }
     Ok(data.to_vec())
 }
 
 fn pem_error(field: &str, reason: &str) -> StorageError {
     StorageError::Engine {
-        message: format!("{field} invalid PEM: {reason}"),
+        message: format!("{field} PEM invalide : {reason}"),
     }
 }
 
@@ -135,14 +135,14 @@ impl proto::transport_raft_server::TransportRaft for ServiceRaft {
         let request = request.into_inner();
         if request.cluster_name != self.cluster_name || request.node_id == self.node_id {
             return Err(Status::permission_denied(
-                "cluster or peer identity refused",
+                "identité de grappe ou de pair refusée",
             ));
         }
         let version = negotiate_protocol(
             PROTOCOL_MAX,
             u16::try_from(request.version_max).unwrap_or(u16::MAX),
         )
-        .map_err(|_| Status::failed_precondition("no common protocol version"))?;
+        .map_err(|_| Status::failed_precondition("aucune version de protocole commune"))?;
         Ok(Response::new(proto::BonjourResponse {
             cluster_name: self.cluster_name.clone(),
             node_id: self.node_id,
@@ -155,21 +155,21 @@ impl proto::transport_raft_server::TransportRaft for ServiceRaft {
         &self,
         _request: Request<proto::AppendEntriesRequest>,
     ) -> Result<Response<proto::AppendEntriesResponse>, Status> {
-        Err(Status::unimplemented("Raft processing unavailable"))
+        Err(Status::unimplemented("traitement Raft indisponible"))
     }
 
     async fn vote(
         &self,
         _request: Request<proto::VoteRequest>,
     ) -> Result<Response<proto::VoteResponse>, Status> {
-        Err(Status::unimplemented("Raft processing unavailable"))
+        Err(Status::unimplemented("traitement Raft indisponible"))
     }
 
     async fn install_snapshot_chunk(
         &self,
         _request: Request<proto::InstallSnapshotChunkRequest>,
     ) -> Result<Response<proto::InstallSnapshotChunkResponse>, Status> {
-        Err(Status::unimplemented("Raft processing unavailable"))
+        Err(Status::unimplemented("traitement Raft indisponible"))
     }
 }
 
@@ -185,7 +185,7 @@ impl RaftServer {
         let address = address
             .parse::<SocketAddr>()
             .map_err(|error| StorageError::Engine {
-                message: format!("invalid Raft transport address: {error}"),
+                message: format!("adresse du transport Raft invalide : {error}"),
             })?;
         let service = ServiceRaft {
             cluster_name,
@@ -222,10 +222,10 @@ impl RaftServer {
         match self.task.await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(StorageError::Engine {
-                message: format!("cannot stop the Raft server: {error}"),
+                message: format!("arrêt du serveur Raft impossible : {error}"),
             }),
             Err(_) => Err(StorageError::Engine {
-                message: "the Raft server task stopped abnormally".to_owned(),
+                message: "la tâche du serveur Raft s'est arrêtée anormalement".to_owned(),
             }),
         }
     }

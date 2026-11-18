@@ -392,9 +392,7 @@ impl ContextBuilder {
             return Err(YangError::Compilation {
                 module: analysis.name,
                 path: None,
-                message:
-                    "this text is a submodule: it cannot be loaded as a module (RFC 7950 §7.2)"
-                        .to_owned(),
+                message: "ce texte est celui d'un sous-module : il ne peut pas être chargé comme un module (RFC 7950 §7.2)".to_owned(),
             });
         }
         let existing = self
@@ -407,7 +405,7 @@ impl ContextBuilder {
                     module: analysis.name.clone(),
                     path: None,
                     message: format!(
-                        "two different texts for {}",
+                        "deux textes différents pour {}",
                         revision_name(&analysis.name, analysis.revision.as_deref())
                     ),
                 });
@@ -444,7 +442,7 @@ impl ContextBuilder {
             if !meta.is_dir() {
                 return Err(YangError::Io {
                     path: path.clone(),
-                    message: "not a directory".to_owned(),
+                    message: "ce n'est pas un répertoire".to_owned(),
                 });
             }
             std::fs::read_dir(path).map_err(io)?;
@@ -517,7 +515,7 @@ fn verify_module_text(text: &str) -> Result<(), YangError> {
         return Err(YangError::Syntax {
             module: UNKNOWN.to_owned(),
             line: None,
-            message: format!("the text exceeds the maximum size of {MODULE_SIZE_MAX} bytes"),
+            message: format!("le texte dépasse la taille maximale de {MODULE_SIZE_MAX} octets"),
         });
     }
     if let Some((i, c)) = text
@@ -528,7 +526,7 @@ fn verify_module_text(text: &str) -> Result<(), YangError> {
         return Err(YangError::Syntax {
             module: UNKNOWN.to_owned(),
             line: Some(line),
-            message: format!("character not allowed in XML 1.0 (U+{:04X})", u32::from(c)),
+            message: format!("caractère interdit en XML 1.0 (U+{:04X})", u32::from(c)),
         });
     }
     Ok(())
@@ -556,19 +554,19 @@ fn read_module_file(path: &Path) -> Result<(String, FormatSource), YangError> {
         Some("yin") => FormatSource::Yin,
         _ => {
             return Err(syntax(
-                "unknown file extension (expected .yang or .yin)".to_owned(),
+                "extension de fichier inconnue (attendu .yang ou .yin)".to_owned(),
             ));
         }
     };
     let meta = std::fs::metadata(path).map_err(io)?;
     if meta.len() > MODULE_SIZE_MAX as u64 {
         return Err(syntax(format!(
-            "the file exceeds the maximum size of {MODULE_SIZE_MAX} bytes"
+            "le fichier dépasse la taille maximale de {MODULE_SIZE_MAX} octets"
         )));
     }
     let bytes = std::fs::read(path).map_err(io)?;
-    let text =
-        String::from_utf8(bytes).map_err(|_| syntax("the file content is not UTF-8".to_owned()))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| syntax("le contenu du fichier n'est pas de l'UTF-8".to_owned()))?;
     Ok((text, format))
 }
 
@@ -1231,7 +1229,7 @@ impl<'a> Lexer<'a> {
                 match after.find("*/") {
                     Some(end) => self.pos += end + 4,
                     None => {
-                        return Err((self.line(), "comment not closed".to_owned()));
+                        return Err((self.line(), "commentaire non fermé".to_owned()));
                     }
                 }
             } else {
@@ -1263,7 +1261,7 @@ impl<'a> Lexer<'a> {
             }
             '\'' => {
                 let Some(end) = remains[1..].find('\'') else {
-                    return Err((line, "unclosed single-quoted string".to_owned()));
+                    return Err((line, "chaîne entre apostrophes non fermée".to_owned()));
                 };
                 self.pos += end + 2;
                 Token::Word(remains[1..=end].to_owned(), true)
@@ -1293,7 +1291,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 let Some(end) = end else {
-                    return Err((line, "unclosed double-quoted string".to_owned()));
+                    return Err((line, "chaîne entre guillemets non fermée".to_owned()));
                 };
                 self.pos += end + 2;
                 Token::Word(value, true)
@@ -1346,12 +1344,15 @@ impl YangParser<'_> {
 
     fn statement(&mut self, depth: usize) -> Result<Statement, LineError> {
         if depth > MAX_DEPTH {
-            return Err((Some(self.lexer.line()), "nesting too deep".to_owned()));
+            return Err((
+                Some(self.lexer.line()),
+                "imbrication trop profonde".to_owned(),
+            ));
         }
         let (keyword, line) = match self.next()? {
             Some((Token::Word(m, _), l)) => (m, l),
-            Some((_, l)) => return Err((Some(l), "expected keyword".to_owned())),
-            None => return Err((None, "statement expected at end of text".to_owned())),
+            Some((_, l)) => return Err((Some(l), "mot-clé attendu".to_owned())),
+            None => return Err((None, "énoncé attendu en fin de texte".to_owned())),
         };
         // Optional argument, with concatenation by "+".
         let mut argument: Option<String> = None;
@@ -1370,9 +1371,9 @@ impl YangParser<'_> {
                         argument.get_or_insert_with(String::new).push_str(&sequence);
                     }
                     Some((_, l)) => {
-                        return Err((Some(l), "string expected after '+'".to_owned()));
+                        return Err((Some(l), "chaîne attendue après « + »".to_owned()));
                     }
-                    None => return Err((None, "string expected after '+'".to_owned())),
+                    None => return Err((None, "chaîne attendue après « + »".to_owned())),
                 }
             }
         }
@@ -1397,18 +1398,21 @@ impl YangParser<'_> {
                     None => {
                         return Err((
                             Some(line),
-                            format!("unclosed brace for statement '{keyword}'"),
+                            format!("accolade non fermée pour l'énoncé « {keyword} »"),
                         ));
                     }
                 }
             },
             Some((_, l)) => {
-                return Err((Some(l), format!("';' or '{{' expected after '{keyword}'")));
+                return Err((
+                    Some(l),
+                    format!("« ; » ou « {{ » attendu après « {keyword} »"),
+                ));
             }
             None => {
                 return Err((
                     None,
-                    format!("unexpected end of text in statement '{keyword}'"),
+                    format!("fin de texte inattendue dans l'énoncé « {keyword} »"),
                 ));
             }
         }
@@ -1449,7 +1453,7 @@ fn parse_yang(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
         .map_err(|(l, m)| syntax(None, l, m))?
         .is_none()
     {
-        return Err(syntax(None, None, "empty text".to_owned()));
+        return Err(syntax(None, None, "texte vide".to_owned()));
     }
     let root = parser
         .statement(0)
@@ -1463,7 +1467,7 @@ fn parse_yang(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
         return Err(syntax(
             known_name.as_deref(),
             Some(l),
-            "unexpected content after the end of the module".to_owned(),
+            "contenu inattendu après la fin du module".to_owned(),
         ));
     }
     let sub_module = match root.keyword.as_str() {
@@ -1473,18 +1477,18 @@ fn parse_yang(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
             return Err(syntax(
                 known_name.as_deref(),
                 Some(1),
-                format!("'module' or 'submodule' expected, '{other}' found"),
+                format!("« module » ou « submodule » attendu, « {other} » trouvé"),
             ));
         }
     };
     let Some(name) = root.argument.clone() else {
-        return Err(syntax(None, Some(1), "module name missing".to_owned()));
+        return Err(syntax(None, Some(1), "nom du module absent".to_owned()));
     };
     if !identifier_valid(&name) {
         return Err(syntax(
             Some(&name),
             Some(1),
-            "invalid module name".to_owned(),
+            "nom de module invalide".to_owned(),
         ));
     }
     let revision = more_recent_entry(
@@ -1496,7 +1500,11 @@ fn parse_yang(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
     if let Some(r) = &revision
         && !revision_valid(r)
     {
-        return Err(syntax(Some(&name), None, format!("invalid revision '{r}'")));
+        return Err(syntax(
+            Some(&name),
+            None,
+            format!("révision invalide « {r} »"),
+        ));
     }
     let mut dependencies: Vec<ModuleDependency> = Vec::new();
     for e in &root.children {
@@ -1509,7 +1517,7 @@ fn parse_yang(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
             return Err(syntax(
                 Some(&name),
                 None,
-                format!("'{}' without module name", e.keyword),
+                format!("« {} » sans nom de module", e.keyword),
             ));
         };
         let revision = e
@@ -1571,7 +1579,7 @@ fn parse_yin(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
                 return Err(syntax(
                     name.as_deref(),
                     line,
-                    "<!DOCTYPE declaration rejected (no entity is expanded)".to_owned(),
+                    "déclaration <!DOCTYPE refusée (aucune entité n'est développée)".to_owned(),
                 ));
             }
             Ok(Event::End(_)) => {
@@ -1597,7 +1605,7 @@ fn parse_yin(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
                         return Err(syntax(
                             None,
                             line,
-                            format!("unexpected root element '{other}'"),
+                            format!("élément racine « {other} » inattendu"),
                         ));
                     }
                 };
@@ -1644,18 +1652,22 @@ fn parse_yin(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
         return Err(syntax(
             name.as_deref(),
             Some(line_of(text, text.len())),
-            "unfinished XML document".to_owned(),
+            "document XML non terminé".to_owned(),
         ));
     }
     let Some(name) = name else {
         return Err(syntax(
             None,
             None,
-            "module or submodule root element missing".to_owned(),
+            "élément racine module ou submodule absent".to_owned(),
         ));
     };
     if !identifier_valid(&name) {
-        return Err(syntax(Some(&name), None, "invalid module name".to_owned()));
+        return Err(syntax(
+            Some(&name),
+            None,
+            "nom de module invalide".to_owned(),
+        ));
     }
     let revision = more_recent_entry(revisions.into_iter());
     Ok((
@@ -1674,7 +1686,7 @@ pub(crate) fn parse_internal(
     format: FormatSource,
 ) -> Result<(ModuleAnalysis, bool), YangError> {
     if text.trim().is_empty() {
-        return Err(syntax(None, None, "empty text".to_owned()));
+        return Err(syntax(None, None, "texte vide".to_owned()));
     }
     match format {
         FormatSource::Yang => parse_yang(text),
@@ -1826,7 +1838,7 @@ mod tests {
     #[test]
     fn parse_yang_strings_and_comments() {
         let (a, _) = yang(
-            "module \"m\" + \"x\" { namespace 'urn:m'; prefix m; description \"import fake { prefix f; } // not a comment\"; revision \"2024-\" + \"01-01\"; }",
+            "module \"m\" + \"x\" { namespace 'urn:m'; prefix m; description \"import fake { prefix f; } // pas un commentaire\"; revision \"2024-\" + \"01-01\"; }",
         )
         .unwrap();
         assert_eq!(a.name, "mx");
@@ -1849,10 +1861,10 @@ mod tests {
     fn parse_yang_localized_errors() {
         let line = |t: &str| match yang(t) {
             Err(YangError::Syntax { line, .. }) => line,
-            other => panic!("Syntax expected: {other:?}"),
+            other => panic!("Syntaxe attendue : {other:?}"),
         };
         assert_eq!(line(""), None);
-        assert_eq!(line("  \n // just a comment\n"), None);
+        assert_eq!(line("  \n // seulement un commentaire\n"), None);
         assert_eq!(
             line("module m {\n  namespace \"urn:m\";\n  prefix m;\n}\n}\n"),
             Some(5)
@@ -1927,7 +1939,7 @@ mod tests {
             "<autre name=\"x\"/>",
             "<module/>",
             "<module name=\"1x\"/>",
-            "not xml",
+            "pas du xml",
         ] {
             assert!(
                 matches!(
@@ -1967,7 +1979,7 @@ mod tests {
         assert_eq!(c.texts().len(), 1);
         assert_eq!(c.requests().len(), 1);
         // Different text for the same name@revision.
-        let other = format!("{text} // variant");
+        let other = format!("{text} // variante");
         match c.add_module_text(&other, FormatSource::Yang) {
             Err(YangError::Compilation {
                 module, message, ..
@@ -2202,8 +2214,8 @@ mod tests {
             info("d", Some("2020-01-01"), false),
         ];
         let choice = choose(&modules, |m| m.name.as_str());
-        assert_eq!(choice["a"], 0, "the implemented one, even if older");
-        assert_eq!(choice["b"], 3, "the most recent");
+        assert_eq!(choice["a"], 0, "l'implémenté, même plus ancien");
+        assert_eq!(choice["b"], 3, "le plus récent");
         assert_eq!(choice["c"], 5);
         assert_eq!(choice["d"], 7);
         assert_eq!(choice.len(), 4);

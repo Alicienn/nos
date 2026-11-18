@@ -22,17 +22,20 @@ fn description_of_nodes() {
     let ctx = context();
     let boxed = match ctx.node("/ex-description:boite") {
         Ok(n) => n,
-        Err(e) => panic!("box: {e}"),
+        Err(e) => panic!("boite : {e}"),
     };
-    assert_eq!(boxed.description(), Some("A test box. Second sentence."));
+    assert_eq!(
+        boxed.description(),
+        Some("Une boîte de test. Deuxième phrase.")
+    );
     let name = match ctx.node("/ex-description:boite/nom") {
         Ok(n) => n,
-        Err(e) => panic!("name: {e}"),
+        Err(e) => panic!("nom : {e}"),
     };
-    assert_eq!(name.description(), Some("Name of the box."));
+    assert_eq!(name.description(), Some("Nom de la boîte."));
     let without = match ctx.node("/ex-description:boite/sans") {
         Ok(n) => n,
-        Err(e) => panic!("without: {e}"),
+        Err(e) => panic!("sans : {e}"),
     };
     assert_eq!(without.description(), None);
 }

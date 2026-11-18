@@ -162,7 +162,7 @@ mod tests {
         }
         assert!(
             found_items.len() == 2,
-            "two environment variables from {candidates:?} are needed to authenticate the simulator"
+            "il faut deux variables d'environnement parmi {candidates:?} pour authentifier le simulateur"
         );
         let b = found_items.remove(1);
         let a = found_items.remove(0);
@@ -252,12 +252,12 @@ defaults_mode: {mode}
                     "testeur",
                     Timestamp(1_700_000_000_000),
                 )
-                .expect("addition to inventory");
+                .expect("ajout à l'inventaire");
 
             let connector = NetconfConnector::per_profile(profile.clone());
             let folder = Folder(std::env::temp_dir().join(format!("wp122t-cache-{}", random())));
             let mut cache = CacheSchemas::new(folder.0.clone()).expect("cache");
-            let target = Inventory::ssh_target(&eq).expect("SSH target");
+            let target = Inventory::ssh_target(&eq).expect("cible SSH");
             let mut session = connector.open(&target, None).await.expect("session");
             let schema = load_models(&id, &mut session, &profile, &mut cache)
                 .await
@@ -292,7 +292,7 @@ defaults_mode: {mode}
         }
 
         fn sim(&self) -> &SimulatorHandle {
-            self.sim.as_ref().expect("simulator running")
+            self.sim.as_ref().expect("simulateur en marche")
         }
 
         /// Changes the device config "outside the tool".
@@ -357,7 +357,7 @@ defaults_mode: {mode}
                 assert_eq!(prior.canonical_form(), "initiale");
                 assert_eq!(after.canonical_form(), "changee");
             }
-            _ => panic!("a modified value was expected"),
+            _ => panic!("une valeur modifiée était attendue"),
         }
     }
 
@@ -435,8 +435,8 @@ defaults_mode: {mode}
         children[1] = leaf("description", "changee");
         bench.change_device(data(children, "n0"));
 
-        let first = bench.verify().await.expect("first check");
-        let second = bench.verify().await.expect("second verification");
+        let first = bench.verify().await.expect("première vérification");
+        let second = bench.verify().await.expect("seconde vérification");
         assert_eq!(first.state, SyncState::Drift);
         let list = first.sorted_changes();
         assert_eq!(list.len(), 3);
@@ -581,9 +581,9 @@ defaults_mode: {mode}
         let prior = bench
             .store
             .read_config(&bench.id, &bench.schema)
-            .expect("reading the copy")
-            .expect("copy present");
-        let commit_before = bench.store.last_commit().expect("last commit");
+            .expect("lecture de la copie")
+            .expect("copie présente");
+        let commit_before = bench.store.last_commit().expect("dernier commit");
         let mut children = base_children();
         children[0] = leaf("description", "changee");
         bench.change_device(data(children, "n0"));
@@ -594,12 +594,12 @@ defaults_mode: {mode}
         let after = bench
             .store
             .read_config(&bench.id, &bench.schema)
-            .expect("reading the copy")
-            .expect("copy present");
+            .expect("lecture de la copie")
+            .expect("copie présente");
         assert_eq!(after.version, prior.version);
         assert!(after.tree == prior.tree);
         assert_eq!(
-            bench.store.last_commit().expect("last commit"),
+            bench.store.last_commit().expect("dernier commit"),
             commit_before
         );
     }
@@ -615,8 +615,8 @@ defaults_mode: {mode}
             Err(DeviceError::Connection { device, .. }) => {
                 assert_eq!(device.as_str(), ID);
             }
-            Err(_) => panic!("a connection error was expected"),
-            Ok(_) => panic!("an unreachable equipment must never be 'in phase'"),
+            Err(_) => panic!("une erreur de connexion était attendue"),
+            Ok(_) => panic!("un équipement injoignable ne doit jamais être « en phase »"),
         }
     }
 
@@ -625,9 +625,9 @@ defaults_mode: {mode}
     async fn drift_never_synced() {
         let bench = Bench::start("explicit", base(), false).await;
         bench.sim().clear_log();
-        let commit_before = bench.store.last_commit().expect("last commit");
+        let commit_before = bench.store.last_commit().expect("dernier commit");
 
-        let report = bench.verify().await.expect("the state is returned as Ok");
+        let report = bench.verify().await.expect("l'état est rendu en Ok");
         assert_eq!(report.state, SyncState::NeverSynced);
         assert!(!report.in_phase());
         // Never a complete "drift": the difference is empty.
@@ -637,7 +637,7 @@ defaults_mode: {mode}
         // No connection to the device, no commit.
         assert!(bench.sim().log().is_empty());
         assert_eq!(
-            bench.store.last_commit().expect("last commit"),
+            bench.store.last_commit().expect("dernier commit"),
             commit_before
         );
     }
@@ -648,7 +648,7 @@ defaults_mode: {mode}
         let bench = Bench::start("explicit", base(), true).await;
         bench.sim().clear_log();
         let mut unknown = bench.eq.clone();
-        unknown.id = DeviceId::new("ecart-inconnu").expect("valid name");
+        unknown.id = DeviceId::new("ecart-inconnu").expect("nom valide");
 
         let outcome = verify_drifts(
             &bench.connector,
@@ -662,8 +662,8 @@ defaults_mode: {mode}
             Err(DeviceError::UnknownDevice { id }) => {
                 assert_eq!(id.as_str(), "ecart-inconnu");
             }
-            Err(_) => panic!("EquipementInconnu was expected"),
-            Ok(_) => panic!("an out-of-inventory equipment cannot have a report"),
+            Err(_) => panic!("EquipementInconnu était attendue"),
+            Ok(_) => panic!("un équipement hors inventaire ne peut pas avoir de rapport"),
         }
         assert!(bench.sim().log().is_empty());
     }
@@ -680,7 +680,7 @@ defaults_mode: {mode}
         // `-`: value in the copy; `+`: value on the device, as `compare-config`.
         assert_eq!(
             report.text(),
-            format!("- {ROOT}/description = initial\n+ {ROOT}/description = changed\n")
+            format!("- {ROOT}/description = initiale\n+ {ROOT}/description = changee\n")
         );
     }
 }

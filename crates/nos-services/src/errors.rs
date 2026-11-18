@@ -431,7 +431,7 @@ pub enum ServiceError {
         instance: IdInstance,
     },
     /// `nos-data` error (path, value, validation).
-    #[error("data: {0}")]
+    #[error("données : {0}")]
     Data(Box<DataError>),
     /// `nos-txn` error (planning, application). Code according to `exit_code_transaction`.
     #[error("{0}")]

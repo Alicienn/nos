@@ -62,7 +62,7 @@ impl FromStr for PreviewFormat {
             "xml" => Ok(PreviewFormat::Xml),
             "diff" => Ok(PreviewFormat::Diff),
             _ => Err(format!(
-                "unknown format '{text}'; choices: native, xml, diff"
+                "format « {text} » inconnu ; choix : natif, xml, diff"
             )),
         }
     }
@@ -102,7 +102,7 @@ impl FromStr for FormatModifications {
         match text {
             "cli" => Ok(FormatModifications::Cli),
             "xml" => Ok(FormatModifications::Xml),
-            _ => Err(format!("unknown format '{text}'; choices: cli, xml")),
+            _ => Err(format!("format « {text} » inconnu ; choix : cli, xml")),
         }
     }
 }
@@ -162,7 +162,7 @@ pub fn make_preview(
             .collect::<std::collections::BTreeSet<_>>();
         if transaction_devices != devices {
             return Err(incoherence_plans(
-                "the devices differ between PlanService and PlanTransaction",
+                "les équipements diffèrent entre PlanService et PlanTransaction",
             ));
         }
     }
@@ -175,7 +175,7 @@ pub fn make_preview(
     if devices.is_empty() {
         output.push_str(match format {
             PreviewFormat::Xml => "<plan-service/>\n",
-            PreviewFormat::Native | PreviewFormat::Diff => "no change\n",
+            PreviewFormat::Native | PreviewFormat::Diff => "aucun changement\n",
         });
     } else {
         match format {
@@ -185,7 +185,7 @@ pub fn make_preview(
                 }
                 let all_empty = plans_transaction.values().all(|e| e.plan.is_empty());
                 if all_empty {
-                    output.push_str("no change\n");
+                    output.push_str("aucun changement\n");
                 }
                 for name in &devices {
                     let Some(device) = plans_transaction.get(name).copied() else {
@@ -193,7 +193,7 @@ pub fn make_preview(
                             nos_data::errors::DataError::IncompatibleKind {
                                 path: nos_data::path::DataPath::root(),
                                 reason: format!(
-                                    "plan inconsistency: device {name} missing from PlanTransaction"
+                                    "incohérence de plan : l'équipement {name} manque dans PlanTransaction"
                                 ),
                             },
                         )));
@@ -203,13 +203,13 @@ pub fn make_preview(
                     }
                     let load = std::str::from_utf8(&device.plan.load)
                         .map_err(|_| ServiceError::UnavailableFormat { format })?;
-                    output.push_str(&format!("device: {name}\n{load}\n"));
+                    output.push_str(&format!("équipement : {name}\n{load}\n"));
                 }
             }
             PreviewFormat::Diff => {
                 let mut sections = Vec::new();
                 for name in &devices {
-                    let mut section = format!("device: {name}\n");
+                    let mut section = format!("équipement : {name}\n");
                     if let Some(device) = plans_transaction.get(name).copied() {
                         section.push_str(&device.plan.summary());
                     } else if let Some(difference) = plan.differences().get(name) {
@@ -261,7 +261,7 @@ pub fn make_preview(
                     .collect::<Vec<_>>()
                     .join(", ");
                 output.push_str(&format!(
-                    "warning: concurrent write on {device} {path}: {pointers}\n"
+                    "avertissement : écriture concurrente sur {device} {path} : {pointers}\n"
                 ));
             }
         }
@@ -272,7 +272,7 @@ pub fn make_preview(
 fn incoherence_plans(reason: &str) -> ServiceError {
     ServiceError::Data(Box::new(nos_data::errors::DataError::IncompatibleKind {
         path: nos_data::path::DataPath::root(),
-        reason: format!("plan inconsistency: {reason}"),
+        reason: format!("incohérence de plan : {reason}"),
     }))
 }
 
@@ -352,7 +352,7 @@ fn text_position(
             let error = || {
                 ServiceError::Data(Box::new(nos_data::errors::DataError::IncompatibleKind {
                     path: path.clone(),
-                    reason: "incomplete path to render an insertion position".to_owned(),
+                    reason: "chemin incomplet pour rendre une position d'insertion".to_owned(),
                 }))
             };
             let parent = path.parent().ok_or_else(error)?;
@@ -675,13 +675,10 @@ fn text_insertion_position(position: &crate::template::evaluation::PositionInser
         crate::template::evaluation::PositionInsertion::First => "premier".to_owned(),
         crate::template::evaluation::PositionInsertion::Last => "dernier".to_owned(),
         crate::template::evaluation::PositionInsertion::Before(e) => {
-            format!(
-                "before {}",
-                nos_data::path::DataPath::root().join(e.clone())
-            )
+            format!("avant {}", nos_data::path::DataPath::root().join(e.clone()))
         }
         crate::template::evaluation::PositionInsertion::After(e) => {
-            format!("after {}", nos_data::path::DataPath::root().join(e.clone()))
+            format!("apres {}", nos_data::path::DataPath::root().join(e.clone()))
         }
     }
 }
@@ -719,21 +716,21 @@ mod tests {
         Arc::new(ContextBuilder::new()
             .add_module_text("module ex { yang-version 1.1; namespace \"urn:ex\"; prefix ex; container conf { leaf mtu { type uint16; } } }", FormatSource::Yang)
             .and_then(ContextBuilder::compile)
-            .unwrap_or_else(|e| panic!("invalid schema: {e}")))
+            .unwrap_or_else(|e| panic!("schéma invalide : {e}")))
     }
 
     fn schema_list() -> Arc<YangContext> {
         Arc::new(ContextBuilder::new()
             .add_module_text("module ex { yang-version 1.1; namespace \"urn:ex\"; prefix ex; container conf { list item { key name; ordered-by user; leaf name { type string; } leaf value { type string; } } } }", FormatSource::Yang)
             .and_then(ContextBuilder::compile)
-            .unwrap_or_else(|e| panic!("invalid list schema: {e}")))
+            .unwrap_or_else(|e| panic!("schéma de liste invalide : {e}")))
     }
 
     fn schema_nested_lists() -> Arc<YangContext> {
         Arc::new(ContextBuilder::new()
             .add_module_text("module ex { yang-version 1.1; namespace \"urn:ex\"; prefix ex; container conf { list group { key id; leaf id { type string; } list item { key name; leaf name { type string; } leaf value { type string; } } } } }", FormatSource::Yang)
             .and_then(ContextBuilder::compile)
-            .unwrap_or_else(|e| panic!("invalid nested lists schema: {e}")))
+            .unwrap_or_else(|e| panic!("schéma de listes imbriquées invalide : {e}")))
     }
 
     fn tree(schema: &Arc<YangContext>, mtu: &str) -> DataTree {
@@ -742,7 +739,7 @@ mod tests {
             format!("<conf xmlns=\"urn:ex\"><mtu>{mtu}</mtu></conf>").as_bytes(),
             &DecodingOptions::default(),
         )
-        .unwrap_or_else(|e| panic!("invalid config: {e}"))
+        .unwrap_or_else(|e| panic!("config invalide : {e}"))
     }
 
     fn plan_empty(with_warning: bool) -> PlanService {
@@ -781,8 +778,8 @@ mod tests {
     fn plan_empty_preserves_warnings_in_all_three_formats() {
         let plan = plan_empty(true);
         let options = PreviewOptions::default();
-        let expected = "warning: concurrent write on r1 / : /\n";
-        let expected_complete = format!("no change\n{expected}");
+        let expected = "avertissement : écriture concurrente sur r1 / : /\n";
+        let expected_complete = format!("aucun changement\n{expected}");
         assert_eq!(
             make_preview(&plan, None, PreviewFormat::Diff, &options)
                 .ok()
@@ -804,7 +801,7 @@ mod tests {
         let schema = schema();
         let prior = tree(&schema, "1500");
         let after = tree(&schema, "9000");
-        let difference = diff(&prior, &after).unwrap_or_else(|e| panic!("invalid diff: {e}"));
+        let difference = diff(&prior, &after).unwrap_or_else(|e| panic!("diff invalide : {e}"));
         let mut differences = BTreeMap::new();
         differences.insert("r1".to_owned(), difference);
         let mut targets = DevicesState::new();
@@ -822,7 +819,7 @@ mod tests {
             with_meta_data: true,
         };
         let diff_text = make_preview(&plan, None, PreviewFormat::Diff, &options)
-            .unwrap_or_else(|e| panic!("text diff: {e}"));
+            .unwrap_or_else(|e| panic!("diff texte : {e}"));
         assert!(diff_text.contains("- /ex:conf/mtu = 1500\n+ /ex:conf/mtu = 9000\n"));
         let xml = make_preview(&plan, None, PreviewFormat::Xml, &options)
             .unwrap_or_else(|e| panic!("xml : {e}"));
@@ -840,7 +837,8 @@ mod tests {
         let provider = OneSchema(Arc::clone(&schema));
         let modification = ModificationInstance {
             device: "r1".to_owned(),
-            path: DataPath::parse("/ex:conf/mtu").unwrap_or_else(|e| panic!("invalid path: {e}")),
+            path: DataPath::parse("/ex:conf/mtu")
+                .unwrap_or_else(|e| panic!("chemin invalide : {e}")),
             operation: OperationTemplate::Merge,
             value: Some(DataValue::Uint16(9000)),
             value_origin: Some(DataValue::Uint16(1500)),
@@ -901,7 +899,7 @@ mod tests {
                 path: DataPath::parse(&format!(
                     "/ex:conf/group[id='{group}']/item[name='{name}']/value"
                 ))
-                .unwrap_or_else(|e| panic!("invalid nested path: {e}")),
+                .unwrap_or_else(|e| panic!("chemin imbriqué invalide : {e}")),
                 operation: OperationTemplate::Merge,
                 value: Some(DataValue::Chain(value.to_owned())),
                 value_origin: None,
@@ -909,7 +907,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let cli = render_changes(&modifications, FormatModifications::Cli, &provider)
-            .unwrap_or_else(|e| panic!("cli nested lists: {e}"));
+            .unwrap_or_else(|e| panic!("cli listes imbriquées : {e}"));
         assert_eq!(
             cli,
             "devices {\n    device r1 {\n        config {\n            ex:conf {\n                group g2 {\n                    item second {\n                        value deux;\n                    }\n                }\n                group g1 {\n                    item first {\n                        value un;\n                    }\n                }\n            }\n        }\n    }\n}\n"
@@ -926,7 +924,7 @@ mod tests {
         .into_iter()
         .map(|(path, value)| ModificationInstance {
             device: "r1".to_owned(),
-            path: DataPath::parse(path).unwrap_or_else(|e| panic!("invalid path: {e}")),
+            path: DataPath::parse(path).unwrap_or_else(|e| panic!("chemin invalide : {e}")),
             operation: OperationTemplate::Deletion,
             value: value.map(|v| DataValue::Chain(v.to_owned())),
             value_origin: None,
@@ -934,7 +932,7 @@ mod tests {
         })
         .collect::<Vec<_>>();
         let cli = render_changes(&modifications, FormatModifications::Cli, &provider)
-            .unwrap_or_else(|e| panic!("cli prefix: {e}"));
+            .unwrap_or_else(|e| panic!("cli préfixe : {e}"));
         assert_eq!(
             cli,
             "devices {\n    device r1 {\n        config {\n            ex:conf {\n                group g1 {\n                    item n1 {\n                        - value x;\n                    }\n                }\n            }\n            - ex:group g1;\n        }\n    }\n}\n"
@@ -944,13 +942,13 @@ mod tests {
     #[test]
     fn diff_returns_relocation_with_its_position() {
         let schema = schema_list();
-        let prior = decoder_xml(&schema, b"<conf xmlns=\"urn:ex\"><item><name>a</name><value>1</value></item><item><name>b</name><value>2</value></item></conf>", &DecodingOptions::default()).unwrap_or_else(|e| panic!("before: {e}"));
-        let after = decoder_xml(&schema, b"<conf xmlns=\"urn:ex\"><item><name>b</name><value>2</value></item><item><name>a</name><value>1</value></item></conf>", &DecodingOptions::default()).unwrap_or_else(|e| panic!("after: {e}"));
+        let prior = decoder_xml(&schema, b"<conf xmlns=\"urn:ex\"><item><name>a</name><value>1</value></item><item><name>b</name><value>2</value></item></conf>", &DecodingOptions::default()).unwrap_or_else(|e| panic!("avant: {e}"));
+        let after = decoder_xml(&schema, b"<conf xmlns=\"urn:ex\"><item><name>b</name><value>2</value></item><item><name>a</name><value>1</value></item></conf>", &DecodingOptions::default()).unwrap_or_else(|e| panic!("après: {e}"));
         let difference = diff(&prior, &after).unwrap_or_else(|e| panic!("diff: {e}"));
         let mut text = String::new();
-        render_difference(&difference, &mut text).unwrap_or_else(|e| panic!("rendering: {e}"));
+        render_difference(&difference, &mut text).unwrap_or_else(|e| panic!("rendu: {e}"));
         assert!(
-            text.contains("> /ex:conf/item[name='b']: last -> before /ex:conf/item[name='a']"),
+            text.contains("> /ex:conf/item[name='b'] : dernier -> avant /ex:conf/item[name='a']"),
             "{text}"
         );
     }
@@ -977,13 +975,13 @@ mod tests {
             PositionInsertion::Before(
                 prior
                     .last_step()
-                    .unwrap_or_else(|| panic!("step missing"))
+                    .unwrap_or_else(|| panic!("étape absente"))
                     .clone(),
             ),
             PositionInsertion::After(
                 after
                     .last_step()
-                    .unwrap_or_else(|| panic!("step missing"))
+                    .unwrap_or_else(|| panic!("étape absente"))
                     .clone(),
             ),
         ];
@@ -1003,7 +1001,7 @@ mod tests {
                 position: Some(position),
             };
             let xml = render_changes(&[modification], FormatModifications::Xml, &schema)
-                .unwrap_or_else(|e| panic!("insert encoding: {e}"));
+                .unwrap_or_else(|e| panic!("encodage d'insertion: {e}"));
             assert_eq!(xml, expected);
         }
         assert_eq!(value_cli(""), "");
@@ -1031,7 +1029,8 @@ mod tests {
     fn modifications_xml_signaled_absent_schema() {
         let modification = ModificationInstance {
             device: "r2".to_owned(),
-            path: DataPath::parse("/ex:conf/mtu").unwrap_or_else(|e| panic!("invalid path: {e}")),
+            path: DataPath::parse("/ex:conf/mtu")
+                .unwrap_or_else(|e| panic!("chemin invalide : {e}")),
             operation: OperationTemplate::Creation,
             value: Some(DataValue::Uint16(9000)),
             value_origin: None,

@@ -237,18 +237,18 @@ mod tests {
         let mut base = UserBase::empty();
         base.create("alice", &good).unwrap();
         assert_eq!(base.list_entries(), vec!["alice".to_owned()]);
-        assert!(verified(&base, "alice", &good), "correct password rejected");
+        assert!(verified(&base, "alice", &good), "bon mot de passe refusé");
         assert!(
             !verified(&base, "alice", &password("faux")),
-            "wrong accepted"
+            "mauvais accepté"
         );
         assert!(
             !verified(&base, "alice", &format!("{good}x")),
-            "prefix only: accepted"
+            "préfixe seulement : accepté"
         );
         assert!(
             !verified(&base, "alice", &good[..good.len() - 1]),
-            "truncated password accepted"
+            "mot de passe tronqué accepté"
         );
         // Unknown user: never accepted, even with a password that exists elsewhere.
         assert!(!verified(&base, "zoe", &good));
@@ -275,13 +275,13 @@ mod tests {
         let n0 = verification_count_argon2();
         assert!(!UserBase::verify_fingerprint(None, "x"));
         let n1 = verification_count_argon2();
-        assert_eq!(n1, n0 + 1, "unknown name: an argon2 computation");
+        assert_eq!(n1, n0 + 1, "nom inconnu : un calcul argon2");
         assert!(!UserBase::verify_fingerprint(
             Some(&fingerprint),
             &password("faux")
         ));
         let n2 = verification_count_argon2();
-        assert_eq!(n2, n1 + 1, "wrong password: one argon2 computation");
+        assert_eq!(n2, n1 + 1, "mot de passe faux : un calcul argon2");
         assert!(UserBase::verify_fingerprint(Some(&fingerprint), &good));
         assert_eq!(verification_count_argon2(), n2 + 1);
 
@@ -292,21 +292,21 @@ mod tests {
             .verify_password("zoe", &password("faux"), LOCAL, Listener::Cli)
             .unwrap_err();
         let after_unknown = verification_count_argon2();
-        assert_eq!(after_unknown, prior + 1, "unknown name: a computation");
+        assert_eq!(after_unknown, prior + 1, "nom inconnu : un calcul");
         let bogus = auth
             .verify_password("alice", &password("faux"), LOCAL, Listener::Cli)
             .unwrap_err();
         assert_eq!(
             verification_count_argon2(),
             after_unknown + 1,
-            "wrong password: one computation"
+            "mot de passe faux : un calcul"
         );
         assert!(matches!(unknown, NorthError::Authentication { .. }));
         assert!(matches!(bogus, NorthError::Authentication { .. }));
         assert_eq!(
             unknown.to_string(),
             bogus.to_string(),
-            "the refusal does not distinguish an unknown name from a wrong password"
+            "le refus ne distingue pas le nom inconnu du mot de passe faux"
         );
     }
 
@@ -321,10 +321,10 @@ mod tests {
         let ea = a.fingerprint("alice").unwrap();
         let eb = b.fingerprint("alice").unwrap();
         assert!(ea.starts_with("$argon2id$v=19$"), "format PHC : {ea}");
-        assert_ne!(ea, eb, "two creations of the same password: same salt");
+        assert_ne!(ea, eb, "deux créations du même mot de passe : même sel");
         // `$argon2id$v=19$m=…,t=…,p=…$<salt>$<hash>` with the fixed contract parameters.
         let fields: Vec<&str> = ea.split('$').collect();
-        assert_eq!(fields.len(), 6, "PHC fields: {fields:?}");
+        assert_eq!(fields.len(), 6, "champs PHC : {fields:?}");
         assert_eq!(
             fields[3],
             format!("m={ARGON2_MEMORY_KIO},t={ARGON2_ITERATIONS},p={ARGON2_PARALLELISM}")
@@ -334,8 +334,8 @@ mod tests {
             (19_456, 2, 1)
         );
         // Salt of 16 bytes (22 base64 characters without padding), output of 32 bytes (43).
-        assert_eq!(fields[4].len(), 22, "salt: {}", fields[4]);
-        assert_eq!(fields[5].len(), 43, "hash: {}", fields[5]);
+        assert_eq!(fields[4].len(), 22, "sel : {}", fields[4]);
+        assert_eq!(fields[5].len(), 43, "hachage : {}", fields[5]);
         // The salt also differs from one user to another in the same database.
         let mut two = base_with("alice", &good);
         two.create("bob", &good).unwrap();
@@ -410,11 +410,14 @@ mod tests {
         });
         let trace = buffer.lock().map(|g| g.clone()).unwrap_or_default();
         let files = folder.all_content();
-        assert!(!files.is_empty(), "the base should be written");
+        assert!(!files.is_empty(), "la base devrait être écrite");
         for secret in [&m1, &m2, &bogus, &too_long] {
-            assert!(!contains(&files, secret), "secret in a file");
-            assert!(!contains(&trace, secret), "secret in a trace");
-            assert!(!messages.contains(secret.as_str()), "secret in an error");
+            assert!(!contains(&files, secret), "secret dans un fichier");
+            assert!(!contains(&trace, secret), "secret dans une trace");
+            assert!(
+                !messages.contains(secret.as_str()),
+                "secret dans une erreur"
+            );
         }
     }
 
@@ -427,7 +430,7 @@ mod tests {
         let (m1, m2) = (password("un"), password("deux"));
         let mut base = base_with("alice", &m1);
         let r = base.create("alice", &m2);
-        assert!(is_existing(&r, "alice"), "duplicate: {r:?}");
+        assert!(is_existing(&r, "alice"), "doublon : {r:?}");
         // The duplicate changes nothing: the old password still works, the new one does not.
         assert!(verified(&base, "alice", &m1));
         assert!(!verified(&base, "alice", &m2));
@@ -464,14 +467,17 @@ mod tests {
             let reason = invalid_reason(&r);
             assert!(
                 reason.as_deref().is_some_and(|x| x.contains(word)),
-                "name {name:?}: expected NomUtilisateurInvalide citing '{word}', got {r:?}"
+                "nom {name:?} : attendu NomUtilisateurInvalide citant « {word} », reçu {r:?}"
             );
             assert!(
                 !reason.unwrap_or_default().contains(&m),
-                "the password must not be copied"
+                "le mot de passe ne doit pas être recopié"
             );
         }
-        assert!(base.list_entries().is_empty(), "no invalid name is created");
+        assert!(
+            base.list_entries().is_empty(),
+            "aucun nom invalide n'est créé"
+        );
         // Valid limits: 64 characters, the full allowed alphabet, `-` anywhere but at the start.
         for name in ["a".repeat(64), "Az09._-x".to_owned(), "_a".to_owned()] {
             base.create(&name, &m).unwrap();
@@ -491,9 +497,9 @@ mod tests {
         base.delete("alice").unwrap();
         assert!(base.list_entries().is_empty());
         assert!(base.fingerprint("alice").is_none());
-        assert!(!verified(&base, "alice", &m), "deleted but connects");
+        assert!(!verified(&base, "alice", &m), "supprimé mais se connecte");
         let r = base.delete("alice");
-        assert!(is_unknown(&r, "alice"), "second deletion: {r:?}");
+        assert!(is_unknown(&r, "alice"), "deuxième suppression : {r:?}");
         // A key of the deleted user no longer works; recreated, the user starts with no key.
         assert!(!base.known_public_key("alice", &line_key(point)));
         assert!(matches!(
@@ -519,19 +525,19 @@ mod tests {
         let mut base = base_with("alice", &old);
         let prior = base.fingerprint("alice").unwrap();
         base.change_password("alice", &new).unwrap();
-        assert!(!verified(&base, "alice", &old), "the old one still works");
-        assert!(verified(&base, "alice", &new), "the new one is rejected");
+        assert!(!verified(&base, "alice", &old), "l'ancien marche encore");
+        assert!(verified(&base, "alice", &new), "le nouveau est refusé");
         assert_ne!(base.fingerprint("alice").unwrap(), prior);
         // Same password set again: new salt, hence new hash, and it still works.
         let middle = base.fingerprint("alice").unwrap();
         base.change_password("alice", &new).unwrap();
-        assert_ne!(base.fingerprint("alice").unwrap(), middle, "salt reused");
+        assert_ne!(base.fingerprint("alice").unwrap(), middle, "sel réutilisé");
         assert!(verified(&base, "alice", &new));
         // User absent, or password refused: nothing changes.
         let r = base.change_password("zoe", &new);
         assert!(is_unknown(&r, "zoe"), "absent : {r:?}");
         let r = base.change_password("alice", "");
-        assert!(invalid_reason(&r).is_some(), "empty password: {r:?}");
+        assert!(invalid_reason(&r).is_some(), "mot de passe vide : {r:?}");
         assert!(verified(&base, "alice", &new));
         assert_eq!(base.list_entries(), vec!["alice".to_owned()]);
     }
@@ -542,15 +548,15 @@ mod tests {
         let _lock = lock_argon2();
         let mut base = UserBase::empty();
         let r = base.create("alice", "");
-        assert!(invalid_reason(&r).is_some(), "empty: {r:?}");
+        assert!(invalid_reason(&r).is_some(), "vide : {r:?}");
         let too_long = "z".repeat(PASSWORD_MAX + 1);
         let r = base.create("alice", &too_long);
-        assert!(invalid_reason(&r).is_some(), "1 025 bytes : {r:?}");
+        assert!(invalid_reason(&r).is_some(), "1 025 octets : {r:?}");
         assert!(
             !invalid_reason(&r).unwrap_or_default().contains(&too_long),
-            "password copied into the error"
+            "mot de passe recopié dans l'erreur"
         );
-        assert!(base.list_entries().is_empty(), "nothing is created");
+        assert!(base.list_entries().is_empty(), "rien n'est créé");
         // At most 1,024 bytes: accepted (limit counted in bytes, not characters).
         let limit = "z".repeat(PASSWORD_MAX);
         base.create("alice", &limit).unwrap();
@@ -558,27 +564,19 @@ mod tests {
         let accents = "é".repeat(PASSWORD_MAX / 2 + 1);
         assert!(accents.len() > PASSWORD_MAX && accents.chars().count() <= PASSWORD_MAX);
         let r = base.create("bob", &accents);
-        assert!(invalid_reason(&r).is_some(), "bytes, not characters");
+        assert!(invalid_reason(&r).is_some(), "octets, pas caractères");
         // A password that is too long is refused BEFORE any hashing (no possible slowdown).
         let prior = verification_count_argon2();
         let fingerprint = base.fingerprint("alice").unwrap();
         assert!(!UserBase::verify_fingerprint(Some(&fingerprint), &too_long));
         assert!(!UserBase::verify_fingerprint(None, &too_long));
-        assert_eq!(
-            verification_count_argon2(),
-            prior,
-            "computation before refusal"
-        );
+        assert_eq!(verification_count_argon2(), prior, "calcul avant refus");
         let auth = local_without_cache(base);
         let e = auth
             .verify_password("alice", &too_long, LOCAL, Listener::Cli)
             .unwrap_err();
         assert!(matches!(e, NorthError::Authentication { .. }), "{e:?}");
-        assert_eq!(
-            verification_count_argon2(),
-            prior,
-            "computation before refusal"
-        );
+        assert_eq!(verification_count_argon2(), prior, "calcul avant refus");
         // Change to an empty or too-long password: refused too.
         let mut other = base_with("alice", &limit);
         let r = other.change_password("alice", &too_long);
@@ -609,12 +607,9 @@ mod tests {
             assert_eq!(identity.method, Method::Password);
             assert_eq!(identity.address, address);
             assert_eq!(identity.listener, listener);
-            assert_eq!(
-                identity.session, None,
-                "the session comes from the registry"
-            );
+            assert_eq!(identity.session, None, "la session vient du registre");
             let display = format!("{identity:?}");
-            assert!(!display.contains(&good), "password in Debug");
+            assert!(!display.contains(&good), "mot de passe dans le Debug");
         }
         for (name, word) in [
             ("alice", password("faux")),
@@ -624,7 +619,7 @@ mod tests {
             let r = auth.verify_password(name, &word, address, Listener::Restconf);
             assert!(
                 matches!(r, Err(NorthError::Authentication { .. })),
-                "name {name:?}: {r:?}"
+                "nom {name:?} : {r:?}"
             );
         }
         // Empty password: refused (never an identity).
@@ -651,11 +646,11 @@ mod tests {
         assert_eq!(
             base.public_keys("alice").unwrap(),
             vec![fingerprint_key(POINT_A)],
-            "SHA-256 fingerprint in the format of `ssh-keygen -l`"
+            "empreinte SHA-256 au format de `ssh-keygen -l`"
         );
         assert!(base.known_public_key("alice", &cle_a));
         assert!(!base.known_public_key("alice", &cle_b));
-        assert!(!base.known_public_key("bob", &cle_a), "alice's key");
+        assert!(!base.known_public_key("bob", &cle_a), "clé d'alice");
         assert!(!base.known_public_key("zoe", &cle_a));
 
         let auth = local_without_cache(base);
@@ -692,7 +687,7 @@ mod tests {
         assert!(is_unknown(&r, "zoe"), "{r:?}");
         for mal_ecrite in [
             "",
-            "not a key",
+            "pas une clé",
             "ssh-ed25519",
             "ssh-ed25519 !!!!",
             "ssh-ed25519 AAAA",
@@ -720,10 +715,7 @@ mod tests {
             vec![fingerprint_key(POINT_B)]
         );
         let r = base.delete_public_key("alice", &fingerprint_key(POINT_A));
-        assert!(
-            matches!(r, Err(NorthError::Usage { .. })),
-            "already removed"
-        );
+        assert!(matches!(r, Err(NorthError::Usage { .. })), "déjà retirée");
         let r = base.delete_public_key("zoe", &fingerprint_key(POINT_B));
         assert!(is_unknown(&r, "zoe"), "{r:?}");
     }
@@ -739,7 +731,7 @@ mod tests {
         let (empreinte_alice, empreinte_bob);
         {
             let mut base = UserBase::open(&folder.base()).unwrap();
-            assert!(base.list_entries().is_empty(), "file missing: empty base");
+            assert!(base.list_entries().is_empty(), "fichier absent : base vide");
             base.create("alice", &m1).unwrap();
             base.create("bob", &m2).unwrap();
             base.add_public_key("alice", &line_key(POINT_A)).unwrap();
@@ -778,7 +770,7 @@ mod tests {
                 .unwrap()
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o777, 0o600, "file permissions: {mode:o}");
+            assert_eq!(mode & 0o777, 0o600, "droits du fichier : {mode:o}");
         }
     }
 
@@ -790,13 +782,13 @@ mod tests {
         let m = password("mdp");
         let mut reader = UserBase::open(&folder.base()).unwrap();
         let mut writer = UserBase::open(&folder.base()).unwrap();
-        assert!(!reader.reload_if_modified().unwrap(), "nothing changed");
+        assert!(!reader.reload_if_modified().unwrap(), "rien n'a changé");
         writer.create("alice", &m).unwrap();
         // Another process wrote: the reader sees it on reload, only once.
         assert!(reader.reload_if_modified().unwrap());
         assert_eq!(reader.list_entries(), vec!["alice".to_owned()]);
         assert!(verified(&reader, "alice", &m));
-        assert!(!reader.reload_if_modified().unwrap(), "already up to date");
+        assert!(!reader.reload_if_modified().unwrap(), "déjà à jour");
         // Password changed elsewhere: the old one stops working after reload.
         let new = password("nouveau");
         writer.change_password("alice", &new).unwrap();
@@ -828,7 +820,7 @@ mod tests {
         assert!(verified(&reread, "bob", &m2));
         // A duplicate created by the other "process" is seen under the lock.
         let r = first.create("bob", &m1);
-        assert!(is_existing(&r, "bob"), "duplicate between processes: {r:?}");
+        assert!(is_existing(&r, "bob"), "doublon entre processus : {r:?}");
     }
 
     #[test]
@@ -837,13 +829,13 @@ mod tests {
         let _lock = lock_argon2();
         let folder = Folder::new();
         let marker = format!("MARQUEUR-{}", random_hex(10));
-        std::fs::write(folder.base(), format!("{marker}\n not a base\n")).unwrap();
+        std::fs::write(folder.base(), format!("{marker}\n\u{0}\u{1}pas une base\n")).unwrap();
         let r = UserBase::open(&folder.base());
         let Err(e) = r else {
-            panic!("a corrupted file must be refused");
+            panic!("un fichier corrompu doit être refusé");
         };
         assert!(matches!(e, NorthError::Io { .. }), "{e:?}");
-        assert!(!format!("{e} {e:?}").contains(&marker), "copied content");
+        assert!(!format!("{e} {e:?}").contains(&marker), "contenu recopié");
         // A directory in place of the file: Io too.
         let path: &Path = &folder.path;
         assert!(UserBase::open(path).is_err());
@@ -861,7 +853,7 @@ mod tests {
         let fingerprint = base.fingerprint("alice").unwrap();
         let salt = fingerprint.split('$').nth(4).unwrap().to_owned();
         let display = format!("{base:?} {base:#?}");
-        for forbidden in [
+        for interdit in [
             m.as_str(),
             fingerprint.as_str(),
             salt.as_str(),
@@ -870,8 +862,8 @@ mod tests {
             "ssh-ed25519",
         ] {
             assert!(
-                !display.contains(forbidden),
-                "Database debug contains {forbidden}"
+                !display.contains(interdit),
+                "Debug de la base contient {interdit}"
             );
         }
         let auth = LocalAuthenticator::new(
@@ -885,10 +877,10 @@ mod tests {
                 .is_ok()
         );
         let display = format!("{auth:?} {auth:#?}");
-        for forbidden in [m.as_str(), fingerprint.as_str(), "$argon2", "alice"] {
+        for interdit in [m.as_str(), fingerprint.as_str(), "$argon2", "alice"] {
             assert!(
-                !display.contains(forbidden),
-                "Authenticator debug contains {forbidden}"
+                !display.contains(interdit),
+                "Debug de l'authentificateur contient {interdit}"
             );
         }
     }
@@ -907,8 +899,8 @@ mod tests {
             let _lock = lock_argon2();
             prop_assume!(m != other);
             let base = base_with("alice", &m);
-            prop_assert!(verified(&base, "alice", &m), "the correct password is refused");
-            prop_assert!(!verified(&base, "alice", &other), "another password is accepted");
+            prop_assert!(verified(&base, "alice", &m), "le bon mot de passe est refusé");
+            prop_assert!(!verified(&base, "alice", &other), "un autre mot de passe est accepté");
         }
     }
 
@@ -930,9 +922,13 @@ mod tests {
         let identity = verify(&auth, &pw1).unwrap();
         assert_eq!(identity.name, "alice");
         let n1 = verification_count_argon2();
-        assert!(n1 > n0, "the first check computes argon2");
+        assert!(n1 > n0, "la première vérification calcule argon2");
         assert!(verify(&auth, &pw1).is_ok());
-        assert_eq!(verification_count_argon2(), n1, "cache: no new computation");
+        assert_eq!(
+            verification_count_argon2(),
+            n1,
+            "cache : pas de nouveau calcul"
+        );
         // A wrong password is never served by the cache.
         assert!(verify(&auth, &format!("{pw1}x")).is_err());
         assert!(verification_count_argon2() > n1);
@@ -942,13 +938,19 @@ mod tests {
             .unwrap()
             .change_password("alice", &pw2)
             .unwrap();
-        assert!(verify(&auth, &pw1).is_err(), "old password still accepted");
+        assert!(
+            verify(&auth, &pw1).is_err(),
+            "ancien mot de passe encore accepté"
+        );
         assert!(verify(&auth, &pw2).is_ok());
         assert!(verify(&auth, &pw2).is_ok());
 
         // User deletion: immediate refusal, even with a cache entry.
         base.write().unwrap().delete("alice").unwrap();
-        assert!(verify(&auth, &pw2).is_err(), "deleted user still accepted");
+        assert!(
+            verify(&auth, &pw2).is_err(),
+            "utilisateur supprimé encore accepté"
+        );
 
         // After the deadline, `argon2` is redone.
         let (_base, short) = local_with_cache(&pw1, Duration::from_secs(1));
@@ -958,7 +960,7 @@ mod tests {
         assert!(verify(&short, &pw1).is_ok());
         assert!(
             verification_count_argon2() > prior,
-            "after the deadline, argon2 must be redone"
+            "après l'échéance, argon2 doit être refait"
         );
 
         // `cache_duration` = 0: never cache.
@@ -984,10 +986,10 @@ mod tests {
         // The `Debug` of the authenticator (full cache) shows neither the password nor the hash.
         let fingerprint = base.read().unwrap().fingerprint("alice").unwrap();
         let display = format!("{auth:?}");
-        assert!(!display.contains(&pw), "password in Debug");
+        assert!(!display.contains(&pw), "mot de passe dans le Debug");
         assert!(
             !display.contains(&fingerprint),
-            "argon2 fingerprint in the Debug output"
+            "empreinte argon2 dans le Debug"
         );
         assert!(!display.contains("$argon2"));
         let displayed_base = format!("{:?}", base.read().unwrap());
@@ -1011,7 +1013,7 @@ mod tests {
         );
         assert!(
             verification_count_argon2() >= prior + 3,
-            "each attempt not in the cache computes argon2"
+            "chaque tentative qui n'est pas dans le cache calcule argon2"
         );
         // The correct password is still served by the cache (no new computation).
         let after = verification_count_argon2();

@@ -222,18 +222,18 @@ mod tests {
             .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(EXAMPLE_DEV_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
-            .unwrap_or_else(|e| panic!("server schema: {e:?}"));
+            .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
         if let Some(text) = supplement {
             c = c
                 .add_module_text(text, FormatSource::Yang)
-                .unwrap_or_else(|e| panic!("extra module: {e:?}"));
+                .unwrap_or_else(|e| panic!("module supplémentaire : {e:?}"));
             if text.contains("feature extra-fn") {
                 c = c.activate_features("ex-extra", &["extra-fn"]);
             }
         }
         Arc::new(
             c.compile()
-                .unwrap_or_else(|e| panic!("server schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}")),
         )
     }
 
@@ -243,7 +243,7 @@ mod tests {
             let device = ContextBuilder::new()
                 .add_module_text(DEVICE_YANG, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("device schema: {e:?}"));
+                .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
             Schemas {
                 server: compile_server(None),
                 device: Arc::new(device),
@@ -254,17 +254,17 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("path '{text}': {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("set {path} = {value}: {e:?}"));
+            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
         tree.create(&cur_path(path))
-            .unwrap_or_else(|e| panic!("create {path}: {e:?}"));
+            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
     /// Initial content of `running` on the server.
@@ -318,7 +318,7 @@ mod tests {
     }
 
     fn device_id(name: &str) -> DeviceId {
-        DeviceId::new(name).unwrap_or_else(|e| panic!("device {name}: {e:?}"))
+        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
     }
 
     fn test_settings() -> EffectiveSettings {
@@ -538,7 +538,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "the datastore is locked by another session",
+                    "le datastore est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ));
@@ -551,7 +551,7 @@ mod tests {
         if let Some(c) = state.confirmation.take() {
             state.running = c.prior;
             state.version_running += 1;
-            note_commit(state, "systeme", "rollback");
+            note_commit(state, "systeme", "retour arrière");
             state.returns += 1;
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
@@ -595,7 +595,11 @@ mod tests {
                     history_log: Vec::new(),
                 }),
             };
-            note_commit(&mut core.acquire_lock(), "systeme", "initial configuration");
+            note_commit(
+                &mut core.acquire_lock(),
+                "systeme",
+                "configuration initiale",
+            );
             core
         }
 
@@ -690,7 +694,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "running changed since candidate synchronization",
+                    "running a changé depuis la synchronisation de candidate",
                     Some("candidate-perime"),
                     Vec::new(),
                 ));
@@ -708,11 +712,11 @@ mod tests {
             let mut state = self.acquire_lock();
             state.calls.push("apply_plan".to_owned());
             let Some(prepare) = state.last.take() else {
-                return usage("appliquer_plan without preparer_plan");
+                return usage("appliquer_plan sans preparer_plan");
             };
             verify_write(&state, identity, prepare.from_candidate)?;
             if prepare.fingerprint != plan.fingerprint {
-                return usage("the applied plan is not the one that was prepared");
+                return usage("le plan appliqué n'est pas celui qui a été préparé");
             }
             if options.without_effect {
                 return Ok(NorthboundCommitResult {
@@ -736,7 +740,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    &format!("the device {refused} refused the change"),
+                    &format!("l'équipement {refused} a refusé la modification"),
                     None,
                     Vec::new(),
                 ));
@@ -792,7 +796,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "no confirmed commit pending",
+                    "aucun commit confirmé en attente",
                     None,
                     Vec::new(),
                 ));
@@ -812,7 +816,7 @@ mod tests {
                     return Err(protocol(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
-                        "the confirmed commit has no persist",
+                        "le commit confirmé n'a pas de persist",
                         None,
                         Vec::new(),
                     ));
@@ -822,7 +826,7 @@ mod tests {
                         return Err(protocol(
                             ErrorType::Application,
                             ErrorLabel::OperationFailed,
-                            "only the confirmed-commit session can confirm it",
+                            "seule la session du commit confirmé peut le confirmer",
                             None,
                             Vec::new(),
                         ));
@@ -939,7 +943,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -955,7 +959,7 @@ mod tests {
 
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls.push(format!("validate {}", datastore.name()));
+            state.calls.push(format!("valider {}", datastore.name()));
             let outcome = match datastore {
                 Datastore::Running => validate_set(&state.running),
                 Datastore::Candidate => validate_set(&state.candidate),
@@ -972,7 +976,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -985,7 +989,7 @@ mod tests {
 
         fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let Some(session) = identity.session else {
-                return Box::pin(ready(usage("session required")));
+                return Box::pin(ready(usage("session exigée")));
             };
             let mut state = self.acquire_lock();
             state
@@ -995,7 +999,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "a transaction is in progress",
+                    "une transaction est en cours",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1004,7 +1008,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "lock already held",
+                    "verrou déjà tenu",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1015,7 +1019,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "candidate contains changes from another session",
+                    "candidate contient des changements d'une autre session",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1047,7 +1051,7 @@ mod tests {
             Box::pin(ready(Err(protocol(
                 ErrorType::Protocol,
                 ErrorLabel::OperationFailed,
-                "lock not held by this session",
+                "verrou non tenu par cette session",
                 None,
                 Vec::new(),
             ))))
@@ -1120,14 +1124,14 @@ mod tests {
                 "/ex:echouer" => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "simulated failure",
+                    "panne simulée",
                     Some("panne-test"),
                     Vec::new(),
                 )),
                 _ => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationNotSupported,
-                    "unknown operation",
+                    "opération inconnue",
                     None,
                     Vec::new(),
                 )),
@@ -1140,7 +1144,7 @@ mod tests {
                 protocol(
                     ErrorType::Application,
                     ErrorLabel::InvalidValue,
-                    "module not served",
+                    "module non servi",
                     None,
                     Vec::new(),
                 )
@@ -1331,7 +1335,7 @@ mod tests {
 
     fn value_json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("invalid JSON body ({e}): {}", text(r)))
+            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
     /// The member of `v` named `name`, with or without module prefix.
@@ -1343,7 +1347,7 @@ mod tests {
     }
 
     fn require_status(r: &RestconfResponse, status: u16) {
-        assert_eq!(r.status, status, "body: {}", text(r));
+        assert_eq!(r.status, status, "corps : {}", text(r));
     }
 
     // ------------------------------------------------------------------ YANG library (RFC 8525, RFC 7895)
@@ -1367,7 +1371,7 @@ mod tests {
         require_status(&r, 200);
         member(&value_json(&r), "yang-library")
             .cloned()
-            .unwrap_or_else(|| panic!("yang-library member: {}", text(&r)))
+            .unwrap_or_else(|| panic!("membre yang-library : {}", text(&r)))
     }
 
     /// The content of `ietf-yang-library:modules-state` and its entries `module`.
@@ -1378,12 +1382,12 @@ mod tests {
         require_status(&r, 200);
         let ms = member(&value_json(&r), "modules-state")
             .cloned()
-            .unwrap_or_else(|| panic!("modules-state member: {}", text(&r)));
+            .unwrap_or_else(|| panic!("membre modules-state : {}", text(&r)));
         let modules = ms
             .get("module")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_else(|| panic!("module list: {ms}"));
+            .unwrap_or_else(|| panic!("liste module : {ms}"));
         (ms, modules)
     }
 
@@ -1397,7 +1401,7 @@ mod tests {
         v.get(name)
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .unwrap_or_else(|| panic!("member {name}: {v}"))
+            .unwrap_or_else(|| panic!("membre {name} : {v}"))
     }
 
     // ------------------------------------------------------------------ requirements inventory
@@ -1455,7 +1459,7 @@ mod tests {
             .into_iter()
             .filter(|id| !cites.contains(id))
             .collect();
-        assert!(missing_list.is_empty(), "MUST not quoted: {missing_list:?}");
+        assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
     }
 
     // ================================================================== RFC 8525
@@ -1477,7 +1481,7 @@ mod tests {
         assert_eq!(
             first,
             member_text(&yang_library(&bench).await, "content-id"),
-            "no change: identical"
+            "sans changement : identique"
         );
         // One more module: the YANG library content changes, and so does its identifier.
         bench.core.add_module(EXAMPLE_EXTRA_YANG);
@@ -1487,7 +1491,7 @@ mod tests {
         assert_eq!(
             member_text(&after, "content-id"),
             member_text(&yang_library(&bench).await, "content-id"),
-            "stable after the change"
+            "stable après le changement"
         );
     }
 
@@ -1510,7 +1514,7 @@ mod tests {
                 .unwrap_or_default();
             assert!(
                 !deviations.contains(&name),
-                "{name} must not deviate from itself: {deviations:?}"
+                "{name} ne se dévie pas lui-même : {deviations:?}"
             );
         }
         let (_, modules) = modules_state(&bench).await;
@@ -1539,18 +1543,18 @@ mod tests {
             .get("datastore")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_else(|| panic!("datastore list: {yl}"));
+            .unwrap_or_else(|| panic!("liste datastore : {yl}"));
         let names: Vec<String> = datastores.iter().map(|d| member_text(d, "name")).collect();
         for wanted in ["ietf-datastores:running", "ietf-datastores:candidate"] {
             assert_eq!(
                 names.iter().filter(|n| n.as_str() == wanted).count(),
                 1,
-                "one {wanted} entry: {names:?}"
+                "une entrée {wanted} : {names:?}"
             );
         }
         assert!(
             !names.iter().any(|n| n.contains("startup")),
-            "no startup: {names:?}"
+            "pas de startup : {names:?}"
         );
         // Each datastore designates a `schema` that exists.
         let schemas: Vec<String> = yl["schema"]
@@ -1588,10 +1592,10 @@ mod tests {
         let bench = Bench::new();
         let yl = yang_library(&bench).await;
         let modules = set_modules(&yl);
-        let dev = named_entry(&modules, "ex-dev").expect("the deviation module is listed");
+        let dev = named_entry(&modules, "ex-dev").expect("le module de déviation est listé");
         assert_eq!(member_text(dev, "revision"), "2025-02-01");
         // The deviated module designates its deviation.
-        let target = named_entry(&modules, "ex").expect("the deviated module is listed");
+        let target = named_entry(&modules, "ex").expect("le module dévié est listé");
         let deviations: Vec<&str> = target
             .get("deviation")
             .and_then(Value::as_array)
@@ -1609,14 +1613,14 @@ mod tests {
         assert_eq!(
             member_text(&ms1, "module-set-id"),
             member_text(&ms2, "module-set-id"),
-            "no change: identical"
+            "sans changement : identique"
         );
         bench.core.add_module(EXAMPLE_EXTRA_YANG);
         let (ms3, modules) = modules_state(&bench).await;
         assert_ne!(
             member_text(&ms1, "module-set-id"),
             member_text(&ms3, "module-set-id"),
-            "the module set changed"
+            "l'ensemble des modules a changé"
         );
         assert!(named_entry(&modules, "ex-extra").is_some());
     }

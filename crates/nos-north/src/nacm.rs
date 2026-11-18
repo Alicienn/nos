@@ -140,7 +140,7 @@ impl std::fmt::Debug for NacmRule {
             .field("module", &"[expurgé]")
             .field("chemin", &self.path.as_ref().map(|_| "[expurgé]"))
             .field("rpc", &self.rpc.as_ref().map(|_| "[expurgé]"))
-            .field("acces", &"[bits redacted]")
+            .field("acces", &"[bits expurgés]")
             .field("groupes", &"[expurgés]")
             .field("commande", &self.command.as_ref().map(|_| "[expurgée]"))
             .field("decision", &self.decision)
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn empty_or_malformed_paths_refused() {
-        let engine = NacmEngine::do_load(configuration(), None).expect("valid configuration");
+        let engine = NacmEngine::do_load(configuration(), None).expect("configuration valide");
         let session = SessionNacm::authenticated("utilisateur".to_owned(), Vec::new());
         assert_eq!(
             engine.authorize_operation(&session, &request(AccessType::Read, "")),
@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn counters_saturate_per_denial_category() {
-        let engine = NacmEngine::do_load(configuration(), None).expect("valid configuration");
+        let engine = NacmEngine::do_load(configuration(), None).expect("configuration valide");
         let session = SessionNacm::authenticated("utilisateur".to_owned(), Vec::new());
         assert_eq!(
             engine.authorize_operation(&session, &request(AccessType::Exec, "redemarrer")),
@@ -641,14 +641,14 @@ module nacm-interne {
 "#,
                 FormatSource::Yang,
             )
-            .expect("valid module")
+            .expect("module valide")
             .compile()
-            .expect("compiled model");
+            .expect("modèle compilé");
         let mut tree = DataTree::new(Arc::new(schema));
-        let visible = DataPath::parse("/nacm-interne:top/visible").expect("valid path");
-        let secret = DataPath::parse("/nacm-interne:top/secret").expect("valid path");
-        tree.define_text(&visible, "public").expect("leaf created");
-        tree.define_text(&secret, "privé").expect("leaf created");
+        let visible = DataPath::parse("/nacm-interne:top/visible").expect("chemin valide");
+        let secret = DataPath::parse("/nacm-interne:top/secret").expect("chemin valide");
+        tree.define_text(&visible, "public").expect("feuille créée");
+        tree.define_text(&secret, "privé").expect("feuille créée");
 
         let mut rules = configuration();
         rules.lists.push(NacmRuleList {
@@ -682,12 +682,12 @@ module nacm-interne {
             users: Vec::new(),
             external_groups: Vec::new(),
         });
-        let engine = NacmEngine::do_load(rules, None).expect("valid configuration");
+        let engine = NacmEngine::do_load(rules, None).expect("configuration valide");
         let session = SessionNacm::authenticated("lecteur".to_owned(), vec!["lecture".to_owned()]);
 
         let filter = engine
             .filter_read(&session, &tree)
-            .expect("filtering succeeded");
+            .expect("filtrage réussi");
         assert!(filter.obtain(&visible).is_some());
         assert!(filter.obtain(&secret).is_none());
     }
@@ -715,21 +715,21 @@ module nacm-bench {
 "#,
                 FormatSource::Yang,
             )
-            .expect("valid module")
+            .expect("module valide")
             .compile()
-            .expect("compiled model");
+            .expect("modèle compilé");
         let mut tree = DataTree::new(Arc::new(schema));
         for index in 0..2_000 {
             let identifier = format!("device-{index:05}");
             for (name, value) in [("visible", "état-public"), ("secret", "état-privé")] {
                 let path = format!("/nacm-bench:records/item[id='{identifier}']/{name}");
-                let path = DataPath::parse(&path).expect("valid path");
-                tree.define_text(&path, value).expect("leaf created");
+                let path = DataPath::parse(&path).expect("chemin valide");
+                tree.define_text(&path, value).expect("feuille créée");
             }
         }
 
         let secret_rejected = DataPath::parse("/nacm-bench:records/item[id='device-00000']/secret")
-            .expect("valid path");
+            .expect("chemin valide");
         let mut rules = configuration();
         rules.reading_default = DecisionNacm::Permitted;
         rules.lists.push(NacmRuleList {
@@ -749,17 +749,17 @@ module nacm-bench {
             users: Vec::new(),
             external_groups: Vec::new(),
         });
-        let engine = NacmEngine::do_load(rules, None).expect("valid configuration");
+        let engine = NacmEngine::do_load(rules, None).expect("configuration valide");
         let session = SessionNacm::authenticated("lecteur".to_owned(), vec!["lecture".to_owned()]);
 
         let start = Instant::now();
         let filter = engine
             .filter_read(&session, &tree)
-            .expect("filtering succeeded");
+            .expect("filtrage réussi");
         let duration = start.elapsed();
 
         assert!(filter.obtain(&secret_rejected).is_none());
         assert!(filter.size() < tree.size());
-        eprintln!("filtering of 2,000 entries: {duration:?}");
+        eprintln!("filtrage de 2 000 entrées: {duration:?}");
     }
 }

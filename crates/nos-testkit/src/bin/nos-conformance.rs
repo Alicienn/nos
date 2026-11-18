@@ -115,7 +115,7 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
             .get(i)
             .cloned()
             .ok_or_else(|| TestkitError::Configuration {
-                reason: format!("missing value for option {arg}"),
+                reason: format!("valeur absente pour l'option {arg}"),
             })?;
         i += 1;
         match arg {
@@ -129,7 +129,7 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
                     "netconf" => TargetTransport::Netconf,
                     _ => {
                         return Err(TestkitError::Configuration {
-                            reason: "--transport expects gnmi or netconf".into(),
+                            reason: "--transport attend gnmi ou netconf".into(),
                         });
                     }
                 }
@@ -144,22 +144,22 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
             "--report" => report = Some(PathBuf::from(value)),
             _ => {
                 return Err(TestkitError::Configuration {
-                    reason: format!("unknown option: {arg}"),
+                    reason: format!("option inconnue : {arg}"),
                 });
             }
         }
     }
     let profile = profile.ok_or_else(|| TestkitError::Configuration {
-        reason: "option --profile required".into(),
+        reason: "option --profile requise".into(),
     })?;
     let target = target.ok_or_else(|| TestkitError::Configuration {
-        reason: "option --target required".into(),
+        reason: "option --target requise".into(),
     })?;
     let (text_nature, reference) =
         target
             .split_once(':')
             .ok_or_else(|| TestkitError::Configuration {
-                reason: "--target expects nature:name".into(),
+                reason: "--target attend nature:nom".into(),
             })?;
     let nature = match text_nature {
         "simulateur" => TargetNature::TestkitSimulator,
@@ -167,12 +167,12 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
         "materiel" => TargetNature::RealHardware,
         _ => {
             return Err(TestkitError::Configuration {
-                reason: "unknown target kind".into(),
+                reason: "nature cible inconnue".into(),
             });
         }
     };
     let address = address.ok_or_else(|| TestkitError::Configuration {
-        reason: "option --address required to reach the target".into(),
+        reason: "option --address requise pour joindre la cible".into(),
     })?;
     let mut access = DeviceAccess::new("cible", transport, &address);
     access.user = user;
@@ -182,12 +182,12 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
     if transport == TargetTransport::Gnmi {
         access.verification_tls = Some(TlsControlVerification::Fingerprint(
             fingerprint_tls.ok_or_else(|| TestkitError::Configuration {
-                reason: "option --tls-fingerprint required for gNMI".into(),
+                reason: "option --tls-fingerprint requise pour gNMI".into(),
             })?,
         ));
     } else if access.fingerprint_host_key.is_none() {
         return Err(TestkitError::Configuration {
-            reason: "option --host-key-fingerprint required for NETCONF".into(),
+            reason: "option --host-key-fingerprint requise pour NETCONF".into(),
         });
     }
     let driver = RestconfDriver::new(&server, "", &variable_token);
@@ -230,13 +230,13 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
     });
     if !matches!(capabilities, Ok(Ok(_))) {
         eprintln!(
-            "nos-conformance: configuration: target probe unavailable; registry not modified"
+            "nos-conformance : configuration : sonde de la cible indisponible ; registre non modifié"
         );
         return Ok(4);
     }
     if !runtime.block_on(driver.available())? {
         eprintln!(
-            "nos-conformance: configuration: RESTCONF driver unavailable (integration planned by WP423); registry not modified"
+            "nos-conformance : configuration : pilote RESTCONF indisponible (intégration prévue par WP423) ; registre non modifié"
         );
         return Ok(3);
     }
@@ -297,7 +297,9 @@ where
     if matches!(capabilities, Ok(Ok(_))) {
         sequence()
     } else {
-        eprintln!("nos-conformance: target probe unavailable after audit; registry not modified");
+        eprintln!(
+            "nos-conformance : sonde de la cible indisponible après audit ; registre non modifié"
+        );
         Ok(4)
     }
 }
@@ -331,17 +333,17 @@ mod tests {
             std::process::id(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&dir).expect("temporary folder");
+        std::fs::create_dir_all(&dir).expect("dossier temporaire");
         let profile = dir.join("x");
-        std::fs::create_dir_all(&profile).expect("profile folder");
-        std::fs::write(profile.join("profil.yaml"), "name: x\nbrand: test\ntransport: { type: gnmi, encoding: json_ietf, read_paths: [/interfaces] }\n").expect("fixture profile");
+        std::fs::create_dir_all(&profile).expect("dossier profil");
+        std::fs::write(profile.join("profil.yaml"), "name: x\nbrand: test\ntransport: { type: gnmi, encoding: json_ietf, read_paths: [/interfaces] }\n").expect("profil fixture");
         let registry = dir.join("registre.yaml");
         let content = format!(
             "version_format: 1\nprofiles:\n  x:\n    level: certifie\n    fingerprint_profile: {}\n    signature_humaine: {{ signer: humain, fingerprint_profile: {} }}\n",
             "a".repeat(64),
             "a".repeat(64)
         );
-        std::fs::write(&registry, &content).expect("fixture registry");
+        std::fs::write(&registry, &content).expect("registre fixture");
         let code = execute(vec![
             "--profile".into(),
             profile.display().to_string(),
@@ -354,13 +356,13 @@ mod tests {
             "--registry".into(),
             registry.display().to_string(),
         ])
-        .expect("hard-coded configuration error");
+        .expect("erreur de configuration codée");
         assert_eq!(code, 4);
         assert_eq!(
-            std::fs::read(&registry).expect("registry reread"),
+            std::fs::read(&registry).expect("registre relu"),
             content.as_bytes()
         );
-        std::fs::remove_dir_all(dir).expect("fixture cleanup");
+        std::fs::remove_dir_all(dir).expect("nettoyage fixture");
     }
 
     #[test]
@@ -388,10 +390,10 @@ mod tests {
             std::process::id(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&dir).expect("fixture folder");
+        std::fs::create_dir_all(&dir).expect("dossier fixture");
         let registry = dir.join("registre.yaml");
-        let content = "pre-existing signed registry".as_bytes();
-        std::fs::write(&registry, content).expect("initial registry");
+        let content = "registre signé préexistant".as_bytes();
+        std::fs::write(&registry, content).expect("registre initial");
         let report = dir.join("rapport");
         let mut writes = 0;
         let code = if_probe_available_after_audit(capabilities_after, || {
@@ -403,10 +405,10 @@ mod tests {
             })?;
             Ok(0)
         })
-        .expect("binary code");
+        .expect("code du binaire");
         assert_eq!(code, 4);
         assert_eq!(writes, 0);
-        assert_eq!(std::fs::read(&registry).expect("registry reread"), content);
+        assert_eq!(std::fs::read(&registry).expect("registre relu"), content);
         assert!(!report.exists());
         std::fs::remove_dir_all(dir).expect("nettoyage");
     }

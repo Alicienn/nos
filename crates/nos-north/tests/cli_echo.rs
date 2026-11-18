@@ -36,7 +36,7 @@ fn schema() -> Arc<YangContext> {
                 .and_then(ContextBuilder::compile);
             match context {
                 Ok(context) => Arc::new(context),
-                Err(error) => panic!("invalid test YANG model: {error}"),
+                Err(error) => panic!("modèle YANG de test invalide : {error}"),
             }
         })
         .clone()
@@ -77,13 +77,13 @@ impl Core for TestCore {
         _: Vec<NorthboundModification>,
     ) -> FutureCore<'_, NorthPlan> {
         Box::pin(std::future::ready(Err(NorthError::Usage {
-            message: "out of scope for this test".to_owned(),
+            message: "hors portée de ce test".to_owned(),
         })))
     }
 
     fn prepare_candidate_plan(&self, _: &Identity) -> FutureCore<'_, NorthPlan> {
         Box::pin(std::future::ready(Err(NorthError::Usage {
-            message: "out of scope for this test".to_owned(),
+            message: "hors portée de ce test".to_owned(),
         })))
     }
 
@@ -94,7 +94,7 @@ impl Core for TestCore {
         _: &NorthCommitOptions,
     ) -> FutureCore<'_, NorthboundCommitResult> {
         Box::pin(std::future::ready(Err(NorthError::Usage {
-            message: "out of scope for this test".to_owned(),
+            message: "hors portée de ce test".to_owned(),
         })))
     }
 
@@ -167,7 +167,7 @@ impl Authenticator for AuthTest {
         _: Listener,
     ) -> Result<Identity, NorthError> {
         Err(NorthError::Usage {
-            message: "authentication unused".to_owned(),
+            message: "authentification inutilisée".to_owned(),
         })
     }
 
@@ -179,7 +179,7 @@ impl Authenticator for AuthTest {
         _: Listener,
     ) -> Result<Identity, NorthError> {
         Err(NorthError::Usage {
-            message: "authentication unused".to_owned(),
+            message: "authentification inutilisée".to_owned(),
         })
     }
 
@@ -190,7 +190,7 @@ impl Authenticator for AuthTest {
         _: Listener,
     ) -> Result<Identity, NorthError> {
         Err(NorthError::Usage {
-            message: "authentication unused".to_owned(),
+            message: "authentification inutilisée".to_owned(),
         })
     }
 }
@@ -222,11 +222,11 @@ async fn receive(session: &mut SessionCli, bytes: &[u8]) -> String {
     let output =
         match tokio::time::timeout(Duration::from_secs(2), session.receive_bytes(bytes)).await {
             Ok(output) => output,
-            Err(_) => panic!("recevoir_octets must finish within the test timeout"),
+            Err(_) => panic!("recevoir_octets doit terminer dans le délai du test"),
         };
     match String::from_utf8(output.bytes) {
         Ok(text) => text,
-        Err(error) => panic!("the CLI output must be UTF-8: {error}"),
+        Err(error) => panic!("la sortie de la CLI doit être en UTF-8 : {error}"),
     }
 }
 
@@ -237,7 +237,7 @@ async fn echo_printable_characters() {
     let output = receive(&mut session, b"sh").await;
     assert!(
         output.contains("sh"),
-        "the input must be echoed back: {output:?}"
+        "la saisie doit être réaffichée : {output:?}"
     );
 }
 
@@ -249,11 +249,11 @@ async fn echo_rollback() {
     let output = receive(&mut session, &[0x7f]).await;
     assert!(
         output.contains("sh"),
-        "the corrected line must be redisplayed: {output:?}"
+        "la ligne corrigée doit être réaffichée : {output:?}"
     );
     assert!(
         !output.contains('x'),
-        "the erased character must no longer be visible: {output:?}"
+        "le caractère effacé ne doit plus être visible : {output:?}"
     );
 }
 
@@ -262,12 +262,10 @@ async fn echo_question_mark_redisplays_line() {
     // exigence: NSO-CLI-EDITION-06
     let mut session = session();
     let output = receive(&mut session, b"sho?").await;
-    let line_start = output
-        .rfind("nos# ")
-        .expect("the prompt must follow the help");
+    let line_start = output.rfind("nos# ").expect("l'invite doit suivre l'aide");
     assert!(
         output[line_start..].contains("sho"),
-        "the prompt must be followed by the kept line: {output:?}"
+        "l'invite doit être suivie de la ligne conservée : {output:?}"
     );
 }
 
@@ -278,7 +276,7 @@ async fn echo_tab_completion_and_displayed() {
     let output = receive(&mut session, b"conf\t").await;
     assert!(
         output.contains("configure"),
-        "the completion must be visible: {output:?}"
+        "la complétion doit être visible : {output:?}"
     );
 }
 
@@ -289,7 +287,7 @@ async fn echo_utf8() {
     let output = receive(&mut session, "é".as_bytes()).await;
     assert!(
         output.contains('é'),
-        "the UTF-8 character must be echoed back: {output:?}"
+        "le caractère UTF-8 doit être réaffiché : {output:?}"
     );
 }
 
@@ -301,10 +299,10 @@ async fn echo_never_shows_password() {
     let output = receive(&mut session, format!("set password {secret}").as_bytes()).await;
     assert!(
         !output.contains(secret),
-        "a line containing a secret must not be displayed again: {output:?}"
+        "une ligne contenant un secret ne doit pas être réaffichée : {output:?}"
     );
     assert!(
         !output.is_empty(),
-        "masked input must produce a terminal reply without revealing the secret"
+        "la saisie masquée doit produire un retour terminal sans révéler le secret"
     );
 }

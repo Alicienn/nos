@@ -136,7 +136,7 @@ pub const FIELD_RESULT: &str = "resultat";
 /// Value of [`FIELD_RESULT`]: the plan was applied and the copy recorded.
 pub const RESULT_APPLIED: &str = "applied";
 /// Value of [`FIELD_RESULT`]: empty plan, nothing was sent or recorded.
-pub const RESULT_NOTHING_TO_DO: &str = "nothing to do";
+pub const RESULT_NOTHING_TO_DO: &str = "rien à faire";
 /// Value of [`FIELD_RESULT`]: the transaction failed (see the `ERROR` event).
 pub const RESULT_FAILURE: &str = "failure";
 
@@ -260,7 +260,7 @@ impl FromStr for IdTransaction {
         if text.len() != 16 || !text.bytes().all(|o| o.is_ascii_hexdigit()) {
             return Err(TxnError::InvalidIdentifier {
                 text: text.to_owned(),
-                reason: "16 hexadecimal digits expected".to_owned(),
+                reason: "16 chiffres hexadécimaux attendus".to_owned(),
             });
         }
         u64::from_str_radix(text, 16)
@@ -315,7 +315,7 @@ pub fn start_message(
     device: &DeviceId,
     fingerprint: &PlanFingerprint,
 ) -> String {
-    format!("transaction {id}: start (device {device}, fingerprint {fingerprint})")
+    format!("transaction {id} : début (équipement {device}, empreinte {fingerprint})")
 }
 
 /// Message of the **failure close** commit: `transaction <id> : échec (effect <étiquette>)`, where the label
@@ -332,7 +332,7 @@ pub fn start_message(
 /// );
 /// ```
 pub fn failure_message(id: IdTransaction, effect: EffectOnDevice) -> String {
-    format!("transaction {id}: failure (effect {})", effect.label())
+    format!("transaction {id} : échec (effet {})", effect.label())
 }
 
 /// Message of the **explicit close** commit:
@@ -349,7 +349,7 @@ pub fn failure_message(id: IdTransaction, effect: EffectOnDevice) -> String {
 /// ```
 pub fn closure_message(id: IdTransaction, reason: &str) -> String {
     format!(
-        "transaction {id}: closed ({})",
+        "transaction {id} : clôture ({})",
         reason.replace(['\n', '\r'], " ")
     )
 }
@@ -435,7 +435,7 @@ pub fn parse_message(message: &str) -> Option<TransactionMark> {
             fingerprint: fingerprint.to_owned(),
         }
     } else if let Some(reason) = sequence
-        .strip_prefix(" : closing (")
+        .strip_prefix(" : clôture (")
         .and_then(|s| s.strip_suffix(')'))
     {
         BrandKind::Closure {
@@ -783,13 +783,13 @@ mod tests {
 
         // Closing the transactions
         let closed =
-            close_transactions_unfinished(&store, &r1, "admin", Timestamp(10), "close test")
+            close_transactions_unfinished(&store, &r1, "admin", Timestamp(10), "cloture test")
                 .unwrap();
         assert_eq!(closed.len(), 3);
 
         // Second idempotent call
         let clos2 =
-            close_transactions_unfinished(&store, &r1, "admin", Timestamp(11), "close test")
+            close_transactions_unfinished(&store, &r1, "admin", Timestamp(11), "cloture test")
                 .unwrap();
         assert!(clos2.is_empty());
         assert!(
@@ -953,7 +953,7 @@ mod tests {
         let msg_closed = closure_message(id, "resolu");
         assert_eq!(IdTransaction::from_message(&msg_closed), None);
 
-        assert_eq!(IdTransaction::from_message("any message"), None);
+        assert_eq!(IdTransaction::from_message("message quelconque"), None);
     }
 
     // exigence: NSO-TXN-PROGRESSION-03
@@ -970,7 +970,7 @@ mod tests {
                 step: "envoi",
                 start: Duration::from_millis(2),
                 duration: Duration::from_millis(5),
-                outcome: Err("edit-config rejected".into()),
+                outcome: Err("edit-config refusé".into()),
             },
         ]);
         assert_eq!(chronology.steps(), vec!["connexion", "envoi"]);

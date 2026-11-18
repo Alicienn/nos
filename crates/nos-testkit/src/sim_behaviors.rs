@@ -577,13 +577,13 @@ impl Behaviors {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BehaviorsError {
     /// The YAML is invalid.
-    #[error("behaviors: invalid YAML: {message}")]
+    #[error("comportements : YAML invalide : {message}")]
     Yaml {
         /// YAML parser message.
         message: String,
     },
     /// A value is not allowed.
-    #[error("behaviors: field '{field}': {reason}")]
+    #[error("comportements : champ « {field} » : {reason}")]
     DataValue {
         /// The faulty field.
         field: String,
@@ -697,7 +697,7 @@ fn invalid(field: &str, reason: impl Into<String>) -> BehaviorsError {
 fn table<'a>(value: &'a Value, field: &str) -> Result<&'a Mapping, BehaviorsError> {
     value
         .as_mapping()
-        .ok_or_else(|| invalid(field, "a table (key: value) is expected"))
+        .ok_or_else(|| invalid(field, "une table (clé: valeur) est attendue"))
 }
 
 /// Refuses unknown keys (a typo must not pass for 'neutral').
@@ -709,8 +709,8 @@ fn verify_keys(
     for key in table.keys() {
         match key.as_str() {
             Some(name) if permitted_items.contains(&name) => {}
-            Some(name) => return Err(invalid(&format!("{field}.{name}"), "unknown key")),
-            None => return Err(invalid(field, "key that is not text")),
+            Some(name) => return Err(invalid(&format!("{field}.{name}"), "clé inconnue")),
+            None => return Err(invalid(field, "clé qui n'est pas un texte")),
         }
     }
     Ok(())
@@ -719,26 +719,26 @@ fn verify_keys(
 fn integer(value: &Value, field: &str) -> Result<u64, BehaviorsError> {
     value
         .as_u64()
-        .ok_or_else(|| invalid(field, "a positive or zero integer is expected"))
+        .ok_or_else(|| invalid(field, "un entier positif ou nul est attendu"))
 }
 
 fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, BehaviorsError> {
     value
         .as_str()
-        .ok_or_else(|| invalid(field, "a text is expected"))
+        .ok_or_else(|| invalid(field, "un texte est attendu"))
 }
 
 fn boolean(value: &Value, field: &str) -> Result<bool, BehaviorsError> {
     value
         .as_bool()
-        .ok_or_else(|| invalid(field, "a boolean is expected"))
+        .ok_or_else(|| invalid(field, "un booléen est attendu"))
 }
 
 fn list<'a>(value: &'a Value, field: &str) -> Result<&'a [Value], BehaviorsError> {
     value
         .as_sequence()
         .map(Vec::as_slice)
-        .ok_or_else(|| invalid(field, "a list is expected"))
+        .ok_or_else(|| invalid(field, "une liste est attendue"))
 }
 
 fn read_latency(value: &Value) -> Result<Latency, BehaviorsError> {
@@ -779,10 +779,10 @@ fn read_failure(value: &Value, field: &str) -> Result<Failure, BehaviorsError> {
     verify_keys(t, field, &["declencheur", "effet", "repetition"])?;
     let trigger = t
         .get("declencheur")
-        .ok_or_else(|| invalid(&format!("{field}.declencheur"), "required field"))?;
+        .ok_or_else(|| invalid(&format!("{field}.declencheur"), "champ obligatoire"))?;
     let effect = t
         .get("effet")
-        .ok_or_else(|| invalid(&format!("{field}.effet"), "required field"))?;
+        .ok_or_else(|| invalid(&format!("{field}.effet"), "champ obligatoire"))?;
     // Safe default: a fault that did not say 'always' triggers only once.
     let repetition = match t.get("repetition") {
         None => Repetition::Once,
@@ -792,7 +792,7 @@ fn read_failure(value: &Value, field: &str) -> Result<Failure, BehaviorsError> {
             other => {
                 return Err(invalid(
                     &format!("{field}.repetition"),
-                    format!("'{other}' unknown (une_fois or toujours)"),
+                    format!("« {other} » inconnu (une_fois ou toujours)"),
                 ));
             }
         },
@@ -812,13 +812,16 @@ fn form<'a>(value: &'a Value, field: &str) -> Result<(&'a str, Option<&'a Value>
             let (key, argument) = t
                 .iter()
                 .next()
-                .ok_or_else(|| invalid(field, "empty table"))?;
+                .ok_or_else(|| invalid(field, "table vide"))?;
             let name = key
                 .as_str()
-                .ok_or_else(|| invalid(field, "the name must be a string"))?;
+                .ok_or_else(|| invalid(field, "le nom doit être un texte"))?;
             Ok((name, Some(argument)))
         }
-        _ => Err(invalid(field, "a name or a single-key table is expected")),
+        _ => Err(invalid(
+            field,
+            "un nom ou une table à une seule clé est attendu",
+        )),
     }
 }
 
@@ -830,13 +833,13 @@ fn read_trigger(value: &Value, field: &str) -> Result<Trigger, BehaviorsError> {
         ("operation", Some(v)) => {
             let name = text(v, field)?;
             if name.trim().is_empty() {
-                Err(invalid(field, "the operation name is empty"))
+                Err(invalid(field, "le nom d'opération est vide"))
             } else {
                 Ok(Trigger::Operation(name.to_string()))
             }
         }
         ("etape", Some(v)) => read_step(v, field),
-        (name, _) => Err(invalid(field, format!("'{name}' unknown or malformed"))),
+        (name, _) => Err(invalid(field, format!("« {name} » inconnu ou mal formé"))),
     }
 }
 
@@ -845,18 +848,18 @@ fn read_step(value: &Value, field: &str) -> Result<Trigger, BehaviorsError> {
     verify_keys(t, field, &["operation", "etape"])?;
     let operation = text(
         t.get("operation")
-            .ok_or_else(|| invalid(&format!("{field}.operation"), "required field"))?,
+            .ok_or_else(|| invalid(&format!("{field}.operation"), "champ obligatoire"))?,
         &format!("{field}.operation"),
     )?;
     if operation.trim().is_empty() {
         return Err(invalid(
             &format!("{field}.operation"),
-            "the operation name is empty",
+            "le nom d'opération est vide",
         ));
     }
     let step_name = text(
         t.get("etape")
-            .ok_or_else(|| invalid(&format!("{field}.etape"), "required field"))?,
+            .ok_or_else(|| invalid(&format!("{field}.etape"), "champ obligatoire"))?,
         &format!("{field}.etape"),
     )?;
     let step = match step_name {
@@ -866,7 +869,7 @@ fn read_step(value: &Value, field: &str) -> Result<Trigger, BehaviorsError> {
         other => {
             return Err(invalid(
                 &format!("{field}.etape"),
-                format!("unknown step '{other}'"),
+                format!("étape « {other} » inconnue"),
             ));
         }
     };
@@ -893,13 +896,13 @@ fn read_effect(value: &Value, field: &str) -> Result<Effect, BehaviorsError> {
             let field_tag = format!("{path}.tag");
             let text_tag = text(
                 t.get("tag")
-                    .ok_or_else(|| invalid(&field_tag, "required field"))?,
+                    .ok_or_else(|| invalid(&field_tag, "champ obligatoire"))?,
                 &field_tag,
             )?;
             let tag = TagError::from_text(text_tag).ok_or_else(|| {
                 invalid(
                     &field_tag,
-                    format!("'{text_tag}' is not a code from Annex A of RFC 6241"),
+                    format!("« {text_tag} » n'est pas un code de l'annexe A de RFC 6241"),
                 )
             })?;
             let message = match t.get("message") {
@@ -908,7 +911,7 @@ fn read_effect(value: &Value, field: &str) -> Result<Effect, BehaviorsError> {
             };
             Ok(Effect::RpcError { tag, message })
         }
-        (name, _) => Err(invalid(field, format!("'{name}' unknown or malformed"))),
+        (name, _) => Err(invalid(field, format!("« {name} » inconnu ou mal formé"))),
     }
 }
 
@@ -966,7 +969,10 @@ fn read_quirks(value: &Value) -> Result<Quirks, BehaviorsError> {
                     text(name, field)?.to_string(),
                     text(value, field)?.to_string(),
                 )),
-                _ => Err(invalid(field, "each element must be a [name, value] pair")),
+                _ => Err(invalid(
+                    field,
+                    "chaque élément doit être une paire [nom, valeur]",
+                )),
             })
             .collect::<Result<_, _>>()?;
     }
@@ -979,7 +985,10 @@ fn read_version(value: &Value, field: &str) -> Result<VersionBase, BehaviorsErro
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         _ => {
-            return Err(invalid(field, "a version ('1.0' or '1.1') is expected"));
+            return Err(invalid(
+                field,
+                "une version (« 1.0 » ou « 1.1 ») est attendue",
+            ));
         }
     };
     match version.as_str() {
@@ -987,7 +996,7 @@ fn read_version(value: &Value, field: &str) -> Result<VersionBase, BehaviorsErro
         "1.1" => Ok(VersionBase::V1_1),
         other => Err(invalid(
             field,
-            format!("unknown base version '{other}' (1.0 or 1.1)"),
+            format!("version de base « {other} » inconnue (1.0 ou 1.1)"),
         )),
     }
 }
@@ -1147,11 +1156,11 @@ mod tests {
     #[test]
     fn yaml_value_errors() {
         let case = [
-            ("other: 1\n", "autre"),
+            ("autre: 1\n", "autre"),
             ("[1, 2]\n", "racine"),
             ("graine: -1\n", "graine"),
             ("graine: abc\n", "graine"),
-            ("latency: 3\n", "latence"),
+            ("latence: 3\n", "latence"),
             ("latence:\n  vitesse: 3\n", "vitesse"),
             ("pannes: 3\n", "pannes"),
             ("pannes: [3]\n", "pannes[0]"),
@@ -1228,7 +1237,7 @@ mod tests {
             let field = value_error(text);
             assert!(
                 field.as_deref().is_some_and(|c| c.contains(fragment)),
-                "{text:?} -> {field:?}, expected a field containing {fragment:?}"
+                "{text:?} -> {field:?}, attendu un champ contenant {fragment:?}"
             );
         }
     }
@@ -1244,7 +1253,7 @@ mod tests {
             let lines = config.serialize_indented().lines().count();
             assert!(
                 lines >= target.min(7) && lines <= target + 9,
-                "target {target}: {lines}"
+                "cible {target} : {lines}"
             );
             assert_eq!(schema.lists.len(), 1);
             if target <= 1 {
@@ -1271,7 +1280,7 @@ mod tests {
                 1 | 2 => target + 3 - (target - 4) % 6,
                 _ => target,
             };
-            assert_eq!(lines, expected, "target {target}");
+            assert_eq!(lines, expected, "cible {target}");
         }
     }
 
@@ -1304,7 +1313,7 @@ mod tests {
                 .iter()
                 .map(|e| e.children.len())
                 .collect();
-            assert_eq!(f, expected, "target {target}");
+            assert_eq!(f, expected, "cible {target}");
         }
     }
 

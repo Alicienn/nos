@@ -46,12 +46,12 @@ fn ctx() -> Arc<YangContext> {
             ContextBuilder::new().add_module_text(T_STORE, FormatSource::Yang),
             "module de test",
         );
-        Arc::new(succeeded(b.compile(), "test module compilation"))
+        Arc::new(succeeded(b.compile(), "compilation du module de test"))
     }))
 }
 
 fn id(text: &str) -> DeviceId {
-    succeeded(DeviceId::new(text), "equipment identifier")
+    succeeded(DeviceId::new(text), "identifiant d'équipement")
 }
 
 fn tree(host: &str) -> DataTree {
@@ -213,7 +213,7 @@ proptest! {
         let m = succeeded(Store::in_memory(), "magasin");
         let version = initial(&m);
         let list: Vec<DeviceChange> = prior.iter().map(|(c, o)| annex(*c, o)).collect();
-        succeeded(m.validate_commit(commit(list)), "starting annexes");
+        succeeded(m.validate_commit(commit(list)), "annexes de départ");
         let etat_avant = read(&m);
         let dernier_avant = succeeded(m.last_commit(), "dernier");
 

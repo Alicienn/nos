@@ -262,7 +262,7 @@ impl DataValue {
                 node,
                 &text,
                 format!(
-                    "the value is not in its canonical form ('{}')",
+                    "la valeur n'est pas sous sa forme canonique (« {} »)",
                     canonical_form.text
                 ),
             ));
@@ -273,7 +273,7 @@ impl DataValue {
                 node,
                 &text,
                 format!(
-                    "the variant {:?} is not that of the leaf's effective type ({:?})",
+                    "la variante {:?} n'est pas celle du type effectif de la feuille ({:?})",
                     self.kind(),
                     reread_entry.kind()
                 ),
@@ -289,7 +289,7 @@ impl DataValue {
         canonical_form: &CanonicalValue,
     ) -> Result<DataValue, DataError> {
         let t = canonical_form.text.as_str();
-        let unexpected = || invalid(node, t, "unexpected canonical form");
+        let unexpected = || invalid(node, t, "forme canonique inattendue");
         match canonical_form.kind {
             TypeKind::Int8 => t.parse().map(DataValue::Int8).map_err(|_| unexpected()),
             TypeKind::Int16 => t.parse().map(DataValue::Int16).map_err(|_| unexpected()),
@@ -624,7 +624,7 @@ module t-unite {
             let b = ContextBuilder::new()
                 .add_module_text(MODULE, FormatSource::Yang)
                 .expect("module de test");
-            Arc::new(b.compile().expect("test schema"))
+            Arc::new(b.compile().expect("schéma de test"))
         }))
     }
 }
@@ -644,7 +644,7 @@ mod tests {
                 Box::leak(Box::new(context()));
             shared
         });
-        ctx.node(path).expect("test node")
+        ctx.node(path).expect("nœud de test")
     }
 
     fn bad_text(kind: TypeKind, text: &str) -> bool {
@@ -679,7 +679,7 @@ mod tests {
         let all: Vec<u8> = (0..=255).collect();
         assert_eq!(decoder_base64(&encoder_base64(&all)), Some(all));
         let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let bytes = decoder_base64(alphabet).expect("complete alphabet");
+        let bytes = decoder_base64(alphabet).expect("alphabet complet");
         assert_eq!(encoder_base64(&bytes), alphabet);
     }
 
@@ -810,7 +810,7 @@ mod tests {
         assert!(bad_text(TypeKind::Empty, "x"));
         assert!(bad_text(TypeKind::Leafref, "x"));
         assert!(bad_text(TypeKind::Union, "x"));
-        assert!(bad_text(TypeKind::InstanceIdentifier, "not a path"));
+        assert!(bad_text(TypeKind::InstanceIdentifier, "pas un chemin"));
         let n = node("/t-unite:racine/interface/mtu");
         let ok = |kind, text: &str| {
             DataValue::from_canonical(
@@ -848,7 +848,7 @@ mod tests {
                 assert_eq!(path.to_string(), "/t-unite:racine");
                 assert_eq!(value, "x");
             }
-            other => panic!("ValeurInvalide expected, got {other:?}"),
+            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
         }
         assert!(DataValue::Uint8(1).conforms_to(container).is_err());
         // Path of a node of another top-level module and of a node under a choice.
@@ -957,7 +957,7 @@ mod tests {
                 assert_eq!(value, "9217");
                 assert_eq!(label_app, None);
             }
-            other => panic!("ValeurInvalide expected, got {other:?}"),
+            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
         }
         match DataValue::Uint32(1500).conforms_to(mtu) {
             Err(DataError::InvalidValue { reason, .. }) => {
@@ -966,7 +966,7 @@ mod tests {
                     "{reason}"
                 );
             }
-            other => panic!("ValeurInvalide expected, got {other:?}"),
+            other => panic!("ValeurInvalide attendue, obtenu {other:?}"),
         }
     }
 

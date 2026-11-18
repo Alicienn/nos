@@ -739,7 +739,7 @@ pub struct CallbackResult {
 #[derive(Debug, thiserror::Error)]
 pub enum ExternalCallbackError {
     /// No callback is registered for the point.
-    #[error("no callback registered")]
+    #[error("aucun rappel enregistré")]
     Absent,
     /// Exception from the external code. Texts **already sanitized and bounded** by the bridge (control
     /// characters replaced by spaces; `class_name` at most 256 bytes, `message` 1 024, `trace`
@@ -755,19 +755,19 @@ pub enum ExternalCallbackError {
         trace: String,
     },
     /// Timeout exceeded.
-    #[error("timeout exceeded ({timeout_ms} ms)")]
+    #[error("délai dépassé ({timeout_ms} ms)")]
     TimeoutExceeded {
         /// The configured timeout.
         timeout_ms: u64,
     },
     /// The external process died.
-    #[error("external process dead (VM {vm})")]
+    #[error("processus externe mort (VM {vm})")]
     VmDead {
         /// Name of the VM.
         vm: String,
     },
     /// Out-of-protocol response.
-    #[error("protocol error: {reason}")]
+    #[error("erreur de protocole : {reason}")]
     Protocol {
         /// Explanation.
         reason: String,
@@ -935,7 +935,7 @@ impl ServiceCallback for ExternalCallbackAdapter {
         let Some(handle) = tokio::runtime::Handle::try_current().ok() else {
             return Err(ServiceError::CallbackFailed {
                 point: self.point.clone(),
-                reason: "no tokio runtime".to_owned(),
+                reason: "aucun runtime tokio".to_owned(),
             });
         };
         if !matches!(
@@ -944,7 +944,7 @@ impl ServiceCallback for ExternalCallbackAdapter {
         ) {
             return Err(ServiceError::CallbackFailed {
                 point: self.point.clone(),
-                reason: "multi-threaded tokio runtime required".to_owned(),
+                reason: "runtime tokio multi-fils requis".to_owned(),
             });
         }
         let service_path = context.instance().to_string();
@@ -1017,7 +1017,7 @@ impl ServiceCallback for ExternalCallbackAdapter {
                 if outcome.properties.len() > PROPERTIES_MAX {
                     return Err(ServiceError::CallbackFailed {
                         point: self.point.clone(),
-                        reason: "property count exceeds the limit".to_owned(),
+                        reason: "nombre de propriétés supérieur à la limite".to_owned(),
                     });
                 }
                 if let Ok(mut properties) = self.properties.lock() {
@@ -1084,7 +1084,7 @@ fn path_error(text: &str, reason: &str) -> ServiceError {
 
 fn parse_path(text: &str) -> Result<DataPath, ServiceError> {
     if text.len() > PATH_LENGTH_MAX {
-        return Err(path_error(text, "path too long"));
+        return Err(path_error(text, "chemin trop long"));
     }
     DataPath::parse(text).map_err(|e| ServiceError::Data(Box::new(e)))
 }
@@ -1092,14 +1092,14 @@ fn parse_path(text: &str) -> Result<DataPath, ServiceError> {
 fn device_path(text: &str) -> Result<(String, DataPath), ServiceError> {
     let start = text
         .find("/device{")
-        .ok_or_else(|| path_error(text, "equipment path expected"))?
+        .ok_or_else(|| path_error(text, "chemin d'équipement attendu"))?
         + 8;
     let end = text[start..]
         .find("}/config/")
         .map(|i| start + i)
-        .ok_or_else(|| path_error(text, "configuration path expected"))?;
+        .ok_or_else(|| path_error(text, "chemin de configuration attendu"))?;
     if start == end {
-        return Err(path_error(text, "empty equipment identifier"));
+        return Err(path_error(text, "identifiant d'équipement vide"));
     }
     let device = text[start..end].to_owned();
     let suffix = &text[end + 9..];
@@ -1225,7 +1225,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let sandbox = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bin unavailable"))?;
+                .map_err(|_| path_error(path, "bac indisponible"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if let Some(config) = sandbox.configs.get(&id) {
@@ -1256,12 +1256,12 @@ impl ServiceTransactionAccess for SandboxAccess {
     ) -> FutureCallback<'a, Result<(), ServiceError>> {
         Box::pin(async move {
             if value.len() > VALUE_LENGTH_MAX {
-                return Err(path_error(path, "value too long"));
+                return Err(path_error(path, "valeur trop longue"));
             }
             let mut sandbox = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bin unavailable"))?;
+                .map_err(|_| path_error(path, "bac indisponible"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if !sandbox.configs.contains_key(&id) {
@@ -1300,7 +1300,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let mut b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bin unavailable"))?;
+                .map_err(|_| path_error(path, "bac indisponible"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if !b.configs.contains_key(&id) {
@@ -1335,7 +1335,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let mut b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bin unavailable"))?;
+                .map_err(|_| path_error(path, "bac indisponible"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if !b.configs.contains_key(&id) {
@@ -1370,7 +1370,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bin unavailable"))?;
+                .map_err(|_| path_error(path, "bac indisponible"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 if let Some(config) = b.configs.get(&id) {
@@ -1396,7 +1396,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let sandbox = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bin unavailable"))?;
+                .map_err(|_| path_error(path, "bac indisponible"))?;
             if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 let tree = sandbox
@@ -1418,7 +1418,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(path, "bin unavailable"))?;
+                .map_err(|_| path_error(path, "bac indisponible"))?;
             let (schema, c) = if path.contains("/device{") {
                 let (id, c) = device_path(path)?;
                 (
@@ -1432,7 +1432,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             };
             let n = schema
                 .node(&c.to_string())
-                .map_err(|_| path_error(path, "node missing from schema"))?;
+                .map_err(|_| path_error(path, "nœud absent du schéma"))?;
             let kind = match n.kind() {
                 nos_yang::schema::NodeKind::Container { .. } => NodeKind::Container,
                 nos_yang::schema::NodeKind::List => NodeKind::List,
@@ -1464,7 +1464,7 @@ impl ServiceTransactionAccess for SandboxAccess {
             let mut b = self
                 .state
                 .lock()
-                .map_err(|_| path_error(&p.name, "bin unavailable"))?;
+                .map_err(|_| path_error(&p.name, "bac indisponible"))?;
             let t = b
                 .templates
                 .read()
@@ -1536,17 +1536,17 @@ mod tests {
     fn schema_test() -> Arc<YangContext> {
         let builder = ContextBuilder::new()
             .add_module_text(YANG_TEST, FormatSource::Yang)
-            .unwrap_or_else(|e| panic!("invalid test schema: {e}"));
+            .unwrap_or_else(|e| panic!("schéma de test invalide : {e}"));
         Arc::new(
             builder
                 .compile()
-                .unwrap_or_else(|e| panic!("schema compilation failed: {e}")),
+                .unwrap_or_else(|e| panic!("compilation du schéma impossible : {e}")),
         )
     }
 
     fn tree_test(schema: &Arc<YangContext>, content: &str) -> DataTree {
         decoder_xml(schema, content.as_bytes(), &DecodingOptions::default())
-            .unwrap_or_else(|e| panic!("invalid test data: {e}"))
+            .unwrap_or_else(|e| panic!("données de test invalides : {e}"))
     }
 
     struct EmptyCallback;
@@ -1634,7 +1634,7 @@ mod tests {
         let context = TemplateContext::new(
             &data,
             DataPath::parse("/servicepoint-test:service")
-                .unwrap_or_else(|e| panic!("invalid test path: {e}")),
+                .unwrap_or_else(|e| panic!("chemin test invalide: {e}")),
             Arc::clone(&provider),
         )
         .with_configs(&configs);
@@ -1875,7 +1875,7 @@ mod tests {
             );
             assert!(access.validate().await.is_ok());
 
-            assert!(access.read("invalid path").await.is_err());
+            assert!(access.read("chemin invalide").await.is_err());
             assert!(
                 access
                     .read("/ncs:devices/device{r2}/config/servicepoint-test:conf/mtu")

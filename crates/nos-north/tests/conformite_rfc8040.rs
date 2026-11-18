@@ -263,18 +263,18 @@ mod tests {
             .and_then(|c| c.add_module_text(EXAMPLE_AUG_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(EXAMPLE_DEV_YANG, FormatSource::Yang))
             .and_then(|c| c.add_module_text(NCS_YANG, FormatSource::Yang))
-            .unwrap_or_else(|e| panic!("server schema: {e:?}"));
+            .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}"));
         if let Some(text) = supplement {
             c = c
                 .add_module_text(text, FormatSource::Yang)
-                .unwrap_or_else(|e| panic!("extra module: {e:?}"));
+                .unwrap_or_else(|e| panic!("module supplémentaire : {e:?}"));
             if text.contains("feature extra-fn") {
                 c = c.activate_features("ex-extra", &["extra-fn"]);
             }
         }
         Arc::new(
             c.compile()
-                .unwrap_or_else(|e| panic!("server schema: {e:?}")),
+                .unwrap_or_else(|e| panic!("schéma du serveur : {e:?}")),
         )
     }
 
@@ -284,7 +284,7 @@ mod tests {
             let device = ContextBuilder::new()
                 .add_module_text(DEVICE_YANG, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("device schema: {e:?}"));
+                .unwrap_or_else(|e| panic!("schéma de l'équipement : {e:?}"));
             Schemas {
                 server: compile_server(None),
                 device: Arc::new(device),
@@ -295,17 +295,17 @@ mod tests {
     // ------------------------------------------------------------------ helpers: data trees
 
     fn cur_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("path '{text}': {e:?}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin « {text} » : {e:?}"))
     }
 
     fn set(tree: &mut DataTree, path: &str, value: &str) {
         tree.define_text(&cur_path(path), value)
-            .unwrap_or_else(|e| panic!("set {path} = {value}: {e:?}"));
+            .unwrap_or_else(|e| panic!("poser {path} = {value} : {e:?}"));
     }
 
     fn create_node(tree: &mut DataTree, path: &str) {
         tree.create(&cur_path(path))
-            .unwrap_or_else(|e| panic!("create {path}: {e:?}"));
+            .unwrap_or_else(|e| panic!("créer {path} : {e:?}"));
     }
 
     fn text_of(tree: &DataTree, path: &str) -> Option<String> {
@@ -364,7 +364,7 @@ mod tests {
     }
 
     fn device_id(name: &str) -> DeviceId {
-        DeviceId::new(name).unwrap_or_else(|e| panic!("device {name}: {e:?}"))
+        DeviceId::new(name).unwrap_or_else(|e| panic!("équipement {name} : {e:?}"))
     }
 
     fn test_settings() -> EffectiveSettings {
@@ -584,7 +584,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "the datastore is locked by another session",
+                    "le datastore est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ));
@@ -597,7 +597,7 @@ mod tests {
         if let Some(c) = state.confirmation.take() {
             state.running = c.prior;
             state.version_running += 1;
-            note_commit(state, "systeme", "rollback");
+            note_commit(state, "systeme", "retour arrière");
             state.returns += 1;
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
@@ -641,7 +641,11 @@ mod tests {
                     history_log: Vec::new(),
                 }),
             };
-            note_commit(&mut core.acquire_lock(), "systeme", "initial configuration");
+            note_commit(
+                &mut core.acquire_lock(),
+                "systeme",
+                "configuration initiale",
+            );
             core
         }
 
@@ -664,7 +668,7 @@ mod tests {
             let mut state = self.acquire_lock();
             set(&mut state.running.server, path, value);
             state.version_running += 1;
-            note_commit(&mut state, "autre", "direct write");
+            note_commit(&mut state, "autre", "écriture directe");
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
                 state.base_candidate = state.version_running;
@@ -689,7 +693,7 @@ mod tests {
             let mut state = self.acquire_lock();
             modify(&mut state.running.server);
             state.version_running += 1;
-            note_commit(&mut state, "autre", "direct write");
+            note_commit(&mut state, "autre", "écriture directe");
             if state.candidate_modified_by.is_none() {
                 state.candidate = state.running.clone();
                 state.base_candidate = state.version_running;
@@ -796,7 +800,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "running changed since candidate synchronization",
+                    "running a changé depuis la synchronisation de candidate",
                     Some("candidate-perime"),
                     Vec::new(),
                 ));
@@ -814,11 +818,11 @@ mod tests {
             let mut state = self.acquire_lock();
             state.calls.push("apply_plan".to_owned());
             let Some(prepare) = state.last.take() else {
-                return usage("appliquer_plan without preparer_plan");
+                return usage("appliquer_plan sans preparer_plan");
             };
             verify_write(&state, identity, prepare.from_candidate)?;
             if prepare.fingerprint != plan.fingerprint {
-                return usage("the applied plan is not the one that was prepared");
+                return usage("le plan appliqué n'est pas celui qui a été préparé");
             }
             if options.without_effect {
                 return Ok(NorthboundCommitResult {
@@ -842,7 +846,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    &format!("the device {refused} refused the change"),
+                    &format!("l'équipement {refused} a refusé la modification"),
                     None,
                     Vec::new(),
                 ));
@@ -898,7 +902,7 @@ mod tests {
                 return Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "no confirmed commit pending",
+                    "aucun commit confirmé en attente",
                     None,
                     Vec::new(),
                 ));
@@ -918,7 +922,7 @@ mod tests {
                     return Err(protocol(
                         ErrorType::Protocol,
                         ErrorLabel::InvalidValue,
-                        "the confirmed commit has no persist",
+                        "le commit confirmé n'a pas de persist",
                         None,
                         Vec::new(),
                     ));
@@ -928,7 +932,7 @@ mod tests {
                         return Err(protocol(
                             ErrorType::Application,
                             ErrorLabel::OperationFailed,
-                            "only the confirmed-commit session can confirm it",
+                            "seule la session du commit confirmé peut le confirmer",
                             None,
                             Vec::new(),
                         ));
@@ -1045,7 +1049,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1061,7 +1065,7 @@ mod tests {
 
         fn validate(&self, _identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let mut state = self.acquire_lock();
-            state.calls.push(format!("validate {}", datastore.name()));
+            state.calls.push(format!("valider {}", datastore.name()));
             let outcome = match datastore {
                 Datastore::Running => validate_set(&state.running),
                 Datastore::Candidate => validate_set(&state.candidate),
@@ -1078,7 +1082,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::InUse,
-                    "candidate is locked by another session",
+                    "candidate est verrouillé par une autre session",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1091,7 +1095,7 @@ mod tests {
 
         fn set_lock(&self, identity: &Identity, datastore: Datastore) -> FutureCore<'_, ()> {
             let Some(session) = identity.session else {
-                return Box::pin(ready(usage("session required")));
+                return Box::pin(ready(usage("session exigée")));
             };
             let mut state = self.acquire_lock();
             state
@@ -1101,7 +1105,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "a transaction is in progress",
+                    "une transaction est en cours",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1110,7 +1114,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "lock already held",
+                    "verrou déjà tenu",
                     None,
                     in_progress_by(v.session),
                 ))));
@@ -1121,7 +1125,7 @@ mod tests {
                 return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
-                    "candidate contains changes from another session",
+                    "candidate contient des changements d'une autre session",
                     None,
                     in_progress_by(0),
                 ))));
@@ -1153,7 +1157,7 @@ mod tests {
             Box::pin(ready(Err(protocol(
                 ErrorType::Protocol,
                 ErrorLabel::OperationFailed,
-                "lock not held by this session",
+                "verrou non tenu par cette session",
                 None,
                 Vec::new(),
             ))))
@@ -1226,14 +1230,14 @@ mod tests {
                 "/ex:echouer" => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationFailed,
-                    "simulated failure",
+                    "panne simulée",
                     Some("panne-test"),
                     Vec::new(),
                 )),
                 _ => Err(protocol(
                     ErrorType::Application,
                     ErrorLabel::OperationNotSupported,
-                    "unknown operation",
+                    "opération inconnue",
                     None,
                     Vec::new(),
                 )),
@@ -1246,7 +1250,7 @@ mod tests {
                 protocol(
                     ErrorType::Application,
                     ErrorLabel::InvalidValue,
-                    "module not served",
+                    "module non servi",
                     None,
                     Vec::new(),
                 )
@@ -1465,18 +1469,18 @@ mod tests {
             }
             let equal = s
                 .find('=')
-                .ok_or_else(|| format!("attribute without '=': {s}"))?;
+                .ok_or_else(|| format!("attribut sans « = » : {s}"))?;
             let name = s[..equal].trim().to_owned();
             let after = s[equal + 1..].trim_start();
             let quote = after
                 .chars()
                 .next()
                 .filter(|c| *c == '"' || *c == '\'')
-                .ok_or_else(|| format!("attribute value without quotes: {s}"))?;
+                .ok_or_else(|| format!("valeur d'attribut sans guillemet : {s}"))?;
             let body = &after[1..];
             let end = body
                 .find(quote)
-                .ok_or_else(|| format!("unclosed attribute value: {s}"))?;
+                .ok_or_else(|| format!("valeur d'attribut non fermée : {s}"))?;
             attrs.push((name, decode_entities(&body[..end])));
             s = &body[end + 1..];
         }
@@ -1492,33 +1496,33 @@ mod tests {
         while i < text.len() {
             let remains = &text[i..];
             if remains.starts_with("<?") {
-                let end = remains.find("?>").ok_or("unclosed instruction")?;
+                let end = remains.find("?>").ok_or("instruction non fermée")?;
                 i += end + 2;
             } else if remains.starts_with("<!--") {
-                let end = remains.find("-->").ok_or("comment not closed")?;
+                let end = remains.find("-->").ok_or("commentaire non fermé")?;
                 i += end + 3;
             } else if remains.starts_with("<![CDATA[") {
-                let end = remains.find("]]>").ok_or("unclosed CDATA")?;
+                let end = remains.find("]]>").ok_or("CDATA non fermé")?;
                 if let Some(n) = stack.last_mut() {
                     n.text.push_str(&remains[9..end]);
                 }
                 i += end + 3;
             } else if remains.starts_with("</") {
-                let end = remains.find('>').ok_or("unterminated closing tag")?;
+                let end = remains.find('>').ok_or("balise fermante non terminée")?;
                 let name = remains[2..end].trim();
-                let expected = qualified_list.pop().ok_or("orphan close")?;
+                let expected = qualified_list.pop().ok_or("fermeture orpheline")?;
                 if expected != name {
-                    return Err(format!("closing tag {name} for {expected}"));
+                    return Err(format!("balise fermante {name} pour {expected}"));
                 }
                 scopes.pop();
-                let node = stack.pop().ok_or("orphan close")?;
+                let node = stack.pop().ok_or("fermeture orpheline")?;
                 match stack.last_mut() {
                     Some(parent) => parent.children.push(node),
                     None => root = Some(node),
                 }
                 i += end + 1;
             } else if remains.starts_with('<') {
-                let end = end_of_tag(remains).ok_or("unterminated tag")?;
+                let end = end_of_tag(remains).ok_or("balise non terminée")?;
                 let mut content = &remains[1..end];
                 let auto = content.ends_with('/');
                 if auto {
@@ -1576,9 +1580,9 @@ mod tests {
             }
         }
         if !stack.is_empty() {
-            return Err("unclosed element".to_owned());
+            return Err("élément non fermé".to_owned());
         }
-        root.ok_or_else(|| "no element".to_owned())
+        root.ok_or_else(|| "aucun élément".to_owned())
     }
 
     /// A server response read.
@@ -1590,7 +1594,7 @@ mod tests {
     impl Rep {
         fn from_text(raw: &str) -> Rep {
             let root =
-                parse_xml(raw).unwrap_or_else(|e| panic!("unreadable XML response ({e}): {raw}"));
+                parse_xml(raw).unwrap_or_else(|e| panic!("réponse XML illisible ({e}) : {raw}"));
             Rep {
                 raw: raw.to_owned(),
                 root,
@@ -1609,7 +1613,7 @@ mod tests {
     }
 
     fn wait_ok(r: &Rep) {
-        assert!(r.is_ok(), "expected <ok/> response: {}", r.raw);
+        assert!(r.is_ok(), "réponse <ok/> attendue : {}", r.raw);
     }
 
     // ------------------------------------------------------------------ the testbench
@@ -1678,7 +1682,7 @@ mod tests {
             assert_eq!(
                 rep.root.attribute("", "message-id"),
                 Some(id.to_string().as_str()),
-                "the rpc-reply copies the message-id: {text}"
+                "le rpc-reply recopie le message-id : {text}"
             );
             rep
         }
@@ -1819,7 +1823,7 @@ mod tests {
 
     fn value_json(r: &RestconfResponse) -> Value {
         serde_json::from_slice(&r.body)
-            .unwrap_or_else(|e| panic!("invalid JSON body ({e}): {}", text(r)))
+            .unwrap_or_else(|e| panic!("corps JSON invalide ({e}) : {}", text(r)))
     }
 
     /// The member of `v` named `name`, with or without module prefix.
@@ -1853,7 +1857,7 @@ mod tests {
             .and_then(|e| e.as_array())
             .and_then(|a| a.first())
             .cloned()
-            .unwrap_or_else(|| panic!("no error body: {}", text(r)))
+            .unwrap_or_else(|| panic!("pas de corps d'erreur : {}", text(r)))
     }
 
     fn label(r: &RestconfResponse) -> String {
@@ -1865,13 +1869,17 @@ mod tests {
     }
 
     fn require_status(r: &RestconfResponse, status: u16) {
-        assert_eq!(r.status, status, "body: {}", text(r));
+        assert_eq!(r.status, status, "corps : {}", text(r));
     }
 
     fn require_error(r: &RestconfResponse, status: u16, tag: &str) {
         require_status(r, status);
-        assert_eq!(header(r, "Content-Type"), Some(JSON), "error content type");
-        assert_eq!(label(r), tag, "error-tag; body: {}", text(r));
+        assert_eq!(
+            header(r, "Content-Type"),
+            Some(JSON),
+            "type de contenu de l'erreur"
+        );
+        assert_eq!(label(r), tag, "error-tag ; corps : {}", text(r));
     }
 
     fn permitted_methods(r: &RestconfResponse) -> Vec<String> {
@@ -1897,7 +1905,7 @@ mod tests {
         let content_type = header(r, "Content-Type").unwrap_or_default();
         assert!(
             content_type == JSON || content_type == XML,
-            "error type: {content_type}"
+            "type de l'erreur : {content_type}"
         );
         let t = text(r);
         assert!(t.contains(tag), "error-tag {tag} : {t}");
@@ -1913,12 +1921,12 @@ mod tests {
         require_status(&r, 200);
         let ms = member(&value_json(&r), "modules-state")
             .cloned()
-            .unwrap_or_else(|| panic!("modules-state member: {}", text(&r)));
+            .unwrap_or_else(|| panic!("membre modules-state : {}", text(&r)));
         let modules = ms
             .get("module")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_else(|| panic!("module list: {ms}"));
+            .unwrap_or_else(|| panic!("liste module : {ms}"));
         (ms, modules)
     }
 
@@ -1932,7 +1940,7 @@ mod tests {
         v.get(name)
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .unwrap_or_else(|| panic!("member {name}: {v}"))
+            .unwrap_or_else(|| panic!("membre {name} : {v}"))
     }
 
     // ------------------------------------------------------------------ TLS and authentication (HTTPS testbench)
@@ -1947,16 +1955,16 @@ mod tests {
             let n = TLS_COUNTER.fetch_add(1, Ordering::Relaxed);
             let path =
                 std::env::temp_dir().join(format!("nos-wp422t-tls-{}-{n}", std::process::id()));
-            std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("folder: {e}"));
+            std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("dossier : {e}"));
             Folder(path)
         }
 
         fn write(&self, name: &str, content: &[u8], mode: u32) -> PathBuf {
             use std::os::unix::fs::PermissionsExt;
             let path = self.0.join(name);
-            std::fs::write(&path, content).unwrap_or_else(|e| panic!("write: {e}"));
+            std::fs::write(&path, content).unwrap_or_else(|e| panic!("écriture : {e}"));
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
-                .unwrap_or_else(|e| panic!("permissions: {e}"));
+                .unwrap_or_else(|e| panic!("droits : {e}"));
             path
         }
     }
@@ -1973,9 +1981,9 @@ mod tests {
     }
 
     fn new_authority(cn: &str) -> Authority {
-        let key = rcgen::KeyPair::generate().unwrap_or_else(|e| panic!("key: {e}"));
+        let key = rcgen::KeyPair::generate().unwrap_or_else(|e| panic!("clé : {e}"));
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new())
-            .unwrap_or_else(|e| panic!("parameters: {e}"));
+            .unwrap_or_else(|e| panic!("paramètres : {e}"));
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         params
             .distinguished_name
@@ -1983,7 +1991,7 @@ mod tests {
         params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
         let cert = params
             .self_signed(&key)
-            .unwrap_or_else(|e| panic!("authority: {e}"));
+            .unwrap_or_else(|e| panic!("autorité : {e}"));
         Authority {
             cert,
             emitter: rcgen::Issuer::new(params, key),
@@ -1999,9 +2007,9 @@ mod tests {
     }
 
     fn leaf(ca: &Authority, cn: &str, client: bool) -> Leaf {
-        let key = rcgen::KeyPair::generate().unwrap_or_else(|e| panic!("key: {e}"));
+        let key = rcgen::KeyPair::generate().unwrap_or_else(|e| panic!("clé : {e}"));
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new())
-            .unwrap_or_else(|e| panic!("parameters: {e}"));
+            .unwrap_or_else(|e| panic!("paramètres : {e}"));
         params.distinguished_name = rcgen::DistinguishedName::new();
         params
             .distinguished_name
@@ -2010,7 +2018,7 @@ mod tests {
             params.subject_alt_names = vec![rcgen::SanType::DnsName(
                 "localhost"
                     .try_into()
-                    .unwrap_or_else(|e| panic!("name: {e:?}")),
+                    .unwrap_or_else(|e| panic!("nom : {e:?}")),
             )];
         }
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
@@ -2021,7 +2029,7 @@ mod tests {
         }];
         let cert = params
             .signed_by(&key, &ca.emitter)
-            .unwrap_or_else(|e| panic!("certificate: {e}"));
+            .unwrap_or_else(|e| panic!("certificat : {e}"));
         Leaf {
             pem: cert.pem(),
             der: cert.der().as_ref().to_vec(),
@@ -2040,7 +2048,7 @@ mod tests {
 
     fn env_server() -> Env {
         let folder = Folder::new();
-        let ca = new_authority("Test authority");
+        let ca = new_authority("Autorite des essais");
         let server = leaf(&ca, "localhost", false);
         let certificate = folder.write("serveur.pem", server.pem.as_bytes(), 0o644);
         let key = folder.write("serveur.cle", server.pem_key.as_bytes(), 0o600);
@@ -2055,7 +2063,7 @@ mod tests {
     /// Server that accepts client certificates from an authority specific to this test (name = common name).
     fn env_with_clients() -> Env {
         let mut env = env_server();
-        let ca_clients = new_authority("Client authority");
+        let ca_clients = new_authority("Autorite des clients");
         let path = env
             ._folder
             .write("clients.pem", ca_clients.cert.pem().as_bytes(), 0o644);
@@ -2074,7 +2082,7 @@ mod tests {
         let mut store = rustls::RootCertStore::empty();
         store
             .add(env.root.clone())
-            .unwrap_or_else(|e| panic!("root: {e}"));
+            .unwrap_or_else(|e| panic!("racine : {e}"));
         let builder = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(versions)
             .unwrap_or_else(|e| panic!("versions : {e}"))
@@ -2087,7 +2095,7 @@ mod tests {
                         rustls::pki_types::PrivatePkcs8KeyDer::from(f.der_key.clone()),
                     ),
                 )
-                .unwrap_or_else(|e| panic!("client certificate: {e}")),
+                .unwrap_or_else(|e| panic!("certificat client : {e}")),
             None => builder.with_no_client_auth(),
         };
         Arc::new(config)
@@ -2269,10 +2277,10 @@ mod tests {
             .unwrap_or_else(|e| panic!("config_serveur : {e:?}"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .unwrap_or_else(|e| panic!("listen: {e}"));
+            .unwrap_or_else(|e| panic!("écoute : {e}"));
         let address = listener
             .local_addr()
-            .unwrap_or_else(|e| panic!("address: {e}"));
+            .unwrap_or_else(|e| panic!("adresse : {e}"));
         let accepting = tokio_rustls::TlsAcceptor::from(config);
         let context = Arc::clone(&bench.context);
         let auth = Arc::new(AuthTls {
@@ -2430,7 +2438,7 @@ mod tests {
             .split(' ')
             .nth(1)
             .and_then(|s| s.parse().ok())
-            .ok_or_else(|| std::io::Error::other(format!("unreadable HTTP response: {text}")))?;
+            .ok_or_else(|| std::io::Error::other(format!("réponse HTTP illisible : {text}")))?;
         Ok(HttpResponse {
             status,
             in_headers: head.to_owned(),
@@ -2522,7 +2530,7 @@ mod tests {
             .into_iter()
             .filter(|id| !cites.contains(id))
             .collect();
-        assert!(missing_list.is_empty(), "MUST not quoted: {missing_list:?}");
+        assert!(missing_list.is_empty(), "MUST non cités : {missing_list:?}");
     }
 
     // ================================================================== RFC 8040: common scenarios (data)
@@ -2615,18 +2623,18 @@ mod tests {
             let cache = header(r, "Cache-Control");
             assert!(
                 cache.is_some_and(|c| c.contains("no-cache") || c.contains("no-store")),
-                "Cache-Control missing (status {}): {:?}",
+                "Cache-Control absent (statut {}) : {:?}",
                 r.status,
                 cache
             );
         }
         assert!(
             statuses.iter().any(|s| *s >= 400),
-            "errors were tested: {statuses:?}"
+            "des erreurs ont été testées : {statuses:?}"
         );
         assert!(
             statuses.iter().any(|s| *s < 300),
-            "successes were tested: {statuses:?}"
+            "des succès ont été testés : {statuses:?}"
         );
         statuses.iter().any(|s| *s >= 400) && statuses.iter().any(|s| *s < 300)
     }
@@ -2643,7 +2651,7 @@ mod tests {
                 .await;
             require_error(&r, 415, "invalid-value");
         }
-        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
         bench
             .send(
                 request(HttpMethod::Put, "/restconf/data/ex:top/nom")
@@ -2663,7 +2671,7 @@ mod tests {
         r.body = br#"{"ex:simple":[{"id":"x"}]}"#.to_vec();
         let rep = bench.send(r).await;
         require_error(&rep, 400, "malformed-message");
-        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
         rep
     }
 
@@ -2676,12 +2684,12 @@ mod tests {
             ))
             .await;
         require_status(&r, 204);
-        assert!(r.body.is_empty(), "204 without body");
+        assert!(r.body.is_empty(), "204 sans corps");
         let running = bench.core.running();
         assert!(!exists(&running, "/ex:top/simple[id='b']"));
         assert!(
             exists(&running, "/ex:top/simple[id='a']"),
-            "the other entries remain"
+            "les autres entrées restent"
         );
         let r = bench.send(get("/restconf/data/ex:top/simple=b")).await;
         require_error(&r, 404, "invalid-value");
@@ -2713,7 +2721,7 @@ mod tests {
             .send(request(HttpMethod::Delete, "/restconf/data/ex:autre"))
             .await;
         require_error(&r, 404, "invalid-value");
-        assert_eq!(bench.core.commit_count(), prior, "no commit");
+        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
         r
     }
 
@@ -2732,11 +2740,11 @@ mod tests {
         for key in ["a", "b", "a,b", "a/b", "x%41"] {
             assert!(
                 exists(&running, &format!("/ex:top/simple[id='{key}']")),
-                "{key} deleted"
+                "{key} supprimée"
             );
         }
         assert!(exists(&running, "/ex:top/tags[.='rouge']"));
-        assert_eq!(bench.core.commit_count(), prior, "nothing is deleted");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est supprimé");
         r
     }
 
@@ -2744,11 +2752,11 @@ mod tests {
         let bench = Bench::new();
         let r = bench.send(get("/restconf/data/ex:top/simple=a%2Fb")).await;
         require_status(&r, 200);
-        assert!(contains_chain(&r, "barre"), "entry 'a/b': {}", text(&r));
+        assert!(contains_chain(&r, "barre"), "entrée « a/b » : {}", text(&r));
         // Single decoding: `x%2541` is the literal key "x%41" ...
         let r = bench.send(get("/restconf/data/ex:top/simple=x%2541")).await;
         require_status(&r, 200);
-        assert!(contains_chain(&r, "pct"), "key 'x%41': {}", text(&r));
+        assert!(contains_chain(&r, "pct"), "clé « x%41 » : {}", text(&r));
         // ... and `x%41` is the key "xA", which does not exist.
         let r = bench.send(get("/restconf/data/ex:top/simple=x%41")).await;
         require_error(&r, 404, "invalid-value");
@@ -2759,19 +2767,19 @@ mod tests {
         let bench = Bench::new();
         let r = bench.send(get("/restconf/data/ex:top/paire=a,b")).await;
         require_status(&r, 200);
-        assert!(contains_chain(&r, "ab"), "entry (a,b): {}", text(&r));
+        assert!(contains_chain(&r, "ab"), "entrée (a,b) : {}", text(&r));
         assert!(
             !contains_chain(&r, "ba"),
-            "not the entry (b,a): {}",
+            "pas l'entrée (b,a) : {}",
             text(&r)
         );
         // The key order is that of `key`: (b,a) is another entry.
         let r = bench.send(get("/restconf/data/ex:top/paire=b,a")).await;
         require_status(&r, 200);
-        assert!(contains_chain(&r, "ba"), "entry (b,a): {}", text(&r));
+        assert!(contains_chain(&r, "ba"), "entrée (b,a) : {}", text(&r));
         assert!(
             !contains_chain(&r, "ab"),
-            "not the entry (a,b): {}",
+            "pas l'entrée (a,b) : {}",
             text(&r)
         );
         // An entry that does not exist.
@@ -2847,8 +2855,12 @@ mod tests {
         // `a%2Cb` is ONE key "a,b".
         let r = bench.send(get("/restconf/data/ex:top/simple=a%2Cb")).await;
         require_status(&r, 200);
-        assert!(contains_chain(&r, "virgule"), "entry 'a,b': {}", text(&r));
-        assert!(contains_chain(&r, "a,b"), "decoded key: {}", text(&r));
+        assert!(
+            contains_chain(&r, "virgule"),
+            "entrée « a,b » : {}",
+            text(&r)
+        );
+        assert!(contains_chain(&r, "a,b"), "clé décodée : {}", text(&r));
         // `a,b` not encoded in a list with a simple key: two key values for one key.
         let r = bench.send(get("/restconf/data/ex:top/simple=a,b")).await;
         require_error(&r, 400, "invalid-value");
@@ -2877,7 +2889,7 @@ mod tests {
             ))
             .await;
         require_status(&r, 409);
-        assert_eq!(bench.core.commit_count(), prior, "no write");
+        assert_eq!(bench.core.commit_count(), prior, "aucune écriture");
         assert_eq!(
             text_of(&bench.core.running(), "/ex:top/nom").as_deref(),
             Some("coeur")
@@ -2917,7 +2929,7 @@ mod tests {
             let tag = label(&r);
             assert!(tag == "in-use" || tag == "lock-denied", "error-tag : {tag}");
         }
-        assert_eq!(bench.core.commit_count(), prior, "no write");
+        assert_eq!(bench.core.commit_count(), prior, "aucune écriture");
         let running = bench.core.running();
         assert_eq!(text_of(&running, "/ex:top/nom").as_deref(), Some("coeur"));
         assert!(exists(&running, "/ex:top/simple[id='b']"));
@@ -2950,8 +2962,12 @@ mod tests {
             .into_iter()
             .filter(|a| a.contains("plan") || a.contains("candidate"))
             .collect();
-        assert_eq!(calls, ["prepare_plan", "apply_plan"], "core calls");
-        assert_eq!(bench.core.commit_count(), 2, "one more transaction");
+        assert_eq!(calls, ["prepare_plan", "apply_plan"], "appels du cœur");
+        assert_eq!(
+            bench.core.commit_count(),
+            2,
+            "une seule transaction de plus"
+        );
         r
     }
 
@@ -2963,8 +2979,8 @@ mod tests {
         let v = value_json(&r);
         let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("object: {}", text(&r)));
-        assert_eq!(object_value.len(), 1, "a single member: {}", text(&r));
+            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
+        assert_eq!(object_value.len(), 1, "un seul membre : {}", text(&r));
         let errors = object_value
             .get("ietf-restconf:errors")
             .unwrap_or_else(|| panic!("ietf-restconf:errors : {}", text(&r)));
@@ -2988,7 +3004,7 @@ mod tests {
             error_type: ErrorType::Application,
             label: ErrorLabel::LockDenied,
             path: Some("/ex:top/simple[id='a']".to_owned()),
-            message: "lock held".to_owned(),
+            message: "verrou tenu".to_owned(),
             app_tag: Some("candidate-perime".to_owned()),
             info: vec![("session-id".to_owned(), "7".to_owned())],
         };
@@ -3014,7 +3030,7 @@ mod tests {
         );
         assert_eq!(
             e.get("error-message").and_then(Value::as_str),
-            Some("lock held")
+            Some("verrou tenu")
         );
         let info = e
             .get("error-info")
@@ -3044,17 +3060,17 @@ mod tests {
             "/restconf/operations/ex:redemarrer",
         ] {
             let r = bench.send(get(uri).without_header("Accept")).await;
-            assert!(r.status >= 400, "expected error for {uri}: {}", r.status);
+            assert!(r.status >= 400, "erreur attendue pour {uri} : {}", r.status);
             let content_type = header(&r, "Content-Type").unwrap_or_default().to_owned();
             assert!(
                 content_type == JSON || content_type == XML,
-                "error type for {uri}: {content_type}"
+                "type de l'erreur pour {uri} : {content_type}"
             );
             types.push(content_type);
         }
         assert!(
             types.windows(2).all(|p| p[0] == p[1]),
-            "still the same type: {types:?}"
+            "toujours le même type : {types:?}"
         );
         types
     }
@@ -3079,7 +3095,10 @@ mod tests {
         let modifie1 = header(&after, "Last-Modified")
             .unwrap_or_default()
             .to_owned();
-        assert_ne!(etag1, etag0, "the ETag changes after a configuration write");
+        assert_ne!(
+            etag1, etag0,
+            "l'ETag change après une écriture de configuration"
+        );
         let top1 = bench.send(get("/restconf/data/ex:top")).await;
         let etag_top1 = header(&top1, "ETag").unwrap_or_default().to_owned();
         assert_ne!(etag_top1, etag_top0);
@@ -3091,14 +3110,14 @@ mod tests {
         assert_eq!(
             header(&state, "ETag"),
             Some(etag1.as_str()),
-            "ETag insensitive to state"
+            "ETag insensible à l'état"
         );
         assert_eq!(header(&state, "Last-Modified"), Some(modifie1.as_str()));
         let top2 = bench.send(get("/restconf/data/ex:top")).await;
         assert_eq!(
             header(&top2, "ETag"),
             Some(etag_top1.as_str()),
-            "Resource ETag"
+            "ETag de la ressource"
         );
         let v = value_json(&bench.send(get("/restconf/data/ex:top/etat/compteur")).await);
         assert_eq!(member(&v, "compteur").and_then(Value::as_u64), Some(42));
@@ -3112,7 +3131,7 @@ mod tests {
         let etag = header(&r1, "ETag").unwrap_or_default().to_owned();
         assert!(
             etag.len() > 2 && etag.trim_start_matches("W/").starts_with('"') && etag.ends_with('"'),
-            "ETag in quotes: {etag}"
+            "ETag entre guillemets : {etag}"
         );
         let modified = header(&r1, "Last-Modified").unwrap_or_default().to_owned();
         assert!(modified.ends_with(" GMT"), "date HTTP : {modified}");
@@ -3128,14 +3147,14 @@ mod tests {
         let etag3 = header(&r3, "ETag").unwrap_or_default().to_owned();
         assert!(
             !etag3.is_empty() && etag3 != etag,
-            "ETag changed: {etag} -> {etag3}"
+            "ETag changé : {etag} -> {etag3}"
         );
         assert_ne!(header(&r3, "Last-Modified"), Some(modified.as_str()));
         // The `ETag` of a resource is served too.
         let r = bench.send(get("/restconf/data/ex:top/simple=a")).await;
         assert!(
             header(&r, "ETag").is_some_and(|e| !e.is_empty()),
-            "Resource ETag"
+            "ETag de la ressource"
         );
         r
     }
@@ -3165,9 +3184,9 @@ mod tests {
         let d1 = header(&bench.send(get(BASE)).await, "ETag")
             .unwrap_or_default()
             .to_owned();
-        assert_ne!(e1, e0, "Ancestor's ETag");
-        assert_ne!(d1, d0, "Datastore ETag");
-        assert!(!f1.is_empty(), "Modified resource ETag");
+        assert_ne!(e1, e0, "ETag de l'ancêtre");
+        assert_ne!(d1, d0, "ETag du datastore");
+        assert!(!f1.is_empty(), "ETag de la ressource modifiée");
         // An even deeper descendant.
         bench
             .core
@@ -3187,8 +3206,8 @@ mod tests {
         let v = value_json(&r);
         let object_value = v
             .as_object()
-            .unwrap_or_else(|| panic!("object: {}", text(&r)));
-        assert_eq!(object_value.len(), 1, "a single member: {}", text(&r));
+            .unwrap_or_else(|| panic!("objet : {}", text(&r)));
+        assert_eq!(object_value.len(), 1, "un seul membre : {}", text(&r));
         let data = object_value
             .get("ietf-restconf:data")
             .unwrap_or_else(|| panic!("ietf-restconf:data : {}", text(&r)));
@@ -3320,7 +3339,7 @@ mod tests {
             ))
             .await;
         require_status(&h, 404);
-        assert!(h.body.is_empty(), "HEAD without body: {}", text(&h));
+        assert!(h.body.is_empty(), "HEAD sans corps : {}", text(&h));
         assert!(header(&h, "Cache-Control").is_some());
         h
     }
@@ -3332,7 +3351,7 @@ mod tests {
         let h = bench.send(request(HttpMethod::Head, uri)).await;
         require_status(&g, 200);
         assert_eq!(h.status, g.status);
-        assert!(h.body.is_empty(), "HEAD without body: {}", text(&h));
+        assert!(h.body.is_empty(), "HEAD sans corps : {}", text(&h));
         assert_eq!(header(&h, "Content-Type"), header(&g, "Content-Type"));
         assert!(header(&h, "ETag").is_some(), "ETag de HEAD");
         assert_eq!(header(&h, "ETag"), header(&g, "ETag"));
@@ -3344,17 +3363,17 @@ mod tests {
         let bench = Bench::new();
         let date = |r: &RestconfResponse| header(r, "Last-Modified").unwrap_or_default().to_owned();
         let ds0 = date(&bench.send(get(BASE)).await);
-        assert!(ds0.ends_with(" GMT"), "datastore date: {ds0}");
+        assert!(ds0.ends_with(" GMT"), "date du datastore : {ds0}");
         // A configuration descendant changes (next commit, one hour later).
         bench
             .core
             .write_direct(|a| set(a, "/ex:top/simple[id='a']/valeur", "autre"));
         let ds1 = date(&bench.send(get(BASE)).await);
-        assert_ne!(ds1, ds0, "the datastore was modified");
+        assert_ne!(ds1, ds0, "le datastore a été modifié");
         let top1 = date(&bench.send(get("/restconf/data/ex:top")).await);
         let entree1 = date(&bench.send(get("/restconf/data/ex:top/simple=a")).await);
-        assert_eq!(top1, ds1, "ex:top : a descendant has changed");
-        assert_eq!(entree1, ds1, "simple=a: its sheet changed");
+        assert_eq!(top1, ds1, "ex:top : un descendant a changé");
+        assert_eq!(entree1, ds1, "simple=a : sa feuille a changé");
         // An unchanged resource: its own timestamp or that of the datastore.
         let name = date(&bench.send(get("/restconf/data/ex:top/nom")).await);
         assert!(name == ds0 || name == ds1, "ex:top/nom : {name}");
@@ -3416,9 +3435,9 @@ mod tests {
         require_error(&r, 404, "invalid-value");
         assert!(
             !exists(&bench.core.running(), "/ex:top/simple[id='zzz']"),
-            "nothing is created"
+            "rien n'est créé"
         );
-        assert_eq!(bench.core.commit_count(), prior, "no commit");
+        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
         r
     }
 
@@ -3441,7 +3460,7 @@ mod tests {
             text_of(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
             Some("vb")
         );
-        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
         r
     }
 
@@ -3454,7 +3473,7 @@ mod tests {
             )
             .await;
         require_status(&r, 204);
-        assert!(r.body.is_empty(), "204 without body");
+        assert!(r.body.is_empty(), "204 sans corps");
         let running = bench.core.running();
         assert_eq!(
             text_of(&running, "/ex:top/simple[id='a']/valeur").as_deref(),
@@ -3463,7 +3482,7 @@ mod tests {
         assert_eq!(
             text_of(&running, "/ex:top/simple[id='a']/note").as_deref(),
             Some("na"),
-            "the unsent leaf is kept (merge)"
+            "la feuille non envoyée est conservée (fusion)"
         );
         assert_eq!(
             text_of(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
@@ -3485,10 +3504,10 @@ mod tests {
         let running = bench.core.running();
         assert!(
             exists(&running, "/ex:top/tags[.='rouge']"),
-            "value unchanged"
+            "valeur inchangée"
         );
         assert!(!exists(&running, "/ex:top/tags[.='bleu']"));
-        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
         r
     }
 
@@ -3509,7 +3528,7 @@ mod tests {
             text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va")
         );
-        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
         r
     }
 
@@ -3530,7 +3549,7 @@ mod tests {
         );
         assert!(
             !text(&r).contains("errors"),
-            "no error information: {}",
+            "pas d'informations d'erreur : {}",
             text(&r)
         );
         assert_eq!(
@@ -3627,7 +3646,7 @@ mod tests {
             .await;
         require_error(&r, 400, "malformed-message");
         assert!(!exists(&bench.core.running(), "/ex:top/simple[id='x1']"));
-        assert_eq!(bench.core.commit_count(), prior, "no commit");
+        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
         r
     }
 
@@ -3644,9 +3663,9 @@ mod tests {
         assert_eq!(
             text_of(&bench.core.running(), "/ex:top/simple[id='a']/valeur").as_deref(),
             Some("va"),
-            "the existing entry is not modified"
+            "l'entrée existante n'est pas modifiée"
         );
-        assert_eq!(bench.core.commit_count(), prior, "no commit");
+        assert_eq!(bench.core.commit_count(), prior, "aucun commit");
         // An existing leaf too.
         let r = bench
             .send(
@@ -3677,7 +3696,7 @@ mod tests {
             text_of(&running, "/ex:top/simple[id='b']/valeur").as_deref(),
             Some("vb")
         );
-        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
         // Composite key: only one of the two components changes.
         let r = bench
             .send(
@@ -3686,7 +3705,7 @@ mod tests {
             )
             .await;
         require_error(&r, 400, "invalid-value");
-        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
         r
     }
 
@@ -3712,7 +3731,7 @@ mod tests {
             )
             .await;
         require_status(&r, 204);
-        assert!(r.body.is_empty(), "204 without body");
+        assert!(r.body.is_empty(), "204 sans corps");
         let running = bench.core.running();
         assert_eq!(
             text_of(&running, "/ex:top/simple[id='n1']/valeur").as_deref(),
@@ -3720,7 +3739,7 @@ mod tests {
         );
         assert!(
             !exists(&running, "/ex:top/simple[id='n1']/note"),
-            "replacement, not merge"
+            "remplacement, pas fusion"
         );
         // An existing leaf.
         let r = bench
@@ -3750,7 +3769,7 @@ mod tests {
         assert_eq!(text_of(&running, "/ex:autre/x").as_deref(), Some("1"));
         assert!(
             !exists(&running, "/ex:top/simple[id='a']"),
-            "the whole config is replaced"
+            "toute la config est remplacée"
         );
         assert!(!exists(&running, "/ex:top/paire[k1='a'][k2='b']"));
         assert!(!exists(&running, "/ex:top/ex-aug:bonus"));
@@ -3770,10 +3789,10 @@ mod tests {
         let running = bench.core.running();
         assert!(
             exists(&running, "/ex:top/tags[.='rouge']"),
-            "value unchanged"
+            "valeur inchangée"
         );
         assert!(!exists(&running, "/ex:top/tags[.='bleu']"));
-        assert_eq!(bench.core.commit_count(), prior, "nothing is modified");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est modifié");
         r
     }
 
@@ -3787,7 +3806,7 @@ mod tests {
             .send(request(HttpMethod::Put, uri).with_json(""))
             .await;
         require_status(&r, 400);
-        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
         assert!(exists(
             &bench.core.running(),
             "/ex:top/simple[id='a']/valeur"
@@ -3832,13 +3851,13 @@ mod tests {
         for r in &responses {
             assert!(
                 (200..300).contains(&r.status),
-                "status {}: {}",
+                "statut {} : {}",
                 r.status,
                 text(r)
             );
             assert!(
                 !text(r).contains("ietf-restconf:errors") && !text(r).contains("<errors"),
-                "no error information in a 2xx response: {}",
+                "pas d'informations d'erreur dans une réponse 2xx : {}",
                 text(r)
             );
         }
@@ -4232,7 +4251,7 @@ mod tests {
         require_status(&r, 200);
         member(&value_json(&r), "top")
             .cloned()
-            .unwrap_or_else(|| panic!("top member: {}", text(&r)))
+            .unwrap_or_else(|| panic!("membre top : {}", text(&r)))
     }
 
     fn has_member(top: &Value, name: &str) -> bool {
@@ -4325,7 +4344,7 @@ mod tests {
         let expected_all = bench.core.schema_server().modules();
         assert!(
             expected_all.len() >= 4,
-            "the test bench loads at least four modules"
+            "le banc charge au moins quatre modules"
         );
         for m in &expected_all {
             let revision = m.revision.clone().unwrap_or_default();
@@ -4339,20 +4358,20 @@ mod tests {
             assert_eq!(
                 entries.len(),
                 1,
-                "one entry per module {} {revision}",
+                "une entrée par module {} {revision}",
                 m.name
             );
             assert_eq!(
                 member_text(entries[0], "namespace"),
                 m.namespace,
-                "namespace of {}",
+                "espace de noms de {}",
                 m.name
             );
         }
         assert_eq!(
             modules.len(),
             expected_all.len(),
-            "neither more nor less: {modules:?}"
+            "ni plus ni moins : {modules:?}"
         );
         modules.len() == expected_all.len()
     }
@@ -4417,7 +4436,7 @@ mod tests {
             .map(|m| (m.name, m.revision.unwrap_or_default()))
             .collect();
         expected_values.sort();
-        assert_eq!(read_items, expected_values, "one entry per module used");
+        assert_eq!(read_items, expected_values, "une entrée par module utilisé");
     }
 
     // ------------------------------------------------------------------ TLS and authentication
@@ -4442,23 +4461,23 @@ mod tests {
         ] {
             let tcp = tokio::net::TcpStream::connect(server.address)
                 .await
-                .unwrap_or_else(|e| panic!("connection: {e}"));
+                .unwrap_or_else(|e| panic!("connexion : {e}"));
             let name = rustls::pki_types::ServerName::try_from("localhost")
-                .unwrap_or_else(|e| panic!("name: {e}"));
+                .unwrap_or_else(|e| panic!("nom : {e}"));
             let flow = tokio_rustls::TlsConnector::from(client_tls(&env, &versions, None))
                 .connect(name, tcp)
                 .await
-                .unwrap_or_else(|e| panic!("handshake {expected_value:?}: {e}"));
+                .unwrap_or_else(|e| panic!("poignée {expected_value:?} : {e}"));
             assert_eq!(flow.get_ref().1.protocol_version(), Some(expected_value));
         }
         // TLS 1.0 and 1.1: fatal alert `protocol_version`.
         for (version, name) in [(0x0301u16, "TLS 1.0"), (0x0302, "TLS 1.1")] {
             let mut tcp = tokio::net::TcpStream::connect(server.address)
                 .await
-                .unwrap_or_else(|e| panic!("connection: {e}"));
+                .unwrap_or_else(|e| panic!("connexion : {e}"));
             tcp.write_all(&client_hello(version))
                 .await
-                .unwrap_or_else(|e| panic!("write: {e}"));
+                .unwrap_or_else(|e| panic!("écriture : {e}"));
             let mut received = Vec::new();
             let mut buffer = [0u8; 1024];
             let reading = tokio::time::timeout(Duration::from_secs(10), async {
@@ -4470,13 +4489,13 @@ mod tests {
                 }
             })
             .await;
-            assert!(reading.is_ok(), "{name} : no response within 10 s");
+            assert!(reading.is_ok(), "{name} : pas de réponse dans les 10 s");
             assert!(
                 received.len() >= 7,
-                "{name} : alert expected, got {received:?}"
+                "{name} : alerte attendue, reçu {received:?}"
             );
-            assert_eq!(received[0], 0x15, "{name} : alert record");
-            assert_eq!(received[6], 70, "{name} : protocol_version alert");
+            assert_eq!(received[0], 0x15, "{name} : enregistrement d'alerte");
+            assert_eq!(received[6], 70, "{name} : alerte protocol_version");
         }
     }
 
@@ -4490,7 +4509,7 @@ mod tests {
         // Plain HTTP on the port: no data is served.
         let mut tcp = tokio::net::TcpStream::connect(server.address)
             .await
-            .unwrap_or_else(|e| panic!("connection: {e}"));
+            .unwrap_or_else(|e| panic!("connexion : {e}"));
         let _ = tcp
             .write_all(
                 format!(
@@ -4503,8 +4522,8 @@ mod tests {
         let mut received = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(5), tcp.read_to_end(&mut received)).await;
         let text = String::from_utf8_lossy(&received);
-        assert!(!text.contains("HTTP/1.1"), "no HTTP response: {text:?}");
-        assert!(!text.contains("coeur"), "no data: {text:?}");
+        assert!(!text.contains("HTTP/1.1"), "aucune réponse HTTP : {text:?}");
+        assert!(!text.contains("coeur"), "aucune donnée : {text:?}");
         assert_eq!(bench.core.commit_count(), 1);
         // Control: the same request over TLS is served.
         let r = https_request(
@@ -4544,21 +4563,21 @@ mod tests {
         let server = serve_https(&env, &bench).await;
         let tcp = tokio::net::TcpStream::connect(server.address)
             .await
-            .unwrap_or_else(|e| panic!("connection: {e}"));
+            .unwrap_or_else(|e| panic!("connexion : {e}"));
         let name = rustls::pki_types::ServerName::try_from("localhost")
-            .unwrap_or_else(|e| panic!("name: {e}"));
+            .unwrap_or_else(|e| panic!("nom : {e}"));
         let flow = tokio_rustls::TlsConnector::from(client_tls(&env, rustls::ALL_VERSIONS, None))
             .connect(name, tcp)
             .await
-            .unwrap_or_else(|e| panic!("handshake: {e}"));
+            .unwrap_or_else(|e| panic!("poignée : {e}"));
         let present_entries = flow
             .get_ref()
             .1
             .peer_certificates()
-            .unwrap_or_else(|| panic!("no certificate presented"));
+            .unwrap_or_else(|| panic!("aucun certificat présenté"));
         let (_, cert) = X509Certificate::from_der(present_entries[0].as_ref())
-            .unwrap_or_else(|e| panic!("unreadable certificate: {e}"));
-        assert_eq!(cert.version(), X509Version::V3, "X.509v3 certificate");
+            .unwrap_or_else(|e| panic!("certificat illisible : {e}"));
+        assert_eq!(cert.version(), X509Version::V3, "certificat X.509v3");
     }
 
     // exigence: RFC8040-2.5-MUST-1
@@ -4609,7 +4628,7 @@ mod tests {
         )
         .await
         .unwrap_or_else(|e| panic!("HTTPS : {e}"));
-        assert_eq!(r.status, 200, "Basic schema accepted: {}", r.body);
+        assert_eq!(r.status, 200, "schéma Basic accepté : {}", r.body);
         // An unknown scheme does not authenticate; the response `401` announces `Basic`.
         let r = https_request(
             server.address,
@@ -4638,7 +4657,7 @@ mod tests {
             .core
             .history_log(&identity, 1)
             .await
-            .unwrap_or_else(|e| panic!("history: {e:?}"))
+            .unwrap_or_else(|e| panic!("historique : {e:?}"))
             .into_iter()
             .next()
             .map(|c| c.author)
@@ -4712,7 +4731,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("HTTPS : {e}"));
             assert_eq!(r.status, 401, "{request} : {}", r.body);
         }
-        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
         assert_eq!(
             bench.core.value_running("/ex:top/nom").as_deref(),
             Some("coeur")
@@ -4736,7 +4755,7 @@ mod tests {
         assert_eq!(r.status, 200, "{}", r.body);
         let plain = tokio::net::TcpStream::connect(server.address)
             .await
-            .unwrap_or_else(|e| panic!("connection: {e}"));
+            .unwrap_or_else(|e| panic!("connexion : {e}"));
         drop(plain);
     }
 
@@ -4784,9 +4803,9 @@ mod tests {
         assert_eq!(
             t.matches("rel=\"restconf\"").count(),
             1,
-            "a single restconf link: {t}"
+            "un seul lien restconf : {t}"
         );
-        assert_eq!(t.matches("<Link ").count(), 1, "a single link: {t}");
+        assert_eq!(t.matches("<Link ").count(), 1, "un seul lien : {t}");
         assert!(t.contains("href=\"/restconf\""), "{t}");
     }
 
@@ -4841,7 +4860,7 @@ mod tests {
         for rpc in ["ex:redemarrer", "ex:calculer", "ex:ping", "ex:echouer"] {
             assert!(
                 operations.iter().any(|o| o == rpc),
-                "RPC {rpc} missing from /operations: {operations:?}"
+                "RPC {rpc} absente de /operations : {operations:?}"
             );
         }
         assert!(
@@ -4850,14 +4869,14 @@ mod tests {
                 .calls()
                 .iter()
                 .any(|a| a.starts_with("operation")),
-            "list runs nothing"
+            "lister n'exécute rien"
         );
         // Each listed operation exists (no phantom operation).
         for rpc in &operations {
             let r = bench
                 .send(get(&format!("/restconf/operations/{rpc}")))
                 .await;
-            assert_ne!(r.status, 404, "{rpc} listed but unknown");
+            assert_ne!(r.status, 404, "{rpc} listée mais inconnue");
         }
         let mut no_ghost = !operations.is_empty();
         for rpc in &operations {
@@ -4894,7 +4913,7 @@ mod tests {
             ))
             .await;
         require_status(&r, 204);
-        assert!(r.body.is_empty(), "RPC without output: no body");
+        assert!(r.body.is_empty(), "RPC sans sortie : aucun corps");
         assert_eq!(
             bench
                 .core
@@ -4931,7 +4950,7 @@ mod tests {
                 .calls()
                 .iter()
                 .any(|a| a.starts_with("operation")),
-            "nothing is executed"
+            "rien n'est exécuté"
         );
         let r = bench
             .send(post(
@@ -4960,7 +4979,7 @@ mod tests {
                 .calls()
                 .iter()
                 .any(|a| a.starts_with("operation")),
-            "nothing is executed"
+            "rien n'est exécuté"
         );
     }
 
@@ -5044,7 +5063,7 @@ mod tests {
     async fn rfc8040_3_7_must_1() {
         let bench = Bench::new();
         let (_, modules) = modules_state(&bench).await;
-        let example = named_entry(&modules, "ex").unwrap_or_else(|| panic!("listed module ex"));
+        let example = named_entry(&modules, "ex").unwrap_or_else(|| panic!("module ex listé"));
         // The core serves the module text: the leaf `schema` is present and the URL is valid.
         let url = member_text(example, "schema");
         let r = bench
@@ -5055,7 +5074,7 @@ mod tests {
             )
             .await;
         require_status(&r, 200);
-        assert_eq!(text(&r), EXAMPLE_YANG, "served module text");
+        assert_eq!(text(&r), EXAMPLE_YANG, "texte du module servi");
         assert!(
             header(&r, "Content-Type").is_some_and(|t| t.starts_with("application/yang")),
             "{:?}",
@@ -5086,8 +5105,11 @@ mod tests {
                 .await,
         );
         let (etag1, modifie1) = lu(&bench.send(get(BASE)).await);
-        assert_ne!(etag1, etag0, "ETag after a NETCONF write");
-        assert_ne!(modifie1, modifie0, "Last-Modified after a NETCONF write");
+        assert_ne!(etag1, etag0, "ETag après une écriture NETCONF");
+        assert_ne!(
+            modifie1, modifie0,
+            "Last-Modified après une écriture NETCONF"
+        );
         assert_eq!(
             lu(&bench.send(get(BASE)).await),
             (etag1.clone(), modifie1.clone())
@@ -5185,7 +5207,7 @@ mod tests {
             ))
             .await;
         require_error(&r, 400, "invalid-value");
-        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
     }
 
     // exigence: RFC8040-4.8-MUST-2
@@ -5264,7 +5286,7 @@ mod tests {
             ))
             .await;
         assert_eq!(r.status, 400, "{}", text(&r));
-        assert_eq!(bench.core.commit_count(), prior, "nothing is written");
+        assert_eq!(bench.core.commit_count(), prior, "rien n'est écrit");
     }
 
     // exigence: RFC8040-4.8.5-MUST-2
@@ -5298,7 +5320,7 @@ mod tests {
         assert_eq!(
             top["niveau"],
             serde_json::json!(5),
-            "unwritten default reported: {top}"
+            "défaut non écrit rapporté : {top}"
         );
         assert!(has_member(&top, "nom") && has_member(&top, "etat"), "{top}");
         top
@@ -5309,7 +5331,7 @@ mod tests {
         // Written by the client with its default value: removed in `trim`.
         bench.core.set_running("/ex:top/niveau", "5");
         let top = top_json(&bench, "").await;
-        assert_eq!(top["niveau"], serde_json::json!(5), "base mode: {top}");
+        assert_eq!(top["niveau"], serde_json::json!(5), "mode de base : {top}");
         let top = top_json(&bench, "?with-defaults=trim").await;
         assert!(!has_member(&top, "niveau"), "{top}");
         // State data at its default value: removed too.
@@ -5344,7 +5366,7 @@ mod tests {
         assert!(
             top.get("@nom")
                 .is_none_or(|m| m.get("ietf-netconf-with-defaults:default").is_none()),
-            "a node that is not a default is not marked: {top}"
+            "un nœud qui n'est pas un défaut n'est pas marqué : {top}"
         );
         // XML: attribute `default="true"` in the RFC 6243 namespace.
         let r = bench
@@ -5504,7 +5526,7 @@ mod tests {
         expected_values.sort();
         assert_eq!(
             announced_items, expected_values,
-            "exact list, no stream capacity before J7"
+            "liste exacte, pas de capacité de flux avant J7"
         );
         // Every announced parameter is accepted, every non-announced parameter is refused.
         for request in ["?depth=1", "?fields=nom", "?with-defaults=trim"] {
@@ -5530,7 +5552,7 @@ mod tests {
         assert_eq!(top["nom"], serde_json::json!("coeur"), "{top}");
         assert!(
             !has_member(&top, "simple"),
-            "only `nom` is requested: {top}"
+            "seul `nom` est demandé : {top}"
         );
         let top = top_json(&bench, "?depth=%31").await;
         assert!(has_member(&top, "nom"), "{top}");
@@ -5567,7 +5589,7 @@ mod tests {
         for expected_value in EXPECTED_CAPABILITIES {
             assert!(
                 announced_items.iter().any(|c| c == expected_value),
-                "capability {expected_value} missing: {announced_items:?}"
+                "capacité {expected_value} absente : {announced_items:?}"
             );
         }
         let mut all_of_them = true;

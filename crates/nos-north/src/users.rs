@@ -92,19 +92,19 @@ pub fn validate_name(name: &str) -> Result<(), NorthError> {
         })
     };
     if name.is_empty() {
-        return denial("empty name");
+        return denial("nom vide");
     }
     if name.chars().count() > NAME_MAX {
-        return denial("name longer than 64 characters");
+        return denial("nom de plus de 64 caractères");
     }
     if name.starts_with('-') {
-        return denial("name starting with a dash");
+        return denial("nom commençant par un tiret");
     }
     if !name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
     {
-        return denial("allowed characters: letters, digits, dot, underscore, hyphen");
+        return denial("caractère permis : lettres, chiffres, point, tiret bas, tiret");
     }
     Ok(())
 }
@@ -125,12 +125,12 @@ pub fn validate_name(name: &str) -> Result<(), NorthError> {
 pub fn validate_password(password: &str) -> Result<(), NorthError> {
     if password.is_empty() {
         return Err(NorthError::InvalidUserName {
-            reason: "empty password".to_owned(),
+            reason: "mot de passe vide".to_owned(),
         });
     }
     if password.len() > PASSWORD_MAX {
         return Err(NorthError::InvalidUserName {
-            reason: "password longer than 1,024 bytes".to_owned(),
+            reason: "mot de passe de plus de 1 024 octets".to_owned(),
         });
     }
     Ok(())
@@ -211,10 +211,13 @@ impl UserBase {
                     .map(|metadata| metadata.permissions().mode())
                     .unwrap_or(0);
                 if mode & 0o022 != 0 {
-                    return Err(io_reason(path, "user database writable by group or others"));
+                    return Err(io_reason(
+                        path,
+                        "base utilisateurs modifiable par le groupe ou les autres",
+                    ));
                 }
                 if mode & 0o044 != 0 {
-                    tracing::warn!(path = %path.display(), "user database readable by group or others");
+                    tracing::warn!(path = %path.display(), "base utilisateurs lisible par le groupe ou les autres");
                 }
             }
             base.do_load()?;
@@ -229,7 +232,7 @@ impl UserBase {
         };
         let meta = fs::metadata(path).map_err(|e| io_error(path, e))?;
         if meta.len() > 4 * 1024 * 1024 {
-            return Err(io_reason(path, "user database larger than 4 MiB"));
+            return Err(io_reason(path, "base utilisateurs supérieure à 4 Mio"));
         }
         let file = File::open(path).map_err(|e| io_error(path, e))?;
         let mut bytes = Vec::new();
@@ -237,48 +240,49 @@ impl UserBase {
             .read_to_end(&mut bytes)
             .map_err(|e| io_error(path, e))?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|_| io_reason(path, "user database unreadable or corrupt"))?;
+            .map_err(|_| io_reason(path, "base utilisateurs illisible ou corrompue"))?;
         let object_value = value
             .as_object()
-            .ok_or_else(|| io_reason(path, "user database corrupt"))?;
+            .ok_or_else(|| io_reason(path, "base utilisateurs corrompue"))?;
         if object_value
             .get("version")
             .and_then(serde_json::Value::as_u64)
             != Some(1)
         {
-            return Err(io_reason(path, "unknown users base version"));
+            return Err(io_reason(path, "version de base utilisateurs inconnue"));
         }
         let lines = object_value
             .get("utilisateurs")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| io_reason(path, "user list is corrupted"))?;
+            .ok_or_else(|| io_reason(path, "liste d'utilisateurs corrompue"))?;
         let mut users = BTreeMap::new();
         for line in lines {
             let name = line
                 .get("nom")
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| io_reason(path, "username missing"))?;
-            validate_name(name).map_err(|_| io_reason(path, "invalid username in database"))?;
+                .ok_or_else(|| io_reason(path, "nom utilisateur absent"))?;
+            validate_name(name)
+                .map_err(|_| io_reason(path, "nom utilisateur invalide dans la base"))?;
             let fingerprint = line
                 .get("empreinte")
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| io_reason(path, "fingerprint missing from the database"))?;
+                .ok_or_else(|| io_reason(path, "empreinte absente dans la base"))?;
             verify_phc_load(fingerprint)
-                .map_err(|_| io_reason(path, "corrupted fingerprint in the database"))?;
+                .map_err(|_| io_reason(path, "empreinte corrompue dans la base"))?;
             let json_keys = line
                 .get("cles")
                 .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| io_reason(path, "corrupted keys in the database"))?;
+                .ok_or_else(|| io_reason(path, "clés corrompues dans la base"))?;
             if json_keys.len() > 256 {
-                return Err(io_reason(path, "too many keys in the database"));
+                return Err(io_reason(path, "trop de clés dans la base"));
             }
             let mut keys = Vec::new();
             for key in json_keys {
                 let text = key
                     .as_str()
-                    .ok_or_else(|| io_reason(path, "corrupted key in the database"))?;
+                    .ok_or_else(|| io_reason(path, "clé corrompue dans la base"))?;
                 parse_key(text)
-                    .map_err(|_| io_reason(path, "corrupted public key in the database"))?;
+                    .map_err(|_| io_reason(path, "clé publique corrompue dans la base"))?;
                 keys.push(text.to_owned());
             }
             if users
@@ -291,7 +295,7 @@ impl UserBase {
                 )
                 .is_some()
             {
-                return Err(io_reason(path, "duplicate username in database"));
+                return Err(io_reason(path, "nom utilisateur dupliqué dans la base"));
             }
         }
         self.users = users;
@@ -363,7 +367,7 @@ impl UserBase {
             )
             .collect();
         let bytes = serde_json::to_vec(&serde_json::json!({"version":1,"utilisateurs":lines}))
-            .map_err(|_| io_reason(path, "cannot encode user database"))?;
+            .map_err(|_| io_reason(path, "encodage de la base utilisateurs impossible"))?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -485,7 +489,7 @@ impl UserBase {
     /// Adds a valid SSH public key to the account.
     pub fn add_public_key(&mut self, name: &str, openssh_key: &str) -> Result<(), NorthError> {
         let canonical_form = canonize_key(openssh_key).map_err(|_| NorthError::Usage {
-            message: "invalid SSH public key".to_owned(),
+            message: "clé publique SSH invalide".to_owned(),
         })?;
         self.modify(|us| {
             let u = us.get_mut(name).ok_or_else(|| NorthError::UnknownUser {
@@ -509,7 +513,7 @@ impl UserBase {
                 .retain(|c| fingerprint_key(c).as_deref() != Some(fingerprint));
             if prior == u.keys.len() {
                 return Err(NorthError::Usage {
-                    message: "public key fingerprint missing".to_owned(),
+                    message: "empreinte de clé publique absente".to_owned(),
                 });
             }
             Ok(())
@@ -622,13 +626,13 @@ fn compute_hash(password: &str) -> Result<String, NorthError> {
         Some(32),
     )
     .map_err(|_| NorthError::InvalidUserName {
-        reason: "invalid argon2 parameters".to_owned(),
+        reason: "paramètres argon2 invalides".to_owned(),
     })?;
     argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
         .hash_password(password.as_bytes())
         .map(|h| h.to_string())
         .map_err(|_| NorthError::InvalidUserName {
-            reason: "cannot hash password".to_owned(),
+            reason: "hachage du mot de passe impossible".to_owned(),
         })
 }
 fn parse_key(line: &str) -> Result<russh::keys::PublicKey, ()> {
@@ -728,7 +732,7 @@ impl LocalAuthenticator {
             Err(e) => {
                 tracing::error!(
                     error = %e,
-                    "local authenticator not initialized: all passwords will be rejected"
+                    "authentificateur local non initialisé : tous les mots de passe seront refusés"
                 );
                 Self::not_initialized(base, rules, cache_duration, computations_concurrent)
             }
@@ -1002,7 +1006,7 @@ impl Authenticator for LocalAuthenticator {
 }
 fn auth_denial() -> NorthError {
     NorthError::Authentication {
-        reason: "identifiers refused".to_owned(),
+        reason: "identifiants refusés".to_owned(),
     }
 }
 
@@ -1026,7 +1030,7 @@ mod tests {
         assert!(fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).is_ok());
         let outcome = UserBase::open(&path);
         let _ = fs::remove_dir_all(&folder);
-        assert!(outcome.is_err(), "base 0666 accepted");
+        assert!(outcome.is_err(), "base en 0666 acceptée");
     }
 
     use super::*;
@@ -1152,6 +1156,6 @@ mod tests {
         let fingerprint = compute_hash(&password);
         let duration = start.elapsed();
         assert!(fingerprint.is_ok());
-        eprintln!("WP425 Argon2id hash for {PASSWORD_MAX} bytes in release: {duration:?}");
+        eprintln!("WP425 hachage Argon2id pour {PASSWORD_MAX} octets en release : {duration:?}");
     }
 }

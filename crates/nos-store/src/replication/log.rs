@@ -85,7 +85,7 @@ pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, Stora
         ReplicatedEntry::Join { members } => {
             if members.len() > 5 {
                 return Err(StorageError::InsufficientSpace {
-                    message: "a Raft membership exceeds five members".to_owned(),
+                    message: "une adhésion Raft dépasse cinq membres".to_owned(),
                 });
             }
             body.push(1);
@@ -99,7 +99,7 @@ pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, Stora
         ReplicatedEntry::Write(e) => {
             if e.audit.len() > crate::audit::BATCH_MAX {
                 return Err(StorageError::InsufficientSpace {
-                    message: "audit batch replicated above LOT_MAX".to_owned(),
+                    message: "lot d'audit répliqué supérieur à LOT_MAX".to_owned(),
                 });
             }
             body.push(2);
@@ -130,12 +130,12 @@ pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, Stora
                 let raw = crate::engine::encode_audit_entry(audit_entry)?;
                 total_audit = total_audit.checked_add(raw.len()).ok_or_else(|| {
                     StorageError::InsufficientSpace {
-                        message: "replicated audit total size overflowed".to_owned(),
+                        message: "taille totale de l'audit répliqué débordée".to_owned(),
                     }
                 })?;
                 if total_audit > crate::audit::AUDIT_BATCH_MAX_BYTES {
                     return Err(StorageError::InsufficientSpace {
-                        message: "replicated audit greater than LOT_AUDIT_MAX_OCTETS".to_owned(),
+                        message: "audit répliqué supérieur à LOT_AUDIT_MAX_OCTETS".to_owned(),
                     });
                 }
                 write_bytes(&mut body, &raw)?;
@@ -152,7 +152,7 @@ pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, Stora
         ReplicatedEntry::Scope { version_min, data } => {
             if data.len() > EXTENSION_CAP {
                 return Err(StorageError::InsufficientSpace {
-                    message: "Raft extension larger than 4 MiB".to_owned(),
+                    message: "extension Raft supérieure à 4 Mio".to_owned(),
                 });
             }
             body.push(5);
@@ -161,11 +161,11 @@ pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, Stora
         }
     }
     let size = u32::try_from(body.len()).map_err(|_| StorageError::InsufficientSpace {
-        message: "Raft payload too large".to_owned(),
+        message: "charge Raft trop volumineuse".to_owned(),
     })?;
     if body.len() > MEMORY_CAP_J8 {
         return Err(StorageError::InsufficientSpace {
-            message: "Raft entry exceeds the J8 memory ceiling".to_owned(),
+            message: "entrée Raft supérieure au plafond mémoire J8".to_owned(),
         });
     }
     let mut outcome = Vec::with_capacity(body.len().saturating_add(10));
@@ -184,11 +184,11 @@ pub fn decode_replicated_entry(
 ) -> Result<ReplicatedEntry, StorageError> {
     if bytes.len() > MEMORY_CAP_J8 {
         return Err(StorageError::InsufficientSpace {
-            message: "Raft entry exceeds the J8 memory ceiling".to_owned(),
+            message: "entrée Raft supérieure au plafond mémoire J8".to_owned(),
         });
     }
     if bytes.len() < 10 {
-        return Err(corrupted("record too short"));
+        return Err(corrupted("enregistrement trop court"));
     }
     let version = u16::from_le_bytes([bytes[0], bytes[1]]);
     if version != crate::format::VERSION_FORMAT {
@@ -199,16 +199,16 @@ pub fn decode_replicated_entry(
     }
     let length = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
     if length != bytes.len().saturating_sub(10) {
-        return Err(corrupted("announced length inconsistent"));
+        return Err(corrupted("longueur annoncée incohérente"));
     }
     let crc_pos = bytes.len() - 4;
     let crc = u32::from_le_bytes(
         bytes[crc_pos..]
             .try_into()
-            .map_err(|_| corrupted("truncated CRC"))?,
+            .map_err(|_| corrupted("CRC tronqué"))?,
     );
     if crc != crate::format::checksum_control(&bytes[..crc_pos]) {
-        return Err(corrupted("invalid checksum"));
+        return Err(corrupted("somme de contrôle invalide"));
     }
     let mut l = Reader {
         data: &bytes[6..crc_pos],
@@ -220,7 +220,7 @@ pub fn decode_replicated_entry(
         1 => {
             let n = l.u32()? as usize;
             if n > 5 || n > l.remaining() / 12 {
-                return Err(corrupted("member count exceeds remaining bytes"));
+                return Err(corrupted("nombre de membres supérieur aux octets restants"));
             }
             let mut members = Vec::with_capacity(n);
             for _ in 0..n {
@@ -238,7 +238,7 @@ pub fn decode_replicated_entry(
             let n = l.u32()? as usize;
             if n > l.remaining() / 8 {
                 return Err(corrupted(
-                    "auxiliary operation count exceeds remaining bytes",
+                    "nombre d'opérations auxiliaires supérieur aux octets restants",
                 ));
             }
             let mut auxiliaries = Vec::with_capacity(n);
@@ -251,20 +251,22 @@ pub fn decode_replicated_entry(
                 });
             }
             if auxiliaries.len() != annexes.len() {
-                return Err(corrupted("inconsistent count of auxiliary annexes"));
+                return Err(corrupted("nombre d'annexes auxiliaires incohérent"));
             }
             for (op, annex) in auxiliaries.iter_mut().zip(annexes) {
                 let Some((space, key)) = annex.key.split_once('/') else {
-                    return Err(corrupted("invalid auxiliary key"));
+                    return Err(corrupted("clé auxiliaire invalide"));
                 };
                 if op.space != space || op.key != key {
-                    return Err(corrupted("auxiliary key inconsistent with the annex"));
+                    return Err(corrupted("clé auxiliaire incohérente avec l'annexe"));
                 }
                 op.value = annex.bytes;
             }
             let audit_count = l.u32()? as usize;
             if audit_count > crate::audit::BATCH_MAX || audit_count > l.remaining() / 4 {
-                return Err(corrupted("audit entry count exceeds remaining bytes"));
+                return Err(corrupted(
+                    "nombre d'entrées d'audit supérieur aux octets restants",
+                ));
             }
             let mut audit = Vec::with_capacity(audit_count);
             let mut total_audit = 0usize;
@@ -272,13 +274,13 @@ pub fn decode_replicated_entry(
                 let raw = l.bytes()?;
                 let audit_entry = crate::engine::decode_audit_entry(raw)?;
                 if crate::engine::encode_audit_entry(&audit_entry)? != raw {
-                    return Err(corrupted("non-canonical audit encoding"));
+                    return Err(corrupted("encodage d'audit non canonique"));
                 }
                 total_audit = total_audit
                     .checked_add(raw.len())
-                    .ok_or_else(|| corrupted("audit total size overflowed"))?;
+                    .ok_or_else(|| corrupted("taille totale de l'audit débordée"))?;
                 if total_audit > crate::audit::AUDIT_BATCH_MAX_BYTES {
-                    return Err(corrupted("audit exceeds LOT_AUDIT_MAX_OCTETS"));
+                    return Err(corrupted("audit supérieur à LOT_AUDIT_MAX_OCTETS"));
                 }
                 audit.push(audit_entry);
             }
@@ -298,16 +300,16 @@ pub fn decode_replicated_entry(
         4 => ReplicatedEntry::ReadOnly(match l.u8()? {
             0 => false,
             1 => true,
-            _ => return Err(corrupted("invalid boolean value")),
+            _ => return Err(corrupted("valeur booléenne invalide")),
         }),
         5 => ReplicatedEntry::Scope {
             version_min: l.u16()?,
             data: l.bytes()?.to_vec(),
         },
-        _ => return Err(corrupted("unknown Raft entry type")),
+        _ => return Err(corrupted("type d'entrée Raft inconnu")),
     };
     if l.remaining() != 0 {
-        return Err(corrupted("superfluous bytes after the entry"));
+        return Err(corrupted("octets superflus après l'entrée"));
     }
     Ok(value)
 }
@@ -391,21 +393,21 @@ impl RaftLog {
                 let bytes = v.value();
                 load_bytes = load_bytes
                     .checked_add(bytes.len() as u64)
-                    .ok_or_else(|| corrupted("journal total size overflowed"))?;
+                    .ok_or_else(|| corrupted("taille totale du journal débordée"))?;
                 if load_bytes > MEMORY_CAP_J8 as u64
                     || options.bytes_cap.is_some_and(|cap| load_bytes > cap)
                 {
                     return Err(StorageError::InsufficientSpace {
-                        message: "existing Raft journal exceeds configured limit".to_owned(),
+                        message: "journal Raft existant supérieur au plafond configuré".to_owned(),
                     });
                 }
                 if bytes.len() < 8 {
-                    return Err(corrupted("persisted entry too short"));
+                    return Err(corrupted("entrée persistée trop courte"));
                 }
                 let term = u64::from_le_bytes(
                     bytes[..8]
                         .try_into()
-                        .map_err(|_| corrupted("truncated term"))?,
+                        .map_err(|_| corrupted("terme tronqué"))?,
                 );
                 state.entries.insert(
                     k.value(),
@@ -424,7 +426,7 @@ impl RaftLog {
                 if b.len() == 8 {
                     state.purge = Some(u64::from_le_bytes(
                         b.try_into()
-                            .map_err(|_| corrupted("invalid purge metadata"))?,
+                            .map_err(|_| corrupted("métadonnée purge invalide"))?,
                     ));
                 }
             }
@@ -435,10 +437,12 @@ impl RaftLog {
                 let b = v.value();
                 if b.len() == 17 {
                     let term = u64::from_le_bytes(
-                        b[..8].try_into().map_err(|_| corrupted("invalid vote"))?,
+                        b[..8].try_into().map_err(|_| corrupted("vote invalide"))?,
                     );
                     let candidate_short = u64::from_le_bytes(
-                        b[9..17].try_into().map_err(|_| corrupted("invalid vote"))?,
+                        b[9..17]
+                            .try_into()
+                            .map_err(|_| corrupted("vote invalide"))?,
                     );
                     state.vote = Some(PersistentVote {
                         term,
@@ -470,7 +474,7 @@ impl RaftLog {
     pub fn add(&self, entries: &[RaftLogEntry]) -> Result<(), StorageError> {
         if entries.len() > 10_000 {
             return Err(StorageError::InsufficientSpace {
-                message: "Raft addition above 10,000 entries".to_owned(),
+                message: "ajout Raft supérieur à 10 000 entrées".to_owned(),
             });
         }
         let mut state = self.data.lock().unwrap_or_else(|p| p.into_inner());
@@ -483,7 +487,7 @@ impl RaftLog {
         for e in entries {
             if e.load.len() > u32::MAX as usize || e.load.len() > MEMORY_CAP_J8 {
                 return Err(StorageError::InsufficientSpace {
-                    message: "Raft input payload above the limit".to_owned(),
+                    message: "charge d'entrée Raft supérieure à la limite".to_owned(),
                 });
             }
             if e.index != expected {
@@ -502,7 +506,7 @@ impl RaftLog {
             );
         if self.cap.is_some_and(|p| total > p) {
             return Err(StorageError::InsufficientSpace {
-                message: "Raft log limit reached".to_owned(),
+                message: "plafond du journal Raft atteint".to_owned(),
             });
         }
         if let Some(db) = &self.disk {
@@ -605,7 +609,7 @@ impl RaftLog {
                     && old.candidate != vote.candidate))
         {
             return Err(corrupted(
-                "vote going back or different candidate in the same term",
+                "vote qui recule ou candidat différent dans le même terme",
             ));
         }
         if let Some(db) = &self.disk {
@@ -662,7 +666,7 @@ fn err_engine(message: String) -> StorageError {
 }
 fn write_u32(b: &mut Vec<u8>, n: usize) -> Result<(), StorageError> {
     let n = u32::try_from(n).map_err(|_| StorageError::InsufficientSpace {
-        message: "Raft list too long".to_owned(),
+        message: "liste Raft trop longue".to_owned(),
     })?;
     b.extend_from_slice(&n.to_le_bytes());
     Ok(())
@@ -692,7 +696,7 @@ impl Reader<'_> {
     }
     fn reads(&mut self, n: usize) -> Result<&[u8], StorageError> {
         if n > self.remaining() {
-            return Err(corrupted("truncated field"));
+            return Err(corrupted("champ tronqué"));
         }
         let start = self.pos;
         self.pos += n;
@@ -705,21 +709,21 @@ impl Reader<'_> {
         Ok(u16::from_le_bytes(
             self.reads(2)?
                 .try_into()
-                .map_err(|_| corrupted("truncated u16"))?,
+                .map_err(|_| corrupted("u16 tronqué"))?,
         ))
     }
     fn u32(&mut self) -> Result<u32, StorageError> {
         Ok(u32::from_le_bytes(
             self.reads(4)?
                 .try_into()
-                .map_err(|_| corrupted("truncated u32"))?,
+                .map_err(|_| corrupted("u32 tronqué"))?,
         ))
     }
     fn u64(&mut self) -> Result<u64, StorageError> {
         Ok(u64::from_le_bytes(
             self.reads(8)?
                 .try_into()
-                .map_err(|_| corrupted("truncated u64"))?,
+                .map_err(|_| corrupted("u64 tronqué"))?,
         ))
     }
     fn bytes(&mut self) -> Result<&[u8], StorageError> {
@@ -727,7 +731,7 @@ impl Reader<'_> {
         self.reads(n)
     }
     fn text(&mut self) -> Result<String, StorageError> {
-        String::from_utf8(self.bytes()?.to_vec()).map_err(|_| corrupted("non-UTF-8 text"))
+        String::from_utf8(self.bytes()?.to_vec()).map_err(|_| corrupted("texte non UTF-8"))
     }
     fn option_u64(&mut self) -> Result<Option<u64>, StorageError> {
         let present = self.u8()?;
@@ -735,7 +739,7 @@ impl Reader<'_> {
         match present {
             0 => Ok(None),
             1 => Ok(Some(value)),
-            _ => Err(corrupted("invalid u64 option")),
+            _ => Err(corrupted("option u64 invalide")),
         }
     }
 }
@@ -780,7 +784,7 @@ impl StateMachine {
         let number_value = index_raft
             .checked_add(self.offset)
             .and_then(|n| n.checked_add(1))
-            .ok_or_else(|| corrupted("index overflow applied"))?;
+            .ok_or_else(|| corrupted("débordement de l'index appliqué"))?;
         let last = self.store.last_commit()?.map_or(0, |n| n.0);
         if last >= number_value {
             return Ok(ApplicationResult::AlreadyApplicable);
@@ -793,7 +797,7 @@ impl StateMachine {
         if number_value != expected {
             return Err(StorageError::Engine {
                 message: format!(
-                    "gap in applied indexes: expected {expected}, received {number_value}"
+                    "trou dans les index appliqués : attendu {expected}, reçu {number_value}"
                 ),
             });
         }
@@ -843,12 +847,12 @@ impl StateMachine {
     pub fn install_snapshot(&self, flow: SnapshotFlow) -> Result<(), StorageError> {
         if flow.version_format != crate::format::VERSION_FORMAT {
             return Err(StorageError::SnapshotInvalid {
-                reason: "unknown format version".to_owned(),
+                reason: "version de format inconnue".to_owned(),
             });
         }
         if flow.last_applied.0 < flow.offset {
             return Err(StorageError::SnapshotInvalid {
-                reason: "offset inconsistent with dernier_applique".to_owned(),
+                reason: "décalage incohérent avec dernier_applique".to_owned(),
             });
         }
         let mut records = Vec::new();
@@ -856,50 +860,50 @@ impl StateMachine {
         for chunk in &flow.chunks {
             if chunk.len() > 8 * 1024 * 1024 {
                 return Err(StorageError::SnapshotInvalid {
-                    reason: "chunk larger than 8 MiB".to_owned(),
+                    reason: "morceau supérieur à 8 Mio".to_owned(),
                 });
             }
             let mut pos = 0usize;
             while pos < chunk.len() {
                 if chunk.len() - pos < 4 {
                     return Err(StorageError::SnapshotInvalid {
-                        reason: "truncated length".to_owned(),
+                        reason: "longueur tronquée".to_owned(),
                     });
                 }
                 let n = u32::from_le_bytes(
                     chunk[pos..pos + 4]
                         .try_into()
-                        .map_err(|_| corrupted("truncated length"))?,
+                        .map_err(|_| corrupted("longueur tronquée"))?,
                 ) as usize;
                 pos += 4;
                 if n > chunk.len() - pos {
                     return Err(StorageError::SnapshotInvalid {
-                        reason: "truncated entry".to_owned(),
+                        reason: "entrée tronquée".to_owned(),
                     });
                 }
                 flow_bytes =
                     flow_bytes
                         .checked_add(n)
                         .ok_or_else(|| StorageError::SnapshotInvalid {
-                            reason: "stream total size overflowed".to_owned(),
+                            reason: "taille totale du flux débordée".to_owned(),
                         })?;
                 if flow_bytes > MEMORY_CAP_J8 {
                     return Err(StorageError::SnapshotInvalid {
-                        reason: "stream exceeds J8 memory ceiling".to_owned(),
+                        reason: "flux supérieur au plafond mémoire J8".to_owned(),
                     });
                 }
                 records.push(chunk[pos..pos + n].to_vec());
                 pos += n;
                 if records.len() > 1_000_000 {
                     return Err(StorageError::SnapshotInvalid {
-                        reason: "snapshot too large".to_owned(),
+                        reason: "instantané trop grand".to_owned(),
                     });
                 }
             }
         }
         if flow.last_applied.0 != records.len() as u64 {
             return Err(StorageError::SnapshotInvalid {
-                reason: "final index inconsistent".to_owned(),
+                reason: "index final incohérent".to_owned(),
             });
         }
         let mut decoded_items = Vec::with_capacity(records.len());
@@ -912,14 +916,14 @@ impl StateMachine {
                 )?;
             if entry.index != i as u64 + 1 {
                 return Err(StorageError::SnapshotInvalid {
-                    reason: "gap in the stream indexes".to_owned(),
+                    reason: "trou dans les index du flux".to_owned(),
                 });
             }
             let mut auxiliaries = Vec::with_capacity(annexes.len());
             for a in annexes {
                 let Some((space, key)) = a.key.split_once('/') else {
                     return Err(StorageError::SnapshotInvalid {
-                        reason: "auxiliary key without space".to_owned(),
+                        reason: "clé auxiliaire sans espace".to_owned(),
                     });
                 };
                 auxiliaries.push(Operation {
@@ -948,7 +952,7 @@ impl StateMachine {
                 .any(|(i, (_, bytes))| records.get(i) != Some(bytes))
         {
             return Err(StorageError::SnapshotInvalid {
-                reason: "the local store diverges from the prefix".to_owned(),
+                reason: "le magasin local diverge du préfixe".to_owned(),
             });
         }
         if local.len() < decoded_items.len() {
@@ -1000,7 +1004,7 @@ impl SnapshotBuilder {
                 counter = 0;
             }
             let n = u32::try_from(bytes.len()).map_err(|_| StorageError::InsufficientSpace {
-                message: "entry too large for a snapshot".to_owned(),
+                message: "entrée trop grande pour un instantané".to_owned(),
             })?;
             current.extend_from_slice(&n.to_le_bytes());
             current.extend_from_slice(&bytes);
@@ -1034,7 +1038,7 @@ mod tests {
         Arc::new(
             nos_yang::context::ContextBuilder::new()
                 .compile()
-                .expect("test context"),
+                .expect("contexte de test"),
         )
     }
 
@@ -1049,8 +1053,8 @@ mod tests {
         let join = ReplicatedEntry::Join {
             members: vec![member.clone()],
         };
-        let bytes = encode_replicated_entry(&join).expect("encode membership");
-        let decoded = decode_replicated_entry(&bytes, &context()).expect("decode membership");
+        let bytes = encode_replicated_entry(&join).expect("encoder adhésion");
+        let decoded = decode_replicated_entry(&bytes, &context()).expect("décoder adhésion");
         assert!(matches!(decoded, ReplicatedEntry::Join { members } if members == vec![member]));
 
         let schema = context();
@@ -1073,8 +1077,8 @@ mod tests {
             }],
             audit: Vec::new(),
         });
-        let bytes = encode_replicated_entry(&writing).expect("encode write");
-        let decoded = decode_replicated_entry(&bytes, &schema).expect("decode write");
+        let bytes = encode_replicated_entry(&writing).expect("encoder écriture");
+        let decoded = decode_replicated_entry(&bytes, &schema).expect("décoder écriture");
         assert_eq!(
             std::mem::discriminant(&decoded),
             std::mem::discriminant(&writing)
@@ -1095,7 +1099,7 @@ mod tests {
     #[test]
     fn log_in_memory_truncated_and_refuses_inconsistent_vote() {
         let log = RaftLog::in_memory(LogOptions::default());
-        let load = encode_replicated_entry(&ReplicatedEntry::Empty).expect("empty payload");
+        let load = encode_replicated_entry(&ReplicatedEntry::Empty).expect("charge vide");
         let entries = (1..=4)
             .map(|index| RaftLogEntry {
                 index,
@@ -1105,7 +1109,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(log.add(&entries).is_ok());
         assert!(log.truncate_after(2).is_ok());
-        assert_eq!(log.last_index().expect("last index"), Some(2));
+        assert_eq!(log.last_index().expect("dernier index"), Some(2));
         assert!(
             log.add(&[RaftLogEntry {
                 index: 4,
@@ -1128,13 +1132,13 @@ mod tests {
             })
             .is_err()
         );
-        assert_eq!(log.last_index_purge().expect("index purged"), None);
+        assert_eq!(log.last_index_purge().expect("index purgé"), None);
     }
 
     // exigence: BRIEF-TEST-7
     #[test]
     fn decode_refuses_crc_and_boolean_out_of_domain() {
-        let mut bytes = encode_replicated_entry(&ReplicatedEntry::Empty).expect("empty entry");
+        let mut bytes = encode_replicated_entry(&ReplicatedEntry::Empty).expect("entrée vide");
         bytes[6] = 77;
         let end = bytes.len() - 4;
         let crc = crate::format::checksum_control(&bytes[..end]);
@@ -1144,8 +1148,8 @@ mod tests {
             Err(StorageError::Corrupted { .. })
         ));
 
-        let mut bool_invalid =
-            encode_replicated_entry(&ReplicatedEntry::ReadOnly(true)).expect("read-only entry");
+        let mut bool_invalid = encode_replicated_entry(&ReplicatedEntry::ReadOnly(true))
+            .expect("entrée lecture seule");
         bool_invalid[7] = 2;
         let end = bool_invalid.len() - 4;
         let crc = crate::format::checksum_control(&bool_invalid[..end]);
@@ -1192,7 +1196,7 @@ mod tests {
         };
         entry.fingerprint = entry
             .fingerprint_expected(&previous_entry)
-            .expect("audit fingerprint");
+            .expect("empreinte audit");
         entry
     }
 
@@ -1318,7 +1322,7 @@ mod tests {
         assert!(store.is_read_only());
         let audit_log =
             crate::audit::AuditLog::open(Arc::clone(&store), crate::audit::ConfigAudit::default())
-                .expect("open audit");
+                .expect("ouvrir audit");
         let proof = audit_log.verify_chain(None).expect("verify");
         assert_eq!(proof.last_index, 2);
         assert_eq!(proof.fingerprint_head, a2.fingerprint);

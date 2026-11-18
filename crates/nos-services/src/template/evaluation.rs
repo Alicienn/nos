@@ -486,7 +486,7 @@ impl XPathFunction for NsoFunction {
     ) -> Result<XPathValue, nos_data::errors::XPathError> {
         use nos_data::errors::XPathError;
         let error = || XPathError::Type {
-            reason: "invalid argument count or type".into(),
+            reason: "nombre ou type d'arguments invalide".into(),
         };
         match self {
             Self::Compare if args.len() == 2 => {
@@ -963,7 +963,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     TemplateError::InvalidValue {
                         position: pos.clone(),
                         path: output_path.clone(),
-                        reason: "value incompatible with the YANG type".into(),
+                        reason: "valeur incompatible avec le type YANG".into(),
                     }
                 })?;
                 let result = self.push_effect(device, output_path, op, Some(value), None, pos);
@@ -1044,7 +1044,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     TemplateError::InvalidValue {
                         position: pos.clone(),
                         path: path.clone(),
-                        reason: "value incompatible with the YANG type".into(),
+                        reason: "valeur incompatible avec le type YANG".into(),
                     }
                 })?;
                 let entry = append_step(
@@ -1081,7 +1081,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 return Err(TemplateError::InvalidValue {
                     position: pos.clone(),
                     path: self.node.clone(),
-                    reason: "list key missing".into(),
+                    reason: "clé de liste manquante".into(),
                 });
             };
             let NodeTemplate::Element {
@@ -1128,7 +1128,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 return Err(TemplateError::InvalidValue {
                     position: pos.clone(),
                     path: self.target.clone(),
-                    reason: "multiple list keys each produce multiple nodes".into(),
+                    reason: "plusieurs clés de liste produisent chacune plusieurs nœuds".into(),
                 });
             }
             if choices.len() > 1 {
@@ -1212,7 +1212,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             return Err(TemplateError::InvalidAttribute {
                 position: pos.clone(),
                 name: "insert".into(),
-                value: "unordered list".into(),
+                value: "liste non ordonnée".into(),
             });
         }
         let requested = match spec {
@@ -1468,7 +1468,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 if !matches!(scope, Scope::Config) {
                     return Err(TemplateError::NodeUnknown {
                         position: position.clone(),
-                        path: "copy-tree outside of config".into(),
+                        path: "copy-tree hors de config".into(),
                     });
                 }
                 let copy_context = self.node.clone();
@@ -1662,7 +1662,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             return Err(self.convert_xpath(
                 nos_data::errors::XPathError::Syntax {
                     position: text.len(),
-                    reason: "XPath path ending with a separator".into(),
+                    reason: "chemin XPath terminé par un séparateur".into(),
                 },
                 pos,
             ));
@@ -1793,7 +1793,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     TemplateError::InvalidValue {
                         position: pos.clone(),
                         path: path.clone(),
-                        reason: "value incompatible with the YANG type".into(),
+                        reason: "valeur incompatible avec le type YANG".into(),
                     }
                 })?,
             )
@@ -2139,7 +2139,7 @@ mod tests {
         );
         match Template::parse("test.xml", &source) {
             Ok(template) => template,
-            Err(error) => panic!("invalid test template: {error}"),
+            Err(error) => panic!("template de test invalide: {error}"),
         }
     }
 
@@ -2149,7 +2149,7 @@ mod tests {
         );
         match Template::parse("test.xml", &source) {
             Ok(template) => template,
-            Err(error) => panic!("invalid test template: {error}"),
+            Err(error) => panic!("template de test invalide: {error}"),
         }
     }
 
@@ -2173,7 +2173,7 @@ mod tests {
             });
         match builder.and_then(ContextBuilder::compile) {
             Ok(schema) => Arc::new(schema),
-            Err(error) => panic!("the test YANG schema must compile: {error}"),
+            Err(error) => panic!("le schéma YANG de test doit compiler: {error}"),
         }
     }
 
@@ -2237,9 +2237,9 @@ mod tests {
         }
         source.push_str("</devices></config-template>");
         let template = Template::parse("test.xml", &source);
-        assert!(template.is_ok(), "the test template must be readable");
+        assert!(template.is_ok(), "le template de test doit être lisible");
         let instance = DataPath::parse("/ex-svc:serv[name='s1']");
-        assert!(instance.is_ok(), "the instance path must be readable");
+        assert!(instance.is_ok(), "le chemin d'instance doit être lisible");
         if let (Ok(template), Ok(instance)) = (template, instance) {
             let names = (0..500).map(|index| format!("r{index:03}")).collect();
             let schemas: Arc<dyn SchemasProvider> = Arc::new(DeviceSchemas(device_schema, names));
@@ -2247,7 +2247,7 @@ mod tests {
             let effects = template.apply(&context);
             assert!(
                 effects.is_ok(),
-                "the evaluation of 500 devices must succeed: {effects:?}"
+                "l'évaluation de 500 équipements doit réussir: {effects:?}"
             );
             if let Ok(effects) = effects {
                 assert_eq!(effects.effects().len(), 500);

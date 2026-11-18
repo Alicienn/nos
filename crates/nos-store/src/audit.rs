@@ -80,7 +80,7 @@ fn format_error(reason: &str) -> AuditError {
 
 fn write_chain(output: &mut Vec<u8>, value: &str) -> Result<(), AuditError> {
     let n = u32::try_from(value.len()).map_err(|_| AuditError::Encoding {
-        reason: "field too long".to_owned(),
+        reason: "champ trop long".to_owned(),
     })?;
     output.extend_from_slice(&n.to_le_bytes());
     output.extend_from_slice(value.as_bytes());
@@ -90,10 +90,10 @@ fn write_chain(output: &mut Vec<u8>, value: &str) -> Result<(), AuditError> {
 fn read_u32(entry: &[u8], position: &mut usize) -> Result<u32, AuditError> {
     let end = position
         .checked_add(4)
-        .ok_or_else(|| format_error("invalid offset"))?;
+        .ok_or_else(|| format_error("décalage invalide"))?;
     let bytes = entry
         .get(*position..end)
-        .ok_or_else(|| format_error("truncated field"))?;
+        .ok_or_else(|| format_error("champ tronqué"))?;
     *position = end;
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
@@ -101,10 +101,10 @@ fn read_u32(entry: &[u8], position: &mut usize) -> Result<u32, AuditError> {
 fn read_u64(entry: &[u8], position: &mut usize) -> Result<u64, AuditError> {
     let end = position
         .checked_add(8)
-        .ok_or_else(|| format_error("invalid offset"))?;
+        .ok_or_else(|| format_error("décalage invalide"))?;
     let bytes = entry
         .get(*position..end)
-        .ok_or_else(|| format_error("truncated field"))?;
+        .ok_or_else(|| format_error("champ tronqué"))?;
     *position = end;
     let mut raw = [0; 8];
     raw.copy_from_slice(bytes);
@@ -114,16 +114,16 @@ fn read_u64(entry: &[u8], position: &mut usize) -> Result<u64, AuditError> {
 fn read_string(entry: &[u8], position: &mut usize, maximum: usize) -> Result<String, AuditError> {
     let n = read_u32(entry, position)? as usize;
     if n > maximum {
-        return Err(format_error("text length above the limit"));
+        return Err(format_error("longueur de texte supérieure à la limite"));
     }
     let end = position
         .checked_add(n)
-        .ok_or_else(|| format_error("invalid offset"))?;
+        .ok_or_else(|| format_error("décalage invalide"))?;
     let bytes = entry
         .get(*position..end)
-        .ok_or_else(|| format_error("truncated text"))?;
+        .ok_or_else(|| format_error("texte tronqué"))?;
     let text = std::str::from_utf8(bytes)
-        .map_err(|_| format_error("invalid UTF-8 text"))?
+        .map_err(|_| format_error("texte UTF-8 invalide"))?
         .to_owned();
     *position = end;
     Ok(text)
@@ -166,7 +166,7 @@ fn encode_entry(e: &AuditEntry) -> Result<Vec<u8>, AuditError> {
         }
         None => b.push(0),
     }
-    let n = u32::try_from(e.event.paths.len()).map_err(|_| format_error("too many paths"))?;
+    let n = u32::try_from(e.event.paths.len()).map_err(|_| format_error("trop de chemins"))?;
     b.extend_from_slice(&n.to_le_bytes());
     for c in &e.event.paths {
         match &c.device {
@@ -193,7 +193,7 @@ fn encode_entry(e: &AuditEntry) -> Result<Vec<u8>, AuditError> {
             write_chain(&mut b, cause)?;
         }
     }
-    let n = u32::try_from(e.event.details.len()).map_err(|_| format_error("too many details"))?;
+    let n = u32::try_from(e.event.details.len()).map_err(|_| format_error("trop de détails"))?;
     b.extend_from_slice(&n.to_le_bytes());
     for d in &e.event.details {
         write_chain(&mut b, d)?;
@@ -225,7 +225,7 @@ fn compute_hash(
 }
 
 fn read_byte(b: &[u8], p: &mut usize) -> Result<u8, AuditError> {
-    let x = *b.get(*p).ok_or_else(|| format_error("truncated field"))?;
+    let x = *b.get(*p).ok_or_else(|| format_error("champ tronqué"))?;
     *p += 1;
     Ok(x)
 }
@@ -244,7 +244,7 @@ fn enum_listener(n: u8) -> Result<EntryListener, AuditError> {
         3 => Ok(EntryListener::JsonRpc),
         4 => Ok(EntryListener::Python),
         5 => Ok(EntryListener::Internal),
-        _ => Err(format_error("unknown gate")),
+        _ => Err(format_error("porte inconnue")),
     }
 }
 fn enum_kind(n: u8) -> Result<EventKind, AuditError> {
@@ -259,7 +259,7 @@ fn enum_kind(n: u8) -> Result<EventKind, AuditError> {
         7 => Ok(EventKind::Wave),
         8 => Ok(EventKind::Rollback),
         9 => Ok(EventKind::Purge),
-        _ => Err(format_error("unknown kind")),
+        _ => Err(format_error("genre inconnu")),
     }
 }
 fn decode_entry(b: &[u8]) -> Result<AuditEntry, AuditError> {
@@ -272,7 +272,7 @@ fn decode_entry(b: &[u8]) -> Result<AuditEntry, AuditError> {
         None
     } else {
         let s = read_string(b, &mut p, 64)?;
-        Some(s.parse().map_err(|_| format_error("invalid address"))?)
+        Some(s.parse().map_err(|_| format_error("adresse invalide"))?)
     };
     let session = read_option_string(b, &mut p, 128)?;
     let kind = enum_kind(read_byte(b, &mut p)?)?;
@@ -285,7 +285,7 @@ fn decode_entry(b: &[u8]) -> Result<AuditEntry, AuditError> {
     };
     let n = read_u32(b, &mut p)? as usize;
     if n > EVENT_PATHS_MAX {
-        return Err(format_error("too many paths"));
+        return Err(format_error("trop de chemins"));
     }
     let mut paths = Vec::with_capacity(n);
     for _ in 0..n {
@@ -294,7 +294,7 @@ fn decode_entry(b: &[u8]) -> Result<AuditEntry, AuditError> {
         } else {
             Some(
                 DeviceId::new(&read_string(b, &mut p, 64)?)
-                    .map_err(|_| format_error("invalid identifier"))?,
+                    .map_err(|_| format_error("identifiant invalide"))?,
             )
         };
         let path = read_string(b, &mut p, 4096)?;
@@ -303,7 +303,7 @@ fn decode_entry(b: &[u8]) -> Result<AuditEntry, AuditError> {
             1 => OperationPath::Modify,
             2 => OperationPath::Delete,
             3 => OperationPath::Action,
-            _ => return Err(format_error("unknown operation")),
+            _ => return Err(format_error("opération inconnue")),
         };
         let value = read_option_string(b, &mut p, 16 * 1024)?;
         paths.push(TouchPath {
@@ -318,11 +318,11 @@ fn decode_entry(b: &[u8]) -> Result<AuditEntry, AuditError> {
         1 => Outcome::Failure {
             cause: read_string(b, &mut p, 1024)?,
         },
-        _ => return Err(format_error("unknown result")),
+        _ => return Err(format_error("résultat inconnu")),
     };
     let n = read_u32(b, &mut p)? as usize;
     if n > EVENT_DETAILS_MAX {
-        return Err(format_error("too many details"));
+        return Err(format_error("trop de détails"));
     }
     let mut details = Vec::with_capacity(n);
     for _ in 0..n {
@@ -330,12 +330,12 @@ fn decode_entry(b: &[u8]) -> Result<AuditEntry, AuditError> {
     }
     let end = p
         .checked_add(64)
-        .ok_or_else(|| format_error("invalid offset"))?;
+        .ok_or_else(|| format_error("décalage invalide"))?;
     let hashes = b
         .get(p..end)
-        .ok_or_else(|| format_error("truncated fingerprints"))?;
+        .ok_or_else(|| format_error("empreintes tronquées"))?;
     if end != b.len() {
-        return Err(format_error("surplus bytes"));
+        return Err(format_error("octets surnuméraires"));
     }
     let mut previous = [0; 32];
     previous.copy_from_slice(&hashes[..32]);
@@ -373,7 +373,7 @@ fn encode_header(index: u64, fingerprint: Fingerprint, bytes: u64) -> Vec<u8> {
 }
 fn decode_header(b: &[u8]) -> Result<(u64, Fingerprint, u64), AuditError> {
     if b.len() != 48 {
-        return Err(format_error("unreadable head"));
+        return Err(format_error("tête illisible"));
     }
     let mut p = 0;
     let i = read_u64(b, &mut p)?;
@@ -408,32 +408,32 @@ fn decoder_index(raw: Option<Vec<u8>>) -> Result<Vec<(u64, Vec<u8>)>, AuditError
         return Ok(Vec::new());
     };
     if raw.len() > AUDIT_BATCH_MAX_BYTES {
-        return Err(format_error("user index too large"));
+        return Err(format_error("index utilisateur trop volumineux"));
     }
     let mut p = 0;
     let n = read_u32(&raw, &mut p)? as usize;
     if n > 16 {
-        return Err(format_error("too many entries in an index block"));
+        return Err(format_error("trop d'entrées dans un bloc d'index"));
     }
     let mut values = Vec::with_capacity(n);
     for _ in 0..n {
         let index = read_u64(&raw, &mut p)?;
         let len = read_u32(&raw, &mut p)? as usize;
         if len > EVENT_SIZE_MAX.saturating_add(1024) {
-            return Err(format_error("index entry too long"));
+            return Err(format_error("entrée d'index trop longue"));
         }
         let end = p
             .checked_add(len)
-            .ok_or_else(|| format_error("index truncated"))?;
+            .ok_or_else(|| format_error("index tronqué"))?;
         let bytes = raw
             .get(p..end)
-            .ok_or_else(|| format_error("index truncated"))?
+            .ok_or_else(|| format_error("index tronqué"))?
             .to_vec();
         p = end;
         values.push((index, bytes));
     }
     if p != raw.len() {
-        return Err(format_error("surplus bytes in the index"));
+        return Err(format_error("octets surnuméraires dans l'index"));
     }
     Ok(values)
 }
@@ -441,14 +441,14 @@ fn encoder_index(values: &[(u64, Vec<u8>)]) -> Result<Vec<u8>, AuditError> {
     let mut raw = Vec::new();
     raw.extend_from_slice(
         &u32::try_from(values.len())
-            .map_err(|_| format_error("index too long"))?
+            .map_err(|_| format_error("index trop long"))?
             .to_le_bytes(),
     );
     for (index, bytes) in values {
         raw.extend_from_slice(&index.to_le_bytes());
         raw.extend_from_slice(
             &u32::try_from(bytes.len())
-                .map_err(|_| format_error("index entry too long"))?
+                .map_err(|_| format_error("entrée d'index trop longue"))?
                 .to_le_bytes(),
         );
         raw.extend_from_slice(bytes);
@@ -469,9 +469,9 @@ fn read_error(e: crate::errors::StorageError) -> AuditError {
 fn write_failure(e: crate::errors::StorageError) -> AuditError {
     match e {
         crate::errors::StorageError::InsufficientSpace { .. } => AuditError::FullDisk {
-            message: "storage without space".to_owned(),
+            message: "stockage sans espace".to_owned(),
         },
-        crate::errors::StorageError::Engine { ref message } if message.contains("already open") => {
+        crate::errors::StorageError::Engine { ref message } if message.contains("déjà ouverte") => {
             AuditError::Locked
         }
         _ => AuditError::Write {
@@ -496,29 +496,29 @@ fn prepare_events(
             || e.actor.user.len() > 256
             || e.actor.user.chars().any(char::is_control)
         {
-            return Err(format_error("invalid user"));
+            return Err(format_error("utilisateur invalide"));
         }
         if e.actor
             .session
             .as_ref()
             .is_some_and(|s| s.len() > 128 || s.chars().any(char::is_control))
         {
-            return Err(format_error("invalid session"));
+            return Err(format_error("session invalide"));
         }
         if e.transaction.as_ref().is_some_and(|x| x.len() > 128)
             || e.details.len() > EVENT_DETAILS_MAX
             || e.paths.len() > EVENT_PATHS_MAX
         {
-            return Err(format_error("field limit exceeded"));
+            return Err(format_error("limite de champs dépassée"));
         }
         if matches!(&e.outcome, Outcome::Failure { cause } if cause.len() > 1024) {
-            return Err(format_error("cause too long"));
+            return Err(format_error("cause trop longue"));
         }
         if e.trace
             .as_ref()
             .is_some_and(|t| t.len() != 32 || !t.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            return Err(format_error("invalid trace"));
+            return Err(format_error("trace invalide"));
         }
         let mut evnt = e.clone();
         if let Outcome::Failure { cause } = &e.outcome {
@@ -528,7 +528,7 @@ fn prepare_events(
         }
         for c in &mut evnt.paths {
             if c.path.len() > 4096 || c.value.as_ref().is_some_and(|v| v.len() > 16 * 1024) {
-                return Err(format_error("path or value too long"));
+                return Err(format_error("chemin ou valeur trop long"));
             }
             if !config.record_values {
                 c.value = None;
@@ -538,7 +538,7 @@ fn prepare_events(
         }
         for d in &mut evnt.details {
             if d.len() > 1024 {
-                return Err(format_error("detail too long"));
+                return Err(format_error("détail trop long"));
             }
             *d = mask_text(d, &config.masking);
         }
@@ -550,7 +550,7 @@ fn prepare_events(
         };
         let n = encode_entry(&ent)?.len();
         if n > config.max_event_size {
-            return Err(format_error("event beyond configured size"));
+            return Err(format_error("événement au-delà de la taille configurée"));
         }
         total = total
             .checked_add(n)
@@ -592,17 +592,17 @@ fn load_anchor(m: &Store) -> Result<Option<IntegrityAnchor>, AuditError> {
         return Ok(None);
     };
     if b.len() != 48 {
-        return Err(format_error("anchor unreadable"));
+        return Err(format_error("ancre illisible"));
     }
     let i = u64::from_le_bytes(
         b[..8]
             .try_into()
-            .map_err(|_| format_error("anchor truncated"))?,
+            .map_err(|_| format_error("ancre tronquée"))?,
     );
     let t = u64::from_le_bytes(
         b[8..16]
             .try_into()
-            .map_err(|_| format_error("anchor truncated"))?,
+            .map_err(|_| format_error("ancre tronquée"))?,
     );
     let mut h = [0; 32];
     h.copy_from_slice(&b[16..]);
@@ -717,7 +717,9 @@ impl ActorIdentity {
     /// ```
     pub fn new_value(user: &str, listener: EntryListener) -> Result<ActorIdentity, AuditError> {
         if user.is_empty() || user.len() > 256 || user.chars().any(char::is_control) {
-            return Err(format_error("invalid user: length or control character"));
+            return Err(format_error(
+                "utilisateur invalide : longueur ou caractère de contrôle",
+            ));
         }
         Ok(ActorIdentity {
             user: user.to_owned(),
@@ -754,7 +756,9 @@ impl ActorIdentity {
     /// ```
     pub fn with_session(mut self, session: &str) -> Result<ActorIdentity, AuditError> {
         if session.len() > 128 || session.chars().any(char::is_control) {
-            return Err(format_error("invalid session: length or control character"));
+            return Err(format_error(
+                "session invalide : longueur ou caractère de contrôle",
+            ));
         }
         self.session = Some(session.to_owned());
         Ok(self)
@@ -840,7 +844,7 @@ impl fmt::Debug for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Outcome::Success => f.write_str("Succes"),
-            Outcome::Failure { .. } => f.write_str("Failure { cause: [EXPURGEE] }"),
+            Outcome::Failure { .. } => f.write_str("Echec { cause: [EXPURGEE] }"),
         }
     }
 }
@@ -1252,7 +1256,7 @@ impl AuditLog {
     pub fn open(store: Arc<Store>, config: ConfigAudit) -> Result<AuditLog, AuditError> {
         if !(1..=ABSOLUTE_PAGE_MAX).contains(&config.page_max) {
             return Err(AuditError::InvalidFilter {
-                reason: "maximum page configured out of bounds".to_owned(),
+                reason: "page maximale configurée hors bornes".to_owned(),
             });
         }
         let bytes = store
@@ -1294,7 +1298,7 @@ impl AuditLog {
     /// ```
     pub fn record(&self, event: &AuditEvent) -> Result<IntegrityProof, AuditError> {
         let mut r = self.record_batch(std::slice::from_ref(event))?;
-        r.pop().ok_or_else(|| format_error("proof missing"))
+        r.pop().ok_or_else(|| format_error("preuve absente"))
     }
 
     /// As [`AuditLog::record`], a single commit for the whole batch (chained in order);
@@ -1348,7 +1352,7 @@ impl AuditLog {
             && bytes.saturating_add(prepared_bytes as u64) > q
         {
             return Err(AuditError::FullDisk {
-                message: "audit quota reached".to_owned(),
+                message: "quota d'audit atteint".to_owned(),
             });
         }
         let mut proofs = Vec::with_capacity(prepared_list.len());
@@ -1357,7 +1361,7 @@ impl AuditLog {
         for mut e in prepared_list {
             index = index
                 .checked_add(1)
-                .ok_or_else(|| format_error("index exhausted"))?;
+                .ok_or_else(|| format_error("index épuisé"))?;
             e.index = index;
             e.fingerprint_previous = previous;
             e.fingerprint = compute_hash(index, &e.event, previous)?;
@@ -1468,7 +1472,7 @@ impl AuditLog {
             .is_some_and(|q| bytes.saturating_add(estimation as u64) > q)
         {
             return Err(AuditError::FullDisk {
-                message: "audit quota reached".to_owned(),
+                message: "quota d'audit atteint".to_owned(),
             });
         }
         let number_value = tx.number_value();
@@ -1482,7 +1486,7 @@ impl AuditLog {
             e.event.commit = Some(number_value);
             index = index
                 .checked_add(1)
-                .ok_or_else(|| format_error("index exhausted"))?;
+                .ok_or_else(|| format_error("index épuisé"))?;
             e.index = index;
             e.fingerprint_previous = previous;
             e.fingerprint = compute_hash(index, &e.event, previous)?;
@@ -1552,7 +1556,7 @@ impl AuditLog {
             || filter.since.zip(filter.until).is_some_and(|(a, b)| a > b)
         {
             return Err(AuditError::InvalidFilter {
-                reason: "invalid limit or time interval".to_owned(),
+                reason: "limite ou intervalle temporel invalide".to_owned(),
             });
         }
         let view = self._store.reading().map_err(read_error)?;
@@ -1562,7 +1566,7 @@ impl AuditLog {
                 b.copy_from_slice(&raw[..8]);
                 u64::from_le_bytes(b)
             }
-            Some(_) => return Err(format_error("anchor unreadable")),
+            Some(_) => return Err(format_error("ancre illisible")),
             None => 0,
         };
         let mut out = Vec::with_capacity(filter.limit);
@@ -1596,7 +1600,7 @@ impl AuditLog {
                     .rsplit('/')
                     .next()
                     .and_then(|s| s.parse::<u64>().ok())
-                    .ok_or_else(|| format_error("invalid input key"))?;
+                    .ok_or_else(|| format_error("clé d'entrée invalide"))?;
                 if filter.after_index.is_some_and(|x| index <= x) || index <= index_anchor {
                     continue;
                 }
@@ -1604,7 +1608,7 @@ impl AuditLog {
                     .read_annex(&annex_entry_key(index))
                     .map_err(read_error)?
                 else {
-                    return Err(format_error("index without matching entry"));
+                    return Err(format_error("index sans entrée correspondante"));
                 };
                 let e = decode_entry(&raw)?;
                 if corresponds(&e, filter) {
@@ -1668,11 +1672,11 @@ impl AuditLog {
                 .map_err(read_error)?
                 .ok_or_else(|| AuditError::AlteredChain {
                     index: idx,
-                    reason: "entry missing".to_owned(),
+                    reason: "entrée absente".to_owned(),
                 })?;
             let e = decode_entry(&raw).map_err(|_| AuditError::AlteredChain {
                 index: idx,
-                reason: "unreadable entry".to_owned(),
+                reason: "entrée illisible".to_owned(),
             })?;
             if e.index != idx
                 || e.fingerprint_previous != previous
@@ -1680,7 +1684,7 @@ impl AuditLog {
             {
                 return Err(AuditError::AlteredChain {
                     index: idx,
-                    reason: "inconsistent fingerprint".to_owned(),
+                    reason: "empreinte incohérente".to_owned(),
                 });
             }
             if first == 0 {
@@ -1693,7 +1697,7 @@ impl AuditLog {
         if last == head && previous != fingerprint_head {
             return Err(AuditError::AlteredChain {
                 index: head,
-                reason: "inconsistent head".to_owned(),
+                reason: "tête incohérente".to_owned(),
             });
         }
         Ok(IntegrityProof {
@@ -1736,7 +1740,7 @@ impl AuditLog {
         if e.fingerprint_previous != prev || e.fingerprint_expected(&prev)? != e.fingerprint {
             return Err(AuditError::AlteredChain {
                 index: *index,
-                reason: "inconsistent fingerprint".to_owned(),
+                reason: "empreinte incohérente".to_owned(),
             });
         }
         Ok(IntegrityProof {
@@ -1821,10 +1825,10 @@ impl AuditLog {
         .map_err(write_failure)?;
         let mut entry = prepared
             .pop()
-            .ok_or_else(|| format_error("purge event missing"))?;
+            .ok_or_else(|| format_error("événement de purge absent"))?;
         index = index
             .checked_add(1)
-            .ok_or_else(|| format_error("index exhausted"))?;
+            .ok_or_else(|| format_error("index épuisé"))?;
         entry.index = index;
         entry.fingerprint_previous = previous;
         entry.fingerprint = compute_hash(index, &entry.event, previous)?;
@@ -1873,7 +1877,7 @@ impl AuditLog {
     pub fn users(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>, AuditError> {
         if !(1..=ABSOLUTE_PAGE_MAX).contains(&limit) {
             return Err(AuditError::InvalidFilter {
-                reason: "user limit out of bounds".to_owned(),
+                reason: "limite d'utilisateurs hors bornes".to_owned(),
             });
         }
         let keys = self
@@ -1959,10 +1963,10 @@ mod tests {
         }
 
         let first_one = log.users(None, 1);
-        assert!(first_one.is_ok(), "first valid page");
+        assert!(first_one.is_ok(), "première page valide");
         assert_eq!(first_one.unwrap_or_default(), vec!["alice"]);
         let sequence = log.users(Some("alice"), ABSOLUTE_PAGE_MAX);
-        assert!(sequence.is_ok(), "valid suite");
+        assert!(sequence.is_ok(), "suite valide");
         assert_eq!(sequence.unwrap_or_default(), vec!["zoe"]);
         assert!(matches!(
             log.users(None, 0),
@@ -2006,7 +2010,7 @@ mod tests {
         let start = std::time::Instant::now();
         let page = log.list_entries(&filter)?;
         let duration = start.elapsed();
-        println!("PERF audit page user=robot entries=100000 page=100 duration={duration:?}");
+        println!("PERF audit page utilisateur=robot entrées=100000 page=100 durée={duration:?}");
         assert_eq!(page.len(), 100);
         assert!(duration < std::time::Duration::from_millis(200));
         Ok(())

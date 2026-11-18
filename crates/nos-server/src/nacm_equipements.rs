@@ -208,7 +208,7 @@ impl NacmEquipements {
 
 fn yaml_error(key: &str) -> NorthError {
     NorthError::Usage {
-        message: format!("invalid NACM configuration near key `{key}`"),
+        message: format!("configuration NACM invalide près de la clé `{key}`"),
     }
 }
 
@@ -317,7 +317,7 @@ fn denied() -> NorthError {
         error_type: ErrorType::Application,
         label: ErrorLabel::AccessDenied,
         path: None,
-        message: "access denied".to_owned(),
+        message: "accès refusé".to_owned(),
         app_tag: None,
         info: Vec::new(),
     }
@@ -351,7 +351,7 @@ mod tests {
             "enable_nacm: true\ncmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: bloque, groups: [lecteurs], command: [devices, device, '*', sync-from], access: exec, action: deny}]\n",
         );
         let Ok(nacm) = NacmEquipements::from_yaml(&value) else {
-            panic!("valid policy");
+            panic!("politique valide");
         };
         assert!(
             nacm.authorize(&identity("bob"), &sync_request("r1"))
@@ -372,7 +372,7 @@ rules: [{name: bloque, groups: [lecteurs], command: [devices, device, '*', gener
 ",
         );
         let Ok(nacm) = NacmEquipements::from_yaml(&value) else {
-            panic!("valid policy");
+            panic!("politique valide");
         };
         assert!(
             nacm.authorize_command(&identity("bob"), "r1", "generate-profile")
@@ -392,7 +392,7 @@ rules: [{name: bloque, groups: [lecteurs], command: [devices, device, '*', gener
     fn rejects_unknown_key_without_copying_its_value() {
         let value = yaml("cmd_exec_default: permit\nsecret-config: valeur-confidentielle\n");
         let Err(error) = NacmEquipements::from_yaml(&value) else {
-            panic!("unknown key accepted");
+            panic!("clé inconnue acceptée");
         };
         let text = error.to_string();
         assert!(text.contains("secret-config"));

@@ -654,15 +654,15 @@ fn deserialize(
 ) -> Result<BTreeMap<IdInstance, Vec<MemoryEntry>>, ServiceError> {
     let mut r = Reader { b: bytes, p: 0 };
     if r.take(4)? != magic {
-        return Err(corrupted_entry("header missing or incorrect"));
+        return Err(corrupted_entry("en-tête absent ou incorrect"));
     }
     let version = u16::from_be_bytes(
         r.take(2)?
             .try_into()
-            .map_err(|_| corrupted_entry("truncated version"))?,
+            .map_err(|_| corrupted_entry("version tronquée"))?,
     );
     if version != 1 {
-        return Err(corrupted_entry(&format!("unknown version {version}")));
+        return Err(corrupted_entry(&format!("version {version} inconnue")));
     }
     let n = r.counter_bound()?;
     let mut instances = BTreeMap::new();
@@ -672,20 +672,21 @@ fn deserialize(
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             let device = r.chain()?;
-            let path = DataPath::parse(&r.chain()?).map_err(|_| corrupted_entry("invalid path"))?;
+            let path =
+                DataPath::parse(&r.chain()?).map_err(|_| corrupted_entry("chemin invalide"))?;
             let operation = match r.u8()? {
                 0 => OperationTemplate::Merge,
                 1 => OperationTemplate::Replacement,
                 2 => OperationTemplate::Creation,
                 3 => OperationTemplate::WithoutCreation,
                 4 => OperationTemplate::Deletion,
-                _ => return Err(corrupted_entry("invalid operation")),
+                _ => return Err(corrupted_entry("opération invalide")),
             };
             let value = r.value()?;
             let origin = r.value()?;
             let flags = r.u8()?;
             if flags & !0b111 != 0 {
-                return Err(corrupted_entry("invalid node flags"));
+                return Err(corrupted_entry("indicateurs de nœud invalides"));
             }
             let preexisting = flags & 0b001 != 0;
             let written_value = flags & 0b010 != 0;
@@ -696,7 +697,7 @@ fn deserialize(
             let mut order_siblings_origin = Vec::with_capacity(count_siblings);
             for _ in 0..count_siblings {
                 let path = DataPath::parse(&r.chain()?)
-                    .map_err(|_| corrupted_entry("invalid list path"))?;
+                    .map_err(|_| corrupted_entry("chemin de liste invalide"))?;
                 order_siblings_origin.push(path);
             }
             let deleted = if r.u8()? != 0 {
@@ -704,7 +705,7 @@ fn deserialize(
                 let mut nodes = Vec::with_capacity(count);
                 for _ in 0..count {
                     let path = DataPath::parse(&r.chain()?)
-                        .map_err(|_| corrupted_entry("invalid subtree path"))?;
+                        .map_err(|_| corrupted_entry("chemin de sous-arbre invalide"))?;
                     nodes.push(NodeSaved {
                         path,
                         value: r.value()?,
@@ -730,17 +731,17 @@ fn deserialize(
             });
         }
         if instances.insert(id, entries).is_some() {
-            return Err(corrupted_entry("duplicate instance"));
+            return Err(corrupted_entry("instance dupliquée"));
         }
     }
     if r.p != bytes.len() {
-        return Err(corrupted_entry("surplus bytes"));
+        return Err(corrupted_entry("octets surnuméraires"));
     }
     Ok(instances)
 }
 
 fn read<T: std::str::FromStr>(text: &str) -> Result<T, ServiceError> {
-    text.parse().map_err(|_| corrupted_entry("invalid value"))
+    text.parse().map_err(|_| corrupted_entry("valeur invalide"))
 }
 struct Reader<'a> {
     b: &'a [u8],
@@ -750,7 +751,7 @@ impl<'a> Reader<'a> {
     fn counter_bound(&mut self) -> Result<usize, ServiceError> {
         let count = self.u32()? as usize;
         if count > self.b.len().saturating_sub(self.p) {
-            return Err(corrupted_entry("counter greater than the remaining data"));
+            return Err(corrupted_entry("compteur supérieur aux données restantes"));
         }
         Ok(count)
     }
@@ -759,11 +760,11 @@ impl<'a> Reader<'a> {
         let end = self
             .p
             .checked_add(n)
-            .ok_or_else(|| corrupted_entry("invalid size"))?;
+            .ok_or_else(|| corrupted_entry("taille invalide"))?;
         let x = self
             .b
             .get(self.p..end)
-            .ok_or_else(|| corrupted_entry("truncated data"))?;
+            .ok_or_else(|| corrupted_entry("données tronquées"))?;
         self.p = end;
         Ok(x)
     }
@@ -771,18 +772,19 @@ impl<'a> Reader<'a> {
         Ok(*self
             .take(1)?
             .first()
-            .ok_or_else(|| corrupted_entry("missing byte"))?)
+            .ok_or_else(|| corrupted_entry("octet absent"))?)
     }
     fn u32(&mut self) -> Result<u32, ServiceError> {
         Ok(u32::from_be_bytes(
             self.take(4)?
                 .try_into()
-                .map_err(|_| corrupted_entry("truncated integer"))?,
+                .map_err(|_| corrupted_entry("entier tronqué"))?,
         ))
     }
     fn chain(&mut self) -> Result<String, ServiceError> {
         let n = self.u32()? as usize;
-        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| corrupted_entry("invalid UTF-8 text"))
+        String::from_utf8(self.take(n)?.to_vec())
+            .map_err(|_| corrupted_entry("texte UTF-8 invalide"))
     }
     fn position(&mut self) -> Result<Option<PositionInsertion>, ServiceError> {
         Ok(match self.u8()? {
@@ -791,18 +793,18 @@ impl<'a> Reader<'a> {
             2 => Some(PositionInsertion::Last),
             t @ 3..=4 => {
                 let s = self.chain()?;
-                let p = DataPath::parse(&s).map_err(|_| corrupted_entry("invalid position"))?;
+                let p = DataPath::parse(&s).map_err(|_| corrupted_entry("position invalide"))?;
                 let e = p
                     .last_step()
                     .cloned()
-                    .ok_or_else(|| corrupted_entry("empty position"))?;
+                    .ok_or_else(|| corrupted_entry("position vide"))?;
                 Some(if t == 3 {
                     PositionInsertion::Before(e)
                 } else {
                     PositionInsertion::After(e)
                 })
             }
-            _ => return Err(corrupted_entry("invalid position")),
+            _ => return Err(corrupted_entry("position invalide")),
         })
     }
     fn value(&mut self) -> Result<Option<DataValue>, ServiceError> {
@@ -823,7 +825,7 @@ impl<'a> Reader<'a> {
             9 => {
                 let (a, b) = s
                     .split_once(':')
-                    .ok_or_else(|| corrupted_entry("invalid decimal"))?;
+                    .ok_or_else(|| corrupted_entry("décimal invalide"))?;
                 DataValue::Decimal64 {
                     mantissa: read::<i64>(a)?,
                     digits: read::<u8>(b)?,
@@ -836,10 +838,11 @@ impl<'a> Reader<'a> {
             14 => {
                 let mut v = Vec::new();
                 for pair in s.as_bytes().chunks(2) {
-                    let t =
-                        std::str::from_utf8(pair).map_err(|_| corrupted_entry("invalid binary"))?;
+                    let t = std::str::from_utf8(pair)
+                        .map_err(|_| corrupted_entry("binaire invalide"))?;
                     v.push(
-                        u8::from_str_radix(t, 16).map_err(|_| corrupted_entry("invalid binary"))?,
+                        u8::from_str_radix(t, 16)
+                            .map_err(|_| corrupted_entry("binaire invalide"))?,
                     )
                 }
                 DataValue::Binary(v)
@@ -847,14 +850,14 @@ impl<'a> Reader<'a> {
             15 => {
                 let (a, b) = s
                     .split_once(':')
-                    .ok_or_else(|| corrupted_entry("invalid identity"))?;
+                    .ok_or_else(|| corrupted_entry("identité invalide"))?;
                 DataValue::Identityref(nos_yang::context::Identity::new_value(a, b))
             }
             16 => DataValue::Empty,
             17 => DataValue::InstanceIdentifier(
-                DataPath::parse(&s).map_err(|_| corrupted_entry("invalid identifier"))?,
+                DataPath::parse(&s).map_err(|_| corrupted_entry("identifiant invalide"))?,
             ),
-            _ => return Err(corrupted_entry("invalid value type")),
+            _ => return Err(corrupted_entry("type de valeur invalide")),
         };
         Ok(Some(v))
     }
@@ -1959,18 +1962,22 @@ impl ServiceMemory {
             }
             let part = deserialize(bytes, b"NOSI")?;
             if part.len() != 1 || !part.contains_key(id) || result.instances.contains_key(id) {
-                return Err(corrupted_entry("conflicting annex or different identifier"));
+                return Err(corrupted_entry(
+                    "annexe contradictoire ou identifiant différent",
+                ));
             }
             let entries = part
                 .get(id)
                 .cloned()
-                .ok_or_else(|| corrupted_entry("empty annex"))?;
+                .ok_or_else(|| corrupted_entry("annexe vide"))?;
             for entry in &entries {
                 let key = (entry.device.clone(), entry.path.clone());
                 if let Some((preexisting, origin)) = origins.get(&key)
                     && (*preexisting != entry.preexisting || *origin != entry.origin)
                 {
-                    return Err(corrupted_entry("incompatible origins for a shared node"));
+                    return Err(corrupted_entry(
+                        "origines incompatibles pour un nœud partagé",
+                    ));
                 }
                 origins
                     .entry(key)
@@ -2028,7 +2035,12 @@ pub struct MemoryAnnex {
 impl std::fmt::Debug for MemoryAnnex {
     /// Key and size.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AnnexeMemoire({}, {} bytes)", self.key, self.bytes.len())
+        write!(
+            f,
+            "AnnexeMemoire({}, {} octets)",
+            self.key,
+            self.bytes.len()
+        )
     }
 }
 
@@ -2185,12 +2197,12 @@ mod tests {
             ContextBuilder::new()
                 .add_module_text(yang, FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .unwrap_or_else(|e| panic!("invalid test schema: {e}")),
+                .unwrap_or_else(|e| panic!("schéma de test invalide : {e}")),
         )
     }
 
     fn test_path(text: &str) -> DataPath {
-        DataPath::parse(text).unwrap_or_else(|e| panic!("invalid test path: {e}"))
+        DataPath::parse(text).unwrap_or_else(|e| panic!("chemin de test invalide : {e}"))
     }
 
     fn effect_test(
@@ -2213,7 +2225,7 @@ mod tests {
         let mut tree = DataTree::new(schema_test());
         for seq in 1..=5 {
             tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
-                .expect("creation of the measurement set entry");
+                .expect("création de l'entrée du jeu de mesure");
         }
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
         let mut memory = ServiceMemory::new_value();
@@ -2230,7 +2242,7 @@ mod tests {
                 .collect();
             memory
                 .record(&id, &mut configs, &Effects::new(effects))
-                .expect("recording of the measurement set instance");
+                .expect("enregistrement de l'instance du jeu de mesure");
         }
         let population_duration = population_start.elapsed();
         let id = IdInstance::from_path(&test_path(&format!("/service:x[id='{instances}']")));
@@ -2242,14 +2254,21 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(memory.clone(), memory, "a copy must equal its source");
+        assert_eq!(
+            memory.clone(),
+            memory,
+            "une copie doit être égale à sa source"
+        );
         let start = std::time::Instant::now();
         let mut copy = memory.clone();
         copy.record(&id, &mut configs, &Effects::new(effects))
-            .expect("measurement record");
+            .expect("enregistrement de mesure");
         let duration = start.elapsed();
-        assert!(copy.contains(&id), "the write must appear in the copy");
-        assert!(!memory.contains(&id), "the source must remain unchanged");
+        assert!(
+            copy.contains(&id),
+            "l'écriture doit apparaître dans la copie"
+        );
+        assert!(!memory.contains(&id), "la source doit rester inchangée");
         (duration, population_duration)
     }
 
@@ -2260,13 +2279,13 @@ mod tests {
         let (large, lot_grand) = measure_recording_after_population(20_000);
         let ratio = large.as_secs_f64() / small_value.as_secs_f64().max(f64::MIN_POSITIVE);
         println!(
-            "MEASURE WP315 clone+save: population batch 1000 = {lot_petit:?}; population batch 20000 = {lot_grand:?}; after 1000 = {small_value:?}; after 20000 = {large:?}; ratio = {ratio:.3}"
+            "MESURE WP315 clone+enregistrer: lot population 1000 = {lot_petit:?}; lot population 20000 = {lot_grand:?}; après 1000 = {small_value:?}; après 20000 = {large:?}; ratio = {ratio:.3}"
         );
         // Shared memory: 20 times more instances must not make clone + register
         // markedly slower (measured at 0.4-0.5 in release; wide bound for debug mode).
         assert!(
             ratio < 5.0,
-            "clone + save grows with the number of instances: ratio {ratio:.3}"
+            "clone + enregistrer croît avec le nombre d'instances : ratio {ratio:.3}"
         );
     }
 
@@ -2336,11 +2355,11 @@ mod tests {
     fn position_before_missing_reference_is_error() {
         let mut tree = DataTree::new(schema_test());
         let target = test_path("/memoire-test:regle[seq='2']");
-        tree.create(&target).expect("create the target");
+        tree.create(&target).expect("créer la cible");
         let reference = test_path("/memoire-test:regle[seq='9']")
             .last_step()
             .cloned()
-            .expect("reference step");
+            .expect("étape de référence");
         let mut effect = effect_test("/memoire-test:regle[seq='2']", None);
         effect.insertion = Some(PositionInsertion::Before(reference));
         assert!(matches!(
@@ -2387,10 +2406,10 @@ mod tests {
     fn index_and_log_return_write_without_net_difference() {
         let mut tree = DataTree::new(schema_test());
         let list = test_path("/memoire-test:regle[seq='1']");
-        tree.create(&list).expect("create the list");
+        tree.create(&list).expect("créer la liste");
         let action = test_path("/memoire-test:regle[seq='1']/action");
         tree.define_leaf(&action, DataValue::Chain("initiale".to_owned()))
-            .expect("set the original value");
+            .expect("poser la valeur d'origine");
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
         let mut memory = ServiceMemory::new_value();
         let id = IdInstance::from_path(&test_path("/service:x[id='journal']"));
@@ -2403,7 +2422,7 @@ mod tests {
                     Some(DataValue::Chain("initiale".to_owned())),
                 )]),
             )
-            .expect("record the write identical to the original");
+            .expect("enregistrer l'écriture identique à l'origine");
 
         assert!(memory.modifications(&id).expect("modifications").is_empty());
         assert_eq!(
@@ -2428,7 +2447,7 @@ mod tests {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
             tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
-                .expect("create the original list");
+                .expect("créer la liste d'origine");
         }
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2439,14 +2458,14 @@ mod tests {
         e0.insertion = Some(PositionInsertion::Last);
         memory
             .record(&ids[0], &mut configs, &Effects::new(vec![e0]))
-            .expect("move the original entry");
+            .expect("déplacer l'entrée d'origine");
         memory
             .record(
                 &ids[1],
                 &mut configs,
                 &Effects::new(vec![effect_test("/memoire-test:regle[seq='3']", None)]),
             )
-            .expect("create an additional entry");
+            .expect("créer une entrée supplémentaire");
         let mut e2 = effect_test("/memoire-test:regle[seq='4']", None);
         e2.insertion = Some(PositionInsertion::First);
         memory
@@ -2461,11 +2480,11 @@ mod tests {
                     ),
                 ]),
             )
-            .expect("reapply a position and write a leaf");
+            .expect("réappliquer une position et écrire une feuille");
         for id in [&ids[2], &ids[1], &ids[0]] {
             memory
                 .inverse(id, &mut configs)
-                .expect("reverse in descending order");
+                .expect("inverse en ordre décroissant");
         }
         assert_eq!(configs.get("r1"), Some(&initial));
     }
@@ -2475,9 +2494,9 @@ mod tests {
     fn two_instances_on_ordered_entry_restore_leaf() {
         let mut tree = DataTree::new(schema_test());
         tree.create(&test_path("/memoire-test:regle[seq='2']"))
-            .expect("initial creation");
+            .expect("création initiale");
         tree.create(&test_path("/memoire-test:regle[seq='3']"))
-            .expect("initial creation");
+            .expect("création initiale");
         let initial = tree.clone();
         assert!(position_of_node(&tree, &test_path("/memoire-test:regle[seq='2']")).is_some());
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2490,7 +2509,7 @@ mod tests {
                 &mut configs,
                 &Effects::new(vec![effect_test("/memoire-test:regle[seq='3']", None)]),
             )
-            .expect("record first instance");
+            .expect("enregistrer première instance");
         memory
             .record(
                 &i2,
@@ -2500,18 +2519,18 @@ mod tests {
                     Some(DataValue::Chain("x".to_owned())),
                 )]),
             )
-            .expect("record second instance");
+            .expect("enregistrer seconde instance");
         let action = memory
             .instances
             .get(&i2)
-            .expect("second instance present")
+            .expect("seconde instance présente")
             .iter()
             .find(|e| e.path == test_path("/memoire-test:regle[seq='3']/action"))
-            .expect("action entry");
+            .expect("entrée action");
         assert!(!action.preexisting);
         memory
             .inverse(&i2, &mut configs)
-            .expect("reverse second instance");
+            .expect("inverse seconde instance");
         assert!(
             configs["r1"]
                 .obtain(&test_path("/memoire-test:regle[seq='3']/action"))
@@ -2519,7 +2538,7 @@ mod tests {
         );
         memory
             .inverse(&i1, &mut configs)
-            .expect("reverse first instance");
+            .expect("inverse première instance");
         assert_eq!(configs.get("r1"), Some(&initial));
     }
 
@@ -2527,9 +2546,9 @@ mod tests {
     fn relocation_of_entry_restores_initial_order() {
         let mut tree = DataTree::new(schema_test());
         tree.create(&test_path("/memoire-test:regle[seq='4']"))
-            .expect("initial creation");
+            .expect("création initiale");
         tree.create(&test_path("/memoire-test:regle[seq='2']"))
-            .expect("initial creation");
+            .expect("création initiale");
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
         let mut memory = ServiceMemory::new_value();
@@ -2538,7 +2557,7 @@ mod tests {
         effect.insertion = Some(PositionInsertion::First);
         let before_position = position_of_node(&initial, &effect.path);
         let mut after = initial.clone();
-        apply_effect(&mut after, &effect).expect("apply the move");
+        apply_effect(&mut after, &effect).expect("appliquer le déplacement");
         let after_position = position_of_node(&after, &effect.path);
         assert_ne!(
             before_position, after_position,
@@ -2546,8 +2565,8 @@ mod tests {
         );
         memory
             .record(&id, &mut configs, &Effects::new(vec![effect]))
-            .expect("record the move");
-        let order = &memory.instances.get(&id).expect("instance present")[0].order_siblings_origin;
+            .expect("enregistrer le déplacement");
+        let order = &memory.instances.get(&id).expect("instance présente")[0].order_siblings_origin;
         assert_eq!(
             order,
             &vec![
@@ -2555,7 +2574,9 @@ mod tests {
                 test_path("/memoire-test:regle[seq='2']")
             ]
         );
-        memory.inverse(&id, &mut configs).expect("reverse the move");
+        memory
+            .inverse(&id, &mut configs)
+            .expect("inverse le déplacement");
         assert_eq!(configs.get("r1"), Some(&initial));
     }
 
@@ -2564,7 +2585,7 @@ mod tests {
         let mut tree = DataTree::new(schema_test());
         for seq in [1, 2] {
             tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
-                .expect("initial creation");
+                .expect("création initiale");
         }
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2575,22 +2596,22 @@ mod tests {
         e1.insertion = Some(PositionInsertion::First);
         memory
             .record(&i1, &mut configs, &Effects::new(vec![e1]))
-            .expect("record first move");
+            .expect("enregistrer premier déplacement");
         let mut e2 = effect_test("/memoire-test:regle[seq='1']", None);
         e2.insertion = Some(PositionInsertion::First);
         memory
             .record(&i2, &mut configs, &Effects::new(vec![e2]))
-            .expect("record second move");
+            .expect("enregistrer second déplacement");
         assert_eq!(
-            memory.instances.get(&i1).expect("instance I1 present")[0].order_siblings_origin,
-            memory.instances.get(&i2).expect("instance I2 present")[0].order_siblings_origin
+            memory.instances.get(&i1).expect("instance I1 présente")[0].order_siblings_origin,
+            memory.instances.get(&i2).expect("instance I2 présente")[0].order_siblings_origin
         );
         memory
             .inverse(&i1, &mut configs)
-            .expect("reverse first instance");
+            .expect("inverse première instance");
         memory
             .inverse(&i2, &mut configs)
-            .expect("reverse second instance");
+            .expect("inverse seconde instance");
         assert_eq!(configs.get("r1"), Some(&initial));
     }
 
@@ -2599,7 +2620,7 @@ mod tests {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
             tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
-                .expect("initial creation");
+                .expect("création initiale");
         }
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2622,15 +2643,15 @@ mod tests {
                     ),
                 ]),
             )
-            .expect("record first instance");
+            .expect("enregistrer première instance");
         memory
             .record(&i1, &mut configs, &Effects::new(Vec::new()))
-            .expect("record empty instance");
+            .expect("enregistrer instance vide");
         let mut third = effect_test("/memoire-test:regle[seq='2']", None);
         third.insertion = Some(PositionInsertion::First);
         memory
             .record(&i2, &mut configs, &Effects::new(vec![third]))
-            .expect("record third instance");
+            .expect("enregistrer troisième instance");
 
         let entry = test_path("/memoire-test:regle[seq='2']");
         let action = test_path("/memoire-test:regle[seq='2']/action");
@@ -2638,16 +2659,16 @@ mod tests {
         assert_eq!(memory.counter("r1", &action), Some(2));
         memory
             .inverse(&i0, &mut configs)
-            .expect("reverse first instance");
+            .expect("inverse première instance");
         assert_eq!(memory.counter("r1", &entry), Some(2));
         assert_eq!(memory.counter("r1", &action), Some(1));
         memory
             .inverse(&i1, &mut configs)
-            .expect("reverse empty instance");
+            .expect("inverse instance vide");
         assert_eq!(memory.counter("r1", &entry), Some(2));
         memory
             .inverse(&i2, &mut configs)
-            .expect("reverse last instance");
+            .expect("inverse dernière instance");
         assert_eq!(memory.counter("r1", &entry), None);
         assert_eq!(configs.get("r1"), Some(&initial));
     }
@@ -2658,7 +2679,7 @@ mod tests {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
             tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
-                .expect("initial creation");
+                .expect("création initiale");
         }
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2671,19 +2692,19 @@ mod tests {
         seq2.insertion = Some(PositionInsertion::Last);
         memory
             .record(&ids[0], &mut configs, &Effects::new(vec![seq2]))
-            .expect("instance 0 moves rule 2 to tail");
+            .expect("instance 0 déplace la règle 2 en queue");
         let seq3 = effect_test("/memoire-test:regle[seq='3']", None);
         memory
             .record(&ids[1], &mut configs, &Effects::new(vec![seq3]))
-            .expect("instance 1 creates rule 3");
+            .expect("instance 1 crée la règle 3");
         memory
             .record(&ids[2], &mut configs, &Effects::new(Vec::new()))
-            .expect("instance 2 without rule");
+            .expect("instance 2 sans règle");
         let mut seq4 = effect_test("/memoire-test:regle[seq='4']", None);
         seq4.insertion = Some(PositionInsertion::First);
         memory
             .record(&ids[3], &mut configs, &Effects::new(vec![seq4]))
-            .expect("instance 3 moves rule 4 back to head");
+            .expect("instance 3 remet la règle 4 en tête");
 
         let keys: [u32; 5] = [
             749_115_782,
@@ -2698,7 +2719,7 @@ mod tests {
         for index in order {
             memory
                 .inverse(&ids[index], &mut configs)
-                .expect("reverse in reduced key order");
+                .expect("inverse dans l'ordre des clés réduites");
         }
         assert_eq!(configs.get("r1"), Some(&initial));
     }
@@ -2709,7 +2730,7 @@ mod tests {
         let mut tree = DataTree::new(schema_test());
         for seq in [3, 4, 1] {
             tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
-                .expect("initial creation");
+                .expect("création initiale");
         }
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2722,30 +2743,30 @@ mod tests {
         without_creation.operation = OperationTemplate::WithoutCreation;
         memory
             .record(&ids[0], &mut configs, &Effects::new(vec![without_creation]))
-            .expect("record the effect without creation");
+            .expect("enregistrer l'effet sans création");
         memory
             .record(&ids[1], &mut configs, &Effects::new(Vec::new()))
-            .expect("empty instance");
+            .expect("instance vide");
         let mut relocation = effect_test("/memoire-test:regle[seq='1']", None);
         relocation.insertion = Some(PositionInsertion::First);
         memory
             .record(&ids[2], &mut configs, &Effects::new(vec![relocation]))
-            .expect("move the pre-existing entry to the head");
+            .expect("déplacer l'entrée préexistante en tête");
         memory
             .record(&ids[3], &mut configs, &Effects::new(Vec::new()))
-            .expect("empty instance");
+            .expect("instance vide");
         memory
             .record(
                 &ids[4],
                 &mut configs,
                 &Effects::new(vec![effect_test("/memoire-test:regle[seq='5']", None)]),
             )
-            .expect("create an entry in the list whose order must be restored");
+            .expect("créer une entrée sur la liste dont l'ordre doit être restauré");
 
         for index in [2, 3, 1, 0, 4] {
             memory
                 .inverse(&ids[index], &mut configs)
-                .expect("reverse in reduced order of proptest case");
+                .expect("inverse dans l'ordre réduit du cas proptest");
         }
         assert_eq!(configs.get("r1"), Some(&initial));
     }
@@ -2755,7 +2776,7 @@ mod tests {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
             tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
-                .expect("initial creation");
+                .expect("création initiale");
         }
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2768,7 +2789,7 @@ mod tests {
         relocation.insertion = Some(PositionInsertion::Last);
         memory
             .record(&mover, &mut configs, &Effects::new(vec![relocation]))
-            .expect("move the entry");
+            .expect("déplacer l'entrée");
         let position_after_move = position_of_node(&configs["r1"], &entry);
         memory
             .record(
@@ -2779,12 +2800,12 @@ mod tests {
                     Some(DataValue::Chain("x".to_owned())),
                 )]),
             )
-            .expect("write the child leaf");
+            .expect("écrire la feuille enfant");
 
         assert_eq!(memory.counter("r1", &entry), Some(3));
         memory
             .inverse(&mover, &mut configs)
-            .expect("remove the moved instance off the stack");
+            .expect("retirer l'instance déplacée hors pile");
         assert_eq!(memory.counter("r1", &entry), Some(2));
         assert_eq!(
             position_of_node(&configs["r1"], &entry),
@@ -2798,7 +2819,7 @@ mod tests {
         );
         memory
             .inverse(&writer, &mut configs)
-            .expect("remove the instance that writes the leaf");
+            .expect("retirer l'instance qui écrit la feuille");
         assert_eq!(configs.get("r1"), Some(&initial));
     }
 
@@ -2807,7 +2828,7 @@ mod tests {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
             tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
-                .expect("initial creation");
+                .expect("création initiale");
         }
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2819,7 +2840,7 @@ mod tests {
         create.insertion = Some(PositionInsertion::Last);
         memory
             .record(&i0, &mut configs, &Effects::new(vec![create]))
-            .expect("create the new entry");
+            .expect("créer l'entrée nouvelle");
         let mut relocate = effect_test("/memoire-test:regle[seq='3']", None);
         relocate.insertion = Some(PositionInsertion::First);
         memory
@@ -2831,14 +2852,14 @@ mod tests {
                     relocate,
                 ]),
             )
-            .expect("move the new entry");
+            .expect("déplacer l'entrée nouvelle");
 
         memory
             .inverse(&i1, &mut configs)
-            .expect("remove the moved instance");
+            .expect("retirer l'instance déplacée");
         memory
             .inverse(&i0, &mut configs)
-            .expect("remove the creating instance");
+            .expect("retirer l'instance créatrice");
         assert_eq!(configs.get("r1"), Some(&initial));
     }
 
@@ -2847,7 +2868,7 @@ mod tests {
         let mut tree = DataTree::new(schema_test());
         for seq in [2, 4] {
             tree.create(&test_path(&format!("/memoire-test:regle[seq='{seq}']")))
-                .expect("initial creation");
+                .expect("création initiale");
         }
         let initial = tree.clone();
         let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
@@ -2865,7 +2886,7 @@ mod tests {
                     Some(DataValue::Chain("1400".to_owned())),
                 )]),
             )
-            .expect("write the first value");
+            .expect("écrire la première valeur");
         memory
             .record(
                 &i2,
@@ -2875,7 +2896,7 @@ mod tests {
                     Some(DataValue::Chain("9000".to_owned())),
                 )]),
             )
-            .expect("write the value of the second instance");
+            .expect("écrire la valeur de la seconde instance");
 
         memory.inverse(&i2, &mut configs).expect("inverse I2");
         assert_eq!(

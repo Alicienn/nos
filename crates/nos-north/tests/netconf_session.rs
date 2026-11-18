@@ -117,7 +117,7 @@ static KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn ed25519_key() -> PrivateKey {
     ok(
         PrivateKey::new(KeypairData::Ed25519(Ed25519Keypair::from_seed(&seed())), ""),
-        "test key generation",
+        "génération de clé de test",
     )
 }
 
@@ -157,7 +157,7 @@ struct Folder(PathBuf);
 impl Folder {
     fn new() -> Folder {
         let path = std::env::temp_dir().join(random("nos-415t-"));
-        ok(std::fs::create_dir_all(&path), "temporary folder");
+        ok(std::fs::create_dir_all(&path), "dossier temporaire");
         Folder(path)
     }
 }
@@ -316,7 +316,7 @@ impl AuthTest {
 
     /// Authorizes a public key (first two words of the line `authorized_keys`).
     fn authorize_key(&self, key: &PrivateKey) {
-        let line = ok(key.public_key().to_openssh(), "OpenSSH public key");
+        let line = ok(key.public_key().to_openssh(), "clé publique OpenSSH");
         lock(&self.keys).push(two_words(&line));
     }
 
@@ -394,7 +394,7 @@ impl Authenticator for AuthTest {
         _listener: Listener,
     ) -> Result<Identity, NorthError> {
         Err(NorthError::Authentication {
-            reason: "no certificate over SSH".to_owned(),
+            reason: "pas de certificat sur SSH".to_owned(),
         })
     }
 }
@@ -501,12 +501,12 @@ impl RpcProcessing for TestProcessing {
                 bytes: rpc.to_vec(),
                 info: session.clone(),
             });
-            lock(&self.events).push(format!("start {id}"));
+            lock(&self.events).push(format!("debut {id}"));
             if message.contains("<slow/>") {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
             let (body, close_session) = self.decide(&message, session.id);
-            lock(&self.events).push(format!("end {id}"));
+            lock(&self.events).push(format!("fin {id}"));
             RpcResponse {
                 xml: response_a(&message, &body).into_bytes(),
                 close_session,
@@ -547,15 +547,21 @@ impl Bench {
     }
 
     async fn with_limits(limits: ListenerLimits) -> Bench {
-        ok(Bench::attempt(0, limits).await, "server start")
+        ok(Bench::attempt(0, limits).await, "démarrage du serveur")
     }
 
     async fn attempt(port: u16, limits: ListenerLimits) -> Result<Bench, NorthError> {
         let folder = Folder::new();
         let path = folder.0.join("hote_ed25519");
         let key = ed25519_key();
-        let pem = ok(key.to_openssh(LineEnding::LF), "host key in OpenSSH format");
-        ok(std::fs::write(&path, pem.as_bytes()), "host key write");
+        let pem = ok(
+            key.to_openssh(LineEnding::LF),
+            "clé d'hôte au format OpenSSH",
+        );
+        ok(
+            std::fs::write(&path, pem.as_bytes()),
+            "écriture de la clé d'hôte",
+        );
         let mut config = ConfigSsh::new_value(
             ([127, 0, 0, 1], port).into(),
             vec![HostKey {
@@ -570,7 +576,7 @@ impl Bench {
                 Some(&["ssh-ed25519".to_owned()]),
                 None,
             ),
-            "algorithm restriction",
+            "restriction des algorithmes",
         );
         let auth = Arc::new(AuthTest::new());
         let processing = Arc::new(TestProcessing::default());
@@ -615,7 +621,7 @@ impl Bench {
                 versions,
             })
             .await,
-            "connection from the nos-testkit client",
+            "connexion du client de nos-testkit",
         )
     }
 
@@ -674,8 +680,8 @@ async fn open_ssh(
         client::connect(config, ("127.0.0.1", port), Handle),
     )
     .await
-    .map_err(|_| "connection timeout".to_owned())?;
-    let mut handle = connection.map_err(|e| format!("connection: {e}"))?;
+    .map_err(|_| "délai de connexion".to_owned())?;
+    let mut handle = connection.map_err(|e| format!("connexion : {e}"))?;
     let outcome = match identifier {
         Identifier::Password(password) => {
             tokio::time::timeout(
@@ -693,10 +699,10 @@ async fn open_ssh(
         }
     };
     match outcome {
-        Err(_) => Err("authentication timeout".to_owned()),
-        Ok(Err(e)) => Err(format!("authentication: {e}")),
+        Err(_) => Err("délai d'authentification".to_owned()),
+        Ok(Err(e)) => Err(format!("authentification : {e}")),
         Ok(Ok(r)) if r.success() => Ok(handle),
-        Ok(Ok(_)) => Err("authentication refused".to_owned()),
+        Ok(Ok(_)) => Err("authentification refusée".to_owned()),
     }
 }
 
@@ -731,11 +737,11 @@ impl Raw {
         let channel = handle
             .channel_open_session()
             .await
-            .map_err(|e| format!("opening channel: {e}"))?;
+            .map_err(|e| format!("ouverture du canal : {e}"))?;
         channel
             .request_subsystem(true, "netconf")
             .await
-            .map_err(|e| format!("subsystem: {e}"))?;
+            .map_err(|e| format!("sous-système : {e}"))?;
         Ok(Raw::around(handle, channel))
     }
 
@@ -828,10 +834,10 @@ impl Dialog {
         let mut raw = Dialog::without_client_hello(bench, name).await;
         let hello = some(
             raw.read_frame(Framing::End, Duration::from_secs(10)).await,
-            "server hello",
+            "hello du serveur",
         );
         let hello_server = text(&hello);
-        let id = some(session_id_of_hello(&hello_server), "server session-id");
+        let id = some(session_id_of_hello(&hello_server), "session-id du serveur");
         let server_11 = capabilities_of_hello(&hello_server)
             .iter()
             .any(|c| c == BASE11);
@@ -855,8 +861,11 @@ impl Dialog {
 
     /// Session open up to the subsystem, without reading or sending any `hello`.
     async fn without_client_hello(bench: &Bench, name: &str) -> Raw {
-        let handle = ok(bench.ssh(name).await, "SSH connection");
-        ok(Raw::sub_system_netconf(handle).await, "netconf subsystem")
+        let handle = ok(bench.ssh(name).await, "connexion SSH");
+        ok(
+            Raw::sub_system_netconf(handle).await,
+            "sous-système netconf",
+        )
     }
 
     async fn send_message(&self, message: &[u8]) {
@@ -874,7 +883,7 @@ impl Dialog {
     /// Sends `<rpc>` and reads its response.
     async fn rpc(&mut self, id: &str, body: &str) -> String {
         self.send_message(rpc(id, body).as_bytes()).await;
-        some(self.read_response().await, "response to the rpc")
+        some(self.read_response().await, "réponse à la rpc")
     }
 
     /// Sends bytes already framed or deliberately false, then observes.
@@ -926,7 +935,7 @@ async fn ssh_sub_system_netconf_opens_session() {
         .client(vec![VersionClient::V1_0, VersionClient::V1_1])
         .await;
     assert!(session.id_session() > 0);
-    let response = ok(session.rpc("<get/>").await, "rpc on the session");
+    let response = ok(session.rpc("<get/>").await, "rpc sur la session");
     assert!(response.ok);
     assert_eq!(bench.registry.count(), 1);
     let end = ok(session.close_session().await, "close-session");
@@ -940,26 +949,32 @@ async fn ssh_sub_system_netconf_opens_session() {
 async fn ssh_shell_exec_and_sub_system_unknown_rejected() {
     let bench = Bench::start().await;
     for request in ["shell", "exec", "sftp"] {
-        let handle = ok(bench.ssh("alice").await, "SSH connection");
-        let channel = ok(handle.channel_open_session().await, "opening channel");
+        let handle = ok(bench.ssh("alice").await, "connexion SSH");
+        let channel = ok(handle.channel_open_session().await, "ouverture du canal");
         match request {
-            "shell" => ok(channel.request_shell(true).await, "shell request"),
-            "exec" => ok(channel.exec(true, "show version").await, "exec request"),
+            "shell" => ok(channel.request_shell(true).await, "demande shell"),
+            "exec" => ok(channel.exec(true, "show version").await, "demande exec"),
             _ => ok(
                 channel.request_subsystem(true, "sftp").await,
-                "sftp request",
+                "demande sftp",
             ),
         }
         let mut raw = Raw::around(handle, channel);
         raw.wait_end(Duration::from_secs(8)).await;
-        assert!(!raw.success, "{request} must not be accepted");
+        assert!(!raw.success, "{request} ne doit pas être accepté");
         assert!(
             raw.failure || raw.end,
-            "{request} must be rejected or the channel closed"
+            "{request} doit être refusé ou le canal fermé"
         );
         let received = text(&raw.everything);
-        assert!(!received.contains("<hello"), "{request} : no NETCONF hello");
-        assert!(!received.contains("session-id"), "{request} : no session");
+        assert!(
+            !received.contains("<hello"),
+            "{request} : aucun hello NETCONF"
+        );
+        assert!(
+            !received.contains("session-id"),
+            "{request} : aucune session"
+        );
     }
     assert_eq!(bench.processing.rpc_count(), 0);
     // Witness: the netconf subsystem does open.
@@ -974,18 +989,21 @@ async fn ssh_bad_password() {
     let bench = Bench::start().await;
     let bogus = Identifier::Password(random("faux-"));
     let outcome = open_ssh(bench.port, "alice", &bogus, None).await;
-    assert!(outcome.is_err(), "a wrong password must be refused");
+    assert!(outcome.is_err(), "un mauvais mot de passe doit être refusé");
     // An unauthenticated connection gets no NETCONF data.
     let config = Arc::new(client::Config::default());
     let connection = client::connect(config, ("127.0.0.1", bench.port), Handle).await;
-    let mut handle = ok(connection, "TCP/SSH connection without authentication");
+    let mut handle = ok(connection, "connexion TCP/SSH sans authentification");
     let attempt = handle.authenticate_password("alice", random("faux-")).await;
     assert!(attempt.map(|r| !r.success()).unwrap_or(true));
     if let Ok(channel) = handle.channel_open_session().await {
         let _ = channel.request_subsystem(true, "netconf").await;
         let mut raw = Raw::around(handle, channel);
         raw.observer().await;
-        assert!(raw.everything.is_empty(), "no data before authentication");
+        assert!(
+            raw.everything.is_empty(),
+            "aucune donnée avant l'authentification"
+        );
     }
     assert_eq!(bench.processing.rpc_count(), 0);
     assert_eq!(bench.registry.count(), 0);
@@ -1010,10 +1028,10 @@ async fn ssh_public_key_known_and_unknown() {
     let unknown_entry = Arc::new(ed25519_key());
     bench.auth.authorize_key(&known_entry);
     let denial = open_ssh(bench.port, "alice", &Identifier::Key(unknown_entry), None).await;
-    assert!(denial.is_err(), "an unknown key must be refused");
+    assert!(denial.is_err(), "une clé inconnue doit être refusée");
     let handle = ok(
         open_ssh(bench.port, "alice", &Identifier::Key(known_entry), None).await,
-        "known key",
+        "clé connue",
     );
     let mut raw = ok(Raw::sub_system_netconf(handle).await, "sous-système");
     let hello = some(
@@ -1049,9 +1067,9 @@ async fn ssh_name_not_representable_in_xml() {
                 .await
                 .is_some();
             let end = raw.wait_end(Duration::from_secs(5)).await;
-            assert!(end, "the session of {name:?} must be terminated");
+            assert!(end, "la session de {name:?} doit être coupée");
         }
-        assert!(!hello_received, "no hello for the name {name:?}");
+        assert!(!hello_received, "aucun hello pour le nom {name:?}");
     }
     assert!(wait(|| bench.registry.count() <= 1).await);
     assert_eq!(bench.processing.rpc_count(), 0);
@@ -1073,7 +1091,7 @@ async fn ssh_identity_stable_during_session() {
     let received_list = bench.processing.received_list();
     assert_eq!(received_list.len(), 3);
     for r in &received_list {
-        assert_eq!(r.info.id, d.id, "same session for each rpc");
+        assert_eq!(r.info.id, d.id, "même session pour chaque rpc");
         assert_eq!(r.info.identity.name, "alice");
         assert_eq!(r.info.identity.address, IpAddr::from([127, 0, 0, 1]));
         assert_eq!(r.info.identity.method, Method::Password);
@@ -1084,20 +1102,23 @@ async fn ssh_identity_stable_during_session() {
     let calls = bench.auth.calls();
     let call = some(
         calls.iter().find(|a| a.name == "alice"),
-        "authentication call",
+        "appel d'authentification",
     );
     assert_eq!(call.address, IpAddr::from([127, 0, 0, 1]));
     assert_eq!(call.listener, Listener::Netconf);
     // The registry keeps the same identity and counts the `rpc`.
     let sessions = bench.registry.list_entries();
-    let info = some(sessions.iter().find(|s| s.id == d.id), "registry session");
+    let info = some(
+        sessions.iter().find(|s| s.id == d.id),
+        "session du registre",
+    );
     assert_eq!(info.identity.name, "alice");
     assert_eq!(info.rpc_received, 3);
     // Another session receives another identity and another number.
     let mut other = bench.dialog("bob", ALL_ITEMS).await;
     assert_ne!(other.id, d.id);
     let _ = other.rpc("1", "<get/>").await;
-    let last = some(bench.processing.received_list().pop(), "last rpc");
+    let last = some(bench.processing.received_list().pop(), "dernière rpc");
     assert_eq!(last.info.identity.name, "bob");
     assert_eq!(last.info.id, other.id);
     bench.stop().await;
@@ -1131,11 +1152,11 @@ async fn ssh_algorithms_weak_rejected() {
         ("aes256-ctr", ctr_encryption),
     ] {
         let outcome = open_ssh(bench.port, "alice", &password, Some(prefs)).await;
-        assert!(outcome.is_err(), "{name} must be rejected");
+        assert!(outcome.is_err(), "{name} doit être refusé");
     }
     assert!(
         bench.auth.calls().is_empty(),
-        "the refused negotiation does not reach authentication"
+        "la négociation refusée ne va pas jusqu'à l'authentification"
     );
     // Witness: the default algorithms pass.
     assert!(open_ssh(bench.port, "alice", &password, None).await.is_ok());
@@ -1147,15 +1168,15 @@ async fn ssh_algorithms_weak_rejected() {
 async fn ssh_algorithms_authorized_accepted() {
     let bench = Bench::start().await;
     let password = Identifier::Password(bench.password());
-    for exchange in [kex::CURVE25519, kex::ECDH_SHA2_NISTP256] {
+    for echange in [kex::CURVE25519, kex::ECDH_SHA2_NISTP256] {
         let prefs = Preferred {
-            kex: Cow::Owned(vec![exchange, kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT]),
+            kex: Cow::Owned(vec![echange, kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT]),
             ..Preferred::default()
         };
         let outcome = open_ssh(bench.port, "alice", &password, Some(prefs)).await;
         assert!(
             outcome.is_ok(),
-            "key exchange {exchange:?}: {:?}",
+            "échange de clés {echange:?} : {:?}",
             outcome.err()
         );
     }
@@ -1169,7 +1190,11 @@ async fn ssh_algorithms_authorized_accepted() {
             ..Preferred::default()
         };
         let outcome = open_ssh(bench.port, "alice", &password, Some(prefs)).await;
-        assert!(outcome.is_ok(), "encryption {digit:?}: {:?}", outcome.err());
+        assert!(
+            outcome.is_ok(),
+            "chiffrement {digit:?} : {:?}",
+            outcome.err()
+        );
     }
     bench.stop().await;
 }
@@ -1189,7 +1214,7 @@ async fn ssh_ten_concurrent_sessions() {
     let mut ids: Vec<u32> = sessions.iter().map(SessionNetconf::id_session).collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 10, "ten distinct session-ids");
+    assert_eq!(ids.len(), 10, "dix session-id distincts");
     assert!(ids.iter().all(|i| *i > 0));
     assert_eq!(bench.registry.count(), 10);
     for session in &mut sessions {
@@ -1213,7 +1238,7 @@ async fn ssh_abrupt_cut_releases_resources() {
         .client(vec![VersionClient::V1_0, VersionClient::V1_1])
         .await;
     let denial = ok(b.lock(Datastore::Running).await, "lock de B");
-    assert!(!denial.ok, "A's lock is held");
+    assert!(!denial.ok, "le verrou de A est tenu");
     // Abrupt cut: no more close-session, the connection is dropped.
     drop(a);
     let mut obtained = false;
@@ -1224,7 +1249,7 @@ async fn ssh_abrupt_cut_releases_resources() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    assert!(obtained, "the lock must be released on disconnect");
+    assert!(obtained, "le verrou doit être libéré à la coupure");
     assert!(bench.processing.closed_ones().contains(&id_a));
     assert!(wait(|| bench.registry.count() == 1).await);
     bench.stop().await;
@@ -1242,7 +1267,7 @@ async fn hello_server_immediate() {
     let mut raw = Dialog::without_client_hello(&bench, "alice").await;
     let hello = some(
         raw.read_frame(Framing::End, Duration::from_secs(5)).await,
-        "server hello without waiting for client",
+        "hello du serveur sans attendre le client",
     );
     assert!(text(&hello).contains("<hello"));
     assert_eq!(bench.processing.rpc_count(), 0);
@@ -1255,25 +1280,19 @@ async fn hello_server_content() {
     let bench = Bench::start().await;
     let d = bench.dialog("alice", ALL_ITEMS).await;
     let hello = &d.hello_server;
-    assert!(hello.contains(NS), "base namespace");
+    assert!(hello.contains(NS), "espace de noms de base");
     let capabilities = capabilities_of_hello(hello);
-    assert!(
-        capabilities.iter().any(|c| c == BASE11),
-        "base:1.1 announced"
-    );
-    assert!(
-        capabilities.iter().any(|c| c == BASE10),
-        "base:1.0 announced"
-    );
+    assert!(capabilities.iter().any(|c| c == BASE11), "base:1.1 annoncé");
+    assert!(capabilities.iter().any(|c| c == BASE10), "base:1.0 annoncé");
     assert_eq!(count_items(hello.as_bytes(), b"<session-id>"), 1);
-    let id = some(session_id_of_hello(hello), "integer session-id");
+    let id = some(session_id_of_hello(hello), "session-id entier");
     assert!(id > 0);
     assert_eq!(id, d.id);
     // The contract's capabilities (WP402) are all there.
     for expected_value in normalize(capabilities_announced("x")) {
         assert!(
             normalize(capabilities.clone()).contains(&expected_value),
-            "missing capability: {expected_value}"
+            "capacité manquante : {expected_value}"
         );
     }
     bench.stop().await;
@@ -1300,9 +1319,9 @@ async fn hello_capabilities_in_uri_complete() {
     for c in &capabilities {
         assert!(
             c.starts_with("urn:ietf:params:") || c.starts_with("urn:nos:params:"),
-            "capability that is not a complete URI: {c}"
+            "capacité qui n'est pas une URI complète : {c}"
         );
-        assert!(!c.starts_with(':'), "short form not allowed: {c}");
+        assert!(!c.starts_with(':'), "forme courte interdite : {c}");
     }
     assert!(
         capabilities
@@ -1324,9 +1343,12 @@ async fn hello_tracked_brand_1_0() {
     // Nothing else follows while the client stays silent.
     raw.observer().await;
     let received = raw.everything.clone();
-    assert_eq!(count_items(&received, END_10), 1, "a single end marker");
-    assert!(received.ends_with(END_10), "the hello ends with ]]>]]>");
-    assert!(!received.starts_with(b"\n#"), "the hello is not chunked");
+    assert_eq!(count_items(&received, END_10), 1, "une seule marque de fin");
+    assert!(received.ends_with(END_10), "le hello finit par ]]>]]>");
+    assert!(
+        !received.starts_with(b"\n#"),
+        "le hello n'est pas en morceaux"
+    );
     let prior = text(&received[..received.len() - END_10.len()]);
     assert!(prior.trim_end().ends_with("</hello>"));
     bench.stop().await;
@@ -1344,7 +1366,7 @@ async fn hello_client_with_session_id_terminated() {
         .await;
     assert!(
         raw.wait_end(Duration::from_secs(8)).await,
-        "the session must end"
+        "la session doit se terminer"
     );
     assert!(!text(&raw.everything).contains("<ok/>"));
     assert_eq!(bench.processing.rpc_count(), 0);
@@ -1373,7 +1395,7 @@ async fn hello_without_common_version_terminated() {
             .await;
         assert!(
             raw.wait_end(Duration::from_secs(8)).await,
-            "session not terminated for {capabilities:?}"
+            "session non terminée pour {capabilities:?}"
         );
         assert!(!text(&raw.everything).contains("<ok/>"));
     }
@@ -1395,7 +1417,7 @@ async fn hello_highest_version() {
     let raw = d.raw.everything[brand..].to_vec();
     assert!(
         raw.starts_with(b"\n#"),
-        "response in chunks: {}",
+        "réponse en morceaux : {}",
         text(&raw)
     );
     assert!(raw.ends_with(b"\n##\n"));
@@ -1450,7 +1472,7 @@ async fn rpc_before_hello_terminated() {
     raw.observer().await;
     assert!(
         !raw.since(brand).contains("<ok/>"),
-        "an rpc before the hello must not be processed"
+        "une rpc avant le hello ne doit pas être traitée"
     );
     assert_eq!(bench.processing.rpc_count(), 0);
     bench.stop().await;
@@ -1502,10 +1524,10 @@ async fn hello_announced_capabilities_contract_list() {
             .iter()
             .any(|c| c.contains("ietf-netconf-monitoring"))
     );
-    for prohibited in [":startup", ":url", ":notification", ":interleave"] {
+    for interdite in [":startup", ":url", ":notification", ":interleave"] {
         assert!(
-            !received_items.iter().any(|c| c.contains(prohibited)),
-            "{prohibited} must not be announced"
+            !received_items.iter().any(|c| c.contains(interdite)),
+            "{interdite} ne doit pas être annoncé"
         );
     }
     // `:confirmed-commit` suppose `:candidate`.
@@ -1536,16 +1558,16 @@ async fn frames_mode_1_0_end_message() {
         let response = d.rpc(id, "<get/>").await;
         assert!(response.contains("<ok/>"));
         let raw = d.raw.everything[brand..].to_vec();
-        assert!(raw.ends_with(END_10), "each response ends with ]]>]]>");
-        assert_eq!(
-            count_items(&raw, END_10),
-            1,
-            "neither forgotten nor duplicated"
-        );
+        assert!(raw.ends_with(END_10), "chaque réponse finit par ]]>]]>");
+        assert_eq!(count_items(&raw, END_10), 1, "ni oubliée ni en double");
     }
     let prior = d.raw.everything.len();
     d.raw.observer().await;
-    assert_eq!(d.raw.everything.len(), prior, "nothing after the last mark");
+    assert_eq!(
+        d.raw.everything.len(),
+        prior,
+        "rien après la dernière marque"
+    );
     bench.stop().await;
 }
 
@@ -1577,7 +1599,7 @@ async fn frames_mode_1_1_chunks_reconstituted() {
     assert_eq!(received_list.len(), 1);
     assert_eq!(
         received_list[0].bytes, bytes,
-        "message reassembled byte-for-byte"
+        "message reconstitué à l'octet près"
     );
     bench.stop().await;
 }
@@ -1587,13 +1609,13 @@ async fn frames_mode_1_1_chunks_reconstituted() {
 async fn frames_chunk_invalid_closes_channel() {
     let bench = Bench::start().await;
     let case: [(&str, &[u8]); 7] = [
-        ("size 0", b"\n#0\n"),
-        ("size starting with 0", b"\n#05\nabcde\n##\n"),
-        ("size > 4294967295", b"\n#4294967296\n"),
-        ("header without final CRLF", b"\n#12x"),
-        ("empty size", b"\n#\n"),
-        ("negative size", b"\n#-5\n"),
-        ("no chunk header", b"<rpc/>"),
+        ("taille 0", b"\n#0\n"),
+        ("taille commençant par 0", b"\n#05\nabcde\n##\n"),
+        ("taille > 4294967295", b"\n#4294967296\n"),
+        ("en-tête sans retour final", b"\n#12x"),
+        ("taille vide", b"\n#\n"),
+        ("taille négative", b"\n#-5\n"),
+        ("pas d'en-tête de morceau", b"<rpc/>"),
     ];
     for (name, bytes) in case {
         let mut d = bench.dialog("alice", ALL_ITEMS).await;
@@ -1601,7 +1623,7 @@ async fn frames_chunk_invalid_closes_channel() {
         d.raw.send(bytes).await;
         assert!(
             d.raw.wait_end(Duration::from_secs(8)).await,
-            "{name} : the channel must close"
+            "{name} : le canal doit se fermer"
         );
         assert!(!text(&d.raw.everything).contains("<ok/>"), "{name}");
     }
@@ -1624,7 +1646,7 @@ async fn frames_size_announced_without_bytes() {
         d.close().await;
         assert!(
             wait(|| bench.processing.closed_ones().contains(&id)).await,
-            "session resources released (announced size {announcement})"
+            "ressources de la session libérées (taille annoncée {announcement})"
         );
     }
     assert!(wait(|| bench.registry.count() == 0).await);
@@ -1642,7 +1664,7 @@ async fn frames_size_announced_without_bytes() {
     d.raw.send(b"\n#1000\n<rpc").await;
     assert!(
         d.raw.wait_end(Duration::from_secs(10)).await,
-        "no infinite block on an incomplete frame"
+        "pas de blocage infini sur une trame incomplète"
     );
     assert!(wait(|| bench.processing.closed_ones().contains(&id)).await);
     assert!(wait(|| bench.registry.count() == 0).await);
@@ -1660,9 +1682,9 @@ async fn frames_message_too_big_bound() {
     let bench = Bench::with_limits(limits).await;
     let block = vec![b'a'; 5000];
     for case in [
-        "a big chunk",
-        "many pieces",
-        "advertised maximum size",
+        "un gros morceau",
+        "beaucoup de morceaux",
+        "taille maximale annoncée",
         "mode 1.0",
     ] {
         let capabilities = if case == "mode 1.0" {
@@ -1673,7 +1695,7 @@ async fn frames_message_too_big_bound() {
         let mut d = bench.dialog("alice", capabilities).await;
         let brand = d.raw.everything.len();
         match case {
-            "a big chunk" => {
+            "un gros morceau" => {
                 d.raw.send(b"\n#100000\n").await;
                 for _ in 0..20 {
                     if !d.raw.send(&block).await {
@@ -1681,7 +1703,7 @@ async fn frames_message_too_big_bound() {
                     }
                 }
             }
-            "many pieces" => {
+            "beaucoup de morceaux" => {
                 for _ in 0..20 {
                     let mut chunk = b"\n#512\n".to_vec();
                     chunk.extend_from_slice(&block[..512]);
@@ -1690,7 +1712,7 @@ async fn frames_message_too_big_bound() {
                     }
                 }
             }
-            "advertised maximum size" => {
+            "taille maximale annoncée" => {
                 d.raw.send(b"\n#4294967295\n").await;
                 d.raw.send(&block).await;
                 d.raw.send(&block).await;
@@ -1705,7 +1727,7 @@ async fn frames_message_too_big_bound() {
         }
         assert!(
             d.raw.wait_end(Duration::from_secs(10)).await,
-            "{case}: the session must close"
+            "{case} : la session doit se fermer"
         );
         let received = d.raw.since(brand);
         assert!(!received.contains("<ok/>"), "{case}");
@@ -1757,8 +1779,8 @@ async fn message_denial(bench: &Bench, capabilities: &[&str], message: &[u8]) ->
     let mut d = bench.dialog("alice", capabilities).await;
     let frame = apply_frame(d.framing, message);
     let (end, received) = d.send_raw_and_observe(&frame).await;
-    assert!(!received.contains("<ok/>"), "message processed: {received}");
-    assert_eq!(bench.processing.rpc_count(), prior, "TraitementRpc called");
+    assert!(!received.contains("<ok/>"), "message traité : {received}");
+    assert_eq!(bench.processing.rpc_count(), prior, "TraitementRpc appelé");
     (end, received)
 }
 
@@ -1769,7 +1791,7 @@ async fn xml_malformed_message() {
     let case = [
         format!("<rpc xmlns=\"{NS}\" message-id=\"1\"><get></rpc>"),
         format!("<rpc xmlns=\"{NS}\" message-id=\"1\""),
-        "this is not XML".to_owned(),
+        "ceci n'est pas du XML".to_owned(),
         "<".to_owned(),
         format!("<rpc xmlns=\"{NS}\" message-id=\"1\"><get/></rpc><rpc/>"),
     ];
@@ -1778,7 +1800,7 @@ async fn xml_malformed_message() {
         // Either an rpc-error `malformed-message`, or the closing of the session.
         assert!(
             end || received.contains("malformed-message"),
-            "no close or malformed-message for {message:?}: {received}"
+            "ni fermeture ni malformed-message pour {message:?} : {received}"
         );
         if received.contains("rpc-error") {
             assert!(received.contains("malformed-message"), "{received}");
@@ -1804,7 +1826,7 @@ async fn non_utf8_message() {
         let (end, received) = message_denial(&bench, ALL_ITEMS, message).await;
         assert!(
             end || received.contains("malformed-message"),
-            "Invalid UTF-8 accepted: {received}"
+            "UTF-8 invalide accepté : {received}"
         );
     }
     bench.stop().await;
@@ -1832,10 +1854,10 @@ async fn doctype_refused_message() {
     for message in &case {
         let start = Instant::now();
         let (_fin, received) = message_denial(&bench, ALL_ITEMS, message.as_bytes()).await;
-        assert!(!received.contains("root:"), "file read: {received}");
+        assert!(!received.contains("root:"), "fichier lu : {received}");
         assert!(
             start.elapsed() < Duration::from_secs(20),
-            "expanded entities?"
+            "entités développées ?"
         );
     }
     // The same refusal for a client `hello`: the session does not open.
@@ -1909,13 +1931,13 @@ async fn three_rpc_messages_in_order() {
         let response = some(d.read_response().await, "réponse");
         assert!(
             response.contains(&format!("message-id=\"{expected}\"")),
-            "expected {expected}, got {response}"
+            "attendu {expected}, reçu {response}"
         );
     }
     assert_eq!(
         bench.processing.events(),
         [
-            "start 30", "end 30", "start 20", "end 20", "start 10", "end 10"
+            "debut 30", "fin 30", "debut 20", "fin 20", "debut 10", "fin 10"
         ]
     );
     bench.stop().await;
@@ -1940,7 +1962,7 @@ async fn malformed_client_message_base_1_0() {
     let (_fin, received) = message_denial(&bench, ONLY_10, message.as_bytes()).await;
     assert!(
         !received.contains("malformed-message"),
-        "malformed-message is new in base:1.1: {received}"
+        "malformed-message est nouveau en base:1.1 : {received}"
     );
     bench.stop().await;
 }
@@ -1961,21 +1983,21 @@ async fn close_session_ok_then_silent() {
         let mut batch = apply_frame(d.framing, rpc("1", "<close-session/>").as_bytes());
         batch.extend(apply_frame(d.framing, rpc("2", "<get/>").as_bytes()));
         d.raw.send(&batch).await;
-        let response = some(d.read_response().await, "response to close-session");
+        let response = some(d.read_response().await, "réponse à close-session");
         assert!(response.contains("<ok/>"));
         assert!(response.contains("message-id=\"1\""));
         assert!(
             d.raw.wait_end(Duration::from_secs(8)).await,
-            "the channel must close after close-session"
+            "le canal doit se fermer après close-session"
         );
         assert!(
             extract_frame(&mut d.raw.buffer, d.framing).is_none(),
-            "no other response"
+            "aucune autre réponse"
         );
         assert_eq!(
             bench.processing.rpc_count(),
             prior + 1,
-            "nothing is processed after close-session"
+            "rien n'est traité après close-session"
         );
         assert!(wait(|| bench.processing.closed_ones().contains(&id)).await);
     }
@@ -1998,7 +2020,7 @@ async fn inactivity_closes_cleanly() {
     // Silence: the server closes the session.
     assert!(
         a.raw.wait_end(Duration::from_secs(15)).await,
-        "the idle session must be closed"
+        "la session inactive doit être fermée"
     );
     assert!(wait(|| bench.processing.closed_ones().contains(&id_a)).await);
     assert!(wait(|| bench.registry.count() == 0).await);
@@ -2040,7 +2062,7 @@ fn hello_server_built_with_session_id_and_uri() {
 #[test]
 fn parse_hello_accepted_and_refused() {
     let good = hello_client(&[BASE10, BASE11, "urn:example:inconnue"], None);
-    let h = ok(parse_hello(good.as_bytes()), "valid hello");
+    let h = ok(parse_hello(good.as_bytes()), "hello valide");
     assert!(h.announcement(BASE10) && h.announcement(BASE11));
     assert!(h.announcement("urn:example:inconnue"));
     assert_eq!(h.id_session, None);
@@ -2066,7 +2088,7 @@ fn parse_hello_accepted_and_refused() {
     ] {
         assert!(
             parse_hello(bad.as_bytes()).is_err(),
-            "wrongly accepted: {bad}"
+            "accepté à tort : {bad}"
         );
     }
     assert!(parse_hello(&[0xff, 0xfe, b'<']).is_err());
@@ -2106,11 +2128,11 @@ fn reader_1_0_split_into_arbitrary_packets() {
     let mut reader = FrameReader::new(VersionBase::V1_0, 1024);
     let mut messages = Vec::new();
     for byte in flow {
-        messages.extend(ok(reader.feed(&[*byte]), "byte by byte"));
+        messages.extend(ok(reader.feed(&[*byte]), "octet par octet"));
     }
     assert_eq!(messages, vec![b"<a/>".to_vec(), b"<b>]]&gt;</b>".to_vec()]);
     let mut in_block = FrameReader::new(VersionBase::V1_0, 1024);
-    assert_eq!(ok(in_block.feed(flow), "in bulk"), messages);
+    assert_eq!(ok(in_block.feed(flow), "en bloc"), messages);
 }
 
 // exigence: BRIEF-TEST-1
@@ -2120,7 +2142,7 @@ fn reader_1_1_split_into_arbitrary_packets() {
     let mut reader = FrameReader::new(VersionBase::V1_1, 1024);
     let mut messages = Vec::new();
     for byte in flow {
-        messages.extend(ok(reader.feed(&[*byte]), "byte by byte"));
+        messages.extend(ok(reader.feed(&[*byte]), "octet par octet"));
     }
     assert_eq!(messages, vec![b"<a/>".to_vec(), b"<b/>".to_vec()]);
 }
@@ -2160,7 +2182,7 @@ fn reader_exact_size_at_limit() {
     let mut message = vec![b'a'; 100];
     let mut reader = FrameReader::new(VersionBase::V1_0, 100);
     message.extend_from_slice(END_10);
-    assert_eq!(ok(reader.feed(&message), "100 bytes").len(), 1);
+    assert_eq!(ok(reader.feed(&message), "100 octets").len(), 1);
     let mut too_much = vec![b'a'; 101];
     too_much.extend_from_slice(END_10);
     let mut reader = FrameReader::new(VersionBase::V1_0, 100);
@@ -2219,11 +2241,11 @@ fn reader_change_version_preserves_bytes() {
     // The hello and the start of the first request in 1.1 arrive in the same package.
     let firsts = ok(
         reader.feed(b"<hello/>]]>]]>\n#4\n<a/>"),
-        "hello and start of rpc",
+        "hello et début de rpc",
     );
     assert_eq!(firsts, vec![b"<hello/>".to_vec()]);
     reader.change_version(VersionBase::V1_1);
-    let sequence = ok(reader.feed(b"\n##\n"), "end of rpc");
+    let sequence = ok(reader.feed(b"\n##\n"), "fin de la rpc");
     assert_eq!(sequence, vec![b"<a/>".to_vec()]);
 }
 
@@ -2274,13 +2296,13 @@ proptest! {
             match reader.feed(&flow[start..p]) {
                 Ok(messages) => {
                     for m in messages {
-                        prop_assert!(m.len() <= limit, "message of {} bytes for a limit of {}", m.len(), limit);
+                        prop_assert!(m.len() <= limit, "message de {} octets pour une limite de {}", m.len(), limit);
                     }
                 }
                 // Typed error: the reader is unusable, the session closes.
                 Err(error) => {
                     let est_protocole = matches!(error, NorthError::Protocol { .. } | NorthError::Limit { .. });
-                    prop_assert!(est_protocole, "unexpected error: {:?}", error);
+                    prop_assert!(est_protocole, "erreur inattendue : {:?}", error);
                     break 'flow;
                 }
             }
@@ -2308,14 +2330,14 @@ proptest! {
         let server = caps(&[BASE10, BASE11]);
         match parse_hello(xml.as_bytes()) {
             Ok(h) => {
-                prop_assert!(id_session.is_none(), "hello with session-id accepted");
-                prop_assert!(avec_10 || avec_11, "no common base version");
+                prop_assert!(id_session.is_none(), "hello avec session-id accepté");
+                prop_assert!(avec_10 || avec_11, "aucune version de base commune");
                 let version = negotiated_version(&h, &server);
                 prop_assert_eq!(version == VersionBase::V1_1, avec_11);
             }
             Err(error) => {
                 let est_protocole = matches!(error, NorthError::Protocol { .. });
-                prop_assert!(est_protocole, "unexpected error: {:?}", error);
+                prop_assert!(est_protocole, "erreur inattendue : {:?}", error);
             }
         }
         // Arbitrary bytes: a typed error or a `hello`, never a panic.

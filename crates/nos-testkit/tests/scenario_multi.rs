@@ -58,14 +58,14 @@ fn ok<T, E: std::fmt::Debug>(outcome: Result<T, E>, context: &str) -> T {
 
 /// Unwraps a `Option` while citing the context.
 fn some<T>(option: Option<T>, context: &str) -> T {
-    option.unwrap_or_else(|| panic!("{context}: missing value"))
+    option.unwrap_or_else(|| panic!("{context} : valeur absente"))
 }
 
 /// Bounds the duration of a test: a block becomes a failure (wide margin: loaded machine).
 async fn bound<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(120), future)
         .await
-        .unwrap_or_else(|_| panic!("test timeout exceeded"))
+        .unwrap_or_else(|_| panic!("délai du test dépassé"))
 }
 
 /// Random name (hexadecimal) preceded by `path_prefix`.
@@ -89,7 +89,10 @@ struct Temp(PathBuf);
 impl Temp {
     fn new(path_prefix: &str) -> Temp {
         let path = std::env::temp_dir().join(random(path_prefix));
-        ok(std::fs::create_dir_all(&path), "temporary folder creation");
+        ok(
+            std::fs::create_dir_all(&path),
+            "création du dossier temporaire",
+        );
         Temp(path)
     }
 
@@ -135,44 +138,44 @@ fn step_names(report: &ScenarioReport) -> Vec<&str> {
 fn failure_of(report: &ScenarioReport, name: &str) -> String {
     let step = some(
         report.steps.iter().find(|e| e.name == name),
-        &format!("step {name} missing from report"),
+        &format!("étape {name} absente du rapport"),
     );
     match &step.status {
         StepStatus::Unsuccessful(message) => message.clone(),
-        other => panic!("step {name} was expected to fail: {other:?}"),
+        other => panic!("l'étape {name} devait échouer : {other:?}"),
     }
 }
 
 /// Loads a fixture scenario, checks that it has no problem, then plays it.
 async fn play_fixture(relative: &str) -> ScenarioReport {
     let path = fixtures().join(relative);
-    let scenario = ok(Scenario::do_load(&path), "loading the fixture");
+    let scenario = ok(Scenario::do_load(&path), "chargement de la fixture");
     let problems = scenario.verify();
     assert!(
         problems.is_empty(),
-        "verify() on {relative}: {:?}",
+        "verify() sur {relative} : {:?}",
         messages(&problems)
     );
     let tmp = Temp::new("multi_captures_");
     ok(
         bound(scenario.execute(&options(tmp.path()))).await,
-        "scenario execution",
+        "exécution du scénario",
     )
 }
 
 /// Parses and plays a scenario text; `folder` is the base of the relative paths.
 async fn play_text(text: &str, folder: &Path) -> ScenarioReport {
-    let scenario = ok(Scenario::parse(text, folder), "text parsing");
+    let scenario = ok(Scenario::parse(text, folder), "analyse du texte");
     let problems = scenario.verify();
     assert!(
         problems.is_empty(),
-        "verify() on a test text: {:?}",
+        "verify() sur un texte de test : {:?}",
         messages(&problems)
     );
     let tmp = Temp::new("multi_captures_");
     ok(
         bound(scenario.execute(&options(tmp.path()))).await,
-        "scenario execution",
+        "exécution du scénario",
     )
 }
 
@@ -180,7 +183,7 @@ async fn play_text(text: &str, folder: &Path) -> ScenarioReport {
 fn file_problems(path: &Path) -> Vec<Problem> {
     match Scenario::do_load(path) {
         Err(ScenarioError::Invalid { problems, .. }) => problems,
-        Err(other) => panic!("{}: unexpected error {other:?}", path.display()),
+        Err(other) => panic!("{} : erreur inattendue {other:?}", path.display()),
         Ok(scenario) => scenario.verify(),
     }
 }
@@ -231,24 +234,27 @@ fn copy_nominal_profile(folder: &Path, name: &str) -> PathBuf {
         .join("nominal")
         .join("profil.yaml");
     let target = folder.join("profils").join(name);
-    ok(std::fs::create_dir_all(&target), "profile folder creation");
+    ok(
+        std::fs::create_dir_all(&target),
+        "création du dossier de profil",
+    );
     // J5 contract (profil.rs, WP501): the folder of a profile carries
     // its `name`; the copy therefore renames the profile as its folder.
     let text = ok(
         std::fs::read_to_string(&source),
-        "reading the nominal profile",
+        "lecture du profil nominal",
     );
     assert_eq!(
         text.matches("\nname: nominal\n").count(),
         1,
-        "nominal profile name"
+        "nom du profil nominal"
     );
     ok(
         std::fs::write(
             target.join("profil.yaml"),
             text.replace("\nname: nominal\n", &format!("\nname: {name}\n")),
         ),
-        "copy of the nominal profile",
+        "copie du profil nominal",
     );
     target
 }
@@ -541,7 +547,7 @@ async fn k02_kit_profile_invalid() {
     let with_yang = copy_nominal_profile(tmp.path(), "avec_yang");
     ok(
         std::fs::write(with_yang.join("modele-demo.yang"), "module demo { }\n"),
-        "writing test file",
+        "écriture du fichier de test",
     );
     let steps = format!(
         "{}{}",
@@ -562,14 +568,14 @@ async fn k02_kit_profile_invalid() {
     let with_secret = copy_nominal_profile(tmp.path(), "avec_secret");
     let profile = ok(
         std::fs::read_to_string(with_secret.join("profil.yaml")),
-        "reading the copied profile",
+        "lecture du profil copié",
     );
     ok(
         std::fs::write(
             with_secret.join("profil.yaml"),
             format!("{profile}password: valeur-de-test\n"),
         ),
-        "modified profile write",
+        "écriture du profil modifié",
     );
     let step = step_kit(
         "audit_structure",
@@ -587,7 +593,7 @@ async fn k02_kit_profile_invalid() {
     assert!(message.contains("KIT-01"), "{message}");
     assert!(
         !message.contains("valeur-de-test"),
-        "the failure message must not cite the secret: {message}"
+        "le message d'échec ne doit pas citer le secret : {message}"
     );
 
     // Expected failure: the expected verdict `echoue` for KIT-02 is satisfied, the step succeeds.
@@ -631,10 +637,10 @@ async fn k02_kit_profile_invalid() {
 
 /// Runs a command and returns the exit code and the text (standard output, then error).
 fn launch(command: &mut Command) -> (i32, String) {
-    let output = ok(command.output(), "starting nos-scenario");
+    let output = ok(command.output(), "lancement de nos-scenario");
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
-    (some(output.status.code(), "exit code"), text)
+    (some(output.status.code(), "code de sortie"), text)
 }
 
 fn nos_scenario() -> Command {
@@ -673,7 +679,7 @@ fn v01_verification_syntax_scenario() {
     ] {
         assert!(
             text.contains(&format!("VALID {name}")),
-            "{name} must be declared VALID: {text}"
+            "{name} doit être déclaré VALID : {text}"
         );
     }
 
@@ -682,15 +688,15 @@ fn v01_verification_syntax_scenario() {
     let invalid_items = fixtures().join("invalides");
     for file in INVALID_ONES_WITH_STEP {
         let (code, text) = launch(nos_scenario().arg("--verify").arg(invalid_items.join(file)));
-        assert_eq!(code, 2, "{file} must be rejected: {text}");
+        assert_eq!(code, 2, "{file} doit être refusé : {text}");
         assert!(
             text.lines()
                 .any(|l| l.contains(file) && l.contains("step etape_fautive")),
-            "{file} : a line must cite the file and the faulty step: {text}"
+            "{file} : une ligne doit citer le fichier et l'étape fautive : {text}"
         );
         assert!(
             !text.contains("step etape_saine"),
-            "{file} : the healthy step must not be blamed: {text}"
+            "{file} : l'étape saine ne doit pas être accusée : {text}"
         );
         assert!(!text.contains("VALID"), "{file} : {text}");
     }
@@ -708,10 +714,7 @@ fn v01_verification_syntax_scenario() {
     let (code, text) = launch(nos_scenario().arg("--verify").arg(&invalid_items));
     assert_eq!(code, 2, "--verify invalides/ : {text}");
     for file in INVALID_ONES_WITH_STEP {
-        assert!(
-            text.contains(file),
-            "{file} missing from the output: {text}"
-        );
+        assert!(text.contains(file), "{file} absent de la sortie : {text}");
     }
 }
 
@@ -721,19 +724,19 @@ fn v02_invalid_names_faulty_step() {
     for file in INVALID_ONES_WITH_STEP {
         let path = fixtures().join("invalides").join(file);
         let problems = file_problems(&path);
-        assert!(!problems.is_empty(), "{file} : no problem reported");
+        assert!(!problems.is_empty(), "{file} : aucun problème signalé");
         assert!(
             problems
                 .iter()
                 .any(|p| p.step.as_deref() == Some("etape_fautive")),
-            "{file} : a problem must name etape_fautive: {:?}",
+            "{file} : un problème doit nommer etape_fautive : {:?}",
             messages(&problems)
         );
         assert!(
             problems
                 .iter()
                 .all(|p| p.step.as_deref() != Some("etape_saine")),
-            "{file} : the healthy step is wrongly blamed: {:?}",
+            "{file} : l'étape saine est accusée à tort : {:?}",
             messages(&problems)
         );
     }
@@ -752,9 +755,9 @@ fn v03_valid_without_problem_and_without_network() {
         "kit_profil_nominal.yaml",
     ] {
         let path = fixtures().join("valides").join(file);
-        let scenario = ok(Scenario::do_load(&path), "loading the fixture");
+        let scenario = ok(Scenario::do_load(&path), "chargement de la fixture");
         let problems = scenario.verify();
         assert!(problems.is_empty(), "{file} : {:?}", messages(&problems));
-        assert!(!scenario.steps.is_empty(), "{file} : no step read");
+        assert!(!scenario.steps.is_empty(), "{file} : aucune étape lue");
     }
 }
