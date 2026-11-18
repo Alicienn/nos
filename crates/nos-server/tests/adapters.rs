@@ -626,7 +626,7 @@ async fn add_router(bench: &Bench) -> R<Router> {
     guard(core.manage_device(&identity(), DeviceRequest::RecoverHostKeys(did)))
         .await?
         .map_err(s)?;
-    let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
     assert!(synced.succeeded(), "router sync-from: {}", synced.all());
     Ok(Router {
         id,
@@ -731,13 +731,13 @@ async fn srv_no_adapters_section_changes_nothing() -> R {
     // exigence: BRIEF-PROD-3
     let bench = Bench::build(vec![Spec::new()?], false, true).await?;
     let router = add_router(&bench).await?;
-    let check = bench.cmd(&["equipement", &router.id, "check-sync"]).await?;
+    let check = bench.cmd(&["device", &router.id, "check-sync"]).await?;
     assert!(
         check.succeeded() && check.all().contains("en phase"),
         "NETCONF check-sync: {}",
         check.all()
     );
-    let listing = bench.cmd(&["equipements"]).await?;
+    let listing = bench.cmd(&["devices"]).await?;
     assert!(listing.succeeded() && listing.all().contains(&router.id));
     // Without the section there is no catalog: an adapter device cannot be declared.
     let spec = bench.specs.first().ok_or("no spec")?.clone();
@@ -772,7 +772,7 @@ async fn srv_adapter_process_starts_on_first_use_not_at_boot() -> R {
         "adapter launched by the declaration"
     );
     let id = bench.specs.first().ok_or("no spec")?.device.clone();
-    let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     let pids = bench.pids(0);
     assert_eq!(pids.len(), 1, "exactly one launch expected: {pids:?}");
@@ -819,7 +819,7 @@ async fn srv_declaring_a_device_with_an_unknown_adapter_package_is_refused() -> 
         refusal.contains(&unknown.pkg),
         "package not named: {refusal}"
     );
-    let listing = bench.cmd(&["equipements"]).await?;
+    let listing = bench.cmd(&["devices"]).await?;
     assert!(
         !listing.all().contains(&unknown.device),
         "refused device was recorded: {}",
@@ -839,15 +839,15 @@ async fn srv_sync_from_an_adapter_device_stores_the_copy() -> R {
     let did = bench.device_id(0)?;
     assert!(annex(bench.server()?, &did)?.is_none());
     let before = bench
-        .cmd(&["equipement", &spec.device, "show-config"])
+        .cmd(&["device", &spec.device, "show-config"])
         .await?;
     assert!(!before.all().contains(&spec.name), "copy before sync-from");
     let synced = bench
-        .cmd(&["equipement", &spec.device, "sync-from"])
+        .cmd(&["device", &spec.device, "sync-from"])
         .await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     let shown = bench
-        .cmd(&["equipement", &spec.device, "show-config"])
+        .cmd(&["device", &spec.device, "show-config"])
         .await?;
     assert!(
         shown.succeeded() && shown.all().contains(&spec.name),
@@ -868,15 +868,15 @@ async fn srv_check_sync_an_adapter_device_uses_the_fingerprint() -> R {
     bench.declare(0).await?;
     let id = bench.specs.first().ok_or("no spec")?.device.clone();
     let did = bench.device_id(0)?;
-    let never = bench.cmd(&["equipement", &id, "check-sync"]).await?;
+    let never = bench.cmd(&["device", &id, "check-sync"]).await?;
     assert!(
         never.all().contains("jamais synchronisé"),
         "never synced: {}",
         never.all()
     );
-    let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
-    let in_phase = bench.cmd(&["equipement", &id, "check-sync"]).await?;
+    let in_phase = bench.cmd(&["device", &id, "check-sync"]).await?;
     assert!(
         in_phase.succeeded() && in_phase.all().contains("en phase"),
         "in phase: {}",
@@ -886,7 +886,7 @@ async fn srv_check_sync_an_adapter_device_uses_the_fingerprint() -> R {
     bench
         .change_out_of_band(0, &format!("oob{}", random_hex(4)?))
         .await?;
-    let drift = bench.cmd(&["equipement", &id, "check-sync"]).await?;
+    let drift = bench.cmd(&["device", &id, "check-sync"]).await?;
     assert_eq!(drift.code, ExitCode::Drift, "out of sync: {}", drift.all());
     let text = drift.all();
     assert!(
@@ -907,9 +907,9 @@ async fn srv_compare_config_an_adapter_device_gives_the_netconf_style_diff() -> 
     bench.declare(0).await?;
     let spec = bench.specs.first().ok_or("no spec")?.clone();
     let id = spec.device.clone();
-    let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
-    let same = bench.cmd(&["equipement", &id, "compare-config"]).await?;
+    let same = bench.cmd(&["device", &id, "compare-config"]).await?;
     assert!(
         same.succeeded() && same.out.trim().is_empty(),
         "no difference expected: {}",
@@ -917,7 +917,7 @@ async fn srv_compare_config_an_adapter_device_gives_the_netconf_style_diff() -> 
     );
     let new_name = format!("oob{}", random_hex(4)?);
     bench.change_out_of_band(0, &new_name).await?;
-    let diff = bench.cmd(&["equipement", &id, "compare-config"]).await?;
+    let diff = bench.cmd(&["device", &id, "compare-config"]).await?;
     assert_eq!(diff.code, ExitCode::Drift, "difference: {}", diff.all());
     let lines: Vec<&str> = diff.out.lines().collect();
     assert!(
@@ -944,7 +944,7 @@ async fn srv_commit_dry_run_native_shows_the_adapter_plan() -> R {
     bench.declare(0).await?;
     let id = bench.specs.first().ok_or("no spec")?.device.clone();
     let router = add_router(&bench).await?;
-    let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     let value = random_hex(4)?;
     let router_value = random_hex(4)?;
@@ -954,11 +954,11 @@ async fn srv_commit_dry_run_native_shows_the_adapter_plan() -> R {
         .cmd(&[
             "transaction",
             "plan",
-            "--equipement",
+            "--device",
             &router.id,
             "--set",
             &router_set,
-            "--equipement",
+            "--device",
             &id,
             "--set",
             &adapter_set,
@@ -987,13 +987,13 @@ async fn srv_commit_dry_run_native_shows_the_adapter_plan() -> R {
         "router native step missing: {text}"
     );
     // Nothing was written by the plan.
-    let compare = bench.cmd(&["equipement", &id, "compare-config"]).await?;
+    let compare = bench.cmd(&["device", &id, "compare-config"]).await?;
     assert!(
         compare.succeeded() && compare.out.trim().is_empty(),
         "plan changed the adapter: {}",
         compare.all()
     );
-    let shown = bench.cmd(&["equipement", &id, "show-config"]).await?;
+    let shown = bench.cmd(&["device", &id, "show-config"]).await?;
     assert!(!shown.all().contains(&value), "plan changed the copy");
     Ok(())
 }
@@ -1008,7 +1008,7 @@ async fn srv_commit_to_an_adapter_device_goes_through_the_transaction_participan
     // Accepted commit on the first device.
     let id = bench.specs.first().ok_or("no spec")?.device.clone();
     let did = bench.device_id(0)?;
-    let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     let before = annex(bench.server()?, &did)?.ok_or("fingerprint annex missing")?;
     let value = random_hex(4)?;
@@ -1016,25 +1016,25 @@ async fn srv_commit_to_an_adapter_device_goes_through_the_transaction_participan
     let applied = bench
         .cmd(&[
             "transaction",
-            "appliquer",
-            "--equipement",
+            "apply",
+            "--device",
             &id,
             "--set",
             &set,
             "--message",
             "wp1111t",
-            "--auteur",
+            "--author",
             "tester",
         ])
         .await?;
     assert!(applied.succeeded(), "commit: {}", applied.all());
-    let compare = bench.cmd(&["equipement", &id, "compare-config"]).await?;
+    let compare = bench.cmd(&["device", &id, "compare-config"]).await?;
     assert!(
         compare.succeeded() && compare.out.trim().is_empty(),
         "adapter does not hold the committed value: {}",
         compare.all()
     );
-    let shown = bench.cmd(&["equipement", &id, "show-config"]).await?;
+    let shown = bench.cmd(&["device", &id, "show-config"]).await?;
     assert!(shown.all().contains(&value), "copy lacks the value");
     let after = annex(bench.server()?, &did)?.ok_or("fingerprint annex missing")?;
     assert_ne!(
@@ -1043,32 +1043,32 @@ async fn srv_commit_to_an_adapter_device_goes_through_the_transaction_participan
     );
     // Commit refused by the adapter on the second device: the transaction fails, nothing changes.
     let id2 = bench.specs.get(1).ok_or("no second spec")?.device.clone();
-    let synced = bench.cmd(&["equipement", &id2, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id2, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     let value2 = random_hex(4)?;
     let set2 = format!("/adapt-test:system/description={value2}");
     let failed = bench
         .cmd(&[
             "transaction",
-            "appliquer",
-            "--equipement",
+            "apply",
+            "--device",
             &id2,
             "--set",
             &set2,
             "--message",
             "wp1111t",
-            "--auteur",
+            "--author",
             "tester",
         ])
         .await?;
     assert!(!failed.succeeded(), "refused commit reported as success");
-    let compare = bench.cmd(&["equipement", &id2, "compare-config"]).await?;
+    let compare = bench.cmd(&["device", &id2, "compare-config"]).await?;
     assert!(
         compare.succeeded() && compare.out.trim().is_empty(),
         "adapter or copy changed by a refused commit: {}",
         compare.all()
     );
-    let shown = bench.cmd(&["equipement", &id2, "show-config"]).await?;
+    let shown = bench.cmd(&["device", &id2, "show-config"]).await?;
     assert!(!shown.all().contains(&value2), "copy holds a refused value");
     Ok(())
 }
@@ -1235,20 +1235,20 @@ async fn srv_adapter_crash_does_not_stop_the_server_and_the_device_reports_unrea
     bench.declare(0).await?;
     let id = bench.specs.first().ok_or("no spec")?.device.clone();
     let did = bench.device_id(0)?;
-    let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     let pids = bench.pids(0);
     let pid = *pids.last().ok_or("adapter was never launched")?;
     kill9(pid);
     wait_until("adapter process gone", || (!pid_alive(pid)).then_some(())).await?;
     // The adapter cannot be relaunched (the launcher exits): the call fails, the server lives.
-    let failed = bench.cmd(&["equipement", &id, "check-sync"]).await?;
+    let failed = bench.cmd(&["device", &id, "check-sync"]).await?;
     assert!(
         !failed.succeeded(),
         "check-sync succeeded on a dead adapter: {}",
         failed.all()
     );
-    let listing = bench.cmd(&["equipements"]).await?;
+    let listing = bench.cmd(&["devices"]).await?;
     assert!(
         listing.succeeded() && listing.all().contains(&id),
         "server no longer answers: {}",
@@ -1278,7 +1278,7 @@ async fn srv_shutdown_stops_every_adapter_process() -> R {
     for index in 0..2 {
         bench.declare(index).await?;
         let id = bench.specs.get(index).ok_or("no spec")?.device.clone();
-        let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+        let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
         assert!(synced.succeeded(), "sync-from: {}", synced.all());
     }
     let pids = bench.all_pids();
@@ -1312,12 +1312,12 @@ async fn srv_credentials_come_from_environment_at_connect_and_are_never_logged()
     );
     let mut outputs = String::new();
     let id = bench.specs.first().ok_or("no spec")?.device.clone();
-    let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     outputs.push_str(&synced.all());
     // The variable of the second device is read when the connection is made, and only then.
     let id2 = bench.specs.get(1).ok_or("no second spec")?.device.clone();
-    let failed = bench.cmd(&["equipement", &id2, "sync-from"]).await?;
+    let failed = bench.cmd(&["device", &id2, "sync-from"]).await?;
     assert!(
         !failed.succeeded(),
         "unset variable accepted: {}",
@@ -1330,7 +1330,7 @@ async fn srv_credentials_come_from_environment_at_connect_and_are_never_logged()
     );
     outputs.push_str(&failed.all());
     for command in ["show-config", "check-sync", "compare-config"] {
-        outputs.push_str(&bench.cmd(&["equipement", &id, command]).await?.all());
+        outputs.push_str(&bench.cmd(&["device", &id, command]).await?.all());
     }
     assert!(!outputs.contains(&secret), "secret in a command output");
     let log = journal();
@@ -1353,7 +1353,7 @@ async fn srv_adapter_status_is_exposed_in_the_server_metrics() -> R {
     bench.declare(0).await?;
     let spec = bench.specs.first().ok_or("no spec")?.clone();
     let synced = bench
-        .cmd(&["equipement", &spec.device, "sync-from"])
+        .cmd(&["device", &spec.device, "sync-from"])
         .await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     bench
@@ -1406,7 +1406,7 @@ async fn srv_adapter_notifications_raise_device_alarms() -> R {
     bench.declare(0).await?;
     let did = bench.device_id(0)?;
     let id = bench.specs.first().ok_or("no spec")?.device.clone();
-    let synced = bench.cmd(&["equipement", &id, "sync-from"]).await?;
+    let synced = bench.cmd(&["device", &id, "sync-from"]).await?;
     assert!(synced.succeeded(), "sync-from: {}", synced.all());
     let alarm = wait_until("the alarm raised by the notification", || {
         alarms_of(bench.server().ok()?)

@@ -3157,7 +3157,7 @@ async fn execute_text(
     id: &DeviceId,
     action: &str,
 ) -> Result<nos_north::tls::DeviceResult, NorthError> {
-    let args = vec!["equipement".to_owned(), id.to_string(), action.to_owned()];
+    let args = vec!["device".to_owned(), id.to_string(), action.to_owned()];
     let (mut output, mut errors) = (Vec::<u8>::new(), Vec::<u8>::new());
     let code = nos_north::commands::execute(&args, engine, &mut output, &mut errors).await;
     let mut text = String::from_utf8_lossy(&errors).into_owned();
@@ -5538,7 +5538,7 @@ fn load_services(
         let metadata = std::fs::metadata(folder)
             .with_context(|| format!("lecture du dossier de paquets {}", folder.display()))?;
         if !metadata.is_dir() {
-            anyhow::bail!("--paquets doit désigner un dossier : {}", folder.display());
+            anyhow::bail!("--packages doit désigner un dossier : {}", folder.display());
         }
         std::fs::read_dir(folder)
             .with_context(|| format!("dossier de paquets illisible : {}", folder.display()))?;
@@ -7220,7 +7220,7 @@ impl TransactionsEngine for Server {
                 })
                 .map_err(|e| NorthError::Storage(Box::new(e))),
             _ => Err(NorthError::Usage {
-                message: "historique --chemin exige --equipement et --chemin".to_owned(),
+                message: "historique --path exige --device et --path".to_owned(),
             }),
         };
         std::future::ready(outcome)
@@ -8098,7 +8098,7 @@ impl Server {
     }
 
     /// Registers the service points and schemas of the packages of `folder` (templates and YANG), as
-    /// `--paquets` does, so that the service engine knows the services of the J6 package paths. A
+    /// `--packages` does, so that the service engine knows the services of the J6 package paths. A
     /// package in error is logged and left out; the others are served.
     pub fn load_package_services(&self, folder: &Path) -> Result<Vec<PackageState>> {
         let configuration = Configuration {
@@ -8183,7 +8183,7 @@ impl Server {
 pub fn family_control_permitted(arguments: &[String]) -> bool {
     matches!(
         arguments.first().map(String::as_str),
-        Some("grappe" | "mise-a-jour" | "file" | "aide")
+        Some("cluster" | "update" | "queue" | "help")
     )
 }
 
@@ -8507,8 +8507,8 @@ mod tests {
             0o700
         );
         assert!(family_control_permitted(&[
-            "grappe".to_owned(),
-            "statut".to_owned()
+            "cluster".to_owned(),
+            "status".to_owned()
         ]));
         assert!(family_control_permitted(&["file".to_owned()]));
         assert!(!family_control_permitted(&["transaction".to_owned()]));
@@ -8656,7 +8656,7 @@ mod tests {
     // unrecognized spec reference (not an active citation): NSO-PKG-CHARGEMENT-01
     #[test]
     fn package_broken_is_discarded_without_blocking_others() {
-        let root = folder_test("paquets");
+        let root = folder_test("packages");
         for name in ["bon-a", "casse", "bon-b"] {
             let folder = root.join(name);
             std::fs::create_dir_all(&folder).expect("paquet créé");
@@ -8702,7 +8702,7 @@ mod tests {
     #[test]
     fn load_schemas_templates_and_isolate_package_errors() {
         let root = folder_test("chargement-complet");
-        let packages = root.join("paquets");
+        let packages = root.join("packages");
         let xml_template = "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"paquet-point\"><configure/></config-template>";
         for name in [
             "a-yang-ok",
@@ -8809,7 +8809,7 @@ mod tests {
     #[test]
     fn substitute_conflict_guards_already_recorded_template() {
         let root = folder_test("substitut-conflit");
-        let package = root.join("paquets").join("vpn");
+        let package = root.join("packages").join("vpn");
         std::fs::create_dir_all(package.join("templates")).expect("dossier templates créé");
         std::fs::write(
             package.join("package-meta-data.xml"),
@@ -8830,7 +8830,7 @@ mod tests {
         let registry = Arc::new(ServicePointRegistry::new());
         let states = load_services(
             &Configuration {
-                packages: Some(root.join("paquets")),
+                packages: Some(root.join("packages")),
                 substitute: Some(substitute),
                 ..Configuration::default()
             },
@@ -8887,7 +8887,7 @@ mod tests {
     #[test]
     fn substitute_recorded_callback_only_on_its_point() {
         let root = folder_test("substitut-rappel");
-        let package = root.join("paquets").join("vpn");
+        let package = root.join("packages").join("vpn");
         std::fs::create_dir_all(package.join("templates")).expect("dossier créé");
         std::fs::write(
             package.join("package-meta-data.xml"),
@@ -8898,7 +8898,7 @@ mod tests {
         let substitute = root.join("substitut.yaml");
         std::fs::write(&substitute, "version: 1\nservice_point: vpn-service\nrules: [{profile: p, template: t, devices: '/device'}]\n").expect("substitut écrit");
         let configuration = Configuration {
-            packages: Some(root.join("paquets")),
+            packages: Some(root.join("packages")),
             substitute: Some(substitute),
             ..Configuration::default()
         };
@@ -9043,20 +9043,20 @@ mod tests {
         let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
         let (code, _, error) = execute_without_secret(
             &[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "127.0.0.1",
                 "--port",
                 &simulator_port,
-                "--profil",
+                "--profile",
                 "nokia-sros",
-                "--empreinte-hote",
+                "--host-fingerprint",
                 &fingerprint_host,
-                "--var-utilisateur",
+                "--var-user",
                 var_user,
-                "--var-mot-de-passe",
+                "--var-password",
                 var_password,
             ],
             &server,
@@ -9065,7 +9065,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::Success, "{error}");
         let (code, _, error) =
-            execute_without_secret(&["equipement", "r1", "sync-from"], &server, &secret_device)
+            execute_without_secret(&["device", "r1", "sync-from"], &server, &secret_device)
                 .await;
         assert_eq!(code, ExitCode::Success, "{error}");
 
@@ -9724,20 +9724,20 @@ mod tests {
         let server = Server::open(&config).expect("serveur ouvert");
         let (code, _, errors) = execute_without_secret(
             &[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "127.0.0.1",
                 "--port",
                 &port,
-                "--profil",
+                "--profile",
                 "nokia-sros",
-                "--empreinte-hote",
+                "--host-fingerprint",
                 &fingerprint_host,
-                "--var-utilisateur",
+                "--var-user",
                 var_u,
-                "--var-mot-de-passe",
+                "--var-password",
                 var_p,
             ],
             &server,
@@ -9746,7 +9746,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::Success, "{errors}");
         let (code, _, errors) =
-            execute_without_secret(&["equipement", "r1", "sync-from"], &server, &secret).await;
+            execute_without_secret(&["device", "r1", "sync-from"], &server, &secret).await;
         assert_eq!(code, ExitCode::Success, "{errors}");
 
         let yang_ncs = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs; extension servicepoint { argument name; } }"#;
@@ -9851,7 +9851,7 @@ mod tests {
         let mut output = Vec::new();
         let mut errors = Vec::new();
         let code = execute(
-            &args_vec(&["equipement", "lister"]),
+            &args_vec(&["device", "list"]),
             &server,
             &mut output,
             &mut errors,
@@ -10114,7 +10114,7 @@ mod tests {
         let mut output = Vec::new();
         let mut errors = Vec::new();
         let code = execute_j2(
-            &args_vec(&["transaction", "etat"]),
+            &args_vec(&["transaction", "state"]),
             &server,
             &mut output,
             &mut errors,
@@ -10179,20 +10179,20 @@ mod tests {
         // 1. Adding device r1
         let (code, out, _err) = execute_without_secret(
             &[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "127.0.0.1",
                 "--port",
                 &port,
-                "--profil",
+                "--profile",
                 "nokia-sros",
-                "--empreinte-hote",
+                "--host-fingerprint",
                 &fingerprint_host,
-                "--var-utilisateur",
+                "--var-user",
                 var_u,
-                "--var-mot-de-passe",
+                "--var-password",
                 var_p,
             ],
             &server,
@@ -10204,13 +10204,13 @@ mod tests {
 
         // 2. Before sync, check-sync reports "never synchronized"
         let (code, out, _err) =
-            execute_without_secret(&["equipement", "r1", "check-sync"], &server, &secret).await;
+            execute_without_secret(&["device", "r1", "check-sync"], &server, &secret).await;
         assert_eq!(code, ExitCode::Drift);
         assert!(out.contains("jamais synchronisé"));
 
         // 3. charger-modeles and reuse of the ContexteYang as long as the hash does not change
         let (code, out, err) =
-            execute_without_secret(&["equipement", "r1", "charger-modeles"], &server, &secret)
+            execute_without_secret(&["device", "r1", "load-models"], &server, &secret)
                 .await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
         assert!(out.contains("r1 : modèles chargés"));
@@ -10224,13 +10224,13 @@ mod tests {
 
         // 4. sync-from
         let (code, out, err) =
-            execute_without_secret(&["equipement", "r1", "sync-from"], &server, &secret).await;
+            execute_without_secret(&["device", "r1", "sync-from"], &server, &secret).await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
         assert!(out.contains("r1 : synchronisé"));
 
         // 5. show-config
         let (code, out, _err) =
-            execute_without_secret(&["equipement", "r1", "show-config"], &server, &secret).await;
+            execute_without_secret(&["device", "r1", "show-config"], &server, &secret).await;
         assert_eq!(code, ExitCode::Success);
         assert!(out.contains("<name>sr-initial</name>"));
 
@@ -10239,7 +10239,7 @@ mod tests {
         let serveur2 = Server::open(&config).expect("réouverture serveur");
         let (code, texte_plan, err) = execute_without_secret(
             &[
-                "equipement",
+                "device",
                 "r1",
                 "plan",
                 "--set",
@@ -10256,9 +10256,9 @@ mod tests {
         // 7. apply
         let (code, out, err) = execute_without_secret(
             &[
-                "equipement",
+                "device",
                 "r1",
-                "appliquer",
+                "apply",
                 "--set",
                 "/nokia-conf:configure/system/name=sr-modifie",
                 "--message",
@@ -10273,19 +10273,19 @@ mod tests {
 
         // 8. check-sync and compare-config ("in phase")
         let (code, out, _err) =
-            execute_without_secret(&["equipement", "r1", "check-sync"], &serveur2, &secret).await;
+            execute_without_secret(&["device", "r1", "check-sync"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Success);
         assert!(out.contains("r1 : en phase"));
 
         let (code, out, _err) =
-            execute_without_secret(&["equipement", "r1", "compare-config"], &serveur2, &secret)
+            execute_without_secret(&["device", "r1", "compare-config"], &serveur2, &secret)
                 .await;
         assert_eq!(code, ExitCode::Success);
         assert!(out.is_empty());
 
         // 9. history and detail of the last commit
         let (code, texte_hist, _err) =
-            execute_without_secret(&["historique"], &serveur2, &secret).await;
+            execute_without_secret(&["history"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Success);
         assert!(texte_hist.contains("renommer systeme"));
 
@@ -10296,7 +10296,7 @@ mod tests {
             .expect("au moins un commit");
         let number_str = last.0.to_string();
         let (code, texte_detail, err) = execute_without_secret(
-            &["historique", &number_str, "--equipement", "r1"],
+            &["history", &number_str, "--device", "r1"],
             &serveur2,
             &secret,
         )
@@ -10312,12 +10312,12 @@ mod tests {
             NodeXml::parse(xml_derived).expect("xml dérive valide"),
         );
         let (code, out, _err) =
-            execute_without_secret(&["equipement", "r1", "check-sync"], &serveur2, &secret).await;
+            execute_without_secret(&["device", "r1", "check-sync"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Drift);
         assert!(out.contains("écart avec la copie"));
 
         let (code, out, _err) =
-            execute_without_secret(&["equipement", "r1", "compare-config"], &serveur2, &secret)
+            execute_without_secret(&["device", "r1", "compare-config"], &serveur2, &secret)
                 .await;
         assert_eq!(code, ExitCode::Drift);
         assert!(out.contains("sr-derive"));
@@ -10354,20 +10354,20 @@ mod tests {
         for id in ["r1", "r2"] {
             let (code, _out, err) = execute_without_secret(
                 &[
-                    "equipement",
+                    "device",
                     id,
-                    "ajouter",
-                    "--hote",
+                    "add",
+                    "--host",
                     "127.0.0.1",
                     "--port",
                     &port,
-                    "--profil",
+                    "--profile",
                     "nokia-sros",
-                    "--empreinte-hote",
+                    "--host-fingerprint",
                     &fingerprint_host,
-                    "--var-utilisateur",
+                    "--var-user",
                     var_u,
-                    "--var-mot-de-passe",
+                    "--var-password",
                     var_p,
                 ],
                 &server,
@@ -10927,20 +10927,20 @@ mod tests {
                 let fingerprint = simulator.fingerprint_host_key();
                 let (code, _, error) = execute_without_secret(
                     &[
-                        "equipement",
+                        "device",
                         &identifier,
-                        "ajouter",
-                        "--hote",
+                        "add",
+                        "--host",
                         "127.0.0.1",
                         "--port",
                         &port,
-                        "--profil",
+                        "--profile",
                         "nokia-sros",
-                        "--empreinte-hote",
+                        "--host-fingerprint",
                         &fingerprint,
-                        "--var-utilisateur",
+                        "--var-user",
                         var_u,
-                        "--var-mot-de-passe",
+                        "--var-password",
                         var_p,
                     ],
                     &server,
@@ -10949,7 +10949,7 @@ mod tests {
                 .await;
                 assert_eq!(code, ExitCode::Success, "{error}");
                 let (code, _, error) = execute_without_secret(
-                    &["equipement", &identifier, "sync-from"],
+                    &["device", &identifier, "sync-from"],
                     &server,
                     &secret,
                 )

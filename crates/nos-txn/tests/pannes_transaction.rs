@@ -2547,7 +2547,7 @@ async fn failure_manual_change_refused_then_overwrite() {
     // with the explicit option, revert to the copy
     let report = ok(
         resume_transactions(&bench.ctx_new(), "alice", true).await,
-        "reprise avec --ecraser",
+        "reprise avec --overwrite",
     );
     assert_eq!(
         issues(&report, id),

@@ -162,7 +162,7 @@ def mesure(count: int, env_base: dict[str, str], simulator: pathlib.Path) -> dic
     # These credentials are fixed values reserved for the local simulator, not secrets.
     server_env = {**env_base, "NOS_SIM_UTILISATEUR": "bench", "NOS_SIM_MOT_DE_PASSE": "local-only",
                   "NOS_CLE_MAITRESSE": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}
-    common = ["--donnees", str(data), "--profils", str(profiles), "--cache-schemas", str(cache)]
+    common = ["--data", str(data), "--profiles", str(profiles), "--schema-cache", str(cache)]
     process, records = lancer_simulateurs(simulator, count)
     try:
         server = pathlib.Path(server_env["WP222_NOS_SERVER"])
@@ -172,23 +172,23 @@ def mesure(count: int, env_base: dict[str, str], simulator: pathlib.Path) -> dic
 
         for idx, (name, port, fingerprint) in enumerate(records, start=1):
             device = f"sim-{idx:02}"
-            invoke("equipement", device, "ajouter", "--hote", "127.0.0.1", "--port", str(port),
-                   "--profil", "wp222-local", "--empreinte-hote", fingerprint,
-                   "--var-utilisateur", "NOS_SIM_UTILISATEUR", "--var-mot-de-passe", "NOS_SIM_MOT_DE_PASSE")
-            invoke("equipement", device, "charger-modeles")
-            invoke("equipement", device, "sync-from")
+            invoke("device", device, "add", "--host", "127.0.0.1", "--port", str(port),
+                   "--profile", "wp222-local", "--host-fingerprint", fingerprint,
+                   "--var-user", "NOS_SIM_UTILISATEUR", "--var-password", "NOS_SIM_MOT_DE_PASSE")
+            invoke("device", device, "load-models")
+            invoke("device", device, "sync-from")
 
         times: list[float] = []
         for index in range(COUNT):
             value = f"transaction J2 {index % 2}"
             args: list[str] = ["transaction", "plan"]
-            apply_args: list[str] = ["transaction", "appliquer", "--auteur", "wp222-mesure",
+            apply_args: list[str] = ["transaction", "apply", "--author", "wp222-mesure",
                                      "--message", f"transaction J2 {index + 1}"]
             for idx in range(1, count + 1):
                 device = f"sim-{idx:02}"
                 path = "/wp222-conf:configure/description"
-                args.extend(["--equipement", device, "--set", f"{path}={value}"])
-                apply_args.extend(["--equipement", device, "--set", f"{path}={value}"])
+                args.extend(["--device", device, "--set", f"{path}={value}"])
+                apply_args.extend(["--device", device, "--set", f"{path}={value}"])
             invoke(*args)
             started = time.perf_counter_ns()
             invoke(*apply_args)
@@ -207,7 +207,7 @@ def mesure(count: int, env_base: dict[str, str], simulator: pathlib.Path) -> dic
             "echantillons_ms": times,
         }
         if count != 1:
-            output["equipements"] = count
+            output["devices"] = count
         destination = ROOT / "bench/resultats/j2" / (
             "petite_transaction.json" if count == 1 else "transaction_10_equipements.json"
         )

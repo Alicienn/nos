@@ -156,7 +156,7 @@ def main() -> None:
             env = os.environ.copy()
             env.setdefault("NOS_SIM_UTILISATEUR", "bench")
             env.setdefault("NOS_SIM_MOT_DE_PASSE", "local-only")
-            common = ["--donnees", str(data), "--profils", str(profils), "--cache-schemas", str(cache)]
+            common = ["--data", str(data), "--profiles", str(profils), "--schema-cache", str(cache)]
             run(["cargo", "build", "--release", "-p", "nos-server", "-p", "nos-testkit"],
                 env={**env, "CARGO_BUILD_JOBS": "3"}, timeout=600)
             target_dir = pathlib.Path(env.get("CARGO_TARGET_DIR", ROOT / "target"))
@@ -165,11 +165,11 @@ def main() -> None:
             def server(*args: str) -> str:
                 return run([str(serveur), *common, *args], env=env)
 
-            server("equipement", "mesure", "ajouter", "--hote", "127.0.0.1", "--port", str(port),
-                   "--profil", "wp128-local", "--empreinte-hote", fingerprint,
-                   "--var-utilisateur", "NOS_SIM_UTILISATEUR", "--var-mot-de-passe", "NOS_SIM_MOT_DE_PASSE")
-            server("equipement", "mesure", "charger-modeles")
-            server("equipement", "mesure", "sync-from")
+            server("device", "mesure", "add", "--host", "127.0.0.1", "--port", str(port),
+                   "--profile", "wp128-local", "--host-fingerprint", fingerprint,
+                   "--var-user", "NOS_SIM_UTILISATEUR", "--var-password", "NOS_SIM_MOT_DE_PASSE")
+            server("device", "mesure", "load-models")
+            server("device", "mesure", "sync-from")
 
             config = temp / "modification.xml"
             times: list[float] = []
@@ -178,10 +178,10 @@ def main() -> None:
                 config.write_text(
                     f'<configure xmlns="{NS}"><description>{value}</description></configure>\n'
                 )
-                server("equipement", "mesure", "plan", "--fichier", str(config))
+                server("device", "mesure", "plan", "--file", str(config))
                 started = time.perf_counter_ns()
-                server("equipement", "mesure", "appliquer", "--fichier", str(config),
-                       "--auteur", "wp128-bench", "--message", f"petite transaction {index + 1}")
+                server("device", "mesure", "apply", "--file", str(config),
+                       "--author", "wp128-bench", "--message", f"petite transaction {index + 1}")
                 times.append((time.perf_counter_ns() - started) / 1_000_000)
 
             ordered = sorted(times)

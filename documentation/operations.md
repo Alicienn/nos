@@ -57,8 +57,8 @@ Values of sensitive leaves are always masked. The chain of the log is checked wi
 Each change is a commit of the store, with its author, its message and its transaction identifier.
 
 ```sh
-nos-server historique --equipement r1 --depuis 2026-03-01T00:00:00Z
-nos-server equipement r1 show-config --a 2026-03-03T14:00:00Z
+nos-server history --device r1 --since 2026-03-01T00:00:00Z
+nos-server device r1 show-config --to 2026-03-03T14:00:00Z
 nos-server retour 12 --plan      # see what the restoration would change
 nos-server retour 12             # restore
 ```
@@ -181,11 +181,11 @@ At start, the daemon concludes the transactions left open. For an interrupted on
 
 ```sh
 nos-server transaction etat
-nos-server transaction reprendre
+nos-server transaction resume
 ```
 
-If the effect of a transaction on a device is uncertain (code 10), run `equipement <id> check-sync`, then
-`sync-from`, or close it by hand with `equipement <id> acquitter --raison <text> --confirmer`.
+If the effect of a transaction on a device is uncertain (code 10), run `device <id> check-sync`, then
+`sync-from`, or close it by hand with `device <id> acknowledge --reason <text> --confirm`.
 
 ## Several servers (J8)
 

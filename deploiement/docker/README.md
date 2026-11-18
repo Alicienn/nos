@@ -39,7 +39,7 @@ replication in the J8 topology; no Raft transport is wired into the
 binary of this checkout.
 
 The `nos-server --version` command is not implemented yet. To inspect
-the binary, use `nos-server servir --help` or `nos-server --help`.
+the binary, use `nos-server serve --help` or `nos-server --help`.
 
 ## Three-process topology
 

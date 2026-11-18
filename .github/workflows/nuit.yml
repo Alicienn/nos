@@ -120,7 +120,7 @@ jobs:
       - name: Mesures gros volume
         run: |
           export PATH="$PWD/target/release:$PATH"
-          nos-bench --gros --machine nos-mesures-1
+          nos-bench --bulk --machine nos-mesures-1
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:

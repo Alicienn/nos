@@ -148,7 +148,7 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
         println!("configuration {milestone} valide : {path}");
         return Ok(0);
     }
-    if arguments.iter().any(|a| a == "servir") {
+    if arguments.iter().any(|a| a == "serve") {
         serve_j4(&arguments).await?;
         return Ok(0);
     }
@@ -248,7 +248,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         .any(|argument| argument == "--help" || argument == "-h")
     {
         println!(
-            "nos-server servir --config <fichier.yaml> [--donnees <dossier>] [--cache-schemas <dossier>] [--profils <dossier>] [--with-package-reload|--with-package-reload-force|--with-reload-packages]\nDémarre RESTCONF, JSON-RPC, NETCONF et CLI. Les options de rechargement sont informatives : les chemins sont relus à chaque démarrage."
+            "nos-server serve --config <file.yaml> [--data <folder>] [--schema-cache <folder>] [--profiles <folder>] [--with-package-reload|--with-package-reload-force|--with-reload-packages]\nDémarre RESTCONF, JSON-RPC, NETCONF et CLI. Les options de rechargement sont informatives : les chemins sont relus à chaque démarrage."
         );
         return Ok(());
     }
@@ -261,7 +261,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
-            "servir" => index += 1,
+            "serve" => index += 1,
             "--with-package-reload" | "--with-package-reload-force" | "--with-reload-packages" => {
                 tracing::info!(
                     option = arguments[index],
@@ -269,7 +269,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 );
                 index += 1;
             }
-            "--config" | "--donnees" | "--cache-schemas" | "--profils" => {
+            "--config" | "--data" | "--schema-cache" | "--profiles" => {
                 let option = arguments[index].as_str();
                 let value = arguments
                     .get(index + 1)
@@ -279,8 +279,8 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 }
                 let target = match option {
                     "--config" => &mut path,
-                    "--donnees" => &mut data,
-                    "--cache-schemas" => &mut cache_schemas,
+                    "--data" => &mut data,
+                    "--schema-cache" => &mut cache_schemas,
                     _ => &mut profiles,
                 };
                 if target.replace(std::path::PathBuf::from(value)).is_some() {
@@ -923,7 +923,7 @@ fn prepare_command(
 fn help_only(arguments: &[String]) -> bool {
     matches!(
         arguments.first().map(String::as_str),
-        Some("--help" | "-h" | "aide")
+        Some("--help" | "-h" | "help")
     ) && arguments.len() == 1
 }
 
@@ -943,7 +943,7 @@ fn is_measured_transaction(command: &[String]) -> bool {
     matches!(command.first().map(String::as_str), Some("transaction"))
         && matches!(
             command.get(1).map(String::as_str),
-            Some("plan" | "appliquer")
+            Some("plan" | "apply")
         )
 }
 
@@ -962,7 +962,7 @@ async fn execute_command(
             .await
             .value()
     } else if is_service_command(command) {
-        let operation = command.get(1).map(String::as_str).unwrap_or("aide");
+        let operation = command.get(1).map(String::as_str).unwrap_or("help");
         let point = command.get(2).map(String::as_str).unwrap_or("-");
         let span = observability::span_service(operation, point);
         use tracing::Instrument;
@@ -980,14 +980,14 @@ async fn execute_command(
 
 /// `equipement <id> generer-profil ...`: handled here, before the `nos-north` parser.
 fn is_generate_profile_command(command: &[String]) -> bool {
-    command.first().map(String::as_str) == Some("equipement")
-        && command.get(2).map(String::as_str) == Some("generer-profil")
+    command.first().map(String::as_str) == Some("device")
+        && command.get(2).map(String::as_str) == Some("generate-profile")
 }
 
-const GENERATE_PROFILE_USAGE: &str = "usage : nos-server equipement <id> generer-profil <nom-profil> [--marque <m>] [--modele <m>] [--famille <f>] [--ecraser]";
+const GENERATE_PROFILE_USAGE: &str = "usage : nos-server device <id> generate-profile <nom-profil> [--brand <m>] [--model <m>] [--family <f>] [--overwrite]";
 
-/// Parses `equipement <id> generer-profil <profile-name> [--marque <m>] [--modele <m>]
-/// [--famille <f>] [--ecraser]`.
+/// Parses `equipement <id> generer-profil <profile-name> [--brand <m>] [--model <m>]
+/// [--family <f>] [--overwrite]`.
 fn parse_generate_profile(
     command: &[String],
 ) -> Result<
@@ -1016,13 +1016,13 @@ fn parse_generate_profile(
     };
     while let Some(flag) = rest.next() {
         let slot = match flag.as_str() {
-            "--ecraser" => {
+            "--overwrite" => {
                 options.overwrite = true;
                 continue;
             }
-            "--marque" => &mut options.brand,
-            "--modele" => &mut options.model,
-            "--famille" => &mut options.family,
+            "--brand" => &mut options.brand,
+            "--model" => &mut options.model,
+            "--family" => &mut options.family,
             _ => return Err(GENERATE_PROFILE_USAGE.to_owned()),
         };
         let value = rest
@@ -1068,7 +1068,7 @@ async fn execute_generate_profile(
 
 fn help_j3() -> String {
     format!(
-        "\nOptions J3 :\n  --paquets <dossier>   Charger les paquets de services au démarrage\n  --substitut <fichier> Charger le substitut déclaratif de services\n\n{}",
+        "\nOptions J3 :\n  --packages <dossier>   Charger les paquets de services au démarrage\n  --service-substitute <fichier> Charger le substitut déclaratif de services\n\n{}",
         help_services()
     )
 }
@@ -1103,13 +1103,13 @@ mod tests {
     #[test]
     fn generate_profile_arguments_are_parsed() {
         let command = args(&[
-            "equipement",
+            "device",
             "r1",
-            "generer-profil",
+            "generate-profile",
             "mon-profil",
-            "--marque",
+            "--brand",
             "exemple",
-            "--ecraser",
+            "--overwrite",
         ]);
         assert!(is_generate_profile_command(&command));
         let Ok((id, options)) = parse_generate_profile(&command) else {
@@ -1120,15 +1120,15 @@ mod tests {
         assert_eq!(options.brand.as_deref(), Some("exemple"));
         assert!(options.overwrite && options.model.is_none() && options.family.is_none());
         for bad in [
-            args(&["equipement", "r1", "generer-profil"]),
-            args(&["equipement", "r1", "generer-profil", "--ecraser"]),
-            args(&["equipement", "r1", "generer-profil", "p", "--marque"]),
-            args(&["equipement", "r1", "generer-profil", "p", "--inconnu"]),
+            args(&["device", "r1", "generate-profile"]),
+            args(&["device", "r1", "generate-profile", "--overwrite"]),
+            args(&["device", "r1", "generate-profile", "p", "--brand"]),
+            args(&["device", "r1", "generate-profile", "p", "--unknown"]),
         ] {
             assert!(parse_generate_profile(&bad).is_err(), "{bad:?}");
         }
         assert!(!is_generate_profile_command(&args(&[
-            "equipement",
+            "device",
             "r1",
             "sync-from"
         ])));
@@ -1165,11 +1165,11 @@ mod tests {
     fn help_is_recognized_only_alone() {
         assert!(help_only(&args(&["--help"])));
         assert!(help_only(&args(&["-h"])));
-        assert!(help_only(&args(&["aide"])));
+        assert!(help_only(&args(&["help"])));
         assert!(!help_only(&args(&["--help", "service"])));
         assert!(!help_only(&[]));
         let text = help_j3();
-        assert!(text.contains("--paquets"));
+        assert!(text.contains("--packages"));
         assert!(text.contains("service re-deploy"));
     }
 
@@ -1179,12 +1179,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("dossier temporaire créé");
         let options = args(&[
-            "--paquets",
+            "--packages",
             path.to_str().expect("chemin UTF-8"),
-            "--donnees",
+            "--data",
             "/tmp/nos-main-data",
             "service",
-            "lister",
+            "list",
         ]);
         let Some((configuration, command)) = prepare_command(&options).expect("options valides")
         else {
@@ -1192,16 +1192,16 @@ mod tests {
         };
         assert_eq!(configuration.packages, Some(path.clone()));
         assert_eq!(configuration.data, PathBuf::from("/tmp/nos-main-data"));
-        assert_eq!(command, args(&["service", "lister"]));
-        assert!(prepare_command(&args(&["--paquets"])).is_err());
-        assert!(prepare_command(&args(&["--otlp", "https://collector.example", "aide"])).is_err());
+        assert_eq!(command, args(&["service", "list"]));
+        assert!(prepare_command(&args(&["--packages"])).is_err());
+        assert!(prepare_command(&args(&["--otlp", "https://collector.example", "help"])).is_err());
         assert!(
             prepare_command(&args(&["--help"]))
                 .expect("aide avant configuration")
                 .is_none()
         );
         assert!(
-            prepare_command(&args(&["--donnees", "/tmp/nos-main-help", "aide"]))
+            prepare_command(&args(&["--data", "/tmp/nos-main-help", "help"]))
                 .expect("aide après configuration")
                 .is_none()
         );
@@ -1211,7 +1211,7 @@ mod tests {
     #[test]
     fn configuration_choice_and_command_measure_respect_command_type() {
         let configuration = config::Configuration {
-            packages: Some(PathBuf::from("paquets")),
+            packages: Some(PathBuf::from("packages")),
             substitute: Some(PathBuf::from("substitut.yaml")),
             ..config::Configuration::default()
         };
@@ -1224,11 +1224,11 @@ mod tests {
         assert!(is_measured_transaction(&args(&["transaction", "plan"])));
         assert!(is_measured_transaction(&args(&[
             "transaction",
-            "appliquer",
+            "apply",
             "1"
         ])));
-        assert!(!is_measured_transaction(&args(&["transaction", "lister"])));
-        assert!(!is_measured_transaction(&args(&["service", "lister"])));
+        assert!(!is_measured_transaction(&args(&["transaction", "list"])));
+        assert!(!is_measured_transaction(&args(&["service", "list"])));
     }
 
     #[test]
@@ -1241,22 +1241,22 @@ mod tests {
     #[tokio::test]
     async fn starts_service_list_without_packages() {
         let root = std::env::temp_dir().join(format!("nos-main-lister-{}", std::process::id()));
-        let packages = root.join("paquets");
+        let packages = root.join("packages");
         let profiles = root.join("profils");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&packages).expect("dossier de paquets vide créé");
         std::fs::create_dir_all(&profiles).expect("dossier de profils vide créé");
         let arguments = args(&[
-            "--donnees",
+            "--data",
             root.join("donnees").to_str().expect("chemin UTF-8"),
-            "--cache-schemas",
+            "--schema-cache",
             root.join("cache").to_str().expect("chemin UTF-8"),
-            "--profils",
+            "--profiles",
             profiles.to_str().expect("chemin UTF-8"),
-            "--paquets",
+            "--packages",
             packages.to_str().expect("chemin UTF-8"),
             "service",
-            "lister",
+            "list",
         ]);
         let outcome = launch_with(arguments).await;
         assert_eq!(outcome.expect("le démarrage sans paquet réussit"), 0);
@@ -1271,17 +1271,17 @@ mod tests {
         std::fs::create_dir_all(&profiles).expect("dossier de profils vide créé");
         let metrics = root.join("metrics.prom");
         let base = [
-            "--donnees".to_owned(),
+            "--data".to_owned(),
             root.join("donnees").to_string_lossy().into_owned(),
-            "--cache-schemas".to_owned(),
+            "--schema-cache".to_owned(),
             root.join("cache").to_string_lossy().into_owned(),
-            "--profils".to_owned(),
+            "--profiles".to_owned(),
             profiles.to_string_lossy().into_owned(),
-            "--metriques-fichier".to_owned(),
+            "--metrics-file".to_owned(),
             metrics.to_string_lossy().into_owned(),
         ];
         let mut service = base.to_vec();
-        service.extend(args(&["--metriques", "127.0.0.1:0", "service", "lister"]));
+        service.extend(args(&["--metrics", "127.0.0.1:0", "service", "list"]));
         assert_eq!(
             launch_with(service).await.expect("service lister exécuté"),
             0
@@ -1303,8 +1303,8 @@ mod tests {
 
     #[test]
     fn sub_commands_cluster_and_update_parsed() {
-        let status = args(&["grappe", "statut"]);
-        let launching = args(&["mise-a-jour", "lancer", "--version", "2"]);
+        let status = args(&["cluster", "status"]);
+        let launching = args(&["update", "start", "--version", "2"]);
         assert!(nos_north::commands::parse_arguments_j8(&status).is_ok());
         assert!(nos_north::commands::parse_arguments_j8(&launching).is_ok());
     }

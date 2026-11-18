@@ -201,7 +201,7 @@ pub enum NorthError {
         maximum: u64,
     },
 
-    /// **J4**: unknown user (`user delete` or `word-de-password`). Code 9.
+    /// **J4**: unknown user (`user delete` or `password`). Code 9.
     #[error("utilisateur inconnu : {name}")]
     UnknownUser {
         /// Name given by the administrator.

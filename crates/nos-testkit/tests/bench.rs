@@ -1132,9 +1132,9 @@ fn binary_without_reference() -> Res {
     let file_output = folder.join("sortie.yaml");
     let output = launch(
         &[
-            args(&["--petit", "--scenarios"]),
+            args(&["--small", "--scenarios"]),
             vec![path_text(&scenario)?],
-            args(&["--sortie"]),
+            args(&["--output"]),
             vec![path_text(&file_output)?],
             args(&["--machine", "machine-test", "--commit", "abc123"]),
         ]
@@ -1169,10 +1169,10 @@ fn binary_machine_default_and_option() -> Res {
     let from_env = folder.join("env.yaml");
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &sc,
-            "--sortie",
+            "--output",
             &path_text(&from_env)?,
         ]),
         &folder,
@@ -1185,10 +1185,10 @@ fn binary_machine_default_and_option() -> Res {
     let from_option = folder.join("option.yaml");
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &sc,
-            "--sortie",
+            "--output",
             &path_text(&from_option)?,
             "--machine",
             "machine-option",
@@ -1210,7 +1210,7 @@ fn binary_default_output() -> Res {
     let (folder, scenario) = prepare("bin_sortie_defaut")?;
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &path_text(&scenario)?,
             "--machine",
@@ -1243,10 +1243,10 @@ fn binary_without_regression_with_reference() -> Res {
     )?;
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &path_text(&scenario)?,
-            "--sortie",
+            "--output",
             &path_text(&folder.join("sortie.yaml"))?,
             "--reference",
             &path_text(&reference)?,
@@ -1271,10 +1271,10 @@ fn binary_regression() -> Res {
     let first = folder.join("premier.yaml");
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &sc,
-            "--sortie",
+            "--output",
             &path_text(&first)?,
             "--machine",
             "m",
@@ -1297,10 +1297,10 @@ fn binary_regression() -> Res {
 
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &sc,
-            "--sortie",
+            "--output",
             &path_text(&folder.join("second.yaml"))?,
             "--reference",
             &path_text(&reference_file)?,
@@ -1334,10 +1334,10 @@ fn binary_default_reference_biggest_number() -> Res {
     }
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &path_text(&scenario)?,
-            "--sortie",
+            "--output",
             &path_text(&folder.join("s.yaml"))?,
             "--machine",
             "m",
@@ -1366,10 +1366,10 @@ fn binary_incompatible() -> Res {
     )?;
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &sc,
-            "--sortie",
+            "--output",
             &file_output,
             "--reference",
             &path_text(&other_machine)?,
@@ -1391,10 +1391,10 @@ fn binary_incompatible() -> Res {
     )?;
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &sc,
-            "--sortie",
+            "--output",
             &file_output,
             "--reference",
             &path_text(&other_profile)?,
@@ -1416,7 +1416,7 @@ fn binary_usage() -> Res {
     let output = launch(&[], &folder, None)?;
     assert_eq!(output.code, 2, "{}", output.text);
     assert!(
-        output.text.contains("--petit") && output.text.contains("--gros"),
+        output.text.contains("--small") && output.text.contains("--bulk"),
         "{}",
         output.text
     );
@@ -1424,7 +1424,7 @@ fn binary_usage() -> Res {
     let output = launch(&args(&["--machine", "m"]), &folder, None)?;
     assert_eq!(output.code, 2, "{}", output.text);
     assert!(
-        output.text.contains("--petit") && output.text.contains("--gros"),
+        output.text.contains("--small") && output.text.contains("--bulk"),
         "{}",
         output.text
     );
@@ -1436,7 +1436,7 @@ fn binary_usage_unknown_option_or_without_value() -> Res {
     // exigence: BRIEF-PERF-11
     let (folder, scenario) = prepare("bin_usage_option")?;
     let output = launch(
-        &args(&["--petit", "--scenarios", &path_text(&scenario)?, "--bogus"]),
+        &args(&["--small", "--scenarios", &path_text(&scenario)?, "--bogus"]),
         &folder,
         None,
     )?;
@@ -1447,7 +1447,7 @@ fn binary_usage_unknown_option_or_without_value() -> Res {
         "rien ne doit être écrit après une erreur d'usage"
     );
 
-    let output = launch(&args(&["--petit", "--scenarios"]), &folder, None)?;
+    let output = launch(&args(&["--small", "--scenarios"]), &folder, None)?;
     assert_eq!(output.code, 2, "{}", output.text);
     assert!(output.text.contains("--scenarios"), "{}", output.text);
     Ok(())
@@ -1461,7 +1461,7 @@ fn binary_files_absent() -> Res {
     // Missing scenario: execution error (code 2) that names the file.
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &path_text(&folder.join("scenario_absent.yaml"))?,
             "--machine",
@@ -1480,10 +1480,10 @@ fn binary_files_absent() -> Res {
     // Missing reference: error (code 2), not "no reference" nor an incompatible reference.
     let output = launch(
         &args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             &path_text(&scenario)?,
-            "--sortie",
+            "--output",
             &path_text(&folder.join("sortie.yaml"))?,
             "--reference",
             &path_text(&folder.join("reference_absente.yaml"))?,

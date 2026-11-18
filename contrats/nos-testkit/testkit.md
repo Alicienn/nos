@@ -49,7 +49,7 @@ Dans le squelette, les paramètres des fonctions à corps `unimplemented!()` son
 - `Latence { fixe, gigue, par_kio }` : `calculer(taille, alea)` = `fixe` + gigue tirée + `par_kio` par Kio entamé. Neutre par dérivation de `Default`.
 - `Declencheur::{Toujours, ApresMessages(n), Operation(nom), ApresConnexions(n)}` : `ApresMessages(n)` = les `n` premiers RPC sont normaux, le `n+1`-ième déclenche ; `Operation` = injection d'erreurs sur l'opération choisie. Les étapes fines (« après réception du `commit`, avant la réponse ») arrivent en J2 (WP203, WP223).
 - `Effet::{CouperConnexion, Muet, ErreurRpc{tag, message}, Delai, RefuserConnexion, FermerApresReponse}` ; `Repetition::{UneFois, Toujours}` ; `Panne` ; `EtatPannes::{nouveau, sur_connexion, sur_message}`.
-- `Particularites` : remplacent des valeurs de `ConfigSimulateur` (`appliquer`). **Aucune particularité de marque n'est en dur** : elles viennent des fichiers de comportements.
+- `Particularites` : remplacent des valeurs de `ConfigSimulateur` (`apply`). **Aucune particularité de marque n'est en dur** : elles viennent des fichiers de comportements.
 - `Comportements { latence, pannes, particularites, graine }` : neutre par `Default` dérivé.
 - `GenerateurConfig { lignes_cible, graine }.generer()` → (config, schéma). Espace de noms `urn:nosopensource:testkit:synthetique`. Nombre de lignes de `serialiser_indente` entre `lignes_cible` et `lignes_cible + 9`. Même graine, même sortie.
 

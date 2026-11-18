@@ -591,8 +591,8 @@ python3 -m pytest -q adapters/example/tests
    adapter`. The models come from the `yang/` directory of the package.
 3. Set the environment variables named in `credential_refs` for the NOS server process.
 4. Read the device once so NOS has a stored copy and a fingerprint:
-   `equipement <id> sync-from`. Then `equipement <id> check-sync` and
-   `equipement <id> compare-config` tell you whether the device and the stored copy agree.
+   `device <id> sync-from`. Then `device <id> check-sync` and
+   `device <id> compare-config` tell you whether the device and the stored copy agree.
 5. Use the device in a transaction. `transaction plan` shows the guarantee and the native steps of
    your `prepare(dry_run=True)`.
 

@@ -1380,7 +1380,7 @@ async fn program() {
     let steps = r#"  - name: demarrer_sans_identifiants
     programme:
       name: nos-sim
-      arguments: ["--ecoute", "127.0.0.1:0"]
+      arguments: ["--listen", "127.0.0.1:0"]
     expected:
       code_sortie: 2
       sortie_contient: ["NOS_SIM_MOT_DE_PASSE"]
@@ -1936,7 +1936,7 @@ fn binary_execution() {
     let (code, text) = launch(
         nos_scenario()
             .current_dir(tmp.path())
-            .arg("--rapport")
+            .arg("--report")
             .arg(&report)
             .arg("--captures")
             .arg(&captures)

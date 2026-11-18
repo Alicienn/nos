@@ -157,7 +157,7 @@ Les deux voies donnent les mêmes réglages tant que l'équipement n'a pas chang
 |---|---|
 | `NSO-DEVICE-ARBRE-01`, `NSO-DEVICE-ARBRE-02` | `Inventaire` persisté, nom unique (`Doublon`, `NomInvalide`) |
 | `NSO-DEVICE-ARBRE-03`, `NSO-DEVICE-ARBRE-04` | `hote` obligatoire, `PORT_PAR_DEFAUT` = 830 |
-| `NSO-DEVICE-ARBRE-05` | `profil` obligatoire et connu (`ProfilInconnu`) |
+| `NSO-DEVICE-ARBRE-05` | `profile` obligatoire et connu (`ProfilInconnu`) |
 | `NSO-DEVICE-SCHEMAS-03`, `NSO-DEVICE-SCHEMAS-04`, `NSO-DEVICE-SCHEMAS-08` | `charger_modeles` |
 | `NSO-DEVICE-SYNCFROM-01` | `synchroniser_*`, `lire_config_equipement` : remplacement de la copie |
 | `NSO-DEVICE-SYNCFROM-02` | synchronisation d'un équipement désigné par son nom |

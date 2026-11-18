@@ -629,8 +629,8 @@ async fn ceqa_aide_apres_le_nom_en_configuration_liste_champs_et_actions() {
             &[
                 "address",
                 "port",
-                "profil",
-                "identifiants",
+                "profile",
+                "credentials",
                 "ssh",
                 "sync-from",
                 "check-sync",
@@ -653,7 +653,7 @@ async fn ceqa_aide_apres_le_nom_en_operationnel_ne_liste_que_les_actions() {
         contient_tous(&help, &["ssh", "sync-from", "check-sync", "compare-config"])
             && !contient_tous(
                 &help,
-                &["address", "port", "profil", "identifiants", "config"]
+                &["address", "port", "profile", "credentials", "config"]
             ),
         "seules les actions sont permises en mode opérationnel : {help:?}"
     );
@@ -680,7 +680,7 @@ async fn ceqa_aide_pour_un_nom_nouveau_propose_les_champs_de_declaration() {
     let _ = bytes(&mut terminal, b"devices device nouveau ").await;
     let help = bytes(&mut terminal, b"?").await;
     assert!(
-        contient_tous(&help, &["address", "port", "profil", "identifiants", "ssh"]),
+        contient_tous(&help, &["address", "port", "profile", "credentials", "ssh"]),
         "l'aide de déclaration ne dépend pas de l'existence préalable : {help:?}"
     );
 }
@@ -749,8 +749,8 @@ async fn ceqa_droit_d_ecriture_refuse_masque_les_commandes_d_ecriture() {
                 &[
                     "address",
                     "port",
-                    "profil",
-                    "identifiants",
+                    "profile",
+                    "credentials",
                     "ssh",
                     "sync-from"
                 ]

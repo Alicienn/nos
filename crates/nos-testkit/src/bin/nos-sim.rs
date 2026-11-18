@@ -1,12 +1,12 @@
 //! Simulated device reachable over NETCONF on SSH.
 //!
 //! ```text
-//! nos-sim --ecoute <ip:port> [--nom <nom>] [--config-initiale <fichier.xml>]
-//!         [--schema <fichier.yaml>] [--cle-hote <fichier>] [--cle-autorisee <fichier.pub>]
-//!         [--module <fichier.yang>]...
+//! nos-sim --listen <ip:port> [--name <name>] [--initial-config <file.xml>]
+//!         [--schema <file.yaml>] [--host-key <file>] [--authorized-key <file.pub>]
+//!         [--module <file.yang>]...
 //!         [--base 1.0|1.1|1.0,1.1] [--without-candidate] [--running-reading-sole]
-//!         [--capacite <urn>]... [--comportements <fichier.yaml>] [--journal <fichier.yaml>]
-//!         [--flotte <n> --port-base <p>]
+//!         [--capability <urn>]... [--behaviors <file.yaml>] [--log <file.yaml>]
+//!         [--fleet <n> --port-base <p>]
 //! ```
 //!
 //! Credentials: environment variables `NOS_SIM_UTILISATEUR` (default `admin`) and
@@ -29,11 +29,11 @@ use nos_testkit::sim_netconf::{
 };
 use nos_testkit::sim_store::{LightSchema, NodeXml};
 
-const USAGE: &str = "usage : nos-sim --ecoute <ip:port> [--nom <nom>] [--config-initiale <fichier.xml>] \
-[--schema <fichier.yaml>] [--cle-hote <fichier>] [--cle-autorisee <fichier.pub>] \
-[--module <fichier.yang>]... \
-[--base 1.0|1.1|1.0,1.1] [--sans-candidate] [--running-lecture-seule] [--capacite <urn>]... \
-[--comportements <fichier.yaml>] [--journal <fichier.yaml>] [--flotte <n> --port-base <p>]";
+const USAGE: &str = "usage : nos-sim --listen <ip:port> [--name <name>] [--initial-config <file.xml>] \
+[--schema <file.yaml>] [--host-key <file>] [--authorized-key <file.pub>] \
+[--module <file.yang>]... \
+[--base 1.0|1.1|1.0,1.1] [--without-candidate] [--running-read-only] [--capability <urn>]... \
+[--behaviors <file.yaml>] [--log <file.yaml>] [--fleet <n> --port-base <p>]";
 
 /// Command-line arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -90,26 +90,26 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
                 .ok_or_else(|| format!("{name} attend une valeur"))
         };
         match option.as_str() {
-            "--ecoute" => {
-                let text = value("--ecoute")?;
+            "--listen" => {
+                let text = value("--listen")?;
                 a.listen = text
                     .parse()
                     .map_err(|_| format!("adresse d'écoute invalide : {text}"))?;
             }
-            "--nom" => a.name = value("--nom")?,
-            "--config-initiale" => a.config_initial = Some(value("--config-initiale")?.into()),
+            "--name" => a.name = value("--name")?,
+            "--initial-config" => a.config_initial = Some(value("--initial-config")?.into()),
             "--schema" => a.schema = Some(value("--schema")?.into()),
             "--module" => a.modules.push(value("--module")?.into()),
-            "--cle-hote" => a.host_key = Some(value("--cle-hote")?.into()),
-            "--cle-autorisee" => a.authorized_key = Some(value("--cle-autorisee")?.into()),
+            "--host-key" => a.host_key = Some(value("--host-key")?.into()),
+            "--authorized-key" => a.authorized_key = Some(value("--authorized-key")?.into()),
             "--base" => a.base = versions_base(&value("--base")?)?,
-            "--sans-candidate" => a.without_candidate = true,
-            "--running-lecture-seule" => a.running_read_only = true,
-            "--capacite" => a.capabilities.push(value("--capacite")?),
-            "--comportements" => a.behaviors = Some(value("--comportements")?.into()),
-            "--journal" => a.log = Some(value("--journal")?.into()),
-            "--flotte" => {
-                let text = value("--flotte")?;
+            "--without-candidate" => a.without_candidate = true,
+            "--running-read-only" => a.running_read_only = true,
+            "--capability" => a.capabilities.push(value("--capability")?),
+            "--behaviors" => a.behaviors = Some(value("--behaviors")?.into()),
+            "--log" => a.log = Some(value("--log")?.into()),
+            "--fleet" => {
+                let text = value("--fleet")?;
                 a.fleet = Some(
                     text.parse()
                         .map_err(|_| format!("nombre d'équipements invalide : {text}"))?,
@@ -251,7 +251,7 @@ fn identifiers(a: &Arguments) -> Result<Authentication, Failure> {
         Ok(password) if !password.is_empty() => Ok(Authentication::Password { user, password }),
         _ => Err(Failure::Usage(
             "aucun identifiant : définir la variable d'environnement NOS_SIM_MOT_DE_PASSE \
-(et NOS_SIM_UTILISATEUR, « admin » par défaut) ou passer --cle-autorisee <fichier.pub>"
+(et NOS_SIM_UTILISATEUR, « admin » par défaut) ou passer --authorized-key <file.pub>"
                 .to_string(),
         )),
     }
@@ -375,7 +375,7 @@ async fn execute(args: Vec<String>) -> Result<(), Failure> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--aide" || a == "--help") {
+    if args.iter().any(|a| a == "--help" || a == "--help") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
@@ -412,18 +412,18 @@ mod tests {
     #[test]
     fn options_complete() {
         let a = parse_arguments(&args(&[
-            "--ecoute",
+            "--listen",
             "127.0.0.1:0",
-            "--nom",
+            "--name",
             "x",
             "--base",
             "1.0",
-            "--sans-candidate",
-            "--capacite",
+            "--without-candidate",
+            "--capability",
             "urn:a",
-            "--capacite",
+            "--capability",
             "urn:b",
-            "--flotte",
+            "--fleet",
             "3",
             "--port-base",
             "2000",
@@ -443,11 +443,11 @@ mod tests {
     #[test]
     fn invalid_options() {
         for bad in [
-            &["--ecoute", "pas-une-adresse"][..],
-            &["--ecoute"],
+            &["--listen", "pas-une-adresse"][..],
+            &["--listen"],
             &["--base", "2.0"],
-            &["--flotte", "x"],
-            &["--inconnue"],
+            &["--fleet", "x"],
+            &["--unknown"],
         ] {
             assert!(parse_arguments(&args(bad)).is_err(), "{bad:?}");
         }

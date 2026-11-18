@@ -326,12 +326,12 @@ fn execute(args: &[&str]) -> (ExitCode, Vec<u8>, Vec<u8>) {
 fn cmd8_parse_queue_list_filters() {
     assert!(matches!(
         parse_arguments_j8(&a(&[
-            "file",
-            "lister",
-            "--equipement",
+            "queue",
+            "list",
+            "--device",
             "r1",
-            "--etat",
-            "en-cours"
+            "--state",
+            "in-progress"
         ])),
         Ok(CommandJ8::QueueList(QueueFilter {
             device: Some(_),
@@ -340,7 +340,7 @@ fn cmd8_parse_queue_list_filters() {
         }))
     ));
     assert!(matches!(
-        parse_arguments_j8(&a(&["file", "lister"])),
+        parse_arguments_j8(&a(&["queue", "list"])),
         Ok(CommandJ8::QueueList(QueueFilter {
             device: None,
             state: None,
@@ -353,11 +353,11 @@ fn cmd8_parse_queue_list_filters() {
 #[test]
 fn cmd8_parse_queue_actions_number_and_devices() {
     assert!(matches!(
-        parse_arguments_j8(&a(&["file", "atomique", "12", "non"])),
+        parse_arguments_j8(&a(&["queue", "atomic", "12", "no"])),
         Ok(CommandJ8::QueueAtomic(IdElement(12), Mode::NotAtomic))
     ));
     assert!(
-        matches!(parse_arguments_j8(&a(&["file", "purger", "r2", "r1", "r2"])), Ok(CommandJ8::QueuePurge(ids)) if ids.len() == 2)
+        matches!(parse_arguments_j8(&a(&["queue", "purge", "r2", "r1", "r2"])), Ok(CommandJ8::QueuePurge(ids)) if ids.len() == 2)
     );
 }
 
@@ -365,11 +365,11 @@ fn cmd8_parse_queue_actions_number_and_devices() {
 #[test]
 fn cmd8_parse_cluster_actions() {
     assert!(matches!(
-        parse_arguments_j8(&a(&["grappe", "transferer"])),
+        parse_arguments_j8(&a(&["cluster", "transfer"])),
         Ok(CommandJ8::ClusterTransfer(None))
     ));
     assert!(matches!(
-        parse_arguments_j8(&a(&["grappe", "reset", "--force"])),
+        parse_arguments_j8(&a(&["cluster", "reset", "--force"])),
         Ok(CommandJ8::ClusterReset(true))
     ));
 }
@@ -378,10 +378,10 @@ fn cmd8_parse_cluster_actions() {
 #[test]
 fn cmd8_parse_update() {
     assert!(matches!(
-        parse_arguments_j8(&a(&["mise-a-jour", "lancer", "--version", "2"])),
+        parse_arguments_j8(&a(&["update", "start", "--version", "2"])),
         Ok(CommandJ8::LaunchUpdate(2))
     ));
-    assert!(parse_arguments_j8(&a(&["mise-a-jour", "lancer"])).is_err());
+    assert!(parse_arguments_j8(&a(&["update", "start"])).is_err());
 }
 
 // exigence: NSO-TXN-COMMITQUEUE-28
@@ -389,17 +389,17 @@ fn cmd8_parse_update() {
 #[test]
 fn cmd8_parse_queue_options_on_apply() {
     let parsed = parse_arguments_j8(&a(&[
-        "appliquer",
+        "apply",
         "--set",
         "/ex:conf/x=y",
-        "--file",
-        "asynchrone",
-        "--atomique",
-        "non",
-        "--option-erreur",
-        "retour",
-        "--verrou",
-        "--bloquer-les-autres",
+        "--queue",
+        "asynchronous",
+        "--atomic",
+        "no",
+        "--error-option",
+        "rollback",
+        "--lock",
+        "--block-the-others",
     ]));
     assert!(matches!(
         parsed,
@@ -416,13 +416,13 @@ fn cmd8_parse_queue_options_on_apply() {
     ));
     assert!(
         parse_arguments_j8(&a(&[
-            "appliquer",
+            "apply",
             "--set",
             "/ex:conf/x=y",
-            "--file",
-            "asynchrone",
-            "--file",
-            "synchrone"
+            "--queue",
+            "asynchronous",
+            "--queue",
+            "synchronous"
         ]))
         .is_err()
     );
@@ -431,28 +431,28 @@ fn cmd8_parse_queue_options_on_apply() {
 // exigence: NSO-TXN-COMMITQUEUE-15
 #[test]
 fn cmd8_parse_usage_errors_code_2() {
-    assert!(parse_arguments_j8(&a(&["file", "delete", "abc"])).is_err());
-    assert!(parse_arguments_j8(&a(&["file", "lister", "--inconnu"])).is_err());
-    assert!(parse_arguments_j8(&a(&["grappe", "ajouter", "0", "x:1"])).is_err());
-    assert!(parse_arguments_j8(&a(&["file", "wait", "12", "--delai", "-1"])).is_err());
-    assert!(parse_arguments_j8(&a(&["file"])).is_err());
-    let (code, stdout, stderr) = execute(&["file"]);
+    assert!(parse_arguments_j8(&a(&["queue", "delete", "abc"])).is_err());
+    assert!(parse_arguments_j8(&a(&["queue", "list", "--unknown"])).is_err());
+    assert!(parse_arguments_j8(&a(&["cluster", "add", "0", "x:1"])).is_err());
+    assert!(parse_arguments_j8(&a(&["queue", "wait", "12", "--timeout", "-1"])).is_err());
+    assert!(parse_arguments_j8(&a(&["queue"])).is_err());
+    let (code, stdout, stderr) = execute(&["queue"]);
     assert_eq!(code, ExitCode::Usage);
     assert!(stdout.is_empty() && !stderr.is_empty());
-    assert!(String::from_utf8_lossy(&stderr).contains("file"));
+    assert!(String::from_utf8_lossy(&stderr).contains("queue"));
 }
 
 // exigence: NSO-TXN-COMMITQUEUE-13
 #[test]
 fn cmd8_queue_list_output_exact() {
-    assert_eq!(execute(&["file", "lister"]).1, "numero\tage\tetat\tequipements\tattend\tatomique\tutilisateur\n12\t42s\ten-cours\tr1,r2\t-\toui\talice\n13\t0s\ten-attente\tr3\t12\tnon\tbob\n".as_bytes());
+    assert_eq!(execute(&["queue", "list"]).1, "numero\tage\tetat\tequipements\tattend\tatomique\tutilisateur\n12\t42s\ten-cours\tr1,r2\t-\toui\talice\n13\t0s\ten-attente\tr3\t12\tnon\tbob\n".as_bytes());
 }
 
 // exigence: NSO-TXN-COMMITQUEUE-13
 #[test]
 fn cmd8_queue_list_empty() {
     assert_eq!(
-        execute(&["file", "lister", "--equipement", "vide"]).1,
+        execute(&["queue", "list", "--device", "vide"]).1,
         "la file est vide\n".as_bytes()
     );
 }
@@ -461,7 +461,7 @@ fn cmd8_queue_list_empty() {
 // exigence: BRIEF-SEC-5
 #[test]
 fn cmd8_queue_detail_output_exact() {
-    let (_, out, _) = execute(&["file", "detail", "12"]);
+    let (_, out, _) = execute(&["queue", "detail", "12"]);
     assert_eq!(out, "élément 12\nétat : en-cours\ndéposé par : alice (il y a 42 s)\nmode : atomique\noption d'erreur : continuer\nattend : -\néquipements :\n  r1 : 3 changement(s)\nerreurs passagères :\n  r2 : connexion refusée (depuis 12 s)\n".as_bytes());
 }
 
@@ -469,7 +469,7 @@ fn cmd8_queue_detail_output_exact() {
 #[test]
 fn cmd8_queue_terminated_output_exact() {
     assert!(
-        String::from_utf8_lossy(&execute(&["file", "termines"]).1)
+        String::from_utf8_lossy(&execute(&["queue", "completed"]).1)
             .contains("11\t2023-11-14T22:13:20Z\tr1,r2\tr3 (connexion refusée)")
     );
 }
@@ -477,13 +477,13 @@ fn cmd8_queue_terminated_output_exact() {
 // exigence: NSO-TXN-COMMITQUEUE-17
 #[test]
 fn cmd8_queue_delete_ok_and_unknown() {
-    let (ok, stdout, _) = execute(&["file", "delete", "12"]);
+    let (ok, stdout, _) = execute(&["queue", "delete", "12"]);
     assert_eq!(ok, ExitCode::Success);
     assert_eq!(stdout, "élément 12 supprimé\n".as_bytes());
-    let (absent, _, err) = execute(&["file", "delete", "99"]);
+    let (absent, _, err) = execute(&["queue", "delete", "99"]);
     assert_eq!(absent, ExitCode::QueueItem);
     assert_eq!(err, "erreur : élément 99 inconnu\n".as_bytes());
-    let (active, _, err) = execute(&["file", "delete", "13"]);
+    let (active, _, err) = execute(&["queue", "delete", "13"]);
     assert_eq!(active, ExitCode::QueueItem);
     assert_eq!(
         err,
@@ -495,15 +495,15 @@ fn cmd8_queue_delete_ok_and_unknown() {
 #[test]
 fn cmd8_queue_lock_unlock() {
     assert_eq!(
-        execute(&["file", "verrouiller", "12"]).1,
+        execute(&["queue", "lock", "12"]).1,
         "élément 12 verrouillé\n".as_bytes()
     );
     assert_eq!(
-        execute(&["file", "deverrouiller", "12"]).1,
+        execute(&["queue", "unlock", "12"]).1,
         "élément 12 déverrouillé\n".as_bytes()
     );
     assert_eq!(
-        execute(&["file", "verrouiller", "13"]).0,
+        execute(&["queue", "lock", "13"]).0,
         ExitCode::QueueItem
     );
 }
@@ -513,19 +513,19 @@ fn cmd8_queue_lock_unlock() {
 #[test]
 fn cmd8_queue_purge_clear_counts() {
     assert_eq!(
-        execute(&["file", "purger", "r1", "r2"]).1,
+        execute(&["queue", "purge", "r1", "r2"]).1,
         "2 élément(s) modifié(s)\n".as_bytes()
     );
     assert_eq!(
-        execute(&["file", "vider"]).1,
+        execute(&["queue", "clear"]).1,
         "3 élément(s) supprimé(s)\n".as_bytes()
     );
     assert_eq!(
-        execute(&["file", "atomique", "12", "non"]).1,
+        execute(&["queue", "atomic", "12", "no"]).1,
         "élément 12 : mode non atomique\n".as_bytes()
     );
     assert_eq!(
-        execute(&["file", "ajouter-verrou", "r1", "--bloquant"]).1,
+        execute(&["queue", "add-lock", "r1", "--blocking"]).1,
         "verrou déposé : élément 15\n".as_bytes()
     );
 }
@@ -533,18 +533,18 @@ fn cmd8_queue_purge_clear_counts() {
 // exigence: NSO-TXN-COMMITQUEUE-18
 #[test]
 fn cmd8_queue_wait_timeout_code_23() {
-    let (code, _, stderr) = execute(&["file", "wait", "12", "--delai", "5"]);
+    let (code, _, stderr) = execute(&["queue", "wait", "12", "--timeout", "5"]);
     assert_eq!(code, ExitCode::TimeoutExceeded);
     assert_eq!(
         stderr,
         "erreur : délai dépassé (5 s) en attendant l'élément 12\n".as_bytes()
     );
     assert_eq!(
-        execute(&["file", "wait", "12"]).1,
+        execute(&["queue", "wait", "12"]).1,
         "élément 12 terminé\n".as_bytes()
     );
     assert_eq!(
-        execute(&["file", "wait"]).1,
+        execute(&["queue", "wait"]).1,
         "la file est vide\n".as_bytes()
     );
 }
@@ -553,15 +553,15 @@ fn cmd8_queue_wait_timeout_code_23() {
 #[test]
 fn cmd8_queue_rollback_output() {
     assert_eq!(
-        execute(&["file", "retour-arriere", "11"]).1,
+        execute(&["queue", "rollback", "11"]).1,
         "retour en arrière déposé : élément 14\n".as_bytes()
     );
     assert_eq!(
-        execute(&["file", "retour-arriere", "99"]).0,
+        execute(&["queue", "rollback", "99"]).0,
         ExitCode::QueueItem
     );
     assert_eq!(
-        execute(&["file", "retour-arriere", "12"]).0,
+        execute(&["queue", "rollback", "12"]).0,
         ExitCode::QueueItem
     );
 }
@@ -571,12 +571,12 @@ fn cmd8_queue_rollback_output() {
 fn cmd8_apply_with_queue_returns_identifier() {
     let start = Instant::now();
     assert_eq!(
-        execute(&["appliquer", "--set", "/ex:conf/x=y", "--file", "asynchrone"]).1,
+        execute(&["apply", "--set", "/ex:conf/x=y", "--queue", "asynchronous"]).1,
         "élément de file 13\n".as_bytes()
     );
     assert!(start.elapsed() < Duration::from_millis(50));
     assert_eq!(
-        execute(&["appliquer", "--set", "/ex:conf/x=y", "--file", "synchrone"]).1,
+        execute(&["apply", "--set", "/ex:conf/x=y", "--queue", "synchronous"]).1,
         "élément de file 13 terminé\n".as_bytes()
     );
 }
@@ -585,13 +585,13 @@ fn cmd8_apply_with_queue_returns_identifier() {
 // exigence: NSO-HA-RAFT-17
 #[test]
 fn cmd8_cluster_status_output_exact() {
-    assert_eq!(execute(&["grappe", "statut"]).1, "nœud local : 2\nrôle : suiveur\nmeneur : 1 (a.example:4570)\nterme : 7\nprotocole : 1\nlecture seule : non\nmembres :\nnœud\tadresse\trôle\tjournal\tretard\tjoignable\n1\ta.example:4570\tmeneur\ta-jour\t0\toui\n2\tb.example:4570\tsuiveur\ta-jour\t0\toui\n3\tc.example:4570\tsuiveur\tinjoignable\t-\tnon\n".as_bytes());
+    assert_eq!(execute(&["cluster", "status"]).1, "nœud local : 2\nrôle : suiveur\nmeneur : 1 (a.example:4570)\nterme : 7\nprotocole : 1\nlecture seule : non\nmembres :\nnœud\tadresse\trôle\tjournal\tretard\tjoignable\n1\ta.example:4570\tmeneur\ta-jour\t0\toui\n2\tb.example:4570\tsuiveur\ta-jour\t0\toui\n3\tc.example:4570\tsuiveur\tinjoignable\t-\tnon\n".as_bytes());
 }
 
 // exigence: NSO-HA-RAFT-17
 #[test]
 fn cmd8_cluster_status_absent_node_signaled() {
-    let result = execute(&["grappe", "statut"]);
+    let result = execute(&["cluster", "status"]);
     let text = String::from_utf8_lossy(&result.1);
     assert!(text.contains("injoignable\t-\tnon"));
 }
@@ -599,7 +599,7 @@ fn cmd8_cluster_status_absent_node_signaled() {
 // exigence: NSO-HA-RAFT-11
 #[test]
 fn cmd8_cluster_transfer_refused_if_node_delayed() {
-    let (code, out, err) = execute(&["grappe", "transferer", "3"]);
+    let (code, out, err) = execute(&["cluster", "transfer", "3"]);
     assert_eq!(code, ExitCode::UnavailableCluster);
     assert!(out.is_empty() && String::from_utf8_lossy(&err).contains("n'est pas à jour"));
 }
@@ -608,15 +608,15 @@ fn cmd8_cluster_transfer_refused_if_node_delayed() {
 #[test]
 fn cmd8_cluster_add_and_remove() {
     assert_eq!(
-        execute(&["grappe", "ajouter", "4", "d.example:4570"]).1,
+        execute(&["cluster", "add", "4", "d.example:4570"]).1,
         "nœud 4 ajouté (d.example:4570)\n".as_bytes()
     );
     assert_eq!(
-        execute(&["grappe", "retirer", "4"]).1,
+        execute(&["cluster", "remove", "4"]).1,
         "nœud 4 retiré\n".as_bytes()
     );
     assert_eq!(
-        execute(&["grappe", "retirer", "9"]).0,
+        execute(&["cluster", "remove", "9"]).0,
         ExitCode::UnavailableCluster
     );
 }
@@ -626,15 +626,15 @@ fn cmd8_cluster_add_and_remove() {
 #[test]
 fn cmd8_cluster_read_only_and_reset() {
     assert_eq!(
-        execute(&["grappe", "lecture-seule", "oui"]).1,
+        execute(&["cluster", "read-only", "yes"]).1,
         "lecture seule : oui\n".as_bytes()
     );
     assert_eq!(
-        execute(&["grappe", "reset"]).1,
+        execute(&["cluster", "reset"]).1,
         "nœud réinitialisé\n".as_bytes()
     );
     assert_eq!(
-        execute(&["grappe", "reset"]).0,
+        execute(&["cluster", "reset"]).0,
         ExitCode::UnavailableCluster
     );
 }
@@ -644,18 +644,18 @@ fn cmd8_cluster_read_only_and_reset() {
 #[test]
 fn cmd8_update_start_status_cancel() {
     assert_eq!(
-        execute(&["mise-a-jour", "lancer", "--version", "2"]).1,
+        execute(&["update", "start", "--version", "2"]).1,
         "mise à jour lancée vers le protocole 2\n".as_bytes()
     );
     assert_eq!(
-        execute(&["mise-a-jour", "statut"]).1,
+        execute(&["update", "status"]).1,
         "état : en attente\n".as_bytes()
     );
     assert_eq!(
-        execute(&["mise-a-jour", "annuler"]).1,
+        execute(&["update", "cancel"]).1,
         "mise à jour annulée\n".as_bytes()
     );
-    let (code, _, err) = execute(&["mise-a-jour", "annuler"]);
+    let (code, _, err) = execute(&["update", "cancel"]);
     assert_eq!(code, ExitCode::UnavailableCluster);
     assert_eq!(err, "erreur : la version 2 est déjà activée\n".as_bytes());
 }
@@ -664,7 +664,7 @@ fn cmd8_update_start_status_cancel() {
 #[test]
 fn cmd8_write_on_follower_code_20_with_address() {
     REFUS_SUIVEUR.with(|c| c.set(true));
-    let (code, out, err) = execute(&["appliquer", "--set", "/ex:conf/x=y", "--file", "asynchrone"]);
+    let (code, out, err) = execute(&["apply", "--set", "/ex:conf/x=y", "--queue", "asynchronous"]);
     assert_eq!(code, ExitCode::LeaderStep);
     assert!(out.is_empty() && String::from_utf8_lossy(&err).contains("meneur : a.example:4570"));
 }
@@ -676,7 +676,7 @@ fn cmd8_no_secret_nor_path_in_outputs() {
     assert!(
         matches!(detail, Ok(ref value) if !format!("{value:?}").contains("MOT-DE-PASSE-SECRET") && !format!("{value:?}").contains("/etc/nos/cle.pem") && !format!("{value:?}").contains("BEGIN"))
     );
-    let (code, out, err) = execute(&["file", "detail", "12"]);
+    let (code, out, err) = execute(&["queue", "detail", "12"]);
     let all = [out, err].concat();
     assert!(
         code != ExitCode::Usage
@@ -689,15 +689,15 @@ fn cmd8_no_secret_nor_path_in_outputs() {
 // exigence: NSO-TXN-COMMITQUEUE-13
 #[test]
 fn cmd8_output_stable_two_identical_calls() {
-    let first_one = execute(&["file", "lister"]).1;
-    let second = execute(&["file", "lister"]).1;
+    let first_one = execute(&["queue", "list"]).1;
+    let second = execute(&["queue", "list"]).1;
     assert!(!first_one.is_empty());
     assert_eq!(first_one, second);
     for reading in [
-        vec!["file", "termines"],
-        vec!["file", "detail", "12"],
-        vec!["grappe", "statut"],
-        vec!["mise-a-jour", "statut"],
+        vec!["queue", "completed"],
+        vec!["queue", "detail", "12"],
+        vec!["cluster", "status"],
+        vec!["update", "status"],
     ] {
         let item = execute(&reading).1;
         let two = execute(&reading).1;
@@ -709,12 +709,12 @@ fn cmd8_output_stable_two_identical_calls() {
 // exigence: NSO-TXN-COMMITQUEUE-15
 #[test]
 fn cmd8_help_list_commands_j8() {
-    let result = execute(&["aide"]);
+    let result = execute(&["help"]);
     let text = String::from_utf8_lossy(&result.1);
     assert!(
-        text.contains("file lister")
-            && text.contains("grappe statut")
-            && text.contains("mise-a-jour lancer")
+        text.contains("queue list")
+            && text.contains("cluster status")
+            && text.contains("update start")
     );
 }
 
@@ -738,7 +738,7 @@ fn cmd8_write_error_on_output_without_panic() {
         called: Cell::new(false),
     };
     let code = execute_j8(
-        &a(&["file", "lister"]),
+        &a(&["queue", "list"]),
         &TestEngine,
         &mut output,
         &mut Vec::new(),

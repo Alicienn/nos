@@ -1083,7 +1083,7 @@ pub struct MaskingRules {
 
 impl MaskingRules {
     /// Keywords `password`, `passwd`, `secret`, `key`, `community`, `token`, `psk`, `private`,
-    /// `credential`, `word-de-password`; no pattern.
+    /// `credential`, `password`; no pattern.
     pub fn by_default() -> MaskingRules {
         MaskingRules {
             keywords: [

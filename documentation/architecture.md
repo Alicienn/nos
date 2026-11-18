@@ -63,7 +63,7 @@ This rule has two effects:
 
 ## The path of a transaction
 
-Take `nos-server equipement r1 appliquer --set /ex-conf:conf/description=new`.
+Take `nos-server device r1 apply --set /ex-conf:conf/description=new`.
 
 1. **Parsing** (`nos-north`): the command line becomes a typed change. The path is checked against the YANG
    model.

@@ -1729,8 +1729,8 @@ async fn measure_netconf_transport(d: &MeasureDefinition, lines: usize) -> Resul
 // ---------------------------------------------------------------------------------------------
 
 /// Usage reminder for `nos-bench`.
-pub const USAGE: &str = "usage : nos-bench (--petit | --gros) [--scenarios <fichier>] [--sortie <fichier>] \
-[--reference <fichier>] [--machine <nom>] [--commit <sha>]";
+pub const USAGE: &str = "usage : nos-bench (--small | --bulk) [--scenarios <file>] [--output <file>] \
+[--reference <file>] [--machine <name>] [--commit <sha>]";
 
 /// Options of `nos-bench`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1774,25 +1774,25 @@ pub fn parse_arguments(args: &[String]) -> Result<Options, String> {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--petit" | "--gros" => {
+            "--small" | "--bulk" => {
                 if profile.is_some() {
                     return Err(
-                        "--petit et --gros s'excluent (un seul profil par exécution)".into(),
+                        "--small et --bulk s'excluent (un seul profil par exécution)".into(),
                     );
                 }
-                profile = Some(if arg == "--petit" {
+                profile = Some(if arg == "--small" {
                     Profile::Small
                 } else {
                     Profile::Big
                 });
             }
-            "--scenarios" | "--sortie" | "--reference" | "--machine" | "--commit" => {
+            "--scenarios" | "--output" | "--reference" | "--machine" | "--commit" => {
                 let value = it
                     .next()
                     .ok_or_else(|| format!("l'option {arg} demande une valeur"))?;
                 match arg.as_str() {
                     "--scenarios" => options.scenarios = Some(PathBuf::from(value)),
-                    "--sortie" => options.output = Some(PathBuf::from(value)),
+                    "--output" => options.output = Some(PathBuf::from(value)),
                     "--reference" => options.reference = Some(PathBuf::from(value)),
                     "--machine" => options.machine = Some(value.clone()),
                     _ => options.commit = Some(value.clone()),
@@ -1801,7 +1801,7 @@ pub fn parse_arguments(args: &[String]) -> Result<Options, String> {
             other => return Err(format!("option inconnue : {other}")),
         }
     }
-    options.profile = profile.ok_or("un profil est requis : --petit ou --gros")?;
+    options.profile = profile.ok_or("un profil est requis : --small ou --bulk")?;
     Ok(options)
 }
 
@@ -1918,7 +1918,7 @@ pub async fn launch_command(
     if args.first().is_some_and(|a| a == "--verify") {
         return verify_command(args, root);
     }
-    if args.iter().any(|a| a == "--resultats") {
+    if args.iter().any(|a| a == "--results") {
         return judge_file_results(args, root);
     }
     let (args_mesure, objectifs_option, jalon_option) = extract_objective_options(args);
@@ -2095,8 +2095,8 @@ fn extract_objective_options(args: &[String]) -> (Vec<String>, Option<PathBuf>, 
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--objectifs" => objectives = it.next().map(PathBuf::from),
-            "--jalon" => milestone = it.next().cloned(),
+            "--objectives" => objectives = it.next().map(PathBuf::from),
+            "--milestone" => milestone = it.next().cloned(),
             _ => guards.push(arg.clone()),
         }
     }
@@ -2231,19 +2231,19 @@ fn judge_file_results(args: &[String], root: &Path) -> CommandOutput {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--resultats" => results = it.next().map(PathBuf::from),
-            "--objectifs" => objectives = it.next().map(PathBuf::from),
-            "--jalon" => milestone = it.next().cloned(),
+            "--results" => results = it.next().map(PathBuf::from),
+            "--objectives" => objectives = it.next().map(PathBuf::from),
+            "--milestone" => milestone = it.next().cloned(),
             _ => {
                 return CommandOutput::error(
                     2,
-                    format!("option inconnue en mode --resultats : {arg}"),
+                    format!("option inconnue en mode --results : {arg}"),
                 );
             }
         }
     }
     let (Some(results), Some(objectives)) = (results, objectives) else {
-        return CommandOutput::error(2, "--resultats et --objectifs sont requis".into());
+        return CommandOutput::error(2, "--results et --objectives sont requis".into());
     };
     let r = MeasureResults::do_load(&root.join(results));
     let o = load_objectives(&root.join(objectives));
@@ -2359,10 +2359,10 @@ mod tests {
     #[test]
     fn arguments() {
         let o = parse_arguments(&args(&[
-            "--gros",
+            "--bulk",
             "--scenarios",
             "s.yaml",
-            "--sortie",
+            "--output",
             "o.yaml",
             "--reference",
             "r.yaml",
@@ -2383,13 +2383,13 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_arguments(&args(&["--petit"])).map(|o| o.profile),
+            parse_arguments(&args(&["--small"])).map(|o| o.profile),
             Ok(Profile::Small)
         );
-        assert!(parse_arguments(&args(&["--petit", "--gros"])).is_err());
+        assert!(parse_arguments(&args(&["--small", "--bulk"])).is_err());
         assert!(parse_arguments(&args(&[])).is_err());
-        assert!(parse_arguments(&args(&["--petit", "--commit"])).is_err());
-        assert!(parse_arguments(&args(&["--petit", "x"])).is_err());
+        assert!(parse_arguments(&args(&["--small", "--commit"])).is_err());
+        assert!(parse_arguments(&args(&["--small", "x"])).is_err());
     }
 
     // exigence: BRIEF-SIG-5
@@ -2451,7 +2451,7 @@ mod tests {
             "mesures:\n  - id: g\n    type: traitement_get_config\n    parametres:\n      lignes: 20\n    repetitions: 2\n",
         )?;
         let base = args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             "s.yaml",
             "--machine",
@@ -2492,7 +2492,7 @@ mod tests {
 
         // Other machine (environment variable): code 3.
         let other = args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             "s.yaml",
             "--reference",
@@ -2751,12 +2751,12 @@ mod tests {
         )?;
         let file_output = d.join("sortie.yaml");
         let command = args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             "s.yaml",
             "--reference",
             "ref.yaml",
-            "--sortie",
+            "--output",
             "sortie.yaml",
             "--machine",
             "m",
@@ -2845,7 +2845,7 @@ mod tests {
             "profile: petit\nmachine: m\ncommit: c\nmesures:\n  - id: g\n    unite: ms\n    direction: plus_petit_meilleur\n    echantillons: [1.0]\n  - id: g\n    unite: ms\n    direction: plus_petit_meilleur\n    echantillons: [2.0]\n",
         )?;
         let command = args(&[
-            "--petit",
+            "--small",
             "--scenarios",
             "s.yaml",
             "--reference",

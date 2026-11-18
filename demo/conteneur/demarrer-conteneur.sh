@@ -35,8 +35,8 @@ for nom in pe-paris pe-lyon pe-lille; do
   cat >"$d/$nom.xml" <<XML
 <data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><interfaces xmlns="urn:nosopensource:demo:routeur"><interface><name>Loopback0</name><description>$nom - management loopback</description><adresse>$loopback/32</adresse></interface><interface><name>Ethernet0</name><description>Access to the IP core</description><adresse>$passerelle/30</adresse></interface></interfaces><routage xmlns="urn:nosopensource:demo:routeur"><route-statique><destination>$reseau</destination><next-hop>$passerelle</next-hop><description>Remote site network</description></route-statique></routage></data>
 XML
-  nos-sim --ecoute 127.0.0.1:0 --nom "$nom" --schema "$d/schema.yaml" --config-initiale "$d/$nom.xml" \
-    --capacite 'urn:ietf:params:netconf:capability:rollback-on-error:1.0' --module "$o/demo-routeur.yang" \
+  nos-sim --listen 127.0.0.1:0 --name "$nom" --schema "$d/schema.yaml" --initial-config "$d/$nom.xml" \
+    --capability 'urn:ietf:params:netconf:capability:rollback-on-error:1.0' --module "$o/demo-routeur.yang" \
     </dev/null >"$d/$nom.out" 2>"$d/$nom.err" &
 done
 
@@ -46,15 +46,15 @@ for nom in pe-paris pe-lyon pe-lille; do
   [[ "$ok" == 1 ]] || { cat "$d/$nom.err" >&2; echo "Failed to start the simulated router $nom" >&2; exit 1; }
 done
 
-nos-server --data "$d/data" utilisateur ajouter demo --mot-de-passe-stdin <<<demo >/dev/null
+nos-server --data "$d/data" user add demo --password-stdin <<<demo >/dev/null
 for nom in pe-paris pe-lyon pe-lille; do
   read -r _ _ _ adresse empreinte < <(grep -m1 '^nos-sim pret ' "$d/$nom.out")
-  nos-server --data "$d/data" --profils "$d/profils" equipement "$nom" ajouter --hote "${adresse%:*}" \
-    --port "${adresse##*:}" --profil demo-routeur --empreinte-hote "$empreinte" \
-    --var-utilisateur NOS_SIM_UTILISATEUR --var-mot-de-passe NOS_SIM_MOT_DE_PASSE
+  nos-server --data "$d/data" --profiles "$d/profils" device "$nom" add --host "${adresse%:*}" \
+    --port "${adresse##*:}" --profile demo-routeur --host-fingerprint "$empreinte" \
+    --var-user NOS_SIM_UTILISATEUR --var-password NOS_SIM_MOT_DE_PASSE
 done
 for nom in pe-paris pe-lyon pe-lille; do
-  nos-server equipement "$nom" sync-from 2>&1 | grep -v "profil d.équipement chargé" | tail -1
+  nos-server device "$nom" sync-from 2>&1 | grep -v "profil d.équipement chargé" | tail -1
 done
 
 cat >"$d/serveur.yaml" <<YAML
@@ -102,4 +102,4 @@ cat <<'FIN'
 ==================================================================
 
 FIN
-exec nos-server servir --config "$d/serveur.yaml"
+exec nos-server serve --config "$d/serveur.yaml"

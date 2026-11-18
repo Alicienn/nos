@@ -150,7 +150,7 @@ COMMANDS: Dict[str, List[Command]] = {
             _literal("cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/bout-en-bout"),
             "run",
         ),
-        ("mesures-petit", "command", "nos-bench --petit --machine <name>", r"nos-bench --petit --machine \S+", "run"),
+        ("mesures-petit", "command", "nos-bench --small --machine <name>", r"nos-bench --small --machine \S+", "run"),
     ],
     "nuit.yml": [
         (
@@ -170,7 +170,7 @@ COMMANDS: Dict[str, List[Command]] = {
             "run",
         ),
         ("fuzz-long", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
-        ("mesures-gros", "command", "nos-bench --gros --machine <name>", r"nos-bench --gros --machine \S+", "run"),
+        ("mesures-gros", "command", "nos-bench --bulk --machine <name>", r"nos-bench --bulk --machine \S+", "run"),
         (
             "banc",
             "command",

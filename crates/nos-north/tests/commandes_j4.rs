@@ -9,12 +9,12 @@
 //! by the output.
 //!
 //! Deviations from the WP425T spec (the final contract of `commands.rs` prevails, warning no. 1):
-//! - the password is NOT read from an environment variable (`--var-word-de-password`) but on
-//!   standard input (`--word-de-password-stdin`, first line) or from a file
-//!   (`--word-de-password-file <f>`, required permissions `0600`);
+//! - the password is NOT read from an environment variable (`--var-password`) but on
+//!   standard input (`--password-stdin`, first line) or from a file
+//!   (`--password-file <f>`, required permissions `0600`);
 //! - the public key is added by `user add-key <name> --file <f>` (and not by
 //!   `add --key-publique`); `delete-key` and `list_entries-keys` also exist;
-//! - the help line of the spec (`--var-word-de-password`) becomes the lines of `help_users`.
+//! - the help line of the spec (`--var-password`) becomes the lines of `help_users`.
 //!
 //! No hard-coded password: all are generated in the test. The test public keys are
 //! built here (public points of the RFC 8032 vectors, no secret).
@@ -468,9 +468,9 @@ mod tests {
     fn parse_user_commands() {
         // exigence: NSO-OPS-AAA-02
         let ok = |l: &[&str]| parse_arguments_users(&a(l)).unwrap();
-        assert_eq!(ok(&["utilisateur", "lister"]), UserCommand::Enumerate);
+        assert_eq!(ok(&["user", "list"]), UserCommand::Enumerate);
         assert_eq!(
-            ok(&["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"]),
+            ok(&["user", "add", "alice", "--password-stdin"]),
             UserCommand::Add {
                 name: "alice".to_owned(),
                 source: PasswordSource::Stdin
@@ -478,10 +478,10 @@ mod tests {
         );
         assert_eq!(
             ok(&[
-                "utilisateur",
-                "ajouter",
+                "user",
+                "add",
                 "alice",
-                "--mot-de-passe-fichier",
+                "--password-file",
                 "/tmp/m"
             ]),
             UserCommand::Add {
@@ -490,20 +490,20 @@ mod tests {
             }
         );
         assert_eq!(
-            ok(&["utilisateur", "delete", "alice"]),
+            ok(&["user", "delete", "alice"]),
             UserCommand::Delete {
                 name: "alice".to_owned()
             }
         );
         assert_eq!(
-            ok(&["utilisateur", "mot-de-passe", "bob", "--mot-de-passe-stdin"]),
+            ok(&["user", "password", "bob", "--password-stdin"]),
             UserCommand::Password {
                 name: "bob".to_owned(),
                 source: PasswordSource::Stdin
             }
         );
         assert_eq!(
-            ok(&["utilisateur", "ajouter-cle", "bob", "--fichier", "k.pub"]),
+            ok(&["user", "add-key", "bob", "--file", "k.pub"]),
             UserCommand::AddKey {
                 name: "bob".to_owned(),
                 file: PathBuf::from("k.pub")
@@ -511,10 +511,10 @@ mod tests {
         );
         assert_eq!(
             ok(&[
-                "utilisateur",
-                "delete-cle",
+                "user",
+                "delete-key",
                 "bob",
-                "--empreinte",
+                "--fingerprint",
                 "SHA256:abc"
             ]),
             UserCommand::DeleteKey {
@@ -523,34 +523,34 @@ mod tests {
             }
         );
         assert_eq!(
-            ok(&["utilisateur", "lister-cles", "bob"]),
+            ok(&["user", "list-keys", "bob"]),
             UserCommand::EnumerateKeys {
                 name: "bob".to_owned()
             }
         );
         // Usage errors: exactly one source, no extra argument, unknown option named.
         let bad: Vec<Vec<&str>> = vec![
-            vec!["utilisateur"],
-            vec!["utilisateur", "bidule"],
-            vec!["utilisateur", "ajouter", "alice"],
-            vec!["utilisateur", "ajouter"],
+            vec!["user"],
+            vec!["user", "bidule"],
+            vec!["user", "add", "alice"],
+            vec!["user", "add"],
             vec![
-                "utilisateur",
-                "ajouter",
+                "user",
+                "add",
                 "alice",
-                "--mot-de-passe-stdin",
-                "--mot-de-passe-fichier",
+                "--password-stdin",
+                "--password-file",
                 "f",
             ],
-            vec!["utilisateur", "ajouter", "alice", "--mot-de-passe-fichier"],
-            vec!["utilisateur", "mot-de-passe", "alice"],
-            vec!["utilisateur", "lister", "en-trop"],
-            vec!["utilisateur", "delete"],
-            vec!["utilisateur", "delete", "a", "b"],
-            vec!["utilisateur", "delete", "a", "--mot-de-passe-stdin"],
-            vec!["utilisateur", "ajouter-cle", "alice"],
-            vec!["utilisateur", "delete-cle", "alice"],
-            vec!["utilisateur", "lister-cles"],
+            vec!["user", "add", "alice", "--password-file"],
+            vec!["user", "password", "alice"],
+            vec!["user", "list", "en-trop"],
+            vec!["user", "delete"],
+            vec!["user", "delete", "a", "b"],
+            vec!["user", "delete", "a", "--password-stdin"],
+            vec!["user", "add-key", "alice"],
+            vec!["user", "delete-key", "alice"],
+            vec!["user", "list-keys"],
         ];
         for args in bad {
             let r = parse_arguments_users(&a(&args));
@@ -559,14 +559,14 @@ mod tests {
         // A password as argument: unknown option, named, without its value.
         let value = format!("zq{}", random_hex(10));
         let r = parse_arguments_users(&a(&[
-            "utilisateur",
-            "ajouter",
+            "user",
+            "add",
             "alice",
-            "--mot-de-passe",
+            "--password",
             &value,
         ]));
         let m = message_usage(r).unwrap_or_default();
-        assert!(m.contains("--mot-de-passe"), "message : {m}");
+        assert!(m.contains("--password"), "message : {m}");
         assert!(!m.contains(&value), "valeur recopiée : {m}");
     }
 
@@ -580,7 +580,7 @@ mod tests {
         // Via standard input: first line, without the line ending; the rest is ignored.
         let m1 = password("un");
         let (code, output, errors) = launch(
-            &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
+            &["user", "add", "alice", "--password-stdin"],
             &format!("{m1}\nligne ignorée\n"),
             &engine,
         )
@@ -598,12 +598,12 @@ mod tests {
         let m2 = password("deux");
         let (code, output, _) = launch(
             &[
-                "--donnees",
+                "--data",
                 "d",
-                "utilisateur",
-                "ajouter",
+                "user",
+                "add",
                 "bob",
-                "--mot-de-passe-stdin",
+                "--password-stdin",
             ],
             &m2,
             &engine,
@@ -617,10 +617,10 @@ mod tests {
         let file = folder.write("mdp-carol", &format!("{m3}\n"), 0o600);
         let (code, output, errors) = launch(
             &[
-                "utilisateur",
-                "ajouter",
+                "user",
+                "add",
                 "carol",
-                "--mot-de-passe-fichier",
+                "--password-file",
                 &text(&file),
             ],
             "",
@@ -644,7 +644,7 @@ mod tests {
         // exigence: NSO-OPS-AAA-02
         let engine = TestEngine::new();
         // No user: empty output, code 0.
-        let (code, output, errors) = launch(&["utilisateur", "lister"], "", &engine).await;
+        let (code, output, errors) = launch(&["user", "list"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!((output.as_str(), errors.as_str()), ("", ""));
         let m = password("mdp");
@@ -654,7 +654,7 @@ mod tests {
         engine
             .with_base(|b| b.add_public_key("bob", &line_key(POINT_A)))
             .unwrap();
-        let (code, output, errors) = launch(&["utilisateur", "lister"], "", &engine).await;
+        let (code, output, errors) = launch(&["user", "list"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, "alice\nbob\ncarol\n", "un nom par ligne, trié");
         assert_eq!(errors, "");
@@ -663,7 +663,7 @@ mod tests {
             assert!(!output.contains(interdit), "{interdit} dans la liste");
         }
         let (_, avec_globales, _) =
-            launch(&["--donnees", "d", "utilisateur", "lister"], "", &engine).await;
+            launch(&["--data", "d", "user", "list"], "", &engine).await;
         assert_eq!(avec_globales, output);
     }
 
@@ -673,13 +673,13 @@ mod tests {
         let engine = TestEngine::new();
         engine.create("alice", &password("mdp"));
         engine.create("bob", &password("mdp"));
-        let (code, output, errors) = launch(&["utilisateur", "delete", "alice"], "", &engine).await;
+        let (code, output, errors) = launch(&["user", "delete", "alice"], "", &engine).await;
         assert_eq!(code, ExitCode::Success, "erreurs : {errors}");
         assert_eq!(output, "alice : supprimé\n");
         assert_eq!(errors, "");
         assert_eq!(engine.names(), vec!["bob".to_owned()]);
         // Absent: code 9, nothing on standard output, error naming the user.
-        let (code, output, errors) = launch(&["utilisateur", "delete", "alice"], "", &engine).await;
+        let (code, output, errors) = launch(&["user", "delete", "alice"], "", &engine).await;
         assert_eq!(code, ExitCode::UnknownDevice);
         assert_eq!(code.value(), 9);
         assert_eq!(output, "");
@@ -699,10 +699,10 @@ mod tests {
         engine.create("alice", &old);
         let (code, output, errors) = launch(
             &[
-                "utilisateur",
-                "mot-de-passe",
+                "user",
+                "password",
                 "alice",
-                "--mot-de-passe-stdin",
+                "--password-stdin",
             ],
             &format!("{new}\n"),
             &engine,
@@ -717,10 +717,10 @@ mod tests {
         let file = folder.write("nouveau", &format!("{still}\n"), 0o600);
         let (code, output, _) = launch(
             &[
-                "utilisateur",
-                "mot-de-passe",
+                "user",
+                "password",
                 "alice",
-                "--mot-de-passe-fichier",
+                "--password-file",
                 &text(&file),
             ],
             "",
@@ -733,7 +733,7 @@ mod tests {
         assert!(!engine.verified("alice", &new));
         // User absent: code 9, no password in the outputs.
         let (code, output, errors) = launch(
-            &["utilisateur", "mot-de-passe", "zoe", "--mot-de-passe-stdin"],
+            &["user", "password", "zoe", "--password-stdin"],
             &format!("{new}\n"),
             &engine,
         )
@@ -751,14 +751,14 @@ mod tests {
         let folder = Folder::new();
         let engine = TestEngine::new();
         let value = format!("zq{}", random_hex(10));
-        // `--word-de-password <value>`: unknown option, named without its value, nothing is created.
+        // `--password <value>`: unknown option, named without its value, nothing is created.
         for args in [
-            vec!["utilisateur", "ajouter", "alice", "--mot-de-passe", &value],
+            vec!["user", "add", "alice", "--password", &value],
             vec![
-                "utilisateur",
-                "mot-de-passe",
+                "user",
+                "password",
                 "alice",
-                "--mot-de-passe",
+                "--password",
                 &value,
             ],
         ] {
@@ -766,21 +766,21 @@ mod tests {
             assert_eq!(code, ExitCode::Usage, "{args:?}");
             assert_eq!(output, "");
             assert!(errors.starts_with("erreur : "), "{errors}");
-            assert!(errors.contains("--mot-de-passe"), "{errors}");
+            assert!(errors.contains("--password"), "{errors}");
             assert!(!errors.contains(&value), "valeur recopiée : {errors}");
         }
         assert!(engine.names().is_empty());
         // No password source, or two: Usage, nothing is created.
-        let (code, _, errors) = launch(&["utilisateur", "ajouter", "alice"], "", &engine).await;
+        let (code, _, errors) = launch(&["user", "add", "alice"], "", &engine).await;
         assert_eq!(code, ExitCode::Usage, "{errors}");
         let file = folder.write("mdp", &format!("{value}\n"), 0o600);
         let (code, _, errors) = launch(
             &[
-                "utilisateur",
-                "ajouter",
+                "user",
+                "add",
                 "alice",
-                "--mot-de-passe-stdin",
-                "--mot-de-passe-fichier",
+                "--password-stdin",
+                "--password-file",
                 &text(&file),
             ],
             &format!("{value}\n"),
@@ -792,7 +792,7 @@ mod tests {
         assert!(engine.names().is_empty());
         // Empty standard input: empty password refused (code 2), nothing is created.
         let (code, output, errors) = launch(
-            &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
+            &["user", "add", "alice", "--password-stdin"],
             "",
             &engine,
         )
@@ -805,10 +805,10 @@ mod tests {
         let absent = folder.path.join("absent");
         let (code, output, errors) = launch(
             &[
-                "utilisateur",
-                "ajouter",
+                "user",
+                "add",
                 "alice",
-                "--mot-de-passe-fichier",
+                "--password-file",
                 &text(&absent),
             ],
             "",
@@ -825,10 +825,10 @@ mod tests {
             let is_open = folder.write("ouvert", &format!("{value}\n"), 0o644);
             let (code, output, errors) = launch(
                 &[
-                    "utilisateur",
-                    "ajouter",
+                    "user",
+                    "add",
                     "alice",
-                    "--mot-de-passe-fichier",
+                    "--password-file",
                     &text(&is_open),
                 ],
                 "",
@@ -852,7 +852,7 @@ mod tests {
         // Invalid name: 2 (without echoing the password).
         for name in ["-alice", "a b", "a/b"] {
             let (code, output, errors) = launch(
-                &["utilisateur", "ajouter", name, "--mot-de-passe-stdin"],
+                &["user", "add", name, "--password-stdin"],
                 &entry,
                 &engine,
             )
@@ -869,7 +869,7 @@ mod tests {
         // Password too long: 2.
         let too_long = format!("{}\n", "y".repeat(1_025));
         let (code, _, errors) = launch(
-            &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
+            &["user", "add", "alice", "--password-stdin"],
             &too_long,
             &engine,
         )
@@ -878,14 +878,14 @@ mod tests {
         assert!(!errors.contains(&"y".repeat(50)), "mot de passe recopié");
         // Duplicate: 9.
         let (code, _, _) = launch(
-            &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
+            &["user", "add", "alice", "--password-stdin"],
             &entry,
             &engine,
         )
         .await;
         assert_eq!(code, ExitCode::Success);
         let (code, output, errors) = launch(
-            &["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
+            &["user", "add", "alice", "--password-stdin"],
             &entry,
             &engine,
         )
@@ -897,23 +897,23 @@ mod tests {
         // Unknown: 9, for each command that targets a name.
         let key = folder.write("cle.pub", &format!("{}\n", line_key(POINT_A)), 0o644);
         let unknown_items: Vec<Vec<String>> = vec![
-            a(&["utilisateur", "delete", "zoe"]),
-            a(&["utilisateur", "mot-de-passe", "zoe", "--mot-de-passe-stdin"]),
+            a(&["user", "delete", "zoe"]),
+            a(&["user", "password", "zoe", "--password-stdin"]),
             a(&[
-                "utilisateur",
-                "ajouter-cle",
+                "user",
+                "add-key",
                 "zoe",
-                "--fichier",
+                "--file",
                 &text(&key),
             ]),
             a(&[
-                "utilisateur",
-                "delete-cle",
+                "user",
+                "delete-key",
                 "zoe",
-                "--empreinte",
+                "--fingerprint",
                 "SHA256:abc",
             ]),
-            a(&["utilisateur", "lister-cles", "zoe"]),
+            a(&["user", "list-keys", "zoe"]),
         ];
         for args in &unknown_items {
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -925,9 +925,9 @@ mod tests {
         // Storage error: 6.
         let failure = TestEngine::in_failure();
         for args in [
-            vec!["utilisateur", "lister"],
-            vec!["utilisateur", "delete", "alice"],
-            vec!["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
+            vec!["user", "list"],
+            vec!["user", "delete", "alice"],
+            vec!["user", "add", "alice", "--password-stdin"],
         ] {
             let (code, output, errors) = launch(&args, &entry, &failure).await;
             assert_eq!(code, ExitCode::Storage, "{args:?} : {errors}");
@@ -947,23 +947,23 @@ mod tests {
         // exigence: NSO-OPS-AAA-01
         // The wiring of `nos-server`: `user` and the help go to `execute_users`.
         for args in [
-            vec!["utilisateur", "lister"],
-            vec!["aide"],
+            vec!["user", "list"],
+            vec!["help"],
             vec!["--help"],
             vec!["-h"],
-            vec!["--donnees", "d", "aide"],
+            vec!["--data", "d", "help"],
         ] {
             assert!(is_user_command(&a(&args)), "{args:?}");
         }
         for args in [
-            vec!["equipements"],
-            vec!["transaction", "appliquer"],
-            vec!["retour"],
+            vec!["devices"],
+            vec!["transaction", "apply"],
+            vec!["rollback"],
         ] {
             assert!(!is_user_command(&a(&args)), "{args:?}");
         }
         let engine = TestEngine::new();
-        let (code, output, errors) = launch(&["aide"], "", &engine).await;
+        let (code, output, errors) = launch(&["help"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(errors, "");
         // The J4 help is that of J3 (so J2 and J1), followed by `Commandes J4 :` and the 7 lines.
@@ -973,13 +973,13 @@ mod tests {
         let after = output.strip_prefix(&help_services()).unwrap_or("");
         assert!(after.contains("Commandes J4 :"), "reste : {after}");
         let seven = [
-            "nos-server [globales] utilisateur lister",
-            "nos-server [globales] utilisateur ajouter <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
-            "nos-server [globales] utilisateur delete <nom>",
-            "nos-server [globales] utilisateur mot-de-passe <nom> (--mot-de-passe-stdin | --mot-de-passe-fichier <fichier>)",
-            "nos-server [globales] utilisateur ajouter-cle <nom> --fichier <cle-publique>",
-            "nos-server [globales] utilisateur delete-cle <nom> --empreinte <SHA256:...>",
-            "nos-server [globales] utilisateur lister-cles <nom>",
+            "nos-server [globals] user list",
+            "nos-server [globals] user add <name> (--password-stdin | --password-file <file>)",
+            "nos-server [globals] user delete <name>",
+            "nos-server [globals] user password <name> (--password-stdin | --password-file <file>)",
+            "nos-server [globals] user add-key <name> --file <public-key>",
+            "nos-server [globals] user delete-key <name> --fingerprint <SHA256:...>",
+            "nos-server [globals] user list-keys <name>",
         ];
         let after_title = after.split("Commandes J4 :").nth(1).unwrap_or("");
         for line in seven {
@@ -1005,18 +1005,18 @@ mod tests {
         let m = password("mdp");
         let entry = format!("{m}\n");
         let case: Vec<Vec<&str>> = vec![
-            vec!["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
-            vec!["utilisateur", "lister"],
+            vec!["user", "add", "alice", "--password-stdin"],
+            vec!["user", "list"],
             vec![
-                "utilisateur",
-                "mot-de-passe",
+                "user",
+                "password",
                 "alice",
-                "--mot-de-passe-stdin",
+                "--password-stdin",
             ],
-            vec!["utilisateur", "ajouter", "alice", "--mot-de-passe-stdin"],
-            vec!["utilisateur", "delete", "zoe"],
-            vec!["utilisateur", "bidule"],
-            vec!["utilisateur", "delete", "alice"],
+            vec!["user", "add", "alice", "--password-stdin"],
+            vec!["user", "delete", "zoe"],
+            vec!["user", "bidule"],
+            vec!["user", "delete", "alice"],
         ];
         for args in case {
             let (code, output, errors) = launch_bytes(&args, &entry, &engine).await;
@@ -1045,8 +1045,8 @@ mod tests {
         // Determinism: twice the same list, same bytes.
         engine.create("bob", &password("mdp"));
         engine.create("carol", &password("mdp"));
-        let one = launch_bytes(&["utilisateur", "lister"], "", &engine).await;
-        let two = launch_bytes(&["utilisateur", "lister"], "", &engine).await;
+        let one = launch_bytes(&["user", "list"], "", &engine).await;
+        let two = launch_bytes(&["user", "list"], "", &engine).await;
         assert_eq!(one, two);
         assert_eq!(one.1, b"bob\ncarol\n".to_vec());
     }
@@ -1064,10 +1064,10 @@ mod tests {
         let file_a = folder.write("a.pub", &format!("{cle_a}\n"), 0o644);
         let (code, output, errors) = launch(
             &[
-                "utilisateur",
-                "ajouter-cle",
+                "user",
+                "add-key",
                 "alice",
-                "--fichier",
+                "--file",
                 &text(&file_a),
             ],
             "",
@@ -1081,10 +1081,10 @@ mod tests {
         let file_b = folder.write("b.pub", &format!("{cle_b}\n"), 0o644);
         let (code, _, _) = launch(
             &[
-                "utilisateur",
-                "ajouter-cle",
+                "user",
+                "add-key",
                 "alice",
-                "--fichier",
+                "--file",
                 &text(&file_b),
             ],
             "",
@@ -1096,17 +1096,17 @@ mod tests {
         let mut expected = [fingerprint_key(POINT_A), fingerprint_key(POINT_B)];
         expected.sort();
         let (code, output, errors) =
-            launch(&["utilisateur", "lister-cles", "alice"], "", &engine).await;
+            launch(&["user", "list-keys", "alice"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(errors, "");
         assert_eq!(output, format!("{}\n", expected.join("\n")));
         // `delete-key` by fingerprint: only that key disappears; an unknown fingerprint: Usage.
         let (code, _, errors) = launch(
             &[
-                "utilisateur",
-                "delete-cle",
+                "user",
+                "delete-key",
                 "alice",
-                "--empreinte",
+                "--fingerprint",
                 &fingerprint_key(POINT_A),
             ],
             "",
@@ -1117,10 +1117,10 @@ mod tests {
         assert_eq!(engine.keys("alice"), vec![fingerprint_key(POINT_B)]);
         let (code, output, errors) = launch(
             &[
-                "utilisateur",
-                "delete-cle",
+                "user",
+                "delete-key",
                 "alice",
-                "--empreinte",
+                "--fingerprint",
                 &fingerprint_key(POINT_A),
             ],
             "",
@@ -1133,10 +1133,10 @@ mod tests {
         let absent = folder.path.join("absent.pub");
         let (code, output, errors) = launch(
             &[
-                "utilisateur",
-                "ajouter-cle",
+                "user",
+                "add-key",
                 "alice",
-                "--fichier",
+                "--file",
                 &text(&absent),
             ],
             "",
@@ -1151,10 +1151,10 @@ mod tests {
         let bad = folder.write("mauvais.pub", &format!("{marker} pas une clé\n"), 0o644);
         let (code, output, errors) = launch(
             &[
-                "utilisateur",
-                "ajouter-cle",
+                "user",
+                "add-key",
                 "alice",
-                "--fichier",
+                "--file",
                 &text(&bad),
             ],
             "",
@@ -1208,26 +1208,26 @@ mod tests {
         ];
         // J1: the commands go through `execute_users`, which delegates them without changing them.
         let expected = "r1  192.0.2.10:830  nokia-sros\nr2  [2001:db8::2]:2022  netopeer2\n";
-        let (code, output, errors) = launch(&["equipements"], "", &engine).await;
+        let (code, output, errors) = launch(&["devices"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, expected);
         assert_eq!(errors, "");
-        let (_, synonyme, _) = launch(&["equipement", "lister"], "", &engine).await;
+        let (_, synonyme, _) = launch(&["device", "list"], "", &engine).await;
         assert_eq!(synonyme, expected);
-        let (_, avec_globales, _) = launch(&["--donnees", "d", "equipements"], "", &engine).await;
+        let (_, avec_globales, _) = launch(&["--data", "d", "devices"], "", &engine).await;
         assert_eq!(avec_globales, expected);
-        let (code, output, _) = launch(&["equipement", "r1", "retirer"], "", &engine).await;
+        let (code, output, _) = launch(&["device", "r1", "remove"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, "r1 : retiré (commit 7)\n");
-        let (code, output, _) = launch(&["historique", "--equipement", "r1"], "", &engine).await;
+        let (code, output, _) = launch(&["history", "--device", "r1"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, "1  2023-11-14T22:13:20Z  alice  r1  ajout r1\n");
         // J3: `service list_entries` with no service nor package: empty output, code 0.
-        let (code, output, errors) = launch(&["service", "lister"], "", &engine).await;
+        let (code, output, errors) = launch(&["service", "list"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!((output.as_str(), errors.as_str()), ("", ""));
         // J1 usage errors: code 2, on the error output.
-        let (code, output, errors) = launch(&["equipement"], "", &engine).await;
+        let (code, output, errors) = launch(&["device"], "", &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
         assert!(errors.starts_with("erreur : "), "erreurs : {errors}");

@@ -573,7 +573,7 @@ async fn cprof_nom_de_profil_invalide_est_refuse_sans_appel() {
         let cmd = format!("devices device sros1 generate-profile {invalid}");
         let out = term.command(&cmd).await;
         assert!(
-            out.contains("Erreur") && out.to_lowercase().contains("profil"),
+            out.contains("Erreur") && out.to_lowercase().contains("profile"),
             "expected invalid profile name error for {invalid:?}, got: {out:?}"
         );
     }

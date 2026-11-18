@@ -271,7 +271,7 @@ mod tests {
     fn blocks(modifications: &[(&str, &str)]) -> Vec<String> {
         let mut v = Vec::new();
         for (name, value) in modifications {
-            v.push("--equipement".to_owned());
+            v.push("--device".to_owned());
             v.push((*name).to_owned());
             v.push("--set".to_owned());
             v.push(set(DESC_ETH0, value));
@@ -915,7 +915,7 @@ defaults_mode: explicit
         ) -> Result<Vec<LinePath>, NorthError> {
             let (Some(device), Some(path)) = (&filter.device, &filter.path) else {
                 return Err(NorthError::Usage {
-                    message: "--chemin exige --equipement".to_owned(),
+                    message: "--path exige --device".to_owned(),
                 });
             };
             let schema = self.models(device).await?;
@@ -1100,25 +1100,25 @@ defaults_mode: explicit
             let fingerprint = sim.fingerprint_host_key();
             let s = self
                 .launch(&[
-                    "equipement",
+                    "device",
                     name,
-                    "ajouter",
-                    "--hote",
+                    "add",
+                    "--host",
                     "127.0.0.1",
                     "--port",
                     &port,
-                    "--profil",
+                    "--profile",
                     PROFILE_NAME,
-                    "--empreinte-hote",
+                    "--host-fingerprint",
                     &fingerprint,
-                    "--var-utilisateur",
+                    "--var-user",
                     &self.variable_user,
-                    "--var-mot-de-passe",
+                    "--var-password",
                     &self.variable_password,
                 ])
                 .await;
             assert_eq!(s.code, ExitCode::Success, "ajouter {name} : {}", s.err);
-            let s = self.launch(&["equipement", name, "sync-from"]).await;
+            let s = self.launch(&["device", name, "sync-from"]).await;
             assert_eq!(s.code, ExitCode::Success, "sync-from {name} : {}", s.err);
             count_after(&s.out, "version ").expect("version de la synchronisation")
         }
@@ -1233,7 +1233,7 @@ defaults_mode: explicit
             .await;
             let port = sim.address().port().to_string();
             let s = self
-                .launch(&["equipement", name, "modifier", "--port", &port])
+                .launch(&["device", name, "modify", "--port", &port])
                 .await;
             assert_eq!(s.code, ExitCode::Success, "modifier {name} : {}", s.err);
             self.sims.insert(name.to_owned(), sim);
@@ -1309,20 +1309,20 @@ defaults_mode: explicit
         let addition = launch_on(
             &engine,
             &a(&[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "127.0.0.1",
                 "--port",
                 "2022",
-                "--profil",
+                "--profile",
                 PROFILE_NAME,
-                "--empreinte-hote",
+                "--host-fingerprint",
                 "SHA256:abc",
-                "--var-utilisateur",
+                "--var-user",
                 "NOS_J2_ANC_U",
-                "--var-mot-de-passe",
+                "--var-password",
                 "NOS_J2_ANC_P",
             ]),
         )
@@ -1341,18 +1341,18 @@ defaults_mode: explicit
         let s = launch_on(
             &engine,
             &a(&[
-                "equipement",
+                "device",
                 "r1",
-                "identifiants",
-                "--var-utilisateur",
+                "credentials",
+                "--var-user",
                 "NOS_J2_V_U",
-                "--var-mot-de-passe",
+                "--var-password",
                 "NOS_J2_V_P",
             ]),
         )
         .await;
-        let list = launch_on(&engine, &a(&["equipements"])).await;
-        let history_view = launch_on(&engine, &a(&["historique", "--equipement", "r1"])).await;
+        let list = launch_on(&engine, &a(&["devices"])).await;
+        let history_view = launch_on(&engine, &a(&["history", "--device", "r1"])).await;
         let record = Inventory::on(&engine.store)
             .obtain(&id("r1"))
             .expect("lecture de la fiche")
@@ -1362,8 +1362,8 @@ defaults_mode: explicit
         for (name, text) in [
             ("sortie", &s.out),
             ("erreur", &s.err),
-            ("equipements", &list.out),
-            ("historique", &history_view.out),
+            ("devices", &list.out),
+            ("history", &history_view.out),
             ("debug", &format!("{record:?}")),
         ] {
             assert!(
@@ -1428,20 +1428,20 @@ defaults_mode: explicit
         let addition = launch_on(
             &engine,
             &a(&[
-                "equipement",
+                "device",
                 "r1",
-                "ajouter",
-                "--hote",
+                "add",
+                "--host",
                 "127.0.0.1",
                 "--port",
                 "2022",
-                "--profil",
+                "--profile",
                 PROFILE_NAME,
-                "--empreinte-hote",
+                "--host-fingerprint",
                 "SHA256:abc",
-                "--var-utilisateur",
+                "--var-user",
                 "NOS_J2_ANC_U",
-                "--var-mot-de-passe",
+                "--var-password",
                 "NOS_J2_ANC_P",
             ]),
         )
@@ -1452,16 +1452,16 @@ defaults_mode: explicit
             "ajouter : {}",
             addition.err
         );
-        let prior = launch_on(&engine, &a(&["equipements"])).await;
+        let prior = launch_on(&engine, &a(&["devices"])).await;
         let ident = launch_on(
             &engine,
             &a(&[
-                "equipement",
+                "device",
                 "r1",
-                "identifiants",
-                "--var-utilisateur",
+                "credentials",
+                "--var-user",
                 "NOS_J2_V_U",
-                "--var-mot-de-passe",
+                "--var-password",
                 "NOS_J2_V_P",
             ]),
         )
@@ -1472,7 +1472,7 @@ defaults_mode: explicit
             "identifiants : {}",
             ident.err
         );
-        let after = launch_on(&engine, &a(&["equipements"])).await;
+        let after = launch_on(&engine, &a(&["devices"])).await;
         let line = format!("r1  127.0.0.1:2022  {PROFILE_NAME}\n");
         assert_eq!(prior.out, line);
         assert_eq!(after.out, line);
@@ -1491,7 +1491,7 @@ defaults_mode: explicit
     async fn apply_r1(bench: &Bench, description: &str, extra: &[&str]) -> Output {
         bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", description)]),
                 extra,
             ))
@@ -1509,7 +1509,7 @@ defaults_mode: explicit
         bench.set(100);
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "x1-r1"), ("r2", "x1-r2")]),
                 &["--message", "x1"],
             ))
@@ -1536,12 +1536,12 @@ defaults_mode: explicit
     fn j2_parse_device_blocks() {
         let args = a(&[
             "transaction",
-            "appliquer",
-            "--equipement",
+            "apply",
+            "--device",
             "r1",
             "--set",
             &set(DESC_ETH0, "1"),
-            "--equipement",
+            "--device",
             "r2",
             "--delete",
             ETH1,
@@ -1557,7 +1557,7 @@ defaults_mode: explicit
                 confirmed,
                 persist,
             }) => {
-                assert_eq!(les_blocs.len(), 2, "un bloc par --equipement");
+                assert_eq!(les_blocs.len(), 2, "un bloc par --device");
                 assert_eq!(
                     les_blocs[0],
                     DeviceBlock {
@@ -1586,13 +1586,13 @@ defaults_mode: explicit
         let args = a(&[
             "transaction",
             "plan",
-            "--equipement",
+            "--device",
             "r1",
             "--set",
             &set(DESC_ETH0, "a"),
             "--delete",
             ETH1,
-            "--equipement",
+            "--device",
             "r1",
             "--set",
             &set(MTU_ETH0, "1400"),
@@ -1619,20 +1619,20 @@ defaults_mode: explicit
         let e = PlanFingerprint::from_bytes([7; 32]);
         let base = blocks(&[("r1", "a")]);
         let attempts: Vec<(Vec<&str>, Option<ConfirmedTimeout>)> = vec![
-            (vec!["--confirme"], Some(ConfirmedTimeout::DefaultValue)),
+            (vec!["--confirmed"], Some(ConfirmedTimeout::DefaultValue)),
             (
-                vec!["--confirme", "90"],
+                vec!["--confirmed", "90"],
                 Some(ConfirmedTimeout::Seconds(90)),
             ),
             (
-                vec!["--confirme", "--persist", "jeton-1"],
+                vec!["--confirmed", "--persist", "jeton-1"],
                 Some(ConfirmedTimeout::DefaultValue),
             ),
             (vec!["--persist", "jeton-1"], None),
         ];
         for (extra, expected) in attempts {
-            let mut v = cmd(&["transaction", "appliquer"], base.clone(), &extra);
-            v.extend(a(&["--empreinte", &e.to_string(), "--auteur", "alice"]));
+            let mut v = cmd(&["transaction", "apply"], base.clone(), &extra);
+            v.extend(a(&["--fingerprint", &e.to_string(), "--author", "alice"]));
             match parse_arguments_j2(&v) {
                 Ok(CommandJ2::TransactionApply {
                     confirmed,
@@ -1657,40 +1657,40 @@ defaults_mode: explicit
         let b = blocks(&[("r1", "a")]);
         let case: Vec<(Vec<String>, Vec<&str>)> = vec![
             (
-                a(&["transaction", "appliquer", "--equipement", "r1"]),
+                a(&["transaction", "apply", "--device", "r1"]),
                 vec![],
             ),
             (
-                a(&["transaction", "appliquer", "--set", &set(DESC_ETH0, "a")]),
-                vec!["--set", "--equipement"],
+                a(&["transaction", "apply", "--set", &set(DESC_ETH0, "a")]),
+                vec!["--set", "--device"],
             ),
             (
                 cmd(
-                    &["transaction", "appliquer"],
+                    &["transaction", "apply"],
                     b.clone(),
-                    &["--confirme", "abc"],
+                    &["--confirmed", "abc"],
                 ),
-                vec!["--confirme"],
+                vec!["--confirmed"],
             ),
             (
                 cmd(
-                    &["transaction", "appliquer"],
+                    &["transaction", "apply"],
                     b.clone(),
-                    &["--confirme", "0"],
+                    &["--confirmed", "0"],
                 ),
-                vec!["--confirme"],
+                vec!["--confirmed"],
             ),
             (
                 cmd(&["transaction", "plan"], b.clone(), &["--bidule"]),
                 vec!["--bidule"],
             ),
             (
-                cmd(&["transaction", "appliquer"], b.clone(), &["--message"]),
+                cmd(&["transaction", "apply"], b.clone(), &["--message"]),
                 vec!["--message"],
             ),
             (
                 cmd(
-                    &["transaction", "appliquer"],
+                    &["transaction", "apply"],
                     b.clone(),
                     &["--persist", "a b"],
                 ),
@@ -1703,41 +1703,41 @@ defaults_mode: explicit
             (a(&["transaction", "plan"]), vec![]),
             (a(&["transaction"]), vec![]),
             (a(&["transaction", "bidule"]), vec!["bidule"]),
-            (a(&["retour"]), vec!["retour", "numéro", "numero"]),
-            (a(&["retour", "0"]), vec!["retour", "numéro", "numero"]),
-            (a(&["retour", "abc"]), vec!["retour", "numéro", "numero"]),
-            (a(&["retour", "3", "--equipement"]), vec!["--equipement"]),
+            (a(&["rollback"]), vec!["rollback", "numéro", "numero"]),
+            (a(&["rollback", "0"]), vec!["rollback", "numéro", "numero"]),
+            (a(&["rollback", "abc"]), vec!["rollback", "numéro", "numero"]),
+            (a(&["rollback", "3", "--device"]), vec!["--device"]),
             (
-                a(&["historique", "--chemin", DESC_ETH0]),
-                vec!["--chemin", "--equipement"],
+                a(&["history", "--path", DESC_ETH0]),
+                vec!["--path", "--device"],
             ),
-            (a(&["historique", "--depuis"]), vec!["--depuis"]),
-            (a(&["equipement", "r1", "modifier"]), vec![]),
+            (a(&["history", "--since"]), vec!["--since"]),
+            (a(&["device", "r1", "modify"]), vec![]),
             (
-                a(&["equipement", "r1", "modifier", "--port", "abc"]),
+                a(&["device", "r1", "modify", "--port", "abc"]),
                 vec!["--port"],
             ),
             (
                 a(&[
-                    "equipement",
+                    "device",
                     "r1",
-                    "identifiants",
-                    "--var-utilisateur",
+                    "credentials",
+                    "--var-user",
                     "VAR_U",
                 ]),
-                vec!["--var-mot-de-passe"],
+                vec!["--var-password"],
             ),
             (
                 a(&[
-                    "equipement",
+                    "device",
                     "r1",
                     "show-config",
-                    "--a",
+                    "--to",
                     "2023-11-14T22:13:20Z",
                     "--version",
                     "3",
                 ]),
-                vec!["--a", "--version"],
+                vec!["--to", "--version"],
             ),
         ];
         for (args, fragments) in case {
@@ -1750,18 +1750,18 @@ defaults_mode: explicit
         }
         // The global J2 options: integer >= 1, given only once; `--timeout-lock 0` accepted.
         for args in [
-            a(&["--parallelisme", "0", "transaction", "etat"]),
-            a(&["--parallelisme", "2000", "transaction", "etat"]),
-            a(&["--delai-decision", "abc", "transaction", "etat"]),
+            a(&["--parallelism", "0", "transaction", "state"]),
+            a(&["--parallelism", "2000", "transaction", "state"]),
+            a(&["--decision-timeout", "abc", "transaction", "state"]),
             a(&[
-                "--delai-decision",
+                "--decision-timeout",
                 "60",
-                "--delai-decision",
+                "--decision-timeout",
                 "70",
                 "transaction",
-                "etat",
+                "state",
             ]),
-            a(&["--delai-preparation"]),
+            a(&["--prepare-timeout"]),
         ] {
             match separate_globals_j2(&args) {
                 Err(NorthError::Usage { message }) => assert!(message.contains("--")),
@@ -1772,16 +1772,16 @@ defaults_mode: explicit
             }
         }
         let args = a(&[
-            "--delai-verrou",
+            "--lock-timeout",
             "0",
-            "--delai-preparation",
+            "--prepare-timeout",
             "5",
-            "--parallelisme",
+            "--parallelism",
             "8",
-            "--metriques-fichier",
+            "--metrics-file",
             "m.txt",
             "transaction",
-            "etat",
+            "state",
         ]);
         match separate_globals_j2(&args) {
             Ok((globals, remains)) => {
@@ -1789,7 +1789,7 @@ defaults_mode: explicit
                 assert_eq!(globals.prepare_timeout, Some(Duration::from_secs(5)));
                 assert_eq!(globals.parallelism, Some(8));
                 assert_eq!(globals.file_metrics, Some(PathBuf::from("m.txt")));
-                assert_eq!(remains, &a(&["transaction", "etat"])[..]);
+                assert_eq!(remains, &a(&["transaction", "state"])[..]);
             }
             Err(e) => panic!("options globales valides refusées : {e}"),
         }
@@ -1823,10 +1823,10 @@ defaults_mode: explicit
         }
         // The same rules via arguments: bounds of `history_log`, instant of `show-config`.
         let args = a(&[
-            "historique",
-            "--depuis",
+            "history",
+            "--since",
             "2023-11-14T23:13:20+01:00",
-            "--jusqu-a",
+            "--until",
             "2023-11-14T22:13:20.250Z",
         ]);
         match parse_arguments_j2(&args) {
@@ -1837,8 +1837,8 @@ defaults_mode: explicit
             other => panic!("historique : {other:?}"),
         }
         let message = usage(parse_arguments_j2(&a(&[
-            "historique",
-            "--depuis",
+            "history",
+            "--since",
             "2023-11-14",
         ])));
         assert!(
@@ -1854,27 +1854,27 @@ defaults_mode: explicit
         let b = blocks(&[("r1", "a")]);
         let bad_items: Vec<Vec<String>> = vec![
             cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 b.clone(),
-                &["--confirme", &secret],
+                &["--confirmed", &secret],
             ),
             cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 b.clone(),
                 &["--persist", &format!("{secret}!")],
             ),
             cmd(&["transaction", "plan"], b.clone(), &["--format", &secret]),
             cmd(&["transaction", "plan"], b.clone(), &["--bidule", &secret]),
-            a(&["transaction", "confirmer", &secret]),
-            a(&["transaction", "etat", &secret]),
-            a(&["retour", &secret]),
-            a(&["historique", "--depuis", &secret]),
-            a(&["historique", "--jusqu-a", &secret]),
-            a(&["historique", "--limite", &secret]),
-            a(&["equipement", "r1", "modifier", "--port", &secret]),
-            a(&["equipement", "r1", "show-config", "--a", &secret]),
-            a(&["equipement", "r1", "show-config", "--version", &secret]),
-            a(&["equipement", "r1", "identifiants", "--bidule", &secret]),
+            a(&["transaction", "confirm", &secret]),
+            a(&["transaction", "state", &secret]),
+            a(&["rollback", &secret]),
+            a(&["history", "--since", &secret]),
+            a(&["history", "--until", &secret]),
+            a(&["history", "--limit", &secret]),
+            a(&["device", "r1", "modify", "--port", &secret]),
+            a(&["device", "r1", "show-config", "--to", &secret]),
+            a(&["device", "r1", "show-config", "--version", &secret]),
+            a(&["device", "r1", "credentials", "--bidule", &secret]),
         ];
         for args in bad_items {
             match parse_arguments_j2(&args) {
@@ -1888,16 +1888,16 @@ defaults_mode: explicit
                 other => panic!("Usage attendue pour {args:?}, obtenu {other:?}"),
             }
         }
-        let globals = a(&["--delai-preparation", &secret, "transaction", "etat"]);
+        let globals = a(&["--prepare-timeout", &secret, "transaction", "state"]);
         match separate_globals_j2(&globals) {
             Err(e) => assert!(!e.to_string().contains(&secret), "valeur recopiée : {e}"),
             Ok(_) => panic!("une valeur non numérique doit être refusée"),
         }
         // A valid command does not carry the values in its `Debug`.
         let ok = parse_arguments_j2(&cmd(
-            &["transaction", "appliquer"],
+            &["transaction", "apply"],
             blocks(&[("r1", &secret)]),
-            &["--message", &secret, "--auteur", &secret],
+            &["--message", &secret, "--author", &secret],
         ));
         match ok {
             Ok(c) => assert!(
@@ -1913,18 +1913,18 @@ defaults_mode: explicit
     fn j2_help_contains_j2_commands() {
         let text = help_j2();
         for line in [
-            "nos-server [globales] transaction plan <bloc>... [--format texte|xml]",
-            "nos-server [globales] transaction appliquer <bloc>... [--empreinte <hex>] [--message <texte>] [--auteur <nom>] [--confirme [<secondes>]] [--persist <jeton>]",
-            "nos-server [globales] transaction confirmer [<id>] [--persist-id <jeton>] [--message <texte>] [--auteur <nom>]",
-            "nos-server [globales] transaction annuler [<id>] [--persist-id <jeton>] [--auteur <nom>]",
-            "nos-server [globales] transaction etat [<id>]",
-            "nos-server [globales] transaction reprendre [--auteur <nom>] [--ecraser]",
-            "nos-server [globales] equipement <id> modifier [--hote <a>] [--port <n>] [--profil <p>] [--empreinte-hote <e>] [--auteur <nom>]",
-            "nos-server [globales] equipement <id> identifiants --var-utilisateur <VAR> --var-mot-de-passe <VAR> [--auteur <nom>]",
-            "nos-server [globales] equipement <id> show-config [<chemin>] [--a <instant>] [--version <n>]",
-            "nos-server [globales] historique [--equipement <id>] [--depuis <instant>] [--jusqu-a <instant>] [--auteur <nom>] [--chemin <chemin>] [--limite <n>] [--marqueurs]",
-            "nos-server [globales] retour <numero> [--equipement <id>]... [--plan] [--message <texte>] [--auteur <nom>]",
-            "<bloc> := --equipement <id> <modification>...",
+            "nos-server [globals] transaction plan <block>... [--format text|xml]",
+            "nos-server [globals] transaction apply <block>... [--fingerprint <hex>] [--message <text>] [--author <name>] [--confirmed [<seconds>]] [--persist <token>]",
+            "nos-server [globals] transaction confirm [<id>] [--persist-id <token>] [--message <text>] [--author <name>]",
+            "nos-server [globals] transaction cancel [<id>] [--persist-id <token>] [--author <name>]",
+            "nos-server [globals] transaction state [<id>]",
+            "nos-server [globals] transaction resume [--author <name>] [--overwrite]",
+            "nos-server [globals] device <id> modify [--host <to>] [--port <n>] [--profile <p>] [--host-fingerprint <e>] [--author <name>]",
+            "nos-server [globals] device <id> credentials --var-user <VAR> --var-password <VAR> [--author <name>]",
+            "nos-server [globals] device <id> show-config [<path>] [--to <instant>] [--version <n>]",
+            "nos-server [globals] history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]",
+            "nos-server [globals] rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]",
+            "<bloc> := --device <id> <modification>...",
         ] {
             assert!(text.contains(line), "ligne de grammaire absente : {line}");
         }
@@ -1932,7 +1932,7 @@ defaults_mode: explicit
         for line in help().lines().map(str::trim).filter(|l| !l.is_empty()) {
             assert!(text.contains(line), "ligne de J1 absente : {line}");
         }
-        for option in ["--mot-de-passe", "--password", "--secret", "--otlp"] {
+        for option in ["--password", "--password", "--secret", "--otlp"] {
             assert!(
                 !text.contains(option),
                 "option inattendue dans l'aide : {option}"
@@ -1948,13 +1948,13 @@ defaults_mode: explicit
             (
                 vec![
                     "transaction",
-                    "confirmer",
+                    "confirm",
                     "0000000067a1c2d3",
                     "--persist-id",
                     "nos-x",
                     "--message",
                     "m",
-                    "--auteur",
+                    "--author",
                     "bob",
                 ],
                 CommandJ2::TransactionConfirm {
@@ -1965,7 +1965,7 @@ defaults_mode: explicit
                 },
             ),
             (
-                vec!["transaction", "confirmer"],
+                vec!["transaction", "confirm"],
                 CommandJ2::TransactionConfirm {
                     id: None,
                     persist_id: None,
@@ -1974,7 +1974,7 @@ defaults_mode: explicit
                 },
             ),
             (
-                vec!["transaction", "annuler", "0000000067a1c2d3"],
+                vec!["transaction", "cancel", "0000000067a1c2d3"],
                 CommandJ2::TransactionCancel {
                     id: Some(tx),
                     persist_id: None,
@@ -1982,15 +1982,15 @@ defaults_mode: explicit
                 },
             ),
             (
-                vec!["transaction", "etat"],
+                vec!["transaction", "state"],
                 CommandJ2::TransactionState { id: None },
             ),
             (
-                vec!["transaction", "etat", "0000000067a1c2d3"],
+                vec!["transaction", "state", "0000000067a1c2d3"],
                 CommandJ2::TransactionState { id: Some(tx) },
             ),
             (
-                vec!["transaction", "reprendre", "--ecraser", "--auteur", "bob"],
+                vec!["transaction", "resume", "--overwrite", "--author", "bob"],
                 CommandJ2::TransactionResume {
                     author: Some("bob".to_owned()),
                     overwrite: true,
@@ -1998,18 +1998,18 @@ defaults_mode: explicit
             ),
             (
                 vec![
-                    "equipement",
+                    "device",
                     "r1",
-                    "modifier",
-                    "--hote",
+                    "modify",
+                    "--host",
                     "h",
                     "--port",
                     "2022",
-                    "--profil",
+                    "--profile",
                     "p",
-                    "--empreinte-hote",
+                    "--host-fingerprint",
                     "e",
-                    "--auteur",
+                    "--author",
                     "a",
                 ],
                 CommandJ2::ModifyDevice {
@@ -2023,12 +2023,12 @@ defaults_mode: explicit
             ),
             (
                 vec![
-                    "equipement",
+                    "device",
                     "r1",
-                    "identifiants",
-                    "--var-utilisateur",
+                    "credentials",
+                    "--var-user",
                     "VAR_U",
-                    "--var-mot-de-passe",
+                    "--var-password",
                     "VAR_P",
                 ],
                 CommandJ2::DeviceCredentials {
@@ -2040,10 +2040,10 @@ defaults_mode: explicit
             ),
             (
                 vec![
-                    "equipement",
+                    "device",
                     "r1",
                     "show-config",
-                    "--a",
+                    "--to",
                     "2023-11-14T22:13:20Z",
                 ],
                 CommandJ2::ShowConfigJ2 {
@@ -2054,7 +2054,7 @@ defaults_mode: explicit
                 },
             ),
             (
-                vec!["equipement", "r1", "show-config", ETH1, "--version", "3"],
+                vec!["device", "r1", "show-config", ETH1, "--version", "3"],
                 CommandJ2::ShowConfigJ2 {
                     id: id("r1"),
                     path: Some(path(ETH1)),
@@ -2064,16 +2064,16 @@ defaults_mode: explicit
             ),
             (
                 vec![
-                    "retour",
+                    "rollback",
                     "3",
-                    "--equipement",
+                    "--device",
                     "r1",
-                    "--equipement",
+                    "--device",
                     "r2",
                     "--plan",
                     "--message",
                     "m",
-                    "--auteur",
+                    "--author",
                     "a",
                 ],
                 CommandJ2::Back {
@@ -2085,7 +2085,7 @@ defaults_mode: explicit
                 },
             ),
             (
-                vec!["retour", "3"],
+                vec!["rollback", "3"],
                 CommandJ2::Back {
                     number_value: CommitNumber(3),
                     devices: vec![],
@@ -2096,20 +2096,20 @@ defaults_mode: explicit
             ),
             (
                 vec![
-                    "historique",
-                    "--equipement",
+                    "history",
+                    "--device",
                     "r1",
-                    "--depuis",
+                    "--since",
                     "2023-11-14T22:13:20Z",
-                    "--jusqu-a",
+                    "--until",
                     "2023-11-14T22:13:21Z",
-                    "--auteur",
+                    "--author",
                     "bob",
-                    "--chemin",
+                    "--path",
                     DESC_ETH0,
-                    "--limite",
+                    "--limit",
                     "5",
-                    "--marqueurs",
+                    "--markers",
                 ],
                 CommandJ2::HistoryJ2 {
                     filter: HistoryFilter {
@@ -2132,9 +2132,9 @@ defaults_mode: explicit
         }
         // A J1 command without J2 option is returned in `CommandJ2::J1`.
         for args in [
-            vec!["equipements"],
-            vec!["equipement", "r1", "sync-from"],
-            vec!["historique", "--equipement", "r1"],
+            vec!["devices"],
+            vec!["device", "r1", "sync-from"],
+            vec!["history", "--device", "r1"],
         ] {
             let j1 = parse_arguments(&a(&args)).expect("commande de J1 valide");
             assert_eq!(parse_arguments_j2(&a(&args)).ok(), Some(CommandJ2::J1(j1)));
@@ -2158,8 +2158,8 @@ defaults_mode: explicit
             args in proptest::collection::vec(
                 proptest::prop_oneof![
                     proptest::sample::select(vec![
-                        "transaction", "appliquer", "plan", "etat", "retour", "historique", "equipement",
-                        "--equipement", "--set", "--delete", "--confirme", "--depuis", "--a", "--version",
+                        "transaction", "apply", "plan", "state", "rollback", "history", "device",
+                        "--device", "--set", "--delete", "--confirmed", "--since", "--to", "--version",
                         "r1", "0", "-1", "99999999999999999999", "2023-11-14T22:13:20Z", "",
                     ])
                     .prop_map(str::to_owned),
@@ -2221,9 +2221,9 @@ defaults_mode: explicit
             .await;
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&modifications),
-                &["--message", "deploy 1", "--auteur", "alice"],
+                &["--message", "deploy 1", "--author", "alice"],
             ))
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
@@ -2264,7 +2264,7 @@ defaults_mode: explicit
         // The devices have the new config, and so does the copy.
         assert!(bench.running("r1").contains("nouvelle-r1"));
         assert!(bench.running("r2").contains("nouvelle-r2"));
-        let r1 = bench.launch(&["equipement", "r1", "show-config"]).await;
+        let r1 = bench.launch(&["device", "r1", "show-config"]).await;
         assert!(r1.out.contains("nouvelle-r1"), "copie de r1 : {}", r1.out);
     }
 
@@ -2276,7 +2276,7 @@ defaults_mode: explicit
         // The requested values are the ones that already exist: no effect.
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "ancienne-r1"), ("r2", "ancienne-r2")]),
                 &[],
             ))
@@ -2297,9 +2297,9 @@ defaults_mode: explicit
     async fn j2_transaction_denial_validation() {
         let bench = Bench::ready().await;
         let (prior, connections) = (bench.last(), bench.connections());
-        let mut args = a(&["transaction", "appliquer"]);
+        let mut args = a(&["transaction", "apply"]);
         args.extend(blocks(&[("r1", "nouvelle-r1")]));
-        args.extend(a(&["--equipement", "r2", "--set", &set(MTU_ETH0, "100")]));
+        args.extend(a(&["--device", "r2", "--set", &set(MTU_ETH0, "100")]));
         let s = bench.launch_v(args).await;
         assert_eq!(
             s.code,
@@ -2342,7 +2342,7 @@ defaults_mode: explicit
         }
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&modifications),
                 &[],
             ))
@@ -2385,7 +2385,7 @@ defaults_mode: explicit
         let prior = bench.last();
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "nouvelle-r1"), ("r2", "nouvelle-r2")]),
                 &[],
             ))
@@ -2441,9 +2441,9 @@ defaults_mode: explicit
         assert_ne!(fingerprint_other, fingerprint_plan);
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&to_apply),
-                &["--empreinte", &fingerprint_other],
+                &["--fingerprint", &fingerprint_other],
             ))
             .await;
         assert_eq!(
@@ -2472,9 +2472,9 @@ defaults_mode: explicit
         // The correct fingerprint passes.
         let correct = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&to_apply),
-                &["--empreinte", &fingerprint_plan],
+                &["--fingerprint", &fingerprint_plan],
             ))
             .await;
         assert_eq!(correct.code, ExitCode::Success, "{}", correct.err);
@@ -2487,9 +2487,9 @@ defaults_mode: explicit
         let prior = bench.last();
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "nouvelle-r1"), ("r2", "nouvelle-r2")]),
-                &["--confirme", "90"],
+                &["--confirmed", "90"],
             ))
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
@@ -2525,14 +2525,14 @@ defaults_mode: explicit
         let prior = bench.last();
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "nouvelle-r1"), ("r2", "nouvelle-r2")]),
-                &["--confirme", "90"],
+                &["--confirmed", "90"],
             ))
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         let ident = id_of_output(&s.out);
-        let c = bench.launch(&["transaction", "confirmer", &ident]).await;
+        let c = bench.launch(&["transaction", "confirm", &ident]).await;
         assert_eq!(c.code, ExitCode::Success, "{}", c.err);
         let version = count_after(&c.out, "(version ").unwrap_or(0);
         assert_eq!(
@@ -2563,14 +2563,14 @@ defaults_mode: explicit
         let prior = bench.last();
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "nouvelle-r1"), ("r2", "nouvelle-r2")]),
-                &["--confirme", "90"],
+                &["--confirmed", "90"],
             ))
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         let ident = id_of_output(&s.out);
-        let c = bench.launch(&["transaction", "annuler", &ident]).await;
+        let c = bench.launch(&["transaction", "cancel", &ident]).await;
         assert_eq!(c.code, ExitCode::Success, "{}", c.err);
         assert_eq!(c.out, format!("transaction {ident} : annulée\n"));
         for name in ["r1", "r2"] {
@@ -2585,7 +2585,7 @@ defaults_mode: explicit
             "aucun commit de config"
         );
         // A confirmation after the cancel is an error and changes nothing.
-        let late = bench.launch(&["transaction", "confirmer", &ident]).await;
+        let late = bench.launch(&["transaction", "confirm", &ident]).await;
         assert_ne!(late.code, ExitCode::Success, "sortie : {}", late.out);
         assert!(late.err.starts_with("erreur : "), "erreur : {}", late.err);
         assert!(bench.commits_success_after(prior).is_empty());
@@ -2598,22 +2598,22 @@ defaults_mode: explicit
         for name in ["r1", "r2", "r3"] {
             bench.add(name).await;
         }
-        let empty = bench.launch(&["transaction", "etat"]).await;
+        let empty = bench.launch(&["transaction", "state"]).await;
         assert_eq!(empty.code, ExitCode::Success, "{}", empty.err);
         assert_eq!(empty.out, "aucune confirmation en attente\n");
         // A: r1 and r3, 30 s; B: r2, 90 s. At 40 s, A is due and B is still waiting.
         let a_tx = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "a-r1"), ("r3", "a-r3")]),
-                &["--confirme", "30"],
+                &["--confirmed", "30"],
             ))
             .await;
         let b_tx = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r2", "b-r2")]),
-                &["--confirme", "90"],
+                &["--confirmed", "90"],
             ))
             .await;
         assert_eq!(a_tx.code, ExitCode::Success, "{}", a_tx.err);
@@ -2623,18 +2623,18 @@ defaults_mode: explicit
         let connections = bench.connections();
         let line_a = format!("{ida}  expirée  jusqu'à {}  r1,r3", iso(30));
         let line_b = format!("{idb}  en attente  jusqu'à {}  r2", iso(90));
-        let s = bench.launch(&["transaction", "etat"]).await;
+        let s = bench.launch(&["transaction", "state"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert_eq!(
             s.out,
             format!("{line_a}\n{line_b}\n"),
             "triées par échéance"
         );
-        let sole = bench.launch(&["transaction", "etat", &idb]).await;
+        let sole = bench.launch(&["transaction", "state", &idb]).await;
         assert_eq!(sole.code, ExitCode::Success, "{}", sole.err);
         assert_eq!(sole.out, format!("{line_b}\n"));
         let unknown_entry = bench
-            .launch(&["transaction", "etat", "00000000deadbeef"])
+            .launch(&["transaction", "state", "00000000deadbeef"])
             .await;
         assert_eq!(
             unknown_entry.code,
@@ -2655,7 +2655,7 @@ defaults_mode: explicit
         let opened_items =
             multiple_unfinished_transactions(&bench.engine.store).expect("lecture des marqueurs");
         assert!(!opened_items.is_empty(), "la transaction doit être ouverte");
-        let s = bench.launch(&["transaction", "reprendre"]).await;
+        let s = bench.launch(&["transaction", "resume"]).await;
         assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
         let line = "transaction 0000000067a1c2d9 : reprise (retour à la copie : r1, r2)";
         assert!(
@@ -2664,7 +2664,7 @@ defaults_mode: explicit
             s.out
         );
         // Nothing left open: `state` does not show it, a second resume finds nothing.
-        let state = bench.launch(&["transaction", "etat"]).await;
+        let state = bench.launch(&["transaction", "state"]).await;
         assert!(
             !state.out.contains("0000000067a1c2d9"),
             "etat : {}",
@@ -2676,7 +2676,7 @@ defaults_mode: explicit
             still.is_empty(),
             "la transaction doit être close : {still:?}"
         );
-        let two = bench.launch(&["transaction", "reprendre"]).await;
+        let two = bench.launch(&["transaction", "resume"]).await;
         assert_eq!(two.code, ExitCode::Success, "{}", two.err);
         assert_eq!(two.out, "aucune transaction à reprendre\n");
     }
@@ -2688,9 +2688,9 @@ defaults_mode: explicit
         let prior = bench.last();
         let s = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "nouvelle-r1"), ("r2", "nouvelle-r2")]),
-                &["--confirme", "90", "--persist", "mon-jeton.1"],
+                &["--confirmed", "90", "--persist", "mon-jeton.1"],
             ))
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
@@ -2707,7 +2707,7 @@ defaults_mode: explicit
         let bad = bench
             .launch(&[
                 "transaction",
-                "confirmer",
+                "confirm",
                 &ident,
                 "--persist-id",
                 "autre-jeton",
@@ -2724,7 +2724,7 @@ defaults_mode: explicit
             bench.commits_success_after(prior).is_empty(),
             "aucun commit de config"
         );
-        let state = bench.launch(&["transaction", "etat", &ident]).await;
+        let state = bench.launch(&["transaction", "state", &ident]).await;
         assert_eq!(state.code, ExitCode::Success, "{}", state.err);
         assert_eq!(
             state.out,
@@ -2738,7 +2738,7 @@ defaults_mode: explicit
         let good = bench
             .launch(&[
                 "transaction",
-                "confirmer",
+                "confirm",
                 &ident,
                 "--persist-id",
                 "mon-jeton.1",
@@ -2767,7 +2767,7 @@ defaults_mode: explicit
         bench
             .sim("r1")
             .replace_config(Datastore::Candidate, config_sim("manuelle"));
-        let s = bench.launch(&["transaction", "reprendre"]).await;
+        let s = bench.launch(&["transaction", "resume"]).await;
         assert_eq!(
             s.code,
             ExitCode::UnknownEffect,
@@ -2791,7 +2791,7 @@ defaults_mode: explicit
         );
         // With `--overwrite`: back to the copy, transaction closed.
         let e = bench
-            .launch(&["transaction", "reprendre", "--ecraser"])
+            .launch(&["transaction", "resume", "--overwrite"])
             .await;
         assert_eq!(e.code, ExitCode::Success, "sortie : {} {}", e.out, e.err);
         assert!(
@@ -2818,14 +2818,14 @@ defaults_mode: explicit
         let (prior, connections) = (bench.last(), bench.connections());
         let s = bench
             .launch(&[
-                "equipement",
+                "device",
                 "r1",
-                "modifier",
-                "--hote",
+                "modify",
+                "--host",
                 "192.0.2.99",
                 "--port",
                 "2022",
-                "--auteur",
+                "--author",
                 "carol",
             ])
             .await;
@@ -2837,7 +2837,7 @@ defaults_mode: explicit
             bench.log().first().map(|c| c.author.as_str()),
             Some("carol")
         );
-        let list = bench.launch(&["equipements"]).await;
+        let list = bench.launch(&["devices"]).await;
         assert!(
             list.out
                 .lines()
@@ -2847,18 +2847,18 @@ defaults_mode: explicit
         );
         // No change: `inchangé`, no commit.
         let two = bench
-            .launch(&["equipement", "r1", "modifier", "--port", "2022"])
+            .launch(&["device", "r1", "modify", "--port", "2022"])
             .await;
         assert_eq!(two.code, ExitCode::Success, "{}", two.err);
         assert_eq!(two.out, "r1 : inchangé\n");
         assert_eq!(bench.last(), number_value, "aucun commit");
         // Unknown device: 9; port out of bounds: 2.
         let unknown = bench
-            .launch(&["equipement", "r9", "modifier", "--port", "22"])
+            .launch(&["device", "r9", "modify", "--port", "22"])
             .await;
         assert_eq!(unknown.code, ExitCode::UnknownDevice, "{}", unknown.err);
         let port = bench
-            .launch(&["equipement", "r1", "modifier", "--port", "0"])
+            .launch(&["device", "r1", "modify", "--port", "0"])
             .await;
         assert_eq!(port.code, ExitCode::Usage, "{}", port.err);
         assert_eq!(
@@ -2924,7 +2924,7 @@ defaults_mode: explicit
         ];
         let output = launch_child(
             "j2_devices_never_identifier",
-            "equipements",
+            "devices",
             &env,
             &[VAR_KEY_FILE],
         );
@@ -2968,10 +2968,10 @@ defaults_mode: explicit
         };
         let window = bench
             .launch_v(a(&[
-                "historique",
-                "--depuis",
+                "history",
+                "--since",
                 &iso(150),
-                "--jusqu-a",
+                "--until",
                 &iso(250),
             ]))
             .await;
@@ -2986,10 +2986,10 @@ defaults_mode: explicit
         // Bounds included.
         let bound = bench
             .launch_v(a(&[
-                "historique",
-                "--depuis",
+                "history",
+                "--since",
                 &iso(200),
-                "--jusqu-a",
+                "--until",
                 &iso(200),
             ]))
             .await;
@@ -3002,7 +3002,7 @@ defaults_mode: explicit
         );
         // From newest to oldest.
         let everything = bench
-            .launch_v(a(&["historique", "--depuis", &iso(100)]))
+            .launch_v(a(&["history", "--since", &iso(100)]))
             .await;
         assert_eq!(everything.out, expected(100, 1_000));
         let n = number_list(&everything.out);
@@ -3011,10 +3011,10 @@ defaults_mode: explicit
         // Empty window: empty output, code 0.
         let empty = bench
             .launch_v(a(&[
-                "historique",
-                "--depuis",
+                "history",
+                "--since",
                 &iso(210),
-                "--jusqu-a",
+                "--until",
                 &iso(220),
             ]))
             .await;
@@ -3029,19 +3029,19 @@ defaults_mode: explicit
         let sync_r1 = bench.add("r1").await;
         bench.add("r2").await;
         bench.set(100);
-        let t1 = apply_r1(&bench, "v1", &["--auteur", "alice"]).await;
+        let t1 = apply_r1(&bench, "v1", &["--author", "alice"]).await;
         bench.set(200);
-        let t2 = apply_r1(&bench, "v2", &["--auteur", "bob"]).await;
+        let t2 = apply_r1(&bench, "v2", &["--author", "bob"]).await;
         bench.set(300);
         let t3 = bench
             .launch_v(a(&[
                 "transaction",
-                "appliquer",
-                "--equipement",
+                "apply",
+                "--device",
                 "r1",
                 "--delete",
                 DESC_ETH0,
-                "--auteur",
+                "--author",
                 "carol",
             ]))
             .await;
@@ -3054,13 +3054,13 @@ defaults_mode: explicit
             applied_version(&t3.out),
         );
         // Only the commits of `bob`.
-        let bob = bench.launch(&["historique", "--auteur", "bob"]).await;
+        let bob = bench.launch(&["history", "--author", "bob"]).await;
         assert_eq!(bob.code, ExitCode::Success, "{}", bob.err);
         assert_eq!(number_list(&bob.out), vec![n2], "sortie : {}", bob.out);
         assert!(bob.out.contains("  bob  "), "sortie : {}", bob.out);
         // One line per change of the path, from newest to oldest.
         let s = bench
-            .launch(&["historique", "--equipement", "r1", "--chemin", DESC_ETH0])
+            .launch(&["history", "--device", "r1", "--path", DESC_ETH0])
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         let expected = format!(
@@ -3081,7 +3081,7 @@ defaults_mode: explicit
         bench.set(100);
         let t = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "nouvelle-r1"), ("r2", "nouvelle-r2")]),
                 &[],
             ))
@@ -3100,7 +3100,7 @@ defaults_mode: explicit
             "un marqueur de début par équipement : {markers:?}"
         );
         let masked = bench
-            .launch_v(a(&["historique", "--depuis", &iso(50)]))
+            .launch_v(a(&["history", "--since", &iso(50)]))
             .await;
         assert_eq!(masked.code, ExitCode::Success, "{}", masked.err);
         let n = number_list(&masked.out);
@@ -3112,7 +3112,7 @@ defaults_mode: explicit
         );
         // Visible with `--markers`.
         let visible = bench
-            .launch_v(a(&["historique", "--depuis", &iso(50), "--marqueurs"]))
+            .launch_v(a(&["history", "--since", &iso(50), "--markers"]))
             .await;
         let n = number_list(&visible.out);
         assert!(n.contains(&version));
@@ -3124,10 +3124,10 @@ defaults_mode: explicit
         // Also visible with `--device` (J1 rule).
         let target_r1 = bench
             .launch_v(a(&[
-                "historique",
-                "--equipement",
+                "history",
+                "--device",
                 "r1",
-                "--depuis",
+                "--since",
                 &iso(50),
             ]))
             .await;
@@ -3162,38 +3162,38 @@ defaults_mode: explicit
     #[tokio::test]
     async fn j2_show_config_at_instant() {
         let bench = Bench::ready().await;
-        let x0 = bench.launch(&["equipement", "r1", "show-config"]).await;
+        let x0 = bench.launch(&["device", "r1", "show-config"]).await;
         assert!(x0.out.contains("ancienne-r1"), "copie : {}", x0.out);
         bench.set(100);
         assert_eq!(apply_r1(&bench, "v1", &[]).await.code, ExitCode::Success);
-        let x1 = bench.launch(&["equipement", "r1", "show-config"]).await;
+        let x1 = bench.launch(&["device", "r1", "show-config"]).await;
         assert!(x1.out.contains("v1") && x1.out != x0.out);
         bench.set(200);
         assert_eq!(apply_r1(&bench, "v2", &[]).await.code, ExitCode::Success);
         let connections = bench.connections();
         // Between the first and second transaction: version `v1`, exact content.
         let s = bench
-            .launch_v(a(&["equipement", "r1", "show-config", "--a", &iso(150)]))
+            .launch_v(a(&["device", "r1", "show-config", "--to", &iso(150)]))
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert_eq!(s.out, x1.out);
         // Before the first: the starting config.
         let t = bench
-            .launch_v(a(&["equipement", "r1", "show-config", "--a", &iso(50)]))
+            .launch_v(a(&["device", "r1", "show-config", "--to", &iso(50)]))
             .await;
         assert_eq!(t.out, x0.out);
         // After the last: the current version.
         let u = bench
-            .launch_v(a(&["equipement", "r1", "show-config", "--a", &iso(250)]))
+            .launch_v(a(&["device", "r1", "show-config", "--to", &iso(250)]))
             .await;
         assert!(u.out.contains("v2"), "sortie : {}", u.out);
         // Before the device is added: clear error, code 9.
         let before_add = bench
             .launch(&[
-                "equipement",
+                "device",
                 "r1",
                 "show-config",
-                "--a",
+                "--to",
                 "2023-01-01T00:00:00Z",
             ])
             .await;
@@ -3220,16 +3220,16 @@ defaults_mode: explicit
         let bench = Bench::start(&["r1", "r2"]).await;
         let v0 = bench.add("r1").await;
         bench.add("r2").await;
-        let x0 = bench.launch(&["equipement", "r1", "show-config"]).await;
+        let x0 = bench.launch(&["device", "r1", "show-config"]).await;
         bench.set(100);
         let t = apply_r1(&bench, "v1", &[]).await;
         assert_eq!(t.code, ExitCode::Success, "{}", t.err);
         let v1 = applied_version(&t.out);
-        let x1 = bench.launch(&["equipement", "r1", "show-config"]).await;
+        let x1 = bench.launch(&["device", "r1", "show-config"]).await;
         let connections = bench.connections();
         let a0 = bench
             .launch(&[
-                "equipement",
+                "device",
                 "r1",
                 "show-config",
                 "--version",
@@ -3240,7 +3240,7 @@ defaults_mode: explicit
         assert_eq!(a0.out, x0.out);
         let a1 = bench
             .launch(&[
-                "equipement",
+                "device",
                 "r1",
                 "show-config",
                 "--version",
@@ -3251,7 +3251,7 @@ defaults_mode: explicit
         // Subtree and version.
         let sub = bench
             .launch(&[
-                "equipement",
+                "device",
                 "r1",
                 "show-config",
                 ETH1,
@@ -3267,7 +3267,7 @@ defaults_mode: explicit
         );
         // Unknown version: Usage, the message cites the version.
         let unknown_entry = bench
-            .launch(&["equipement", "r1", "show-config", "--version", "999999"])
+            .launch(&["device", "r1", "show-config", "--version", "999999"])
             .await;
         assert_eq!(unknown_entry.code, ExitCode::Usage, "{}", unknown_entry.out);
         assert!(
@@ -3293,7 +3293,7 @@ defaults_mode: explicit
             bench.running("r3"),
         );
         let s = bench
-            .launch_v(a(&["retour", &v1.to_string(), "--plan"]))
+            .launch_v(a(&["rollback", &v1.to_string(), "--plan"]))
             .await;
         assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
         // The transaction plan, like `transaction plan`, then the ignored devices.
@@ -3345,7 +3345,7 @@ defaults_mode: explicit
     async fn j2_return_applied_new_version() {
         let (bench, v1, version_tx) = bench_return(true).await;
         let prior = bench.last();
-        let s = bench.launch_v(a(&["retour", &v1.to_string()])).await;
+        let s = bench.launch_v(a(&["rollback", &v1.to_string()])).await;
         assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
         let ident = id_of_output(&s.out);
         let version = applied_version(&s.out);
@@ -3377,7 +3377,7 @@ defaults_mode: explicit
         );
         // History keeps all earlier versions. Full history: `v1` is the
         // commit adding r2, which does not touch r1 (`--device r1` does not show it, WP107 § 4.11).
-        let history_view = bench.launch(&["historique"]).await;
+        let history_view = bench.launch(&["history"]).await;
         let n = number_list(&history_view.out);
         assert!(
             n.contains(&version) && n.contains(&version_tx) && n.contains(&v1),
@@ -3386,7 +3386,7 @@ defaults_mode: explicit
         );
         let former = bench
             .launch(&[
-                "equipement",
+                "device",
                 "r1",
                 "show-config",
                 "--version",
@@ -3402,7 +3402,7 @@ defaults_mode: explicit
         let (banc2, w1, _) = bench_return(false).await;
         let m = banc2
             .launch_v(a(&[
-                "retour",
+                "rollback",
                 &w1.to_string(),
                 "--message",
                 "retour manuel",
@@ -3424,7 +3424,7 @@ defaults_mode: explicit
         let (bench, v1, _) = bench_return(false).await;
         let r2_before = bench.running("r2");
         let s = bench
-            .launch_v(a(&["retour", &v1.to_string(), "--equipement", "r1"]))
+            .launch_v(a(&["rollback", &v1.to_string(), "--device", "r1"]))
             .await;
         assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
         let version = applied_version(&s.out);
@@ -3456,7 +3456,7 @@ defaults_mode: explicit
             .map(|c| c.version);
         assert!(copy_r3.is_some(), "r3 est synchronisé");
         let r3_before = bench.running("r3");
-        let s = bench.launch_v(a(&["retour", &v1.to_string()])).await;
+        let s = bench.launch_v(a(&["rollback", &v1.to_string()])).await;
         assert_eq!(s.code, ExitCode::Success, "sortie : {} {}", s.out, s.err);
         let ignore = format!("r3 : ignoré (pas de configuration à la version {v1})");
         assert!(
@@ -3477,7 +3477,7 @@ defaults_mode: explicit
         // Explicitly targeting the ignored device: usage error.
         let prior = bench.last();
         let e = bench
-            .launch_v(a(&["retour", &v1.to_string(), "--equipement", "r3"]))
+            .launch_v(a(&["rollback", &v1.to_string(), "--device", "r3"]))
             .await;
         assert_eq!(e.code, ExitCode::Usage, "sortie : {} {}", e.out, e.err);
         assert!(e.err.contains("r3"), "erreur : {}", e.err);
@@ -3489,7 +3489,7 @@ defaults_mode: explicit
     async fn j2_return_unknown_version() {
         let bench = Bench::ready().await;
         let (prior, connections) = (bench.last(), bench.connections());
-        let s = bench.launch(&["retour", "999999"]).await;
+        let s = bench.launch(&["rollback", "999999"]).await;
         assert_eq!(s.code, ExitCode::Usage, "sortie : {} {}", s.out, s.err);
         assert!(
             s.err.contains("999999"),
@@ -3508,7 +3508,7 @@ defaults_mode: explicit
     async fn j2_output_stable() {
         let (bench, v1, _) = bench_return(false).await;
         // A wait in progress so that `state` has something to report.
-        let p = apply_r1(&bench, "attente-r1", &["--confirme", "90"]).await;
+        let p = apply_r1(&bench, "attente-r1", &["--confirmed", "90"]).await;
         assert_eq!(p.code, ExitCode::Success, "{}", p.err);
         let commands: Vec<Vec<String>> = vec![
             cmd(
@@ -3516,11 +3516,11 @@ defaults_mode: explicit
                 blocks(&[("r2", "z-r2"), ("r1", "z-r1")]),
                 &[],
             ),
-            a(&["transaction", "etat"]),
-            a(&["historique", "--depuis", &iso(0)]),
-            a(&["historique", "--equipement", "r1", "--chemin", DESC_ETH0]),
-            a(&["equipement", "r1", "show-config", "--a", &iso(150)]),
-            a(&["retour", &v1.to_string(), "--plan"]),
+            a(&["transaction", "state"]),
+            a(&["history", "--since", &iso(0)]),
+            a(&["history", "--device", "r1", "--path", DESC_ETH0]),
+            a(&["device", "r1", "show-config", "--to", &iso(150)]),
+            a(&["rollback", &v1.to_string(), "--plan"]),
         ];
         for c in commands {
             let one = bench.launch_v(c.clone()).await;
@@ -3554,33 +3554,33 @@ defaults_mode: explicit
         note(&plan);
         let applied_one = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&modifications),
                 &["--message", "s"],
             ))
             .await;
         note(&applied_one);
         bench.set(100);
-        let waiting = apply_r1(&bench, "s2-r1", &["--confirme", "90"]).await;
+        let waiting = apply_r1(&bench, "s2-r1", &["--confirmed", "90"]).await;
         note(&waiting);
         let ident = id_of_output(&waiting.out);
-        let state = bench.launch(&["transaction", "etat"]).await;
+        let state = bench.launch(&["transaction", "state"]).await;
         note(&state);
-        let confirmed_entry = bench.launch(&["transaction", "confirmer", &ident]).await;
+        let confirmed_entry = bench.launch(&["transaction", "confirm", &ident]).await;
         note(&confirmed_entry);
         let attente2 = bench
             .launch_v(cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r2", "s2-r2")]),
-                &["--confirme", "60"],
+                &["--confirmed", "60"],
             ))
             .await;
         note(&attente2);
         let cancelled = bench
-            .launch(&["transaction", "annuler", &id_of_output(&attente2.out)])
+            .launch(&["transaction", "cancel", &id_of_output(&attente2.out)])
             .await;
         note(&cancelled);
-        let resumption = bench.launch(&["transaction", "reprendre"]).await;
+        let resumption = bench.launch(&["transaction", "resume"]).await;
         note(&resumption);
         for output in [
             &plan,
@@ -3601,27 +3601,27 @@ defaults_mode: explicit
         }
         let reads: Vec<Vec<String>> = vec![
             a(&[
-                "equipement",
+                "device",
                 "r1",
-                "modifier",
-                "--profil",
+                "modify",
+                "--profile",
                 PROFILE_NAME,
-                "--auteur",
+                "--author",
                 "x",
             ]),
-            a(&["equipement", "r1", "show-config", "--a", &iso(150)]),
+            a(&["device", "r1", "show-config", "--to", &iso(150)]),
             a(&[
-                "equipement",
+                "device",
                 "r1",
                 "show-config",
                 "--version",
                 &v1.to_string(),
             ]),
-            a(&["historique", "--depuis", &iso(0), "--marqueurs"]),
-            a(&["historique", "--equipement", "r1", "--chemin", DESC_ETH0]),
-            a(&["retour", &v1.to_string(), "--plan"]),
-            a(&["retour", &v1.to_string()]),
-            a(&["equipements"]),
+            a(&["history", "--since", &iso(0), "--markers"]),
+            a(&["history", "--device", "r1", "--path", DESC_ETH0]),
+            a(&["rollback", &v1.to_string(), "--plan"]),
+            a(&["rollback", &v1.to_string()]),
+            a(&["devices"]),
         ];
         for c in reads {
             let s = bench.launch_v(c.clone()).await;
@@ -3630,20 +3630,20 @@ defaults_mode: explicit
         }
         // Error paths: connection impossible (r1 points at port 1), unknown version, usage.
         let port = bench
-            .launch(&["equipement", "r1", "modifier", "--port", "1"])
+            .launch(&["device", "r1", "modify", "--port", "1"])
             .await;
         assert_eq!(port.code, ExitCode::Success, "{}", port.err);
         note(&port);
         let errors: Vec<Vec<String>> = vec![
-            a(&["equipement", "r1", "sync-from"]),
+            a(&["device", "r1", "sync-from"]),
             cmd(
-                &["transaction", "appliquer"],
+                &["transaction", "apply"],
                 blocks(&[("r1", "e-r1")]),
                 &[],
             ),
-            a(&["retour", "999999"]),
-            a(&["transaction", "confirmer", "00000000deadbeef"]),
-            a(&["transaction", "appliquer", "--equipement", "r2"]),
+            a(&["rollback", "999999"]),
+            a(&["transaction", "confirm", "00000000deadbeef"]),
+            a(&["transaction", "apply", "--device", "r2"]),
         ];
         for c in errors {
             let s = bench.launch_v(c.clone()).await;
@@ -3694,12 +3694,12 @@ defaults_mode: explicit
         let bench = Bench::ready().await;
         let modification = set(DESC_ETH0, "nouvelle-r1");
         let commands: Vec<Vec<String>> = vec![
-            a(&["equipements"]),
-            a(&["equipement", "r1", "sync-from"]),
-            a(&["equipement", "r1", "show-config"]),
-            a(&["equipement", "r1", "plan", "--set", &modification]),
-            a(&["historique"]),
-            a(&["historique", "--equipement", "r1", "--limite", "2"]),
+            a(&["devices"]),
+            a(&["device", "r1", "sync-from"]),
+            a(&["device", "r1", "show-config"]),
+            a(&["device", "r1", "plan", "--set", &modification]),
+            a(&["history"]),
+            a(&["history", "--device", "r1", "--limit", "2"]),
         ];
         for c in commands {
             let (mut out_j1, mut err_j1) = (Vec::new(), Vec::new());

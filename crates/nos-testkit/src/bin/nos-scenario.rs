@@ -1,8 +1,8 @@
 //! Replays the scenarios end to end.
 //!
 //! ```text
-//! nos-scenario [--verify] [--rapport <fichier.yaml>] [--captures <dossier>]
-//!              [--filtre banc|autonome] [--binaires <dossier>] <chemin>...
+//! nos-scenario [--verify] [--report <file.yaml>] [--captures <folder>]
+//!              [--filter bench|standalone] [--binaries <folder>] <path>...
 //! ```
 //!
 //! `<path>` is a scenario file or a folder (files `*.yaml`, non-recursive, in
@@ -25,8 +25,8 @@ use nos_testkit::scenario::{
     OptionsExecution, Problem, Scenario, ScenarioError, ScenarioReport, StepStatus, exit_code,
 };
 
-const USAGE: &str = "usage : nos-scenario [--verify] [--rapport <fichier.yaml>] \
-[--captures <dossier>] [--filtre banc|autonome] [--binaires <dossier>] <chemin>...";
+const USAGE: &str = "usage : nos-scenario [--verify] [--report <file.yaml>] \
+[--captures <folder>] [--filter bench|standalone] [--binaries <folder>] <path>...";
 
 /// Default folder for captures.
 const DEFAULT_CAPTURES: &str = "target/nos-scenario";
@@ -69,13 +69,13 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, String> {
         };
         match option.as_str() {
             "--verify" => a.verify = true,
-            "--rapport" => a.report = Some(value("--rapport")?.into()),
+            "--report" => a.report = Some(value("--report")?.into()),
             "--captures" => a.captures = Some(value("--captures")?.into()),
-            "--binaires" => a.binaries = Some(value("--binaires")?.into()),
-            "--filtre" => {
-                a.filter = Some(match value("--filtre")?.as_str() {
-                    "banc" => Filter::Bench,
-                    "autonome" => Filter::Autonomous,
+            "--binaries" => a.binaries = Some(value("--binaries")?.into()),
+            "--filter" => {
+                a.filter = Some(match value("--filter")?.as_str() {
+                    "bench" => Filter::Bench,
+                    "standalone" => Filter::Autonomous,
                     other => return Err(format!("unknown filter: {other} (bench or standalone)")),
                 });
             }

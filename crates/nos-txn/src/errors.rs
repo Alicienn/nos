@@ -524,7 +524,7 @@ pub enum TxnError {
     /// Resume **refuses to overwrite it** unless explicit option (`--overwrite`). `difference` goes
     /// from the copy to the re-read; the marker stays open. Effect: `Uncertain`.
     #[error(
-        "équipement {device} : changement manuel détecté après l'arrêt ({} changement(s) par rapport à la copie) ; rien n'a été écrasé, relancer transaction reprendre --ecraser pour revenir à la copie",
+        "équipement {device} : changement manuel détecté après l'arrêt ({} changement(s) par rapport à la copie) ; rien n'a été écrasé, relancer transaction reprendre --overwrite pour revenir à la copie",
         .difference.changes().len()
     )]
     ManualChangeDetected {
