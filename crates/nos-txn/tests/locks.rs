@@ -128,7 +128,7 @@ async fn lock_timeout_exceeded_names_device_and_holder() {
     let r = ok(h.await, "tâche");
     let Err(TxnError::LockNotObtained {
         device,
-        holder: tient,
+        holder: holds,
         ahead,
         timeout,
     }) = r
@@ -136,7 +136,7 @@ async fn lock_timeout_exceeded_names_device_and_holder() {
         panic!("VerrouNonObtenu attendu, obtenu {r:?}");
     };
     assert_eq!(device, eq("A"));
-    assert_eq!(tient, Some(t(1)));
+    assert_eq!(holds, Some(t(1)));
     assert_eq!(ahead, None);
     assert_eq!(timeout, ms(100));
     assert!(v.state().waits.is_empty(), "T2 n'est plus dans la file");
@@ -432,7 +432,7 @@ async fn lock_timeout_zero_fails_immediately() {
     let r = ok(r, "un délai de zéro n'est pas « sans délai »");
     let Err(TxnError::LockNotObtained {
         device,
-        holder: tient,
+        holder: holds,
         timeout,
         ..
     }) = r
@@ -440,7 +440,7 @@ async fn lock_timeout_zero_fails_immediately() {
         panic!("VerrouNonObtenu attendu, obtenu {r:?}");
     };
     assert_eq!(device, eq("A"));
-    assert_eq!(tient, Some(t(1)));
+    assert_eq!(holds, Some(t(1)));
     assert_eq!(timeout, Duration::ZERO);
     assert!(v.state().waits.is_empty());
     // free key: success
@@ -647,7 +647,7 @@ async fn lock_timeout_names_the_one_ahead() {
     let r = ok(h3.await, "tâche");
     let Err(TxnError::LockNotObtained {
         device,
-        holder: tient,
+        holder: holds,
         ahead,
         timeout,
     }) = r
@@ -655,7 +655,7 @@ async fn lock_timeout_names_the_one_ahead() {
         panic!("VerrouNonObtenu attendu, obtenu {r:?}");
     };
     assert_eq!(device, eq("A"));
-    assert_eq!(tient, Some(t(1)));
+    assert_eq!(holds, Some(t(1)));
     assert_eq!(ahead, Some(t(2)));
     assert_eq!(timeout, ms(100));
     assert_eq!(
@@ -678,7 +678,7 @@ async fn lock_timeout_names_first_blocking_key() {
     let r = ok(h.await, "tâche");
     let Err(TxnError::LockNotObtained {
         device,
-        holder: tient,
+        holder: holds,
         ahead,
         ..
     }) = r
@@ -690,6 +690,6 @@ async fn lock_timeout_names_first_blocking_key() {
         eq("B"),
         "A est libre : la première clé qui bloque est B"
     );
-    assert_eq!(tient, Some(t(1)));
+    assert_eq!(holds, Some(t(1)));
     assert_eq!(ahead, None);
 }

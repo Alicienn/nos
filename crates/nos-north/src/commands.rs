@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! nos-server [globals] help | --help | -h
-//! nos-server [globals] devices                  (synonyme : device list)
+//! nos-server [globals] devices                  (alias: device list)
 //! nos-server [globals] device <id> add --host <address> [--port <n>] --profile <name>
 //!                       --host-fingerprint <sha256> --var-user <VARIABLE> --var-password <VARIABLE>
 //! nos-server [globals] device <id> remove
@@ -24,11 +24,11 @@
 //! nos-server [globals] device <id> show-config [<path>]
 //! nos-server [globals] device <id> plan <modification>... [--format text|xml]
 //! nos-server [globals] device <id> apply <modification>... [--fingerprint <hex>]
-//!                       [--message <texte>] [--author <nom>]
+//!                       [--message <text>] [--author <name>]
 //! nos-server [globals] history [--device <id>] [--limit <n>] [--markers]
 //! nos-server [globals] history <number> [--device <id>]
 //!
-//! <modification> := --set <chemin>=<valeur> | --delete <chemin> | --file <edition.xml>
+//! <change> := --set <path>=<value> | --delete <path> | --file <edition.xml>
 //! ```
 //!
 //! # Common rules
@@ -49,7 +49,7 @@
 //! ```no_run
 //! use nos_north::commands::{execute, Engine};
 //!
-//! # async fn exemple<M: Engine>(engine: &M) {
+//! # async fn example<M: Engine>(engine: &M) {
 //! let args: Vec<String> = ["--data", "./nos-donnees", "devices"].map(String::from).to_vec();
 //! let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
 //! let code = execute(&args, engine, &mut stdout, &mut stderr).await;
@@ -749,7 +749,7 @@ pub fn execute_j8(
                     text_state(&r.state),
                     r.user,
                     r.age.as_secs(),
-                    if r.atomic { "atomique" } else { "non atomique" },
+                    if r.atomic { "atomic" } else { "non atomique" },
                     option_text(&d.option_error),
                     if r.wait.is_empty() {
                         "-".to_owned()
@@ -834,7 +834,7 @@ pub fn execute_j8(
                     s,
                     "élément {id} : mode {}",
                     if m == Mode::Atomic {
-                        "atomique"
+                        "atomic"
                     } else {
                         "non atomique"
                     }
@@ -873,7 +873,7 @@ pub fn execute_j8(
                     .map_or("-".to_owned(), |p| format!("{} ({})", p.id, p.address));
                 let _ = writeln!(
                     s,
-                    "nœud local : {}\nrôle : {}\nmeneur : {}\nterme : {}\nprotocole : {}\nlecture seule : {}\nmembres :\nnœud\tadresse\trôle\tjournal\tretard\tjoignable",
+                    "local node: {}\nrole: {}\nleader: {}\nterm: {}\nprotocol: {}\nread only: {}\nmembers:\nnode\taddress\trole\tlog\tlag\treachable",
                     st.node_id,
                     role,
                     leader,
@@ -997,15 +997,15 @@ fn text_state(e: &ItemState) -> &'static str {
     match e {
         ItemState::Waiting { .. } => "en-attente",
         ItemState::InProgress => "en-cours",
-        ItemState::Locked { .. } => "verrouille",
+        ItemState::Locked { .. } => "locked",
     }
 }
 fn role_text(r: nos_store::replication::Role) -> &'static str {
     match r {
-        nos_store::replication::Role::Leader => "meneur",
-        nos_store::replication::Role::Follower => "suiveur",
-        nos_store::replication::Role::Candidate => "candidat",
-        nos_store::replication::Role::Learner => "apprenant",
+        nos_store::replication::Role::Leader => "leader",
+        nos_store::replication::Role::Follower => "follower",
+        nos_store::replication::Role::Candidate => "candidate",
+        nos_store::replication::Role::Learner => "learner",
         nos_store::replication::Role::Deactivated => "désactivé",
     }
 }
@@ -1019,9 +1019,9 @@ fn log_text(e: nos_store::replication::LogState) -> &'static str {
 }
 fn option_text(e: &ErrorOption) -> &'static str {
     match e {
-        ErrorOption::Continue => "continuer",
+        ErrorOption::Continue => "continue",
         ErrorOption::Rollback => "retour arrière",
-        ErrorOption::Stop => "arrêter",
+        ErrorOption::Stop => "stop",
     }
 }
 fn summary_text(e: &UpdateSummary) -> String {
@@ -1095,7 +1095,7 @@ pub enum OutputFormat {
 /// use nos_data::path::DataPath;
 /// use nos_north::commands::Modification;
 ///
-/// # fn exemple() -> Result<(), nos_data::errors::DataError> {
+/// # fn example() -> Result<(), nos_data::errors::DataError> {
 /// let m = Modification::Define {
 ///     path: DataPath::parse("/ex-conf:conf/description")?,
 ///     value: "coeur".to_owned(),
@@ -1388,7 +1388,7 @@ impl std::fmt::Debug for Command {
 /// ```no_run
 /// use nos_north::commands::Engine;
 ///
-/// # async fn exemple<M: Engine>(engine: &M) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example<M: Engine>(engine: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for e in engine.list_devices().await? {
 ///     println!("{}", e.id);
 /// }
@@ -1526,7 +1526,7 @@ pub trait Engine {
 /// ```no_run
 /// use nos_north::commands::separate_globals;
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["--data", "d", "devices"].map(String::from).to_vec();
 /// let (globals, remains) = separate_globals(&args)?;
 /// assert_eq!(globals.data.as_deref(), Some(std::path::Path::new("d")));
@@ -2106,7 +2106,7 @@ fn parse_cmd_history(sub_args: &[String]) -> Result<Command, NorthError> {
 /// ```no_run
 /// use nos_north::commands::{parse_arguments, Command};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["device", "r1", "sync-from"].map(String::from).to_vec();
 /// assert!(matches!(parse_arguments(&args)?, Command::SyncFrom { .. }));
 /// # Ok(()) }
@@ -3169,7 +3169,7 @@ async fn exec_history_commit<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
 /// ```no_run
 /// use nos_north::commands::{execute, ExitCode, Engine};
 ///
-/// # async fn exemple<M: Engine>(engine: &M) {
+/// # async fn example<M: Engine>(engine: &M) {
 /// let args: Vec<String> = ["devices"].map(String::from).to_vec();
 /// let (mut output, mut errors) = (std::io::stdout(), std::io::stderr());
 /// let code = execute(&args, engine, &mut output, &mut errors).await;
@@ -3372,7 +3372,7 @@ pub fn is_commit_marker(message: &str) -> bool {
 /// ```no_run
 /// use nos_north::commands::line_history;
 ///
-/// # fn exemple(r: &nos_store::history_log::CommitSummary) {
+/// # fn example(r: &nos_store::history_log::CommitSummary) {
 /// // 14  2023-11-14T22:13:20Z  alice  r1  create lo1 [transaction 0000000067a1c2d3]
 /// println!("{}", line_history(r));
 /// # }
@@ -3422,7 +3422,7 @@ pub fn line_history(summary: &CommitSummary) -> String {
 /// ```no_run
 /// use nos_north::commands::line_transaction;
 ///
-/// # fn exemple(t: &nos_txn::tracked::UnfinishedTransaction) {
+/// # fn example(t: &nos_txn::tracked::UnfinishedTransaction) {
 /// // 0000000067a1c2d3  commit 12  effect uncertain  alice  2023-11-14T22:13:20Z
 /// println!("{}", line_transaction(t));
 /// # }
@@ -3471,7 +3471,7 @@ pub fn line_transaction(transaction: &UnfinishedTransaction) -> String {
 /// ```
 /// use nos_north::commands::DeviceBlock;
 ///
-/// # fn exemple(b: &DeviceBlock) {
+/// # fn example(b: &DeviceBlock) {
 /// assert!(!b.modifications.is_empty());
 /// # }
 /// ```
@@ -4439,7 +4439,7 @@ fn parse_transaction_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
 /// ```no_run
 /// use nos_north::commands::separate_globals_j2;
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["--decision-timeout", "60", "transaction", "state"].map(String::from).to_vec();
 /// let (globals, remains) = separate_globals_j2(&args)?;
 /// assert_eq!(globals.decision_timeout.map(|d| d.as_secs()), Some(60));
@@ -4518,7 +4518,7 @@ pub fn separate_globals_j2(args: &[String]) -> Result<(GlobalOptionsJ2, &[String
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_j2, CommandJ2};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["transaction", "state"].map(String::from).to_vec();
 /// assert!(matches!(parse_arguments_j2(&args)?, CommandJ2::TransactionState { id: None }));
 /// # Ok(()) }
@@ -4702,7 +4702,7 @@ pub fn help_j2() -> String {
 /// [`format_timestamp`]).
 ///
 /// ```no_run
-/// # fn exemple(c: &nos_txn::confirmed::ConfirmationInProgress) {
+/// # fn example(c: &nos_txn::confirmed::ConfirmationInProgress) {
 /// println!("{}", nos_north::commands::line_confirmation(c));
 /// # }
 /// ```
@@ -4737,7 +4737,7 @@ pub fn line_confirmation(_confirmation: &nos_txn::confirmed::ConfirmationInProgr
 /// ```no_run
 /// use nos_north::commands::{execute_j2, TransactionsEngine};
 ///
-/// # async fn exemple<M: TransactionsEngine>(engine: &M) {
+/// # async fn example<M: TransactionsEngine>(engine: &M) {
 /// let args: Vec<String> = ["transaction", "state"].map(String::from).to_vec();
 /// let (mut output, mut errors) = (std::io::stdout(), std::io::stderr());
 /// let code = execute_j2(&args, engine, &mut output, &mut errors).await;
@@ -5550,7 +5550,7 @@ struct OptionsExecutionService {
 /// ```no_run
 /// use nos_north::commands::ServicesEngine;
 ///
-/// # async fn exemple<M: ServicesEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example<M: ServicesEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for p in m.list_services().await?.points {
 ///     println!("{}", p.point);
 /// }
@@ -5655,7 +5655,7 @@ pub fn help_services() -> String {
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_services, ServiceCommand};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["service", "list"].map(String::from).to_vec();
 /// assert_eq!(parse_arguments_services(&args)?, ServiceCommand::Enumerate);
 /// # Ok(()) }
@@ -5868,7 +5868,7 @@ pub fn parse_arguments_services(args: &[String]) -> Result<ServiceCommand, North
 /// ```no_run
 /// use nos_north::commands::{execute_services, ServicesEngine};
 ///
-/// # async fn exemple<M: ServicesEngine>(engine: &M) {
+/// # async fn example<M: ServicesEngine>(engine: &M) {
 /// let args: Vec<String> = ["service", "list"].map(String::from).to_vec();
 /// let (mut output, mut errors) = (std::io::stdout(), std::io::stderr());
 /// let code = execute_services(&args, engine, &mut output, &mut errors).await;
@@ -6214,7 +6214,7 @@ pub enum UserCommand {
 /// ```no_run
 /// use nos_north::commands::UsersEngine;
 ///
-/// # async fn exemple<M: UsersEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example<M: UsersEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for name in m.list_users().await? {
 ///     println!("{name}");
 /// }
@@ -6320,7 +6320,7 @@ pub fn help_users() -> String {
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_users, UserCommand};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["user", "list"].map(String::from).to_vec();
 /// assert_eq!(parse_arguments_users(&args)?, UserCommand::Enumerate);
 /// # Ok(()) }
@@ -6831,7 +6831,7 @@ pub struct VmSummary {
 /// ```no_run
 /// use nos_north::commands::PackagesEngine;
 ///
-/// # async fn exemple<M: PackagesEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example<M: PackagesEngine>(m: &M) -> Result<(), nos_north::errors::NorthError> {
 /// for p in m.list_packages().await? {
 ///     println!("{}", p.name);
 /// }
@@ -6906,7 +6906,7 @@ pub fn help_packages() -> String {
 /// ```no_run
 /// use nos_north::commands::{parse_arguments_packages, PackageCommand};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let args: Vec<String> = ["packages", "reload", "--force"].map(String::from).to_vec();
 /// assert_eq!(
 ///     parse_arguments_packages(&args)?,
@@ -7002,7 +7002,7 @@ pub const OUTPUT_TEXT_LENGTH_MAX: usize = 200;
 /// ```no_run
 /// use nos_north::commands::{execute_packages, PackagesEngine};
 ///
-/// # async fn exemple<M: PackagesEngine>(engine: &M) {
+/// # async fn example<M: PackagesEngine>(engine: &M) {
 /// let args: Vec<String> = ["packages", "list"].map(String::from).to_vec();
 /// let (mut entry, mut output, mut errors) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
 /// let code = execute_packages(&args, engine, &mut entry, &mut output, &mut errors).await;

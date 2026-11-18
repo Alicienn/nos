@@ -490,7 +490,7 @@ impl Package {
 /// use nos_compat::loader::load_folder;
 /// # fn main() -> Result<(), nos_compat::errors::CompatError> {
 /// let packages = load_folder(Path::new("/var/ncs/packages"))?;
-/// println!("{} paquets", packages.len());
+/// println!("{} packages", packages.len());
 /// # Ok(()) }
 /// ```
 pub fn load_folder(folder: &Path) -> Result<Vec<Package>, CompatError> {
@@ -530,7 +530,7 @@ pub struct LoadingResult {
 /// # fn main() -> Result<(), nos_compat::errors::CompatError> {
 /// let r = load_folder_tolerant(Path::new("/var/ncs/packages"))?;
 /// for (name, error) in &r.discarded {
-///     eprintln!("paquet {name} écarté : {error}");
+///     eprintln!("package {name} rejected: {error}");
 /// }
 /// # Ok(()) }
 /// ```
@@ -546,9 +546,9 @@ pub fn load_folder_tolerant(folder: &Path) -> Result<LoadingResult, CompatError>
     }
     loop {
         match sort(packages.clone()) {
-            Ok(ordonnes) => {
+            Ok(ordered) => {
                 return Ok(LoadingResult {
-                    packages: ordonnes,
+                    packages: ordered,
                     discarded,
                 });
             }
@@ -595,7 +595,7 @@ pub fn load_folder_tolerant(folder: &Path) -> Result<LoadingResult, CompatError>
 ///
 /// ```no_run
 /// use nos_compat::loader::{sort, Package};
-/// # fn exemple(packages: Vec<Package>) -> Result<(), nos_compat::errors::CompatError> {
+/// # fn example(packages: Vec<Package>) -> Result<(), nos_compat::errors::CompatError> {
 /// let order: Vec<String> = sort(packages)?.iter().map(|p| p.name().to_owned()).collect();
 /// println!("{order:?}");
 /// # Ok(()) }
@@ -655,7 +655,7 @@ pub fn sort(packages: Vec<Package>) -> Result<Vec<Package>, CompatError> {
 ///
 /// ```no_run
 /// use nos_compat::loader::{resolve_template_names, Package};
-/// # fn exemple(packages: &[Package]) {
+/// # fn example(packages: &[Package]) {
 /// let names = resolve_template_names(packages);
 /// println!("{:?}", names.keys().collect::<Vec<_>>());
 /// # }
@@ -691,7 +691,7 @@ pub fn resolve_template_names(packages: &[Package]) -> BTreeMap<String, PackageT
 ///
 /// ```no_run
 /// use nos_compat::loader::{template_content, PackageTemplate};
-/// # fn exemple(t: &PackageTemplate) -> Result<(), nos_compat::errors::CompatError> {
+/// # fn example(t: &PackageTemplate) -> Result<(), nos_compat::errors::CompatError> {
 /// let xml = template_content(t)?;
 /// assert!(xml.contains("<config-template"));
 /// # Ok(()) }
@@ -1236,7 +1236,7 @@ impl Default for ConfigLoader {
 /// Status of a package (`oper-status` of NSO, `NSO-PKG-META-08`).
 ///
 /// ```
-/// assert_eq!(nos_compat::loader::PackageStatus::Active.text(), "actif");
+/// assert_eq!(nos_compat::loader::PackageStatus::Active.text(), "active");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PackageStatus {
@@ -1250,8 +1250,8 @@ impl PackageStatus {
     /// Stable text of `packages list_entries`: `active`, `error`. Function written.
     pub fn text(self) -> &'static str {
         match self {
-            PackageStatus::Active => "actif",
-            PackageStatus::Error => "erreur",
+            PackageStatus::Active => "active",
+            PackageStatus::Error => "error",
         }
     }
 }
@@ -1278,8 +1278,8 @@ impl ComponentStatus {
     /// Function written.
     pub fn text(self) -> &'static str {
         match self {
-            ComponentStatus::Active => "actif",
-            ComponentStatus::Error => "erreur",
+            ComponentStatus::Active => "active",
+            ComponentStatus::Error => "error",
             ComponentStatus::NotSupported => "non-supporte",
             ComponentStatus::NedWithoutProfile => "ned-sans-profil",
         }
@@ -1291,7 +1291,7 @@ impl ComponentStatus {
 /// ```
 /// use nos_compat::loader::{ComponentState, ComponentStatus};
 ///
-/// # fn exemple(e: &ComponentState) {
+/// # fn example(e: &ComponentState) {
 /// if e.status == ComponentStatus::Active {
 ///     println!("{} {}", e.name, e.kind.label());
 /// }
@@ -1358,7 +1358,7 @@ pub struct PackageState {
 /// A package in error has neither `meta` nor `package` if reading failed earlier.
 ///
 /// ```
-/// # fn exemple(p: &nos_compat::loader::LoadedPackage) {
+/// # fn example(p: &nos_compat::loader::LoadedPackage) {
 /// println!("{}", p.state.name);
 /// # }
 /// ```
@@ -1376,7 +1376,7 @@ pub struct LoadedPackage {
 /// by `do_load` and `reload`; a transaction that took it holds it until its end (`reload_modified_template`).
 ///
 /// ```no_run
-/// # fn exemple(e: &nos_compat::loader::PackageSet) {
+/// # fn example(e: &nos_compat::loader::PackageSet) {
 /// for p in &e.packages {
 ///     println!("{} {}", p.state.name, p.state.status.text());
 /// }
@@ -1508,12 +1508,12 @@ type SchemaFingerprints = BTreeMap<(String, String), u64>;
 /// use std::path::PathBuf;
 /// use nos_compat::loader::{Loader, ConfigLoader, ReloadOptions};
 ///
-/// # async fn exemple() -> Result<(), nos_compat::errors::CompatError> {
+/// # async fn example() -> Result<(), nos_compat::errors::CompatError> {
 /// let loader = Loader::new(ConfigLoader::default());
 /// let set = loader.do_load(&[PathBuf::from("/var/ncs/packages")]).await?;
-/// println!("{} paquets", set.packages.len());
+/// println!("{} packages", set.packages.len());
 /// let report = loader.reload(&ReloadOptions::default()).await?;
-/// println!("{} ajouté(s)", report.added_items.len());
+/// println!("{} item(s) added", report.added_items.len());
 /// # Ok(()) }
 /// ```
 pub struct Loader {
@@ -1649,7 +1649,7 @@ impl Loader {
     ///
     /// ```no_run
     /// # use std::path::PathBuf;
-    /// # async fn exemple(c: &nos_compat::loader::Loader) -> Result<(), nos_compat::errors::CompatError> {
+    /// # async fn example(c: &nos_compat::loader::Loader) -> Result<(), nos_compat::errors::CompatError> {
     /// let _ensemble = c.do_load(&[PathBuf::from("/var/ncs/packages")]).await?;
     /// # Ok(()) }
     /// ```
@@ -1694,7 +1694,7 @@ impl Loader {
     ///
     /// ```no_run
     /// # use nos_compat::loader::{Loader, ReloadOptions};
-    /// # async fn exemple(c: &Loader) -> Result<(), nos_compat::errors::CompatError> {
+    /// # async fn example(c: &Loader) -> Result<(), nos_compat::errors::CompatError> {
     /// let report = c.reload(&ReloadOptions::default()).await?;
     /// for r in &report.results {
     ///     println!("{} : {}", r.name, r.ok);
@@ -1851,7 +1851,7 @@ impl Loader {
     /// The state of each package, sorted by name (`packages list_entries`). Empty before the first `do_load`.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_compat::loader::Loader) {
+    /// # fn example(c: &nos_compat::loader::Loader) {
     /// for p in c.state() {
     ///     println!("{} {}", p.name, p.status.text());
     /// }
@@ -1875,7 +1875,7 @@ impl Loader {
     /// does not depend on the bridge: it only describes.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_compat::loader::Loader) {
+    /// # fn example(c: &nos_compat::loader::Loader) {
     /// for vm in c.definitions_vm() {
     ///     println!("{} : {:?}", vm.name, vm.packages);
     /// }
@@ -2651,18 +2651,18 @@ impl Loader {
         }
         let mut ready_items: BTreeSet<_> = indegres
             .iter()
-            .filter(|(_, degre)| **degre == 0)
+            .filter(|(_, degree)| **degree == 0)
             .map(|(name, _)| name.clone())
             .collect();
         let mut order = Vec::with_capacity(names.len());
         while let Some(name) = ready_items.pop_first() {
             order.push(name.clone());
             if let Some(paquets_dependants) = dependents.get(&name) {
-                for dependant in paquets_dependants {
-                    if let Some(degre) = indegres.get_mut(dependant) {
-                        *degre = degre.saturating_sub(1);
-                        if *degre == 0 {
-                            ready_items.insert(dependant.clone());
+                for dependent in paquets_dependants {
+                    if let Some(degree) = indegres.get_mut(dependent) {
+                        *degree = degree.saturating_sub(1);
+                        if *degree == 0 {
+                            ready_items.insert(dependent.clone());
                         }
                     }
                 }
@@ -2670,7 +2670,7 @@ impl Loader {
         }
         let remaining_entries: BTreeSet<_> = indegres
             .iter()
-            .filter(|(_, degre)| **degre > 0)
+            .filter(|(_, degree)| **degree > 0)
             .map(|(name, _)| name.clone())
             .collect();
         // Iterative Kosaraju: the Kahn sort has already removed the acyclic components.

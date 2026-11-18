@@ -381,7 +381,7 @@ fn p01_loading_juniper_profile_valid() {
     assert!(!p.read_filters.is_empty(), "aucune racine de lecture");
     assert_eq!(p.modules.source, ModelSource::GetSchema);
     assert!(!p.modules.departure.is_empty(), "aucun module de départ");
-    // Transport NETCONF sur SSH, port 830.
+    // NETCONF transport over SSH, port 830.
     match p.transport_principal() {
         ProfileTransport::Netconf(n) => assert_eq!(n.port, 830),
         other => panic!("transport NETCONF attendu, obtenu {other:?}"),

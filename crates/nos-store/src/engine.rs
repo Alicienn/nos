@@ -16,7 +16,7 @@
 //! use std::path::Path;
 //! use nos_store::engine::{Store, StoreOptions};
 //!
-//! # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+//! # fn example() -> Result<(), nos_store::errors::StorageError> {
 //! let store = Store::open(Path::new("nos-donnees/store.redb"), StoreOptions::default())?;
 //! let last = store.last_commit()?;
 //! # let _ = last;
@@ -178,7 +178,7 @@ pub struct CommitNumber(pub u64);
 
 impl CommitNumber {
     /// The first number (1).
-    pub const PREMIER: CommitNumber = CommitNumber(1);
+    pub const FIRST: CommitNumber = CommitNumber(1);
 
     /// The next number (saturated at `u64::MAX`, never reached in practice).
     pub fn next(self) -> CommitNumber {
@@ -247,10 +247,10 @@ impl Default for StoreOptions {
 /// # use std::sync::Arc;
 /// # use nos_store::engine::{DeviceId, Store};
 /// # use nos_yang::context::YangContext;
-/// # fn exemple(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
 /// let eq = DeviceId::new("pe1")?;
 /// if let Some(config) = store.read_config(&eq, &schema)? {
-///     println!("version {} ({} nœuds)", config.version, config.tree.size());
+///     println!("version {} ({} nodes)", config.version, config.tree.size());
 /// }
 /// # Ok(()) }
 /// ```
@@ -274,7 +274,7 @@ pub struct ConfigStored {
 /// # use nos_store::engine::{DeviceChange, DeviceId};
 /// # use nos_yang::context::YangContext;
 /// # use nos_data::diff::Difference;
-/// # fn exemple(difference: Difference) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(difference: Difference) -> Result<(), nos_store::errors::StorageError> {
 /// let eq = DeviceId::new("pe1")?;
 /// let _fiche = DeviceChange::Record { device: eq.clone(), record: Some(b"fiche".to_vec()) };
 /// let _config = DeviceChange::Config { device: eq, base: None, difference };
@@ -353,7 +353,7 @@ pub const ANNEX_KEY_MAX_LENGTH: usize = 4096;
 /// [`StorageError::InvalidIdentifier`] (empty key, too long, or with a control character).
 ///
 /// ```no_run
-/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// nos_store::engine::validate_annex_key("service_memoire//l3vpn:vpn[name='v1']")?;
 /// # Ok(()) }
 /// ```
@@ -400,10 +400,10 @@ fn validate_key(key: &str) -> Result<(), StorageError> {
 ///
 /// ```no_run
 /// # use nos_store::engine::{Timestamp, Store, NewCommit};
-/// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
 /// let number_value = store.validate_commit(NewCommit {
 ///     author: "alice".to_owned(),
-///     message: "commit à blanc".to_owned(),
+///     message: "dry-run commit".to_owned(),
 ///     timestamp: Timestamp(1_700_000_000_000),
 ///     changes: Vec::new(),
 /// })?;
@@ -530,7 +530,7 @@ impl Drop for WriterGuard<'_> {
 ///
 /// ```no_run
 /// use nos_store::engine::Store;
-/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let store = Store::in_memory()?;
 /// assert!(store.devices()?.is_empty());
 /// # Ok(()) }
@@ -808,7 +808,7 @@ impl Store {
     /// ```no_run
     /// use std::path::Path;
     /// use nos_store::engine::{Store, StoreOptions};
-    /// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example() -> Result<(), nos_store::errors::StorageError> {
     /// let store = Store::open(Path::new("store.redb"), StoreOptions::default())?;
     /// # let _ = store;
     /// # Ok(()) }
@@ -903,7 +903,7 @@ impl Store {
     ///
     /// ```no_run
     /// use nos_store::engine::Store;
-    /// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example() -> Result<(), nos_store::errors::StorageError> {
     /// let store = Store::in_memory()?;
     /// # let _ = store;
     /// # Ok(()) }
@@ -933,7 +933,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store) {
+    /// # fn example(store: &Store) {
     /// println!("{}", store.options().interval_snapshots);
     /// # }
     /// ```
@@ -1187,7 +1187,7 @@ impl Store {
     /// # use std::sync::Arc;
     /// # use nos_store::engine::{DeviceId, Store};
     /// # use nos_yang::context::YangContext;
-    /// # fn exemple(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
     /// let config = store.read_config(&DeviceId::new("pe1")?, &schema)?;
     /// # let _ = config;
     /// # Ok(()) }
@@ -1215,7 +1215,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store, NewCommit};
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let number_value = store.validate_commit(NewCommit {
     ///     author: "alice".to_owned(),
     ///     message: "ajoute pe1".to_owned(),
@@ -1269,7 +1269,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, Store};
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let tx = store.writing()?;
     /// let number_value = tx.validate("alice".to_owned(), "vide".to_owned(), Timestamp(1))?;
     /// # let _ = number_value;
@@ -1294,7 +1294,7 @@ impl Store {
         let guard = self.lock.acquire()?;
         let last = self.last_commit()?;
         let number_value = match last {
-            None => CommitNumber::PREMIER,
+            None => CommitNumber::FIRST,
             Some(n) => n.next(),
         };
 
@@ -1318,7 +1318,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let view = store.reading()?;
     /// let last = view.last_commit()?;
     /// # let _ = last;
@@ -1338,7 +1338,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceId, Store};
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let record = store.read_record(&DeviceId::new("pe1")?)?;
     /// # let _ = record;
     /// # Ok(()) }
@@ -1351,7 +1351,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// for (id, record) in store.records()? {
     ///     println!("{id} : {} octets", record.len());
     /// }
@@ -1365,7 +1365,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let last = store.last_commit()?;
     /// # let _ = last;
     /// # Ok(()) }
@@ -1379,7 +1379,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let bytes = store.read_annex("service_memoire/a")?;
     /// # let _ = bytes;
     /// # Ok(()) }
@@ -1392,7 +1392,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let keys = store.annex_keys("service_memoire/")?;
     /// # let _ = keys;
     /// # Ok(()) }
@@ -1408,7 +1408,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let seen = store.commit_number_annex("service_memoire/a")?;
     /// # let _ = seen;
     /// # Ok(()) }
@@ -1421,7 +1421,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let ids = store.devices()?;
     /// # let _ = ids;
     /// # Ok(()) }
@@ -2657,7 +2657,7 @@ fn validate_write_tx(store: &Store, write_tx: redb::WriteTransaction) -> Result<
 ///
 /// ```no_run
 /// # use nos_store::engine::{DeviceChange, Timestamp, DeviceId, Store};
-/// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
 /// let mut tx = store.writing()?;
 /// tx.add(DeviceChange::Record {
 ///     device: DeviceId::new("pe1")?,
@@ -2867,7 +2867,7 @@ impl TransactionWrite<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let tx = store.writing()?;
     /// println!("sera le commit {}", tx.number_value());
     /// # Ok(()) }
@@ -2882,7 +2882,7 @@ impl TransactionWrite<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceChange, DeviceId, TransactionWrite};
-    /// # fn exemple(tx: &mut TransactionWrite<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(tx: &mut TransactionWrite<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// tx.add(DeviceChange::Record { device: DeviceId::new("pe1")?, record: None })?;
     /// # Ok(()) }
     /// ```
@@ -3045,7 +3045,7 @@ impl TransactionWrite<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, TransactionWrite};
-    /// # fn exemple(tx: TransactionWrite<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(tx: TransactionWrite<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let number_value = tx.validate("alice".to_owned(), "message".to_owned(), Timestamp(1))?;
     /// # let _ = number_value;
     /// # Ok(()) }
@@ -3168,7 +3168,7 @@ impl TransactionWrite<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::TransactionWrite;
-    /// # fn exemple(tx: TransactionWrite<'_>) {
+    /// # fn example(tx: TransactionWrite<'_>) {
     /// tx.abandon();
     /// # }
     /// ```
@@ -3184,7 +3184,7 @@ impl TransactionWrite<'_> {
 /// # use std::sync::Arc;
 /// # use nos_store::engine::{DeviceId, Store};
 /// # use nos_yang::context::YangContext;
-/// # fn exemple(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
 /// let view = store.reading()?;
 /// let eq = DeviceId::new("pe1")?;
 /// let config = view.read_config(&eq, &schema)?;
@@ -3211,7 +3211,7 @@ impl Snapshot<'_> {
     /// # use std::sync::Arc;
     /// # use nos_store::engine::{DeviceId, Snapshot};
     /// # use nos_yang::context::YangContext;
-    /// # fn exemple(view: &Snapshot<'_>, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
     /// let config = view.read_config(&DeviceId::new("pe1")?, &schema)?;
     /// # let _ = config;
     /// # Ok(()) }
@@ -3249,7 +3249,7 @@ impl Snapshot<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceId, Snapshot};
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let record = view.read_record(&DeviceId::new("pe1")?)?;
     /// # let _ = record;
     /// # Ok(()) }
@@ -3277,7 +3277,7 @@ impl Snapshot<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let records = view.records()?;
     /// # let _ = records;
     /// # Ok(()) }
@@ -3320,7 +3320,7 @@ impl Snapshot<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let bytes = view.read_annex("service_memoire/a")?;
     /// # let _ = bytes;
     /// # Ok(()) }
@@ -3349,7 +3349,7 @@ impl Snapshot<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let keys = view.annex_keys("")?;
     /// # let _ = keys;
     /// # Ok(()) }
@@ -3392,7 +3392,7 @@ impl Snapshot<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let seen = view.commit_number_annex("service_memoire/a")?;
     /// # let _ = seen;
     /// # Ok(()) }
@@ -3422,7 +3422,7 @@ impl Snapshot<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::Snapshot;
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let last = view.last_commit()?;
     /// # let _ = last;
     /// # Ok(()) }
@@ -3484,7 +3484,7 @@ mod tests {
     // exigence: BRIEF-TECH-8
     #[test]
     fn test_commit_number_next() {
-        let n = CommitNumber::PREMIER;
+        let n = CommitNumber::FIRST;
         assert_eq!(n, CommitNumber(1));
         assert_eq!(n.next(), CommitNumber(2));
         assert_eq!(CommitNumber(u64::MAX).next(), CommitNumber(u64::MAX));

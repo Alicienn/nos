@@ -437,11 +437,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     if let Some(node) = &cluster_node {
         let status = node.status();
         let role = match status.role {
-            nos_store::replication::Role::Leader => "meneur",
-            nos_store::replication::Role::Follower => "suiveur",
-            nos_store::replication::Role::Candidate => "candidat",
-            nos_store::replication::Role::Learner => "apprenant",
-            nos_store::replication::Role::Deactivated => "desactive",
+            nos_store::replication::Role::Leader => "leader",
+            nos_store::replication::Role::Follower => "follower",
+            nos_store::replication::Role::Candidate => "candidate",
+            nos_store::replication::Role::Learner => "learner",
+            nos_store::replication::Role::Deactivated => "deactivated",
         };
         observability::observe_cluster_role(&status.node_id.to_string(), role);
         for member in &status.members {
@@ -543,7 +543,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         tls: {
             let mut t = ConfigTls::new_value(restconf.certificate.clone(), restconf.key.clone());
             t.client_authorities = restconf.client_authority.clone();
-            t.require_client_certificate = restconf.client_certificate == "exiger";
+            t.require_client_certificate = restconf.client_certificate == "require";
             t.name_rules = restconf.certificate_rules.clone();
             t.cache_duration = std::time::Duration::from_secs(j4.cache_duration_s);
             t
@@ -838,10 +838,10 @@ fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
     })?;
     let mut tls = ConfigTls::new_value(restconf.certificate.clone(), restconf.key.clone());
     tls.client_authorities = restconf.client_authority.clone();
-    tls.require_client_certificate = restconf.client_certificate == "exiger";
+    tls.require_client_certificate = restconf.client_certificate == "require";
     tls.name_rules = restconf.certificate_rules.clone();
     tls.cache_duration = std::time::Duration::from_secs(configuration.cache_duration_s);
-    if restconf.client_certificate != "non" && tls.client_authorities.is_none() {
+    if restconf.client_certificate != "none" && tls.client_authorities.is_none() {
         anyhow::bail!(
             "portes.restconf.autorite_clients est obligatoire si les certificats clients sont activés"
         );
@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!(launch_with(service).await.expect("service list exécuté"), 0);
         let text = std::fs::read_to_string(&metrics).expect("fichier de métriques service créé");
         assert!(text.contains("nos_transactions_total"));
-        assert!(!text.contains("nos_services_instances_actives"));
+        assert!(!text.contains("nos_services_active_instances"));
 
         let mut transaction = base.to_vec();
         transaction.extend(args(&["transaction", "plan"]));

@@ -2585,13 +2585,13 @@ async fn r01_report_without_secret() -> Res {
         assert!(!markdown.contains(form), "Markdown : {form}");
         assert!(!debug.contains(form), "Debug : {form}");
     }
-    for interdit in [
+    for forbidden in [
         "valeur-non-declaree-77",
         "autre-valeur-88",
         "NOS_VARIABLE_MOT_DE_PASSE_TEST",
     ] {
-        assert!(!json.contains(interdit), "JSON : {interdit}");
-        assert!(!markdown.contains(interdit), "Markdown : {interdit}");
+        assert!(!json.contains(forbidden), "JSON : {forbidden}");
+        assert!(!markdown.contains(forbidden), "Markdown : {forbidden}");
     }
     for c in report.checks() {
         for form in &all_of_them {
@@ -2951,9 +2951,9 @@ fn r04_json_report_edit_refused() -> Res {
         ("certification", edit_certification),
         ("version de format", edit_version),
     ];
-    for (name, retouche) in edits {
+    for (name, edit) in edits {
         let mut copy = v.clone();
-        retouche(&mut copy);
+        edit(&mut copy);
         let r = ConformanceReport::from_json(&serde_json::to_string(&copy)?);
         assert!(r.is_err(), "{name}");
     }

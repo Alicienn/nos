@@ -1469,10 +1469,10 @@ mod tests {
         let display = format!("{identity:?}");
         assert!(display.contains("alice"));
         assert!(!display.contains(&secret));
-        for interdit in ["passwd", "mot_de_passe", "secret", "token", "jeton"] {
+        for forbidden in ["passwd", "mot_de_passe", "secret", "token", "jeton"] {
             assert!(
-                !display.to_lowercase().contains(interdit),
-                "champ suspect « {interdit} » dans {display}"
+                !display.to_lowercase().contains(forbidden),
+                "champ suspect « {forbidden} » dans {display}"
             );
         }
         let other = Identity::new_value("alice", Method::Password, LOCAL, Listener::Restconf)

@@ -38,8 +38,8 @@ fn measures_j8() -> &'static Mutex<MeasuresDay8> {
 /// Updates the current role of this cluster node.
 pub fn observe_cluster_role(node: &str, role: &str) {
     let role = match role {
-        "meneur" | "suiveur" | "candidat" | "apprenant" | "desactive" => role,
-        _ => "inconnu",
+        "leader" | "follower" | "candidate" | "learner" | "deactivated" => role,
+        _ => "unknown",
     };
     let mut measures = measures_j8()
         .lock()
@@ -78,8 +78,8 @@ pub fn observe_cluster_election() {
 /// Updates the number of queue items for a stable state.
 pub fn observe_queue_items(state: &str, count: i64) {
     let state = match state {
-        "en_attente" | "en_cours" | "termine" | "echec" | "verrouille" => state,
-        _ => "autre",
+        "waiting" | "in_progress" | "done" | "failure" | "locked" => state,
+        _ => "other",
     };
     measures_j8()
         .lock()
@@ -115,7 +115,7 @@ pub fn resident_memory_bytes() -> Option<u64> {
 
 /// Creates a Raft proposal span without business data or configuration.
 pub fn span_cluster_propose(transaction_id: &str) -> tracing::Span {
-    tracing::info_span!("grappe.proposer", transaction_id = %transaction_id.chars().take(128).collect::<String>())
+    tracing::info_span!("cluster.propose", transaction_id = %transaction_id.chars().take(128).collect::<String>())
 }
 
 /// Creates a span for processing a queue item.
@@ -126,10 +126,10 @@ pub fn span_queue_element(id: u64) -> tracing::Span {
 /// Creates a fleet task span with a stable category.
 pub fn span_fleet_task(category: &str) -> tracing::Span {
     let category = match category {
-        "verifier_ecarts" | "synchroniser" | "personnalisee" => category,
-        _ => "autre",
+        "check_drifts" | "synchronize" | "custom" => category,
+        _ => "other",
     };
-    tracing::info_span!("flotte.tache", category)
+    tracing::info_span!("fleet.task", category)
 }
 
 /// Installs tracing and enables OTLP export if an endpoint is provided.
@@ -288,16 +288,16 @@ pub fn observe_delays_j7(audit_seconds: f64, git_commits: i64) {
 }
 
 /// Updates the number of active subscriptions for a protocol.
-pub fn observe_active_subscriptions(protocole: &str, count: i64) {
-    let protocole = match protocole {
-        "netconf5277" | "netconf8639" | "restconf-sse" => protocole,
-        _ => "autre",
+pub fn observe_active_subscriptions(protocol: &str, count: i64) {
+    let protocol = match protocol {
+        "netconf5277" | "netconf8639" | "restconf-sse" => protocol,
+        _ => "other",
     };
     measures_j7()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .subscriptions
-        .insert(protocole.to_owned(), count.max(0));
+        .insert(protocol.to_owned(), count.max(0));
 }
 
 /// Counts a detected drift or updates the number of waves in progress.
@@ -356,9 +356,9 @@ pub fn observe_python_callback(point: &str, duration: std::time::Duration) {
 pub fn observe_package_state(package: &str, state: &str) {
     let package = profile_label(package);
     let state = match state {
-        "actif" => "actif",
-        "erreur" => "erreur",
-        _ => "autre",
+        "active" => "active",
+        "error" => "error",
+        _ => "other",
     }
     .to_owned();
     let mut measures = measures_j6()
@@ -439,7 +439,7 @@ fn transport_label(transport: &str) -> &'static str {
         "netconf" => "netconf",
         "gnmi" => "gnmi",
         "cli" => "cli",
-        _ => "autre",
+        _ => "other",
     }
 }
 
@@ -451,7 +451,7 @@ fn profile_label(profile: &str) -> String {
     {
         profile.to_owned()
     } else {
-        "autre".to_owned()
+        "other".to_owned()
     }
 }
 
@@ -465,7 +465,7 @@ pub fn observer_transaction_j5(
 ) {
     let profile = profile_label(profile);
     let transport = transport_label(transport).to_owned();
-    let outcome = if success { "succes" } else { "erreur" }.to_owned();
+    let outcome = if success { "success" } else { "error" }.to_owned();
     let mut measures = measures_j5()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -524,7 +524,7 @@ pub fn observe_request_j4(
     duration: std::time::Duration,
 ) {
     let listener = listener_authorized(listener).to_owned();
-    let outcome = if success { "succes" } else { "erreur" }.to_owned();
+    let outcome = if success { "success" } else { "error" }.to_owned();
     let mut measures = measures_j4()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -582,7 +582,7 @@ fn listener_authorized(listener: &str) -> &'static str {
         "jsonrpc" => "jsonrpc",
         "netconf" => "netconf",
         "cli" => "cli",
-        _ => "autre",
+        _ => "other",
     }
 }
 
@@ -726,24 +726,24 @@ fn metrics_registry(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let transactions_j5 = IntCounterVec::new(
         Opts::new(
-            "nos_equipement_transactions_total",
+            "nos_device_transactions_total",
             "Transactions par équipement J5, profil et transport",
         ),
-        &["transport", "profil", "resultat"],
+        &["transport", "profile", "outcome"],
     )?;
     let errors_j5 = IntCounterVec::new(
         Opts::new(
-            "nos_equipement_erreurs_reseau_total",
+            "nos_device_network_errors_total",
             "Erreurs réseau par profil et transport J5",
         ),
-        &["transport", "profil"],
+        &["transport", "profile"],
     )?;
     let durations_j5 = HistogramVec::new(
         HistogramOpts::new(
-            "nos_equipement_reponse_duree_secondes",
+            "nos_device_response_duration_seconds",
             "Durée des transactions par profil et transport J5",
         ),
-        &["transport", "profil"],
+        &["transport", "profile"],
     )?;
     for ((transport, profile, outcome), count) in &measures_j5.transactions {
         transactions_j5
@@ -770,21 +770,21 @@ fn metrics_registry(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let python_relaunches = IntCounterVec::new(
-        Opts::new("nos_python_vm_relances_total", "Relances des VM Python"),
+        Opts::new("nos_python_vm_restarts_total", "Relances des VM Python"),
         &["vm"],
     )?;
-    python_relaunches.with_label_values(&["aucune"]);
+    python_relaunches.with_label_values(&["none"]);
     for (vm, count) in &measures_j6.relaunches {
         python_relaunches.with_label_values(&[vm]).inc_by(*count);
     }
     let callback_durations = HistogramVec::new(
         HistogramOpts::new(
-            "nos_python_rappel_duree_secondes",
+            "nos_python_callback_duration_seconds",
             "Durée des rappels Python par point de service",
         ),
         &["point"],
     )?;
-    callback_durations.with_label_values(&["aucun"]);
+    callback_durations.with_label_values(&["none"]);
     for (point, durations) in &measures_j6.callbacks {
         for duration in durations {
             callback_durations
@@ -793,11 +793,11 @@ fn metrics_registry(
         }
     }
     let packages_state = GaugeVec::new(
-        Opts::new("nos_paquets_etat", "État des paquets chargés"),
-        &["paquet", "etat"],
+        Opts::new("nos_packages_state", "État des paquets chargés"),
+        &["package", "state"],
     )?;
     packages_state
-        .with_label_values(&["aucun", "inconnu"])
+        .with_label_values(&["none", "unknown"])
         .set(0.0);
     for ((package, state), value) in &measures_j6.packages {
         packages_state
@@ -813,28 +813,31 @@ fn metrics_registry(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let requests_j4 = IntCounterVec::new(
         Opts::new(
-            "nos_requetes_total",
+            "nos_requests_total",
             "Requêtes traitées par porte et résultat",
         ),
-        &["porte", "resultat"],
+        &["gate", "outcome"],
     )?;
     let errors_j4 = IntCounterVec::new(
-        Opts::new("nos_erreurs_total", "Erreurs des portes par error-tag"),
-        &["porte", "error_tag"],
+        Opts::new("nos_errors_total", "Erreurs des portes par error-tag"),
+        &["gate", "error_tag"],
     )?;
     let sessions_j4 = GaugeVec::new(
         Opts::new(
-            "nos_sessions_ouvertes",
+            "nos_sessions_open",
             "Sessions actuellement ouvertes par porte",
         ),
-        &["porte"],
+        &["gate"],
     )?;
     let durations_j4 = HistogramVec::new(
-        HistogramOpts::new("nos_requete_duree_secondes", "Durée des requêtes par porte"),
-        &["porte"],
+        HistogramOpts::new(
+            "nos_request_duration_seconds",
+            "Durée des requêtes par porte",
+        ),
+        &["gate"],
     )?;
-    for listener in ["restconf", "jsonrpc", "netconf", "cli", "autre"] {
-        for outcome in ["succes", "erreur"] {
+    for listener in ["restconf", "jsonrpc", "netconf", "cli", "other"] {
+        for outcome in ["success", "error"] {
             requests_j4.with_label_values(&[listener, outcome]).inc_by(
                 measures_j4
                     .requests
@@ -886,27 +889,27 @@ fn metrics_registry(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let transactions = IntCounterVec::new(
         Opts::new("nos_transactions_total", "Transactions J2 exécutées"),
-        &["resultat"],
+        &["outcome"],
     )?;
-    transactions.with_label_values(&["succes"]);
-    transactions.with_label_values(&["echec"]);
+    transactions.with_label_values(&["success"]);
+    transactions.with_label_values(&["failure"]);
     let transaction_duration = Histogram::with_opts(HistogramOpts::new(
-        "nos_transaction_duree_secondes",
+        "nos_transaction_duration_seconds",
         "Durée de bout en bout des commandes de transaction J2",
     ))?;
     let waiting_lock = Histogram::with_opts(HistogramOpts::new(
-        "nos_attente_verrou_secondes",
+        "nos_lock_wait_seconds",
         "Durée réellement passée à wait un verrou",
     ))?;
     let step_duration = Histogram::with_opts(HistogramOpts::new(
-        "nos_etape_duree_secondes",
+        "nos_step_duration_seconds",
         "Durée observée des étapes de transaction J2",
     ))?;
     transactions
-        .with_label_values(&["succes"])
+        .with_label_values(&["success"])
         .inc_by(measures.transactions_success);
     transactions
-        .with_label_values(&["echec"])
+        .with_label_values(&["failure"])
         .inc_by(measures.transactions_failure);
     for duration in &measures.transaction_durations {
         transaction_duration.observe(*duration);
@@ -925,7 +928,7 @@ fn metrics_registry(
     if !instances_by_point.is_empty() {
         let active_items = GaugeVec::new(
             prometheus::Opts::new(
-                "nos_services_instances_actives",
+                "nos_services_active_instances",
                 "Nombre d'instances de service présentes dans le magasin, par point de service",
             ),
             &["point"],
@@ -939,10 +942,10 @@ fn metrics_registry(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let denial = IntCounterVec::new(
-        Opts::new("nos_nacm_refus_total", "Refus NACM par porte"),
-        &["porte"],
+        Opts::new("nos_nacm_denials_total", "Refus NACM par porte"),
+        &["gate"],
     )?;
-    for listener in ["netconf", "restconf", "jsonrpc", "cli", "autre"] {
+    for listener in ["netconf", "restconf", "jsonrpc", "cli", "other"] {
         denial.with_label_values(&[listener]).inc_by(
             measures_j7
                 .nacm_denial
@@ -952,8 +955,8 @@ fn metrics_registry(
         );
     }
     let alarms = GaugeVec::new(
-        Opts::new("nos_alarmes_actives", "Alarmes actives par gravité"),
-        &["severite"],
+        Opts::new("nos_alarms_active", "Alarmes actives par gravité"),
+        &["severity"],
     )?;
     for severity in [
         "indeterminate",
@@ -972,35 +975,38 @@ fn metrics_registry(
         );
     }
     let audit_delay = prometheus::Gauge::with_opts(Opts::new(
-        "nos_audit_retard_secondes",
+        "nos_audit_lag_seconds",
         "Retard avant écriture du journal d'audit",
     ))?;
     audit_delay.set(measures_j7.audit_delay_seconds);
     let git_delay = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_git_retard_commits",
+        "nos_git_lag_commits",
         "Nombre de commits en attente d'export Git",
     ))?;
     git_delay.set(measures_j7.git_commits_delay);
     let subscriptions = GaugeVec::new(
-        Opts::new("nos_abonnements_actifs", "Abonnements actifs par protocole"),
-        &["protocole"],
+        Opts::new(
+            "nos_subscriptions_active",
+            "Abonnements actifs par protocole",
+        ),
+        &["protocol"],
     )?;
-    for protocole in ["netconf5277", "netconf8639", "restconf-sse", "autre"] {
-        subscriptions.with_label_values(&[protocole]).set(
+    for protocol in ["netconf5277", "netconf8639", "restconf-sse", "other"] {
+        subscriptions.with_label_values(&[protocol]).set(
             measures_j7
                 .subscriptions
-                .get(protocole)
+                .get(protocol)
                 .copied()
                 .unwrap_or_default() as f64,
         );
     }
     let drifts = prometheus::IntCounter::with_opts(Opts::new(
-        "nos_ecarts_detectes_total",
+        "nos_drifts_detected_total",
         "Écarts de configuration détectés en direct",
     ))?;
     drifts.inc_by(measures_j7.drifts_detected);
     let waves = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_vagues_en_cours",
+        "nos_waves_in_progress",
         "Déploiements par vagues en cours",
     ))?;
     waves.set(measures_j7.waves_in_progress);
@@ -1015,61 +1021,58 @@ fn metrics_registry(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let role = GaugeVec::new(
-        Opts::new("nos_grappe_role", "Rôle Raft du nœud local"),
-        &["noeud", "role"],
+        Opts::new("nos_cluster_role", "Rôle Raft du nœud local"),
+        &["node", "role"],
     )?;
     if !measures.node.is_empty() && !measures.role.is_empty() {
         role.with_label_values(&[&measures.node, &measures.role])
             .set(1.0);
     }
     let delay = GaugeVec::new(
-        Opts::new(
-            "nos_grappe_retard_entrees",
-            "Retard du journal Raft par pair",
-        ),
+        Opts::new("nos_cluster_lag_entries", "Retard du journal Raft par pair"),
         &["pair"],
     )?;
     for (pair, count) in &measures.delay {
         delay.with_label_values(&[pair]).set(*count as f64);
     }
     let elections = prometheus::IntCounter::with_opts(Opts::new(
-        "nos_grappe_elections_total",
+        "nos_cluster_elections_total",
         "Élections Raft observées",
     ))?;
     elections.inc_by(measures.elections);
     let elements = prometheus::IntGaugeVec::new(
-        Opts::new("nos_file_commits_elements", "Éléments de file par état"),
-        &["etat"],
+        Opts::new("nos_commit_queue_items", "Éléments de file par état"),
+        &["state"],
     )?;
     for state in [
-        "en_attente",
-        "en_cours",
-        "termine",
-        "echec",
-        "verrouille",
-        "autre",
+        "waiting",
+        "in_progress",
+        "done",
+        "failure",
+        "locked",
+        "other",
     ] {
         elements
             .with_label_values(&[state])
             .set(measures.elements.get(state).copied().unwrap_or_default());
     }
     let memory_fleet = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_flotte_memoire_octets",
+        "nos_fleet_memory_bytes",
         "Mémoire réservée à la flotte en octets",
     ))?;
     memory_fleet.set(i64::try_from(measures.fleet_memory).unwrap_or(i64::MAX));
     let connections = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_flotte_connexions",
+        "nos_fleet_connections",
         "Connexions de flotte actuellement ouvertes",
     ))?;
     connections.set(measures.fleet_connections);
     let startup = Gauge::with_opts(Opts::new(
-        "nos_demarrage_secondes",
+        "nos_startup_seconds",
         "Durée du démarrage du serveur en secondes",
     ))?;
     startup.set(measures.startup_seconds);
     let rss = prometheus::IntGauge::with_opts(Opts::new(
-        "nos_memoire_residente_octets",
+        "nos_memory_resident_bytes",
         "Mémoire résidente du processus en octets",
     ))?;
     rss.set(i64::try_from(resident_memory_bytes().unwrap_or_default()).unwrap_or(i64::MAX));
@@ -1190,7 +1193,7 @@ mod tests {
     fn metrics_j6_exist_and_sanitize_labels() {
         observe_python_relaunch("vm\nsecret");
         observe_python_callback("point-1", std::time::Duration::from_millis(5));
-        observe_package_state("paquet-1", "actif");
+        observe_package_state("paquet-1", "active");
         let registry = metrics_registry(&std::collections::BTreeMap::new())
             .expect("registre Prometheus construit");
         let mut content = Vec::new();
@@ -1198,17 +1201,17 @@ mod tests {
             .encode(&registry.gather(), &mut content)
             .expect("métriques encodées");
         let text = String::from_utf8(content).expect("métriques UTF-8");
-        assert!(text.contains("nos_python_vm_relances_total"));
-        assert!(text.contains("nos_python_rappel_duree_secondes"));
-        assert!(text.contains("nos_paquets_etat"));
+        assert!(text.contains("nos_python_vm_restarts_total"));
+        assert!(text.contains("nos_python_callback_duration_seconds"));
+        assert!(text.contains("nos_packages_state"));
         assert!(!text.contains("vm\nsecret"));
     }
 
     #[test]
     fn metrics_j8_names_and_labels() {
-        observe_cluster_role("noeud-1", "meneur");
+        observe_cluster_role("noeud-1", "leader");
         observe_cluster_delay("pair-2", 3);
-        observe_queue_items("en_attente", 2);
+        observe_queue_items("waiting", 2);
         observe_fleet(4096, 2);
         let registry = metrics_registry(&std::collections::BTreeMap::new()).expect("registre");
         let names = registry
@@ -1217,14 +1220,14 @@ mod tests {
             .map(|family| family.name().to_owned())
             .collect::<Vec<_>>();
         for name in [
-            "nos_grappe_role",
-            "nos_grappe_retard_entrees",
-            "nos_grappe_elections_total",
-            "nos_file_commits_elements",
-            "nos_flotte_memoire_octets",
-            "nos_flotte_connexions",
-            "nos_demarrage_secondes",
-            "nos_memoire_residente_octets",
+            "nos_cluster_role",
+            "nos_cluster_lag_entries",
+            "nos_cluster_elections_total",
+            "nos_commit_queue_items",
+            "nos_fleet_memory_bytes",
+            "nos_fleet_connections",
+            "nos_startup_seconds",
+            "nos_memory_resident_bytes",
         ] {
             assert!(names.iter().any(|nom_mesure| nom_mesure == name));
         }
@@ -1349,15 +1352,15 @@ mod tests {
             .expect("encodage réussi");
         let text = String::from_utf8(bytes).expect("sortie UTF-8");
         assert!(text.contains("nos_transactions_total"));
-        assert!(text.contains("nos_transaction_duree_secondes"));
-        assert!(text.contains("nos_attente_verrou_secondes"));
-        assert!(text.contains("nos_etape_duree_secondes"));
-        assert!(!text.contains("nos_services_instances_actives"));
-        assert!(!text.contains("nos_services_evaluation_template_secondes"));
-        assert!(!text.contains("nos_services_equipements_touches_total"));
-        assert!(text.contains("nos_requetes_total"));
-        assert!(text.contains("nos_erreurs_total"));
-        assert!(text.contains("nos_sessions_ouvertes"));
+        assert!(text.contains("nos_transaction_duration_seconds"));
+        assert!(text.contains("nos_lock_wait_seconds"));
+        assert!(text.contains("nos_step_duration_seconds"));
+        assert!(!text.contains("nos_services_active_instances"));
+        assert!(!text.contains("nos_services_template_evaluation_seconds"));
+        assert!(!text.contains("nos_services_devices_touched_total"));
+        assert!(text.contains("nos_requests_total"));
+        assert!(text.contains("nos_errors_total"));
+        assert!(text.contains("nos_sessions_open"));
         assert!(!text.contains("point=\"\""));
         assert!(!text.contains("equipement="));
     }
@@ -1375,10 +1378,10 @@ mod tests {
             .expect("encodage réussi");
         let text = String::from_utf8(bytes).expect("sortie UTF-8");
         for name in [
-            "nos_transactions_total{resultat=\"succes\"}",
-            "nos_transaction_duree_secondes_count",
-            "nos_etape_duree_secondes_count",
-            "nos_attente_verrou_secondes_count",
+            "nos_transactions_total{outcome=\"success\"}",
+            "nos_transaction_duration_seconds_count",
+            "nos_step_duration_seconds_count",
+            "nos_lock_wait_seconds_count",
         ] {
             let value = text
                 .lines()
@@ -1397,7 +1400,7 @@ mod tests {
         let services = std::collections::BTreeMap::from([(String::from("pointB"), 2.0)]);
         write_service_metrics(&path, &services).expect("métriques écrites");
         let text = std::fs::read_to_string(&path).expect("métriques lisibles");
-        assert!(text.contains("nos_services_instances_actives{point=\"pointB\"} 2"));
+        assert!(text.contains("nos_services_active_instances{point=\"pointB\"} 2"));
         assert!(!text.contains("point=\"\""));
         let _ = std::fs::remove_file(path);
     }
@@ -1407,7 +1410,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("nos-metrics-wp323-{}", std::process::id()));
         write_metrics(&path).expect("fichier de métriques écrit");
         let text = std::fs::read_to_string(&path).expect("fichier lisible");
-        assert!(!text.contains("nos_services_instances_actives"));
+        assert!(!text.contains("nos_services_active_instances"));
         let _ = std::fs::remove_file(&path);
 
         let socket = std::net::TcpListener::bind("127.0.0.1:0").expect("port local disponible");
@@ -1429,7 +1432,7 @@ mod tests {
         server.abort();
         let text = String::from_utf8(outcome).expect("réponse UTF-8");
         assert!(text.contains("200 OK"));
-        assert!(!text.contains("nos_services_equipements_touches_total"));
+        assert!(!text.contains("nos_services_devices_touched_total"));
     }
 
     #[tokio::test]
@@ -1489,10 +1492,10 @@ mod tests {
             .encode(&registry.gather(), &mut output)
             .expect("métriques encodées");
         let text = String::from_utf8(output).expect("sortie UTF-8");
-        assert!(text.contains("nos_requetes_total{porte=\"autre\",resultat=\"erreur\"} 1"));
-        assert!(text.contains("nos_erreurs_total{error_tag=\"in-use\",porte=\"autre\"} 1"));
-        assert!(text.contains("nos_requete_duree_secondes_count{porte=\"autre\"} 1"));
-        assert!(text.contains("nos_sessions_ouvertes{porte=\"netconf\"} 0"));
+        assert!(text.contains("nos_requests_total{gate=\"other\",outcome=\"error\"} 1"));
+        assert!(text.contains("nos_errors_total{error_tag=\"in-use\",gate=\"other\"} 1"));
+        assert!(text.contains("nos_request_duration_seconds_count{gate=\"other\"} 1"));
+        assert!(text.contains("nos_sessions_open{gate=\"netconf\"} 0"));
         let span = span_request_j4("restconf", "alice", "127.0.0.1:1000", Some("00-abc"));
         assert_eq!(
             span.metadata().map(|meta| meta.name()),
@@ -1519,23 +1522,23 @@ mod tests {
         let text = String::from_utf8(output).expect("sortie UTF-8");
 
         assert!(text.contains(&format!(
-            "nos_equipement_transactions_total{{profil=\"{profile}\",resultat=\"erreur\",transport=\"gnmi\"}} 1"
+            "nos_device_transactions_total{{profile=\"{profile}\",outcome=\"error\",transport=\"gnmi\"}} 1"
         )));
         assert!(text.contains(&format!(
-            "nos_equipement_erreurs_reseau_total{{profil=\"{profile}\",transport=\"gnmi\"}} 1"
+            "nos_device_network_errors_total{{profile=\"{profile}\",transport=\"gnmi\"}} 1"
         )));
         assert!(text.contains(&format!(
-            "nos_equipement_reponse_duree_secondes_count{{profil=\"{profile}\",transport=\"gnmi\"}} 1"
+            "nos_device_response_duration_seconds_count{{profile=\"{profile}\",transport=\"gnmi\"}} 1"
         )));
     }
 
     #[test]
     fn labels_j5_bound_transport_and_profiles() {
         assert_eq!(transport_label("gnmi"), "gnmi");
-        assert_eq!(transport_label("autre-secret"), "autre");
+        assert_eq!(transport_label("autre-secret"), "other");
         assert_eq!(profile_label("juniper-junos"), "juniper-junos");
-        assert_eq!(profile_label("profil avec espaces"), "autre");
-        assert_eq!(profile_label(&"x".repeat(129)), "autre");
+        assert_eq!(profile_label("profil avec espaces"), "other");
+        assert_eq!(profile_label(&"x".repeat(129)), "other");
     }
 
     #[test]
@@ -1553,12 +1556,12 @@ mod tests {
             .encode(&registry.gather(), &mut output)
             .expect("métriques encodées");
         let text = String::from_utf8(output).expect("métriques UTF-8");
-        assert!(text.contains("nos_nacm_refus_total{porte=\"netconf\"} 1"));
-        assert!(text.contains("nos_alarmes_actives{severite=\"critical\"} 3"));
-        assert!(text.contains("nos_audit_retard_secondes 0.25"));
-        assert!(text.contains("nos_git_retard_commits 4"));
-        assert!(text.contains("nos_abonnements_actifs{protocole=\"restconf-sse\"} 2"));
-        assert!(text.contains("nos_ecarts_detectes_total 1"));
-        assert!(text.contains("nos_vagues_en_cours 1"));
+        assert!(text.contains("nos_nacm_denials_total{gate=\"netconf\"} 1"));
+        assert!(text.contains("nos_alarms_active{severity=\"critical\"} 3"));
+        assert!(text.contains("nos_audit_lag_seconds 0.25"));
+        assert!(text.contains("nos_git_lag_commits 4"));
+        assert!(text.contains("nos_subscriptions_active{protocol=\"restconf-sse\"} 2"));
+        assert!(text.contains("nos_drifts_detected_total 1"));
+        assert!(text.contains("nos_waves_in_progress 1"));
     }
 }

@@ -1802,18 +1802,11 @@ async fn step_jsonrpc_session_cookie() {
     bound(async {
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
         let steps = [
-            step_rpc(
-                "connexion_a",
-                "principale",
-                "login",
-                &login_params(),
-                "",
-                "",
-            ),
+            step_rpc("connexion_a", "main", "login", &login_params(), "", ""),
             step_rpc("connexion_b", "autre", "login", &login_params(), "", ""),
             step_rpc(
                 "appel_a",
-                "principale",
+                "main",
                 "get_system_setting",
                 r#"{"operation": "version"}"#,
                 r#"{"result_contains": {"cookie": "sid-1"}}"#,
@@ -1875,14 +1868,7 @@ async fn step_jsonrpc_error_type() {
         let expected = r#"{"error_type": "session.invalid_sessionid"}"#;
 
         // without connection: the session error is the one that is expected
-        let without_session = step_rpc(
-            "echec",
-            "principale",
-            "commit",
-            r#"{"th": 1}"#,
-            expected,
-            "",
-        );
+        let without_session = step_rpc("echec", "main", "commit", r#"{"th": 1}"#, expected, "");
         require_success(
             &bench.play(&without_session).await,
             "erreur du type attendu",
@@ -1890,8 +1876,8 @@ async fn step_jsonrpc_error_type() {
 
         // with connection: the response carries a result, the expectation of an error fails
         let with_session = [
-            step_rpc("connexion", "principale", "login", &login_params(), "", ""),
-            step_rpc("echec", "principale", "get", r#"{"th": 1}"#, expected, ""),
+            step_rpc("connexion", "main", "login", &login_params(), "", ""),
+            step_rpc("echec", "main", "get", r#"{"th": 1}"#, expected, ""),
         ]
         .concat();
         require_failure(
@@ -1902,8 +1888,8 @@ async fn step_jsonrpc_error_type() {
 
         // an error of another type is not the one that is expected
         let other_type = [
-            step_rpc("connexion", "principale", "login", &login_params(), "", ""),
-            step_rpc("echec", "principale", "inconnue", "{}", expected, ""),
+            step_rpc("connexion", "main", "login", &login_params(), "", ""),
+            step_rpc("echec", "main", "inconnue", "{}", expected, ""),
         ]
         .concat();
         let text = require_failure(
@@ -1924,16 +1910,8 @@ async fn step_jsonrpc_error_type() {
 async fn step_jsonrpc_result_and_cookie_set() {
     bound(async {
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
-        let login = |expected: &str| {
-            step_rpc(
-                "connexion",
-                "principale",
-                "login",
-                &login_params(),
-                expected,
-                "",
-            )
-        };
+        let login =
+            |expected: &str| step_rpc("connexion", "main", "login", &login_params(), expected, "");
 
         require_success(
             &bench
@@ -1952,10 +1930,10 @@ async fn step_jsonrpc_result_and_cookie_set() {
 
         // a call that sets no cookie does not satisfy `cookie_set`
         let without_cookie = [
-            step_rpc("connexion", "principale", "login", &login_params(), "", ""),
+            step_rpc("connexion", "main", "login", &login_params(), "", ""),
             step_rpc(
                 "appel",
-                "principale",
+                "main",
                 "get",
                 r#"{"th": 1}"#,
                 r#"{"cookie_set": true}"#,
@@ -1979,11 +1957,11 @@ async fn step_jsonrpc_result_and_cookie_set() {
 async fn step_jsonrpc_retain_variable() {
     bound(async {
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
-        let connection = step_rpc("connexion", "principale", "login", &login_params(), "", "");
+        let connection = step_rpc("connexion", "main", "login", &login_params(), "", "");
         let keep = |selector: &str| {
             step_rpc(
                 "garder",
-                "principale",
+                "main",
                 "new_trans",
                 r#"{"db": "running"}"#,
                 "",
@@ -1992,7 +1970,7 @@ async fn step_jsonrpc_retain_variable() {
         };
         let using = step_rpc(
             "utiliser",
-            "principale",
+            "main",
             "commit",
             r#"{"th": "${TH}"}"#,
             r#"{"result_contains": {"th_recu": "t-42"}}"#,
@@ -2026,7 +2004,7 @@ async fn step_jsonrpc_retain_variable() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn step_jsonrpc_id_or_version_false() {
     bound(async {
-        let steps = step_rpc("connexion", "principale", "login", &login_params(), "", "");
+        let steps = step_rpc("connexion", "main", "login", &login_params(), "", "");
         let bench = bench_jsonrpc("", DefaultValue::NoneValue).await;
         require_success(&bench.play(&steps).await, "réponse conforme");
         for (case, default_value) in [
@@ -2049,7 +2027,7 @@ async fn step_jsonrpc_cookie_secured() {
     bound(async {
         let steps = step_rpc(
             "connexion",
-            "principale",
+            "main",
             "login",
             &login_params(),
             r#"{"cookie_set": true, "cookie_secure": true}"#,
@@ -2089,7 +2067,7 @@ async fn step_cli_ssh_lines_and_prompt() {
 
         let good = step_cli(
             "configurer",
-            "principale",
+            "main",
             action,
             &expected(
                 r#"["Entering configuration mode", "Commit complete"]"#,
@@ -2130,7 +2108,7 @@ async fn step_cli_ssh_lines_and_prompt() {
         ] {
             let step = step_cli(
                 "configurer",
-                "principale",
+                "main",
                 action,
                 &expected(contains, prompt),
                 "",
@@ -2152,7 +2130,7 @@ async fn step_cli_ssh_ansi_sequences_removed() {
         .await;
         let step = step_cli(
             "afficher",
-            "principale",
+            "main",
             r#"{"lines": ["configure", "show version"], "timeout_s": 3}"#,
             r#"{"output_contains": ["version 1.2.3"], "final_prompt": "(config)#"}"#,
             "",
@@ -2173,7 +2151,7 @@ async fn step_cli_ssh_prompt_not_received() {
         let bench = SshBench::normal().await;
         let step = step_cli(
             "bloquer",
-            "principale",
+            "main",
             r#"{"lines": ["bloque"], "timeout_s": 2}"#,
             r#"{"final_prompt": "(config)#"}"#,
             "",
@@ -2202,7 +2180,7 @@ async fn step_cli_ssh_host_key_fingerprint() {
         let bench = SshBench::normal().await;
         let step = step_cli(
             "afficher",
-            "principale",
+            "main",
             r#"{"lines": ["show version"], "timeout_s": 3}"#,
             r#"{"output_contains": ["version 1.2.3"]}"#,
             "",
@@ -2256,7 +2234,7 @@ async fn step_cli_ssh_password_never_written() {
         );
         let step = step_cli(
             "privilege",
-            "principale",
+            "main",
             &lines,
             r#"{"output_contains": ["Privileged mode"]}"#,
             "    capture_as: cli/sortie.txt\n",
@@ -2291,7 +2269,7 @@ async fn step_cli_ssh_password_never_written() {
         // a failure does not show the password either
         let failure = step_cli(
             "privilege",
-            "principale",
+            "main",
             &lines,
             r#"{"output_contains": ["texte-introuvable"]}"#,
             "",
@@ -2310,14 +2288,14 @@ async fn step_cli_ssh_session_kept_between_steps() {
         let bench = SshBench::normal().await;
         let configure = step_cli(
             "configurer",
-            "principale",
+            "main",
             r#"{"lines": ["configure"], "timeout_s": 3}"#,
             "",
             "",
         );
         let validate = step_cli(
             "valider",
-            "principale",
+            "main",
             r#"{"lines": ["ex top name R2", "commit"], "timeout_s": 3}"#,
             r#"{"output_contains": ["Commit complete"], "final_prompt": "(config)#"}"#,
             "",
@@ -2343,7 +2321,7 @@ async fn step_cli_ssh_session_kept_between_steps() {
         // failure of the first step: the session is closed anyway
         let failure = step_cli(
             "configurer",
-            "principale",
+            "main",
             r#"{"lines": ["configure"], "timeout_s": 3}"#,
             r#"{"output_contains": ["texte-introuvable"]}"#,
             "",
@@ -2841,22 +2819,22 @@ proptest! {
         repetitions in 1u32..=1000,
         length in 0usize..2000,
     ) {
-        let typee = |r: &Result<Scenario, ScenarioError>| {
+        let typed = |r: &Result<Scenario, ScenarioError>| {
             matches!(r, Ok(_) | Err(ScenarioError::Yaml { .. }) | Err(ScenarioError::Invalid { .. }))
         };
         let folder = Path::new(".");
 
         // any text
         let outcome = Scenario::parse(&raw, folder);
-        prop_assert!(typee(&outcome), "erreur non typée : {outcome:?}");
+        prop_assert!(typed(&outcome), "erreur non typée : {outcome:?}");
 
         // unknown keys, mixed types, very long names
         let long = "a".repeat(length);
-        let croise = format!(
+        let crossed = format!(
             "version: 1\nname: z\ndescription: d\nrequirements: [BRIEF-TEST-4]\ntargets:\n  nos: {{type: http, host: 127.0.0.1, port: [1], user: admin, password: \"${{V}}\", fingerprint: 5}}\n  {long}: {{type: ssh, host: {value:?}, port: \"x\"}}\nsteps:\n  - name: {long}b\n    target: nos\n    restconf: {{method: [GET], path: {{a: 1}}, {key}: {value:?}}}\n    expected: {{status: \"x\", {key}: {value:?}}}\n  - name: c\n    target: nos\n    parallel: {{repetitions: -1, branches: {value:?}}}\n"
         );
-        let outcome = Scenario::parse(&croise, folder);
-        prop_assert!(typee(&outcome), "erreur non typée : {outcome:?}");
+        let outcome = Scenario::parse(&crossed, folder);
+        prop_assert!(typed(&outcome), "erreur non typée : {outcome:?}");
 
         // a well-formed scenario with the new step types is accepted
         let valid = format!(

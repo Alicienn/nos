@@ -135,7 +135,7 @@ type XmlReadResult = (
 
 fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
     let source = std::str::from_utf8(bytes)
-        .map_err(|_| protocole(ErrorLabel::MalformedMessage, "XML non UTF-8", None, vec![]))?;
+        .map_err(|_| protocol(ErrorLabel::MalformedMessage, "XML non UTF-8", None, vec![]))?;
     let mut r = Reader::from_str(source);
     r.config_mut().trim_text(false);
     let mut stack: Vec<NodeXml> = Vec::new();
@@ -159,7 +159,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                 };
                 for a in e.attributes() {
                     let a = a.map_err(|_| {
-                        protocole(
+                        protocol(
                             ErrorLabel::MalformedMessage,
                             "attribut XML invalide",
                             None,
@@ -170,7 +170,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                     let v = a
                         .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                         .map_err(|_| {
-                            protocole(
+                            protocol(
                                 ErrorLabel::MalformedMessage,
                                 "attribut XML invalide",
                                 None,
@@ -271,7 +271,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                     }
                 } else {
                     if stack.len() >= 256 {
-                        return Err(protocole(
+                        return Err(protocol(
                             ErrorLabel::TooBig,
                             "profondeur XML maximale dépassée",
                             None,
@@ -295,7 +295,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
             }
             Ok(Event::GeneralRef(reference)) => {
                 let value = if let Some(character) = reference.resolve_char_ref().map_err(|_| {
-                    protocole(
+                    protocol(
                         ErrorLabel::MalformedMessage,
                         "référence XML invalide",
                         None,
@@ -311,7 +311,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
                         "apos" => '\'',
                         "quot" => '"',
                         _ => {
-                            return Err(protocole(
+                            return Err(protocol(
                                 ErrorLabel::MalformedMessage,
                                 "entité XML non prise en charge",
                                 None,
@@ -326,7 +326,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
             }
             Ok(Event::End(_)) => {
                 let Some(n) = stack.pop() else {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::MalformedMessage,
                         "fermeture XML inattendue",
                         None,
@@ -342,7 +342,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
             Ok(Event::Eof) => break,
             Ok(Event::Decl(_) | Event::Comment(_) | Event::DocType(_)) => {}
             Err(_) => {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorLabel::MalformedMessage,
                     "document XML mal formé",
                     None,
@@ -353,7 +353,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
         }
     }
     if !stack.is_empty() {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::MalformedMessage,
             "document XML incomplet",
             None,
@@ -361,7 +361,7 @@ fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
         ));
     }
     let n = root.ok_or_else(|| {
-        protocole(
+        protocol(
             ErrorLabel::MalformedMessage,
             "document XML vide",
             None,
@@ -541,14 +541,14 @@ pub struct RpcRequest {
 /// ```no_run
 /// use nos_north::netconf_server::operations::parse_rpc;
 ///
-/// # fn exemple(bytes: &[u8]) -> Result<(), nos_north::errors::NorthError> {
+/// # fn example(bytes: &[u8]) -> Result<(), nos_north::errors::NorthError> {
 /// let r = parse_rpc(bytes)?;
 /// println!("{}", r.id_message);
 /// # Ok(()) }
 /// ```
 pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
     if bytes.len() > 16 * 1024 * 1024 {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::TooBig,
             "message rpc trop volumineux",
             None,
@@ -556,7 +556,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
         ));
     }
     let _text = std::str::from_utf8(bytes).map_err(|_| {
-        protocole(
+        protocol(
             ErrorLabel::MalformedMessage,
             "message rpc non UTF-8",
             None,
@@ -565,7 +565,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
     })?;
     let (root, attributs_rpc, children, _) = read_xml(bytes)?;
     if root != "rpc" {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::MalformedMessage,
             "la racine doit être rpc",
             None,
@@ -576,7 +576,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
         (k == "xmlns" || k.starts_with("xmlns:"))
             && v.as_ref() == "urn:ietf:params:xml:ns:netconf:base:1.0"
     }) {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::UnknownNamespace,
             "espace de noms NETCONF inconnu",
             None,
@@ -588,7 +588,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
         .find(|(k, _)| k == "message-id")
         .map(|(_, v)| v.clone())
         .ok_or_else(|| {
-            protocole(
+            protocol(
                 ErrorLabel::MissingAttribute,
                 "attribut message-id requis",
                 None,
@@ -596,7 +596,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
             )
         })?;
     let op = children.first().ok_or_else(|| {
-        protocole(
+        protocol(
             ErrorLabel::MissingElement,
             "opération NETCONF absente",
             None,
@@ -679,7 +679,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
                 timeout_seconds: arg("confirm-timeout")
                     .map(|v| {
                         v.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
-                            protocole(
+                            protocol(
                                 ErrorLabel::InvalidValue,
                                 "confirm-timeout doit être un entier positif",
                                 None,
@@ -702,7 +702,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
                 arg("session-id")
                     .and_then(|v| v.parse().ok())
                     .ok_or_else(|| {
-                        protocole(
+                        protocol(
                             ErrorLabel::InvalidValue,
                             "session-id invalide",
                             None,
@@ -716,7 +716,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
                 format: arg("format").map(str::to_owned),
             },
             _ => {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorLabel::UnknownElement,
                     "opération NETCONF inconnue",
                     None,
@@ -1092,7 +1092,7 @@ fn append_bound(output: &mut String, value: &str, limit: usize) -> Result<(), No
         .checked_add(value.len())
         .is_none_or(|size| size > limit)
     {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::TooBig,
             "configuration XML sérialisée trop volumineuse",
             None,
@@ -1111,7 +1111,7 @@ fn add_xml_fragment(
     let limit = serialization_limit(16 * 1024 * 1024);
     let next_size = size.checked_add(fragment.len()).filter(|n| *n <= limit);
     let Some(next_size) = next_size else {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::TooBig,
             "configuration XML sérialisée trop volumineuse",
             None,
@@ -1531,7 +1531,7 @@ fn normalize_config_defaults(
             .checked_add(fragment.len())
             .is_none_or(|total| total > limit)
         {
-            return Err(protocole(
+            return Err(protocol(
                 ErrorLabel::TooBig,
                 "configuration XML normalisée trop volumineuse",
                 None,
@@ -1609,7 +1609,7 @@ fn normalize_node_defaults(
         if !matches!(lexical.as_ref(), "true" | "1")
             || !matches!(operation, "create" | "merge" | "replace")
         {
-            return Err(protocole(
+            return Err(protocol(
                 ErrorLabel::InvalidValue,
                 "attribut wd:default incompatible avec la valeur ou l'opération",
                 None,
@@ -1617,7 +1617,7 @@ fn normalize_node_defaults(
             ));
         }
         let node = schema.node(&path).map_err(|_| {
-            protocole(
+            protocol(
                 ErrorLabel::InvalidValue,
                 "nœud wd:default absent du schéma",
                 None,
@@ -1625,7 +1625,7 @@ fn normalize_node_defaults(
             )
         })?;
         if !node.defaults().iter().any(|d| d == n.text.trim()) {
-            return Err(protocole(
+            return Err(protocol(
                 ErrorLabel::InvalidValue,
                 "wd:default exige la valeur par défaut du schéma",
                 None,
@@ -1654,7 +1654,7 @@ fn normalize_node_defaults(
     }
     xml_node(&clone, rendered)
 }
-fn protocole(
+fn protocol(
     tag: ErrorLabel,
     message: &str,
     app_tag: Option<String>,
@@ -1698,13 +1698,13 @@ fn parse_ds(s: Option<&str>) -> Result<Datastore, NorthError> {
     match s.map(str::trim) {
         Some("running") => Ok(Datastore::Running),
         Some("candidate") => Ok(Datastore::Candidate),
-        Some("startup") | Some("url") => Err(protocole(
+        Some("startup") | Some("url") => Err(protocol(
             ErrorLabel::InvalidValue,
             "datastore NETCONF non pris en charge",
             None,
             vec![],
         )),
-        _ => Err(protocole(
+        _ => Err(protocol(
             ErrorLabel::BadElement,
             "datastore NETCONF invalide",
             None,
@@ -1714,7 +1714,7 @@ fn parse_ds(s: Option<&str>) -> Result<Datastore, NorthError> {
 }
 fn parse_store(n: &NodeXml, name: &str) -> Result<Datastore, NorthError> {
     let wrapper = n.children.iter().find(|e| e.name == name).ok_or_else(|| {
-        protocole(
+        protocol(
             ErrorLabel::MissingElement,
             "source ou cible requise",
             None,
@@ -1733,7 +1733,7 @@ fn parse_defaults(s: Option<&str>) -> Result<Option<NetconfDefaultMode>, NorthEr
         Some("report-all") => Ok(Some(NetconfDefaultMode::ReportAll)),
         Some("trim") => Ok(Some(NetconfDefaultMode::Trim)),
         Some("report-all-tagged") => Ok(Some(NetconfDefaultMode::ReportAllTagged)),
-        Some(_) => Err(protocole(
+        Some(_) => Err(protocol(
             ErrorLabel::InvalidValue,
             "mode with-defaults invalide",
             None,
@@ -1745,7 +1745,7 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
     let Some(xml) = s else { return Ok(None) };
     let (root, attrs, children, _) = read_xml(xml.as_bytes())?;
     if root != "filter" {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::BadElement,
             "élément filter invalide",
             None,
@@ -1772,7 +1772,7 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
         }
         "xpath" => {
             if !children.is_empty() {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorLabel::InvalidValue,
                     "un filtre XPath ne peut contenir de sous-arbre",
                     None,
@@ -1784,7 +1784,7 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
                 .find(|(k, _)| k == "select")
                 .map(|(_, v)| Ok(Some(Filter::XPath(v.to_string()))))
                 .unwrap_or_else(|| {
-                    Err(protocole(
+                    Err(protocol(
                         ErrorLabel::MissingAttribute,
                         "select requis pour un filtre XPath",
                         None,
@@ -1792,7 +1792,7 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
                     ))
                 })
         }
-        _ => Err(protocole(
+        _ => Err(protocol(
             ErrorLabel::InvalidValue,
             "type de filtre invalide",
             None,
@@ -1802,7 +1802,7 @@ fn parse_filter(s: Option<&str>) -> Result<Option<Filter>, NorthError> {
 }
 fn parse_datastore(n: &NodeXml, name: &str, message_size: usize) -> Result<Store, NorthError> {
     let w = n.children.iter().find(|e| e.name == name).ok_or_else(|| {
-        protocole(
+        protocol(
             ErrorLabel::MissingElement,
             "source ou cible requise",
             None,
@@ -1818,14 +1818,14 @@ fn parse_datastore(n: &NodeXml, name: &str, message_size: usize) -> Result<Store
     } else if let Some(d) = w.children.first() {
         parse_ds(Some(&d.name)).map(Store::Datastore)
     } else if w.name == "source" && w.attrs.iter().any(|(k, _)| k == "url") {
-        Err(protocole(
+        Err(protocol(
             ErrorLabel::OperationNotSupported,
             "source url non prise en charge",
             None,
             vec![],
         ))
     } else {
-        Err(protocole(
+        Err(protocol(
             ErrorLabel::MissingElement,
             "datastore ou config requis",
             None,
@@ -1878,7 +1878,7 @@ pub fn capabilities_announced(content_id: &str) -> Vec<String> {
 /// use nos_north::netconf_server::operations::OperationsNetconf;
 /// use nos_north::tls::ListenersContext;
 ///
-/// # fn exemple(c: Arc<ListenersContext>) {
+/// # fn example(c: Arc<ListenersContext>) {
 /// let _ops = OperationsNetconf::new_items(c);
 /// # }
 /// ```
@@ -1890,7 +1890,7 @@ impl OperationsNetconf {
     /// Creates the layer. Written function.
     ///
     /// ```no_run
-    /// # fn exemple(c: std::sync::Arc<nos_north::tls::ListenersContext>) {
+    /// # fn example(c: std::sync::Arc<nos_north::tls::ListenersContext>) {
     /// let _ = nos_north::netconf_server::operations::OperationsNetconf::new_items(c);
     /// # }
     /// ```
@@ -2067,7 +2067,7 @@ impl OperationsNetconf {
                         .into_iter()
                         .fold(Prefixes::new(), |p, m| p.with(&m.path_prefix, &m.name));
                     let expression = Expression::parse(expression, &prefixes).map_err(|_| {
-                        protocole(
+                        protocol(
                             ErrorLabel::InvalidValue,
                             "expression XPath invalide",
                             None,
@@ -2080,7 +2080,7 @@ impl OperationsNetconf {
                             &nos_data::path::DataPath::root(),
                         ))
                         .map_err(|_| {
-                            protocole(
+                            protocol(
                                 ErrorLabel::InvalidValue,
                                 "le filtre XPath doit rendre un ensemble de nœuds",
                                 None,
@@ -2111,7 +2111,7 @@ impl OperationsNetconf {
                                     &nos_data::path::DataPath::root(),
                                 ))
                                 .map_err(|_| {
-                                    protocole(
+                                    protocol(
                                         ErrorLabel::InvalidValue,
                                         "le filtre XPath doit rendre un ensemble de nœuds",
                                         None,
@@ -2190,7 +2190,7 @@ impl OperationsNetconf {
                     && default_operation != "none"
                     && default_operation != "replace"
                 {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::InvalidValue,
                         "default-operation invalide",
                         None,
@@ -2199,7 +2199,7 @@ impl OperationsNetconf {
                 }
                 let test_option = option_test.as_str();
                 if option_error != "rollback-on-error" {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::OperationNotSupported,
                         "seul rollback-on-error est pris en charge",
                         None,
@@ -2210,7 +2210,7 @@ impl OperationsNetconf {
                     && test_option != "set"
                     && test_option != "test-only"
                 {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::InvalidValue,
                         "test-option invalide",
                         None,
@@ -2224,7 +2224,7 @@ impl OperationsNetconf {
                     .find(|n| n.name == "devices")
                     .map(|n| n.children.clone());
                 if device_contents.is_some() && roots.len() != 1 {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::InvalidValue,
                         "config mélange des racines serveur et devices; envoyez-les séparément",
                         None,
@@ -2252,7 +2252,7 @@ impl OperationsNetconf {
                                 .find(|e| e.name == "name")
                                 .map(|e| e.text.trim())
                                 .ok_or_else(|| {
-                                    protocole(
+                                    protocol(
                                         ErrorLabel::MissingElement,
                                         "nom d'équipement manquant",
                                         None,
@@ -2260,7 +2260,7 @@ impl OperationsNetconf {
                                     )
                                 })?;
                             let id = nos_store::engine::DeviceId::new(name).map_err(|_| {
-                                protocole(
+                                protocol(
                                     ErrorLabel::InvalidValue,
                                     "nom d'équipement invalide",
                                     None,
@@ -2308,7 +2308,7 @@ impl OperationsNetconf {
                             .find(|e| e.name == "name")
                             .map(|e| e.text.trim())
                             .ok_or_else(|| {
-                                protocole(
+                                protocol(
                                     ErrorLabel::MissingElement,
                                     "nom d'équipement manquant",
                                     None,
@@ -2320,7 +2320,7 @@ impl OperationsNetconf {
                             .iter()
                             .find(|e| e.name == "config")
                             .ok_or_else(|| {
-                                protocole(
+                                protocol(
                                     ErrorLabel::MissingElement,
                                     "configuration d'équipement manquante",
                                     None,
@@ -2328,7 +2328,7 @@ impl OperationsNetconf {
                                 )
                             })?;
                         let id = nos_store::engine::DeviceId::new(name).map_err(|_| {
-                            protocole(
+                            protocol(
                                 ErrorLabel::InvalidValue,
                                 "nom d'équipement invalide",
                                 None,
@@ -2358,7 +2358,7 @@ impl OperationsNetconf {
                                     .iter()
                                     .all(|n| existing_config_path(n, "", &schema, tree))
                             }) {
-                                return Err(protocole(
+                                return Err(protocol(
                                     ErrorLabel::DataMissing,
                                     "un ancêtre de l'édition d'équipement est absent",
                                     None,
@@ -2410,7 +2410,7 @@ impl OperationsNetconf {
                                     .all(|n| existing_config_path(n, "", &schema, tree))
                             });
                             if !present {
-                                return Err(protocole(
+                                return Err(protocol(
                                     ErrorLabel::DataMissing,
                                     "un ancêtre de l'édition est absent",
                                     None,
@@ -2470,7 +2470,7 @@ impl OperationsNetconf {
                         None => persist_id.is_none() && state.user == identity.name,
                     };
                     if !authorized {
-                        return Err(protocole(
+                        return Err(protocol(
                             ErrorLabel::InvalidValue,
                             "identifiants de confirmation incorrects",
                             None,
@@ -2488,7 +2488,7 @@ impl OperationsNetconf {
                     return Ok("<ok/>".into());
                 }
                 if !confirmed && persist_id.is_some() {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::InvalidValue,
                         "persist-id sans commit confirmé en cours",
                         None,
@@ -2533,7 +2533,7 @@ impl OperationsNetconf {
                 }
                 Ok("<ok/>".into())
             }
-            OperationNetconf::DeleteConfig => Err(protocole(
+            OperationNetconf::DeleteConfig => Err(protocol(
                 ErrorLabel::OperationNotSupported,
                 "delete-config n'est pas pris en charge",
                 None,
@@ -2541,7 +2541,7 @@ impl OperationsNetconf {
             )),
             OperationNetconf::CopyConfig { target, source } => {
                 if target == source {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::InvalidValue,
                         "source et cible identiques",
                         None,
@@ -2549,7 +2549,7 @@ impl OperationsNetconf {
                     ));
                 }
                 let (Store::Datastore(source), Store::Datastore(target)) = (source, target) else {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::OperationNotSupported,
                         "copy-config avec config en ligne non pris en charge",
                         None,
@@ -2569,7 +2569,7 @@ impl OperationsNetconf {
                     )
                     .await?
                     .ok_or_else(|| {
-                        protocole(
+                        protocol(
                             ErrorLabel::DataMissing,
                             "configuration source absente",
                             None,
@@ -2609,7 +2609,7 @@ impl OperationsNetconf {
                 format,
             } => {
                 if format.as_deref().is_some_and(|f| f != "yang") {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::InvalidValue,
                         "format de schéma invalide",
                         None,
@@ -2652,7 +2652,7 @@ impl OperationsNetconf {
             None
         };
         let Some(rpc) = parsed else {
-            return Err(protocole(
+            return Err(protocol(
                 ErrorLabel::OperationNotSupported,
                 "RPC YANG non prise en charge",
                 None,
@@ -3345,7 +3345,7 @@ mod tests {
             id: nos_txn::tracked::IdTransaction::new(),
             device: nos_store::engine::DeviceId::new("serveur")
                 .unwrap_or_else(|e| panic!("identifiant de test : {e:?}")),
-            version_base: nos_store::engine::CommitNumber::PREMIER,
+            version_base: nos_store::engine::CommitNumber::FIRST,
             target: nos_data::tree::IdDatastore::Running,
             difference: nos_data::diff::Difference::empty(Arc::clone(&schema)),
             desired: DataTree::new(Arc::clone(&schema)),
@@ -4114,7 +4114,7 @@ mod tests {
 
     #[test]
     fn translates_protocol_error_to_rpc_error() {
-        let error = protocole(
+        let error = protocol(
             ErrorLabel::InvalidValue,
             "valeur invalide",
             Some("bad-value".into()),

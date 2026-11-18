@@ -108,12 +108,12 @@ A pattern follows the shape of a path (`/module:node/list[key='v']/leaf`), with 
 `crates/nos-txn/src/rules.rs`.
 
 The `rules` section turns the rules on. The standard rules (management interface, default route, AAA, mass
-deletion above 30 %, more than 50 devices without waves) are always part of the set; `fichier` adds the rules of
+deletion above 30 %, more than 50 devices without waves) are always part of the set; `file` adds the rules of
 a file to them. A blocked plan is refused before any message is sent to a device, and the refusal names the rules.
 
 ```yaml
 rules:
-  fichier: ./testbed/config/rules-j7.yaml   # optional
+  file: ./testbed/config/rules-j7.yaml   # optional
   active: true                           # false: no rule is checked
 ```
 
@@ -122,7 +122,7 @@ The file is a UTF-8 document of 1 MiB at most:
 ```yaml
 version: 1
 rules:
-  - nom: no-vlan-1                 # a-z, 0-9 and '-'; unique, also against the standard rules
+  - name: no-vlan-1                 # a-z, 0-9 and '-'; unique, also against the standard rules
     description: VLAN 1 is reserved
     severity: block                # warn | block
     condition:                     # type: touch | forbidden_value | mass_deletion | fleet_without_waves
@@ -133,7 +133,7 @@ rules:
     derogation_right: nos:derogation # optional
 ```
 
-`touch` takes `pattern` and `operations`; `forbidden_value` takes `pattern` and `valeurs`;
+`touch` takes `pattern` and `operations`; `forbidden_value` takes `pattern` and `values`;
 `mass_deletion` takes `threshold` (percent, 1 to 100); `fleet_without_waves` takes `threshold` (devices). Any other
 key is refused.
 

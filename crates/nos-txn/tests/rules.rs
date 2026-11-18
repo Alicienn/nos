@@ -123,7 +123,7 @@ fn plan(base: &DataTree, desired: &DataTree, names: &[&str]) -> PlanTransaction 
             let p = Plan {
                 id: IdTransaction::from_value(1),
                 device: id.clone(),
-                version_base: CommitNumber::PREMIER,
+                version_base: CommitNumber::FIRST,
                 target: IdDatastore::Running,
                 difference: difference.clone(),
                 desired: desired.clone(),
@@ -165,12 +165,12 @@ fn definition_touch(name: &str, pattern: &str, severity: SeverityLevel) -> RuleD
         name: name.to_owned(),
         description: "règle synthétique de test".to_owned(),
         severity,
-        kind: "toucher".to_owned(),
+        kind: "touch".to_owned(),
         pattern: Some(pattern.to_owned()),
         operations: vec![
-            "creation".to_owned(),
-            "modification".to_owned(),
-            "suppression".to_owned(),
+            "create".to_owned(),
+            "modify".to_owned(),
+            "delete".to_owned(),
         ],
         values: Vec::new(),
         threshold: None,
@@ -346,10 +346,10 @@ fn test_rule_client_interface_authorized() {
 #[test]
 fn test_rule_threshold_massive_deletion() {
     let definition = RuleDefinition {
-        name: "suppression-massive".to_owned(),
+        name: "mass-deletion".to_owned(),
         description: "seuil de suppression".to_owned(),
         severity: SeverityLevel::Blocked,
-        kind: "suppression-massive".to_owned(),
+        kind: "mass-deletion".to_owned(),
         pattern: None,
         operations: Vec::new(),
         values: Vec::new(),
@@ -410,7 +410,7 @@ fn test_rule_threshold_fleet_without_waves() {
         assert!(
             verdicts
                 .iter()
-                .any(|v| v.rule == "flotte-sans-vagues" && v.issue == Issue::Blocked)
+                .any(|v| v.rule == "fleet-without-waves" && v.issue == Issue::Blocked)
         );
     }
 }

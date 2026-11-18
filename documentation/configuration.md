@@ -135,7 +135,7 @@ key (never the value). Reference example: `testbed/config/j7.yaml`. The function
 | `audit` | `record_values` (bool, `true`), `page_max` (1 to 1000, `1000`), `quota_bytes` (> 0, no limit) | Audit log: values kept or not, largest page, size limit of the attachments |
 | `alarms` | `history_max` (1 to 32, `32`), `deduplication_s` | Changes kept per alarm. `deduplication_s` is accepted and ignored (a warning is logged): the table deduplicates by alarm key without a time window |
 | `git` | `repository` (required), `branch` (`nos-config`), `flush_interval_ms` (10 to 60000, `1000`) | Asynchronous export of the device configurations to a local Git repository. The section enables the export |
-| `rules` | `fichier`, `active` (`true`) | Security rules checked before every application. The section enables the standard rules; `fichier` adds rules; `active: false` turns them off |
+| `rules` | `file`, `active` (`true`) | Security rules checked before every application. The section enables the standard rules; `file` adds rules; `active: false` turns them off |
 | `waves` | `strategy`, `automatic_rollback` | Accepted and ignored (a warning is logged): no server command launches a wave deployment yet |
 | `direct_drifts` | free | Accepted and not read |
 

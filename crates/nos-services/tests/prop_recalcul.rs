@@ -1015,9 +1015,9 @@ proptest! {
     #[test]
     fn prop_recalcul_partiel_egal_complet(case in case_strategy()) {
         let e = execute(&case);
-        let finales = with_targets(&e.prior.configs, &e.plan);
+        let finals = with_targets(&e.prior.configs, &e.plan);
         prop_assert!(
-            same_configs(&e.world, &finales, &e.complete.configs),
+            same_configs(&e.world, &finals, &e.complete.configs),
             "le recalcul partiel diffère du recalcul complet"
         );
     }
