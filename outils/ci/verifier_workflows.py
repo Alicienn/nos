@@ -146,8 +146,8 @@ COMMANDS: Dict[str, List[Command]] = {
         (
             "scenarios-verifier",
             "command",
-            "cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/bout-en-bout",
-            _literal("cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/bout-en-bout"),
+            "cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/end-to-end",
+            _literal("cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/end-to-end"),
             "run",
         ),
         ("mesures-petit", "command", "nos-bench --small --machine <name>", r"nos-bench --small --machine \S+", "run"),
@@ -181,8 +181,8 @@ COMMANDS: Dict[str, List[Command]] = {
         (
             "banc",
             "command",
-            "testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout",
-            _literal("testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/bout-en-bout"),
+            "testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/end-to-end",
+            _literal("testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/end-to-end"),
             "run",
         ),
     ],

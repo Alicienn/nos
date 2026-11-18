@@ -211,7 +211,7 @@ impl ModuleSet {
     /// The entries, sorted by name then revision.
     ///
     /// ```no_run
-    /// # fn exemple(set: &nos_yang::library::ModuleSet) { let _n = set.entries().len(); }
+    /// # fn example(set: &nos_yang::library::ModuleSet) { let _n = set.entries().len(); }
     /// ```
     pub fn entries(&self) -> &[ModuleEntry] {
         &self.entries
@@ -221,7 +221,7 @@ impl ModuleSet {
     /// `None` for a set coming from `from_capabilities` or `from_entries`.
     ///
     /// ```no_run
-    /// # fn exemple(set: &nos_yang::library::ModuleSet) { let _id = set.identifier_content(); }
+    /// # fn example(set: &nos_yang::library::ModuleSet) { let _id = set.identifier_content(); }
     /// ```
     pub fn identifier_content(&self) -> Option<&str> {
         self.identifier_content.as_deref()
@@ -231,7 +231,7 @@ impl ModuleSet {
     /// `YangContext::library`.
     ///
     /// ```no_run
-    /// # fn exemple(set: &nos_yang::library::ModuleSet) { let _f = set.format_source(); }
+    /// # fn example(set: &nos_yang::library::ModuleSet) { let _f = set.format_source(); }
     /// ```
     pub fn format_source(&self) -> Option<LibraryFormat> {
         self.format_source
@@ -455,7 +455,7 @@ impl ModuleSet {
     /// handles that.
     ///
     /// ```no_run
-    /// # fn exemple(set: &mut nos_yang::library::ModuleSet) {
+    /// # fn example(set: &mut nos_yang::library::ModuleSet) {
     /// set.retain(|e| !e.name.ends_with("-dev"));
     /// # }
     /// ```
@@ -468,7 +468,7 @@ impl ModuleSet {
     /// set **under the conditions** of `ContextBuilder::from_set` (“closed” set).
     ///
     /// ```no_run
-    /// # fn exemple(set: &nos_yang::library::ModuleSet) { println!("{}", set.fingerprint()); }
+    /// # fn example(set: &nos_yang::library::ModuleSet) { println!("{}", set.fingerprint()); }
     /// ```
     pub fn fingerprint(&self) -> SchemaFingerprint {
         let lines: Vec<ModuleFingerprint<'_>> = self
@@ -597,7 +597,7 @@ pub trait SourceModules: Send + Sync {
     /// most recent one the source knows) and its format.
     ///
     /// ```no_run
-    /// # fn exemple(source: &dyn nos_yang::library::SourceModules) -> Result<(), nos_yang::errors::YangError> {
+    /// # fn example(source: &dyn nos_yang::library::SourceModules) -> Result<(), nos_yang::errors::YangError> {
     /// let _t = source.module_text("ex-biblio", Some("2024-04-01"))?;
     /// # Ok(()) }
     /// ```
@@ -748,7 +748,7 @@ impl YangContext {
     /// submodules, `locations` empty, `identifier_content() == Some(fingerprint en hexadécimal)` and `format_source() == Some(Rfc8525)`.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let set = ctx.library();
     /// assert_eq!(set.fingerprint(), ctx.fingerprint());
     /// # }
@@ -787,9 +787,9 @@ impl YangContext {
     /// <yang-library xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library">
     ///   <module-set><name>nos</name>
     ///     <module><name/><revision/><namespace/><submodule><name/><revision/></submodule>*
-    ///             <feature/>* <deviation/>*</module>*      (modules implémentés)
+    ///             <feature/>* <deviation/>*</module>*      (implemented modules)
     ///     <import-only-module><name/><revision/><namespace/><submodule/>*</import-only-module>*
-    ///                                                  (revision toujours présente, vide si absente)
+    ///                                                  (revision always present, empty if absent)
     ///   </module-set>
     ///   <schema><name>nos</name><module-set>nos</module-set></schema>
     ///   <datastore><name xmlns:ds="urn:ietf:params:xml:ns:yang:ietf-datastores">ds:running</name>
@@ -807,7 +807,7 @@ impl YangContext {
     /// it gives back a set equal to [`YangContext::library`].
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let xml = ctx.xml_library();
     /// assert!(xml.starts_with("<yang-library"));
     /// # }

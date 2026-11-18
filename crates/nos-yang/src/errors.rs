@@ -192,7 +192,7 @@ pub enum YangError {
     InvalidExtension {
         /// Module (or submodule) in whose text the extension is written.
         module: String,
-        /// The extension as written in the text: `préfixed:name`.
+        /// The extension as written in the text: `prefix:name`.
         extension: String,
         /// Why the instance is rejected.
         reason: ExtensionReason,

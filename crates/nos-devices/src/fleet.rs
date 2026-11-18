@@ -1408,8 +1408,8 @@ impl<'m, C: Connector> Fleet<'m, C> {
                 loop {
                     tokio::select! {
                         biased;
-                        terminee = active_items.join_next(), if !active_items.is_empty() => {
-                            if let Some(Ok((report, state, read_size))) = terminee {
+                        terminated = active_items.join_next(), if !active_items.is_empty() => {
+                            if let Some(Ok((report, state, read_size))) = terminated {
                                 process_device_end(
                                     &report,
                                     state,
@@ -1418,7 +1418,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
                                 );
                             }
                         }
-                        acquiert = acquire_permitted(
+                        acquires = acquire_permitted(
                             &scheduler,
                             &budgets,
                             &mut batch_guard,
@@ -1427,7 +1427,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
                             entry.estimated_bytes,
                             &cancellation,
                         ) => {
-                            match acquiert {
+                            match acquires {
                                 AcquirePermission::Permitted(permitted, setting) => {
                                     let task = task.clone();
                                     let dependency_list = ExecutionDependencies {

@@ -1,0 +1,18 @@
+version: 1
+name: j8_petit_volume_sans_recul
+description: "Replays the light profile without comparison reference and produces a local capture of the results."
+requirements: [BRIEF-PERF-10, BRIEF-PERF-11]
+# exigence: BRIEF-PERF-10
+# exigence: BRIEF-PERF-11
+bench: false
+variables: {}
+targets: {}
+steps:
+  - name: mesurer_petit_volume
+    program:
+      name: nos-bench
+      arguments: [--small, --scenarios, bench/scenarios/j8/petit.yaml, --output, "${NOS_J8_CAPTURE_SMALL}", --machine, verif]
+    timeout_s: 300
+    expected:
+      exit_code: 0
+      max_duration_ms: 300000

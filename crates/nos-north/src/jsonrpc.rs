@@ -834,7 +834,7 @@ impl JsonRpcState {
 /// ```no_run
 /// use nos_north::jsonrpc::{process, JsonRpcState, HttpRequest};
 ///
-/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &HttpRequest) {
+/// # async fn example(c: &nos_north::tls::ListenersContext, r: &HttpRequest) {
 /// let state = JsonRpcState::new();
 /// let response = process(c, &state, r).await;
 /// println!("{}", response.status);
@@ -1014,13 +1014,13 @@ fn apply_advanced(state: &JsonRpcState, advanced: &[AdvanceQuery]) {
         .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for avance in advanced {
+    for advance in advanced {
         if let Some(query) = sessions
-            .get_mut(&avance.cookie)
-            .and_then(|session| session.queries.get_mut(&avance.qh))
-            && query.position == avance.start
+            .get_mut(&advance.cookie)
+            .and_then(|session| session.queries.get_mut(&advance.qh))
+            && query.position == advance.start
         {
-            query.position = avance.end;
+            query.position = advance.end;
         }
     }
 }
@@ -2503,8 +2503,8 @@ async fn execute(
             let pos = advanced
                 .iter()
                 .rev()
-                .find(|avance| avance.cookie == cookie && avance.qh == qh)
-                .map_or(pos, |avance| avance.end);
+                .find(|advance| advance.cookie == cookie && advance.qh == qh)
+                .map_or(pos, |advance| advance.end);
             let mut budget = budget_result(c, &r.id, &json!({"results":[],"truncated":false}));
             let mut end = pos;
             let chunk_end = pos.saturating_add(chunk).min(rows.len());
@@ -2548,7 +2548,7 @@ async fn execute(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match ss.get_mut(&cookie).and_then(|s| s.queries.get_mut(&qh)) {
                 Some(q) => {
-                    advanced.retain(|avance| !(avance.cookie == cookie && avance.qh == qh));
+                    advanced.retain(|advance| !(advance.cookie == cookie && advance.qh == qh));
                     q.position = 0;
                     Ok(json!({}))
                 }
@@ -2570,7 +2570,7 @@ async fn execute(
                 .and_then(|s| s.queries.remove(&qh))
                 .is_some()
             {
-                advanced.retain(|avance| !(avance.cookie == cookie && avance.qh == qh));
+                advanced.retain(|advance| !(advance.cookie == cookie && advance.qh == qh));
                 Ok(json!({}))
             } else {
                 Err(invalid_params("requête inconnue"))

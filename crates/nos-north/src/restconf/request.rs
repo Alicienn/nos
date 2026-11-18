@@ -8,7 +8,7 @@
 //! ```no_run
 //! use nos_north::restconf::request::{parse, TargetKind, HttpMethod};
 //!
-//! # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+//! # fn example() -> Result<(), nos_north::errors::NorthError> {
 //! let p = parse("depth=2&content=config", HttpMethod::Get, TargetKind::Data)?;
 //! assert!(p.depth.is_some());
 //! # Ok(()) }
@@ -184,7 +184,7 @@ pub struct RequestParameters {
 /// ```no_run
 /// use nos_north::restconf::request::{parse, TargetKind, HttpMethod};
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let p = parse("fields=name;mtu", HttpMethod::Get, TargetKind::Data)?;
 /// assert!(p.fields.is_some());
 /// # Ok(()) }

@@ -383,13 +383,13 @@ proptest! {
             "modification",
         );
         // create directly with P2
-        let directe = ok(
+        let direct = ok(
             m.compute(&donnees_p2, &departure, &empty, &[create("v")]),
             "création avec P2",
         );
         prop_assert_eq!(
             with_targets(&apres_p1, &modification),
-            with_targets(&departure, &directe)
+            with_targets(&departure, &direct)
         );
     }
 

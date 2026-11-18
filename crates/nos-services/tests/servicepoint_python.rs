@@ -1571,14 +1571,14 @@ async fn r15_recalculation_partial_three_instances_of_five_hundred() {
     );
     let engine = Arc::new(engine);
     let plan = {
-        let (m2, mo, e2, d2) = (
+        let (m2, model, e2, d2) = (
             Arc::clone(&m),
             Arc::clone(&engine),
             e1.clone(),
             after.clone(),
         );
         match tokio::spawn(async move {
-            mo.recalculate(
+            model.recalculate(
                 &m2.cycle,
                 &CycleEntry {
                     data: &d2,

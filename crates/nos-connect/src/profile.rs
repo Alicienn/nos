@@ -21,33 +21,33 @@
 //! (non-empty).
 //!
 //! ```yaml
-//! # Profil d'un équipement inventé (aucune marque réelle).
-//! nom: exemple-routeur            # identifiant unique ; sert de nom de dossier et d'`Device.profile`
+//! # Profile of an invented device (no real brand).
+//! nom: exemple-routeur            # unique identifier; used as the folder name and as `Device.profile`
 //! marque: exemple
-//! modele: routeur-x1000             # modèle ou simulateur (ex. `sr-os` pour SR OS)
+//! modele: routeur-x1000             # model or simulator (e.g. `sr-os` for SR OS)
 //! famille: routeur-x
-//! versions_logiciel: ["1.2", "1.3"]       # versions testées (informatif), défaut []
+//! versions_logiciel: ["1.2", "1.3"]       # tested versions (informative), default []
 //! niveau_support: communautaire           # certifie | simulateur | communautaire
-//! reconnaissance:                         # tous les motifs doivent correspondre à une capacité du <hello>
-//!   - "urn:example:conf*"                 # `*` = toute suite de caractères
+//! reconnaissance:                         # every pattern must match a capability of the <hello>
+//!   - "urn:example:conf*"                 # `*` = any sequence of characters
 //!   - "urn:ietf:params:netconf:capability:candidate:1.0"
 //! modules:
-//!   source: get-schema                    # seule valeur permise en J1 (défaut : get-schema)
-//!   depart: ["example-conf"]              # modules implémentés de départ (motifs)
-//!   inclure: ["example-*"]                # autres modules implémentés à garder (motifs), défaut []
-//!   exclure: ["example-debug"]            # modules à retirer (motifs), prioritaire, défaut []
-//! fonctionnalites:                        # remplace la liste annoncée pour ces modules, défaut {}
+//!   source: get-schema                    # only value allowed in J1 (default: get-schema)
+//!   depart: ["example-conf"]              # initially implemented modules (patterns)
+//!   inclure: ["example-*"]                # other implemented modules to keep (patterns), default []
+//!   exclure: ["example-debug"]            # modules to remove (patterns), takes precedence, default []
+//! fonctionnalites:                        # replaces the advertised list for these modules, default {}
 //!   example-conf: ["ipv6", "vlan"]
 //! datastore_cible: candidate              # running | candidate
-//! verrouiller: true                       # verrou sur la cible avant édition (défaut true)
-//! valider_avant_commit: true              # validate si l'équipement l'annonce (défaut true)
-//! suppression: delete                     # delete | remove (défaut delete)
-//! operation_par_defaut: merge             # merge | replace | none (défaut merge) : `default-operation`
+//! verrouiller: true                       # lock on the target before editing (default true)
+//! valider_avant_commit: true              # validate if the device advertises it (default true)
+//! suppression: delete                     # delete | remove (default delete)
+//! operation_par_defaut: merge             # merge | replace | none (default merge): `default-operation`
 //! mode_defauts: ~                         # report-all | trim | explicit | report-all-tagged ;
-//!                                         # absent = celui annoncé par l'équipement
-//! filtres_lecture:                        # racines de configuration lues (filtres de sous-arbre XML)
+//!                                         # absent = the one advertised by the device
+//! filtres_lecture:                        # configuration roots read (XML subtree filters)
 //!   - '<conf xmlns="urn:example:conf"/>'
-//! delais:                                 # secondes, défaut 10 et 60
+//! delais:                                 # seconds, default 10 and 60
 //!   connexion_s: 10
 //!   reponse_s: 60
 //! ```
@@ -63,7 +63,7 @@
 //! # let capabilities = Capabilities::default();
 //! if profile.recognizes(&capabilities) {
 //!     let settings = profile.effective_settings(&capabilities)?;
-//!     println!("cible : {:?}", settings.target);
+//!     println!("target : {:?}", settings.target);
 //! }
 //! # Ok(()) }
 //! ```
@@ -80,23 +80,23 @@
 //! `get-schema`, `repository-git` and `capabilities-gnmi`.
 //!
 //! ```yaml
-//! transport:                       # un transport ; ou `transports:` = liste par priorité
+//! transport:                       # one transport; or `transports:` = list in priority order
 //!   type: gnmi                     # netconf | gnmi | cli
 //!   port: 6030
-//!   encodage: json_ietf            # seule valeur acceptée en J5
-//!   origine: openconfig            # openconfig (défaut) | rfc7951 | native | <texte>
-//!   chemins_lecture: ["/interfaces", "/network-instances"]   # obligatoire pour gnmi
+//!   encodage: json_ietf            # only value accepted in J5
+//!   origine: openconfig            # openconfig (default) | rfc7951 | native | <text>
+//!   chemins_lecture: ["/interfaces", "/network-instances"]   # required for gnmi
 //!   modeles_requis: ["openconfig-interfaces"]
 //!   reconnaissance: ["openconfig-interfaces"]
 //! modules:
-//!   source: capacites-gnmi         # ou depot-git (avec `git_repository`) ou get-schema
+//!   source: capacites-gnmi         # or depot-git (with `git_repository`) or get-schema
 //!   depart: ["openconfig-interfaces"]
 //!   depot_git: { url: "https://exemple.test/modeles.git", revision: "<40 chiffres hexa>", chemins_recherche: ["yang", "yang/extra"] }
 //! strategie_ecriture:
 //!   type: set-gnmi                 # candidate-commit | running-direct | set-gnmi
-//!   commit_confirme: { delai_s: 60, persist: false }   # candidate-commit seulement
+//!   commit_confirme: { delai_s: 60, persist: false }   # candidate-commit only
 //! particularites:
-//!   motifs_sensibles: ["/system/aaa/*"]        # valeurs masquées dans les plans et les journaux
+//!   motifs_sensibles: ["/system/aaa/*"]        # values masked in plans and logs
 //!   espaces_de_noms: { "mon-module": "urn:exemple:mon-module" }
 //!   ordre_listes: [{ chemin: "/interfaces/interface", ordre: systeme }]   # utilisateur | systeme
 //!   operations_non_supportees: [creation]      # remplacement | creation | retrait | insertion
@@ -219,7 +219,7 @@ pub struct SelectionModules {
 ///
 /// ```
 /// use nos_connect::profile::DeviceProfile;
-/// # fn exemple(yaml: &str) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # fn example(yaml: &str) -> Result<(), nos_connect::errors::ConnectionError> {
 /// let p = DeviceProfile::from_yaml(yaml)?;
 /// assert!(!p.name.is_empty());
 /// # Ok(()) }
@@ -273,7 +273,7 @@ pub struct DeviceProfile {
 ///
 /// ```
 /// use nos_connect::profile::EffectiveSettings;
-/// # fn exemple(r: &EffectiveSettings) -> bool { r.acquire_lock }
+/// # fn example(r: &EffectiveSettings) -> bool { r.acquire_lock }
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveSettings {
@@ -623,7 +623,7 @@ pub enum ActionDeviation {
 ///     function: CurrentFunction::Vlan,
 ///     path: "/vlans/vlan/config/name".to_owned(),
 ///     action: ActionDeviation::Ignore,
-///     explanation: "nom de VLAN non accepté".to_owned(),
+///     explanation: "VLAN name not accepted".to_owned(),
 /// };
 /// assert_eq!(d.function, CurrentFunction::Vlan);
 /// ```
@@ -724,7 +724,7 @@ impl Default for ProfileExtensions {
 /// does not change (M4 and M5 use it as is).
 ///
 /// ```no_run
-/// # fn exemple(r: &nos_connect::profile::GnmiSettings) -> usize { r.read_paths.len() }
+/// # fn example(r: &nos_connect::profile::GnmiSettings) -> usize { r.read_paths.len() }
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct GnmiSettings {
@@ -750,7 +750,7 @@ impl DeviceProfile {
     /// Transports by priority (never empty).
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> usize { p.transports_by_priority().len() }
+    /// # fn example(p: &nos_connect::profile::DeviceProfile) -> usize { p.transports_by_priority().len() }
     /// ```
     pub fn transports_by_priority(&self) -> &[ProfileTransport] {
         &self.extensions.transports
@@ -765,7 +765,7 @@ impl DeviceProfile {
     /// re-read, we do not write through the other transport).
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> &'static str { p.transport_principal().name() }
+    /// # fn example(p: &nos_connect::profile::DeviceProfile) -> &'static str { p.transport_principal().name() }
     /// ```
     pub fn transport_principal(&self) -> &ProfileTransport {
         self.extensions.transports.first().unwrap_or_else(|| {
@@ -779,7 +779,7 @@ impl DeviceProfile {
     /// gNMI parameters of the profile, if it declares this transport.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> bool { p.parameters_gnmi().is_some() }
+    /// # fn example(p: &nos_connect::profile::DeviceProfile) -> bool { p.parameters_gnmi().is_some() }
     /// ```
     pub fn parameters_gnmi(&self) -> Option<&GnmiProfileParameters> {
         self.extensions.transports.iter().find_map(|t| match t {
@@ -797,7 +797,7 @@ impl DeviceProfile {
     /// (`SetGnmi` without gNMI transport, `CandidateCommit` or `RunningDirect` with gNMI).
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(p: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let _s = p.effective_write_strategy()?;
     /// # Ok(()) }
     /// ```
@@ -843,7 +843,7 @@ impl DeviceProfile {
     /// [`ConnectionError::InvalidProfile`] (`field` filled in).
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(p: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
     /// p.validate_structure()?;
     /// # Ok(()) }
     /// ```
@@ -1101,7 +1101,7 @@ impl DeviceProfile {
     /// matches an announced model. A NETCONF-only profile returns `false`.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::profile::DeviceProfile, c: &nos_connect::gnmi::GnmiCapabilities) -> bool { p.recognizes_gnmi(c) }
+    /// # fn example(p: &nos_connect::profile::DeviceProfile, c: &nos_connect::gnmi::GnmiCapabilities) -> bool { p.recognizes_gnmi(c) }
     /// ```
     pub fn recognizes_gnmi(&self, capabilities: &GnmiCapabilities) -> bool {
         self.parameters_gnmi().is_some_and(|p| {
@@ -1118,7 +1118,7 @@ impl DeviceProfile {
     /// (required module), [`ConnectionError::InvalidGnmiPath`] (read path).
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::profile::DeviceProfile, c: &nos_connect::gnmi::GnmiCapabilities) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(p: &nos_connect::profile::DeviceProfile, c: &nos_connect::gnmi::GnmiCapabilities) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let r = p.gnmi_settings(c)?;
     /// println!("{}", r.read_paths.len());
     /// # Ok(()) }
@@ -1174,7 +1174,7 @@ impl ProfileRegistry {
     /// [`ConnectionError::NoProfileRecognized`]; [`ConnectionError::AmbiguousProfiles`] if several.
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_connect::profile::ProfileRegistry, c: &nos_connect::gnmi::GnmiCapabilities) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(r: &nos_connect::profile::ProfileRegistry, c: &nos_connect::gnmi::GnmiCapabilities) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let p = r.recognize_gnmi(c)?;
     /// println!("{}", p.name);
     /// # Ok(()) }
@@ -1766,7 +1766,7 @@ impl DeviceProfile {
     ///
     /// ```no_run
     /// # use nos_connect::{netconf_client::Capabilities, profile::DeviceProfile};
-    /// # fn exemple(p: &DeviceProfile, c: &Capabilities) -> bool { p.recognizes(c) }
+    /// # fn example(p: &DeviceProfile, c: &Capabilities) -> bool { p.recognizes(c) }
     /// ```
     pub fn recognizes(&self, capabilities: &Capabilities) -> bool {
         if self.has_adapter() {
@@ -1802,7 +1802,7 @@ impl DeviceProfile {
     ///
     /// ```no_run
     /// # use nos_connect::{netconf_client::Capabilities, profile::DeviceProfile};
-    /// # fn exemple(p: &DeviceProfile, c: &Capabilities) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(p: &DeviceProfile, c: &Capabilities) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let r = p.effective_settings(c)?;
     /// assert!(!r.read_filters.is_empty());
     /// # Ok(()) }
@@ -1861,7 +1861,7 @@ impl DeviceProfile {
     /// ```no_run
     /// # use nos_connect::profile::DeviceProfile;
     /// # use nos_yang::library::ModuleSet;
-    /// # fn exemple(p: &DeviceProfile, set: &mut ModuleSet) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(p: &DeviceProfile, set: &mut ModuleSet) -> Result<(), nos_connect::errors::ConnectionError> {
     /// p.apply_selection(set)
     /// # }
     /// ```
@@ -2867,7 +2867,7 @@ impl ProfileRegistry {
     ///
     /// ```no_run
     /// # use nos_connect::profile::*;
-    /// # fn exemple(r: &mut ProfileRegistry, p: DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(r: &mut ProfileRegistry, p: DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
     /// r.add(p)
     /// # }
     /// ```
@@ -2892,7 +2892,7 @@ impl ProfileRegistry {
     /// ```no_run
     /// # use std::path::Path;
     /// # use nos_connect::profile::*;
-    /// # fn exemple() -> Result<ProfileRegistry, nos_connect::errors::ConnectionError> {
+    /// # fn example() -> Result<ProfileRegistry, nos_connect::errors::ConnectionError> {
     /// ProfileRegistry::from_directory(Path::new("profils"))
     /// # }
     /// ```
@@ -2935,7 +2935,7 @@ impl ProfileRegistry {
     /// Profile names, sorted.
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_connect::profile::ProfileRegistry) -> Vec<&str> { r.names() }
+    /// # fn example(r: &nos_connect::profile::ProfileRegistry) -> Vec<&str> { r.names() }
     /// ```
     pub fn names(&self) -> Vec<&str> {
         self.profiles.iter().map(|p| p.name.as_str()).collect()
@@ -2944,7 +2944,7 @@ impl ProfileRegistry {
     /// Profile with this name.
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_connect::profile::ProfileRegistry) -> bool { r.obtain("nokia-sros").is_some() }
+    /// # fn example(r: &nos_connect::profile::ProfileRegistry) -> bool { r.obtain("nokia-sros").is_some() }
     /// ```
     pub fn obtain(&self, name: &str) -> Option<&DeviceProfile> {
         self.profiles.iter().find(|p| p.name == name)
@@ -2957,7 +2957,7 @@ impl ProfileRegistry {
     ///
     /// ```no_run
     /// # use nos_connect::{netconf_client::Capabilities, profile::*};
-    /// # fn exemple(r: &ProfileRegistry, c: &Capabilities) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(r: &ProfileRegistry, c: &Capabilities) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let profile = r.recognize(c)?;
     /// println!("{}", profile.support_level.label());
     /// # Ok(()) }
@@ -3096,7 +3096,7 @@ mod tests {
     // exigence: BRIEF-PROD-3
     #[test]
     fn yaml_values_optional_out_of_set_are_explained() {
-        for (text, value, permise) in [
+        for (text, value, permitted) in [
             (
                 yaml("").replace("modules:\n  depart", "modules:\n  source: autre\n  depart"),
                 "autre",
@@ -3136,7 +3136,7 @@ mod tests {
             assert!(
                 error
                     .as_ref()
-                    .is_some_and(|e| e.to_string().contains(permise))
+                    .is_some_and(|e| e.to_string().contains(permitted))
             );
         }
     }

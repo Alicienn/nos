@@ -92,7 +92,7 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
     outcome
 }
 
-/// Lines `clusteré: value` of a YAML text whose key name suggests a secret and whose value is literal
+/// Lines `key: value` of a YAML text whose key name suggests a secret and whose value is literal
 /// (neither empty, nor `~`, nor `null`).
 fn secrets_literals(text: &str) -> Vec<String> {
     let mut found_all = Vec::new();

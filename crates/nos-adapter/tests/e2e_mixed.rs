@@ -390,9 +390,9 @@ async fn e2e_adapter_prepare_failure_leaves_netconf_and_store_unchanged() -> R {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn e2e_adapter_commit_failure_reverts_the_netconf_router_and_the_other_adapter() -> R {
     let ids = child!("e2e_adapter_commit_failure_reverts_the_netconf_router_and_the_other_adapter");
-    let (n1, ma, mz) = (device_name("na")?, device_name("ma")?, device_name("mz")?);
+    let (n1, dev_a, mz) = (device_name("na")?, device_name("ma")?, device_name("mz")?);
     // Equal guarantees are committed in the order of the names: `ma` is committed, then `mz` fails.
-    let pack = MockPack::new("pk", Flavor::Transactional, &[&ma, &mz]).with_fault(
+    let pack = MockPack::new("pk", Flavor::Transactional, &[&dev_a, &mz]).with_fault(
         "Commit",
         &mz,
         "UNCHANGED",
@@ -401,7 +401,7 @@ async fn e2e_adapter_commit_failure_reverts_the_netconf_router_and_the_other_ada
     let bench = &lab.bench;
     let txn = bench.transaction(&[
         (&n1, lab.router_wanted(&rnd("net")?)?),
-        (&ma, lab.mock_wanted(&ma)?),
+        (&dev_a, lab.mock_wanted(&dev_a)?),
         (&mz, lab.mock_wanted(&mz)?),
     ])?;
     let (_, outcome) = bench.run(&txn).await?;
@@ -410,49 +410,49 @@ async fn e2e_adapter_commit_failure_reverts_the_netconf_router_and_the_other_ada
     let (device, step, effect) = device_failure(&error)?;
     assert_eq!((device.as_str(), step.as_str()), (mz.as_str(), "commit"));
     assert_eq!(effect, EffectOnDevice::Unchanged);
-    assert_eq!(bench.journal.flow(&ma), ["prepare", "commit", "revert"]);
+    assert_eq!(bench.journal.flow(&dev_a), ["prepare", "commit", "revert"]);
     let flow = bench.journal.flow(&mz);
     assert_eq!(&flow[..2], ["prepare", "commit"]);
     assert!(
         !flow.contains(&"revert"),
         "nothing to undo on {mz}: {flow:?}"
     );
-    lab.assert_untouched(&n1, &[&ma, &mz]).await
+    lab.assert_untouched(&n1, &[&dev_a, &mz]).await
 }
 
 // exigence: NSO-TXN-ATOMIQUE-01
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn e2e_netconf_failure_aborts_the_adapter_preparations() -> R {
     let ids = child!("e2e_netconf_failure_aborts_the_adapter_preparations");
-    let (n1, ma, mz) = (device_name("na")?, device_name("ma")?, device_name("mz")?);
+    let (n1, dev_a, mz) = (device_name("na")?, device_name("ma")?, device_name("mz")?);
     let lab = mock_lab(
         &ids,
         vec![NetconfSpec::new(&n1).rejecting_edit_config()],
-        &[MockPack::new("pk", Flavor::Transactional, &[&ma, &mz])],
+        &[MockPack::new("pk", Flavor::Transactional, &[&dev_a, &mz])],
         false,
     )
     .await?;
     let bench = &lab.bench;
     // The router only connects once both adapters are prepared: its refusal then finds them prepared.
     let journal = Arc::clone(&bench.journal);
-    let (a, z) = (ma.clone(), mz.clone());
+    let (a, z) = (dev_a.clone(), mz.clone());
     bench.retain(
         &n1,
         Arc::new(move || journal.count(&a, "prepare") >= 1 && journal.count(&z, "prepare") >= 1),
     )?;
     let txn = bench.transaction(&[
         (&n1, lab.router_wanted(&rnd("net")?)?),
-        (&ma, lab.mock_wanted(&ma)?),
+        (&dev_a, lab.mock_wanted(&dev_a)?),
         (&mz, lab.mock_wanted(&mz)?),
     ])?;
     let (_, outcome) = bench.run(&txn).await?;
     let _ = failure(outcome)?;
 
-    for mock in [&ma, &mz] {
+    for mock in [&dev_a, &mz] {
         assert_eq!(bench.journal.flow(mock), ["prepare", "abort"], "{mock}");
     }
     assert!(!bench.journal.any_of(&["commit", "revert"]));
-    lab.assert_untouched(&n1, &[&ma, &mz]).await
+    lab.assert_untouched(&n1, &[&dev_a, &mz]).await
 }
 
 // exigence: NSO-TXN-ATOMIQUE-02
@@ -539,15 +539,15 @@ async fn e2e_best_effort_adapter_is_refused_unless_the_transaction_allows_it() -
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn e2e_failed_revert_reports_abandon_incomplete_and_the_device_is_out_of_sync() -> R {
     let ids = child!("e2e_failed_revert_reports_abandon_incomplete_and_the_device_is_out_of_sync");
-    let (n1, ma, mz) = (device_name("na")?, device_name("ma")?, device_name("mz")?);
-    let pack = MockPack::new("pk", Flavor::Transactional, &[&ma, &mz])
+    let (n1, dev_a, mz) = (device_name("na")?, device_name("ma")?, device_name("mz")?);
+    let pack = MockPack::new("pk", Flavor::Transactional, &[&dev_a, &mz])
         .with_fault("Commit", &mz, "UNCHANGED")
-        .with_fault("Revert", &ma, "UNCERTAIN");
+        .with_fault("Revert", &dev_a, "UNCERTAIN");
     let lab = mock_lab(&ids, vec![NetconfSpec::new(&n1)], &[pack], false).await?;
     let bench = &lab.bench;
     let txn = bench.transaction(&[
         (&n1, lab.router_wanted(&rnd("net")?)?),
-        (&ma, lab.mock_wanted(&ma)?),
+        (&dev_a, lab.mock_wanted(&dev_a)?),
         (&mz, lab.mock_wanted(&mz)?),
     ])?;
     let (_, outcome) = bench.run(&txn).await?;
@@ -555,22 +555,22 @@ async fn e2e_failed_revert_reports_abandon_incomplete_and_the_device_is_out_of_s
 
     match &error {
         TxnError::IncompleteAbandon { devices, .. } => {
-            assert!(devices.contains(&bench.id(&ma)?), "{devices:?}");
+            assert!(devices.contains(&bench.id(&dev_a)?), "{devices:?}");
         }
         other => return Err(format!("IncompleteAbandon expected, got {other:?}").into()),
     }
     assert!(
-        error.to_string().contains(&ma),
+        error.to_string().contains(&dev_a),
         "the device is named: {error}"
     );
-    let open = unfinished_transactions(&bench.store, Some(&bench.id(&ma)?))?;
-    assert_eq!(open.len(), 1, "the marker of {ma} stays open");
+    let open = unfinished_transactions(&bench.store, Some(&bench.id(&dev_a)?))?;
+    assert_eq!(open.len(), 1, "the marker of {dev_a} stays open");
 
     // The device kept the new values: its fingerprint is no longer the stored one.
     let backend = bench.backend("pk").await?;
     let report = guard(check_sync(
         &*backend,
-        &bench.id(&ma)?,
+        &bench.id(&dev_a)?,
         &lab.schema,
         &bench.store,
         false,
@@ -664,11 +664,11 @@ async fn e2e_adapter_process_killed_between_prepare_and_commit_is_a_clean_failur
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn e2e_server_crash_recovery_marks_the_adapter_device_and_never_guesses() -> R {
     let ids = child!("e2e_server_crash_recovery_marks_the_adapter_device_and_never_guesses");
-    let (n1, ma, mb) = (device_name("na")?, device_name("ma")?, device_name("mb")?);
+    let (n1, dev_a, mb) = (device_name("na")?, device_name("ma")?, device_name("mb")?);
     let lab = mock_lab(
         &ids,
         vec![NetconfSpec::new(&n1)],
-        &[MockPack::new("pk", Flavor::Transactional, &[&ma, &mb])],
+        &[MockPack::new("pk", Flavor::Transactional, &[&dev_a, &mb])],
         false,
     )
     .await?;
@@ -676,10 +676,10 @@ async fn e2e_server_crash_recovery_marks_the_adapter_device_and_never_guesses() 
 
     // The server stopped in the middle of a transaction: both devices have an open start marker;
     // `ma` was already changed (its fingerprint is not the recorded one), `mb` was not.
-    oob_merge(bench, "pk", &ma, "contact", &rnd("moved")?).await?;
-    let live_before = bench.live(&ma).await?;
+    oob_merge(bench, "pk", &dev_a, "contact", &rnd("moved")?).await?;
+    let live_before = bench.live(&dev_a).await?;
     let fingerprint = PlanFingerprint::from_bytes([7; 32]);
-    for (number, device) in [(41, &ma), (42, &mb)] {
+    for (number, device) in [(41, &dev_a), (42, &mb)] {
         write_marker(
             &bench.store,
             &start_message(
@@ -697,7 +697,7 @@ async fn e2e_server_crash_recovery_marks_the_adapter_device_and_never_guesses() 
     assert!(resumed.is_ok(), "the resumption failed: {resumed:?}");
 
     // The fingerprint (or the configuration) of each adapter device was read back.
-    for device in [&ma, &mb] {
+    for device in [&dev_a, &mb] {
         let reads = bench.journal.count(device, "read_fingerprint")
             + bench.journal.count(device, "read_config");
         assert!(
@@ -706,13 +706,13 @@ async fn e2e_server_crash_recovery_marks_the_adapter_device_and_never_guesses() 
         );
     }
     // The device that differs stays marked: never guessed, never written.
-    let open_a = unfinished_transactions(&bench.store, Some(&bench.id(&ma)?))?;
-    assert_eq!(open_a.len(), 1, "{ma} is left to resolve");
-    assert!(same(&bench.live(&ma).await?, &live_before)?);
+    let open_a = unfinished_transactions(&bench.store, Some(&bench.id(&dev_a)?))?;
+    assert_eq!(open_a.len(), 1, "{dev_a} is left to resolve");
+    assert!(same(&bench.live(&dev_a).await?, &live_before)?);
     assert!(
-        bench.journal.flow(&ma).is_empty(),
-        "no write call on {ma}: {:?}",
-        bench.journal.flow(&ma)
+        bench.journal.flow(&dev_a).is_empty(),
+        "no write call on {dev_a}: {:?}",
+        bench.journal.flow(&dev_a)
     );
     // The device that equals the recorded state is resolved.
     let open_b = unfinished_transactions(&bench.store, Some(&bench.id(&mb)?))?;
@@ -1647,11 +1647,11 @@ async fn e2e_credentials_never_appear_in_any_log_plan_report_or_error() -> R {
     let ids = child!("e2e_credentials_never_appear_in_any_log_plan_report_or_error");
     common::init_logs();
     let (n1, c1) = (device_name("na")?, device_name("cl")?);
-    let (ma, mz) = (device_name("ma")?, device_name("mz")?);
+    let (dev_a, mz) = (device_name("ma")?, device_name("mz")?);
     let dir = AdapterDir::new()?;
     dir.write_package(&cli_spec("pcli"))?;
     dir.write_package(&mock_spec(
-        &MockPack::new("pk", Flavor::Transactional, &[&ma, &mz]).with_fault(
+        &MockPack::new("pk", Flavor::Transactional, &[&dev_a, &mz]).with_fault(
             "Commit",
             &mz,
             "UNCHANGED",
@@ -1664,7 +1664,7 @@ async fn e2e_credentials_never_appear_in_any_log_plan_report_or_error() -> R {
     let cli_schema = Arc::clone(&cli.schema);
     let mock_schema = compile(MOCK_YANG)?;
     bench.add_adapter_device(cli, true).await?;
-    for device in [&ma, &mz] {
+    for device in [&dev_a, &mz] {
         bench
             .add_adapter_device(mock_device("pk", device, &mock_schema), true)
             .await?;
@@ -1679,8 +1679,8 @@ async fn e2e_credentials_never_appear_in_any_log_plan_report_or_error() -> R {
         (&n1, router(&rnd("net")?)?),
         (&c1, json_tree(&cli_schema, &cfg)?),
         (
-            &ma,
-            json_tree(&mock_schema, &mock_cfg(&rnd("n")?, &contact_of(&ma)))?,
+            &dev_a,
+            json_tree(&mock_schema, &mock_cfg(&rnd("n")?, &contact_of(&dev_a)))?,
         ),
     ])?;
     let (plan, outcome) = bench.run(&txn).await?;
@@ -1695,8 +1695,8 @@ async fn e2e_credentials_never_appear_in_any_log_plan_report_or_error() -> R {
     let txn = bench.transaction(&[
         (&n1, router(&rnd("net2")?)?),
         (
-            &ma,
-            json_tree(&mock_schema, &mock_cfg(&rnd("n2")?, &contact_of(&ma)))?,
+            &dev_a,
+            json_tree(&mock_schema, &mock_cfg(&rnd("n2")?, &contact_of(&dev_a)))?,
         ),
         (
             &mz,

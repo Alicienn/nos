@@ -284,7 +284,7 @@ impl<'c> NodeSchema<'c> {
     /// Storable identity of the node.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _id = n.id(); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { let _id = n.id(); }
     /// ```
     pub fn id(&self) -> SchemaNodeId {
         SchemaNodeId::new(self.idx)
@@ -293,7 +293,7 @@ impl<'c> NodeSchema<'c> {
     /// Local name of the node (`input` / `output` for `Entry` / `Output`).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.name(), "mtu"); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.name(), "mtu"); }
     /// ```
     pub fn name(&self) -> &'c str {
         &self.d().name
@@ -303,7 +303,7 @@ impl<'c> NodeSchema<'c> {
     /// counts as its module; for a node coming from a `grouping`, the module that performs the `uses`.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.module(), "ex-reseau"); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.module(), "ex-reseau"); }
     /// ```
     pub fn module(&self) -> &'c str {
         &self.d().module
@@ -312,7 +312,7 @@ impl<'c> NodeSchema<'c> {
     /// XML namespace of the module of [`NodeSchema::module`].
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _ns = n.namespace(); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { let _ns = n.namespace(); }
     /// ```
     pub fn namespace(&self) -> &'c str {
         &self.d().ns
@@ -321,7 +321,7 @@ impl<'c> NodeSchema<'c> {
     /// Kind of the node.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// use nos_yang::schema::NodeKind;
     /// assert_eq!(n.kind(), NodeKind::Leaf);
     /// # }
@@ -335,7 +335,7 @@ impl<'c> NodeSchema<'c> {
     /// `Notification`, `Entry` and `Output`. `Choice` and `Case` inherit from the parent.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert!(n.is_config()); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { assert!(n.is_config()); }
     /// ```
     pub fn is_config(&self) -> bool {
         self.d().config
@@ -344,7 +344,7 @@ impl<'c> NodeSchema<'c> {
     /// `true` if the node is a key of its list (`key` statement).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert!(n.is_key()); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { assert!(n.is_key()); }
     /// ```
     pub fn is_key(&self) -> bool {
         self.d().key
@@ -354,7 +354,7 @@ impl<'c> NodeSchema<'c> {
     /// for a top-level node of a module (data, `rpc` or `notification`). Constant time.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _p = n.parent(); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { let _p = n.parent(); }
     /// ```
     pub fn parent(&self) -> Option<NodeSchema<'c>> {
         self.d().parent.map(|p| self.neighbor(p))
@@ -363,7 +363,7 @@ impl<'c> NodeSchema<'c> {
     /// Nearest ancestor that is neither `Choice` nor `Case`.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _p = n.parent_data(); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { let _p = n.parent_data(); }
     /// ```
     pub fn parent_data(&self) -> Option<NodeSchema<'c>> {
         self.schema()
@@ -376,7 +376,7 @@ impl<'c> NodeSchema<'c> {
     /// children `input` then `output` when they exist; a leaf has none.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// let names: Vec<&str> = n.children().iter().map(|e| e.name()).collect();
     /// # let _ = names; }
     /// ```
@@ -392,7 +392,7 @@ impl<'c> NodeSchema<'c> {
     /// (they do not appear; their children do, in schema order).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _e = n.children_data(); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { let _e = n.children_data(); }
     /// ```
     pub fn children_data(&self) -> Vec<NodeSchema<'c>> {
         self.schema()
@@ -407,7 +407,7 @@ impl<'c> NodeSchema<'c> {
     /// module `m`. The `Choice` and `Case` are never rendered (traverse them via [`NodeSchema::children`]).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// let _local = n.child(None, "mtu");
     /// let _augmente = n.child(Some("ex-augment"), "cout");
     /// # }
@@ -423,7 +423,7 @@ impl<'c> NodeSchema<'c> {
     /// written in the module (`None` if it has none).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// let help = n.description().unwrap_or("");
     /// # let _ = help;
     /// # }
@@ -437,7 +437,7 @@ impl<'c> NodeSchema<'c> {
     /// the path `/module:` followed by the name of the node itself.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// assert_eq!(n.schema_path(), "/ex-reseau:reseau/interface/mtu");
     /// # }
     /// ```
@@ -449,7 +449,7 @@ impl<'c> NodeSchema<'c> {
     /// order of leaves). Empty for any other kind and for a list without key (`config false`).
     ///
     /// ```no_run
-    /// # fn exemple(neighbor: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(neighbor: nos_yang::schema::NodeSchema<'_>) {
     /// let names: Vec<&str> = neighbor.keys().iter().map(|c| c.name()).collect();
     /// assert_eq!(names, ["adresse", "vrf"]);
     /// # }
@@ -461,7 +461,7 @@ impl<'c> NodeSchema<'c> {
     /// `true` for a `List` or a `LeavesList` `ordered-by user`; `false` otherwise.
     ///
     /// ```no_run
-    /// # fn exemple(rule: nos_yang::schema::NodeSchema<'_>) { assert!(rule.ordered_by_user()); }
+    /// # fn example(rule: nos_yang::schema::NodeSchema<'_>) { assert!(rule.ordered_by_user()); }
     /// ```
     pub fn ordered_by_user(&self) -> bool {
         self.d().ordered
@@ -473,7 +473,7 @@ impl<'c> NodeSchema<'c> {
     /// is the job of validation, M2, from this and `min_elements`).
     ///
     /// ```no_run
-    /// # fn exemple(threshold: nos_yang::schema::NodeSchema<'_>) { assert!(threshold.mandatory()); }
+    /// # fn example(threshold: nos_yang::schema::NodeSchema<'_>) { assert!(threshold.mandatory()); }
     /// ```
     pub fn mandatory(&self) -> bool {
         self.d().mandatory
@@ -483,7 +483,7 @@ impl<'c> NodeSchema<'c> {
     /// and for all other kinds.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.min_elements(), 0); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { assert_eq!(n.min_elements(), 0); }
     /// ```
     pub fn min_elements(&self) -> u32 {
         self.d().min
@@ -493,7 +493,7 @@ impl<'c> NodeSchema<'c> {
     /// for any other kind.
     ///
     /// ```no_run
-    /// # fn exemple(groups: nos_yang::schema::NodeSchema<'_>) { assert_eq!(groups.max_elements(), Some(8)); }
+    /// # fn example(groups: nos_yang::schema::NodeSchema<'_>) { assert_eq!(groups.max_elements(), Some(8)); }
     /// ```
     pub fn max_elements(&self) -> Option<u32> {
         self.d().max
@@ -507,7 +507,7 @@ impl<'c> NodeSchema<'c> {
     /// - Otherwise, and for any other kind (including `Choice`: see `case_default_value`): empty list.
     ///
     /// ```no_run
-    /// # fn exemple(mtu: nos_yang::schema::NodeSchema<'_>) { assert_eq!(mtu.defaults(), ["1500"]); }
+    /// # fn example(mtu: nos_yang::schema::NodeSchema<'_>) { assert_eq!(mtu.defaults(), ["1500"]); }
     /// ```
     pub fn defaults(&self) -> Vec<String> {
         self.d().defaults.clone()
@@ -516,7 +516,7 @@ impl<'c> NodeSchema<'c> {
     /// For a `Choice`: its default case (`default`), if it exists. `None` otherwise.
     ///
     /// ```no_run
-    /// # fn exemple(mode: nos_yang::schema::NodeSchema<'_>) { assert_eq!(mode.case_default_value().map(|c| c.name()), Some("acces")); }
+    /// # fn example(mode: nos_yang::schema::NodeSchema<'_>) { assert_eq!(mode.case_default_value().map(|c| c.name()), Some("acces")); }
     /// ```
     pub fn case_default_value(&self) -> Option<NodeSchema<'c>> {
         self.d().case_default.map(|c| self.neighbor(c))
@@ -526,7 +526,7 @@ impl<'c> NodeSchema<'c> {
     /// For a `Case`: `(son choice, lui-même)`. `None` if the parent of the node is not a `Case`.
     ///
     /// ```no_run
-    /// # fn exemple(vlan: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(vlan: nos_yang::schema::NodeSchema<'_>) {
     /// if let Some((choice, case)) = vlan.parent_choice() { assert_eq!((choice.name(), case.name()), ("mode", "acces")); }
     /// # }
     /// ```
@@ -543,7 +543,7 @@ impl<'c> NodeSchema<'c> {
     /// not empty; the text of the conditions is exposed there.
     ///
     /// ```no_run
-    /// # fn exemple(role: nos_yang::schema::NodeSchema<'_>) { assert!(role.a_condition_when()); }
+    /// # fn example(role: nos_yang::schema::NodeSchema<'_>) { assert!(role.a_condition_when()); }
     /// ```
     pub fn a_condition_when(&self) -> bool {
         !self.d().whens.is_empty()
@@ -553,7 +553,7 @@ impl<'c> NodeSchema<'c> {
     /// Constant time (handle, no copy of the restrictions).
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) { let _t = n.leaf_type(); }
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) { let _t = n.leaf_type(); }
     /// ```
     pub fn leaf_type(&self) -> Option<LeafType<'c>> {
         self.d().type_.map(|t| LeafType {
@@ -622,7 +622,7 @@ impl<'c> NodeSchema<'c> {
 /// structural equality of two separately written types that would be identical.
 ///
 /// ```no_run
-/// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+/// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
 /// if let Some(t) = n.leaf_type() { println!("{:?}", t.kind()); }
 /// # }
 /// ```
@@ -656,7 +656,7 @@ impl<'c> LeafType<'c> {
     /// (the value, itself, returns the effective type).
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { let _g = t.kind(); }
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) { let _g = t.kind(); }
     /// ```
     pub fn kind(&self) -> TypeKind {
         self.d().kind
@@ -666,7 +666,7 @@ impl<'c> LeafType<'c> {
     /// `None` for a built-in type written directly.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.typedef_name().as_deref(), Some("ex-types:debit")); }
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.typedef_name().as_deref(), Some("ex-types:debit")); }
     /// ```
     pub fn typedef_name(&self) -> Option<String> {
         self.d().typedef.clone()
@@ -677,7 +677,7 @@ impl<'c> LeafType<'c> {
     /// the type chain (the natural bounds of the type remain applied by `canonize`).
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) {
     /// use nos_yang::schema::Range;
     /// assert_eq!(t.ranges(), [Range::integers(68, 9216)]);
     /// # }
@@ -690,7 +690,7 @@ impl<'c> LeafType<'c> {
     /// characters / in decoded bytes), same rules as [`LeafType::ranges`].
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) {
     /// use nos_yang::schema::Range;
     /// assert_eq!(t.lengths(), [Range::integers(1, 64)]);
     /// # }
@@ -703,7 +703,7 @@ impl<'c> LeafType<'c> {
     /// `typedef` first, then those of the derived types, each in model order.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.patterns().len(), 1); }
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.patterns().len(), 1); }
     /// ```
     pub fn patterns(&self) -> Vec<Pattern> {
         self.d().patterns.clone()
@@ -713,7 +713,7 @@ impl<'c> LeafType<'c> {
     /// value is 0 for the first member, then the greatest already assigned plus 1.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) {
     /// assert_eq!(t.enumerations(), [("active".to_owned(), 1), ("inactive".to_owned(), 2)]);
     /// # }
     /// ```
@@ -725,7 +725,7 @@ impl<'c> LeafType<'c> {
     /// is 0 for the first bit, then the greatest already assigned plus 1.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) {
     /// assert_eq!(t.bits(), [("a".to_owned(), 0), ("b".to_owned(), 1), ("c".to_owned(), 5)]);
     /// # }
     /// ```
@@ -737,7 +737,7 @@ impl<'c> LeafType<'c> {
     /// unions are not flattened). Empty for another kind.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) {
     /// let kinds: Vec<_> = t.union_members().iter().map(|m| m.kind()).collect();
     /// # let _ = kinds; }
     /// ```
@@ -756,7 +756,7 @@ impl<'c> LeafType<'c> {
     /// Text of the `path` statement of a `leafref`, as written in the model; `None` otherwise.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.leafref_path().as_deref(), Some("../../interface/nom")); }
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) { assert_eq!(t.leafref_path().as_deref(), Some("../../interface/nom")); }
     /// ```
     pub fn leafref_path(&self) -> Option<String> {
         self.d().leafref_path.clone()
@@ -768,7 +768,7 @@ impl<'c> LeafType<'c> {
     /// the target of a `leafref` **member of a union** (obtained via `union_members`) is `None`.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { let _target = t.leafref_target(); }
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) { let _target = t.leafref_target(); }
     /// ```
     pub fn leafref_target(&self) -> Option<NodeSchema<'c>> {
         let node = self.node?;
@@ -779,7 +779,7 @@ impl<'c> LeafType<'c> {
     /// Bases of a `identityref`, in model order; empty for another kind.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) {
     /// use nos_yang::context::Identity;
     /// assert_eq!(t.bases_identityref(), [Identity::new_value("ex-types", "type-interface")]);
     /// # }
@@ -792,7 +792,7 @@ impl<'c> LeafType<'c> {
     /// by default); `false` for the other kinds.
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) { let _r = t.requires_instance(); }
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) { let _r = t.requires_instance(); }
     /// ```
     pub fn requires_instance(&self) -> bool {
         self.d().requires_instance
@@ -810,7 +810,7 @@ impl<'c> LeafType<'c> {
 /// used from another module keeps the prefixes of its original module (RFC 7950 §6.4.2).
 ///
 /// ```no_run
-/// # fn exemple(c: nos_yang::schema::XPathConstraint) {
+/// # fn example(c: nos_yang::schema::XPathConstraint) {
 /// assert_eq!(c.text, "mtu >= 576");
 /// assert_eq!(c.module_definition, "ex-ex");
 /// assert!(c.prefixes.contains(&("ex".to_owned(), "ex-ex".to_owned())));
@@ -834,7 +834,7 @@ pub struct XPathConstraint {
 /// A `when` applicable to a node, with the context rule of RFC 7950 §7.21.5.
 ///
 /// ```no_run
-/// # fn exemple(w: nos_yang::schema::ConditionWhen) {
+/// # fn example(w: nos_yang::schema::ConditionWhen) {
 /// assert!(w.parent_context);
 /// assert_eq!(w.constraint.text, "mtu > 5");
 /// # }
@@ -860,7 +860,7 @@ impl<'c> NodeSchema<'c> {
     /// included, those removed by `delete` excluded). Empty if the node has none.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// let m = n.must_constraints();
     /// assert_eq!(m[0].error_message.as_deref(), Some("mtu trop petit"));
     /// # }
@@ -875,7 +875,7 @@ impl<'c> NodeSchema<'c> {
     /// is true if and only if the list is not empty.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// assert_eq!(n.conditions_when().is_empty(), !n.a_condition_when());
     /// # }
     /// ```
@@ -903,12 +903,12 @@ impl<'c> NodeSchema<'c> {
     /// of `case`. Empty for another kind or for a list without `unique`.
     ///
     /// ```no_run
-    /// # fn exemple(l: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(l: nos_yang::schema::NodeSchema<'_>) {
     /// assert_eq!(l.clauses_unique(), vec![vec!["serial".to_owned(), "site".to_owned()]]);
     /// # }
     /// ```
     pub fn clauses_unique(&self) -> Vec<Vec<String>> {
-        self.d().uniques.clone()
+        self.d().unique_constraints.clone()
     }
 }
 
@@ -918,7 +918,7 @@ impl<'c> LeafType<'c> {
     /// of the `path` is returned by [`leafref_path`](LeafType::leafref_path).
     ///
     /// ```no_run
-    /// # fn exemple(t: nos_yang::schema::LeafType<'_>) {
+    /// # fn example(t: nos_yang::schema::LeafType<'_>) {
     /// let (module, prefixes) = t.leafref_context().unwrap_or_default();
     /// assert_eq!(module, "ex-ex");
     /// assert!(prefixes.contains(&("x".to_owned(), "ex-lib".to_owned())));
@@ -1017,7 +1017,7 @@ pub(crate) struct NodeData {
     /// a `uses`, of a `augment`, of a `choice` or of an enclosing `case`).
     pub whens: Vec<WhenData>,
     /// The `unique` clauses of a list.
-    pub uniques: Vec<Vec<String>>,
+    pub unique_constraints: Vec<Vec<String>>,
     /// Type (leaves and lists of leaves).
     pub type_: Option<u32>,
     /// Target of the `leafref` of top level.
@@ -2113,7 +2113,7 @@ mod tests {
             case_default: None,
             musts: Vec::new(),
             whens: Vec::new(),
-            uniques: Vec::new(),
+            unique_constraints: Vec::new(),
             type_: None,
             leafref_target: None,
             path: String::new(),

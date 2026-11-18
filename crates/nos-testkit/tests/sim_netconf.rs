@@ -1190,7 +1190,7 @@ fn rpc_attributes_returned() {
     let message = format!(
         "<rpc xmlns=\"{BASE}\" xmlns:x=\"urn:z\" message-id=\"5\" x:a=\"b\">{GET_CONFIG_RUNNING}</rpc>"
     );
-    let (response, brute) = b.raw(1, &message);
+    let (response, raw) = b.raw(1, &message);
     assert_eq!(response.name, "rpc-reply");
     assert_eq!(response.namespace_names.as_deref(), Some(BASE));
     assert_eq!(attribute(&response, "message-id").as_deref(), Some("5"));
@@ -1200,8 +1200,8 @@ fn rpc_attributes_returned() {
         value: "b".to_string()
     }));
     assert_eq!(response.attributes.len(), 2);
-    assert!(!brute.close);
-    assert_eq!(brute.kill_session, None);
+    assert!(!raw.close);
+    assert_eq!(raw.kill_session, None);
 }
 
 // exigence: RFC6241-4.2-MUST-1
@@ -1250,14 +1250,14 @@ fn rpc_unreadable() {
         "pas du xml",
         "",
     ] {
-        let (response, brute) = b.raw(1, letter_case);
+        let (response, raw) = b.raw(1, letter_case);
         let error = verify_error(&response, TagError::MalformedMessage);
         assert_eq!(
             error.error_type,
             ErrorType::Rpc,
             "annexe A : malformed-message"
         );
-        assert!(!brute.close);
+        assert!(!raw.close);
     }
 }
 
@@ -1269,13 +1269,13 @@ fn rpc_dtd_refused() {
     let message = format!(
         "<!DOCTYPE rpc [<!ENTITY x \"y\">]><rpc xmlns=\"{BASE}\" message-id=\"1\">{GET_CONFIG_RUNNING}</rpc>"
     );
-    let (response, brute) = b.raw(1, &message);
+    let (response, raw) = b.raw(1, &message);
     let received_errors = errors(&response);
     assert_eq!(received_errors.len(), 1);
     assert_eq!(received_errors[0].tag, TagError::MalformedMessage);
     assert_eq!(received_errors[0].error_type, ErrorType::Rpc);
     assert!(response.child(Some(BASE), "data").is_none());
-    assert!(!brute.close);
+    assert!(!raw.close);
     verify_error(&response, TagError::MalformedMessage);
 }
 
@@ -1292,9 +1292,9 @@ fn rpc_unreadable_base_10_only() {
         assert_eq!(r.kill_session, None);
     }
     // A readable message is processed normally.
-    let (response, brute) = b.rpc(1, "1", GET_CONFIG_RUNNING);
+    let (response, raw) = b.rpc(1, "1", GET_CONFIG_RUNNING);
     assert!(errors(&response).is_empty());
-    assert!(!brute.close);
+    assert!(!raw.close);
 }
 
 // exigence: RFC6241-4.3-MUST-1
@@ -1305,12 +1305,12 @@ fn rpc_unknown_operation() {
     // unexpected element inside a known structure. It is also the tag that the contract
     // gives to absent operations (commit without candidate, get-schema without module).
     let b = bench(&config_with(|_| {}));
-    let (response, brute) = b.rpc(1, "9", "<frobnicate/>");
+    let (response, raw) = b.rpc(1, "9", "<frobnicate/>");
     assert_eq!(attribute(&response, "message-id").as_deref(), Some("9"));
     let error = verify_error(&response, TagError::OperationNotSupported);
     assert_eq!(error.error_type, ErrorType::Protocol);
-    assert!(!brute.close);
-    assert_eq!(brute.kill_session, None);
+    assert!(!raw.close);
+    assert_eq!(raw.kill_session, None);
 }
 
 // ===========================================================================
@@ -1541,7 +1541,7 @@ fn capabilities_announced() {
             "candidate={candidate} writable-running={modifiable}"
         );
         // Capabilities never announced in J0.
-        for interdite in [
+        for prohibited in [
             "confirmed-commit",
             ":validate",
             ":url",
@@ -1550,8 +1550,8 @@ fn capabilities_announced() {
             "rollback-on-error",
         ] {
             assert!(
-                !caps.iter().any(|c| c.contains(interdite)),
-                "capacité non prévue annoncée : {interdite}"
+                !caps.iter().any(|c| c.contains(prohibited)),
+                "capacité non prévue annoncée : {prohibited}"
             );
         }
         assert_eq!(
@@ -1696,11 +1696,11 @@ fn commit_refused_if_candidate_locked() {
 fn close_session() {
     // RFC 6241 §7.8
     let b = bench(&config_with(|_| {}));
-    let (response, brute) = b.rpc(1, "7", "<close-session/>");
+    let (response, raw) = b.rpc(1, "7", "<close-session/>");
     verify_ok(&response);
     assert_eq!(attribute(&response, "message-id").as_deref(), Some("7"));
-    assert!(brute.close);
-    assert_eq!(brute.kill_session, None);
+    assert!(raw.close);
+    assert_eq!(raw.kill_session, None);
 }
 
 // exigence: BRIEF-BANC-2
@@ -1708,14 +1708,14 @@ fn close_session() {
 fn kill_session() {
     // RFC 6241 §7.9: session 2 asks to kill session 1.
     let b = bench(&config_with(|_| {}));
-    let (response, brute) = b.rpc(
+    let (response, raw) = b.rpc(
         2,
         "1",
         "<kill-session><session-id>1</session-id></kill-session>",
     );
     verify_ok(&response);
-    assert_eq!(brute.kill_session, Some(1));
-    assert!(!brute.close);
+    assert_eq!(raw.kill_session, Some(1));
+    assert!(!raw.close);
 }
 
 // exigence: BRIEF-BANC-2
@@ -1723,14 +1723,14 @@ fn kill_session() {
 fn kill_session_self() {
     // RFC 6241 §7.9: a session does not kill itself (use close-session).
     let b = bench(&config_with(|_| {}));
-    let (response, brute) = b.rpc(
+    let (response, raw) = b.rpc(
         1,
         "1",
         "<kill-session><session-id>1</session-id></kill-session>",
     );
     verify_error(&response, TagError::InvalidValue);
-    assert_eq!(brute.kill_session, None);
-    assert!(!brute.close);
+    assert_eq!(raw.kill_session, None);
+    assert!(!raw.close);
 }
 
 // ===========================================================================

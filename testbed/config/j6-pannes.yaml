@@ -4,18 +4,18 @@ listeners:
   restconf:
     address: 127.0.0.1
     port: 8888
-    certificate: ${NOS_J4_DOSSIER}/serveur.pem
-    key: ${NOS_J4_DOSSIER}/serveur.cle
+    certificate: ${NOS_J4_DIR}/serveur.pem
+    key: ${NOS_J4_DIR}/serveur.cle
     jsonrpc_session_timeout_s: 1800
-    client_certificate: non
+    client_certificate: none
   netconf:
     address: 127.0.0.1
     port: 830
-    host_key: ${NOS_J4_DOSSIER}/hote.cle
+    host_key: ${NOS_J4_DIR}/hote.cle
   cli:
     address: 127.0.0.1
     port: 2024
-    host_key: ${NOS_J4_DOSSIER}/hote.cle
+    host_key: ${NOS_J4_DIR}/hote.cle
     nom_hote: nos
 limits:
   max_size_mib: 16
@@ -28,10 +28,10 @@ metrics:
   tls: false
 compat:
   package_paths:
-    - ${NOS_J6_PAQUETS}
-    - ${NOS_J6_PAQUETS_TEST}/base
-    - ${NOS_J6_ETAT}/paquets-ajoutes
-  state_directory: ${NOS_J6_ETAT}/compat
+    - ${NOS_J6_PACKAGES}
+    - ${NOS_J6_PACKAGES_TEST}/base
+    - ${NOS_J6_STATE}/paquets-ajoutes
+  state_directory: ${NOS_J6_STATE}/compat
   emulated_ncs_version: "6.1.21"
   ned_id_profiles: {}
   python:

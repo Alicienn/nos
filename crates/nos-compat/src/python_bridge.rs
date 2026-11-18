@@ -64,7 +64,7 @@
 //! use nos_compat::python_bridge::{ConfigBridge, DefinitionVm, PythonBridge};
 //! use nos_compat::meta_package::CallbackModel;
 //!
-//! # async fn exemple() -> Result<(), nos_compat::errors::CompatError> {
+//! # async fn example() -> Result<(), nos_compat::errors::CompatError> {
 //! let bridge = PythonBridge::start(ConfigBridge::default()).await?;
 //! let vm = DefinitionVm {
 //!     name: "l3vpn".to_owned(),
@@ -438,7 +438,7 @@ impl VmStatus {
 /// Status of a component in a VM (`ComponentState`).
 ///
 /// ```
-/// assert_eq!(nos_compat::python_bridge::VmComponentStatus::Starts.text(), "actif");
+/// assert_eq!(nos_compat::python_bridge::VmComponentStatus::Starts.text(), "active");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VmComponentStatus {
@@ -454,8 +454,8 @@ impl VmComponentStatus {
     /// Stable text: `active`, `error`, `stopped`. Function written.
     pub fn text(self) -> &'static str {
         match self {
-            VmComponentStatus::Starts => "actif",
-            VmComponentStatus::InFailure => "erreur",
+            VmComponentStatus::Starts => "active",
+            VmComponentStatus::InFailure => "error",
             VmComponentStatus::Stopped => "arrete",
         }
     }
@@ -587,7 +587,7 @@ pub struct BridgeCounters {
     /// Sum of callback durations, in milliseconds.
     pub callbacks_duration_ms: u64,
     /// VM log lines discarded by the rate limit.
-    pub lignes_journal_jetées: u64,
+    pub dropped_log_lines: u64,
 }
 
 /// Restart policy of a VM: increasing wait and number of failures. Everything pure is here,
@@ -627,7 +627,7 @@ impl Supervisor {
     ///
     /// ```no_run
     /// # use std::time::Duration;
-    /// # fn exemple(s: &nos_compat::python_bridge::Supervisor) {
+    /// # fn example(s: &nos_compat::python_bridge::Supervisor) {
     /// assert_eq!(s.waiting_relaunch(1), Duration::from_secs(1));
     /// assert_eq!(s.waiting_relaunch(3), Duration::from_secs(4));
     /// # }
@@ -650,7 +650,7 @@ impl Supervisor {
     /// `max_failures`, otherwise `Startup` (restart pending).
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_compat::python_bridge::Supervisor) {
+    /// # fn example(s: &nos_compat::python_bridge::Supervisor) {
     /// let _statut = s.status_after_failure(5);
     /// # }
     /// ```
@@ -673,7 +673,7 @@ impl Supervisor {
 /// ```no_run
 /// use nos_compat::python_bridge::{ConfigBridge, PythonBridge};
 ///
-/// # async fn exemple() -> Result<(), nos_compat::errors::CompatError> {
+/// # async fn example() -> Result<(), nos_compat::errors::CompatError> {
 /// let bridge = PythonBridge::start(ConfigBridge::default()).await?;
 /// assert!(bridge.vms_state().is_empty());
 /// # Ok(()) }
@@ -714,7 +714,7 @@ struct VmInternal {
 struct LogLimiter {
     start: std::time::Instant,
     lines: u32,
-    lignes_jetées: u64,
+    dropped_lines: u64,
 }
 
 mod proto {
@@ -740,7 +740,7 @@ impl PythonBridge {
     /// ```no_run
     /// use nos_compat::python_bridge::{ConfigBridge, PythonBridge};
     ///
-    /// # async fn exemple() -> Result<(), nos_compat::errors::CompatError> {
+    /// # async fn example() -> Result<(), nos_compat::errors::CompatError> {
     /// let _pont = PythonBridge::start(ConfigBridge::default()).await?;
     /// # Ok(()) }
     /// ```
@@ -847,7 +847,7 @@ impl PythonBridge {
     /// The bridge settings. Function written.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_compat::python_bridge::PythonBridge) {
+    /// # fn example(p: &nos_compat::python_bridge::PythonBridge) {
     /// let _stop = p.config().stop_timeout;
     /// # }
     /// ```
@@ -875,7 +875,7 @@ impl PythonBridge {
     ///
     /// ```no_run
     /// # use nos_compat::python_bridge::{DefinitionVm, PythonBridge};
-    /// # async fn exemple(bridge: &PythonBridge, definition: DefinitionVm) -> Result<(), nos_compat::errors::CompatError> {
+    /// # async fn example(bridge: &PythonBridge, definition: DefinitionVm) -> Result<(), nos_compat::errors::CompatError> {
     /// let _id = bridge.launch_vm(definition).await?;
     /// # Ok(()) }
     /// ```
@@ -940,7 +940,7 @@ impl PythonBridge {
             log_limiter: Arc::new(Mutex::new(LogLimiter {
                 start: std::time::Instant::now(),
                 lines: 0,
-                lignes_jetées: 0,
+                dropped_lines: 0,
             })),
         });
         {
@@ -979,7 +979,7 @@ impl PythonBridge {
     ///
     /// ```no_run
     /// # use nos_compat::python_bridge::{IdVm, PythonBridge};
-    /// # async fn exemple(bridge: &PythonBridge, id: IdVm) -> Result<(), nos_compat::errors::CompatError> {
+    /// # async fn example(bridge: &PythonBridge, id: IdVm) -> Result<(), nos_compat::errors::CompatError> {
     /// bridge.stop_vm(&id).await?;
     /// # Ok(()) }
     /// ```
@@ -1015,7 +1015,7 @@ impl PythonBridge {
     /// Stops all VMs then the bridge; subsequent calls return `BridgeStopped`.
     ///
     /// ```no_run
-    /// # async fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
+    /// # async fn example(bridge: &nos_compat::python_bridge::PythonBridge) {
     /// bridge.stop().await;
     /// # }
     /// ```
@@ -1036,7 +1036,7 @@ impl PythonBridge {
     /// waiting for a VM.
     ///
     /// ```no_run
-    /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
+    /// # fn example(bridge: &nos_compat::python_bridge::PythonBridge) {
     /// for vm in bridge.vms_state() {
     ///     println!("{} {}", vm.id.name(), vm.status.text());
     /// }
@@ -1054,7 +1054,7 @@ impl PythonBridge {
     /// The service points registered by the VMs, sorted by point name.
     ///
     /// ```no_run
-    /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
+    /// # fn example(bridge: &nos_compat::python_bridge::PythonBridge) {
     /// let _points = bridge.points_recorded();
     /// # }
     /// ```
@@ -1065,15 +1065,15 @@ impl PythonBridge {
     /// The bridge counters (restarts, callbacks, timeouts).
     ///
     /// ```no_run
-    /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge) {
+    /// # fn example(bridge: &nos_compat::python_bridge::PythonBridge) {
     /// let _c = bridge.counters();
     /// # }
     /// ```
     pub fn counters(&self) -> BridgeCounters {
         let mut counters = *lock(&self.inner.counters);
-        counters.lignes_journal_jetées = lock(&self.inner.vms)
+        counters.dropped_log_lines = lock(&self.inner.vms)
             .values()
-            .map(|vm| lock(&vm.log_limiter).lignes_jetées)
+            .map(|vm| lock(&vm.log_limiter).dropped_lines)
             .fold(0u64, u64::saturating_add);
         counters
     }
@@ -1103,7 +1103,7 @@ impl PythonBridge {
     /// ```no_run
     /// # use std::sync::Arc;
     /// # use nos_services::servicepoint::{ExternalServiceCallback, ServicePointRegistry};
-    /// # fn exemple(bridge: &nos_compat::python_bridge::PythonBridge, registry: &ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(bridge: &nos_compat::python_bridge::PythonBridge, registry: &ServicePointRegistry) -> Result<(), nos_services::errors::ServiceError> {
     /// let callback: Arc<dyn ExternalServiceCallback> = bridge.callback_for("l3vpn-servicepoint");
     /// registry.record_external_callback("l3vpn-servicepoint", callback)?;
     /// # Ok(()) }
@@ -1480,7 +1480,7 @@ fn authorize_log(limiter: &Mutex<LogLimiter>, throughput_max: u32) -> bool {
         limit.lines = 0;
     }
     if limit.lines >= throughput_max {
-        limit.lignes_jetées = limit.lignes_jetées.saturating_add(1);
+        limit.dropped_lines = limit.dropped_lines.saturating_add(1);
         return false;
     }
     limit.lines = limit.lines.saturating_add(1);
@@ -2833,7 +2833,7 @@ mod tests {
             log_limiter: Arc::new(Mutex::new(LogLimiter {
                 start: std::time::Instant::now(),
                 lines: 0,
-                lignes_jetées: 0,
+                dropped_lines: 0,
             })),
         });
         let mut vms = BTreeMap::new();
@@ -2899,11 +2899,11 @@ mod tests {
         let limiter = Mutex::new(LogLimiter {
             start: std::time::Instant::now(),
             lines: 0,
-            lignes_jetées: 0,
+            dropped_lines: 0,
         });
         assert!(authorize_log(&limiter, 1));
         assert!(!authorize_log(&limiter, 1));
-        assert_eq!(lock(&limiter).lignes_jetées, 1);
+        assert_eq!(lock(&limiter).dropped_lines, 1);
     }
 
     #[tokio::test]

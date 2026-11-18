@@ -866,8 +866,8 @@ async fn sync_unreadable_response() {
             reason: "taille de morceau nulle".to_owned(),
         },
     ];
-    for cassee in broken {
-        let mut test_double = TestDouble::new_value(&bench, Err(cassee.clone()));
+    for broken in broken {
+        let mut test_double = TestDouble::new_value(&bench, Err(broken.clone()));
         let outcome = sync_on_session(
             &mut test_double,
             &bench.device(),
@@ -880,11 +880,11 @@ async fn sync_unreadable_response() {
         .await;
         match outcome {
             Err(DeviceError::Connection { device, .. }) => {
-                assert_eq!(device.as_str(), "r1", "cause : {cassee:?}");
+                assert_eq!(device.as_str(), "r1", "cause : {broken:?}");
             }
-            other => panic!("Connexion attendue pour {cassee:?}, reçu {other:?}"),
+            other => panic!("Connexion attendue pour {broken:?}, reçu {other:?}"),
         }
-        assert!(bench.state() == prior, "rien n'est écrit ({cassee:?})");
+        assert!(bench.state() == prior, "rien n'est écrit ({broken:?})");
     }
 }
 

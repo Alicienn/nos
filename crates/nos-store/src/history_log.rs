@@ -7,7 +7,7 @@
 //!
 //! ```no_run
 //! use nos_store::history_log::LogFilter;
-//! # fn exemple(store: &nos_store::engine::Store) -> Result<(), nos_store::errors::StorageError> {
+//! # fn example(store: &nos_store::engine::Store) -> Result<(), nos_store::errors::StorageError> {
 //! let derniers = store.log(&LogFilter { limit: Some(10), ..LogFilter::default() })?;
 //! for c in derniers {
 //!     println!("{} {} {}", c.number_value, c.author, c.message);
@@ -53,7 +53,7 @@ pub struct LogFilter {
 ///
 /// ```no_run
 /// # use nos_store::history_log::CommitSummary;
-/// # fn exemple(r: &CommitSummary) {
+/// # fn example(r: &CommitSummary) {
 /// println!("{} par {} : {}", r.number_value, r.author, r.message);
 /// # }
 /// ```
@@ -75,9 +75,9 @@ pub struct CommitSummary {
 ///
 /// ```no_run
 /// # use nos_store::history_log::DetailCommit;
-/// # fn exemple(d: &DetailCommit) {
+/// # fn example(d: &DetailCommit) {
 /// for c in &d.changes {
-///     println!("{} touché par le commit {}", c.device(), d.summary.number_value);
+///     println!("{} touched by the commit {}", c.device(), d.summary.number_value);
 /// }
 /// # }
 /// ```
@@ -117,7 +117,7 @@ impl Store {
     /// ```no_run
     /// # use nos_store::history_log::LogFilter;
     /// # use nos_store::engine::{DeviceId, Store};
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let filter = LogFilter { device: Some(DeviceId::new("pe1")?), ..LogFilter::default() };
     /// let commits = store.log(&filter)?;
     /// # let _ = commits;
@@ -138,7 +138,7 @@ impl Store {
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
     /// # use nos_store::engine::{Store, CommitNumber};
-    /// # fn exemple(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// if let Some(detail) = store.detail_commit(CommitNumber(1), schemas)? {
     ///     println!("{} changements", detail.changes.len());
     /// }
@@ -173,7 +173,7 @@ impl Store {
     /// # use std::sync::Arc;
     /// # use nos_store::engine::{DeviceId, Store, CommitNumber};
     /// # use nos_yang::context::YangContext;
-    /// # fn exemple(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
     /// let former = store.read_version(&DeviceId::new("pe1")?, CommitNumber(3), &schema)?;
     /// # let _: Option<nos_data::tree::DataTree> = former;
     /// # Ok(()) }
@@ -196,7 +196,7 @@ impl Snapshot<'_> {
     /// ```no_run
     /// # use nos_store::history_log::LogFilter;
     /// # use nos_store::engine::Snapshot;
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let commits = view.log(&LogFilter::default())?;
     /// # let _ = commits;
     /// # Ok(()) }
@@ -324,7 +324,7 @@ impl Snapshot<'_> {
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
     /// # use nos_store::engine::{Snapshot, CommitNumber};
-    /// # fn exemple(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// let detail = view.detail_commit(CommitNumber(1), schemas)?;
     /// # let _ = detail;
     /// # Ok(()) }
@@ -397,7 +397,7 @@ impl Snapshot<'_> {
     /// # use std::sync::Arc;
     /// # use nos_store::engine::{DeviceId, Snapshot, CommitNumber};
     /// # use nos_yang::context::YangContext;
-    /// # fn exemple(view: &Snapshot<'_>, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
     /// let former = view.read_version(&DeviceId::new("pe1")?, CommitNumber(3), &schema)?;
     /// # let _ = former;
     /// # Ok(()) }
@@ -673,7 +673,7 @@ pub enum ChangeNature {
 ///
 /// ```no_run
 /// # use nos_store::history_log::PathChange;
-/// # fn exemple(c: &PathChange) {
+/// # fn example(c: &PathChange) {
 /// println!("{} par {} : {:?}", c.commit.number_value, c.commit.author, c.nature);
 /// # }
 /// ```
@@ -702,8 +702,8 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, Store};
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
-    /// // « quelle config le 3 mars à 14 h ? » : d'abord le numéro de commit.
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// // 'which config was active on March 3 at 2 p.m.?': first the commit number.
     /// let n = store.version_a(Timestamp(1_709_474_400_000))?;
     /// # let _ = n;
     /// # Ok(()) }
@@ -727,7 +727,7 @@ impl Store {
     /// ```no_run
     /// # use nos_store::history_log::TimeFilter;
     /// # use nos_store::engine::{Timestamp, Store};
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let filter = TimeFilter {
     ///     since: Some(Timestamp(1_709_251_200_000)),
     ///     author: Some("alice".to_owned()),
@@ -755,7 +755,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, DeviceId, Store};
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let n = store.version_for(&DeviceId::new("pe1")?, Timestamp(1_709_474_400_000))?;
     /// # let _ = n;
     /// # Ok(()) }
@@ -781,7 +781,7 @@ impl Store {
     /// # use std::sync::Arc;
     /// # use nos_store::engine::{Timestamp, DeviceId, Store};
     /// # use nos_yang::context::YangContext;
-    /// # fn exemple(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
     /// let config = store.read_version_a(&DeviceId::new("pe1")?, Timestamp(1_709_474_400_000), &schema)?;
     /// # let _: Option<nos_data::tree::DataTree> = config;
     /// # Ok(()) }
@@ -820,7 +820,7 @@ impl Store {
     /// # use nos_store::format::SchemasProvider;
     /// # use nos_store::history_log::TimeFilter;
     /// # use nos_store::engine::{DeviceId, Store};
-    /// # fn exemple(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), Box<dyn std::error::Error>> {
+    /// # fn example(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), Box<dyn std::error::Error>> {
     /// let path = DataPath::parse("/ex-st:conf/interface[name='eth0']/mtu")?;
     /// let qui_quand = store.history_path(&DeviceId::new("pe1")?, &path, &TimeFilter::default(), schemas)?;
     /// # let _ = qui_quand;
@@ -849,7 +849,7 @@ impl Store {
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceId, Store, CommitNumber};
-    /// # fn exemple(store: &Store) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store) -> Result<(), nos_store::errors::StorageError> {
     /// let e = store.fingerprint_schema_version(&DeviceId::new("pe1")?, CommitNumber(3))?;
     /// # let _ = e;
     /// # Ok(()) }
@@ -869,7 +869,7 @@ impl Snapshot<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, Snapshot};
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let n = view.version_a(Timestamp(1_709_474_400_000))?;
     /// # let _ = n;
     /// # Ok(()) }
@@ -917,7 +917,7 @@ impl Snapshot<'_> {
     /// ```no_run
     /// # use nos_store::history_log::TimeFilter;
     /// # use nos_store::engine::Snapshot;
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let all = view.versions_between(&TimeFilter::default())?;
     /// # let _ = all;
     /// # Ok(()) }
@@ -991,7 +991,7 @@ impl Snapshot<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::{Timestamp, DeviceId, Snapshot};
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let n = view.version_for(&DeviceId::new("pe1")?, Timestamp(1))?;
     /// # let _ = n;
     /// # Ok(()) }
@@ -1019,7 +1019,7 @@ impl Snapshot<'_> {
     /// # use std::sync::Arc;
     /// # use nos_store::engine::{Timestamp, DeviceId, Snapshot};
     /// # use nos_yang::context::YangContext;
-    /// # fn exemple(view: &Snapshot<'_>, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>, schema: Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
     /// let c = view.read_version_a(&DeviceId::new("pe1")?, Timestamp(1), &schema)?;
     /// # let _ = c;
     /// # Ok(()) }
@@ -1043,7 +1043,7 @@ impl Snapshot<'_> {
     /// # use nos_store::format::SchemasProvider;
     /// # use nos_store::history_log::TimeFilter;
     /// # use nos_store::engine::{DeviceId, Snapshot};
-    /// # fn exemple(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// let l = view.history_path(&DeviceId::new("pe1")?, &DataPath::root(), &TimeFilter::default(), schemas)?;
     /// # let _ = l;
     /// # Ok(()) }
@@ -1198,7 +1198,7 @@ impl Snapshot<'_> {
     ///
     /// ```no_run
     /// # use nos_store::engine::{DeviceId, Snapshot, CommitNumber};
-    /// # fn exemple(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(view: &Snapshot<'_>) -> Result<(), nos_store::errors::StorageError> {
     /// let e = view.fingerprint_schema_version(&DeviceId::new("pe1")?, CommitNumber(1))?;
     /// # let _ = e;
     /// # Ok(()) }

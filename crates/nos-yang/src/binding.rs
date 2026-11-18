@@ -1739,7 +1739,7 @@ fn type_kind(base: &ffi::lysc_type) -> Option<TypeKind> {
 // Model expressions (`must`, `when`, `unique`, prefixes): copied during extraction
 // ---------------------------------------------------------------------------------------------
 
-/// Writing module of an expression and `(préfixed, module)` table of this module.
+/// Writing module of an expression and `(prefix, module)` table of this module.
 ///
 /// libyang keeps, in the `prefixes` array of an expression, only the writing module (unprefixed
 /// entry, always first) and the **used** prefixes. The returned table adds the module's own
@@ -2224,7 +2224,7 @@ impl Extractor {
             case_default: None,
             musts: read_musts(p, &module.map_or_else(String::new, |m| chain(m.name))),
             whens: Vec::new(),
-            uniques: if nodetype == ffi::LYS_LIST {
+            unique_constraints: if nodetype == ffi::LYS_LIST {
                 read_unique(p)
             } else {
                 Vec::new()
@@ -3321,7 +3321,7 @@ module m {
 
     #[test]
     fn counter_libyang_arrays() {
-        // Synthetic array: [u64 counter][éléments].
+        // Synthetic array: [u64 counter][elements].
         let buffer: Vec<u64> = vec![3, 10, 20, 30];
         assert_eq!(slice(buffer[1..].as_ptr()), [10, 20, 30]);
         let empty: Vec<u64> = vec![0, 99];

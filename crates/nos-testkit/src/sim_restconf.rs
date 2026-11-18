@@ -1063,7 +1063,7 @@ fn ct_eq(left: &[u8], right: &[u8]) -> bool {
 
 fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let mut acc: u32 = 0;
+    let mut accumulator: u32 = 0;
     let mut bits = 0_u32;
     for byte in input.trim_end_matches('=').bytes() {
         let value = match byte {
@@ -1074,11 +1074,11 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
             b'/' => 63,
             _ => return None,
         };
-        acc = (acc << 6) | u32::from(value);
+        accumulator = (accumulator << 6) | u32::from(value);
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+            out.push(u8::try_from((accumulator >> bits) & 0xff).ok()?);
         }
     }
     Some(out)

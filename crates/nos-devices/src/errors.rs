@@ -341,7 +341,7 @@ impl DeviceError {
     /// use nos_devices::errors::DeviceError;
     /// use nos_store::engine::DeviceId;
     ///
-    /// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example() -> Result<(), nos_store::errors::StorageError> {
     /// let e = DeviceError::from_connection(
     ///     DeviceId::new("r1")?,
     ///     ConnectionError::ClosedSession,
@@ -372,7 +372,7 @@ impl DeviceError {
 /// ```no_run
 /// use nos_devices::errors::DriftError;
 /// use nos_store::engine::DeviceId;
-/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let e = DriftError::UnknownDevice { device: DeviceId::new("r1")? };
 /// assert!(e.to_string().contains("r1"));
 /// # Ok(()) }
@@ -464,8 +464,8 @@ pub enum DriftError {
 ///
 /// ```
 /// use nos_devices::errors::AlarmError;
-/// let e = AlarmError::InvalidKey { reason: "objet géré vide".to_owned() };
-/// assert!(e.to_string().contains("objet géré"));
+/// let e = AlarmError::InvalidKey { reason: "managed object empty".to_owned() };
+/// assert!(e.to_string().contains("managed object"));
 /// ```
 #[derive(Debug, Error)]
 pub enum AlarmError {

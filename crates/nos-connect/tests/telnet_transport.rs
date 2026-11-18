@@ -279,18 +279,18 @@ fn config_for(addr: SocketAddr, user: &str, pw: &str) -> TelnetConfig {
 /// Reads from the transport until `needle` has been received (timeouts of one poll are ignored).
 fn read_until(t: &mut dyn TransportCli, needle: &[u8], total: Duration) -> Res<Vec<u8>> {
     let deadline = Instant::now() + total;
-    let mut acc = Vec::new();
+    let mut accumulator = Vec::new();
     while Instant::now() < deadline {
         match t.read(Duration::from_millis(200)) {
-            Ok(bytes) => acc.extend_from_slice(&bytes),
+            Ok(bytes) => accumulator.extend_from_slice(&bytes),
             Err(ConnectionError::TimeoutExceeded { .. }) => {}
             Err(e) => return Err(e.into()),
         }
-        if contains_bytes(&acc, needle) {
-            return Ok(acc);
+        if contains_bytes(&accumulator, needle) {
+            return Ok(accumulator);
         }
     }
-    Err(format!("marker not received, got {:?}", text_of(&acc)).into())
+    Err(format!("marker not received, got {:?}", text_of(&accumulator)).into())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -895,27 +895,27 @@ impl russh::client::Handler for AcceptAny {
 async fn ssh_read_until(
     channel: &mut russh::Channel<russh::client::Msg>,
     needle: &str,
-    acc: &mut String,
+    accumulator: &mut String,
 ) -> Res<String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some(pos) = acc.find(needle) {
+        if let Some(pos) = accumulator.find(needle) {
             let end = pos + needle.len();
-            let head = acc[..end].to_owned();
-            *acc = acc[end..].to_owned();
+            let head = accumulator[..end].to_owned();
+            *accumulator = accumulator[end..].to_owned();
             return Ok(head);
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(format!("marker {needle:?} not received, got {acc:?}").into());
+            return Err(format!("marker {needle:?} not received, got {accumulator:?}").into());
         }
         match tokio::time::timeout(left, channel.wait()).await {
             Ok(Some(russh::ChannelMsg::Data { data })) => {
-                acc.push_str(&String::from_utf8_lossy(&data).replace("\r\n", "\n"));
+                accumulator.push_str(&String::from_utf8_lossy(&data).replace("\r\n", "\n"));
             }
             Ok(Some(_)) => {}
             Ok(None) | Err(_) => {
-                return Err(format!("marker {needle:?} not received, got {acc:?}").into());
+                return Err(format!("marker {needle:?} not received, got {accumulator:?}").into());
             }
         }
     }
@@ -964,16 +964,16 @@ fn sim_cli_ssh_accepts_a_password_and_serves_scripted_commands() -> Res<()> {
         );
         let mut channel = session.channel_open_session().await?;
         channel.request_shell(true).await?;
-        let mut acc = String::new();
-        ssh_read_until(&mut channel, "router>", &mut acc).await?;
+        let mut accumulator = String::new();
+        ssh_read_until(&mut channel, "router>", &mut accumulator).await?;
         channel.data(&b"enable\n"[..]).await?;
-        ssh_read_until(&mut channel, "router#", &mut acc).await?;
+        ssh_read_until(&mut channel, "router#", &mut accumulator).await?;
         channel.data(&b"show version\n"[..]).await?;
-        let output = ssh_read_until(&mut channel, "router#", &mut acc).await?;
+        let output = ssh_read_until(&mut channel, "router#", &mut accumulator).await?;
         assert!(output.contains("Example OS 1.0"), "got {output:?}");
         assert!(output.contains("uptime 5 days"), "got {output:?}");
         channel.data(&b"bogus command\n"[..]).await?;
-        let output = ssh_read_until(&mut channel, "router#", &mut acc).await?;
+        let output = ssh_read_until(&mut channel, "router#", &mut accumulator).await?;
         assert!(output.contains("% Invalid input"), "got {output:?}");
         Ok(())
     });

@@ -89,7 +89,7 @@ use crate::commands::ExitCode;
 /// use nos_north::commands::ExitCode;
 /// use nos_north::errors::NorthError;
 ///
-/// let e = NorthError::Usage { message: "commande inconnue « bidule »".to_owned() };
+/// let e = NorthError::Usage { message: "unknown command 'bidule'".to_owned() };
 /// assert_eq!(e.exit_code(), ExitCode::Usage);
 /// assert!(e.to_string().contains("bidule"));
 /// ```
@@ -245,7 +245,7 @@ impl NorthError {
     /// use nos_north::commands::ExitCode;
     /// use nos_north::errors::NorthError;
     ///
-    /// let e = NorthError::ConfigServer { reason: "dossier de données absent".to_owned() };
+    /// let e = NorthError::ConfigServer { reason: "data directory missing".to_owned() };
     /// assert_eq!(e.exit_code(), ExitCode::Usage);
     /// assert_eq!(e.exit_code().value(), 2);
     /// ```
@@ -567,7 +567,7 @@ pub fn status_http(label: ErrorLabel, situation: SituationHttp) -> u16 {
 /// ```no_run
 /// use nos_north::errors::{label_of, NorthError};
 ///
-/// let e = NorthError::Usage { message: "chemin mal écrit".to_owned() };
+/// let e = NorthError::Usage { message: "malformed path".to_owned() };
 /// let (error_type, label) = label_of(&e);
 /// println!("{} {}", error_type.text(), label.text());
 /// ```
@@ -663,7 +663,7 @@ pub fn northbound_command_j7_error(error: CommandErrorJ7) -> NorthError {
 /// use nos_store::engine::DeviceId;
 /// use nos_txn::errors::TxnError;
 ///
-/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let e = TxnError::UnknownDevice { device: DeviceId::new("r9")? };
 /// assert_eq!(exit_code_transaction(&e), ExitCode::UnknownDevice);
 /// # Ok(()) }
@@ -734,7 +734,7 @@ pub fn exit_code_transaction(error: &TxnError) -> ExitCode {
 /// use nos_north::commands::ExitCode;
 /// use nos_north::errors::exit_code_device;
 ///
-/// let e = DeviceError::InvalidName { name: "a b".to_owned(), reason: "caractère interdit".to_owned() };
+/// let e = DeviceError::InvalidName { name: "a b".to_owned(), reason: "forbidden character".to_owned() };
 /// assert_eq!(exit_code_device(&e), ExitCode::Usage);
 /// ```
 pub fn exit_code_device(error: &DeviceError) -> ExitCode {

@@ -45,7 +45,7 @@ Only a comment that **starts the line** counts; similar text inside a string is 
 |---|---|
 | Rust: `crates/**/tests/**/*.rs`, `crates/**/src/**/*.rs`, `fuzz/fuzz_targets/*.rs` | `//` comment followed by `exigence: <ID>[, <ID>...]` or by `exigence-na: <ID> <reason>` |
 | Python: `outils/**/test_*.py`, `crates/nos-compat/python/tests/**/*.py` | same with `#` |
-| Scenarios: `tests/bout-en-bout/**/*.yaml` | `exigences:` list at column 0 (`[a, b]` or dash list) and `#` comments |
+| Scenarios: `tests/end-to-end/**/*.yaml` | `exigences:` list at column 0 (`[a, b]` or dash list) and `#` comments |
 
 - A citation is a **precise** identifier. A group reference (`RFC6241-7.5`, `BRIEF-PERF-1..9`) gives the
   error "citation too broad"; an identifier absent from `connaissances/exigences/` gives "unknown
@@ -57,7 +57,7 @@ Only a comment that **starts the line** counts; similar text inside a string is 
 - `exigence: —` (or `–`, `-`, `aucune`) says explicitly that a test covers no requirement. Accepted
   **only** in files under `outils/` (neither coverage nor error); elsewhere (`crates/`, `fuzz/`,
   `tests/`) it is the error "citation without requirement" (code 1).
-- **Only tests cover.** Citations in `crates/**/tests/**`, `fuzz/**`, `tests/bout-en-bout/**`,
+- **Only tests cover.** Citations in `crates/**/tests/**`, `fuzz/**`, `tests/end-to-end/**`,
   `outils/**/test_*.py` and `crates/nos-compat/python/tests/**` cover. A citation in `crates/**/src/**`
   is read and checked (known and precise identifier) but does not cover: all of `src/` counts as production
   code, `#[cfg(test)]` modules are not distinguished. The requirement stays uncovered and the report also

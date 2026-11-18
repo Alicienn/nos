@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .type_attribute(".gnmi.SubscribeRequest", "#[allow(dead_code)]")
         .type_attribute(".gnmi.SubscribeResponse", "#[allow(dead_code)]")
         .type_attribute(".gnmi.Poll", "#[allow(dead_code)]")
-        .extern_path(".google.protobuf.Any", "crate::gnmi::protocole::Any")
+        .extern_path(".google.protobuf.Any", "crate::gnmi::protocol::Any")
         .compile_protos(&["proto/gnmi.proto"], &["proto"])?;
     Ok(())
 }

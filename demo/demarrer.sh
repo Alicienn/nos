@@ -71,7 +71,7 @@ portes:
     certificat: $dossier/serveur.pem
     cle: $dossier/serveur.cle
     delai_session_jsonrpc_s: 1800
-    certificat_client: non
+    client_certificate: none
   netconf:
     adresse: 127.0.0.1
     port: 1830
@@ -87,12 +87,12 @@ admettre_profils_communautaires: true
 limites: {taille_max_mio: 16, sessions_max: 100, requetes_par_session_jsonrpc: 1000}
 authentification: {duree_cache_s: 30}
 metriques: {adresse: 127.0.0.1:19464, tls: false}
-audit: {consigner_valeurs: true, page_max: 1000, quota_octets: 67108864}
-alarmes: {historique_max: 100, deduplication_s: 60}
+audit: {record_values: true, page_max: 1000, quota_bytes: 67108864}
+alarmes: {history_max: 100, deduplication_s: 60}
 ecarts_direct: {source_preferee: sondage, sondage_repli_s: 30}
-git: {depot: $dossier/config-git, branche: main, intervalle_flush_ms: 1000}
-regles: {actives: false}
-vagues: {strategie: canari, rollback_automatique: true}
+git: {repository: $dossier/config-git, branch: main, flush_interval_ms: 1000}
+rules: {active: false}
+vagues: {strategy: canari, automatic_rollback: true}
 YAML
 cat >"$dossier/serveur-docker.yaml" <<YAML
 version: 1
@@ -103,7 +103,7 @@ portes:
     certificat: /etc/nos/serveur.pem
     cle: /etc/nos/serveur.cle
     delai_session_jsonrpc_s: 1800
-    certificat_client: non
+    client_certificate: none
   netconf:
     adresse: 127.0.0.1
     port: 830
@@ -119,12 +119,12 @@ admettre_profils_communautaires: true
 limites: {taille_max_mio: 16, sessions_max: 100, requetes_par_session_jsonrpc: 1000}
 authentification: {duree_cache_s: 30}
 metriques: {adresse: 127.0.0.1:19464, tls: false}
-audit: {consigner_valeurs: true, page_max: 1000, quota_octets: 67108864}
-alarmes: {historique_max: 100, deduplication_s: 60}
+audit: {record_values: true, page_max: 1000, quota_bytes: 67108864}
+alarmes: {history_max: 100, deduplication_s: 60}
 ecarts_direct: {source_preferee: sondage, sondage_repli_s: 30}
-git: {depot: /var/lib/nos/config-git, branche: main, intervalle_flush_ms: 1000}
-regles: {actives: false}
-vagues: {strategie: canari, rollback_automatique: true}
+git: {repository: /var/lib/nos/config-git, branch: main, flush_interval_ms: 1000}
+rules: {active: false}
+vagues: {strategy: canari, automatic_rollback: true}
 YAML
 setsid env NOS_DONNEES="$dossier/data" NOS_CACHE_SCHEMAS="$dossier/cache" NOS_PROFILS="$dossier/profils" NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo "$cible/nos-server" serve --config "$dossier/serveur.yaml" </dev/null >"$dossier/serveur.log" 2>&1 &
 echo "$!" >"$dossier/serveur.pid"

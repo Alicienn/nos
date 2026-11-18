@@ -1,0 +1,1 @@
+<configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><router><router-name>Base</router-name><interface xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0" nc:operation="delete"><interface-name>nos-j1-lo1</interface-name></interface></router></configure>

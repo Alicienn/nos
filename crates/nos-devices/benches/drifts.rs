@@ -1,4 +1,4 @@
-//! Criterion measurement bench « ecarts » (WP122).
+//! Criterion measurement bench 'ecarts' (WP122).
 //!
 //! Required measurements:
 //! - `drifts_comparison_50k`: normalization + comparison only, unchanged 50,000-line config, in memory;

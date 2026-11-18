@@ -1,4 +1,4 @@
-//! RFC 7950 § 9.9 (leafref) conformance applied at model compilation (rule delegated to libyang 3, catalogue § 4.4).
+//! RFC 7950 § 9.9 (leafref) conformance applied at model compilation (rule delegated to libyang 3, catalog § 4.4).
 //!
 //! Test added by the orchestrator (traceability of J2). The modules are invented for the test.
 

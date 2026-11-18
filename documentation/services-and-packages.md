@@ -46,7 +46,7 @@ my-package/
 └── python/                   # the Python code of the service (optional)
 ```
 
-Two trial packages, without Python, are in `tests/bout-en-bout/j3_services/paquets/`.
+Two trial packages, without Python, are in `tests/end-to-end/j3_services/paquets/`.
 
 ### Templates
 
@@ -57,7 +57,7 @@ The evaluator is in `crates/nos-services/src/template/`.
 
 The sandbox (`crates/nos-services/src/sandbox.rs`) computes the plan of a service without any connection. This is
 one of the commitments of the project: write and test a service in a few minutes, without a device. The scenario
-`tests/bout-en-bout/j3_services/bac_a_sable.yaml` checks it.
+`tests/end-to-end/j3_services/bac_a_sable.yaml` checks it.
 
 ## Loading packages in the daemon
 

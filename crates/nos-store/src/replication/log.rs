@@ -749,7 +749,7 @@ pub struct StateMachine {
     store: Arc<Store>,
     schemas: Arc<dyn SchemasProvider>,
     offset: u64,
-    protocole: Mutex<u16>,
+    protocol: Mutex<u16>,
 }
 
 impl StateMachine {
@@ -759,7 +759,7 @@ impl StateMachine {
             store,
             schemas,
             offset: 0,
-            protocole: Mutex::new(1),
+            protocol: Mutex::new(1),
         }
     }
     /// Resumes with the offset reread from the persistent Raft log metadata.
@@ -772,7 +772,7 @@ impl StateMachine {
             store,
             schemas,
             offset,
-            protocole: Mutex::new(1),
+            protocol: Mutex::new(1),
         }
     }
     /// Applies the entry once; an already applied index is idempotent.
@@ -802,7 +802,7 @@ impl StateMachine {
             });
         }
         if let ReplicatedEntry::Scope { version_min, .. } = entry {
-            let active = *self.protocole.lock().unwrap_or_else(|p| p.into_inner());
+            let active = *self.protocol.lock().unwrap_or_else(|p| p.into_inner());
             if *version_min > active {
                 return Err(StorageError::ProtocolVersion {
                     local: active,
@@ -811,7 +811,7 @@ impl StateMachine {
             }
         }
         if let ReplicatedEntry::ProtocolActivation(v) = entry {
-            let active = *self.protocole.lock().unwrap_or_else(|p| p.into_inner());
+            let active = *self.protocol.lock().unwrap_or_else(|p| p.into_inner());
             if *v < active {
                 return Err(StorageError::ProtocolVersion {
                     local: active,
@@ -835,7 +835,7 @@ impl StateMachine {
         self.store
             .apply_replicated_entry(CommitNumber(number_value), &writing)?;
         if let ReplicatedEntry::ProtocolActivation(v) = entry {
-            let mut active = self.protocole.lock().unwrap_or_else(|p| p.into_inner());
+            let mut active = self.protocol.lock().unwrap_or_else(|p| p.into_inner());
             *active = *v;
         }
         if let ReplicatedEntry::ReadOnly(v) = entry {

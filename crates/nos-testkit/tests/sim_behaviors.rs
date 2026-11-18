@@ -625,7 +625,7 @@ fn yaml_invalid() {
     }
 }
 
-// ================================================================ Alea
+// ================================================================ Random
 
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, cases: 64, ..ProptestConfig::default() })]

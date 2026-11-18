@@ -11,7 +11,7 @@ listeners:
     certificate: ${NOS_J10_TLS}/serveur.pem
     key: ${NOS_J10_TLS}/serveur.cle
     jsonrpc_session_timeout_s: 1800
-    client_certificate: non
+    client_certificate: none
   netconf:
     address: 0.0.0.0
     port: 830
@@ -42,8 +42,8 @@ commit_queue:
   activated_by_default: false
   retry_delay_s: 5
   parallelism: 8
-  default_mode: atomique
-  default_error_option: continuer
+  default_mode: atomic
+  default_error_option: continue
 server:
   control_socket: /var/lib/nos/controle.sock
 lsa:

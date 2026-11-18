@@ -890,10 +890,7 @@ async fn tracked_span_transaction() {
         root.fields.get("transaction_id"),
         Some(&report.id.to_string())
     );
-    assert_eq!(
-        root.fields.get("equipement").map(String::as_str),
-        Some("r1")
-    );
+    assert_eq!(root.fields.get("device").map(String::as_str), Some("r1"));
     assert_eq!(
         root.fields.get("empreinte_plan"),
         Some(&plan.fingerprint.to_string())
@@ -1009,9 +1006,9 @@ async fn tracked_error_event() {
         "dans le span de l'étape"
     );
     let field = |name: &str| evnt.fields.get(name).map(String::as_str);
-    assert_eq!(field("equipement"), Some("r1"));
-    assert_eq!(field("etape"), Some("envoi"));
-    assert_eq!(field("effet"), Some("inchange"));
+    assert_eq!(field("device"), Some("r1"));
+    assert_eq!(field("step"), Some("envoi"));
+    assert_eq!(field("effect"), Some("inchange"));
     assert_eq!(field("error_tag"), Some("invalid-value"));
 }
 
@@ -1057,8 +1054,8 @@ async fn tracked_empty_plan() {
     let roots = roots(&capture);
     assert_eq!(roots.len(), 1);
     assert_eq!(
-        roots[0].fields.get("resultat").map(String::as_str),
-        Some("rien à faire")
+        roots[0].fields.get("result").map(String::as_str),
+        Some("nothing to do")
     );
     assert!(
         children(&capture).iter().all(|s| s.name != "connexion"),

@@ -89,7 +89,7 @@
 //!     VerificationTls, GnmiPath, GnmiPathItem,
 //! };
 //! use nos_connect::netconf_transport::Secret;
-//! # async fn exemple(
+//! # async fn example(
 //! #     context: Arc<nos_yang::context::YangContext>,
 //! #     edition: nos_data::merge::Edition,
 //! # ) -> Result<(), nos_connect::errors::ConnectionError> {
@@ -523,7 +523,7 @@ impl GnmiPath {
     ///
     /// ```no_run
     /// use nos_connect::gnmi::{GnmiPath, GnmiOrigin};
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(ctx: &nos_yang::context::YangContext) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let g = GnmiPath::parse("/reseau/interface[name=eth0]", GnmiOrigin::Openconfig)?;
     /// let m2 = g.to_data_path(ctx)?;
     /// println!("{m2}");
@@ -882,7 +882,7 @@ impl NotificationGnmi {
     ///
     /// ```no_run
     /// use nos_connect::gnmi::NotificationGnmi;
-    /// # fn exemple(n: &NotificationGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(n: &NotificationGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
     /// for m in n.absolute_paths()? {
     ///     println!("{}", m.path);
     /// }
@@ -1205,9 +1205,9 @@ impl PlanSet {
     ///
     /// ```no_run
     /// use nos_connect::gnmi::{OptionsProjection, GnmiOrigin, PlanSet};
-    /// # fn exemple(edition: &nos_data::merge::Edition) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(edition: &nos_data::merge::Edition) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let plan = PlanSet::from_edition(edition, &OptionsProjection::new_items(GnmiOrigin::Openconfig))?;
-    /// println!("{} opération(s)", plan.operation_count());
+    /// println!("{} operation(s)", plan.operation_count());
     /// # Ok(()) }
     /// ```
     pub fn from_edition(
@@ -1377,7 +1377,7 @@ impl PlanSet {
     ///
     /// ```no_run
     /// use nos_connect::gnmi::MaskedValues;
-    /// # fn exemple(plan: &nos_connect::gnmi::PlanSet) {
+    /// # fn example(plan: &nos_connect::gnmi::PlanSet) {
     /// println!("{}", plan.describe(None, &MaskedValues::by_default()));
     /// # }
     /// ```
@@ -1559,7 +1559,7 @@ impl SetResult {
 /// ```no_run
 /// use nos_connect::gnmi::{encode_gnmi_value, GnmiEncoding};
 /// use nos_data::path::DataPath;
-/// # fn exemple(tree: &nos_data::tree::DataTree) -> Result<(), Box<dyn std::error::Error>> {
+/// # fn example(tree: &nos_data::tree::DataTree) -> Result<(), Box<dyn std::error::Error>> {
 /// let path = DataPath::parse("/ex-reseau:reseau/description")?;
 /// let value = encode_gnmi_value(tree, &path, GnmiEncoding::JsonIetf)?;
 /// assert!(value.size() > 0);
@@ -1706,7 +1706,7 @@ fn trim_ascii(mut bytes: &[u8]) -> &[u8] {
 /// use std::sync::Arc;
 /// use nos_connect::gnmi::{decode_gnmi_value, GnmiValue};
 /// use nos_data::path::DataPath;
-/// # fn exemple(ctx: &Arc<nos_yang::context::YangContext>) -> Result<(), Box<dyn std::error::Error>> {
+/// # fn example(ctx: &Arc<nos_yang::context::YangContext>) -> Result<(), Box<dyn std::error::Error>> {
 /// let path = DataPath::parse("/ex-reseau:reseau/description")?;
 /// let tree = decode_gnmi_value(ctx, &path, &GnmiValue::JsonIetf(br#""core""#.to_vec()))?;
 /// assert_eq!(tree.size(), 2);
@@ -1920,9 +1920,9 @@ pub fn decode_gnmi_value(
 /// ```no_run
 /// use std::sync::Arc;
 /// use nos_connect::gnmi::{notifications_to_tree, NotificationGnmi};
-/// # fn exemple(ctx: &Arc<nos_yang::context::YangContext>, n: Vec<NotificationGnmi>) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # fn example(ctx: &Arc<nos_yang::context::YangContext>, n: Vec<NotificationGnmi>) -> Result<(), nos_connect::errors::ConnectionError> {
 /// let tree = notifications_to_tree(ctx, &n)?;
-/// println!("{} nœuds", tree.size());
+/// println!("{} nodes", tree.size());
 /// # Ok(()) }
 /// ```
 pub fn notifications_to_tree(
@@ -2411,7 +2411,7 @@ fn check_json_limits(bytes: &[u8], limits: GnmiLimits) -> Result<(), ConnectionE
 // Messages: the only entry point to protobuf decoding
 // ---------------------------------------------------------------------------------------------
 
-pub(crate) mod protocole {
+pub(crate) mod protocol {
     #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct Any {
         #[prost(string, tag = "1")]
@@ -2630,12 +2630,12 @@ fn invalid(reason: &str) -> ConnectionError {
         reason: reason.to_owned(),
     }
 }
-fn to_path(c: &GnmiPath) -> protocole::Path {
-    protocole::Path {
+fn to_path(c: &GnmiPath) -> protocol::Path {
+    protocol::Path {
         elem: c
             .elements
             .iter()
-            .map(|e| protocole::PathElem {
+            .map(|e| protocol::PathElem {
                 name: e.name.clone(),
                 key: e.keys.clone().into_iter().collect(),
             })
@@ -2644,16 +2644,16 @@ fn to_path(c: &GnmiPath) -> protocole::Path {
         target: String::new(),
     }
 }
-fn to_prefix(p: &GnmiPrefix) -> protocole::Path {
+fn to_prefix(p: &GnmiPrefix) -> protocol::Path {
     let mut c = to_path(&p.path);
     c.target = p.target.clone().unwrap_or_default();
     c
 }
-fn from_path(p: protocole::Path) -> Result<GnmiPath, ConnectionError> {
+fn from_path(p: protocol::Path) -> Result<GnmiPath, ConnectionError> {
     from_path_with_limits(p, GnmiLimits::by_default())
 }
 fn from_path_with_limits(
-    p: protocole::Path,
+    p: protocol::Path,
     limits: GnmiLimits,
 ) -> Result<GnmiPath, ConnectionError> {
     if p.elem.len() > limits.elements_by_path_max {
@@ -2678,8 +2678,8 @@ fn from_path_with_limits(
     }
     Ok(GnmiPath { origin, elements })
 }
-fn to_typed(v: &GnmiValue) -> Result<protocole::TypedValue, ConnectionError> {
-    use protocole::typed_value::Value;
+fn to_typed(v: &GnmiValue) -> Result<protocol::TypedValue, ConnectionError> {
+    use protocol::typed_value::Value;
     let value = match v {
         GnmiValue::JsonIetf(v) => Value::JsonIetfVal(v.clone()),
         GnmiValue::Json(v) => Value::JsonVal(v.clone()),
@@ -2691,7 +2691,7 @@ fn to_typed(v: &GnmiValue) -> Result<protocole::TypedValue, ConnectionError> {
             GnmiScalar::Floating(x) => Value::FloatVal(*x as f32),
             GnmiScalar::Bytes(x) => Value::BytesVal(x.clone()),
         },
-        GnmiValue::Array(xs) => Value::LeaflistVal(protocole::ScalarArray {
+        GnmiValue::Array(xs) => Value::LeaflistVal(protocol::ScalarArray {
             element: xs
                 .iter()
                 .map(|x| {
@@ -2703,7 +2703,7 @@ fn to_typed(v: &GnmiValue) -> Result<protocole::TypedValue, ConnectionError> {
                         GnmiScalar::Floating(v) => Value::FloatVal(*v as f32),
                         GnmiScalar::Bytes(v) => Value::BytesVal(v.clone()),
                     };
-                    protocole::TypedValue {
+                    protocol::TypedValue {
                         value: Some(scalar),
                     }
                 })
@@ -2711,10 +2711,10 @@ fn to_typed(v: &GnmiValue) -> Result<protocole::TypedValue, ConnectionError> {
         }),
         GnmiValue::Unsupported(_) => return Err(invalid("valeur non représentable")),
     };
-    Ok(protocole::TypedValue { value: Some(value) })
+    Ok(protocol::TypedValue { value: Some(value) })
 }
-fn from_typed(v: protocole::TypedValue) -> Result<GnmiValue, ConnectionError> {
-    use protocole::typed_value::Value;
+fn from_typed(v: protocol::TypedValue) -> Result<GnmiValue, ConnectionError> {
+    use protocol::typed_value::Value;
     Ok(match v.value.ok_or_else(|| invalid("TypedValue vide"))? {
         Value::JsonIetfVal(x) => GnmiValue::JsonIetf(x),
         Value::JsonVal(x) => GnmiValue::Json(x),
@@ -2816,14 +2816,14 @@ pub enum MessageGnmi {
 
 /// Internal `Subscribe` stream: the transport, protobuf types and bounds remain crate-private.
 pub(crate) struct GnmiFlow {
-    stream: tonic::Streaming<protocole::SubscribeResponse>,
+    stream: tonic::Streaming<protocol::SubscribeResponse>,
     limit_bytes: usize,
 }
 
 impl GnmiFlow {
     pub(crate) async fn receive(
         &mut self,
-    ) -> Result<Option<protocole::SubscribeResponse>, ConnectionError> {
+    ) -> Result<Option<protocol::SubscribeResponse>, ConnectionError> {
         self.stream
             .message()
             .await
@@ -2853,7 +2853,7 @@ impl GnmiFlow {
 ///
 /// ```no_run
 /// use nos_connect::gnmi::{decoder_message_gnmi, GnmiMessageKind, MessageGnmi};
-/// # fn exemple(bytes: &[u8]) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # fn example(bytes: &[u8]) -> Result<(), nos_connect::errors::ConnectionError> {
 /// if let MessageGnmi::ReadResponse(notifications) = decoder_message_gnmi(bytes, GnmiMessageKind::ReadResponse)? {
 ///     println!("{} notification(s)", notifications.len());
 /// }
@@ -2867,7 +2867,7 @@ pub fn decoder_message_gnmi(
     if bytes.len() > GnmiLimits::by_default().max_received_message {
         return Err(invalid("message protobuf trop grand"));
     }
-    use protocole as p;
+    use protocol as p;
     let result = match kind {
         GnmiMessageKind::CapacitiesResponse => {
             let m = p::CapabilityResponse::decode(bytes)
@@ -2989,7 +2989,7 @@ pub fn decoder_message_gnmi(
     Ok(result)
 }
 
-fn convert_capabilities(m: protocole::CapabilityResponse) -> GnmiCapabilities {
+fn convert_capabilities(m: protocol::CapabilityResponse) -> GnmiCapabilities {
     GnmiCapabilities {
         version_gnmi: m.g_nmi_version,
         encodings: m
@@ -3010,7 +3010,7 @@ fn convert_capabilities(m: protocole::CapabilityResponse) -> GnmiCapabilities {
 }
 
 fn convert_get_response(
-    m: protocole::GetResponse,
+    m: protocol::GetResponse,
     limits: GnmiLimits,
 ) -> Result<Vec<NotificationGnmi>, ConnectionError> {
     if m.notification.len() > limits.notifications_max {
@@ -3056,10 +3056,10 @@ fn convert_get_response(
 }
 
 pub(crate) fn decoder_notification_subscribe(
-    notification: protocole::Notification,
+    notification: protocol::Notification,
 ) -> Result<NotificationGnmi, ConnectionError> {
     convert_get_response(
-        protocole::GetResponse {
+        protocol::GetResponse {
             notification: vec![notification],
             error: None,
             extension: Vec::new(),
@@ -3087,7 +3087,7 @@ pub(crate) fn decoder_notification_subscribe(
 /// ```
 pub fn encoder_message_gnmi(message: &MessageGnmi) -> Result<Vec<u8>, ConnectionError> {
     use prost::Message;
-    use protocole as p;
+    use protocol as p;
     macro_rules! enc_short {
         ($m:expr) => {{
             let m = $m;
@@ -3446,7 +3446,7 @@ impl GnmiParameters {
     /// (other field), always before any connection.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::gnmi::GnmiParameters) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(p: &nos_connect::gnmi::GnmiParameters) -> Result<(), nos_connect::errors::ConnectionError> {
     /// p.verify()?;
     /// # Ok(()) }
     /// ```
@@ -3598,7 +3598,7 @@ pub trait GnmiObserver: Send + Sync {
 ///
 /// ```no_run
 /// use nos_connect::gnmi::{ClientGnmi, GnmiParameters};
-/// # async fn exemple(params: GnmiParameters) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # async fn example(params: GnmiParameters) -> Result<(), nos_connect::errors::ConnectionError> {
 /// let client = ClientGnmi::connect(params).await?;
 /// println!("{} : gNMI {}", client.name(), client.capabilities_negotiated().version_gnmi);
 /// client.close().await?;
@@ -3637,7 +3637,7 @@ impl ClientGnmi {
     ///
     /// ```no_run
     /// use nos_connect::gnmi::{ClientGnmi, GnmiParameters};
-    /// # async fn exemple(params: GnmiParameters) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # async fn example(params: GnmiParameters) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let _client = ClientGnmi::connect(params).await?;
     /// # Ok(()) }
     /// ```
@@ -3832,13 +3832,13 @@ impl ClientGnmi {
         if !self.usable {
             return Err(ConnectionError::ClosedSession);
         }
-        let request = protocole::SubscribeRequest {
-            request: Some(protocole::subscribe_request::Request::Subscribe(
-                protocole::SubscriptionList {
+        let request = protocol::SubscribeRequest {
+            request: Some(protocol::subscribe_request::Request::Subscribe(
+                protocol::SubscriptionList {
                     prefix: Some(to_prefix(path_prefix)),
                     subscription: paths
                         .iter()
-                        .map(|path| protocole::Subscription {
+                        .map(|path| protocol::Subscription {
                             path: Some(to_path(path)),
                             mode,
                             sample_interval: interval_ns,
@@ -3847,7 +3847,7 @@ impl ClientGnmi {
                         })
                         .collect(),
                     qos: None,
-                    mode: protocole::subscription_list::Mode::Stream as i32,
+                    mode: protocol::subscription_list::Mode::Stream as i32,
                     allow_aggregation: false,
                     use_models: Vec::new(),
                     encoding,
@@ -3863,9 +3863,9 @@ impl ClientGnmi {
             host: format!("{}:{}", self.params.host, self.params.port),
             message: crate::errors::cap_message(&e.to_string()),
         })?;
-        struct SingleRequest(Option<protocole::SubscribeRequest>);
+        struct SingleRequest(Option<protocol::SubscribeRequest>);
         impl tonic::codegen::tokio_stream::Stream for SingleRequest {
-            type Item = protocole::SubscribeRequest;
+            type Item = protocol::SubscribeRequest;
             fn poll_next(
                 mut self: std::pin::Pin<&mut Self>,
                 _: &mut std::task::Context<'_>,
@@ -3903,7 +3903,7 @@ impl ClientGnmi {
     /// required by [`ClientGnmi::read`] (which builds a tree).
     ///
     /// ```no_run
-    /// # fn exemple(client: nos_connect::gnmi::ClientGnmi, ctx: std::sync::Arc<nos_yang::context::YangContext>) {
+    /// # fn example(client: nos_connect::gnmi::ClientGnmi, ctx: std::sync::Arc<nos_yang::context::YangContext>) {
     /// let client = client.with_schema(ctx);
     /// assert!(client.schema().is_some());
     /// # }
@@ -3916,7 +3916,7 @@ impl ClientGnmi {
     /// Attaches an observer of protobuf messages.
     ///
     /// ```no_run
-    /// # fn exemple(client: nos_connect::gnmi::ClientGnmi, o: std::sync::Arc<dyn nos_connect::gnmi::GnmiObserver>) {
+    /// # fn example(client: nos_connect::gnmi::ClientGnmi, o: std::sync::Arc<dyn nos_connect::gnmi::GnmiObserver>) {
     /// let client = client.with_observer(o);
     /// assert!(client.observer().is_some());
     /// # }
@@ -3929,7 +3929,7 @@ impl ClientGnmi {
     /// Attached schema, if any.
     ///
     /// ```no_run
-    /// # fn exemple(client: &nos_connect::gnmi::ClientGnmi) -> bool { client.schema().is_some() }
+    /// # fn example(client: &nos_connect::gnmi::ClientGnmi) -> bool { client.schema().is_some() }
     /// ```
     pub fn schema(&self) -> Option<&Arc<YangContext>> {
         self.schema.as_ref()
@@ -3938,7 +3938,7 @@ impl ClientGnmi {
     /// Attached observer, if any.
     ///
     /// ```no_run
-    /// # fn exemple(client: &nos_connect::gnmi::ClientGnmi) -> bool { client.observer().is_some() }
+    /// # fn example(client: &nos_connect::gnmi::ClientGnmi) -> bool { client.observer().is_some() }
     /// ```
     pub fn observer(&self) -> Option<&Arc<dyn GnmiObserver>> {
         self.observer.as_ref()
@@ -3947,7 +3947,7 @@ impl ClientGnmi {
     /// Device name (that of [`GnmiParameters::device_name`]).
     ///
     /// ```no_run
-    /// # fn exemple(client: &nos_connect::gnmi::ClientGnmi) -> &str { client.name() }
+    /// # fn example(client: &nos_connect::gnmi::ClientGnmi) -> &str { client.name() }
     /// ```
     pub fn name(&self) -> &str {
         &self.name
@@ -3956,7 +3956,7 @@ impl ClientGnmi {
     /// Capabilities obtained at connection (or at the last call to [`ClientGnmi::capabilities`]).
     ///
     /// ```no_run
-    /// # fn exemple(client: &nos_connect::gnmi::ClientGnmi) -> usize { client.capabilities_negotiated().models.len() }
+    /// # fn example(client: &nos_connect::gnmi::ClientGnmi) -> usize { client.capabilities_negotiated().models.len() }
     /// ```
     pub fn capabilities_negotiated(&self) -> &GnmiCapabilities {
         &self.capabilities
@@ -3966,7 +3966,7 @@ impl ClientGnmi {
     /// [`ClientGnmi::close`]).
     ///
     /// ```no_run
-    /// # fn exemple(client: &nos_connect::gnmi::ClientGnmi) -> bool { client.is_usable() }
+    /// # fn example(client: &nos_connect::gnmi::ClientGnmi) -> bool { client.is_usable() }
     /// ```
     pub fn is_usable(&self) -> bool {
         self.usable
@@ -3976,7 +3976,7 @@ impl ClientGnmi {
     /// [`ClientGnmi::capabilities_negotiated`]. Errors: see the module; `operation` = `capabilities`.
     ///
     /// ```no_run
-    /// # async fn exemple(client: &mut nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # async fn example(client: &mut nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let c = client.capabilities().await?;
     /// println!("{} modèle(s)", c.models.len());
     /// # Ok(()) }
@@ -3985,7 +3985,7 @@ impl ClientGnmi {
         let mut c = tonic::client::Grpc::new(self.channel.clone())
             .max_decoding_message_size(self.params.limits.max_received_message.min(4 * 1024 * 1024))
             .max_encoding_message_size(self.params.limits.max_sent_message);
-        let mut req = tonic::Request::new(protocole::CapabilityRequest { extension: vec![] });
+        let mut req = tonic::Request::new(protocol::CapabilityRequest { extension: vec![] });
         self.add_auth(req.metadata_mut());
         c.ready().await.map_err(|e| {
             wrap(
@@ -3998,7 +3998,7 @@ impl ClientGnmi {
                 },
             )
         })?;
-        let response: tonic::Response<protocole::CapabilityResponse> = tokio::time::timeout(
+        let response: tonic::Response<protocol::CapabilityResponse> = tokio::time::timeout(
             self.params.timeouts.response,
             c.unary(
                 req,
@@ -4046,7 +4046,7 @@ impl ClientGnmi {
     ///
     /// ```no_run
     /// use nos_connect::gnmi::{GnmiPath, GnmiOrigin, GnmiDataType};
-    /// # async fn exemple(client: &mut nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # async fn example(client: &mut nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let tree = client.read(&[GnmiPath::root(GnmiOrigin::Openconfig)], GnmiDataType::Config).await?;
     /// println!("{} nœuds", tree.size());
     /// # Ok(()) }
@@ -4076,7 +4076,7 @@ impl ClientGnmi {
     ///
     /// ```no_run
     /// use nos_connect::gnmi::{GnmiPath, GnmiOrigin, GnmiDataType};
-    /// # async fn exemple(client: &mut nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # async fn example(client: &mut nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let n = client.read_notifications(&[GnmiPath::root(GnmiOrigin::Native)], GnmiDataType::All).await?;
     /// println!("{}", n.len());
     /// # Ok(()) }
@@ -4110,7 +4110,7 @@ impl ClientGnmi {
             .max_decoding_message_size(self.params.limits.max_received_message.min(4 * 1024 * 1024))
             .max_encoding_message_size(self.params.limits.max_sent_message);
         use prost::Message;
-        let request_message = protocole::GetRequest::decode(bytes.as_slice())
+        let request_message = protocol::GetRequest::decode(bytes.as_slice())
             .map_err(|e| wrap(&self.name, "get", invalid(&e.to_string())))?;
         let mut request = tonic::Request::new(request_message);
         self.add_auth(request.metadata_mut());
@@ -4128,7 +4128,7 @@ impl ClientGnmi {
         if let Some(o) = &self.observer {
             o.sent(OperationGnmi::Get, &bytes);
         }
-        let response: tonic::Response<protocole::GetResponse> = tokio::time::timeout(
+        let response: tonic::Response<protocol::GetResponse> = tokio::time::timeout(
             self.params.timeouts.response,
             c.unary(
                 request,
@@ -4188,7 +4188,7 @@ impl ClientGnmi {
     ///
     /// ```no_run
     /// use nos_connect::gnmi::PlanSet;
-    /// # async fn exemple(client: &mut nos_connect::gnmi::ClientGnmi, plan: PlanSet) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # async fn example(client: &mut nos_connect::gnmi::ClientGnmi, plan: PlanSet) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let r = client.apply(&plan).await?;
     /// println!("{} opération(s)", r.operations.len());
     /// # Ok(()) }
@@ -4272,7 +4272,7 @@ impl ClientGnmi {
         if let Some(o) = &self.observer {
             o.sent(OperationGnmi::Set, &bytes);
         }
-        let response: tonic::Response<protocole::SetResponse> = match attempt {
+        let response: tonic::Response<protocol::SetResponse> = match attempt {
             Err(_) => {
                 self.usable = false;
                 return Err(wrap(
@@ -4565,7 +4565,7 @@ impl ClientGnmi {
     /// fails; a session already unusable closes without error.
     ///
     /// ```no_run
-    /// # async fn exemple(client: nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # async fn example(client: nos_connect::gnmi::ClientGnmi) -> Result<(), nos_connect::errors::ConnectionError> {
     /// client.close().await?;
     /// # Ok(()) }
     /// ```
@@ -4616,26 +4616,26 @@ fn status(s: tonic::Status, params: &GnmiParameters) -> ConnectionError {
         details,
     }
 }
-fn set_response_details(s: &tonic::Status) -> Option<protocole::SetResponse> {
+fn set_response_details(s: &tonic::Status) -> Option<protocol::SetResponse> {
     use prost::Message;
-    if let Ok(status) = protocole::GoogleRpcStatus::decode(s.details())
+    if let Ok(status) = protocol::GoogleRpcStatus::decode(s.details())
         && let Some(detail) = status
             .details
             .into_iter()
             .find(|detail| detail.type_url == "type.googleapis.com/gnmi.SetResponse")
-        && let Ok(response) = protocole::SetResponse::decode(detail.value.as_slice())
+        && let Ok(response) = protocol::SetResponse::decode(detail.value.as_slice())
     {
         return Some(response);
     }
-    let details = protocole::DetailsSetProto::decode(s.details()).ok()?;
-    Some(protocole::SetResponse {
+    let details = protocol::DetailsSetProto::decode(s.details()).ok()?;
+    Some(protocol::SetResponse {
         response: details
             .operations
             .into_iter()
-            .map(|op| protocole::UpdateResult {
+            .map(|op| protocol::UpdateResult {
                 timestamp: 0,
                 path: op.path,
-                message: Some(protocole::Error {
+                message: Some(protocol::Error {
                     code: op.code as u32,
                     message: op.message,
                     data: Vec::new(),
@@ -4698,12 +4698,12 @@ fn apply_prefix_path(path_prefix: &GnmiPath, mut path: GnmiPath) -> GnmiPath {
     }
     path
 }
-fn to_set_request(plan: &PlanSet) -> Result<protocole::SetRequest, ConnectionError> {
+fn to_set_request(plan: &PlanSet) -> Result<protocol::SetRequest, ConnectionError> {
     let message = encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone()))?;
     match decoder_message_gnmi(&message, GnmiMessageKind::WriteRequest)? {
         MessageGnmi::WriteRequest(_) => {
             use prost::Message;
-            protocole::SetRequest::decode(message.as_slice()).map_err(|e| invalid(&e.to_string()))
+            protocol::SetRequest::decode(message.as_slice()).map_err(|e| invalid(&e.to_string()))
         }
         _ => Err(invalid("requête Set incohérente")),
     }
@@ -4949,29 +4949,29 @@ mod tests {
             from_typed(to_typed(&array).expect("tableau encodable")).expect("tableau décodable"),
             array
         );
-        let typed = protocole::TypedValue { value: None };
+        let typed = protocol::TypedValue { value: None };
         assert!(matches!(
             from_typed(typed),
             Err(ConnectionError::InvalidGnmiResponse { .. })
         ));
         assert_eq!(
-            from_typed(protocole::TypedValue {
-                value: Some(protocole::typed_value::Value::DoubleVal(1.25)),
+            from_typed(protocol::TypedValue {
+                value: Some(protocol::typed_value::Value::DoubleVal(1.25)),
             })
             .expect("double_val accepté"),
             GnmiValue::Scalar(GnmiScalar::Floating(1.25))
         );
-        let typed = protocole::TypedValue {
-            value: Some(protocole::typed_value::Value::FloatVal(f32::INFINITY)),
+        let typed = protocol::TypedValue {
+            value: Some(protocol::typed_value::Value::FloatVal(f32::INFINITY)),
         };
         assert!(matches!(
             from_typed(typed),
             Err(ConnectionError::InvalidGnmiResponse { .. })
         ));
-        let typed = protocole::TypedValue {
-            value: Some(protocole::typed_value::Value::LeaflistVal(
-                protocole::ScalarArray {
-                    element: vec![protocole::TypedValue { value: None }],
+        let typed = protocol::TypedValue {
+            value: Some(protocol::typed_value::Value::LeaflistVal(
+                protocol::ScalarArray {
+                    element: vec![protocol::TypedValue { value: None }],
                 },
             )),
         };
@@ -5020,8 +5020,8 @@ mod tests {
     #[test]
     fn protocol_path_encodes_element_to_official_tag() {
         use prost::Message;
-        let encoded = protocole::Path {
-            elem: vec![protocole::PathElem {
+        let encoded = protocol::Path {
+            elem: vec![protocol::PathElem {
                 name: "a".into(),
                 key: BTreeMap::new(),
             }],
@@ -5231,11 +5231,11 @@ mod tests {
     fn decode_public_message_near_transport_cap() {
         use prost::Message;
         let value = vec![b' '; 4 * 1024 * 1024 - 64];
-        let response = protocole::GetResponse {
-            notification: vec![protocole::Notification {
-                update: vec![protocole::Update {
-                    val: Some(protocole::TypedValue {
-                        value: Some(protocole::typed_value::Value::JsonIetfVal(value)),
+        let response = protocol::GetResponse {
+            notification: vec![protocol::Notification {
+                update: vec![protocol::Update {
+                    val: Some(protocol::TypedValue {
+                        value: Some(protocol::typed_value::Value::JsonIetfVal(value)),
                     }),
                     ..Default::default()
                 }],

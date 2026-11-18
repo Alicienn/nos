@@ -1,0 +1,78 @@
+version: 1
+name: j8_mise_a_jour_sous_charge
+description: "Keeps reads and writes going during the sequenced update of the three members."
+requirements: [BRIEF-PERF-7, NSO-HA-MAJ-01, NSO-HA-MAJ-04]
+# exigence: BRIEF-PERF-7
+# exigence: NSO-HA-MAJ-01
+# exigence: NSO-HA-MAJ-04
+bench: true
+variables: {}
+targets:
+  api:
+    type: http
+    host: "${NOS_J8_LEADER_HOST}"
+    port: "${NOS_J8_LEADER_HTTP_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    authority: "${NOS_J8_CA}"
+  cli:
+    type: ssh
+    host: "${NOS_J8_LEADER_HOST}"
+    port: "${NOS_J8_LEADER_SSH_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    fingerprint: "${NOS_J8_LEADER_FINGERPRINT}"
+steps:
+  - name: lancer_mise_a_jour
+    target: cli
+    cli_ssh: {lines: ["mise-a-jour lancer --version 2"], timeout_s: 10}
+    expected: {output_contains: ["mise à jour lancée"]}
+  - name: charge_et_mise_a_jour
+    parallel:
+      repetitions: 100
+      branches:
+        - target: api
+          restconf:
+            method: PUT
+            path: /restconf/data/nos-j8-echelle:charge/compteur
+            headers: {Content-Type: application/yang-data+json}
+            body: {json: {"nos-j8-echelle:compteur": "${NOS_J8_VALUE_LOAD}"}}
+          expected: {status_among: [200, 201, 204]}
+        - target: api
+          restconf:
+            method: PUT
+            path: /restconf/data/nos-j8-echelle:charge/compteur
+            headers: {Content-Type: application/yang-data+json}
+            body: {json: {"nos-j8-echelle:compteur": "${NOS_J8_VALUE_LOAD}"}}
+          expected: {status_among: [200, 201, 204]}
+        - target: api
+          restconf: {method: GET, path: /restconf/data/nos-j8-echelle:charge/compteur}
+          expected: {status: 200}
+        - target: api
+          restconf: {method: GET, path: /restconf/data/nos-j8-echelle:charge/compteur}
+          expected: {status: 200}
+        - target: api
+          restconf: {method: GET, path: /restconf/data/nos-j8-echelle:charge/compteur}
+          expected: {status: 200}
+        - target: api
+          restconf: {method: GET, path: /restconf/data/nos-j8-echelle:charge/compteur}
+          expected: {status: 200}
+        - target: api
+          restconf: {method: GET, path: /restconf/data/nos-j8-echelle:charge/compteur}
+          expected: {status: 200}
+        - target: cli
+          cli_ssh: {lines: ["mise-a-jour statut"], timeout_s: 10}
+          expected: {output_contains: ["état :"]}
+    expected: {max_duration_ms: 600000}
+  - name: attendre_protocole_actif
+    target: cli
+    cli_ssh: {lines: ["mise-a-jour statut"], timeout_s: 10}
+    expected: {output_contains: ["état : protocole activé"]}
+  - name: verifier_ecriture_apres_activation
+    target: api
+    restconf:
+      method: PUT
+      path: /restconf/data/nos-j8-echelle:charge/apres-maj
+      headers: {Content-Type: application/yang-data+json}
+      body: {json: {"nos-j8-echelle:apres-maj": true}}
+    expected: {status_among: [200, 201, 204]}

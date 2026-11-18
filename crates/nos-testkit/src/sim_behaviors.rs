@@ -408,7 +408,7 @@ impl QuirksJ2 {
     /// Applies these settings to a simulator configuration (the `None` change nothing).
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_testkit::sim_behaviors::QuirksJ2, c: &mut nos_testkit::sim_netconf::ConfigSimulator) {
+    /// # fn example(p: &nos_testkit::sim_behaviors::QuirksJ2, c: &mut nos_testkit::sim_netconf::ConfigSimulator) {
     /// p.apply(c);
     /// # }
     /// ```
@@ -1329,8 +1329,8 @@ mod tests {
             .iter()
             .map(|e| e.children.first().and_then(|n| n.text.as_deref()))
             .collect();
-        let uniques: std::collections::HashSet<_> = names.iter().collect();
-        assert_eq!(uniques.len(), names.len());
+        let unique_constraints: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(unique_constraints.len(), names.len());
         assert!(names.iter().all(Option::is_some));
     }
 

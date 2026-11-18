@@ -412,8 +412,8 @@ fn id_bad_key() {
     ];
     for text in &displays {
         assert!(text.contains("r1"), "nomme l'équipement : {text}");
-        for interdit in &forbidden {
-            assert!(!text.contains(interdit.as_str()), "fuite dans : {text}");
+        for forbidden in &forbidden {
+            assert!(!text.contains(forbidden.as_str()), "fuite dans : {text}");
         }
     }
 }
@@ -760,9 +760,9 @@ fn id_debug_and_display_without_secret() {
     ];
     for (name, output) in &outputs {
         assert!(!output.is_empty(), "{name} : sortie vide");
-        for interdit in &forbidden {
+        for forbidden in &forbidden {
             assert!(
-                !output.contains(interdit.as_str()),
+                !output.contains(forbidden.as_str()),
                 "{name} : valeur sensible dans la sortie : {output}"
             );
         }
@@ -872,9 +872,9 @@ fn id_traces_without_secret() {
         base64(digits.bytes()),
         format!("{:?}", digits.bytes()),
     ];
-    for interdit in &forbidden {
+    for forbidden in &forbidden {
         assert!(
-            !traces.contains(interdit.as_str()),
+            !traces.contains(forbidden.as_str()),
             "valeur sensible dans les traces : {traces}"
         );
     }

@@ -927,7 +927,7 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert_eq!(
             output,
-            "point acl-p2\n  a1\npoint vpn-p1\n  v1\n  v2\npaquet casse : erreur : descripteur illisible\npaquet l3vpn : ok\n"
+            "point acl-p2\n  a1\npoint vpn-p1\n  v1\n  v2\npaquet casse : error: descripteur illisible\npaquet l3vpn : ok\n"
         );
         assert_eq!(errors, "");
         assert_eq!(engine.calls(), vec![Call::Enumerate]);
@@ -1118,7 +1118,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn commande_application_refusee_n_ecrit_pas_appliqué() {
+    async fn refused_apply_command_does_not_write_applied() {
         // exigence: BRIEF-SIG-1
         let folder = Folder::new().unwrap();
         let f = path_text(&folder.write("v1.xml", DATA_V1).unwrap());
@@ -1133,7 +1133,7 @@ mod tests {
         // Different fingerprint: code 5, nothing is announced as applied, the plan stays displayed.
         assert_eq!(code, ExitCode::ExpiredPlan);
         assert_eq!(output, NATIVE_TEXT);
-        assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "erreurs : {errors}");
         assert!(!output.contains("appliqué"), "sortie : {output}");
     }
 
@@ -1222,7 +1222,7 @@ mod tests {
         let (code, output, errors) = launch(&["service", "delete", "vpn-p1", "v9"], &engine).await;
         assert_eq!(code, ExitCode::UnknownDevice);
         assert_eq!(output, "");
-        assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "erreurs : {errors}");
         assert_eq!(engine.applications_count(), 0);
     }
 
@@ -1507,7 +1507,7 @@ mod tests {
         assert_eq!(code, ExitCode::ValidationDenied);
         assert_eq!(output, "");
         assert!(errors.contains("inconnu"), "erreurs : {errors}");
-        assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "erreurs : {errors}");
     }
 
     /// The 16 variants of `ServiceError`, with the expected code (contract §9.4).
@@ -1651,10 +1651,7 @@ mod tests {
             let (code, output, errors) = launch(&["service", "list"], &engine).await;
             assert_eq!(code.value(), expected, "variante {name} (lister)");
             assert_eq!(output, "", "variante {name}");
-            assert!(
-                errors.starts_with("erreur : "),
-                "variante {name} : {errors}"
-            );
+            assert!(errors.starts_with("error: "), "variante {name} : {errors}");
             let engine = TestEngine::new()
                 .with_error(move || number_error(n).map(|t| t.1).unwrap_or_else(not_expected));
             let (code, output, _) =
@@ -1702,7 +1699,7 @@ mod tests {
             launch(&["service", "create", "vpn-p1", "--file", &absent], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
-        assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "erreurs : {errors}");
         assert!(errors.contains("absent.xml"), "erreurs : {errors}");
         assert_eq!(engine.calls(), Vec::<Call>::new());
         // The three cases of contract §9.2 returned by the engine.
@@ -1742,7 +1739,7 @@ mod tests {
             .await;
             assert_eq!(code.value(), expected, "cas {name}");
             assert_eq!(output, "", "cas {name}");
-            assert!(errors.starts_with("erreur : "), "cas {name} : {errors}");
+            assert!(errors.starts_with("error: "), "cas {name} : {errors}");
             assert!(errors.contains(extracted), "cas {name} : {errors}");
             // The file data is never repeated.
             assert!(!errors.contains("<endpoint>"), "cas {name} : {errors}");
@@ -1769,7 +1766,7 @@ mod tests {
         assert_eq!(output, "");
         assert!(errors.contains("t.xml:12:7"), "erreurs : {errors}");
         assert!(errors.contains("frobnicate"), "erreurs : {errors}");
-        assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "erreurs : {errors}");
     }
 
     #[tokio::test]
@@ -1840,7 +1837,7 @@ mod tests {
             assert_eq!(code, ExitCode::UnknownDevice, "{args:?}");
             assert!(output.is_empty(), "{args:?} : sortie standard non vide");
             let text = String::from_utf8_lossy(&errors).into_owned();
-            assert!(text.starts_with("erreur : "), "{args:?} : {text}");
+            assert!(text.starts_with("error: "), "{args:?} : {text}");
             assert!(text.ends_with('\n'), "{args:?} : {text}");
             assert!(!text.contains('\u{1b}'), "{args:?} : {text}");
             assert_eq!(engine.applications_count(), 0, "{args:?}");
@@ -1851,7 +1848,7 @@ mod tests {
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
         assert!(
-            errors.starts_with("erreur : ") && errors.contains("bidule"),
+            errors.starts_with("error: ") && errors.contains("bidule"),
             "{errors}"
         );
         assert_eq!(engine.calls(), Vec::<Call>::new());
@@ -1958,8 +1955,8 @@ mod tests {
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, expected);
         assert_eq!(errors, "");
-        let (_, synonyme, _) = launch(&["device", "list"], &engine).await;
-        assert_eq!(synonyme, expected);
+        let (_, synonym, _) = launch(&["device", "list"], &engine).await;
+        assert_eq!(synonym, expected);
         let (_, avec_globales, _) = launch(&["--data", "d", "devices"], &engine).await;
         assert_eq!(avec_globales, expected);
         // `remove`: one line, the engine's commit number.
@@ -1974,7 +1971,7 @@ mod tests {
         let (code, output, errors) = launch(&["device"], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert_eq!(output, "");
-        assert!(errors.starts_with("erreur : "), "erreurs : {errors}");
+        assert!(errors.starts_with("error: "), "erreurs : {errors}");
         let (code, _, errors) = launch(&["commande-qui-n-existe-pas"], &engine).await;
         assert_eq!(code, ExitCode::Usage);
         assert!(

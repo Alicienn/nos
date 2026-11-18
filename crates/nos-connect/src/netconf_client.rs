@@ -9,11 +9,11 @@
 //! # Session sequence
 //!
 //! ```text
-//! client                                      équipement
-//!   | -- SSH, sous-système netconf ------------->|
-//!   | -- <hello> (capacités, sans session-id) -->|   les deux <hello> partent sans
-//!   | <-- <hello> (capacités, session-id) -------|   attendre l'autre (RFC 6241 §8.1)
-//!   |   (base:1.1 des deux côtés : morceaux)     |
+//! client                                      device
+//!   | -- SSH, netconf subsystem ------------->|
+//!   | -- <hello> (capabilities, no session-id) -->|   both <hello> are sent without
+//!   | <-- <hello> (capabilities, session-id) -------|   waiting for the other (RFC 6241 §8.1)
+//!   |   (base:1.1 on both sides: chunks)     |
 //!   | -- <rpc message-id="1"> ----------------->|
 //!   | <-- <rpc-reply message-id="1"> -----------|
 //!   | -- <rpc message-id="2"> ... ---------------|
@@ -35,7 +35,7 @@
 //! use nos_connect::netconf_client::{Connector, DeviceSession, NetconfConnector};
 //! use nos_connect::netconf_transport::{Authentication, HostVerification, Secret, SshTarget};
 //! use nos_data::tree::IdDatastore;
-//! # async fn exemple() -> Result<(), nos_connect::errors::ConnectionError> {
+//! # async fn example() -> Result<(), nos_connect::errors::ConnectionError> {
 //! let target = SshTarget::new_value(
 //!     "198.51.100.7",
 //!     "admin",
@@ -1550,7 +1550,7 @@ fn parse_rpc_response(
 
     if text.contains("<!DOCTYPE") {
         return Err(ConnectionError::XmlInvalid {
-            reason: "déclaration <!DOCTYPE interdite dans <rpc-reply>".to_owned(),
+            reason: "<!DOCTYPE declaration not allowed in <rpc-reply>".to_owned(),
         });
     }
 

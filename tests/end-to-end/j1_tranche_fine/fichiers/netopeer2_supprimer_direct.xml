@@ -1,0 +1,1 @@
+<interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"><interface xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0" nc:operation="delete"><name>nos-j1-eth9</name></interface></interfaces>

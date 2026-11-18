@@ -373,7 +373,7 @@ mod tests {
         has_entries.then_some(extracted)
     }
 
-    fn protocole(
+    fn protocol(
         error_type: ErrorType,
         label: ErrorLabel,
         message: &str,
@@ -393,7 +393,7 @@ mod tests {
         if let Some(lock) = state.locks.get("running")
             && identity.session != Some(lock.session)
         {
-            return Err(protocole(
+            return Err(protocol(
                 ErrorType::Protocol,
                 ErrorLabel::LockDenied,
                 "le datastore est verrouillé par une autre session",
@@ -401,7 +401,7 @@ mod tests {
             ));
         }
         if state.confirmation.is_some() {
-            return Err(protocole(
+            return Err(protocol(
                 ErrorType::Application,
                 ErrorLabel::InUse,
                 "un commit confirmé est en attente de confirmation",
@@ -692,7 +692,7 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------------ the Coeur trait
+    // ------------------------------------------------------------------ the core trait
 
     impl Core for TestCore {
         fn schema_server(&self) -> Arc<YangContext> {
@@ -858,7 +858,7 @@ mod tests {
             if let Some(v) = state.locks.get(datastore.name())
                 && v.session != session
             {
-                return Box::pin(ready(Err(protocole(
+                return Box::pin(ready(Err(protocol(
                     ErrorType::Protocol,
                     ErrorLabel::LockDenied,
                     "verrou tenu",
@@ -2431,7 +2431,7 @@ mod tests {
             (ErrorLabel::MalformedMessage, 400),
         ];
         assert_eq!(ErrorLabel::ALL_ITEMS.len(), 19);
-        let error = |tag: ErrorLabel| protocole(ErrorType::Application, tag, "message", Vec::new());
+        let error = |tag: ErrorLabel| protocol(ErrorType::Application, tag, "message", Vec::new());
         for (tag, status) in expected {
             assert!(ErrorLabel::ALL_ITEMS.contains(&tag));
             let r = error_response(&error(tag), SituationHttp::General, BodyFormat::Json);
@@ -3034,7 +3034,7 @@ mod tests {
             .unwrap_or_default()
             .to_lowercase();
         assert!(
-            message.contains("jamais synchronisé"),
+            message.contains("never synchronized"),
             "message : {message}"
         );
     }

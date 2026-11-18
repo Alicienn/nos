@@ -534,7 +534,7 @@ fn d05_sub_tree_created_change() {
     assert_eq!(c, vec![created(&b, &i("c"), None)]);
     match &c[0].kind {
         ChangeKind::Created { content, position } => {
-            // entrée, clé, mtu, description
+            // entry, key, mtu, description
             assert_eq!(content.size(), 4);
             assert_eq!(*position, None);
         }

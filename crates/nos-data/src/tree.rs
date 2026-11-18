@@ -17,7 +17,7 @@
 //!   never created empty;
 //! - **I5** child order of a node: keys (order of `key`), then the other nodes in the order of
 //!   `NodeSchema::children_data`; the entries of a list or of a leaf-list `ordered-by
-//!   system` sont sortées by values de clusterés (order de `value`, key by key), those of a list
+//!   system` sont sortées by values de keys (order de `value`, key by key), those of a list
 //!   `ordered-by user` are in user order;
 //! - **I6** `==` is semantic: same nodes, same values, same order for the only
 //!   `ordered-by user` lists; the « default value » mark is ignored; two trees with schemas
@@ -143,7 +143,7 @@ pub enum Position {
 /// Read-only view of a tree node. `Copy`, borrowed from the tree (or from the `Subtree`).
 ///
 /// ```no_run
-/// # fn exemple(tree: &nos_data::tree::DataTree) {
+/// # fn example(tree: &nos_data::tree::DataTree) {
 /// for r in tree.roots() {
 ///     println!("{} {}", r.module(), r.name());
 /// }
@@ -180,7 +180,7 @@ impl<'a> NodeView<'a> {
     /// Local name of the node.
     ///
     /// ```no_run
-    /// # fn exemple(v: nos_data::tree::NodeView<'_>) { assert_eq!(v.name(), "interface"); }
+    /// # fn example(v: nos_data::tree::NodeView<'_>) { assert_eq!(v.name(), "interface"); }
     /// ```
     pub fn name(&self) -> &'a str {
         self.schema.name()
@@ -189,7 +189,7 @@ impl<'a> NodeView<'a> {
     /// Name of the module that defines the node.
     ///
     /// ```no_run
-    /// # fn exemple(v: nos_data::tree::NodeView<'_>) { assert_eq!(v.module(), "ex-reseau"); }
+    /// # fn example(v: nos_data::tree::NodeView<'_>) { assert_eq!(v.module(), "ex-reseau"); }
     /// ```
     pub fn module(&self) -> &'a str {
         self.schema.module()
@@ -198,7 +198,7 @@ impl<'a> NodeView<'a> {
     /// Corresponding schema node (never `Choice` nor `Case`).
     ///
     /// ```no_run
-    /// # fn exemple(v: nos_data::tree::NodeView<'_>) { let _g = v.schema().kind(); }
+    /// # fn example(v: nos_data::tree::NodeView<'_>) { let _g = v.schema().kind(); }
     /// ```
     pub fn schema(&self) -> NodeSchema<'a> {
         self.schema
@@ -209,7 +209,7 @@ impl<'a> NodeView<'a> {
     /// Complexity O(depth).
     ///
     /// ```no_run
-    /// # fn exemple(v: nos_data::tree::NodeView<'_>) { println!("{}", v.path()); }
+    /// # fn example(v: nos_data::tree::NodeView<'_>) { println!("{}", v.path()); }
     /// ```
     pub fn path(&self) -> DataPath {
         let mut steps = Vec::new();
@@ -234,7 +234,7 @@ impl<'a> NodeView<'a> {
     /// Complexity O(number of keys).
     ///
     /// ```no_run
-    /// # fn exemple(v: nos_data::tree::NodeView<'_>) { let _e = v.step(); }
+    /// # fn example(v: nos_data::tree::NodeView<'_>) { let _e = v.step(); }
     /// ```
     pub fn step(&self) -> Step {
         let predicate = match self.schema.kind() {
@@ -264,7 +264,7 @@ impl<'a> NodeView<'a> {
     /// A leaf `empty` returns `Some(&DataValue::Empty)`.
     ///
     /// ```no_run
-    /// # fn exemple(v: nos_data::tree::NodeView<'_>) { let _x = v.value(); }
+    /// # fn example(v: nos_data::tree::NodeView<'_>) { let _x = v.value(); }
     /// ```
     pub fn value(&self) -> Option<&'a DataValue> {
         self.arena.node(self.id).value.as_ref()
@@ -274,7 +274,7 @@ impl<'a> NodeView<'a> {
     /// Complexity O(number of children).
     ///
     /// ```no_run
-    /// # fn exemple(v: nos_data::tree::NodeView<'_>) {
+    /// # fn example(v: nos_data::tree::NodeView<'_>) {
     /// let names: Vec<&str> = v.children().iter().map(|e| e.name()).collect();
     /// # let _ = names; }
     /// ```
@@ -291,7 +291,7 @@ impl<'a> NodeView<'a> {
     /// Complexity O(log n) at most on the node's width.
     ///
     /// ```no_run
-    /// # fn exemple(v: nos_data::tree::NodeView<'_>) {
+    /// # fn example(v: nos_data::tree::NodeView<'_>) {
     /// use nos_data::path::Step;
     /// let _mtu = v.child(&Step::simple(None, "mtu"));
     /// # }
@@ -307,7 +307,7 @@ impl<'a> NodeView<'a> {
     /// `true` if the node carries the "default" mark (see `define_default`).
     ///
     /// ```no_run
-    /// # fn exemple(v: nos_data::tree::NodeView<'_>) { assert!(!v.is_default()); }
+    /// # fn example(v: nos_data::tree::NodeView<'_>) { assert!(!v.is_default()); }
     /// ```
     pub fn is_default(&self) -> bool {
         self.arena.node(self.id).default_value
@@ -317,7 +317,7 @@ impl<'a> NodeView<'a> {
 /// Depth-first (prefix) traversal of a tree, in I5 order. See [`DataTree::browse`].
 ///
 /// ```no_run
-/// # fn exemple(tree: &nos_data::tree::DataTree) {
+/// # fn example(tree: &nos_data::tree::DataTree) {
 /// let n = tree.browse().count();
 /// assert_eq!(n, tree.size());
 /// # }
@@ -363,7 +363,7 @@ impl<'a> Iterator for TreeTraversal<'a> {
 /// marks ignored.
 ///
 /// ```no_run
-/// # fn exemple(tree: &nos_data::tree::DataTree, c: &nos_data::path::DataPath) {
+/// # fn example(tree: &nos_data::tree::DataTree, c: &nos_data::path::DataPath) {
 /// if let Some(s) = tree.sub_tree(c) {
 ///     assert_eq!(s.view().path(), *c);
 /// }
@@ -381,7 +381,7 @@ impl Subtree {
     /// from the original path of the subtree.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_data::tree::Subtree) { let _n = s.view().name(); }
+    /// # fn example(s: &nos_data::tree::Subtree) { let _n = s.view().name(); }
     /// ```
     pub fn view(&self) -> NodeView<'_> {
         match self.view_if_possible() {
@@ -400,7 +400,7 @@ impl Subtree {
     /// Original path of the root node of the subtree.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_data::tree::Subtree) { let _c = s.path(); }
+    /// # fn example(s: &nos_data::tree::Subtree) { let _c = s.path(); }
     /// ```
     pub fn path(&self) -> DataPath {
         self.origin.clone()
@@ -409,7 +409,7 @@ impl Subtree {
     /// Number of nodes (same definition as `DataTree::size`).
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_data::tree::Subtree) { assert!(s.size() >= 1); }
+    /// # fn example(s: &nos_data::tree::Subtree) { assert!(s.size() >= 1); }
     /// ```
     pub fn size(&self) -> usize {
         self.arena.alive
@@ -418,7 +418,7 @@ impl Subtree {
     /// Fingerprint of the schema of the subtree.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_data::tree::Subtree) { let _e = s.fingerprint_schema(); }
+    /// # fn example(s: &nos_data::tree::Subtree) { let _e = s.fingerprint_schema(); }
     /// ```
     pub fn fingerprint_schema(&self) -> SchemaFingerprint {
         self.schema.fingerprint()
@@ -470,7 +470,7 @@ impl Eq for Subtree {}
 /// # let ctx = Arc::new(nos_yang::context::ContextBuilder::new().compile()?);
 /// let mut a = DataTree::new(ctx);
 /// a.define_text(&DataPath::parse("/ex-reseau:reseau/interface[name='eth0']/mtu")?, "1500")?;
-/// assert_eq!(a.size(), 4); // network, interface, name (clé), mtu
+/// assert_eq!(a.size(), 4); // network, interface, name (key), mtu
 /// # Ok(()) }
 /// ```
 #[derive(Debug, Clone)]
@@ -483,7 +483,7 @@ impl DataTree {
     /// Empty tree for this schema.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
+    /// # fn example(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
     /// let a = nos_data::tree::DataTree::new(ctx);
     /// assert!(a.is_empty());
     /// # }
@@ -498,7 +498,7 @@ impl DataTree {
     /// Reserve capacity for at least `capability` additional nodes in the internal arena.
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree) { a.reserve(1024); }
+    /// # fn example(a: &mut nos_data::tree::DataTree) { a.reserve(1024); }
     /// ```
     #[doc(hidden)]
     pub fn reserve(&mut self, capability: usize) {
@@ -508,7 +508,7 @@ impl DataTree {
     /// Creates a bulk builder reusing the path prefixes and the schema cache.
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// let mut c = a.builder();
     /// c.insert("/ex-reseau:reseau/description", Some("coeur"))?;
     /// # Ok(()) }
@@ -521,7 +521,7 @@ impl DataTree {
     /// The schema context of the tree.
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::tree::DataTree) { let _ctx = a.schema(); }
+    /// # fn example(a: &nos_data::tree::DataTree) { let _ctx = a.schema(); }
     /// ```
     pub fn schema(&self) -> &Arc<YangContext> {
         &self.schema
@@ -530,7 +530,7 @@ impl DataTree {
     /// Fingerprint of the schema (`schema().fingerprint()`).
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::tree::DataTree) { println!("{}", a.fingerprint_schema()); }
+    /// # fn example(a: &nos_data::tree::DataTree) { println!("{}", a.fingerprint_schema()); }
     /// ```
     pub fn fingerprint_schema(&self) -> SchemaFingerprint {
         self.schema.fingerprint()
@@ -539,7 +539,7 @@ impl DataTree {
     /// `true` if the tree has no node.
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::tree::DataTree) { assert!(a.is_empty() == (a.size() == 0)); }
+    /// # fn example(a: &nos_data::tree::DataTree) { assert!(a.is_empty() == (a.size() == 0)); }
     /// ```
     pub fn is_empty(&self) -> bool {
         self.arena.alive == 0
@@ -550,7 +550,7 @@ impl DataTree {
     /// "default" count. **O(1)** (the tree keeps the count).
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::tree::DataTree) { let _n = a.size(); }
+    /// # fn example(a: &nos_data::tree::DataTree) { let _n = a.size(); }
     /// ```
     pub fn size(&self) -> usize {
         self.arena.alive
@@ -561,7 +561,7 @@ impl DataTree {
     /// Complexity O(depth × log width).
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::path::DataPath;
     /// let c = DataPath::parse("/ex-reseau:reseau/interface[name='eth0']")?;
     /// if let Some(v) = a.obtain(&c) { println!("{}", v.name()); }
@@ -579,7 +579,7 @@ impl DataTree {
     /// First-level nodes, in I5 order (module order then schema order).
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::tree::DataTree) { let _r = a.roots(); }
+    /// # fn example(a: &nos_data::tree::DataTree) { let _r = a.roots(); }
     /// ```
     pub fn roots(&self) -> Vec<NodeView<'_>> {
         self.arena
@@ -593,7 +593,7 @@ impl DataTree {
     /// O(depth) per path built).
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::tree::DataTree) {
+    /// # fn example(a: &nos_data::tree::DataTree) {
     /// for (path, view) in a.browse() { println!("{path} {}", view.name()); }
     /// # }
     /// ```
@@ -625,7 +625,7 @@ impl DataTree {
     /// `/interface[name='eth0']/name`, with a value different from that of the predicate). Atomic.
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::path::DataPath;
     /// use nos_data::value::DataValue;
     /// let c = DataPath::parse("/ex-reseau:reseau/interface[name='eth0']/mtu")?;
@@ -644,7 +644,7 @@ impl DataTree {
     /// refused), whichever first-level node is targeted.
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::path::DataPath;
     /// a.define_text(&DataPath::parse("/ex-reseau:reseau/description")?, "coeur")?;
     /// # Ok(()) }
@@ -663,7 +663,7 @@ impl DataTree {
     /// a leaf of a type other than `empty` or any other kind. Atomic.
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::path::DataPath;
     /// let new_value = a.create(&DataPath::parse("/ex-reseau:reseau/interface[name='eth1']")?)?;
     /// assert!(new_value);
@@ -682,7 +682,7 @@ impl DataTree {
     /// `IncompatibleKind` for the root. Atomic.
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::path::DataPath;
     /// let existed = a.delete(&DataPath::parse("/ex-reseau:reseau/interface[name='eth1']")?)?;
     /// # let _ = existed; Ok(()) }
@@ -706,7 +706,7 @@ impl DataTree {
     /// the reference entry does not exist. Atomic.
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::tree::Position;
     /// use nos_data::path::{DataPath, Predicate};
     /// let c = DataPath::parse("/ex-reseau:reseau/regle[id='3']")?;
@@ -722,7 +722,7 @@ impl DataTree {
     /// Complexity O(subtree size).
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::tree::DataTree, c: &nos_data::path::DataPath) {
+    /// # fn example(a: &nos_data::tree::DataTree, c: &nos_data::path::DataPath) {
     /// let _s = a.sub_tree(c);
     /// # }
     /// ```
@@ -767,7 +767,7 @@ impl DataTree {
     /// same name, same keys); `IncompatibleKind` for the root. Atomic.
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &mut nos_data::tree::DataTree, b: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::path::DataPath;
     /// let c = DataPath::parse("/ex-reseau:reseau/interface[name='eth0']")?;
     /// if let Some(s) = b.sub_tree(&c) { a.graft(&c, s)?; }
@@ -825,7 +825,7 @@ impl DataTree {
     /// the relative order of the retained entries is that of the source tree.
     ///
     /// ```no_run
-    /// # fn exemple(a: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::path::DataPath;
     /// let small = a.extract(&[DataPath::parse("/example-network:network/interface[name='eth0']/mtu")?]);
     /// assert!(small.size() <= a.size());
@@ -877,7 +877,7 @@ impl DataTree {
     /// otherwise). Atomic.
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::path::DataPath;
     /// use nos_data::value::DataValue;
     /// let c = DataPath::parse("/ex-reseau:reseau/interface[name='eth0']/mtu")?;
@@ -894,7 +894,7 @@ impl DataTree {
     /// removed, `false` otherwise (node absent, invalid or unmarked).
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree, c: &nos_data::path::DataPath) {
+    /// # fn example(a: &mut nos_data::tree::DataTree, c: &nos_data::path::DataPath) {
     /// let _retiree = a.remove_brand(c);
     /// # }
     /// ```
@@ -2579,7 +2579,7 @@ impl<'a> TreeBuilder<'a> {
     /// (`Some(v)` for `define_text`, `None` for `create`).
     ///
     /// ```no_run
-    /// # fn exemple(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(a: &mut nos_data::tree::DataTree) -> Result<(), nos_data::errors::DataError> {
     /// let mut c = a.builder();
     /// c.insert("/ex-reseau:reseau/interface[name='eth0']", None)?;
     /// c.insert("/ex-reseau:reseau/interface[name='eth0']/mtu", Some("1500"))?;

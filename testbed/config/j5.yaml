@@ -3,18 +3,18 @@ listeners:
   restconf:
     address: 127.0.0.1
     port: 18888
-    certificate: ${NOS_J4_DOSSIER}/serveur.pem
-    key: ${NOS_J4_DOSSIER}/serveur.cle
+    certificate: ${NOS_J4_DIR}/serveur.pem
+    key: ${NOS_J4_DIR}/serveur.cle
     jsonrpc_session_timeout_s: 1800
-    client_certificate: non
+    client_certificate: none
   netconf:
     address: 127.0.0.1
     port: 1830
-    host_key: ${NOS_J4_DOSSIER}/hote.cle
+    host_key: ${NOS_J4_DIR}/hote.cle
   cli:
     address: 127.0.0.1
     port: 12024
-    host_key: ${NOS_J4_DOSSIER}/hote.cle
+    host_key: ${NOS_J4_DIR}/hote.cle
 profiles: ./profils
 profile_registry: ./profils/registre.yaml
 admit_community_profiles: true

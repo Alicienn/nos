@@ -1559,7 +1559,7 @@ struct _Issue {
 }
 
 async fn _execute_default(ids: Credentials, n: usize, choice: usize, k: usize) -> _Issue {
-    let (outages, irrecuperable, silent) = _failures_of(choice);
+    let (outages, unrecoverable, silent) = _failures_of(choice);
     let names: Vec<String> = (1..=n).map(|i| format!("r{i}")).collect();
     let targeted = names.get(k % n).cloned().unwrap_or_default();
     let specs: Vec<Spec> = names
@@ -1574,7 +1574,7 @@ async fn _execute_default(ids: Credentials, n: usize, choice: usize, k: usize) -
         })
         .collect();
     let bench = Bench::create(ids, specs).await;
-    if irrecuperable {
+    if unrecoverable {
         bench.limit_connections(&targeted, 1);
     }
     let requested: Vec<(&str, NodeXml)> = names
@@ -1674,7 +1674,7 @@ fn _verify_all_or_nothing(issue: &_Issue, choice: usize) -> Result<(), String> {
 thread_local! {
     /// Write transaction kept open by a test: while it is open, any store write made in this thread
     /// fails immediately (contract M3, `Store::writing`).
-    static BLOQUEUR: RefCell<Option<TransactionWrite<'static>>> = const { RefCell::new(None) };
+    static BLOCKER: RefCell<Option<TransactionWrite<'static>>> = const { RefCell::new(None) };
 }
 
 /// Failures of the device that no longer responds to confirmation (the provisional commit passes, the
@@ -2388,7 +2388,7 @@ async fn failure_future_abandoned_guard_drop() {
         .filter(|e| {
             e.level == tracing::Level::ERROR
                 && e.fields
-                    .get("effet")
+                    .get("effect")
                     .is_some_and(|v| v.contains("incertain"))
         })
         .collect();
@@ -2670,10 +2670,10 @@ async fn failure_copy_not_recorded_then_resumption() {
         let condition: Condition =
             Arc::new(move || ops_of(sim2).iter().any(|o| o == "commit-confirmation"));
         wait(&condition).await;
-        BLOQUEUR.with(|b| *b.borrow_mut() = bench.store.writing().ok());
+        BLOCKER.with(|b| *b.borrow_mut() = bench.store.writing().ok());
     };
     let (outcome, ()) = tokio::join!(txn.apply(&ctx, &plan, &options), block_the_store);
-    BLOQUEUR.with(|b| drop(b.borrow_mut().take()));
+    BLOCKER.with(|b| drop(b.borrow_mut().take()));
     let e = failure(outcome);
     // the copy may have been written: engine error, devices left as they are, never a success
     assert!(matches!(e, TxnError::UnrecordedCopy { .. }), "{e:?}");

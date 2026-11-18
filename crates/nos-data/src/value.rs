@@ -64,7 +64,7 @@ use crate::path::{DataPath, Step, resolve_steps};
 ///
 /// assert!(DataValue::Uint16(9) < DataValue::Uint16(10));
 /// assert!(DataValue::Chain("10".to_owned()) < DataValue::Chain("9".to_owned()));
-/// assert!(DataValue::Int8(100) < DataValue::Uint8(1)); // variants : order de déclaration
+/// assert!(DataValue::Int8(100) < DataValue::Uint8(1)); // variants: declaration order
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DataValue {

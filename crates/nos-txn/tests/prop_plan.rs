@@ -384,11 +384,11 @@ proptest! {
     fn prop_plan_aller_retour(c in case()) {
         let (a, b) = trees(&c);
         let r = settings(&c);
-        let aller = compute(&a, &b, &r)?;
+        let forward = compute(&a, &b, &r)?;
         let returned = compute(&b, &a, &r)?;
-        let middle = apply(&a, &aller)?;
+        let middle = apply(&a, &forward)?;
         let end = apply(&middle, &returned)?;
-        let mode = aller.defaults_mode;
+        let mode = forward.defaults_mode;
         prop_assert_eq!(form(&end, mode), form(&a, mode));
     }
 

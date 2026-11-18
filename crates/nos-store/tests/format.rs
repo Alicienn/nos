@@ -284,7 +284,7 @@ fn is_corrupted(e: &StorageError) -> bool {
 // exigence: BRIEF-TECH-8
 #[test]
 fn format_checksum_of_vectors() {
-    // CRC-32 ISO-HDLC (zlib), contrat §4.2.
+    // CRC-32 ISO-HDLC (zlib), contract §4.2.
     assert_eq!(checksum_control(b"123456789"), 0xCBF4_3926);
     assert_eq!(checksum_control(b"a"), 0xE8B7_BE43);
     assert_eq!(checksum_control(b""), 0);
@@ -858,10 +858,10 @@ fn compare(state: &AppliedState, m: &Store, devices: &[String]) {
         let read_data = succeeded(m.read_config(&i, &ctx()), "lecture de la config");
         match (state.configs().get(&i), read_data) {
             (None, None) => {}
-            (Some(rejouee), Some(stored)) => {
-                assert!(rejouee.tree == stored.tree, "config de {name} différente");
-                assert_eq!(rejouee.version, stored.version, "version de {name}");
-                assert_eq!(rejouee.fingerprint_schema, stored.fingerprint_schema);
+            (Some(replayed), Some(stored)) => {
+                assert!(replayed.tree == stored.tree, "config de {name} différente");
+                assert_eq!(replayed.version, stored.version, "version de {name}");
+                assert_eq!(replayed.fingerprint_schema, stored.fingerprint_schema);
             }
             _ => panic!("config de {name} présente d'un seul côté"),
         }

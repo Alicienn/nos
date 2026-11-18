@@ -3,18 +3,18 @@ listeners:
   restconf:
     address: 127.0.0.1
     port: 8888
-    certificate: ${NOS_J4_DOSSIER}/serveur.pem
-    key: ${NOS_J4_DOSSIER}/serveur.cle
+    certificate: ${NOS_J4_DIR}/serveur.pem
+    key: ${NOS_J4_DIR}/serveur.cle
     jsonrpc_session_timeout_s: 1800
-    client_certificate: non
+    client_certificate: none
   netconf:
     address: 127.0.0.1
     port: 830
-    host_key: ${NOS_J4_DOSSIER}/hote.cle
+    host_key: ${NOS_J4_DIR}/hote.cle
   cli:
     address: 127.0.0.1
     port: 2024
-    host_key: ${NOS_J4_DOSSIER}/hote.cle
+    host_key: ${NOS_J4_DIR}/hote.cle
     nom_hote: nos
 limits:
   max_size_mib: 16
@@ -33,9 +33,9 @@ cluster:
     - {id: 2, address: "127.0.0.1:4571"}
     - {id: 3, address: "127.0.0.1:4572"}
   create: true
-  certificate: ${NOS_J4_DOSSIER}/serveur.pem
-  key: ${NOS_J4_DOSSIER}/serveur.cle
-  authority: ${NOS_J4_DOSSIER}/ca.pem
+  certificate: ${NOS_J4_DIR}/serveur.pem
+  key: ${NOS_J4_DIR}/serveur.cle
+  authority: ${NOS_J4_DIR}/ca.pem
   timeouts:
     heartbeat_ms: 500
     election_min_ms: 1500
@@ -45,8 +45,8 @@ commit_queue:
   activated_by_default: false
   retry_delay_s: 30
   parallelism: 16
-  default_mode: atomique
-  default_error_option: continuer
+  default_mode: atomic
+  default_error_option: continue
 fleet:
   max_memory_mib: 512
   max_connections: 256
@@ -54,4 +54,4 @@ fleet:
 update:
   restart_command: ""
 server:
-  control_socket: ${NOS_J4_DOSSIER}/controle.sock
+  control_socket: ${NOS_J4_DIR}/controle.sock

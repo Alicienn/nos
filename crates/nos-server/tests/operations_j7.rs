@@ -342,7 +342,7 @@ async fn j7cfg_audit_section_sets_value_recording_and_page_size() {
 
     // `audit` section: no value, pages of 5.
     let section = ConfigurationJ7 {
-        audit: Some(yaml("{consigner_valeurs: false, page_max: 5}")),
+        audit: Some(yaml("{record_values: false, page_max: 5}")),
         ..ConfigurationJ7::default()
     };
     let silent = bench("audit-off", &section).await;
@@ -359,7 +359,7 @@ async fn j7cfg_audit_section_sets_value_recording_and_page_size() {
             .iter()
             .flat_map(|entry| entry.event.paths.iter())
             .all(|path| path.value.is_none()),
-        "consigner_valeurs: false keeps no value"
+        "record_values: false keeps no value"
     );
     assert!(!silent.server.audit_log().config().record_values);
     assert_eq!(silent.server.audit_log().config().page_max, 5);
@@ -390,7 +390,7 @@ async fn j7cfg_alarms_section_bounds_the_history_of_an_alarm() {
         ..Configuration::default()
     };
     let section = ConfigurationJ7 {
-        alarms: Some(yaml("{historique_max: 2, deduplication_s: 60}")),
+        alarms: Some(yaml("{history_max: 2, deduplication_s: 60}")),
         ..ConfigurationJ7::default()
     };
     let settings =
@@ -439,7 +439,7 @@ async fn j7cfg_alarms_section_bounds_the_history_of_an_alarm() {
     assert_eq!(
         alarm.history_log.len(),
         2,
-        "historique_max: 2 keeps two changes"
+        "history_max: 2 keeps two changes"
     );
     let _ = std::fs::remove_dir_all(&folder);
 }
@@ -448,10 +448,10 @@ async fn j7cfg_alarms_section_bounds_the_history_of_an_alarm() {
 #[tokio::test]
 async fn j7cfg_git_section_exports_the_configuration_of_the_device() {
     let bench = bench("git", &ConfigurationJ7::default()).await;
-    let repository = bench.folder.join("depot-git");
+    let repository = bench.folder.join("repository-git");
     let section = ConfigurationJ7 {
         git: Some(yaml(&format!(
-            "{{depot: \"{}\", branche: main, intervalle_flush_ms: 20}}",
+            "{{repository: \"{}\", branch: main, flush_interval_ms: 20}}",
             repository.display()
         ))),
         ..ConfigurationJ7::default()
@@ -498,25 +498,25 @@ async fn j7cfg_git_section_exports_the_configuration_of_the_device() {
 }
 
 const BLOCKING_RULES: &str = "version: 1
-regles:
-  - nom: no-vlan-creation
+rules:
+  - name: no-vlan-creation
     description: no VLAN may be created
-    gravite: bloque
+    severity: block
     condition:
-      type: toucher
-      motif: \"/*:vlans/**\"
-      operations: [creation]
+      type: touch
+      pattern: \"/*:vlans/**\"
+      operations: [create]
 ";
 
 // exigence: NSO-SEC-RULES-01
 #[tokio::test]
 async fn j7cfg_rules_section_blocks_a_plan_before_any_message() {
     let folder = temp_folder("rules-file");
-    let file = folder.join("regles.yaml");
+    let file = folder.join("rules.yaml");
     std::fs::write(&file, BLOCKING_RULES).unwrap_or_else(|e| panic!("rule file: {e}"));
     let active = ConfigurationJ7 {
         rules: Some(yaml(&format!(
-            "{{fichier: \"{}\", actives: true}}",
+            "{{file: \"{}\", active: true}}",
             file.display()
         ))),
         ..ConfigurationJ7::default()
@@ -537,10 +537,10 @@ async fn j7cfg_rules_section_blocks_a_plan_before_any_message() {
         "a blocked plan sends no message to the device"
     );
 
-    // Same file, `actives: false`: nothing is checked.
+    // Same file, `active: false`: nothing is checked.
     let inactive = ConfigurationJ7 {
         rules: Some(yaml(&format!(
-            "{{fichier: \"{}\", actives: false}}",
+            "{{file: \"{}\", active: false}}",
             file.display()
         ))),
         ..ConfigurationJ7::default()
@@ -557,23 +557,23 @@ async fn j7cfg_rules_section_blocks_a_plan_before_any_message() {
 #[test]
 fn j7cfg_rules_section_refuses_a_bad_rule_file_without_echoing_values() {
     let folder = temp_folder("rules-bad");
-    let file = folder.join("regles.yaml");
+    let file = folder.join("rules.yaml");
     std::fs::write(
         &file,
-        "version: 1\nregles:\n  - nom: bad\n    gravite: tres-grave-SECRETVALUE\n    condition: {type: suppression_massive, seuil: 10}\n",
+        "version: 1\nrules:\n  - name: bad\n    severity: tres-grave-SECRETVALUE\n    condition: {type: mass_deletion, threshold: 10}\n",
     )
     .unwrap_or_else(|e| panic!("rule file: {e}"));
     let section = ConfigurationJ7 {
-        rules: Some(yaml(&format!("{{fichier: \"{}\"}}", file.display()))),
+        rules: Some(yaml(&format!("{{file: \"{}\"}}", file.display()))),
         ..ConfigurationJ7::default()
     };
     let error = SettingsJ7::from_configuration(&section)
         .err()
         .unwrap_or_else(|| panic!("a bad rule file must be refused"));
     let text = error.to_string();
-    assert!(text.contains("gravite"), "{text}");
+    assert!(text.contains("severity"), "{text}");
     let missing = ConfigurationJ7 {
-        rules: Some(yaml("{fichier: /nonexistent/regles.yaml}")),
+        rules: Some(yaml("{file: /nonexistent/rules.yaml}")),
         ..ConfigurationJ7::default()
     };
     assert!(SettingsJ7::from_configuration(&missing).is_err());
@@ -584,7 +584,7 @@ fn j7cfg_rules_section_refuses_a_bad_rule_file_without_echoing_values() {
 #[test]
 fn j7cfg_waves_section_is_accepted_but_reported_as_ignored() {
     let section = ConfigurationJ7 {
-        waves: Some(yaml("{strategie: canari, rollback_automatique: true}")),
+        waves: Some(yaml("{strategy: canari, automatic_rollback: true}")),
         ..ConfigurationJ7::default()
     };
     let settings =
@@ -595,7 +595,7 @@ fn j7cfg_waves_section_is_accepted_but_reported_as_ignored() {
         settings.warnings
     );
     let typo = ConfigurationJ7 {
-        waves: Some(yaml("{strategy: canari}")),
+        waves: Some(yaml("{strateg: canari}")),
         ..ConfigurationJ7::default()
     };
     assert!(SettingsJ7::from_configuration(&typo).is_err());
@@ -607,17 +607,17 @@ fn j7cfg_invalid_values_are_refused_with_a_clear_message_and_no_value() {
     let cases = [
         ("audit", "{page_max: 5000}", "page_max"),
         ("audit", "{page_max: SECRETVALUE}", "audit"),
-        ("audit", "{quota_octets: 0}", "quota_octets"),
+        ("audit", "{quota_bytes: 0}", "quota_bytes"),
         ("audit", "{inconnue: 1}", "inconnue"),
-        ("alarms", "{historique_max: 100}", "historique_max"),
-        ("git", "{branche: main}", "depot"),
-        ("git", "{depot: /tmp/x, branche: \"a..b\"}", "branche"),
+        ("alarms", "{history_max: 100}", "history_max"),
+        ("git", "{branch: main}", "repository"),
+        ("git", "{repository: /tmp/x, branch: \"a..b\"}", "branch"),
         (
             "git",
-            "{depot: /tmp/x, intervalle_flush_ms: 1}",
-            "intervalle_flush_ms",
+            "{repository: /tmp/x, flush_interval_ms: 1}",
+            "flush_interval_ms",
         ),
-        ("rules", "{actives: SECRETVALUE}", "rules"),
+        ("rules", "{active: SECRETVALUE}", "rules"),
     ];
     for (name, text, expected) in cases {
         let value = Some(yaml(text));

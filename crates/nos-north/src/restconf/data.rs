@@ -40,7 +40,7 @@
 //! ```no_run
 //! use nos_north::restconf::data::{process, RestconfRequest};
 //!
-//! # async fn exemple(context: &nos_north::tls::ListenersContext, request: &RestconfRequest) {
+//! # async fn example(context: &nos_north::tls::ListenersContext, request: &RestconfRequest) {
 //! let response = process(context, request).await;
 //! println!("{}", response.status);
 //! # }
@@ -156,7 +156,7 @@ impl RestconfRequest {
     /// ```
     /// use nos_north::restconf::data::RestconfRequest;
     ///
-    /// # fn exemple(r: &RestconfRequest) {
+    /// # fn example(r: &RestconfRequest) {
     /// let _ = r.in_header("Content-Type");
     /// # }
     /// ```
@@ -267,7 +267,7 @@ pub struct ExtractionUri {
 /// ```no_run
 /// use nos_north::restconf::data::extract_device;
 ///
-/// # fn exemple() -> Result<(), nos_north::errors::NorthError> {
+/// # fn example() -> Result<(), nos_north::errors::NorthError> {
 /// let e = extract_device("/restconf/data/ncs:devices/device=r1/config/interface=eth0")?;
 /// assert!(e.device.is_some());
 /// # Ok(()) }
@@ -284,7 +284,7 @@ pub fn extract_device(uri: &str) -> Result<ExtractionUri, NorthError> {
             {
                 let id_text = decode_percent(parts[i + 1].strip_prefix("device=").unwrap_or(""))?;
                 let id = DeviceId::new(&id_text).map_err(|_| {
-                    protocole(
+                    protocol(
                         ErrorLabel::InvalidValue,
                         "identifiant d'équipement invalide",
                     )
@@ -315,7 +315,7 @@ pub fn extract_device(uri: &str) -> Result<ExtractionUri, NorthError> {
 /// ```no_run
 /// use nos_north::restconf::data::parse_uri;
 ///
-/// # fn exemple(server: &nos_yang::context::YangContext, device: &nos_yang::context::YangContext) -> Result<(), nos_north::errors::NorthError> {
+/// # fn example(server: &nos_yang::context::YangContext, device: &nos_yang::context::YangContext) -> Result<(), nos_north::errors::NorthError> {
 /// let r = parse_uri("/restconf/data/ncs:devices/device=r1/config", server, Some(device))?;
 /// println!("{r:?}");
 /// # Ok(()) }
@@ -340,7 +340,7 @@ pub fn parse_uri(
         return Ok(RestconfResource::Operations);
     }
     if !entry_path.starts_with("/restconf/data/") {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::InvalidValue,
             "URI hors de /restconf/data",
         ));
@@ -349,7 +349,7 @@ pub fn parse_uri(
     let (schema, target, suffix) = match &extraction.device {
         Some((id, remains)) => {
             let Some(schema) = schema_device else {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorLabel::InvalidValue,
                     "schéma d'équipement non chargé",
                 ));
@@ -390,14 +390,14 @@ pub fn parse_uri(
 /// ```no_run
 /// use nos_north::restconf::data::{process, RestconfRequest};
 ///
-/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = process(c, r).await;
 /// # }
 /// ```
 pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> RestconfResponse {
     if request.uri.len() > context.limits.max_uri_length {
         let mut r = error_response(
-            &protocole(ErrorLabel::TooBig, "URI RESTCONF trop longue"),
+            &protocol(ErrorLabel::TooBig, "URI RESTCONF trop longue"),
             SituationHttp::General,
             format_accept(request),
         );
@@ -413,7 +413,7 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
         && !entry_path.starts_with("/restconf/operations/")
     {
         return error_response(
-            &protocole(
+            &protocol(
                 ErrorLabel::InvalidValue,
                 "URI hors de l'espace de données RESTCONF",
             ),
@@ -492,7 +492,7 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
 /// ```no_run
 /// use nos_north::restconf::data::{read, RestconfRequest};
 ///
-/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = read(c, r).await;
 /// # }
 /// ```
@@ -539,7 +539,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
         Ok(RestconfResource::Data(c)) => c,
         Ok(_) => {
             let mut rep = error_response(
-                &protocole(
+                &protocol(
                     ErrorLabel::OperationNotSupported,
                     "GET non pris en charge sur cette ressource",
                 ),
@@ -722,7 +722,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
             Ok(diff) => diff,
             Err(_) => {
                 return error_response(
-                    &protocole(ErrorLabel::OperationFailed, "erreur interne du serveur"),
+                    &protocol(ErrorLabel::OperationFailed, "erreur interne du serveur"),
                     SituationHttp::General,
                     format_accept(request),
                 );
@@ -731,7 +731,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
         let edition = diff.in_revision(nos_data::merge::Deletion::Delete);
         if apply_edition(&mut tree, &edition, DefaultOperation::Merge).is_err() {
             return error_response(
-                &protocole(ErrorLabel::OperationFailed, "erreur interne du serveur"),
+                &protocol(ErrorLabel::OperationFailed, "erreur interne du serveur"),
                 SituationHttp::General,
                 format_accept(request),
             );
@@ -778,7 +778,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
     if let Some(selectors) = parameters.fields.as_deref() {
         if !selectors_valid(schema_read, resource.path(), selectors) {
             return error_response(
-                &protocole(ErrorLabel::InvalidValue, "fields désigne un nœud inconnu"),
+                &protocol(ErrorLabel::InvalidValue, "fields désigne un nœud inconnu"),
                 SituationHttp::General,
                 format_accept(request),
             );
@@ -787,7 +787,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
     } else if let Some(selectors) = parameters.exclude.as_deref() {
         if !selectors_valid(schema_read, resource.path(), selectors) {
             return error_response(
-                &protocole(ErrorLabel::InvalidValue, "exclude désigne un nœud inconnu"),
+                &protocol(ErrorLabel::InvalidValue, "exclude désigne un nœud inconnu"),
                 SituationHttp::General,
                 format_accept(request),
             );
@@ -815,7 +815,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
         && media_quality(accept, format) == 0.0
     {
         return error_response(
-            &protocole(ErrorLabel::InvalidValue, "aucune représentation acceptable"),
+            &protocol(ErrorLabel::InvalidValue, "aucune représentation acceptable"),
             SituationHttp::RepresentationNotServed,
             format,
         );
@@ -960,7 +960,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
                 let count = instance_count(&tree, path);
                 if count.is_some_and(|n| n > 1) {
                     return error_response(
-                        &protocole(
+                        &protocol(
                             ErrorLabel::MalformedMessage,
                             "XML ne peut représenter plusieurs instances dans une réponse",
                         ),
@@ -982,7 +982,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
             rep.in_headers.retain(|(_, value)| !value.is_empty());
             if rep.body.len() > context.limits.max_response_size {
                 return error_response(
-                    &protocole(ErrorLabel::TooBig, "réponse RESTCONF trop volumineuse"),
+                    &protocol(ErrorLabel::TooBig, "réponse RESTCONF trop volumineuse"),
                     SituationHttp::ResponseTooBig,
                     format,
                 );
@@ -1313,7 +1313,7 @@ fn position_insertion(
             if point.steps().len() != parent.steps().len() + 1
                 || point.steps()[..parent.steps().len()] != *parent.steps()
             {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorLabel::InvalidValue,
                     "point doit désigner un frère de l'entrée créée",
                 ));
@@ -1323,7 +1323,7 @@ fn position_insertion(
                 .last()
                 .map(|step| step.predicate.clone())
                 .filter(|predicate| !matches!(predicate, Predicate::NoneValue))
-                .ok_or_else(|| protocole(ErrorLabel::InvalidValue, "point sans clé"))?;
+                .ok_or_else(|| protocol(ErrorLabel::InvalidValue, "point sans clé"))?;
             let mut point_steps = point.steps().to_vec();
             if let Some(value) = match &predicate {
                 Predicate::DataValue(value) => Some(value.clone()),
@@ -1347,7 +1347,7 @@ fn position_insertion(
             }
             let point_effective = DataPath::from_steps(point_steps);
             if prior.obtain(&point_effective).is_none() {
-                return Err(protocole(ErrorLabel::InvalidValue, "point absent"));
+                return Err(protocol(ErrorLabel::InvalidValue, "point absent"));
             }
             if matches!(insertion, PositionInsertion::Before(_)) {
                 nos_data::tree::Position::Before(predicate)
@@ -1361,7 +1361,7 @@ fn position_insertion(
             .node(&schema_path_without_predicates(target))
             .is_ok_and(|n| n.ordered_by_user())
         {
-            return Err(protocole(
+            return Err(protocol(
                 ErrorLabel::InvalidValue,
                 "insert exige une liste ordered-by user",
             ));
@@ -1380,7 +1380,7 @@ fn position_insertion(
             && matches!(change.kind, nos_data::diff::ChangeKind::Created { .. })
     });
     let Some(change) = insertion_change else {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::InvalidValue,
             "entrée à insérer introuvable",
         ));
@@ -1389,7 +1389,7 @@ fn position_insertion(
         .node(&schema_path_without_predicates(&change.path))
         .is_ok_and(|n| n.ordered_by_user())
     {
-        return Err(protocole(
+        return Err(protocol(
             ErrorLabel::InvalidValue,
             "insert exige une liste ordered-by user",
         ));
@@ -1414,7 +1414,7 @@ fn position_insertion(
 /// ```no_run
 /// use nos_north::restconf::data::{create, RestconfRequest};
 ///
-/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = create(c, r).await;
 /// # }
 /// ```
@@ -1448,7 +1448,7 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
     }
     if request.body.is_empty() {
         return error_response(
-            &protocole(ErrorLabel::MalformedMessage, "POST exige un corps"),
+            &protocol(ErrorLabel::MalformedMessage, "POST exige un corps"),
             SituationHttp::General,
             format_accept(request),
         );
@@ -1459,7 +1459,7 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
     };
     if format == BodyFormat::Json && json_post_multiple(&request.body) {
         return error_response(
-            &protocole(
+            &protocol(
                 ErrorLabel::MalformedMessage,
                 "POST doit contenir une seule instance",
             ),
@@ -1513,7 +1513,7 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
         .is_some_and(|entry_path| running.obtain(entry_path).is_some())
     {
         return error_response(
-            &protocole(ErrorLabel::DataExists, "l'instance existe déjà"),
+            &protocol(ErrorLabel::DataExists, "l'instance existe déjà"),
             SituationHttp::General,
             format,
         );
@@ -1547,7 +1547,7 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
 /// ```no_run
 /// use nos_north::restconf::data::{replace, RestconfRequest};
 ///
-/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = replace(c, r).await;
 /// # }
 /// ```
@@ -1560,7 +1560,7 @@ pub async fn replace(context: &ListenersContext, request: &RestconfRequest) -> R
 /// ```no_run
 /// use nos_north::restconf::data::{modify, RestconfRequest};
 ///
-/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = modify(c, r).await;
 /// # }
 /// ```
@@ -1573,7 +1573,7 @@ pub async fn modify(context: &ListenersContext, request: &RestconfRequest) -> Re
 /// ```no_run
 /// use nos_north::restconf::data::{delete, RestconfRequest};
 ///
-/// # async fn exemple(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
 /// let _ = delete(c, r).await;
 /// # }
 /// ```
@@ -1587,7 +1587,7 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
     };
     if path.is_root() {
         return error_response(
-            &protocole(
+            &protocol(
                 ErrorLabel::InvalidValue,
                 "DELETE du datastore entier interdit",
             ),
@@ -1615,7 +1615,7 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
             })
     {
         return error_response(
-            &protocole(
+            &protocol(
                 ErrorLabel::InvalidValue,
                 "DELETE doit viser une instance unique de liste",
             ),
@@ -1726,7 +1726,7 @@ pub fn error_response(
             nos_txn::errors::TxnError::DeviceNotSynchronized { .. } => (
                 ErrorLabel::OperationFailed,
                 ErrorType::Application,
-                "équipement jamais synchronisé".to_owned(),
+                "équipement never synchronized".to_owned(),
                 None,
                 None,
                 Vec::new(),
@@ -1872,7 +1872,7 @@ pub fn error_response(
     rep
 }
 
-fn protocole(label: ErrorLabel, message: &str) -> NorthError {
+fn protocol(label: ErrorLabel, message: &str) -> NorthError {
     NorthError::Protocol {
         error_type: ErrorType::Application,
         label,
@@ -1924,7 +1924,7 @@ fn absent_target_error(error: NorthError) -> NorthError {
         _ => false,
     };
     if unknown {
-        protocole(ErrorLabel::InvalidValue, &error.to_string())
+        protocol(ErrorLabel::InvalidValue, &error.to_string())
     } else {
         error
     }
@@ -1948,13 +1948,13 @@ fn decode_percent(s: &str) -> Result<String, NorthError> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             if i + 2 >= bytes.len() {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorLabel::InvalidValue,
                     "échappement %xx incomplet dans l'URI",
                 ));
             }
             if !bytes[i + 1].is_ascii_hexdigit() || !bytes[i + 2].is_ascii_hexdigit() {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorLabel::InvalidValue,
                     "échappement %xx invalide dans l'URI",
                 ));
@@ -1963,7 +1963,7 @@ fn decode_percent(s: &str) -> Result<String, NorthError> {
                 .ok()
                 .and_then(|v| u8::from_str_radix(v, 16).ok())
                 .ok_or_else(|| {
-                    protocole(
+                    protocol(
                         ErrorLabel::InvalidValue,
                         "échappement %xx invalide dans l'URI",
                     )
@@ -1976,7 +1976,7 @@ fn decode_percent(s: &str) -> Result<String, NorthError> {
         }
     }
     String::from_utf8(out).map_err(|_| {
-        protocole(
+        protocol(
             ErrorLabel::InvalidValue,
             "l'URI RESTCONF n'est pas en UTF-8",
         )
@@ -1998,7 +1998,7 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
                     nos_yang::schema::NodeKind::List | nos_yang::schema::NodeKind::LeavesList
                 )
             }) {
-                return Err(protocole(
+                return Err(protocol(
                     ErrorLabel::InvalidValue,
                     "une liste au milieu du chemin exige une clé URI",
                 ));
@@ -2026,7 +2026,7 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
         ));
         let node = schema
             .node(&base.to_string())
-            .map_err(|e| protocole(ErrorLabel::UnknownElement, &e.to_string()))?;
+            .map_err(|e| protocol(ErrorLabel::UnknownElement, &e.to_string()))?;
         let predicate = if let Some(raw) = raw {
             let values = raw
                 .split(',')
@@ -2036,7 +2036,7 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
                 nos_yang::schema::NodeKind::List => {
                     let keys = node.keys();
                     if keys.len() != values.len() {
-                        return Err(protocole(
+                        return Err(protocol(
                             ErrorLabel::InvalidValue,
                             "nombre de clés URI incorrect",
                         ));
@@ -2046,7 +2046,7 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
                         let key_path = base.join(Step::simple(Some(node.module()), key.name()));
                         let key_schema = schema
                             .node(&key_path.to_string())
-                            .map_err(|e| protocole(ErrorLabel::InvalidValue, &e.to_string()))?;
+                            .map_err(|e| protocol(ErrorLabel::InvalidValue, &e.to_string()))?;
                         let value = nos_data::value::DataValue::from_lexical(key_schema, &value)
                             .map_err(|e| data_error(e, false))?
                             .canonical_form();
@@ -2061,13 +2061,13 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
                     Predicate::DataValue(value)
                 }
                 nos_yang::schema::NodeKind::LeavesList => {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::InvalidValue,
                         "valeur de leaf-list invalide",
                     ));
                 }
                 _ => {
-                    return Err(protocole(
+                    return Err(protocol(
                         ErrorLabel::InvalidValue,
                         "clé URI sur un nœud non-list",
                     ));
@@ -2127,7 +2127,7 @@ fn query_defaults(uri: &str) -> DefaultMode {
 
 fn absent(req: &RestconfRequest) -> RestconfResponse {
     error_response(
-        &protocole(
+        &protocol(
             ErrorLabel::InvalidValue,
             "la ressource demandée n'existe pas",
         ),
@@ -2189,7 +2189,7 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
     }
     if req.body.is_empty() {
         return error_response(
-            &protocole(
+            &protocol(
                 ErrorLabel::MissingElement,
                 "un corps est obligatoire pour cette méthode",
             ),
@@ -2233,7 +2233,7 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
             .is_ok_and(|n| n.ordered_by_user())
     {
         return error_response(
-            &protocole(
+            &protocol(
                 ErrorLabel::InvalidValue,
                 "insert exige une liste ordered-by user",
             ),
@@ -2446,7 +2446,7 @@ async fn target_and_schema(
 fn format_entry(req: &RestconfRequest) -> Result<BodyFormat, RestconfResponse> {
     match req.in_header("Content-Type") {
         None => Err(error_response(
-            &protocole(
+            &protocol(
                 ErrorLabel::MalformedMessage,
                 "Content-Type absent avec un corps",
             ),
@@ -2456,7 +2456,7 @@ fn format_entry(req: &RestconfRequest) -> Result<BodyFormat, RestconfResponse> {
         Some(v) if v.starts_with("application/yang-data+json") => Ok(BodyFormat::Json),
         Some(v) if v.starts_with("application/yang-data+xml") => Ok(BodyFormat::Xml),
         Some(_) => Err(error_response(
-            &protocole(
+            &protocol(
                 ErrorLabel::InvalidValue,
                 "type de contenu non pris en charge",
             ),
@@ -3196,7 +3196,7 @@ async fn verify_preconditions(
     if !invalid {
         return None;
     }
-    let mut error = protocole(
+    let mut error = protocol(
         ErrorLabel::OperationFailed,
         "précondition HTTP non satisfaite",
     );
@@ -3300,7 +3300,7 @@ async fn execute_write(
     match ctx.core.confirmation_state().await {
         Ok(Some(_)) => {
             return error_response(
-                &protocole(
+                &protocol(
                     ErrorLabel::InUse,
                     "écriture RESTCONF refusée pendant un commit confirmé",
                 ),
@@ -3329,7 +3329,7 @@ async fn execute_write(
     };
     if running_version != version_base {
         return error_response(
-            &protocole(
+            &protocol(
                 ErrorLabel::OperationFailed,
                 "la configuration a changé pendant la requête",
             ),
@@ -3369,7 +3369,7 @@ mod tests {
         authorize_fallback_server_root, date_http, date_seconds, decode_message_body,
         decode_percent, error_response, etag_condition_matches, extract_device, fingerprint_http,
         first_list_instance_path, json_post_multiple, location_post, location_post_tree,
-        must_include_state, process, protocole, root_target_read, selection_json_path, uri_to_path,
+        must_include_state, process, protocol, root_target_read, selection_json_path, uri_to_path,
         validate_uri_parameters,
     };
     use crate::errors::{ErrorLabel, SituationHttp};
@@ -3397,7 +3397,7 @@ mod tests {
 
     #[test]
     fn xml_error_escapes_message() {
-        let error = protocole(ErrorLabel::InvalidValue, "a < b & c");
+        let error = protocol(ErrorLabel::InvalidValue, "a < b & c");
         let response = error_response(&error, SituationHttp::General, BodyFormat::Xml);
         let body = String::from_utf8_lossy(&response.body);
         assert!(body.contains("a &lt; b &amp; c"));
@@ -4016,7 +4016,7 @@ mod tests {
             crate::errors::NorthError::Data(Box::new(nos_data::errors::DataError::UnknownPath {
                 path: DataPath::parse("/ex-rest:secret").expect("chemin valide"),
             }));
-        let other = protocole(ErrorLabel::InvalidValue, "autre erreur");
+        let other = protocol(ErrorLabel::InvalidValue, "autre erreur");
         assert!(absent_path_error(&missing));
         assert!(!absent_path_error(&other));
     }

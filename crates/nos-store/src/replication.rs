@@ -226,7 +226,7 @@ struct NodeInternal {
     store: Arc<Store>,
     offset: u64,
     read_only: Mutex<bool>,
-    protocole: Mutex<u16>,
+    protocol: Mutex<u16>,
     events: broadcast::Sender<ClusterEvent>,
     server: Mutex<Option<network::RaftServer>>,
 }
@@ -263,7 +263,7 @@ fn identity(config: &ConfigCluster, store: Arc<Store>) -> Result<Arc<NodeInterna
         offset,
         store,
         read_only: Mutex::new(false),
-        protocole: Mutex::new(1),
+        protocol: Mutex::new(1),
         events,
         server: Mutex::new(None),
     }))
@@ -536,7 +536,7 @@ impl Cluster {
                 .ok()
                 .flatten()
                 .unwrap_or(CommitNumber(0)),
-            active_protocol: *lock(&self.local.protocole),
+            active_protocol: *lock(&self.local.protocol),
             read_only: *lock(&self.local.read_only),
         }
     }
@@ -698,7 +698,7 @@ impl Cluster {
                 let _ = node.events.send(ClusterEvent::ReadOnly(*v));
             }
             if let ReplicatedEntry::ProtocolActivation(v) = &entry {
-                *lock(&node.protocole) = *v;
+                *lock(&node.protocol) = *v;
                 let _ = node.events.send(ClusterEvent::ActiveProtocol(*v));
             }
         }

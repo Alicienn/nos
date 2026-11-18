@@ -97,7 +97,7 @@ use crate::tracked::{
 /// use nos_data::merge::Edition;
 /// use nos_txn::plan::ModificationTarget;
 ///
-/// # fn exemple(b: DataTree, e: Edition) {
+/// # fn example(b: DataTree, e: Edition) {
 /// let _par_arbre = ModificationTarget::Wanted(b);
 /// let _par_edition = ModificationTarget::Edition(e);
 /// # }
@@ -323,7 +323,7 @@ impl FromStr for PlanFingerprint {
 /// of `load` are never regenerated.
 ///
 /// ```no_run
-/// # fn exemple(plan: nos_txn::plan::Plan) {
+/// # fn example(plan: nos_txn::plan::Plan) {
 /// if plan.is_empty() {
 ///     println!("{}", plan.summary());
 /// } else {
@@ -388,7 +388,7 @@ impl Plan {
     /// `true` if nothing will be sent (`steps` empty).
     ///
     /// ```no_run
-    /// # fn exemple(plan: &nos_txn::plan::Plan) {
+    /// # fn example(plan: &nos_txn::plan::Plan) {
     /// assert_eq!(plan.is_empty(), plan.steps.is_empty());
     /// # }
     /// ```
@@ -399,7 +399,7 @@ impl Plan {
     /// The "native": exactly [`Plan::load`], without any reformatting (`NSO-TXN-DRYRUN-03`).
     ///
     /// ```no_run
-    /// # fn exemple(plan: &nos_txn::plan::Plan) {
+    /// # fn example(plan: &nos_txn::plan::Plan) {
     /// assert_eq!(plan.native(), plan.load.as_slice());
     /// # }
     /// ```
@@ -424,7 +424,7 @@ impl Plan {
     /// `\n`. Empty plan: `none change\n`. No colour, no header. Deterministic.
     ///
     /// ```no_run
-    /// # fn exemple(plan: &nos_txn::plan::Plan) {
+    /// # fn example(plan: &nos_txn::plan::Plan) {
     /// // - /example-conf:conf/interface[name='eth0']/description = former
     /// // + /example-conf:conf/interface[name='eth0']/description = new_value
     /// print!("{}", plan.summary());
@@ -473,11 +473,11 @@ impl Plan {
     /// ```text
     /// équipement : r1
     /// version de base : 12
-    /// empreinte : <64 chiffres hexadécimaux>
+    /// empreinte : <64 hexadecimal digits>
     /// étapes : lock candidate, edit-config candidate, validate candidate, commit, unlock candidate
     ///
     /// changements :
-    /// <résumé, voir resume()>
+    /// <summary, see resume()>
     ///
     /// natif :
     /// <charge>
@@ -489,7 +489,7 @@ impl Plan {
     /// `native :` is omitted. The native text is therefore equal, byte for byte, to [`Plan::load`].
     ///
     /// ```no_run
-    /// # fn exemple(plan: &nos_txn::plan::Plan) {
+    /// # fn example(plan: &nos_txn::plan::Plan) {
     /// let texte = plan.display();
     /// assert!(texte.starts_with("équipement : "));
     /// # }
@@ -548,7 +548,7 @@ impl Plan {
 /// use nos_store::engine::{ConfigStored, DeviceId};
 /// use nos_txn::plan::compute_plan;
 ///
-/// # fn exemple(a: &ConfigStored, b: &DataTree, settings: &EffectiveSettings)
+/// # fn example(a: &ConfigStored, b: &DataTree, settings: &EffectiveSettings)
 /// #     -> Result<(), Box<dyn std::error::Error>> {
 /// let plan = compute_plan(&DeviceId::new("r1")?, a, b, settings)?;
 /// println!("{}", plan.display());
@@ -672,7 +672,7 @@ pub fn compute_plan(
 /// use nos_txn::plan::{prepare_plan, ModificationTarget};
 /// use nos_yang::context::YangContext;
 ///
-/// # fn exemple(b: DataTree, store: &Store, schema: &Arc<YangContext>, settings: &EffectiveSettings)
+/// # fn example(b: DataTree, store: &Store, schema: &Arc<YangContext>, settings: &EffectiveSettings)
 /// #     -> Result<(), Box<dyn std::error::Error>> {
 /// let inventory = Inventory::on(store);
 /// let plan = prepare_plan(

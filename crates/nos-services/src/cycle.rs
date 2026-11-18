@@ -43,7 +43,7 @@ pub const OPERATIONS_LIMIT: usize = 1_000_000;
 /// ```
 /// use nos_services::cycle::OperationService;
 ///
-/// # fn exemple(i: nos_services::memory::IdInstance) {
+/// # fn example(i: nos_services::memory::IdInstance) {
 /// let o = OperationService::Delete { instance: i };
 /// assert!(matches!(o, OperationService::Delete { .. }));
 /// # }
@@ -75,7 +75,7 @@ impl OperationService {
     /// The targeted instance. Function written.
     ///
     /// ```
-    /// # fn exemple(o: &nos_services::cycle::OperationService) {
+    /// # fn example(o: &nos_services::cycle::OperationService) {
     /// let _i = o.instance();
     /// # }
     /// ```
@@ -98,7 +98,7 @@ impl OperationService {
 /// ```no_run
 /// use nos_services::cycle::CycleEntry;
 ///
-/// # fn exemple(d: &nos_data::tree::DataTree, c: &nos_services::memory::DevicesState, m: &nos_services::memory::ServiceMemory) {
+/// # fn example(d: &nos_data::tree::DataTree, c: &nos_services::memory::DevicesState, m: &nos_services::memory::ServiceMemory) {
 /// let entry = CycleEntry { data: d, configs: c, memory: m, operations: &[] };
 /// assert!(entry.operations.is_empty());
 /// # }
@@ -132,7 +132,7 @@ impl std::fmt::Debug for CycleEntry<'_> {
 /// ```
 /// use nos_services::cycle::ServiceWarning;
 ///
-/// # fn exemple(c: nos_data::path::DataPath) {
+/// # fn example(c: nos_data::path::DataPath) {
 /// let a = ServiceWarning::ConcurrentWrite { device: "r1".to_owned(), path: c, instances: vec![] };
 /// assert!(matches!(a, ServiceWarning::ConcurrentWrite { .. }));
 /// # }
@@ -154,7 +154,7 @@ pub enum ServiceWarning {
 /// Result of `compute`: what the request would do, without having done anything.
 ///
 /// ```no_run
-/// # fn exemple(p: &nos_services::cycle::PlanService) {
+/// # fn example(p: &nos_services::cycle::PlanService) {
 /// assert_eq!(p.is_empty(), p.touched_devices().is_empty());
 /// # }
 /// ```
@@ -275,7 +275,7 @@ impl std::fmt::Debug for PlanService {
 /// Result of `apply`. The caller keeps `memory` as the new memory.
 ///
 /// ```no_run
-/// # fn exemple(r: &nos_services::cycle::ServiceResult) {
+/// # fn example(r: &nos_services::cycle::ServiceResult) {
 /// println!("{}", r.memory.instances().len());
 /// # }
 /// ```
@@ -309,7 +309,7 @@ impl std::fmt::Debug for ServiceResult {
 /// ```no_run
 /// use nos_services::cycle::TransactionExecutor;
 ///
-/// # async fn exemple<X: TransactionExecutor>(x: &X, t: &nos_txn::transaction::Transaction, o: &nos_txn::transaction::OptionsTransaction, a: &nos_services::memory::AnnexesService) -> Result<(), nos_txn::errors::TxnError> {
+/// # async fn example<X: TransactionExecutor>(x: &X, t: &nos_txn::transaction::Transaction, o: &nos_txn::transaction::OptionsTransaction, a: &nos_services::memory::AnnexesService) -> Result<(), nos_txn::errors::TxnError> {
 /// let plan = x.schedule(t, o, a)?;
 /// println!("{}", plan.is_empty());
 /// # Ok(()) }
@@ -371,7 +371,7 @@ pub trait TransactionExecutor: Send + Sync {
 /// use nos_services::cycle::CycleServices;
 /// use nos_services::servicepoint::ServicePointRegistry;
 ///
-/// # fn exemple(s: Arc<dyn nos_services::template::evaluation::SchemasProvider>) {
+/// # fn example(s: Arc<dyn nos_services::template::evaluation::SchemasProvider>) {
 /// let cycle = CycleServices::new(Arc::new(ServicePointRegistry::new()), s);
 /// # let _ = cycle;
 /// # }
@@ -411,7 +411,7 @@ impl CycleServices {
     /// `service:unknown/<instance>`: the lock remains fine-grained per instance.
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_services::cycle::CycleServices, d: &nos_data::tree::DataTree, o: &[nos_services::cycle::OperationService]) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(c: &nos_services::cycle::CycleServices, d: &nos_data::tree::DataTree, o: &[nos_services::cycle::OperationService]) -> Result<(), nos_services::errors::ServiceError> {
     /// let keys = c.lock_keys(d, o)?;
     /// println!("{}", keys.len());
     /// # Ok(()) }
@@ -499,7 +499,7 @@ impl CycleServices {
     ///
     /// ```no_run
     /// # use nos_services::cycle::*;
-    /// # fn exemple(c: &CycleServices, e: &CycleEntry<'_>) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(c: &CycleServices, e: &CycleEntry<'_>) -> Result<(), nos_services::errors::ServiceError> {
     /// let plan = c.compute(e)?;
     /// println!("{:?}", plan.touched_devices());
     /// # Ok(()) }
@@ -702,7 +702,7 @@ impl CycleServices {
     /// `plan.targets()`. Error: `InvalidDevice` (name refused by `DeviceId`).
     ///
     /// ```no_run
-    /// # fn exemple(c: &nos_services::cycle::CycleServices, p: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example(c: &nos_services::cycle::CycleServices, p: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
     /// let _t = c.build_transaction(p)?;
     /// # Ok(()) }
     /// ```
@@ -732,7 +732,7 @@ impl CycleServices {
     ///
     /// ```no_run
     /// # use nos_services::cycle::*;
-    /// # fn exemple<X: TransactionExecutor>(c: &CycleServices, p: &PlanService, x: &X, o: &nos_txn::transaction::OptionsTransaction, a: &nos_services::memory::AnnexesService) -> Result<(), nos_services::errors::ServiceError> {
+    /// # fn example<X: TransactionExecutor>(c: &CycleServices, p: &PlanService, x: &X, o: &nos_txn::transaction::OptionsTransaction, a: &nos_services::memory::AnnexesService) -> Result<(), nos_services::errors::ServiceError> {
     /// let plan_tx = c.schedule(p, x, o, a)?;
     /// println!("{}", plan_tx.fingerprint);
     /// # Ok(()) }
@@ -768,7 +768,7 @@ impl CycleServices {
     /// ```no_run
     /// # use nos_services::cycle::*;
     /// # use nos_services::memory::{ServiceFreshness, MemoryStorage};
-    /// # async fn exemple<X: TransactionExecutor, S: MemoryStorage>(c: &CycleServices, p: &PlanService, x: &X, s: &S, f: &ServiceFreshness) -> Result<(), nos_services::errors::ServiceError> {
+    /// # async fn example<X: TransactionExecutor, S: MemoryStorage>(c: &CycleServices, p: &PlanService, x: &X, s: &S, f: &ServiceFreshness) -> Result<(), nos_services::errors::ServiceError> {
     /// let options = nos_txn::transaction::OptionsTransaction::new_items("alice", "creation vpn");
     /// let outcome = c.apply(p, x, options, s, f).await?;
     /// println!("{:?}", outcome.transaction);

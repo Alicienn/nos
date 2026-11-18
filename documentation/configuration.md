@@ -132,11 +132,11 @@ key (never the value). Reference example: `testbed/config/j7.yaml`. The function
 | Section | Keys | Effect |
 |---|---|---|
 | `nacm` | see [Operations](operations.md#access-rights-nacm-rfc-8341) | Who may run the device commands |
-| `audit` | `consigner_valeurs` (bool, `true`), `page_max` (1 to 1000, `1000`), `quota_octets` (> 0, no limit) | Audit log: values kept or not, largest page, size limit of the attachments |
-| `alarms` | `historique_max` (1 to 32, `32`), `deduplication_s` | Changes kept per alarm. `deduplication_s` is accepted and ignored (a warning is logged): the table deduplicates by alarm key without a time window |
-| `git` | `depot` (required), `branche` (`nos-config`), `intervalle_flush_ms` (10 to 60000, `1000`) | Asynchronous export of the device configurations to a local Git repository. The section enables the export |
-| `rules` | `fichier`, `actives` (`true`) | Security rules checked before every application. The section enables the standard rules; `fichier` adds rules; `actives: false` turns them off |
-| `waves` | `strategie`, `rollback_automatique` | Accepted and ignored (a warning is logged): no server command launches a wave deployment yet |
+| `audit` | `record_values` (bool, `true`), `page_max` (1 to 1000, `1000`), `quota_bytes` (> 0, no limit) | Audit log: values kept or not, largest page, size limit of the attachments |
+| `alarms` | `history_max` (1 to 32, `32`), `deduplication_s` | Changes kept per alarm. `deduplication_s` is accepted and ignored (a warning is logged): the table deduplicates by alarm key without a time window |
+| `git` | `repository` (required), `branch` (`nos-config`), `flush_interval_ms` (10 to 60000, `1000`) | Asynchronous export of the device configurations to a local Git repository. The section enables the export |
+| `rules` | `file`, `active` (`true`) | Security rules checked before every application. The section enables the standard rules; `file` adds rules; `active: false` turns them off |
+| `waves` | `strategy`, `automatic_rollback` | Accepted and ignored (a warning is logged): no server command launches a wave deployment yet |
 | `direct_drifts` | free | Accepted and not read |
 
 Without a section, the module keeps its defaults: the audit log and the alarm table are always open with their

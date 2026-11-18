@@ -70,7 +70,7 @@
 //! ```no_run
 //! use std::sync::Arc;
 //! use nos_connect::plugin_cli::CliPluginRegistry;
-//! # fn exemple(plugin: Arc<dyn nos_connect::plugin_cli::PluginCli>) -> Result<(), nos_connect::errors::ConnectionError> {
+//! # fn example(plugin: Arc<dyn nos_connect::plugin_cli::PluginCli>) -> Result<(), nos_connect::errors::ConnectionError> {
 //! let mut registry = CliPluginRegistry::new();
 //! registry.record(plugin)?;
 //! let p = registry.obtain("exemple-cli")?;
@@ -483,7 +483,7 @@ impl CliPluginRegistry {
     /// [`ConnectionError::PluginCliError`] if the name is not a valid identifier.
     ///
     /// ```no_run
-    /// # fn exemple(r: &mut nos_connect::plugin_cli::CliPluginRegistry, p: std::sync::Arc<dyn nos_connect::plugin_cli::PluginCli>) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(r: &mut nos_connect::plugin_cli::CliPluginRegistry, p: std::sync::Arc<dyn nos_connect::plugin_cli::PluginCli>) -> Result<(), nos_connect::errors::ConnectionError> {
     /// r.record(p)?;
     /// # Ok(()) }
     /// ```
@@ -509,7 +509,7 @@ impl CliPluginRegistry {
     /// [`ConnectionError::UnknownCliPlugin`] (`e03`).
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_connect::plugin_cli::CliPluginRegistry) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(r: &nos_connect::plugin_cli::CliPluginRegistry) -> Result<(), nos_connect::errors::ConnectionError> {
     /// let _p = r.obtain("exemple-cli")?;
     /// # Ok(()) }
     /// ```
@@ -719,7 +719,7 @@ pub trait CliObserver: Send + Sync {
 ///
 /// ```no_run
 /// use nos_connect::plugin_cli::{CliSessionRules, SupervisedCliSession, TransportCli};
-/// # fn exemple(t: Box<dyn TransportCli>) {
+/// # fn example(t: Box<dyn TransportCli>) {
 /// let s = SupervisedCliSession::new_value(t, CliSessionRules::by_default("#"));
 /// assert!(s.is_usable());
 /// # }
@@ -749,7 +749,7 @@ impl SupervisedCliSession {
     /// Creates the session (usable, no imposed plan, cancellation flag lowered).
     ///
     /// ```no_run
-    /// # fn exemple(t: Box<dyn nos_connect::plugin_cli::TransportCli>) {
+    /// # fn example(t: Box<dyn nos_connect::plugin_cli::TransportCli>) {
     /// let _s = nos_connect::plugin_cli::SupervisedCliSession::new_value(t, nos_connect::plugin_cli::CliSessionRules::by_default("#"));
     /// # }
     /// ```
@@ -783,7 +783,7 @@ impl SupervisedCliSession {
     /// Attaches an observer of the sent lines.
     ///
     /// ```no_run
-    /// # fn exemple(s: nos_connect::plugin_cli::SupervisedCliSession, o: std::sync::Arc<dyn nos_connect::plugin_cli::CliObserver>) {
+    /// # fn example(s: nos_connect::plugin_cli::SupervisedCliSession, o: std::sync::Arc<dyn nos_connect::plugin_cli::CliObserver>) {
     /// let s = s.with_observer(o);
     /// assert!(s.observer().is_some());
     /// # }
@@ -796,7 +796,7 @@ impl SupervisedCliSession {
     /// Observer attached, if there is one.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> bool { s.observer().is_some() }
+    /// # fn example(s: &nos_connect::plugin_cli::SupervisedCliSession) -> bool { s.observer().is_some() }
     /// ```
     pub fn observer(&self) -> Option<&Arc<dyn CliObserver>> {
         self.observer.as_ref()
@@ -805,7 +805,7 @@ impl SupervisedCliSession {
     /// Rules in force.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> &str { &s.rules().prompt }
+    /// # fn example(s: &nos_connect::plugin_cli::SupervisedCliSession) -> &str { &s.rules().prompt }
     /// ```
     pub fn rules(&self) -> &CliSessionRules {
         &self.rules
@@ -815,7 +815,7 @@ impl SupervisedCliSession {
     /// a cancellation.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> bool { s.is_usable() }
+    /// # fn example(s: &nos_connect::plugin_cli::SupervisedCliSession) -> bool { s.is_usable() }
     /// ```
     pub fn is_usable(&self) -> bool {
         self.usable
@@ -824,7 +824,7 @@ impl SupervisedCliSession {
     /// Handle of this session's cancellation flag.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) { s.cancellation().cancel(); }
+    /// # fn example(s: &nos_connect::plugin_cli::SupervisedCliSession) { s.cancellation().cancel(); }
     /// ```
     pub fn cancellation(&self) -> &CliCancellation {
         &self.cancellation
@@ -834,7 +834,7 @@ impl SupervisedCliSession {
     /// [`mask_line`]).
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> usize { s.log().len() }
+    /// # fn example(s: &nos_connect::plugin_cli::SupervisedCliSession) -> usize { s.log().len() }
     /// ```
     pub fn log(&self) -> &[String] {
         &self.log
@@ -843,7 +843,7 @@ impl SupervisedCliSession {
     /// Plan currently imposed, if there is one.
     ///
     /// ```no_run
-    /// # fn exemple(s: &nos_connect::plugin_cli::SupervisedCliSession) -> bool { s.plan_imposed().is_some() }
+    /// # fn example(s: &nos_connect::plugin_cli::SupervisedCliSession) -> bool { s.plan_imposed().is_some() }
     /// ```
     pub fn plan_imposed(&self) -> Option<&PlanCli> {
         self.plan_imposed.as_ref()
@@ -854,7 +854,7 @@ impl SupervisedCliSession {
     /// exceeds `max_lines_per_plan`.
     ///
     /// ```no_run
-    /// # fn exemple(s: &mut nos_connect::plugin_cli::SupervisedCliSession, p: nos_connect::plugin_cli::PlanCli) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(s: &mut nos_connect::plugin_cli::SupervisedCliSession, p: nos_connect::plugin_cli::PlanCli) -> Result<(), nos_connect::errors::ConnectionError> {
     /// s.impose_plan(p)?;
     /// # Ok(()) }
     /// ```
@@ -885,7 +885,7 @@ impl SupervisedCliSession {
     /// exceed the session limits.
     ///
     /// ```no_run
-    /// # fn exemple(s: &mut nos_connect::plugin_cli::SupervisedCliSession) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(s: &mut nos_connect::plugin_cli::SupervisedCliSession) -> Result<(), nos_connect::errors::ConnectionError> {
     /// s.authorize_rollback(vec!["no hostname r1".to_owned()])?;
     /// # Ok(()) }
     /// ```
@@ -918,7 +918,7 @@ impl SupervisedCliSession {
     /// unusable.
     ///
     /// ```no_run
-    /// # fn exemple(s: &mut nos_connect::plugin_cli::SupervisedCliSession) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(s: &mut nos_connect::plugin_cli::SupervisedCliSession) -> Result<(), nos_connect::errors::ConnectionError> {
     /// s.resynchronize()?;
     /// # Ok(()) }
     /// ```
@@ -1541,7 +1541,7 @@ impl std::fmt::Debug for CliApplicationReport {
 /// was sent, effect `Unchanged`.
 ///
 /// ```no_run
-/// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, d: &nos_data::diff::Difference) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # fn example(p: &dyn nos_connect::plugin_cli::PluginCli, d: &nos_data::diff::Difference) -> Result<(), nos_connect::errors::ConnectionError> {
 /// let rules = nos_connect::plugin_cli::CliSessionRules::by_default("#");
 /// let plan = nos_connect::plugin_cli::build_cli_plan(p, d, &rules)?;
 /// println!("{} ligne(s)", plan.lines().len());
@@ -1600,7 +1600,7 @@ fn build_cli_plan_with_capabilities(
 /// (`l01`, `l02`, `s02`).
 ///
 /// ```no_run
-/// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, s: &mut nos_connect::plugin_cli::SupervisedCliSession, c: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # fn example(p: &dyn nos_connect::plugin_cli::PluginCli, s: &mut nos_connect::plugin_cli::SupervisedCliSession, c: &std::sync::Arc<nos_yang::context::YangContext>) -> Result<(), nos_connect::errors::ConnectionError> {
 /// let tree = nos_connect::plugin_cli::read_isolated_config(p, s, c)?;
 /// println!("{}", tree.size());
 /// # Ok(()) }
@@ -1662,9 +1662,9 @@ pub fn read_isolated_config(
 /// (`Uncertain`). `CliCommandRefused.response` is masked by [`mask_line`] and bounded.
 ///
 /// ```no_run
-/// # fn exemple(p: &dyn nos_connect::plugin_cli::PluginCli, s: &mut nos_connect::plugin_cli::SupervisedCliSession, d: &nos_data::diff::Difference) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # fn example(p: &dyn nos_connect::plugin_cli::PluginCli, s: &mut nos_connect::plugin_cli::SupervisedCliSession, d: &nos_data::diff::Difference) -> Result<(), nos_connect::errors::ConnectionError> {
 /// let report = nos_connect::plugin_cli::apply_with_return(p, s, d, "sw1")?;
-/// println!("{} ligne(s) parties", report.parts);
+/// println!("{} line(s) sent", report.parts);
 /// # Ok(()) }
 /// ```
 pub fn apply_with_return(

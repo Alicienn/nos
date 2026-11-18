@@ -76,13 +76,9 @@ fn def_touch(name: &str, pattern: &str) -> RuleDefinition {
         name: name.to_owned(),
         description: "protection de configuration critique".to_owned(),
         severity: SeverityLevel::Blocked,
-        kind: "toucher".to_owned(),
+        kind: "touch".to_owned(),
         pattern: Some(pattern.to_owned()),
-        operations: vec![
-            "creation".into(),
-            "modification".into(),
-            "suppression".into(),
-        ],
+        operations: vec!["create".into(), "modify".into(), "delete".into()],
         values: Vec::new(),
         threshold: None,
         permission_exemption: None,
@@ -223,12 +219,13 @@ fn segment_matches(m: &str, c: &str, vars: &BTreeMap<String, Vec<String>>) -> bo
     let mut mp = &m[mn.len()..];
     let mut cp = &c[cn.len()..];
     while !mp.is_empty() {
-        let (Some(me), Some(ce)) = (mp.find(']'), cp.find(']')) else {
+        let (Some(me), Some(current_end)) = (mp.find(']'), cp.find(']')) else {
             return false;
         };
-        let (Some((mk, mv)), Some((ck, cv))) =
-            (mp[1..me].split_once('='), cp[1..ce].split_once('='))
-        else {
+        let (Some((mk, mv)), Some((ck, cv))) = (
+            mp[1..me].split_once('='),
+            cp[1..current_end].split_once('='),
+        ) else {
             return false;
         };
         if mk != ck {
@@ -246,7 +243,7 @@ fn segment_matches(m: &str, c: &str, vars: &BTreeMap<String, Vec<String>>) -> bo
             }
         }
         mp = &mp[me + 1..];
-        cp = &cp[ce + 1..];
+        cp = &cp[current_end + 1..];
     }
     cp.is_empty()
 }
@@ -322,12 +319,13 @@ fn captured_variables(pattern: &PathPattern, path: &str) -> Option<BTreeMap<Stri
         let mut mid = &m[mn.len()..];
         let mut ci = &c[cn.len()..];
         while !mid.is_empty() {
-            let (Some(me), Some(ce)) = (mid.find(']'), ci.find(']')) else {
+            let (Some(me), Some(current_end)) = (mid.find(']'), ci.find(']')) else {
                 return None;
             };
-            let (Some((mk, mv)), Some((ck, cv))) =
-                (mid[1..me].split_once('='), ci[1..ce].split_once('='))
-            else {
+            let (Some((mk, mv)), Some((ck, cv))) = (
+                mid[1..me].split_once('='),
+                ci[1..current_end].split_once('='),
+            ) else {
                 return None;
             };
             if mk != ck {
@@ -340,7 +338,7 @@ fn captured_variables(pattern: &PathPattern, path: &str) -> Option<BTreeMap<Stri
                     .push(value);
             }
             mid = &mid[me + 1..];
-            ci = &ci[ce + 1..];
+            ci = &ci[current_end + 1..];
         }
     }
     Some(vars)
@@ -357,7 +355,7 @@ pub trait PermissionControl: Send + Sync {
 ///
 /// ```no_run
 /// use nos_txn::rules::PathPattern;
-/// # fn exemple() -> Result<(), nos_txn::errors::RuleError> {
+/// # fn example() -> Result<(), nos_txn::errors::RuleError> {
 /// let m = PathPattern::parse("/*:interfaces/interface[name=$management]/**")?;
 /// assert_eq!(m.text(), "/*:interfaces/interface[name=$management]/**");
 /// # Ok(()) }
@@ -539,7 +537,7 @@ impl SecurityRule {
     /// `InvalidExpression`, `AbsentContext`.
     ///
     /// ```no_run
-    /// # fn exemple(r: &nos_txn::rules::SecurityRule, p: &nos_txn::transaction::PlanTransaction, c: &nos_txn::rules::RuleContext<'_>) -> Result<(), nos_txn::errors::RuleError> {
+    /// # fn example(r: &nos_txn::rules::SecurityRule, p: &nos_txn::transaction::PlanTransaction, c: &nos_txn::rules::RuleContext<'_>) -> Result<(), nos_txn::errors::RuleError> {
     /// let v = r.evaluate(p, c)?;
     /// println!("{} : {:?}", v.rule, v.issue);
     /// # Ok(()) }
@@ -960,10 +958,10 @@ impl RuleSet {
             def_touch("route-management", "/**/route[prefix='0.0.0.0/0']/**"),
             def_touch("aaa-protege", "/**/aaa/**"),
             RuleDefinition {
-                name: "suppression-massive".into(),
+                name: "mass-deletion".into(),
                 description: "limite de suppression".into(),
                 severity: SeverityLevel::Blocked,
-                kind: "suppression-massive".into(),
+                kind: "mass-deletion".into(),
                 pattern: None,
                 operations: Vec::new(),
                 values: Vec::new(),
@@ -972,10 +970,10 @@ impl RuleSet {
                 permission_waiver: None,
             },
             RuleDefinition {
-                name: "flotte-sans-vagues".into(),
+                name: "fleet-without-waves".into(),
                 description: "limite de flotte".into(),
                 severity: SeverityLevel::Blocked,
-                kind: "flotte-sans-vagues".into(),
+                kind: "fleet-without-waves".into(),
                 pattern: None,
                 operations: Vec::new(),
                 values: Vec::new(),
@@ -1018,7 +1016,7 @@ impl RuleSet {
                 return Err(RuleError::DuplicateRule { rule: d.name });
             }
             let condition = match d.kind.as_str() {
-                "toucher" => {
+                "touch" => {
                     let text = d
                         .pattern
                         .as_deref()
@@ -1028,9 +1026,9 @@ impl RuleSet {
                     let mut ops = Vec::new();
                     for o in &d.operations {
                         ops.push(match o.as_str() {
-                            "creation" => OperationKind::Creation,
-                            "modification" => OperationKind::Modification,
-                            "suppression" => OperationKind::Deletion,
+                            "create" => OperationKind::Creation,
+                            "modify" => OperationKind::Modification,
+                            "delete" => OperationKind::Deletion,
                             _ => return Err(invalid_rule(&d.name, "opération inconnue")),
                         });
                     }
@@ -1042,7 +1040,7 @@ impl RuleSet {
                         operations: ops,
                     }
                 }
-                "valeur-interdite" => ConditionRule::ForbiddenValue {
+                "forbidden-value" => ConditionRule::ForbiddenValue {
                     pattern: PathPattern::parse(
                         d.pattern
                             .as_deref()
@@ -1051,7 +1049,7 @@ impl RuleSet {
                     .map_err(|e| contextualize(e, &d.name))?,
                     values: d.values,
                 },
-                "suppression-massive" => {
+                "mass-deletion" => {
                     let n = d.threshold.unwrap_or(0);
                     if !(1..=100).contains(&n) {
                         return Err(invalid_rule(&d.name, "seuil hors limites"));
@@ -1060,7 +1058,7 @@ impl RuleSet {
                         percentage_max: n as u8,
                     }
                 }
-                "flotte-sans-vagues" => {
+                "fleet-without-waves" => {
                     let n = d.threshold.unwrap_or(0);
                     if n == 0 || n > usize::MAX as u64 {
                         return Err(invalid_rule(&d.name, "seuil hors limites"));
@@ -1095,7 +1093,7 @@ impl RuleSet {
     /// `InvalidExpression`, `AbsentContext`.
     ///
     /// ```no_run
-    /// # fn exemple(j: &nos_txn::rules::RuleSet, p: &nos_txn::transaction::PlanTransaction, c: &nos_txn::rules::RuleContext<'_>) -> Result<(), nos_txn::errors::RuleError> {
+    /// # fn example(j: &nos_txn::rules::RuleSet, p: &nos_txn::transaction::PlanTransaction, c: &nos_txn::rules::RuleContext<'_>) -> Result<(), nos_txn::errors::RuleError> {
     /// let verdicts = j.evaluate(p, c)?;
     /// if nos_txn::rules::global_outcome(&verdicts) == nos_txn::rules::Issue::Blocked { /* nothing n'est envoyé */ }
     /// # Ok(()) }
@@ -1585,7 +1583,7 @@ mod tests {
         let plan_device = crate::plan::Plan {
             id: IdTransaction::from_value(1),
             device: device.clone(),
-            version_base: CommitNumber::PREMIER,
+            version_base: CommitNumber::FIRST,
             target: IdDatastore::Running,
             difference,
             desired: desired.clone(),
@@ -1619,9 +1617,9 @@ mod tests {
             name: "mesure-5000-lignes".to_owned(),
             description: "mesure du parcours de changements".to_owned(),
             severity: SeverityLevel::Blocked,
-            kind: "toucher".to_owned(),
+            kind: "touch".to_owned(),
             pattern: Some("/**".to_owned()),
-            operations: vec!["modification".to_owned()],
+            operations: vec!["modify".to_owned()],
             values: Vec::new(),
             threshold: None,
             permission_exemption: None,

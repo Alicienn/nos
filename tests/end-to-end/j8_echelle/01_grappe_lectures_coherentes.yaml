@@ -1,0 +1,69 @@
+version: 1
+name: j8_grappe_lectures_coherentes
+description: "Writes through the leader, checks the convergence of the three reads and the refusal of a write by a follower."
+requirements: [NSO-HA-REPLICATION-01, NSO-HA-REPLICATION-02, BRIEF-SIG-1]
+# exigence: NSO-HA-REPLICATION-01
+# exigence: NSO-HA-REPLICATION-02
+# exigence: BRIEF-SIG-1
+bench: true
+variables: {}
+targets:
+  meneur:
+    type: http
+    host: "${NOS_J8_LEADER_HOST}"
+    port: "${NOS_J8_LEADER_HTTP_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    authority: "${NOS_J8_CA}"
+  suiveur:
+    type: http
+    host: "${NOS_J8_FOLLOWER_HOST}"
+    port: "${NOS_J8_FOLLOWER_HTTP_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    authority: "${NOS_J8_CA}"
+  n3:
+    type: http
+    host: "${NOS_J8_N3_HOST}"
+    port: "${NOS_J8_N3_HTTP_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    authority: "${NOS_J8_CA}"
+steps:
+  - name: ecrire_via_meneur
+    target: meneur
+    restconf:
+      method: PUT
+      path: /restconf/data/nos-j8-echelle:controle/valeur
+      headers: {Content-Type: application/yang-data+json}
+      body:
+        json: {"nos-j8-echelle:valeur": "replication-819t"}
+    expected: {status_among: [200, 201, 204]}
+    timeout_s: 10
+  - name: lecture_meneur
+    target: meneur
+    restconf: {method: GET, path: /restconf/data/nos-j8-echelle:controle/valeur}
+    expected: {status: 200, json_body_contains: {"nos-j8-echelle:valeur": "replication-819t"}}
+    timeout_s: 10
+  - name: lecture_suiveur
+    target: suiveur
+    restconf: {method: GET, path: /restconf/data/nos-j8-echelle:controle/valeur}
+    expected: {status: 200, json_body_contains: {"nos-j8-echelle:valeur": "replication-819t"}}
+    timeout_s: 10
+  - name: lecture_n3
+    target: n3
+    restconf: {method: GET, path: /restconf/data/nos-j8-echelle:controle/valeur}
+    expected: {status: 200, json_body_contains: {"nos-j8-echelle:valeur": "replication-819t"}}
+    timeout_s: 10
+  - name: ecriture_refusee_sur_suiveur
+    target: suiveur
+    restconf:
+      method: PUT
+      path: /restconf/data/nos-j8-echelle:controle/valeur
+      headers: {Content-Type: application/yang-data+json}
+      body:
+        json: {"nos-j8-echelle:valeur": "ne-doit-pas-passer"}
+    expected:
+      status: 503
+      json_body_contains: {"ietf-restconf:errors": {"error": [{"error-tag": "operation-failed", "error-app-tag": "pas-meneur", "error-info": {"meneur": "${NOS_J8_LEADER_ADDRESS}"}}]}}
+    timeout_s: 10

@@ -267,7 +267,7 @@ fn load_valid() {
     assert_eq!(names, vec!["ouvrir", "modifier", "lire", "fermer"]);
     for step in &scenario.steps {
         assert_eq!(step.target.as_deref(), Some("sim"));
-        assert_eq!(step.session, "principale", "session par défaut");
+        assert_eq!(step.session, "main", "session par défaut");
         assert_eq!(step.capture_sub, None);
         assert_eq!(step.timeout_s, None);
     }
@@ -561,11 +561,11 @@ fn structural_problem(file: &str) -> Vec<Problem> {
     let path = fixtures().join("invalides").join(file);
     match Scenario::do_load(&path).err() {
         Some(ScenarioError::Invalid {
-            path: fautif,
+            path: faulty,
             problems,
         }) => {
             assert_eq!(
-                fautif,
+                faulty,
                 Some(path),
                 "Invalide doit porter le chemin du fichier"
             );

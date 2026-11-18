@@ -77,8 +77,8 @@
 //!
 //! let id = IdTransaction::from_value(0x1a2b);
 //! assert_eq!(id.to_string(), "0000000000001a2b");
-//! let message = commit_message("ajoute lo1", id);
-//! assert_eq!(message, "ajoute lo1\n\ntransaction 0000000000001a2b");
+//! let message = commit_message("add lo1", id);
+//! assert_eq!(message, "add lo1\n\ntransaction 0000000000001a2b");
 //! assert_eq!(IdTransaction::from_message(&message), Some(id));
 //! ```
 
@@ -122,23 +122,23 @@ pub const RECORDING_SCOPE: &str = "enregistrement";
 /// Root span field: transaction identifier (16 hexadecimal digits).
 pub const FIELD_TRANSACTION_ID: &str = "transaction_id";
 /// Root span and events field: device name.
-pub const FIELD_DEVICE: &str = "equipement";
+pub const FIELD_DEVICE: &str = "device";
 /// Root span field: plan fingerprint (64 hexadecimal digits).
 pub const FIELD_PLAN_FINGERPRINT: &str = "empreinte_plan";
 /// Failure events field: step name (that of its span).
-pub const FIELD_STEP: &str = "etape";
+pub const FIELD_STEP: &str = "step";
 /// Failure events field: `error-tag` of the first `<rpc-error>` of severity `error`.
 pub const FIELD_ERROR_TAG: &str = "error_tag";
 /// Failure events field: effect on the device (`unchanged`, `uncertain`, `modified`).
-pub const FIELD_EFFECT: &str = "effet";
+pub const FIELD_EFFECT: &str = "effect";
 /// Root span field, filled at the end: transaction outcome.
-pub const FIELD_RESULT: &str = "resultat";
+pub const FIELD_RESULT: &str = "result";
 /// Value of [`FIELD_RESULT`]: the plan was applied and the copy recorded.
-pub const RESULT_APPLIED: &str = "applique";
+pub const RESULT_APPLIED: &str = "applied";
 /// Value of [`FIELD_RESULT`]: empty plan, nothing was sent or recorded.
-pub const RESULT_NOTHING_TO_DO: &str = "rien à faire";
+pub const RESULT_NOTHING_TO_DO: &str = "nothing to do";
 /// Value of [`FIELD_RESULT`]: the transaction failed (see the `ERROR` event).
-pub const RESULT_FAILURE: &str = "echec";
+pub const RESULT_FAILURE: &str = "failure";
 
 /// Identifier of a transaction: a unique `u64` within the process.
 ///
@@ -301,7 +301,7 @@ pub fn commit_message(message: &str, id: IdTransaction) -> String {
 /// use nos_txn::plan::PlanFingerprint;
 /// use nos_txn::tracked::{start_message, IdTransaction};
 ///
-/// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+/// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let m = start_message(
 ///     IdTransaction::from_value(1),
 ///     &DeviceId::new("r1")?,
@@ -336,7 +336,7 @@ pub fn failure_message(id: IdTransaction, effect: EffectOnDevice) -> String {
 }
 
 /// Message of the **explicit close** commit:
-/// `transaction <id> : clusterôture (<reason>)`. `reason` fits on one line (line breaks are
+/// `transaction <id> : closing (<reason>)`. `reason` fits on one line (line breaks are
 /// replaced by a space). See [`close_transactions_unfinished`].
 ///
 /// ```
@@ -472,8 +472,8 @@ pub enum TransactionState {
 /// A transaction to resolve (start without end, or failure `uncertain` / `modified`, without close).
 ///
 /// ```no_run
-/// # fn exemple(t: nos_txn::tracked::UnfinishedTransaction) {
-/// println!("{} sur {} depuis le commit {} : {:?}", t.id, t.device, t.commit, t.state);
+/// # fn example(t: nos_txn::tracked::UnfinishedTransaction) {
+/// println!("{} on {} since commit {} : {:?}", t.id, t.device, t.commit, t.state);
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -515,9 +515,9 @@ pub struct UnfinishedTransaction {
 /// use nos_store::engine::Store;
 /// use nos_txn::tracked::unfinished_transactions;
 ///
-/// # fn exemple(store: &Store) -> Result<(), nos_txn::errors::TxnError> {
+/// # fn example(store: &Store) -> Result<(), nos_txn::errors::TxnError> {
 /// for t in unfinished_transactions(store, None)? {
-///     println!("transaction {} à résoudre sur {} ({:?})", t.id, t.device, t.state);
+///     println!("transaction {} to resolve on {} ({:?})", t.id, t.device, t.state);
 /// }
 /// # Ok(()) }
 /// ```
@@ -533,7 +533,7 @@ pub fn unfinished_transactions(
 }
 
 /// **Explicitly** closes all transactions to resolve of `device`: a
-/// commit without change `transaction <id> : clusterôture (<reason>)` ([`closure_message`]) per transaction returned by
+/// commit without change `transaction <id> : closing (<reason>)` ([`closure_message`]) per transaction returned by
 /// [`unfinished_transactions`] for this device. Returns the numbers of the commits
 /// written (an empty list if there was nothing: no commit). The
 /// commits have author `author` (non-empty) and time `timestamp`.
@@ -550,7 +550,7 @@ pub fn unfinished_transactions(
 /// use nos_store::engine::{Timestamp, DeviceId, Store};
 /// use nos_txn::tracked::close_transactions_unfinished;
 ///
-/// # fn exemple(store: &Store, r1: &DeviceId) -> Result<(), nos_txn::errors::TxnError> {
+/// # fn example(store: &Store, r1: &DeviceId) -> Result<(), nos_txn::errors::TxnError> {
 /// let commits = close_transactions_unfinished(store, r1, "alice", Timestamp(1), "sync-from r1")?;
 /// println!("{} transaction(s) close(s)", commits.len());
 /// # Ok(()) }
@@ -664,6 +664,39 @@ impl Chronology {
 mod tests {
     use super::*;
     use nos_store::engine::NewCommit;
+
+    // exigence-na: BRIEF-SIG-4 a writer and its reader must agree on the text of a marker
+    #[test]
+    fn markers_written_are_read_back() {
+        let id = IdTransaction::new();
+        let fingerprint = "ab".repeat(32);
+        let start = start_message(
+            id,
+            &DeviceId::new("r1").unwrap(),
+            &PlanFingerprint::from_bytes([0xab; 32]),
+        );
+        assert_eq!(
+            parse_message(&start).map(|m| m.kind),
+            Some(BrandKind::Begin {
+                device: "r1".to_owned(),
+                fingerprint,
+            })
+        );
+        let failure = failure_message(id, EffectOnDevice::Uncertain);
+        assert_eq!(
+            parse_message(&failure).map(|m| m.kind),
+            Some(BrandKind::Failure {
+                effect: EffectOnDevice::Uncertain.label().to_owned(),
+            })
+        );
+        let closure = closure_message(id, "sync-from r1");
+        assert_eq!(
+            parse_message(&closure).map(|m| m.kind),
+            Some(BrandKind::Closure {
+                reason: "sync-from r1".to_owned(),
+            })
+        );
+    }
 
     // exigence: BRIEF-SIG-4
     #[test]

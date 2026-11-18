@@ -37,7 +37,7 @@
 //! use nos_txn::errors::{EffectOnDevice, TxnError};
 //! use nos_store::engine::DeviceId;
 //!
-//! # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+//! # fn example() -> Result<(), nos_store::errors::StorageError> {
 //! let e = TxnError::DeviceNotSynchronized { device: DeviceId::new("r1")? };
 //! assert_eq!(e.effect_on_device(), EffectOnDevice::Unchanged);
 //! # Ok(()) }
@@ -114,10 +114,10 @@ impl EffectOnDevice {
     /// use nos_txn::plan::PlanStep::*;
     ///
     /// let steps = [LockAction(Candidate), CheckSync, Edit(Candidate), ValidateCandidate, Unlock(Candidate)];
-    /// // commit refusé by item <rpc-error> : running inchangé
+    /// // commit refused by item <rpc-error> : running unchanged
     /// let rpc = ConnectionError::Rpc { device: "r1".to_owned(), errors: Vec::new() };
     /// assert_eq!(EffectOnDevice::on_failure(&steps, 3, &rpc), EffectOnDevice::Unchanged);
-    /// // unlock après le commit : modifié
+    /// // unlock after the commit : modified
     /// assert_eq!(EffectOnDevice::on_failure(&steps, 4, &rpc), EffectOnDevice::Modified);
     /// ```
     pub fn on_failure(
@@ -156,7 +156,7 @@ impl EffectOnDevice {
 /// ```
 /// use nos_txn::errors::TxnError;
 ///
-/// let e = TxnError::InvalidFingerprint { text: "zz".to_owned(), reason: "64 chiffres attendus".to_owned() };
+/// let e = TxnError::InvalidFingerprint { text: "zz".to_owned(), reason: "64 digits expected".to_owned() };
 /// assert!(e.to_string().contains("zz"));
 /// ```
 #[derive(Error)]
@@ -885,7 +885,7 @@ impl TxnError {
     /// use nos_txn::errors::{EffectOnDevice, TxnError};
     /// use nos_store::engine::{DeviceId, CommitNumber};
     ///
-    /// # fn exemple() -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example() -> Result<(), nos_store::errors::StorageError> {
     /// let e = TxnError::ExpiredPlan {
     ///     device: DeviceId::new("r1")?,
     ///     base: CommitNumber(3),
@@ -944,9 +944,9 @@ impl TxnError {
     /// ```
     /// use nos_txn::errors::TxnError;
     ///
-    /// # fn exemple(e: &TxnError) {
+    /// # fn example(e: &TxnError) {
     /// if !e.copy_certainly_unchanged() {
-    ///     println!("rouvrir le magasin puis relire la copie");
+    ///     println!("reopen the store then re-read the copy");
     /// }
     /// # }
     /// ```
@@ -970,7 +970,7 @@ impl TxnError {
     /// ```
     /// use nos_txn::errors::TxnError;
     ///
-    /// # fn exemple(e: &TxnError) {
+    /// # fn example(e: &TxnError) {
     /// assert!(e.rpc_label().is_none() || e.to_string().contains("rpc"));
     /// # }
     /// ```
@@ -997,7 +997,7 @@ impl TxnError {
 /// use nos_txn::errors::RuleError;
 ///
 /// let e = RuleError::DuplicateRule { rule: "aaa-protege".to_owned() };
-/// assert_eq!(e.to_string(), "règle aaa-protege définie deux fois");
+/// assert_eq!(e.to_string(), "rule aaa-protege defined twice");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RuleError {
@@ -1016,7 +1016,7 @@ pub enum RuleError {
         device: DeviceId,
     },
     /// Two rules bear the same name.
-    #[error("règle {rule} définie deux fois")]
+    #[error("rule {rule} defined twice")]
     DuplicateRule {
         /// Duplicate name.
         rule: String,
@@ -1067,7 +1067,7 @@ pub enum RuleError {
 /// use nos_txn::errors::WavesError;
 ///
 /// let e = WavesError::Cancelled { wave: 2 };
-/// assert_eq!(e.to_string(), "déploiement annulé pendant la vague 2");
+/// assert_eq!(e.to_string(), "deployment cancelled during wave 2");
 /// ```
 #[derive(Debug, Error)]
 pub enum WavesError {
@@ -1143,7 +1143,7 @@ pub enum WavesError {
         rules: Vec<String>,
     },
     /// The operator cancelled the deployment.
-    #[error("déploiement annulé pendant la vague {wave}")]
+    #[error("deployment cancelled during wave {wave}")]
     Cancelled {
         /// Wave in progress.
         wave: usize,
@@ -1168,7 +1168,7 @@ pub enum WavesError {
 /// use nos_txn::errors::ProposalError;
 ///
 /// let e = ProposalError::SelfApprovalForbidden;
-/// assert_eq!(e.to_string(), "l'auteur d'une proposition ne peut pas l'approuver");
+/// assert_eq!(e.to_string(), "the author of a proposal cannot approve it");
 /// ```
 #[derive(Debug, Error)]
 pub enum ProposalError {
@@ -1204,7 +1204,7 @@ pub enum ProposalError {
         current_entry: PlanFingerprint,
     },
     /// Four-eyes rule.
-    #[error("l'auteur d'une proposition ne peut pas l'approuver")]
+    #[error("the author of a proposal cannot approve it")]
     SelfApprovalForbidden,
     /// Missing NACM right.
     #[error("utilisateur {user} : droit {permission} absent")]

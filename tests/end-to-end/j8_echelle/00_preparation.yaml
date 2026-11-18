@@ -1,0 +1,66 @@
+version: 1
+name: j8_preparation
+description: "Checks the role, the quorum and the protocol announced by the three nodes of the cluster."
+requirements: [NSO-HA-RAFT-16]
+# exigence: NSO-HA-RAFT-16
+bench: true
+variables: {}
+targets:
+  n1:
+    type: http
+    host: "${NOS_J8_N1_HOST}"
+    port: "${NOS_J8_N1_HTTP_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    authority: "${NOS_J8_CA}"
+  n2:
+    type: http
+    host: "${NOS_J8_N2_HOST}"
+    port: "${NOS_J8_N2_HTTP_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    authority: "${NOS_J8_CA}"
+  n3:
+    type: http
+    host: "${NOS_J8_N3_HOST}"
+    port: "${NOS_J8_N3_HTTP_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    authority: "${NOS_J8_CA}"
+  cli1:
+    type: ssh
+    host: "${NOS_J8_N1_HOST}"
+    port: "${NOS_J8_N1_SSH_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    fingerprint: "${NOS_J8_N1_FINGERPRINT}"
+  cli2:
+    type: ssh
+    host: "${NOS_J8_N2_HOST}"
+    port: "${NOS_J8_N2_SSH_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    fingerprint: "${NOS_J8_N2_FINGERPRINT}"
+  cli3:
+    type: ssh
+    host: "${NOS_J8_N3_HOST}"
+    port: "${NOS_J8_N3_SSH_PORT}"
+    user: "${NOS_J8_USER}"
+    password: "${NOS_J8_PASSWORD}"
+    fingerprint: "${NOS_J8_N3_FINGERPRINT}"
+steps:
+  - name: statut_n1
+    target: cli1
+    cli_ssh: {lines: ["grappe statut"], timeout_s: 10}
+    expected:
+      output_contains: ["membres :", "protocole : 1", "lecture seule : non", "meneur", "suiveur", "a-jour"]
+  - name: statut_n2
+    target: cli2
+    cli_ssh: {lines: ["grappe statut"], timeout_s: 10}
+    expected:
+      output_contains: ["membres :", "protocole : 1", "lecture seule : non", "meneur", "suiveur", "a-jour"]
+  - name: statut_n3
+    target: cli3
+    cli_ssh: {lines: ["grappe statut"], timeout_s: 10}
+    expected:
+      output_contains: ["membres :", "protocole : 1", "lecture seule : non", "meneur", "suiveur", "a-jour"]

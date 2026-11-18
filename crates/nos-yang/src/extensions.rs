@@ -26,7 +26,7 @@
 //!
 //! ```no_run
 //! use nos_yang::extensions::{EXTENSION_SERVICEPOINT, MODULE_TAILF_NCS};
-//! # fn exemple(ctx: &nos_yang::context::YangContext) {
+//! # fn example(ctx: &nos_yang::context::YangContext) {
 //! for (point, node) in ctx.service_points() {
 //!     println!("{point} -> {}", node.schema_path());
 //! }
@@ -283,7 +283,7 @@ impl<'c> NodeSchema<'c> {
     /// of the WP301 proposal.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// for e in n.extensions() {
     ///     println!("{}:{} = {:?}", e.module(), e.name(), e.argument());
     /// }
@@ -297,7 +297,7 @@ impl<'c> NodeSchema<'c> {
     /// is `module` and whose local name is `name`. `None` if none.
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// let e = n.extension("tailf-ncs", "servicepoint");
     /// assert!(e.is_none() || e.is_some_and(|u| u.argument().is_some()));
     /// # }
@@ -315,7 +315,7 @@ impl<'c> NodeSchema<'c> {
     /// first of [`NodeSchema::extensions`].
     ///
     /// ```no_run
-    /// # fn exemple(n: nos_yang::schema::NodeSchema<'_>) {
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
     /// if let Some(point) = n.service_point() {
     ///     println!("point de service : {point}");
     /// }
@@ -338,7 +338,7 @@ impl YangContext {
     /// unknown (never an error).
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let nodes = ctx.nodes_with_extension("tailf-ncs", "servicepoint");
     /// assert!(nodes.windows(2).all(|p| p[0].id().rank() < p[1].id().rank()));
     /// # }
@@ -356,7 +356,7 @@ impl YangContext {
     /// are both returned (this is not an error of M1).
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// let names: Vec<String> = ctx.service_points().into_iter().map(|(p, _)| p).collect();
     /// println!("{names:?}");
     /// # }
@@ -376,7 +376,7 @@ impl YangContext {
     /// exist (never an error). The module is chosen as by [`YangContext::module`].
     ///
     /// ```no_run
-    /// # fn exemple(ctx: &nos_yang::context::YangContext) {
+    /// # fn example(ctx: &nos_yang::context::YangContext) {
     /// for d in ctx.definitions_extensions("tailf-ncs") {
     ///     println!("{} (argument : {:?})", d.name(), d.argument());
     /// }
@@ -405,7 +405,7 @@ impl YangContext {
 /// A copied statement: an extension instance, or a (generic) sub-statement of an instance.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RawInstruction {
-    /// Keyword as written (`préfixed:name` for an extension instance).
+    /// Keyword as written (`prefix:name` for an extension instance).
     pub word: String,
     /// Argument, `None` if there is none.
     pub argument: Option<String>,
@@ -458,7 +458,7 @@ pub(crate) struct RawModule {
     pub namespace: String,
     /// Key of the main module (its own for a module).
     pub principal: usize,
-    /// `(préfixed, clusteré du module principal importé)`.
+    /// `(prefix, key du module principal importé)`.
     pub imports: Vec<(String, usize)>,
     /// Included submodules (keys), in the order of the `include`.
     pub included: Vec<usize>,
@@ -613,7 +613,7 @@ impl RawTree {
             .is_some_and(|n| n.kind == RawKind::Grouping)
     }
 
-    /// Resolves `préfixed:name` written in module `module`: key of the main module that defines it,
+    /// Resolves `prefix:name` written in module `module`: key of the main module that defines it,
     /// and local name. `None` if the prefix leads nowhere.
     fn resolve(&self, module: usize, written: &str) -> Option<(usize, String)> {
         let (p, l) = written.split_once(':')?;
@@ -1130,7 +1130,7 @@ fn revision_of(i: &Instruction) -> Option<String> {
         .max()
 }
 
-/// `(préfixed, module, révision)` of each `import`.
+/// `(prefix, module, révision)` of each `import`.
 fn imports_of(i: &Instruction) -> Vec<(String, String, Option<String>)> {
     i.children
         .iter()
@@ -1469,12 +1469,12 @@ mod tests {
                 ExtensionReason::UnexpectedArgument,
             ),
         ];
-        for (body, ecrite, reason) in faults {
+        for (body, written, reason) in faults {
             let m = module_text("m", body);
             let (module, extension, r, line) =
                 error_of(&[("d", DEF), ("m", &m)], &["m"]).expect("une erreur");
             assert_eq!(module, "m", "{body}");
-            assert_eq!(extension, ecrite, "{body}");
+            assert_eq!(extension, written, "{body}");
             assert_eq!(r, reason, "{body}");
             assert_eq!(line, Some(5), "{body}");
         }

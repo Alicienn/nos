@@ -370,7 +370,7 @@ pub enum StorageError {
 /// ```
 /// use nos_store::errors::AuditError;
 ///
-/// let e = AuditError::AlteredChain { index: 7, reason: "empreinte différente".to_owned() };
+/// let e = AuditError::AlteredChain { index: 7, reason: "different fingerprint".to_owned() };
 /// assert_eq!(e.to_string(), "audit chain altered at entry 7");
 /// ```
 #[derive(Error)]

@@ -1,8 +1,8 @@
 # J8 simulators-only testbed: ten nos-sim containers, 1,000 devices each.
-name: nos-banc-j8-sim
+name: nos-testbed-j8-sim
 
 mgmt:
-  network: nos-banc-j8
+  network: nos-testbed-j8
   ipv4-subnet: 172.31.251.0/24
 
 topology:

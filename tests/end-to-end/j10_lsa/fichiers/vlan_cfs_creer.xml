@@ -1,0 +1,1 @@
+<vlan-cfs xmlns="urn:example:cfs-vlan"><name>j10-svc</name><vlan-id>110</vlan-id><endpoint><device>sim-a1</device><port>eth1</port></endpoint><endpoint><device>sim-a2</device><port>eth2</port></endpoint><endpoint><device>sim-b1</device><port>eth3</port></endpoint><endpoint><device>sim-b2</device><port>eth4</port></endpoint></vlan-cfs>

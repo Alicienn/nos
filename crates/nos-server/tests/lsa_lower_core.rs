@@ -733,7 +733,7 @@ fn assert_refused_with_leader<T: std::fmt::Debug>(
             info,
             ..
         }) => {
-            assert_eq!(app_tag.as_deref(), Some("pas-meneur"), "{what}");
+            assert_eq!(app_tag.as_deref(), Some("not-leader"), "{what}");
             assert!(
                 info.iter().any(|(_, value)| value == leader),
                 "{what}: the leader address {leader} is given: {info:?}"

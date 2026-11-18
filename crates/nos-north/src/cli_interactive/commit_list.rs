@@ -137,7 +137,7 @@ pub fn render(commits: &[CommitSummary]) -> String {
             ]
         })
         .collect();
-    let titles = ["Numero", "Date (UTC)", "Auteur", "Label", "Commentaire"];
+    let titles = ["Number", "Date (UTC)", "Author", "Label", "Comment"];
     let mut widths = titles.map(|t| t.chars().count());
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {

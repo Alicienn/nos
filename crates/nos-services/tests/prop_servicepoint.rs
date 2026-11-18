@@ -348,8 +348,8 @@ proptest! {
 
     // exigence: NSO-SERVICE-DELETE-01, NSO-SERVICE-REFCOUNT-03, BRIEF-TEST-2
     #[test]
-    fn p01_create_then_delete_is_identity(ecr in writes()) {
-        let m = world(&ecr);
+    fn p01_create_then_delete_is_identity(writes in writes()) {
+        let m = world(&writes);
         let prior = initial_state();
         let creation = ok(compute(&m, &prior, vec![create()]), "création");
         let created = next(&prior, true, &creation);
@@ -362,8 +362,8 @@ proptest! {
 
     // exigence: BRIEF-SIG-1, BRIEF-TEST-2
     #[test]
-    fn p02_plan_announcement_equal_writes_sent(ecr in writes()) {
-        let m = world(&ecr);
+    fn p02_plan_announcement_equal_writes_sent(writes in writes()) {
+        let m = world(&writes);
         let prior = initial_state();
         // announced: dry-run and preview
         let announcement = ok(compute(&m, &prior, vec![create()]), "dry-run");
@@ -380,7 +380,7 @@ proptest! {
         );
         prop_assert_eq!(text, real_text);
         // and that is exactly what the callback wrote (the last write wins)
-        let wanted = with(departure(), &ecr);
+        let wanted = with(departure(), &writes);
         let base = departure();
         let mut expected_all: BTreeSet<(String, &str, String)> = BTreeSet::new();
         for (device, values) in &wanted {
@@ -406,8 +406,8 @@ proptest! {
 
     // exigence: NSO-SERVICE-FASTMAP-03, NSO-SERVICE-CREATE-02, BRIEF-TEST-2
     #[test]
-    fn p03_create_is_idempotent(ecr in writes()) {
-        let m = world(&ecr);
+    fn p03_create_is_idempotent(writes in writes()) {
+        let m = world(&writes);
         let prior = initial_state();
         let first = ok(compute(&m, &prior, vec![create()]), "premier create");
         let created = next(&prior, true, &first);

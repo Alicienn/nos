@@ -556,7 +556,7 @@ async fn cprof_nom_de_profil_manquant_donne_une_erreur_d_usage_sans_appel() {
     ] {
         let out = term.command(bad).await;
         assert!(
-            out.contains("Erreur") && out.contains("usage :"),
+            out.contains("Error") && out.contains("usage :"),
             "expected usage error for {bad:?}, got: {out:?}"
         );
     }
@@ -573,7 +573,7 @@ async fn cprof_nom_de_profil_invalide_est_refuse_sans_appel() {
         let cmd = format!("devices device sros1 generate-profile {invalid}");
         let out = term.command(&cmd).await;
         assert!(
-            out.contains("Erreur") && out.to_lowercase().contains("profil"),
+            out.contains("Error") && out.to_lowercase().contains("profil"),
             "expected invalid profile name error for {invalid:?}, got: {out:?}"
         );
     }
@@ -619,8 +619,8 @@ async fn cprof_erreur_du_coeur_affichee_avec_le_prefixe_erreur() {
         .await;
     assert_eq!(bench.core.calls().len(), 1);
     assert!(
-        out.contains("Erreur : ") && out.contains("le profil existe déjà"),
-        "expected 'Erreur : <message>', got: {out:?}"
+        out.contains("Error: ") && out.contains("le profil existe déjà"),
+        "expected 'Error: <message>', got: {out:?}"
     );
 }
 

@@ -1362,9 +1362,9 @@ module eq {
         assert_eq!(texts(&propose("conf", &op())), words(&["configure"]));
         // The list is sorted and without duplicates.
         assert!(is_sorted(&t));
-        let mut uniques = t.clone();
-        uniques.dedup();
-        assert_eq!(uniques, t);
+        let mut unique_constraints = t.clone();
+        unique_constraints.dedup();
+        assert_eq!(unique_constraints, t);
         // In configuration mode: the configuration commands.
         let t = texts(&propose("", &cfg()));
         for command in [
@@ -1530,11 +1530,11 @@ module eq {
                 prop_assert!(is_sorted(&e.expected_all), "attendus non triés : {:?}", e.expected_all);
             }
             let proposals = complete_now(&line, &context, server(), schema_dev);
-            let mut uniques = texts(&proposals);
-            uniques.sort();
-            let prior = uniques.len();
-            uniques.dedup();
-            prop_assert!(uniques.len() == prior, "doublons dans les propositions");
+            let mut unique_constraints = texts(&proposals);
+            unique_constraints.sort();
+            let prior = unique_constraints.len();
+            unique_constraints.dedup();
+            prop_assert!(unique_constraints.len() == prior, "doublons dans les propositions");
             let _ = targeted_device(&line, &context);
             prop_assert!(t.elapsed() < BOUND, "trop long : {:?}", t.elapsed());
         }

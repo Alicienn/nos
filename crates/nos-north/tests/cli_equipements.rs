@@ -185,7 +185,7 @@ impl Core for DeviceCore {
             } else {
                 Err(protocol_error(
                     ErrorLabel::DataMissing,
-                    "modèles de l'équipement absents : lancer sync-from",
+                    "modèles de l'équipement absents : run sync-from",
                     None,
                 ))
             }
@@ -366,7 +366,7 @@ impl Core for DeviceCore {
             Err(protocol_error(
                 ErrorLabel::OperationFailed,
                 &format!("opération impossible, ressource indisponible; meneur : {LEADER_ADDRESS}"),
-                Some("pas-meneur"),
+                Some("not-leader"),
             ))
         } else {
             self.process(request)
@@ -404,8 +404,8 @@ impl DeviceCore {
                 }
                 existing_nodes.insert(name.clone());
                 ok(format!(
-                    "{name} : {}\n",
-                    if new { "ajouté" } else { "modifié" }
+                    "{name}: {}\n",
+                    if new { "added" } else { "modified" }
                 ))
             }
             DeviceRequest::Remove(i) => {
@@ -421,7 +421,7 @@ impl DeviceCore {
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(i.as_str().to_owned());
                 ok(format!(
-                    "{i} : synchronisé (version 7 : 3 créé(s), 0 supprimé(s), 0 modifié(s), 0 déplacé(s) ; 3 nœud(s))\n"
+                    "{i}: synchronized (version 7 : 3 created, 0 removed, 0 modified, 0 moved ; 3 node(s))\n"
                 ))
             }
             DeviceRequest::CheckSync(i) => ok(format!("{i} : en phase\n")),
@@ -632,8 +632,8 @@ async fn ceq_create_device_then_commit_sends_complete_declaration() {
         vec![sros1_complete()],
         "le commit envoie une seule déclaration complète au cœur"
     );
-    assert!(output.contains("sros1 : ajouté"), "sortie : {output:?}");
-    assert!(output.contains("Commit terminé"), "sortie : {output:?}");
+    assert!(output.contains("sros1: added"), "sortie : {output:?}");
+    assert!(output.contains("Commit finished"), "sortie : {output:?}");
     assert_eq!(
         bench.core.candidate_calls.load(Ordering::SeqCst),
         0,
@@ -742,7 +742,7 @@ async fn ceq_modify_existing_device_sends_only_entered_fields() {
         bench.core.requests(),
         vec![record("sros1", Some("10.77.140.99"), None, None, None)]
     );
-    assert!(output.contains("sros1 : modifié"), "sortie : {output:?}");
+    assert!(output.contains("sros1: modified"), "sortie : {output:?}");
 }
 
 // exigence: NSO-CLI-CONFIG-04
@@ -753,7 +753,7 @@ async fn ceq_commit_refused_by_core_keeps_pending_changes() {
     t.line("devices device sros1 address 10.77.140.10").await;
     let denial = t.command("commit").await;
     assert!(
-        denial.contains("Erreur"),
+        denial.contains("Error"),
         "le refus est affiché : {denial:?}"
     );
     assert!(
@@ -764,7 +764,7 @@ async fn ceq_commit_refused_by_core_keeps_pending_changes() {
     t.line("devices device sros1 credentials SROS_USER SROS_MDP")
         .await;
     let output = t.command("commit").await;
-    assert!(output.contains("sros1 : ajouté"), "sortie : {output:?}");
+    assert!(output.contains("sros1: added"), "sortie : {output:?}");
     let requests = bench.core.requests();
     assert_eq!(requests.len(), 2, "deux essais : {requests:?}");
     assert_eq!(
@@ -806,7 +806,7 @@ async fn ceq_secret_typed_instead_of_variable_name_refused_without_echo_or_histo
     let denial = t
         .command("devices device sros1 credentials SROS_USER hunter2-mdp!")
         .await;
-    assert!(denial.contains("Erreur"), "refus affiché : {denial:?}");
+    assert!(denial.contains("Error"), "refus affiché : {denial:?}");
     assert!(
         !denial.contains("hunter2"),
         "le secret n'est pas répété dans la réponse : {denial:?}"
@@ -886,7 +886,7 @@ async fn ceq_sync_from_check_sync_and_compare_config_go_through_core() {
             DeviceRequest::CompareConfig(id("sros1")),
         ]
     );
-    assert!(sync.contains("sros1 : synchronisé"), "sync : {sync:?}");
+    assert!(sync.contains("sros1: synchronized"), "sync : {sync:?}");
     assert!(check.contains("sros1 : en phase"), "check : {check:?}");
     assert!(
         drift.contains("- ex top name ANCIEN") && drift.contains("+ ex top name ROUTEUR-SIM"),
@@ -950,12 +950,12 @@ async fn ceq_write_permission_denied_no_call_to_core() {
     bench.core.refuse("stagiaire", AccessAction::Write);
     let mut intern = bench.terminal("stagiaire");
     let denial = intern.command("devices device sros1 sync-from").await;
-    assert!(denial.contains("refusé"), "refus affiché : {denial:?}");
+    assert!(denial.contains("denied"), "refus affiché : {denial:?}");
     let key_denial = intern
         .command("devices device sros1 ssh fetch-host-keys")
         .await;
     assert!(
-        key_denial.contains("refusé"),
+        key_denial.contains("denied"),
         "refus affiché : {key_denial:?}"
     );
     assert!(
@@ -980,7 +980,7 @@ async fn ceq_write_permission_denied_also_blocks_inventory_commit() {
     let mut t = bench.configuration("stagiaire").await;
     describe_sros1(&mut t).await;
     let denial = t.command("commit").await;
-    assert!(denial.contains("refusé"), "refus affiché : {denial:?}");
+    assert!(denial.contains("denied"), "refus affiché : {denial:?}");
     assert!(bench.core.calls().is_empty(), "le cœur n'est pas appelé");
     let mut alice = bench.configuration("alice").await;
     describe_sros1(&mut alice).await;
@@ -998,7 +998,7 @@ async fn ceq_read_only_allows_check_sync_but_not_sync_from() {
     let sync = t.command("devices device sros1 sync-from").await;
     let check = t.command("devices device sros1 check-sync").await;
     let drift = t.command("devices device sros1 compare-config").await;
-    assert!(sync.contains("refusé"), "sync-from refusé : {sync:?}");
+    assert!(sync.contains("denied"), "sync-from refusé : {sync:?}");
     assert!(check.contains("en phase"), "check-sync permis : {check:?}");
     assert!(drift.contains("écart"), "compare-config permis : {drift:?}");
     assert_eq!(
@@ -1023,7 +1023,7 @@ async fn ceq_write_on_follower_displays_leader_address() {
         vec![DeviceRequest::SyncFrom(id("sros1"))],
         "la demande atteint le cœur, qui décide du refus"
     );
-    assert!(output.contains("Erreur"), "erreur affichée : {output:?}");
+    assert!(output.contains("Error"), "erreur affichée : {output:?}");
     assert!(
         output.contains(LEADER_ADDRESS),
         "l'adresse du meneur est dite : {output:?}"
@@ -1060,7 +1060,7 @@ async fn ceq_incomplete_commands_give_usage_error_without_call() {
         "devices device sros1 ssh inconnue",
     ] {
         let r = t.command(line).await;
-        assert!(r.contains("Erreur"), "« {line} » doit échouer : {r:?}");
+        assert!(r.contains("Error"), "« {line} » doit échouer : {r:?}");
     }
     assert!(bench.core.calls().is_empty(), "aucun appel au cœur");
     describe_sros1(&mut t).await;
@@ -1078,10 +1078,10 @@ async fn ceq_invalid_device_name_refused() {
     let bench = Bench::new();
     let mut t = bench.configuration("alice").await;
     let denial = t.command("devices device sr/sim1 address 10.0.0.1").await;
-    assert!(denial.contains("Erreur"), "refus affiché : {denial:?}");
+    assert!(denial.contains("Error"), "refus affiché : {denial:?}");
     let action_denial = t.command("devices device sr/sim1 sync-from").await;
     assert!(
-        action_denial.contains("Erreur"),
+        action_denial.contains("Error"),
         "refus affiché : {action_denial:?}"
     );
     assert!(bench.core.calls().is_empty());

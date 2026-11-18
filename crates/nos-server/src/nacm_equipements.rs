@@ -219,12 +219,12 @@ fn as_mapping<'a>(
     value.as_mapping().ok_or_else(|| yaml_error(key))
 }
 
-fn validate_keys(mapping: &yaml_serde::Mapping, autorisees: &[&str]) -> Result<(), NorthError> {
+fn validate_keys(mapping: &yaml_serde::Mapping, authorized: &[&str]) -> Result<(), NorthError> {
     for key in mapping.keys() {
         let Some(name) = key.as_str() else {
-            return Err(yaml_error("<clé non textuelle>"));
+            return Err(yaml_error("<non-textual key>"));
         };
-        if !autorisees.contains(&name) {
+        if !authorized.contains(&name) {
             return Err(yaml_error(name));
         }
     }

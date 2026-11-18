@@ -74,7 +74,7 @@ pub enum ValueSegment {
 /// condition of `for`).
 ///
 /// ```
-/// # fn exemple(e: &nos_services::template::ExpressionTemplate) {
+/// # fn example(e: &nos_services::template::ExpressionTemplate) {
 /// assert!(!e.text.is_empty());
 /// # }
 /// ```
@@ -89,7 +89,7 @@ pub struct ExpressionTemplate {
 /// Assignment `name = value` of `set` or of a clause of `for`.
 ///
 /// ```
-/// # fn exemple(a: &nos_services::template::TemplateAssignment) {
+/// # fn example(a: &nos_services::template::TemplateAssignment) {
 /// assert!(!a.name.is_empty());
 /// # }
 /// ```
@@ -162,7 +162,7 @@ pub enum NedIdKind {
 /// ```
 /// use nos_services::template::InstructionTemplate;
 ///
-/// # fn exemple(i: &InstructionTemplate) {
+/// # fn example(i: &InstructionTemplate) {
 /// if let InstructionTemplate::SaveContext { name, .. } = i {
 ///     println!("{name}");
 /// }
@@ -262,7 +262,7 @@ pub enum InstructionTemplate {
 /// ```
 /// use nos_services::template::NodeTemplate;
 ///
-/// # fn exemple(n: &NodeTemplate) {
+/// # fn example(n: &NodeTemplate) {
 /// if let NodeTemplate::Element { name, children, .. } = n {
 ///     println!("{name} {}", children.len());
 /// }
@@ -298,7 +298,7 @@ pub enum NodeTemplate {
 /// Macro definition: raw text, expanded at each `expand` (no validation before).
 ///
 /// ```
-/// # fn exemple(d: &nos_services::template::DefinitionMacro) {
+/// # fn example(d: &nos_services::template::DefinitionMacro) {
 /// assert!(!d.name.is_empty());
 /// # }
 /// ```
@@ -319,7 +319,7 @@ pub struct DefinitionMacro {
 /// ```no_run
 /// use nos_services::template::Template;
 ///
-/// # fn exemple() -> Result<(), nos_services::errors::TemplateError> {
+/// # fn example() -> Result<(), nos_services::errors::TemplateError> {
 /// let t = Template::parse("vpn", "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"/>")?;
 /// assert_eq!(t.name(), "vpn");
 /// # Ok(()) }
@@ -376,7 +376,7 @@ impl Template {
         self.definitions_macros.clone()
     }
 
-    /// `xmlns:préfixed="space"` declarations of the document, valid for the whole template (the same
+    /// `xmlns:prefix="space"` declarations of the document, valid for the whole template (the same
     /// prefix bound to two namespaces is rejected at parse time). Used to resolve XPath prefixes.
     /// Function written.
     pub fn prefixes_declares(&self) -> Vec<(String, String)> {

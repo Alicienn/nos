@@ -6,7 +6,7 @@
 //! by `DefinitionVm::command`. The tests require `python3` with `grpcio` and `protobuf`: if they are missing, the
 //! test fails with an explicit message.
 //!
-//! Observation: each VM writes "notes" (one `clusteré<TAB>value...` line per event) into a file
+//! Observation: each VM writes "notes" (one `key<TAB>value...` line per event) into a file
 //! in the temporary folder; the server log is captured by a global `tracing` subscriber; the calls from
 //! the VM to the transaction arrive in a spy that implements `ServiceTransactionAccess`.
 
@@ -34,7 +34,7 @@ use nos_services::servicepoint::{
 // ================================================================== test VM script
 
 /// Test VM: talks to the bridge through the gRPC stubs of `ncs._proto`; no NSO code. Arguments:
-/// the notes file, then options `clusteré=value` (`clusteré@<n>=value`: only for the nth launch, counting from 0).
+/// the notes file, then options `key=value` (`key@<n>=value`: only for the nth launch, counting from 0).
 /// The behavior of a `create` comes from option `create`, or from the service path `/m-<mode>/...`.
 const SCRIPT_VM: &str = r##"# VM de test de WP612T, ecrite par les tests (jamais livree).
 import os
@@ -1323,8 +1323,12 @@ async fn token_differs_each_launch() {
     for j in &tokens {
         assert!(is_hex_64(j), "jeton de 64 caractères hexadécimaux");
     }
-    let uniques: HashSet<&String> = tokens.iter().collect();
-    assert_eq!(uniques.len(), 3, "jamais deux fois le même jeton");
+    let unique_constraints: HashSet<&String> = tokens.iter().collect();
+    assert_eq!(
+        unique_constraints.len(),
+        3,
+        "jamais deux fois le même jeton"
+    );
     let address = bench.notes_of("jetons", "adresse")[2][0].clone();
     let attempts = intruder(&bench, &address, "jetons", &[&tokens[0], &tokens[1]]).await;
     assert_eq!(attempts.len(), 8);

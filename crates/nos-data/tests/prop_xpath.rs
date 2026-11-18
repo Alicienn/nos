@@ -128,19 +128,19 @@ fn plan() -> impl Strategy<Value = Plan> {
 
 fn build(p: &Plan) -> DataTree {
     let mut a = DataTree::new(schema());
-    for en in &p.entries {
-        let base = format!("/ex-xp:interfaces/interface[name='if{}']", en.name);
+    for entry in &p.entries {
+        let base = format!("/ex-xp:interfaces/interface[name='if{}']", entry.name);
         created(&mut a, &base);
-        if let Some(m) = en.mtu {
+        if let Some(m) = entry.mtu {
             txt(&mut a, &format!("{base}/mtu"), &m.to_string());
         }
-        if let Some(b) = en.enabled {
+        if let Some(b) = entry.enabled {
             txt(&mut a, &format!("{base}/enabled"), &b.to_string());
         }
-        if let Some(d) = &en.desc {
+        if let Some(d) = &entry.desc {
             txt(&mut a, &format!("{base}/desc"), d);
         }
-        for t in &en.tags {
+        for t in &entry.tags {
             txt(&mut a, &format!("{base}/tag[.='t{t}']"), &format!("t{t}"));
         }
     }
@@ -335,9 +335,9 @@ proptest! {
 
     // exigence: NSO-TEMPLATE-FONCTION-01, BRIEF-TEST-2
     #[test]
-    fn prop_string_nombre_coherents(integer in -1_000_000i64..1_000_000, huitiemes in -80_000i64..80_000, s in "[a-z ]{0,6}") {
+    fn prop_string_nombre_coherents(integer in -1_000_000i64..1_000_000, eighths in -80_000i64..80_000, s in "[a-z ]{0,6}") {
         let a = DataTree::new(schema());
-        let n = (integer as f64) + (huitiemes as f64) / 8.0;
+        let n = (integer as f64) + (eighths as f64) / 8.0;
         let c = root(&a)
             .with_variable("n", XPathValue::Count(n))
             .with_variable("s", XPathValue::Chain(s.clone()));

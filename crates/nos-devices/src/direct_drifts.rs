@@ -157,7 +157,7 @@ impl fmt::Debug for ChangeContent {
 /// One input of the detector.
 ///
 /// ```no_run
-/// # fn exemple(n: &nos_devices::direct_drifts::ChangeNotification) {
+/// # fn example(n: &nos_devices::direct_drifts::ChangeNotification) {
 /// println!("{} {}", n.device, n.received);
 /// # }
 /// ```
@@ -438,7 +438,7 @@ impl Default for DetectorSettings {
 /// ```no_run
 /// use std::sync::Arc;
 /// use nos_devices::direct_drifts::*;
-/// # fn exemple(expected_value: Arc<dyn ExpectedConfiguration>, resync: Arc<dyn Resynchronizer>,
+/// # fn example(expected_value: Arc<dyn ExpectedConfiguration>, resync: Arc<dyn Resynchronizer>,
 /// #     eq: nos_store::engine::DeviceId, n: ChangeNotification) -> Result<(), nos_devices::errors::DriftError> {
 /// let mut d = DirectDriftDetector::new(DetectorSettings::by_default(), expected_value, resync);
 /// d.start(eq, ChangeSource::YangPushOnChange)?;

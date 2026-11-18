@@ -25,7 +25,7 @@ use crate::tls::ListenersContext;
 /// use nos_north::cli_interactive::start;
 /// use nos_north::netconf_server::session::ConfigSsh;
 ///
-/// # async fn exemple(c: ConfigSsh, x: Arc<nos_north::tls::ListenersContext>) -> Result<(), nos_north::errors::NorthError> {
+/// # async fn example(c: ConfigSsh, x: Arc<nos_north::tls::ListenersContext>) -> Result<(), nos_north::errors::NorthError> {
 /// let s = start(&c, x).await?;
 /// s.stop().await;
 /// # Ok(()) }

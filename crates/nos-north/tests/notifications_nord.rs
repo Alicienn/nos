@@ -55,7 +55,7 @@ fn session() -> nos_north::notifications::NorthboundSession {
 }
 
 // exigence: RFC8639-2.4.2-MUST-1
-fn request(protocole: NorthSubscriptionProtocol) -> NorthboundSubscribeRequest {
+fn request(protocol: NorthSubscriptionProtocol) -> NorthboundSubscribeRequest {
     NorthboundSubscribeRequest {
         flow: NorthEventsFlow::Netconf,
         filter: NorthNotificationFilter::NoneValue,
@@ -63,7 +63,7 @@ fn request(protocole: NorthSubscriptionProtocol) -> NorthboundSubscribeRequest {
         up_to: None,
         encoding: NorthboundNotificationEncoding::Xml,
         capability_queue: 8,
-        protocole,
+        protocol,
     }
 }
 
@@ -82,7 +82,7 @@ fn netconf_close_session_remains_available_during_subscription() {
             .is_ok()
     );
     let request = request(NorthSubscriptionProtocol::Netconf5277);
-    assert_eq!(request.protocole, NorthSubscriptionProtocol::Netconf5277);
+    assert_eq!(request.protocol, NorthSubscriptionProtocol::Netconf5277);
 }
 
 // exigence: RFC5277-3.2.2-MUST-1
@@ -235,7 +235,7 @@ fn establish_subscription_recognizes_dynamic_protocol() {
             .is_ok()
     );
     let request = request(NorthSubscriptionProtocol::Netconf8639);
-    assert_eq!(request.protocole, NorthSubscriptionProtocol::Netconf8639);
+    assert_eq!(request.protocol, NorthSubscriptionProtocol::Netconf8639);
 }
 
 // exigence: RFC8639-2.4.4-MUST-1
@@ -450,7 +450,7 @@ fn event_stream_subscription_lifecycle() {
     assert!(outcome.is_ok());
     if let Ok((subscription, receiver)) = outcome {
         assert_eq!(
-            subscription.filter.protocole,
+            subscription.filter.protocol,
             NorthSubscriptionProtocol::RestconfSse
         );
         assert_eq!(

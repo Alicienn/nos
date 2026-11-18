@@ -232,7 +232,7 @@ pub fn is_list_line(line: &str) -> bool {
 /// use nos_north::tls::DeviceSummary;
 /// use nos_store::engine::DeviceId;
 ///
-/// # fn exemple() -> Result<(), Box<dyn std::error::Error>> {
+/// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let text = render_list(&[DeviceSummary {
 ///     id: DeviceId::new("r1")?,
 ///     address: Some("192.0.2.1".to_owned()),
@@ -343,20 +343,20 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
             [value] if !value.chars().any(|c| c.is_control() || c == '/') && value.len() <= 255 => {
                 field(DeviceField::Address((*value).to_owned()))
             }
-            _ => Err(usage("devices device <nom> address <adresse>")),
+            _ => Err(usage("devices device <name> address <address>")),
         },
         "port" => match args {
             [value] => match value.parse::<u16>() {
                 Ok(p) if p != 0 => field(DeviceField::Port(p)),
                 _ => Err("port invalide (1 à 65535)".to_owned()),
             },
-            _ => Err(usage("devices device <nom> port <1-65535>")),
+            _ => Err(usage("devices device <name> port <1-65535>")),
         },
         "profile" => match args {
             [value] if !value.is_empty() && value.len() <= 64 => {
                 field(DeviceField::Profile((*value).to_owned()))
             }
-            _ => Err(usage("devices device <nom> profile <profil>")),
+            _ => Err(usage("devices device <name> profile <profile>")),
         },
         "credentials" => match args {
             [u, p] if valid_variable_name(u) && valid_variable_name(p) => {
@@ -367,14 +367,14 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
                     .to_owned(),
             ),
             _ => Err(usage(
-                "devices device <nom> credentials <VARIABLE_UTILISATEUR> <VARIABLE_MOT_DE_PASSE>",
+                "devices device <name> credentials <USER_VARIABLE> <PASSWORD_VARIABLE>",
             )),
         },
         "ssh" => match args {
             [a] if a.eq_ignore_ascii_case("fetch-host-keys") => Ok(DeviceLine::Action(
                 DeviceRequest::RecoverHostKeys(ident),
             )),
-            _ => Err(usage("devices device <nom> ssh fetch-host-keys")),
+            _ => Err(usage("devices device <name> ssh fetch-host-keys")),
         },
         "generate-profile" => match args {
             [name] if valid_profile_name(name) => Ok(DeviceLine::GenerateProfile {
@@ -385,7 +385,7 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
                 "nom de profil invalide (minuscules, chiffres et « - », 63 caractères au plus, commence par une lettre minuscule ou un chiffre)"
                     .to_owned(),
             ),
-            _ => Err(usage("devices device <nom> generate-profile <nom-profil>")),
+            _ => Err(usage("devices device <name> generate-profile <profile-name>")),
         },
         "check-sync" | "compare-config"
             if matches!(args, [word] if word.eq_ignore_ascii_case("deep")) =>
@@ -501,7 +501,7 @@ impl Waiting {
         let mut s = String::new();
         for (id, e) in &self.elements {
             match e {
-                Element::Removal => s.push_str(&format!("devices device {id} : retrait\r\n")),
+                Element::Removal => s.push_str(&format!("devices device {id} : removal\r\n")),
                 Element::Record(f) => {
                     let mut parts = Vec::new();
                     if let Some(a) = &f.address {

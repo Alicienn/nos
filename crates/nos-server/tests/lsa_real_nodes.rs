@@ -1223,7 +1223,7 @@ async fn show_commit_list_prints_number_date_author_label_and_comment() {
     };
     let _ = run("configure").await;
     let committed = run("commit comment add-v7 label ticket-7").await;
-    assert!(committed.contains("Commit terminé"), "{committed}");
+    assert!(committed.contains("Commit finished"), "{committed}");
 
     let list = run("show commit list").await;
     let lines: Vec<&str> = list
@@ -1233,9 +1233,9 @@ async fn show_commit_list_prints_number_date_author_label_and_comment() {
         .collect();
     let header = lines
         .iter()
-        .find(|l| l.contains("Numero"))
+        .find(|l| l.contains("Number"))
         .unwrap_or_else(|| panic!("no header in {list}"));
-    for title in ["Numero", "Date", "Auteur", "Label", "Commentaire"] {
+    for title in ["Number", "Date", "Author", "Label", "Comment"] {
         assert!(header.contains(title), "{header}");
     }
     let row = lines

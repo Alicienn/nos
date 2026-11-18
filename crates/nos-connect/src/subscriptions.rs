@@ -541,7 +541,7 @@ pub struct SubscriptionModification {
 /// Established subscription.
 ///
 /// ```no_run
-/// # fn exemple(a: &nos_connect::subscriptions::EstablishedSubscription) {
+/// # fn example(a: &nos_connect::subscriptions::EstablishedSubscription) {
 /// println!("{:?} {:?}", a.id, a.device_id);
 /// # }
 /// ```
@@ -1018,7 +1018,7 @@ impl Default for SubscriptionLimits {
 ///
 /// ```no_run
 /// use nos_connect::subscriptions::{decode_yang_push_update, SubscriptionLimits};
-/// # fn exemple(bytes: &[u8]) -> Result<(), nos_connect::errors::SubscriptionError> {
+/// # fn example(bytes: &[u8]) -> Result<(), nos_connect::errors::SubscriptionError> {
 /// let m = decode_yang_push_update(bytes, &SubscriptionLimits::by_default())?;
 /// println!("{m:?}");
 /// # Ok(()) }
@@ -1140,7 +1140,7 @@ pub fn decode_yang_push_update(
 ///
 /// ```no_run
 /// use nos_connect::subscriptions::{decode_state_notification, SubscriptionLimits};
-/// # fn exemple(bytes: &[u8]) -> Result<(), nos_connect::errors::SubscriptionError> {
+/// # fn example(bytes: &[u8]) -> Result<(), nos_connect::errors::SubscriptionError> {
 /// let _n = decode_state_notification(bytes, &SubscriptionLimits::by_default())?;
 /// # Ok(()) }
 /// ```
@@ -1215,7 +1215,7 @@ pub fn read_rejection_indices(error_info: &[u8]) -> RejectionIndices {
 /// ```no_run
 /// use std::sync::Arc;
 /// use nos_connect::subscriptions::{SubscriptionManager, SubscriptionLimits};
-/// # async fn exemple(session: nos_connect::notifications::SessionNotifications, schema: Arc<nos_yang::context::YangContext>)
+/// # async fn example(session: nos_connect::notifications::SessionNotifications, schema: Arc<nos_yang::context::YangContext>)
 /// # -> Result<(), nos_connect::errors::SubscriptionError> {
 /// let mut g = SubscriptionManager::on_netconf(session, schema, SubscriptionLimits::by_default()).await?;
 /// while let Some(e) = g.receive().await {
@@ -1694,7 +1694,7 @@ impl SubscriptionManager {
                         }
                         match response.response {
                             Some(
-                                crate::gnmi::protocole::subscribe_response::Response::SyncResponse(
+                                crate::gnmi::protocol::subscribe_response::Response::SyncResponse(
                                     true,
                                 ),
                             ) => {
@@ -1703,7 +1703,7 @@ impl SubscriptionManager {
                                     return Some(SubscriptionEvent::Synced { subscription: a.id });
                                 }
                             }
-                            Some(crate::gnmi::protocole::subscribe_response::Response::Update(
+                            Some(crate::gnmi::protocol::subscribe_response::Response::Update(
                                 n,
                             )) => {
                                 let notification =
@@ -1754,7 +1754,7 @@ impl SubscriptionManager {
                                 });
                                 return self.queue.pop_front();
                             }
-                            Some(crate::gnmi::protocole::subscribe_response::Response::Error(
+                            Some(crate::gnmi::protocol::subscribe_response::Response::Error(
                                 error,
                             )) => {
                                 return self
@@ -1924,7 +1924,7 @@ impl SubscriptionManager {
                                     "<data xmlns=\"{}\">{lexical}</data>",
                                     crate::netconf_client::NETCONF_SPACE
                                 );
-                                let Ok(decodage) = nos_data::codec_xml::decoder_xml(
+                                let Ok(decoding) = nos_data::codec_xml::decoder_xml(
                                     &self.schema,
                                     xml.as_bytes(),
                                     &nos_data::codec_xml::DecodingOptions::default(),
@@ -1932,7 +1932,7 @@ impl SubscriptionManager {
                                     return self
                                         .event_loss(ResynchronizationCause::UnreadableUpdate);
                                 };
-                                tree = decodage;
+                                tree = decoding;
                             } else if tree.define_text(&path, &lexical).is_err() {
                                 return self.event_loss(ResynchronizationCause::UnreadableUpdate);
                             }

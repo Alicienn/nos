@@ -149,7 +149,7 @@ mod tests {
         found
     }
 
-    /// Value of field `préfixed value` on an output line (`fingerprint : ...`).
+    /// Value of field `prefix value` on an output line (`fingerprint : ...`).
     fn field(text: &str, path_prefix: &str) -> Option<String> {
         text.lines()
             .find_map(|l| l.strip_prefix(path_prefix).map(|s| s.trim().to_owned()))
@@ -390,7 +390,7 @@ defaults_mode: explicit
             self.schema_load().ok_or_else(|| {
                 ee(DeviceError::IncompatibleProfile {
                     device: id.clone(),
-                    reason: "modèles non chargés : lancer sync-from ou charger-modeles".to_owned(),
+                    reason: "modèles non chargés : run sync-from ou charger-modeles".to_owned(),
                 })
             })
         }
@@ -856,11 +856,11 @@ defaults_mode: explicit
         let s = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(s.out.contains("r1"));
-        assert!(s.out.contains("synchronisé"), "sortie : {}", s.out);
+        assert!(s.out.contains("synchronized"), "sortie : {}", s.out);
         let s2 = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s2.code, ExitCode::Success, "{}", s2.err);
         assert!(s2.out.contains("inchangé"), "sortie : {}", s2.out);
-        assert!(!s2.out.contains("synchronisé"));
+        assert!(!s2.out.contains("synchronized"));
     }
 
     // exigence: NSO-DEVICE-SYNCFROM-02
@@ -1331,7 +1331,7 @@ defaults_mode: explicit
         bench.change_device("modifie hors outil");
         let s = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert!(s.out.contains("synchronisé"), "sortie : {}", s.out);
+        assert!(s.out.contains("synchronized"), "sortie : {}", s.out);
         assert!(bench.to_resolve().await.is_empty());
         assert_eq!(
             bench.launch(&["device", "r1", "check-sync"]).await.code,
@@ -1379,7 +1379,7 @@ defaults_mode: explicit
         let s = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(s.out.contains("en phase"), "sortie : {}", s.out);
-        assert!(s.err.is_empty(), "sortie d'erreur : {}", s.err);
+        assert!(s.err.is_empty(), "sortie d'error: {}", s.err);
         let c = bench.launch(&["device", "r1", "compare-config"]).await;
         assert_eq!(c.code, ExitCode::Success);
         assert!(c.out.trim().is_empty());
@@ -1609,7 +1609,7 @@ defaults_mode: explicit
         let after = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(after.code, ExitCode::Success, "{}", after.err);
         assert!(after.out.contains("en phase"));
-        assert!(after.err.is_empty(), "sortie d'erreur : {}", after.err);
+        assert!(after.err.is_empty(), "sortie d'error: {}", after.err);
     }
 
     // ------------------------------------------------------------------ tests: flows and secrets
@@ -1627,7 +1627,7 @@ defaults_mode: explicit
         // sync
         let s = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert!(s.out.contains("synchronisé"));
+        assert!(s.out.contains("synchronized"));
         // plan
         let p = bench
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "nouvelle")])

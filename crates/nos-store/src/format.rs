@@ -14,7 +14,7 @@
 //!
 //! ```no_run
 //! use nos_store::format::{decode_entry, encode_entry, LogEntry};
-//! # fn exemple(entry: LogEntry, schemas: &dyn nos_store::format::SchemasProvider)
+//! # fn example(entry: LogEntry, schemas: &dyn nos_store::format::SchemasProvider)
 //! #     -> Result<(), nos_store::errors::StorageError> {
 //! let bytes = encode_entry(&entry)?;
 //! let reread_entry = decode_entry(&bytes, schemas)?;
@@ -79,7 +79,7 @@ pub const META_LAST_INDEX: &str = "dernier_index";
 /// # use std::sync::Arc;
 /// # use nos_store::format::SchemasProvider;
 /// # use nos_yang::context::YangContext;
-/// # fn exemple(schema: Arc<YangContext>) {
+/// # fn example(schema: Arc<YangContext>) {
 /// let provider: &dyn SchemasProvider = &schema;
 /// let found = provider.schema(schema.fingerprint());
 /// # let _ = found;
@@ -108,7 +108,7 @@ impl SchemasProvider for Arc<YangContext> {
 ///
 /// ```no_run
 /// # use nos_store::format::RecordedChange;
-/// # fn exemple(c: &RecordedChange) {
+/// # fn example(c: &RecordedChange) {
 /// println!("{}", c.device());
 /// # }
 /// ```
@@ -139,7 +139,7 @@ impl RecordedChange {
     ///
     /// ```no_run
     /// # use nos_store::format::RecordedChange;
-    /// # fn exemple(c: &RecordedChange) {
+    /// # fn example(c: &RecordedChange) {
     /// let _dev = c.device();
     /// # }
     /// ```
@@ -156,7 +156,7 @@ impl RecordedChange {
 /// ```no_run
 /// # use nos_store::format::RecordedCommit;
 /// # use nos_store::engine::NewCommit;
-/// # fn exemple(commit: &NewCommit) {
+/// # fn example(commit: &NewCommit) {
 /// let recorded = RecordedCommit::from_commit(commit);
 /// println!("{} : {}", recorded.author, recorded.message);
 /// # }
@@ -180,7 +180,7 @@ impl RecordedCommit {
     /// ```no_run
     /// # use nos_store::format::RecordedCommit;
     /// # use nos_store::engine::NewCommit;
-    /// # fn exemple(commit: &NewCommit) {
+    /// # fn example(commit: &NewCommit) {
     /// let _enregistre = RecordedCommit::from_commit(commit);
     /// # }
     /// ```
@@ -248,7 +248,7 @@ impl RecordedAnnex {
     /// ```no_run
     /// # use nos_store::format::RecordedAnnex;
     /// # use nos_store::engine::NewCommit;
-    /// # fn exemple(commit: &NewCommit) {
+    /// # fn example(commit: &NewCommit) {
     /// let _annexes = RecordedAnnex::from_commit(commit);
     /// # }
     /// ```
@@ -273,7 +273,7 @@ impl RecordedAnnex {
 ///
 /// ```no_run
 /// # use nos_store::format::{RecordedCommit, LogEntry};
-/// # fn exemple(commit: RecordedCommit) {
+/// # fn example(commit: RecordedCommit) {
 /// let entry = LogEntry { index: 1, term: 0, commit };
 /// # let _ = entry;
 /// # }
@@ -885,7 +885,7 @@ fn validate_framing<'a>(
 ///
 /// ```no_run
 /// # use nos_store::format::{encode_entry, LogEntry};
-/// # fn exemple(entry: &LogEntry) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(entry: &LogEntry) -> Result<(), nos_store::errors::StorageError> {
 /// let bytes = encode_entry(entry)?;
 /// assert_eq!(bytes, encode_entry(entry)?);
 /// # Ok(()) }
@@ -1091,7 +1091,7 @@ fn encode_internal_entry(
 ///
 /// ```no_run
 /// # use nos_store::format::{decode_entry, SchemasProvider};
-/// # fn exemple(bytes: &[u8], schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(bytes: &[u8], schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
 /// let entry = decode_entry(bytes, schemas)?;
 /// # let _ = entry;
 /// # Ok(()) }
@@ -1350,9 +1350,9 @@ pub(crate) fn decode_device_changes(
 ///
 /// ```no_run
 /// # use nos_store::format::decode_summary;
-/// # fn exemple(bytes: &[u8]) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(bytes: &[u8]) -> Result<(), nos_store::errors::StorageError> {
 /// let summary = decode_summary(bytes)?;
-/// println!("{} par {}", summary.number_value, summary.author);
+/// println!("{} by {}", summary.number_value, summary.author);
 /// # Ok(()) }
 /// ```
 pub fn decode_summary(bytes: &[u8]) -> Result<CommitSummary, StorageError> {
@@ -1401,7 +1401,7 @@ pub fn decode_summary(bytes: &[u8]) -> Result<CommitSummary, StorageError> {
 /// ```no_run
 /// # use nos_data::tree::DataTree;
 /// # use nos_store::format::encode_tree;
-/// # fn exemple(tree: &DataTree) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(tree: &DataTree) -> Result<(), nos_store::errors::StorageError> {
 /// let bytes = encode_tree(tree)?;
 /// # let _ = bytes;
 /// # Ok(()) }
@@ -1440,7 +1440,7 @@ pub fn encode_tree(tree: &DataTree) -> Result<Vec<u8>, StorageError> {
 /// # use std::sync::Arc;
 /// # use nos_store::format::decode_tree;
 /// # use nos_yang::context::YangContext;
-/// # fn exemple(bytes: &[u8], schema: &Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(bytes: &[u8], schema: &Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
 /// let tree = decode_tree(bytes, schema)?;
 /// # let _ = tree;
 /// # Ok(()) }
@@ -1485,7 +1485,7 @@ pub fn decode_tree(bytes: &[u8], schema: &Arc<YangContext>) -> Result<DataTree, 
 /// # use nos_store::format::encoder_config;
 /// # use nos_store::engine::CommitNumber;
 /// # use nos_yang::context::SchemaFingerprint;
-/// # fn exemple(tree: &DataTree, fingerprint: SchemaFingerprint) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(tree: &DataTree, fingerprint: SchemaFingerprint) -> Result<(), nos_store::errors::StorageError> {
 /// let bytes = encoder_config(CommitNumber(3), fingerprint, tree)?;
 /// # let _ = bytes;
 /// # Ok(()) }
@@ -1518,7 +1518,7 @@ pub fn encoder_config(
 /// # use nos_store::format::decoder_config;
 /// # use nos_store::engine::DeviceId;
 /// # use nos_yang::context::YangContext;
-/// # fn exemple(bytes: &[u8], schema: &Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(bytes: &[u8], schema: &Arc<YangContext>) -> Result<(), nos_store::errors::StorageError> {
 /// let config = decoder_config(&DeviceId::new("pe1")?, bytes, schema)?;
 /// # let _ = config;
 /// # Ok(()) }
@@ -1568,12 +1568,12 @@ pub fn decoder_config(
 ///
 /// ```no_run
 /// # use nos_store::format::{LogEntry, AppliedState, SchemasProvider};
-/// # fn exemple(entries: &[LogEntry], schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(entries: &[LogEntry], schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
 /// let mut state = AppliedState::empty();
 /// for entry in entries {
 ///     state.apply(entry, schemas)?;
 /// }
-/// println!("{} fiches", state.records().len());
+/// println!("{} records", state.records().len());
 /// # Ok(()) }
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -1611,7 +1611,7 @@ impl AppliedState {
     ///
     /// ```no_run
     /// # use nos_store::format::{LogEntry, AppliedState, SchemasProvider};
-    /// # fn exemple(state: &mut AppliedState, entry: &LogEntry, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(state: &mut AppliedState, entry: &LogEntry, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// state.apply(entry, schemas)?;
     /// # Ok(()) }
     /// ```
@@ -1716,7 +1716,7 @@ impl AppliedState {
     ///
     /// ```no_run
     /// # use nos_store::format::AppliedState;
-    /// # fn exemple(state: &AppliedState) {
+    /// # fn example(state: &AppliedState) {
     /// for (id, config) in state.configs() {
     ///     println!("{id} : version {}", config.version);
     /// }
@@ -1730,8 +1730,8 @@ impl AppliedState {
     ///
     /// ```no_run
     /// # use nos_store::format::AppliedState;
-    /// # fn exemple(state: &AppliedState) {
-    /// println!("{} fiches", state.records().len());
+    /// # fn example(state: &AppliedState) {
+    /// println!("{} records", state.records().len());
     /// # }
     /// ```
     pub fn records(&self) -> &BTreeMap<DeviceId, Vec<u8>> {
@@ -1745,7 +1745,7 @@ impl AppliedState {
     ///
     /// ```no_run
     /// # use nos_store::format::{RecordedAnnex, LogEntry, AppliedState, SchemasProvider};
-    /// # fn exemple(state: &mut AppliedState, e: &LogEntry, a: &[RecordedAnnex], s: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(state: &mut AppliedState, e: &LogEntry, a: &[RecordedAnnex], s: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// state.apply_with_annexes(e, a, s)?;
     /// # Ok(()) }
     /// ```
@@ -1780,7 +1780,7 @@ impl AppliedState {
     ///
     /// ```no_run
     /// # use nos_store::format::AppliedState;
-    /// # fn exemple(state: &AppliedState) {
+    /// # fn example(state: &AppliedState) {
     /// let _n = state.annexes().len();
     /// # }
     /// ```
@@ -1792,7 +1792,7 @@ impl AppliedState {
     ///
     /// ```no_run
     /// # use nos_store::format::AppliedState;
-    /// # fn exemple(state: &AppliedState) {
+    /// # fn example(state: &AppliedState) {
     /// let _n = state.last_index();
     /// # }
     /// ```
@@ -1818,7 +1818,7 @@ impl AppliedState {
 ///
 /// ```no_run
 /// # use nos_store::format::{encode_entry_with_annexes, RecordedAnnex, LogEntry};
-/// # fn exemple(e: &LogEntry, a: &[RecordedAnnex]) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(e: &LogEntry, a: &[RecordedAnnex]) -> Result<(), nos_store::errors::StorageError> {
 /// let bytes = encode_entry_with_annexes(e, a)?;
 /// # let _ = bytes;
 /// # Ok(()) }
@@ -1842,7 +1842,7 @@ pub fn encode_entry_with_annexes(
 ///
 /// ```no_run
 /// # use nos_store::format::{decode_entry_with_annexes, SchemasProvider};
-/// # fn exemple(bytes: &[u8], schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+/// # fn example(bytes: &[u8], schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
 /// let (entry, annexes) = decode_entry_with_annexes(bytes, schemas)?;
 /// # let _ = (entry, annexes);
 /// # Ok(()) }
@@ -1866,7 +1866,7 @@ impl Store {
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
     /// # use nos_store::engine::{Store, CommitNumber};
-    /// # fn exemple(m: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(m: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// let annexes = m.commit_annexes(CommitNumber(3), schemas)?;
     /// # let _ = annexes;
     /// # Ok(()) }
@@ -1923,7 +1923,7 @@ impl Store {
     /// ```no_run
     /// # use nos_store::format::SchemasProvider;
     /// # use nos_store::engine::Store;
-    /// # fn exemple(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// # fn example(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
     /// store.rebuild_from_log(schemas)?;
     /// # Ok(()) }
     /// ```

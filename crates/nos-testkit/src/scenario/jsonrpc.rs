@@ -326,7 +326,7 @@ mod tests {
         let step = super::super::Step {
             name: "appel".into(),
             target: Some("http".into()),
-            session: "principale".into(),
+            session: "main".into(),
             action: super::Action::Jsonrpc {
                 method: "get_token".into(),
                 parameters: serde_json::json!({}),

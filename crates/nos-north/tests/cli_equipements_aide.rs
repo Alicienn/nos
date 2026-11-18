@@ -190,7 +190,7 @@ impl Core for DeviceCore {
             } else {
                 Err(protocol_error(
                     ErrorLabel::DataMissing,
-                    "modèles de l'équipement absents : lancer sync-from",
+                    "modèles de l'équipement absents : run sync-from",
                     None,
                 ))
             }
@@ -385,7 +385,7 @@ impl Core for DeviceCore {
             Err(protocol_error(
                 ErrorLabel::OperationFailed,
                 &format!("opération impossible, ressource indisponible; meneur : {LEADER_ADDRESS}"),
-                Some("pas-meneur"),
+                Some("not-leader"),
             ))
         } else {
             self.process(request)
@@ -423,8 +423,8 @@ impl DeviceCore {
                 }
                 existing_nodes.insert(name.clone());
                 ok(format!(
-                    "{name} : {}\n",
-                    if new { "ajouté" } else { "modifié" }
+                    "{name}: {}\n",
+                    if new { "added" } else { "modified" }
                 ))
             }
             DeviceRequest::Remove(i) => {
@@ -440,7 +440,7 @@ impl DeviceCore {
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(i.as_str().to_owned());
                 ok(format!(
-                    "{i} : synchronisé (version 7 : 3 créé(s), 0 supprimé(s), 0 modifié(s), 0 déplacé(s) ; 3 nœud(s))\n"
+                    "{i}: synchronized (version 7 : 3 created, 0 removed, 0 modified, 0 moved ; 3 node(s))\n"
                 ))
             }
             DeviceRequest::CheckSync(i) => ok(format!("{i} : en phase\n")),

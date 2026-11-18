@@ -3499,7 +3499,7 @@ impl Server {
                 .add(device, &profiles, author, now())
                 .map_err(error)?;
             return Ok(format!(
-                "{id} : ajouté (commit {number_value}) ; étape suivante : devices device {id} ssh fetch-host-keys\n"
+                "{id}: added (commit {number_value}) ; étape suivante : devices device {id} ssh fetch-host-keys\n"
             ));
         }
         if let Some(profile) = &record.profile {
@@ -3607,7 +3607,7 @@ fn observe_listener_call<T>(
     let duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
     match outcome {
         Ok(_) => tracing::info!(
-            outcome = "succes",
+            outcome = "success",
             duration_ms,
             "requête traitée par le cœur"
         ),
@@ -8467,8 +8467,8 @@ fn adapt_result_guards_cluster(
                 label: nos_north::errors::ErrorLabel::OperationFailed,
                 path: None,
                 message: format!("opération impossible, ressource indisponible; meneur : {leader}"),
-                app_tag: Some("pas-meneur".to_owned()),
-                info: vec![("meneur".to_owned(), leader)],
+                app_tag: Some("not-leader".to_owned()),
+                info: vec![("leader".to_owned(), leader)],
             })
         }
         Err(crate::cluster::ClusterError::Storage(error)) => {
@@ -8479,7 +8479,7 @@ fn adapt_result_guards_cluster(
             label: nos_north::errors::ErrorLabel::OperationFailed,
             path: None,
             message: "opération impossible, quorum de grappe indisponible".to_owned(),
-            app_tag: Some("pas-meneur".to_owned()),
+            app_tag: Some("not-leader".to_owned()),
             info: Vec::new(),
         }),
     }
@@ -8723,7 +8723,7 @@ mod tests {
         }));
         assert!(
             matches!(outcome, Err(NorthError::Protocol { ref app_tag, ref info, .. })
-            if app_tag.as_deref() == Some("pas-meneur") && info.iter().any(|(key, value)| key == "meneur" && value == "127.0.0.1:4571"))
+            if app_tag.as_deref() == Some("not-leader") && info.iter().any(|(key, value)| key == "leader" && value == "127.0.0.1:4571"))
         );
     }
 
@@ -9838,7 +9838,7 @@ mod tests {
             .expect("métriques exposées");
         let exposition = std::fs::read_to_string(metrics).expect("exposition relue");
         assert!(
-            exposition.contains("nos_requetes_total{porte=\"restconf\",resultat=\"succes\"}"),
+            exposition.contains("nos_requests_total{gate=\"restconf\",outcome=\"success\"}"),
             "compteur RESTCONF absent: {exposition}"
         );
         https.stop().await;
@@ -9933,7 +9933,7 @@ mod tests {
             .read_config(&id, None)
             .await
             .expect("configuration relue après sync-from")
-            .expect("configuration synchronisée présente");
+            .expect("configuration synchronizede présente");
         assert_eq!(
             configuration_sync
                 .obtain(&name_path)
@@ -10459,13 +10459,13 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::Success);
-        assert!(out.contains("r1 : ajouté"));
+        assert!(out.contains("r1: added"));
 
         // 2. Before sync, check-sync reports "never synchronized"
         let (code, out, _err) =
             execute_without_secret(&["device", "r1", "check-sync"], &server, &secret).await;
         assert_eq!(code, ExitCode::Drift);
-        assert!(out.contains("jamais synchronisé"));
+        assert!(out.contains("never synchronized"));
 
         // 3. charger-modeles and reuse of the ContexteYang as long as the hash does not change
         let (code, out, err) =
@@ -10484,7 +10484,7 @@ mod tests {
         let (code, out, err) =
             execute_without_secret(&["device", "r1", "sync-from"], &server, &secret).await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
-        assert!(out.contains("r1 : synchronisé"));
+        assert!(out.contains("r1: synchronized"));
 
         // 5. show-config
         let (code, out, _err) =
@@ -11892,7 +11892,7 @@ mod tests {
             .await
             .expect("équipement ajouté");
         assert!(
-            addition.succeeded && addition.text.contains("sros1 : ajouté"),
+            addition.succeeded && addition.text.contains("sros1: added"),
             "{addition:?}"
         );
 
@@ -11942,7 +11942,7 @@ mod tests {
             .await
             .expect("sync-from");
         assert!(
-            sync.succeeded && sync.text.contains("synchronisé"),
+            sync.succeeded && sync.text.contains("synchronized"),
             "{sync:?}"
         );
         let check = core
@@ -12284,7 +12284,7 @@ mod tests {
     fn cli_nacm_counter(metrics: &str) -> u64 {
         metrics
             .lines()
-            .find(|line| line.starts_with("nos_nacm_refus_total{porte=\"cli\"}"))
+            .find(|line| line.starts_with("nos_nacm_denials_total{gate=\"cli\"}"))
             .and_then(|line| line.split_whitespace().last())
             .and_then(|value| value.parse().ok())
             .unwrap_or_default()

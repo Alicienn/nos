@@ -236,7 +236,7 @@ pub trait ParticipantRegistry: Send + Sync {
 ///
 /// # fn example() -> Result<(), nos_store::errors::StorageError> {
 /// let reg = InMemoryParticipantRegistry::new();
-/// assert!(reg.participant_for(&DeviceId::nouveau("r1")?).is_none());
+/// assert!(reg.participant_for(&DeviceId::new("r1")?).is_none());
 /// # Ok(()) }
 /// ```
 #[derive(Default)]
@@ -579,8 +579,8 @@ impl Drop for ExternalBook {
         for device in &uncertain {
             tracing::error!(
                 transaction_id = %self.transaction,
-                equipement = %device,
-                effet = "incertain",
+                device = %device,
+                effect = "incertain",
                 "external participant left in an uncertain state"
             );
         }
@@ -863,7 +863,7 @@ pub(crate) async fn rollback_externals(book: &ExternalBook, timeout: Duration) -
                 if !matches!(answer, Ok(Ok(()))) {
                     tracing::warn!(
                         transaction_id = %book.transaction,
-                        equipement = %prepared.device,
+                        device = %prepared.device,
                         "giving up on the failed external participant"
                     );
                 }

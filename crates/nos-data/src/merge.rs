@@ -227,7 +227,7 @@ pub struct NodeEdition {
 ///
 /// ```no_run
 /// use nos_data::merge::Edition;
-/// # fn exemple(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
+/// # fn example(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
 /// let e = Edition::new_value(ctx);
 /// assert!(e.is_empty());
 /// # }
@@ -253,7 +253,7 @@ impl Edition {
     /// Empty edit.
     ///
     /// ```no_run
-    /// # fn exemple(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
+    /// # fn example(ctx: std::sync::Arc<nos_yang::context::YangContext>) {
     /// let e = nos_data::merge::Edition::new_value(ctx);
     /// assert!(e.roots.is_empty());
     /// # }
@@ -268,7 +268,7 @@ impl Edition {
     /// `true` if there is no root.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_data::merge::Edition) { assert_eq!(e.is_empty(), e.roots.is_empty()); }
+    /// # fn example(e: &nos_data::merge::Edition) { assert_eq!(e.is_empty(), e.roots.is_empty()); }
     /// ```
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()
@@ -277,7 +277,7 @@ impl Edition {
     /// Fingerprint of the edit's schema.
     ///
     /// ```no_run
-    /// # fn exemple(e: &nos_data::merge::Edition) { let _x = e.fingerprint_schema(); }
+    /// # fn example(e: &nos_data::merge::Edition) { let _x = e.fingerprint_schema(); }
     /// ```
     pub fn fingerprint_schema(&self) -> SchemaFingerprint {
         self.schema.fingerprint()
@@ -300,7 +300,7 @@ impl Edition {
     /// whose predicate does not suit. Atomic.
     ///
     /// ```no_run
-    /// # fn exemple(e: &mut nos_data::merge::Edition) -> Result<(), nos_data::errors::DataError> {
+    /// # fn example(e: &mut nos_data::merge::Edition) -> Result<(), nos_data::errors::DataError> {
     /// use nos_data::path::DataPath;
     /// use nos_data::merge::OperationKind;
     /// use nos_data::value::DataValue;
@@ -1509,7 +1509,7 @@ fn apply_node_edition(
 ///
 /// ```no_run
 /// use nos_data::merge::{apply_edition, DefaultOperation};
-/// # fn exemple(a: &mut nos_data::tree::DataTree, e: &nos_data::merge::Edition) -> Result<(), nos_data::errors::DataError> {
+/// # fn example(a: &mut nos_data::tree::DataTree, e: &nos_data::merge::Edition) -> Result<(), nos_data::errors::DataError> {
 /// apply_edition(a, e, DefaultOperation::Merge)?;
 /// # Ok(()) }
 /// ```

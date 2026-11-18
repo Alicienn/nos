@@ -101,7 +101,7 @@
 //! use nos_devices::sync::{load_models, sync_on_session};
 //! use nos_store::engine::{Timestamp, Store};
 //!
-//! # async fn exemple<C: Connector>(
+//! # async fn example<C: Connector>(
 //! #     connector: &C, store: &Store, profile: &DeviceProfile, mut cache: CacheSchemas,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
 //! let inventory = Inventory::on(store);
@@ -153,7 +153,7 @@ use crate::inventory::{Device, Inventory, decode_record, encode_record};
 /// ```no_run
 /// # use nos_connect::{netconf_client::DeviceSession, profile::DeviceProfile, schemas::CacheSchemas};
 /// # use nos_store::engine::DeviceId;
-/// # async fn exemple<S: DeviceSession>(id: DeviceId, session: &mut S, profile: DeviceProfile, mut cache: CacheSchemas)
+/// # async fn example<S: DeviceSession>(id: DeviceId, session: &mut S, profile: DeviceProfile, mut cache: CacheSchemas)
 /// #     -> Result<(), nos_devices::errors::DeviceError> {
 /// let schema = nos_devices::sync::load_models(&id, session, &profile, &mut cache).await?;
 /// println!("{}", schema.fingerprint());
@@ -203,7 +203,7 @@ pub async fn load_models<S: DeviceSession>(
 /// ```no_run
 /// # use nos_connect::profile::EffectiveSettings;
 /// # use nos_store::engine::DeviceId;
-/// # fn exemple(id: &DeviceId, settings: &EffectiveSettings) -> Result<(), nos_devices::errors::DeviceError> {
+/// # fn example(id: &DeviceId, settings: &EffectiveSettings) -> Result<(), nos_devices::errors::DeviceError> {
 /// let _filter = nos_devices::sync::build_filter(id, settings)?;
 /// # Ok(()) }
 /// ```
@@ -276,7 +276,7 @@ pub fn is_filter_echo(reply: &[u8]) -> bool {
 /// # use nos_connect::{netconf_client::DeviceSession, profile::EffectiveSettings};
 /// # use nos_store::engine::DeviceId;
 /// # use nos_yang::context::YangContext;
-/// # async fn exemple<S: DeviceSession>(id: DeviceId, session: &mut S, settings: EffectiveSettings, schema: Arc<YangContext>)
+/// # async fn example<S: DeviceSession>(id: DeviceId, session: &mut S, settings: EffectiveSettings, schema: Arc<YangContext>)
 /// #     -> Result<(), nos_devices::errors::DeviceError> {
 /// let read_data = nos_devices::sync::read_device_config(&id, session, &settings, &schema).await?;
 /// println!("{} nœuds", read_data.size());
@@ -382,7 +382,7 @@ pub struct SyncReport {
 /// # use nos_devices::inventory::Device;
 /// # use nos_store::engine::{Timestamp, Store};
 /// # use nos_yang::context::YangContext;
-/// # async fn exemple<S: DeviceSession>(session: &mut S, eq: Device, schema: Arc<YangContext>, store: Store)
+/// # async fn example<S: DeviceSession>(session: &mut S, eq: Device, schema: Arc<YangContext>, store: Store)
 /// #     -> Result<(), nos_devices::errors::DeviceError> {
 /// let report = nos_devices::sync::sync_on_session(
 ///     session, &eq, None, &schema, &store, "alice", Timestamp(1),
@@ -571,7 +571,7 @@ pub async fn sync_on_session<S: DeviceSession>(
 /// # use nos_devices::inventory::Device;
 /// # use nos_store::engine::{Timestamp, Store};
 /// # use nos_yang::context::YangContext;
-/// # async fn exemple<C: Connector>(connector: &C, eq: Device, schema: Arc<YangContext>, store: Store)
+/// # async fn example<C: Connector>(connector: &C, eq: Device, schema: Arc<YangContext>, store: Store)
 /// #     -> Result<(), nos_devices::errors::DeviceError> {
 /// let report = nos_devices::sync::sync_from(
 ///     connector, &eq, None, &schema, &store, "alice", Timestamp(1),

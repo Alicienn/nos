@@ -223,7 +223,7 @@ async fn esros_commit_ecrit_dans_candidate_puis_commit_et_la_config_courante_cha
         })
         .map(|message| message.xml.clone())
         .collect();
-    assert!(output.contains("Commit terminé"), "commit: {output:?}");
+    assert!(output.contains("Commit finished"), "commit: {output:?}");
     assert!(
         received.iter().any(|message| message.contains("candidate")),
         "RPC order: {received:?}"
@@ -272,7 +272,7 @@ async fn esros_retour_arriere_restaure_la_config_et_check_sync_vert() {
     let committed = bench.command("commit").await;
     let check = bench.command("devices device sros1 check-sync").await;
     assert!(
-        !rollback.is_empty() && committed.contains("Commit terminé"),
+        !rollback.is_empty() && committed.contains("Commit finished"),
         "rollback: {rollback:?} {committed:?}"
     );
     assert!(running(&bench.simulator).contains("test-lab") && check.contains("en phase"));
@@ -288,7 +288,7 @@ async fn esros_refus_de_l_equipement_laisse_tout_inchange() {
         .await;
     let output = bench.command("commit").await;
     let after = running(&bench.simulator);
-    assert!(output.contains("Erreur :"), "device refusal: {output:?}");
+    assert!(output.contains("Error:"), "device refusal: {output:?}");
     assert_eq!(after, before, "failed write changed running");
     assert!(
         bench

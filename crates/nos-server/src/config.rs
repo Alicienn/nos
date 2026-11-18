@@ -14,7 +14,7 @@ use nos_north::commands::{GlobalOptionsJ2, separate_globals_j2};
 pub struct ConfigurationJ4 {
     /// Historical configuration of the store and transactions.
     pub base: Configuration,
-    /// Section RESTCONF et JSON-RPC HTTPS.
+    /// Section for RESTCONF and JSON-RPC over HTTPS.
     pub restconf: Option<RestconfJ4>,
     /// Section NETCONF SSH.
     pub netconf: Option<SshJ4>,
@@ -149,8 +149,8 @@ impl Default for CommitQueueJ8 {
             activated_by_default: false,
             retry_delay_s: 30,
             parallelism: 16,
-            default_mode: "atomique".to_owned(),
-            default_error_option: "continuer".to_owned(),
+            default_mode: "atomic".to_owned(),
+            default_error_option: "continue".to_owned(),
         }
     }
 }
@@ -538,8 +538,8 @@ impl Default for CommitQueueYaml {
             activated_by_default: false,
             retry_delay_s: 30,
             parallelism: 16,
-            default_mode: "atomique".to_owned(),
-            default_error_option: "continuer".to_owned(),
+            default_mode: "atomic".to_owned(),
+            default_error_option: "continue".to_owned(),
         }
     }
 }
@@ -778,7 +778,7 @@ fn inactivity_jsonrpc_default() -> u64 {
     1800
 }
 fn client_certificate_default() -> String {
-    "non".to_owned()
+    "none".to_owned()
 }
 fn admit_community_defaults() -> bool {
     true
@@ -879,8 +879,8 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .transpose()?;
     if raw.commit_queue.retry_delay_s == 0
         || raw.commit_queue.parallelism == 0
-        || !["atomique", "non-atomique"].contains(&raw.commit_queue.default_mode.as_str())
-        || !["continuer", "retour", "arret"]
+        || !["atomic", "non-atomic"].contains(&raw.commit_queue.default_mode.as_str())
+        || !["continue", "rollback", "stop"]
             .contains(&raw.commit_queue.default_error_option.as_str())
     {
         bail!("file_commits : réglages invalides");
@@ -907,7 +907,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         let address = parse_address(&c.address, "portes.restconf")?;
         let cert = c.certificate.ok_or_else(|| anyhow::anyhow!("portes.restconf.certificat est obligatoire : HTTPS ne peut pas démarrer en clair"))?;
         let key = c.key.ok_or_else(|| anyhow::anyhow!("portes.restconf.cle est obligatoire : HTTPS ne peut pas démarrer en clair"))?;
-        if !["exiger", "accepter", "non"].contains(&c.client_certificate.as_str()) { bail!("portes.restconf.certificat_client doit valoir exiger, accepter ou non"); }
+        if !["require", "accept", "none"].contains(&c.client_certificate.as_str()) { bail!("portes.restconf.certificat_client doit valoir exiger, accepter ou non"); }
         let certificate_rules = c
             .certificate_rules
             .into_iter()
@@ -935,7 +935,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                 _ => bail!("chaque regle_certificat doit définir exactement une règle reconnue"),
             })
             .collect::<Result<Vec<_>>>()?;
-        if c.client_certificate != "non" && c.client_authority.is_none() {
+        if c.client_certificate != "none" && c.client_authority.is_none() {
             bail!("portes.restconf.autorite_clients est obligatoire si les certificats clients sont activés");
         }
         if c.client_authority.is_some() && certificate_rules.is_empty() {
@@ -1963,7 +1963,7 @@ mod tests {
 
     // exigence: NSO-PYAPI-DELAI-01
     #[test]
-    fn compat_deserialise_les_defauts_documentes_et_refuse_les_clés_inconnues() {
+    fn compat_deserializes_documented_defaults_and_rejects_unknown_keys() {
         let document: CompatYaml = yaml_serde::from_str(
             "package_paths: [/tmp/paquets]\nstate_directory: /tmp/etat\nemulated_ncs_version: '6.1.21'\n",
         ).expect("compat minimal valide");

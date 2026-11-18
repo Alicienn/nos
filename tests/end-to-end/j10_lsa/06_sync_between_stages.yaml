@@ -1,0 +1,122 @@
+# J10 L7 - synchronization between stages (deep mode, use-lsa).
+# The lower node 2 is first asked for check-sync on its own devices (nos-lsa lsa-devices-action) to show the device level.
+# Needs a service deployed: the scenario creates one and removes it at the end.
+version: 1
+name: j10_sync_between_stages
+description: "L7: an out-of-band change of a simulator is seen by deep check-sync (node/device), shown by compare-config and absorbed by deep sync-from."
+requirements: [NSO-TXN-PARAM-09, NSO-DEVICE-SYNCFROM-01, NSO-DEVICE-CHECKSYNC-03, NSO-DEVICE-COMPARE-01]
+# exigence: NSO-TXN-PARAM-09
+# exigence: NSO-DEVICE-SYNCFROM-01
+# exigence: NSO-DEVICE-CHECKSYNC-03
+# exigence: NSO-DEVICE-COMPARE-01
+bench: true
+variables: {}
+targets:
+  top:
+    type: netconf
+    host: "${NOS_J10_TOP_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_TOP_USER}"
+    password: "${NOS_J10_TOP_PASSWORD}"
+    fingerprint: "${NOS_J10_TOP_FINGERPRINT}"
+    timeout_s: 60
+  top_cli:
+    type: ssh
+    host: "${NOS_J10_TOP_HOST}"
+    port: "${NOS_J10_CLI_PORT}"
+    user: "${NOS_J10_TOP_USER}"
+    password: "${NOS_J10_TOP_PASSWORD}"
+    fingerprint: "${NOS_J10_TOP_FINGERPRINT}"
+  low2:
+    type: netconf
+    host: "${NOS_J10_LOW2_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW2_FINGERPRINT}"
+    timeout_s: 60
+  sim_b1:
+    type: netconf
+    host: "${NOS_J10_SIM_B1_HOST}"
+    port: "${NOS_J10_SIM_PORT}"
+    user: "${NOS_J10_SIM_USER}"
+    password: "${NOS_J10_SIM_PASSWORD}"
+    fingerprint: "${NOS_J10_SIM_B1_FINGERPRINT}"
+    timeout_s: 60
+steps:
+  - name: "ouvrir_top"
+    target: "top"
+    connect: {}
+  - name: "ouvrir_low2"
+    target: "low2"
+    connect: {}
+  - name: "ouvrir_sim_b1"
+    target: "sim_b1"
+    connect: {}
+  - name: "abandon_prealable"
+    target: "top"
+    discard-changes: {}
+    expected: {ok: true}
+  - name: "creer_service"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_creer.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "valider_service"
+    target: "top"
+    commit: {}
+    expected: {ok: true}
+  - name: "etat_initial_bas_2"
+    target: "low2"
+    rpc:
+      xml: '<lsa-devices-action xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><action>check-sync</action><device>sim-b1</device></lsa-devices-action>'
+    expected: {contains_xml: '<result xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><device>sim-b1</device><status>in-sync</status></result>'}
+  - name: "verrou_sim_b1"
+    target: "sim_b1"
+    lock: {datastore: candidate}
+    expected: {ok: true}
+  - name: "modifier_hors_bande"
+    target: "sim_b1"
+    edit-config: {target: candidate, config: "fichiers/hors_bande_creer.xml", error_option: stop-on-error}
+    expected: {ok: true}
+  - name: "valider_hors_bande"
+    target: "sim_b1"
+    commit: {}
+    expected: {ok: true}
+  - name: "deverrou_sim_b1"
+    target: "sim_b1"
+    unlock: {datastore: candidate}
+    expected: {ok: true}
+  - name: "ecart_vu_par_le_bas"
+    target: "low2"
+    rpc:
+      xml: '<lsa-devices-action xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><action>check-sync</action><device>sim-b1</device></lsa-devices-action>'
+    expected: {contains_xml: '<result xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><device>sim-b1</device><status>out-of-sync</status></result>'}
+  - name: "check_sync_profond"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-2 check-sync"], timeout_s: 120}
+    expected: {output_contains: ["nos-low-2/sim-b1", "out-of-sync"]}
+  - name: "compare_config_profond"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-2 compare-config"], timeout_s: 120}
+    expected: {output_contains: ["nos-low-2/sim-b1", "999"]}
+  - name: "synchro_profonde"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-2 sync-from"], timeout_s: 180}
+    expected: {output_contains: ["in-sync"]}
+  - name: "remise_d_accord"
+    target: "low2"
+    rpc:
+      xml: '<lsa-devices-action xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><action>check-sync</action><device>sim-b1</device></lsa-devices-action>'
+    expected: {contains_xml: '<result xmlns="urn:nos:params:xml:ns:yang:nos-lsa"><device>sim-b1</device><status>in-sync</status></result>'}
+  - name: "check_sync_apres"
+    target: "top_cli"
+    cli_ssh: {lines: ["devices device nos-low-2 check-sync"], timeout_s: 120}
+    expected: {output_contains: ["in-sync"]}
+  - name: "supprimer_service"
+    target: "top"
+    edit-config: {target: candidate, config: "fichiers/vlan_cfs_supprimer.xml", error_option: rollback-on-error}
+    expected: {ok: true}
+  - name: "valider_suppression"
+    target: "top"
+    commit: {}
+    expected: {ok: true}

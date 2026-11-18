@@ -49,7 +49,7 @@
 //!
 //! ```no_run
 //! use nos_connect::openconfig::{build_fragment, Intention, IntentionVlan};
-//! # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>, profile: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
+//! # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>, profile: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
 //! let intention = Intention::Vlan(IntentionVlan { id: 100, name: Some("DMZ".to_owned()), access_ports: vec!["Ethernet2".to_owned()] });
 //! let fragment = build_fragment(ctx, profile, &intention)?;
 //! println!("{} nœuds", fragment.size());
@@ -233,7 +233,7 @@ impl OpenConfigCatalog {
 ///
 /// ```no_run
 /// use nos_connect::openconfig::{CurrentFunction, ProfileSupport};
-/// # fn exemple(profile: &nos_connect::profile::DeviceProfile) {
+/// # fn example(profile: &nos_connect::profile::DeviceProfile) {
 /// let p = ProfileSupport::from_profile(profile);
 /// assert!(p.takes_charge(CurrentFunction::Interfaces) || p.functions().is_empty());
 /// # }
@@ -250,7 +250,7 @@ impl ProfileSupport {
     /// of its descriptor are in `openconfig.modules` of the profile.
     ///
     /// ```no_run
-    /// # fn exemple(profile: &nos_connect::profile::DeviceProfile) {
+    /// # fn example(profile: &nos_connect::profile::DeviceProfile) {
     /// let _ = nos_connect::openconfig::ProfileSupport::from_profile(profile);
     /// # }
     /// ```
@@ -282,7 +282,7 @@ impl ProfileSupport {
     /// Profile name.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::openconfig::ProfileSupport) -> &str { p.profile() }
+    /// # fn example(p: &nos_connect::openconfig::ProfileSupport) -> &str { p.profile() }
     /// ```
     pub fn profile(&self) -> &str {
         &self.profile
@@ -291,7 +291,7 @@ impl ProfileSupport {
     /// Supported functions.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::openconfig::ProfileSupport) -> usize { p.functions().len() }
+    /// # fn example(p: &nos_connect::openconfig::ProfileSupport) -> usize { p.functions().len() }
     /// ```
     pub fn functions(&self) -> &BTreeSet<CurrentFunction> {
         &self.functions
@@ -300,7 +300,7 @@ impl ProfileSupport {
     /// Is the function supported?
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::openconfig::ProfileSupport) -> bool { p.takes_charge(nos_connect::openconfig::CurrentFunction::Vlan) }
+    /// # fn example(p: &nos_connect::openconfig::ProfileSupport) -> bool { p.takes_charge(nos_connect::openconfig::CurrentFunction::Vlan) }
     /// ```
     pub fn takes_charge(&self, function: CurrentFunction) -> bool {
         self.functions.contains(&function)
@@ -314,7 +314,7 @@ impl ProfileSupport {
     /// `f06`.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::openconfig::ProfileSupport) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// # fn example(p: &nos_connect::openconfig::ProfileSupport) -> Result<(), nos_connect::errors::ConnectionError> {
     /// p.require(nos_connect::openconfig::CurrentFunction::Bgp)?;
     /// # Ok(()) }
     /// ```
@@ -332,7 +332,7 @@ impl ProfileSupport {
     /// Deviations declared for a function, in profile order.
     ///
     /// ```no_run
-    /// # fn exemple(p: &nos_connect::openconfig::ProfileSupport) -> usize { p.deviations_of(nos_connect::openconfig::CurrentFunction::Vlan).len() }
+    /// # fn example(p: &nos_connect::openconfig::ProfileSupport) -> usize { p.deviations_of(nos_connect::openconfig::CurrentFunction::Vlan).len() }
     /// ```
     pub fn deviations_of(&self, function: CurrentFunction) -> Vec<&DeviationOpenconfig> {
         self.deviations
@@ -717,7 +717,7 @@ impl Intention {
 /// ```no_run
 /// use nos_connect::openconfig::{build_fragment, Intention, StaticRoutingIntent};
 /// use std::net::{IpAddr, Ipv4Addr};
-/// # fn exemple(ctx: &std::sync::Arc<nos_yang::context::YangContext>, profile: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # fn example(ctx: &std::sync::Arc<nos_yang::context::YangContext>, profile: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
 /// let i = Intention::StaticRoute(StaticRoutingIntent { path_prefix: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 0)), length: 24, next_hop: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 254)) });
 /// let _arbre = build_fragment(ctx, profile, &i)?;
 /// # Ok(()) }
@@ -877,7 +877,7 @@ pub fn build_fragment(
 /// [`ConnectionError::Data`] if a deviation designates a path absent from the schema.
 ///
 /// ```no_run
-/// # fn exemple(profile: &nos_connect::profile::DeviceProfile, reread: nos_data::tree::DataTree) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # fn example(profile: &nos_connect::profile::DeviceProfile, reread: nos_data::tree::DataTree) -> Result<(), nos_connect::errors::ConnectionError> {
 /// let standard = nos_connect::openconfig::invert_deviations(profile, nos_connect::openconfig::CurrentFunction::Vlan, reread)?;
 /// println!("{}", standard.size());
 /// # Ok(()) }
@@ -898,7 +898,7 @@ pub fn invert_deviations(
 /// [`ConnectionError::Data`] if a deviation designates a path absent from the schema.
 ///
 /// ```no_run
-/// # fn exemple(profile: &nos_connect::profile::DeviceProfile, f: nos_data::tree::DataTree) -> Result<(), nos_connect::errors::ConnectionError> {
+/// # fn example(profile: &nos_connect::profile::DeviceProfile, f: nos_data::tree::DataTree) -> Result<(), nos_connect::errors::ConnectionError> {
 /// let f2 = nos_connect::openconfig::apply_deviations(profile, nos_connect::openconfig::CurrentFunction::Vlan, f)?;
 /// println!("{}", f2.size());
 /// # Ok(()) }

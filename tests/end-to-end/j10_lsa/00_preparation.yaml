@@ -1,0 +1,61 @@
+# J10 L1 - preparation. Starts after testbed/scripts/j10/demarrer.sh and the variables of README.md.
+# No secret here: credentials and fingerprints come from the environment.
+version: 1
+name: j10_preparation
+description: "L1: the three nodes answer, the lower one announces the nos-lsa capability and the schema list of the lower one contains nos-lsa."
+requirements: [NSO-HA-LSA-01, NSO-HA-LSA-05]
+# exigence: NSO-HA-LSA-01
+# exigence: NSO-HA-LSA-05
+bench: true
+variables: {}
+targets:
+  top:
+    type: netconf
+    host: "${NOS_J10_TOP_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_TOP_USER}"
+    password: "${NOS_J10_TOP_PASSWORD}"
+    fingerprint: "${NOS_J10_TOP_FINGERPRINT}"
+    timeout_s: 60
+  low1:
+    type: netconf
+    host: "${NOS_J10_LOW1_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW1_FINGERPRINT}"
+    timeout_s: 60
+  low2:
+    type: netconf
+    host: "${NOS_J10_LOW2_HOST}"
+    port: "${NOS_J10_NETCONF_PORT}"
+    user: "${NOS_J10_LOWER_USER}"
+    password: "${NOS_J10_LOWER_PASSWORD}"
+    fingerprint: "${NOS_J10_LOW2_FINGERPRINT}"
+    timeout_s: 60
+steps:
+  - name: "ouvrir_top"
+    target: "top"
+    connect: {}
+  - name: "ouvrir_low1"
+    target: "low1"
+    connect: {}
+    expected: {capabilities_contain: ["urn:nos:params:xml:ns:yang:nos-lsa?module=nos-lsa&revision=2026-11-16"]}
+  - name: "ouvrir_low2"
+    target: "low2"
+    connect: {}
+    expected: {capabilities_contain: ["urn:nos:params:xml:ns:yang:nos-lsa?module=nos-lsa&revision=2026-11-16"]}
+  - name: "schemas_bas_1_liste"
+    target: "low1"
+    get:
+      filter: '<netconf-state xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"><schemas><schema><identifier>nos-lsa</identifier></schema></schemas></netconf-state>'
+    expected: {contains_xml: '<netconf-state xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"><schemas><schema><identifier>nos-lsa</identifier></schema></schemas></netconf-state>'}
+  - name: "schemas_bas_2_liste"
+    target: "low2"
+    get:
+      filter: '<netconf-state xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"><schemas><schema><identifier>nos-lsa</identifier></schema></schemas></netconf-state>'
+    expected: {contains_xml: '<netconf-state xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"><schemas><schema><identifier>nos-lsa</identifier></schema></schemas></netconf-state>'}
+  - name: "haut_repond"
+    target: "top"
+    get: {}
+    expected: {ok: true}

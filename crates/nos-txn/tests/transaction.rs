@@ -1555,7 +1555,7 @@ struct _Issue {
 }
 
 async fn _execute_default(ids: Credentials, n: usize, choice: usize, k: usize) -> _Issue {
-    let (outages, irrecuperable, silent) = _failures_of(choice);
+    let (outages, unrecoverable, silent) = _failures_of(choice);
     let names: Vec<String> = (1..=n).map(|i| format!("r{i}")).collect();
     let targeted = names.get(k % n).cloned().unwrap_or_default();
     let specs: Vec<Spec> = names
@@ -1570,7 +1570,7 @@ async fn _execute_default(ids: Credentials, n: usize, choice: usize, k: usize) -
         })
         .collect();
     let bench = Bench::create(ids, specs).await;
-    if irrecuperable {
+    if unrecoverable {
         bench._limit_connections(&targeted, 1);
     }
     let requested: Vec<(&str, NodeXml)> = names
@@ -2343,8 +2343,7 @@ async fn txn_traces_same_identifier() {
         let devices: Vec<u64> = spans
             .iter()
             .filter(|(_, s)| {
-                s.name == "equipement"
-                    && s.fields.get("equipement").is_some_and(|v| v.contains(name))
+                s.name == "equipement" && s.fields.get("device").is_some_and(|v| v.contains(name))
             })
             .map(|(i, _)| *i)
             .collect();
@@ -2947,9 +2946,9 @@ async fn txn_errors_without_secret() {
         ids.user.clone(),
     ];
     let verify = |text: &str, what: &str| {
-        for interdit in &forbidden {
+        for forbidden in &forbidden {
             assert!(
-                !text.contains(interdit.as_str()),
+                !text.contains(forbidden.as_str()),
                 "{what} contient une valeur de config ou un secret : {text}"
             );
         }

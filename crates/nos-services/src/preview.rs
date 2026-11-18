@@ -137,7 +137,7 @@ pub struct PreviewOptions {
 /// ```no_run
 /// use nos_services::preview::*;
 ///
-/// # fn exemple(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
+/// # fn example(plan: &nos_services::cycle::PlanService) -> Result<(), nos_services::errors::ServiceError> {
 /// let text = make_preview(plan, None, PreviewFormat::Diff, &PreviewOptions::default())?;
 /// print!("{text}");
 /// # Ok(()) }
@@ -424,7 +424,7 @@ fn build_metadata(
                     .or_insert_with(std::collections::BTreeMap::new)
                     .insert(
                         path.clone(),
-                        format!("# {path} compteur {counter} pointeurs {ids}\n"),
+                        format!("# {path} counter {counter} pointers {ids}\n"),
                     );
             }
         }
@@ -443,7 +443,7 @@ fn build_metadata(
 /// ```no_run
 /// use nos_services::preview::*;
 ///
-/// # fn exemple(m: &[nos_services::memory::ModificationInstance], s: &dyn nos_services::template::evaluation::SchemasProvider) -> Result<(), nos_services::errors::ServiceError> {
+/// # fn example(m: &[nos_services::memory::ModificationInstance], s: &dyn nos_services::template::evaluation::SchemasProvider) -> Result<(), nos_services::errors::ServiceError> {
 /// let text = render_changes(m, FormatModifications::Cli, s)?;
 /// print!("{text}");
 /// # Ok(()) }
