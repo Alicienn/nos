@@ -282,15 +282,15 @@ fn data(children: Vec<NodeXml>) -> NodeXml {
 
 /// Configuration of the router at the start of every test.
 pub fn config_departure() -> NodeXml {
-    config_of("ancienne")
+    config_of("old")
 }
 
 /// Configuration of the router whose `eth0` has the given description.
 pub fn config_of(description: &str) -> NodeXml {
     let conf = element("conf")
-        .with_child(element("nom").with_text("routeur"))
+        .with_child(element("nom").with_text("router"))
         .with_child(interface("eth0", description, 1500))
-        .with_child(interface("eth1", "fibre", 1500));
+        .with_child(interface("eth1", "fiber", 1500));
     data(vec![conf])
 }
 
