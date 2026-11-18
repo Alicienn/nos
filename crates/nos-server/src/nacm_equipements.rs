@@ -208,7 +208,7 @@ impl NacmEquipements {
 
 fn yaml_error(key: &str) -> NorthError {
     NorthError::Usage {
-        message: format!("configuration NACM invalide près de la clé `{key}`"),
+        message: format!("invalid NACM configuration near the key `{key}`"),
     }
 }
 
@@ -317,7 +317,7 @@ fn denied() -> NorthError {
         error_type: ErrorType::Application,
         label: ErrorLabel::AccessDenied,
         path: None,
-        message: "accès refusé".to_owned(),
+        message: "access denied".to_owned(),
         app_tag: None,
         info: Vec::new(),
     }
@@ -348,10 +348,10 @@ mod tests {
     #[test]
     fn parses_and_applies_a_group_deny_rule() {
         let value = yaml(
-            "enable_nacm: true\ncmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: bloque, groups: [lecteurs], command: [devices, device, '*', sync-from], access: exec, action: deny}]\n",
+            "enable_nacm: true\ncmd_exec_default: permit\ngroups: {readers: [bob]}\nrules: [{name: block, groups: [readers], command: [devices, device, '*', sync-from], access: exec, action: deny}]\n",
         );
         let Ok(nacm) = NacmEquipements::from_yaml(&value) else {
-            panic!("politique valide");
+            panic!("valid policy");
         };
         assert!(
             nacm.authorize(&identity("bob"), &sync_request("r1"))
@@ -367,12 +367,12 @@ mod tests {
     fn generate_profile_token_is_checked_with_exec_access() {
         let value = yaml(
             "cmd_exec_default: permit
-groups: {lecteurs: [bob]}
-rules: [{name: bloque, groups: [lecteurs], command: [devices, device, '*', generate-profile], access: exec, action: deny}]
+groups: {readers: [bob]}
+rules: [{name: block, groups: [readers], command: [devices, device, '*', generate-profile], access: exec, action: deny}]
 ",
         );
         let Ok(nacm) = NacmEquipements::from_yaml(&value) else {
-            panic!("politique valide");
+            panic!("valid policy");
         };
         assert!(
             nacm.authorize_command(&identity("bob"), "r1", "generate-profile")
@@ -390,13 +390,13 @@ rules: [{name: bloque, groups: [lecteurs], command: [devices, device, '*', gener
 
     #[test]
     fn rejects_unknown_key_without_copying_its_value() {
-        let value = yaml("cmd_exec_default: permit\nsecret-config: valeur-confidentielle\n");
+        let value = yaml("cmd_exec_default: permit\nsecret-config: confidential-value\n");
         let Err(error) = NacmEquipements::from_yaml(&value) else {
-            panic!("clé inconnue acceptée");
+            panic!("unknown key accepted");
         };
         let text = error.to_string();
         assert!(text.contains("secret-config"));
-        assert!(!text.contains("valeur-confidentielle"));
+        assert!(!text.contains("confidential-value"));
     }
 
     #[test]

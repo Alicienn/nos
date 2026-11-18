@@ -148,7 +148,7 @@ fn env_value(name: &str) -> R<String> {
     }
 }
 
-// ------------------------------------------------------------------ journal (tracing events)
+// ------------------------------------------------------------------ log (tracing events)
 
 #[derive(Clone, Default)]
 struct LogBuf(Arc<Mutex<Vec<u8>>>);
@@ -1123,11 +1123,11 @@ async fn three_nodes() -> R<Vec<ClusterNode>> {
         .map(|(index, address)| PairConfigure {
             id: index as u64 + 1,
             address: address.clone(),
-            name: format!("noeud-{}", index + 1),
+            name: format!("node-{}", index + 1),
         })
         .collect();
     let certificates = certificate()?;
-    let name = format!("grappe-wp1111t-{}", random_hex(3)?);
+    let name = format!("cluster-wp1111t-{}", random_hex(3)?);
     let mut nodes = Vec::new();
     for (index, address) in addresses.iter().enumerate() {
         let store = Arc::new(nos_store::engine::Store::in_memory()?);

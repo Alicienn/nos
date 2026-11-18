@@ -79,7 +79,7 @@ impl BancSros {
 
         let user = "CARGO_PKG_NAME";
         let password = "CARGO_MANIFEST_DIR";
-        let mut sim_config: ConfigSimulator = config_sros("ecriture-sros-test", user, password);
+        let mut sim_config: ConfigSimulator = config_sros("sros-write-test", user, password);
         sim_config.with_validate = true;
         sim_config
             .capabilities_additional

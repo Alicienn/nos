@@ -350,7 +350,7 @@ impl ServerCore {
                 error_type: nos_north::errors::ErrorType::Protocol,
                 label: nos_north::errors::ErrorLabel::LockDenied,
                 path: None,
-                message: "le datastore candidate est verrouillé par une autre session".to_owned(),
+                message: "the candidate datastore is locked by another session".to_owned(),
                 app_tag: None,
                 info: vec![("session-id".to_owned(), holder.session.to_string())],
             });
@@ -381,7 +381,7 @@ fn unconnected_operation_error(name: &'static str) -> NorthError {
         error_type: nos_north::errors::ErrorType::Application,
         label: nos_north::errors::ErrorLabel::OperationNotSupported,
         path: None,
-        message: format!("l'opération {name} n'a pas d'équivalent assemblé dans J1-J3"),
+        message: format!("operation {name} has no assembled equivalent in J1-J3"),
         app_tag: None,
         info: Vec::new(),
     }
@@ -392,7 +392,8 @@ fn mixed_service_edit_error() -> NorthError {
         error_type: nos_north::errors::ErrorType::Application,
         label: nos_north::errors::ErrorLabel::OperationFailed,
         path: None,
-        message: "une même modification ne peut pas mêler données de service et données d'équipement : les valider séparément".to_owned(),
+        message: "one change cannot mix service data and device data : validate them separately"
+            .to_owned(),
         app_tag: None,
         info: Vec::new(),
     }
@@ -403,7 +404,7 @@ fn candidate_expired_error() -> NorthError {
         error_type: nos_north::errors::ErrorType::Application,
         label: nos_north::errors::ErrorLabel::OperationFailed,
         path: None,
-        message: "candidate est fondé sur un running périmé".to_owned(),
+        message: "candidate is based on a stale running".to_owned(),
         app_tag: Some("candidate-perime".to_owned()),
         info: Vec::new(),
     }
@@ -715,12 +716,20 @@ impl nos_north::tls::Core for ServerCore {
                         error_type: nos_north::errors::ErrorType::Application,
                         label: nos_north::errors::ErrorLabel::OperationNotSupported,
                         path: None,
-                        message: "J1-J3 ne fournit pas de plan multi-cible dans une seule opération de porte".to_owned(),
+                        message:
+                            "J1-J3 does not provide a multi-target plan in a single gate operation"
+                                .to_owned(),
                         app_tag: None,
                         info: Vec::new(),
                     });
                 }
-                let modification = modifications.into_iter().next().ok_or_else(|| NorthError::Usage { message: "modification absente".to_owned() })?;
+                let modification =
+                    modifications
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| NorthError::Usage {
+                            message: "missing modification".to_owned(),
+                        })?;
                 if modification.device.is_none()
                     && let ModificationTarget::Edition(edition) = &modification.target
                 {
@@ -737,7 +746,8 @@ impl nos_north::tls::Core for ServerCore {
                         error_type: nos_north::errors::ErrorType::Application,
                         label: nos_north::errors::ErrorLabel::OperationNotSupported,
                         path: None,
-                        message: "écriture de l'arbre de configuration serveur non raccordée à J1-J3".to_owned(),
+                        message: "writing the server configuration tree not connected to J1-J3"
+                            .to_owned(),
                         app_tag: None,
                         info: Vec::new(),
                     });
@@ -745,8 +755,14 @@ impl nos_north::tls::Core for ServerCore {
                 let plan = self.server.compute_plan(&id, modification.target).await?;
                 let fingerprint = plan.fingerprint;
                 let empty = plan.is_empty();
-                Ok(nos_north::tls::NorthPlan { plan, fingerprint, devices: vec![id], empty })
-            }.await;
+                Ok(nos_north::tls::NorthPlan {
+                    plan,
+                    fingerprint,
+                    devices: vec![id],
+                    empty,
+                })
+            }
+            .await;
             observe_listener_call(&identity, &outcome, start, None);
             outcome
         })
@@ -792,7 +808,7 @@ impl nos_north::tls::Core for ServerCore {
                     error_type: nos_north::errors::ErrorType::Application,
                     label: nos_north::errors::ErrorLabel::OperationFailed,
                     path: None,
-                    message: "candidate ne contient aucune configuration d'équipement".to_owned(),
+                    message: "candidate contains no device configuration".to_owned(),
                     app_tag: None,
                     info: Vec::new(),
                 });
@@ -818,7 +834,7 @@ impl nos_north::tls::Core for ServerCore {
             let plan = plans
                 .first()
                 .cloned()
-                .ok_or_else(|| unconnected_operation_error("plan candidate vide"))?;
+                .ok_or_else(|| unconnected_operation_error("empty candidate plan"))?;
             let id_plan = plan.id;
             let fingerprint = plan.fingerprint;
             let empty = plans.iter().all(Plan::is_empty);
@@ -905,7 +921,7 @@ impl nos_north::tls::Core for ServerCore {
                                 error_type: nos_north::errors::ErrorType::Application,
                                 label: nos_north::errors::ErrorLabel::OperationFailed,
                                 path: None,
-                                message: "candidate est fondé sur un running périmé".to_owned(),
+                                message: "candidate is based on a stale running".to_owned(),
                                 app_tag: Some("candidate-perime".to_owned()),
                                 info: Vec::new(),
                             });
@@ -924,8 +940,7 @@ impl nos_north::tls::Core for ServerCore {
                         error_type: nos_north::errors::ErrorType::Protocol,
                         label: nos_north::errors::ErrorLabel::LockDenied,
                         path: None,
-                        message: "le datastore running est verrouillé par une autre session"
-                            .to_owned(),
+                        message: "the running datastore is locked by another session".to_owned(),
                         app_tag: None,
                         info: vec![("session-id".to_owned(), holder.session.to_string())],
                     });
@@ -1130,7 +1145,7 @@ impl nos_north::tls::Core for ServerCore {
                                 .map(|e| e.id)
                                 .min_by(|a, b| a.as_str().cmp(b.as_str()))
                                 .ok_or_else(|| {
-                                    unconnected_operation_error("candidate sans équipement")
+                                    unconnected_operation_error("candidate without device")
                                 })?,
                         }
                     }
@@ -1223,7 +1238,7 @@ impl nos_north::tls::Core for ServerCore {
                             label: nos_north::errors::ErrorLabel::OperationFailed,
                             path: None,
                             message: format!(
-                                "validation refusée : {} erreur(s)",
+                                "validation refused : {} error(s)",
                                 report.errors.len()
                             ),
                             app_tag: None,
@@ -1243,7 +1258,7 @@ impl nos_north::tls::Core for ServerCore {
                     error_type: nos_north::errors::ErrorType::Application,
                     label: nos_north::errors::ErrorLabel::OperationFailed,
                     path: None,
-                    message: format!("validation refusée : {} erreur(s)", report.errors.len()),
+                    message: format!("validation refused : {} error(s)", report.errors.len()),
                     app_tag: None,
                     info: Vec::new(),
                 })
@@ -1283,7 +1298,7 @@ impl nos_north::tls::Core for ServerCore {
                     error_type: nos_north::errors::ErrorType::Protocol,
                     label: nos_north::errors::ErrorLabel::OperationFailed,
                     path: None,
-                    message: "un verrou de datastore exige une session".to_owned(),
+                    message: "a datastore lock requires a session".to_owned(),
                     app_tag: None,
                     info: Vec::new(),
                 });
@@ -1297,7 +1312,7 @@ impl nos_north::tls::Core for ServerCore {
                     error_type: nos_north::errors::ErrorType::Protocol,
                     label: nos_north::errors::ErrorLabel::LockDenied,
                     path: None,
-                    message: "le datastore est déjà verrouillé".to_owned(),
+                    message: "the datastore is already locked".to_owned(),
                     app_tag: None,
                     info: vec![("session-id".to_owned(), holder.session.to_string())],
                 });
@@ -1322,9 +1337,7 @@ impl nos_north::tls::Core for ServerCore {
         let identity = identity.clone();
         Box::pin(async move {
             let Some(session) = identity.session else {
-                return Err(unconnected_operation_error(
-                    "libération de verrou sans session",
-                ));
+                return Err(unconnected_operation_error("lock release without session"));
             };
             let mut locks = self
                 .northbound_locks
@@ -1339,7 +1352,7 @@ impl nos_north::tls::Core for ServerCore {
                     error_type: nos_north::errors::ErrorType::Protocol,
                     label: nos_north::errors::ErrorLabel::LockDenied,
                     path: None,
-                    message: "la session ne détient pas le verrou".to_owned(),
+                    message: "the session does not hold the lock".to_owned(),
                     app_tag: None,
                     info: vec![("session-id".to_owned(), holder.session.to_string())],
                 }),
@@ -1347,7 +1360,7 @@ impl nos_north::tls::Core for ServerCore {
                     error_type: nos_north::errors::ErrorType::Protocol,
                     label: nos_north::errors::ErrorLabel::LockDenied,
                     path: None,
-                    message: "le datastore n'est pas verrouillé".to_owned(),
+                    message: "the datastore is not locked".to_owned(),
                     app_tag: None,
                     info: Vec::new(),
                 }),
@@ -1507,33 +1520,31 @@ impl nos_north::tls::Core for ServerCore {
             });
         Box::pin(async move {
             let Some(name) = name else {
-                return Err(unconnected_operation_error("RPC/action sans nom"));
+                return Err(unconnected_operation_error("RPC/action without name"));
             };
             let id = device.or(id_path);
             match name.as_str() {
                 "sync-from" => {
                     self.keep_cluster_write()?;
                     let id =
-                        id.ok_or_else(|| unconnected_operation_error("sync-from sans équipement"))?;
+                        id.ok_or_else(|| unconnected_operation_error("sync-from without device"))?;
                     self.server.sync_from(&id, &identity.name).await?;
                     action_result_sync(&entry, &id, true)
                 }
                 "check-sync" | "compare-config" => {
                     let id =
-                        id.ok_or_else(|| unconnected_operation_error("action sans équipement"))?;
+                        id.ok_or_else(|| unconnected_operation_error("action without device"))?;
                     let report = self.server.verify_drifts(&id).await?;
                     if name == "check-sync" {
                         action_result_sync(&entry, &id, report.in_phase())
                     } else {
                         action_result_compares(&entry, report.text())
-                            .ok_or_else(|| unconnected_operation_error("compare-config : la sortie YANG ne contient pas de feuille textuelle reconnue"))
+                            .ok_or_else(|| unconnected_operation_error("compare-config : the YANG output contains no recognized text leaf"))
                             .map(Some)
                     }
                 }
-                "sync-to" => Err(unconnected_operation_error(
-                    "sync-to : aucune commande de J1-J3",
-                )),
-                _ => Err(unconnected_operation_error("RPC/action non raccordée")),
+                "sync-to" => Err(unconnected_operation_error("sync-to : no J1-J3 command")),
+                _ => Err(unconnected_operation_error("RPC/action not connected")),
             }
         })
     }
@@ -1562,13 +1573,13 @@ impl nos_north::tls::Core for ServerCore {
                     .or_else(|| self.sources_yang.get(&(name.clone(), None))),
                 _ => {
                     return Err(unconnected_operation_error(
-                        "get-schema : module/révision absent du schéma chargé",
+                        "get-schema : module/revision missing from the loaded schema",
                     ));
                 }
             };
             let Some(text) = text else {
                 return Err(unconnected_operation_error(
-                    "get-schema : le texte source de ce module n'est pas conservé",
+                    "get-schema : the source text of this module is not kept",
                 ));
             };
             Ok(text.clone())
@@ -3273,7 +3284,7 @@ impl ServerCore {
             }
             DeviceRequest::Remove(id) => {
                 let number_value = Engine::remove_device(&engine, &id, &author).await?;
-                Ok(simple(format!("{id} : retiré (commit {number_value})\n")))
+                Ok(simple(format!("{id} : removed (commit {number_value})\n")))
             }
             DeviceRequest::RecoverHostKeys(id) => self
                 .server
@@ -3375,7 +3386,7 @@ impl Server {
         };
         nos_connect::profil_genere::validate_profile_name(&generation.name).map_err(|_| {
             profile_generation_error(
-                "nom de profil invalide (minuscules, chiffres et « - », 63 caractères au plus)"
+                "invalid profile name (lowercase letters, digits and « - », 63 characters at most)"
                     .to_owned(),
             )
         })?;
@@ -3388,7 +3399,7 @@ impl Server {
         let proposal =
             nos_connect::profil_genere::generer_depuis_session(&mut session, &generation).await;
         if let Err(e) = session.close().await {
-            tracing::warn!(device = %eq.id, error = %e, "échec de la fermeture de session NETCONF");
+            tracing::warn!(device = %eq.id, error = %e, "failed to close NETCONF session");
         }
         let proposal = proposal.map_err(|e| {
             NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
@@ -3398,7 +3409,7 @@ impl Server {
         let file = folder.join("profil.yaml");
         std::fs::create_dir_all(&folder).map_err(|e| {
             profile_generation_error(format!(
-                "création du dossier {} impossible : {}",
+                "cannot create folder {} : {}",
                 folder.display(),
                 e.kind()
             ))
@@ -3413,13 +3424,13 @@ impl Server {
         let mut handle = open.open(&file).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 profile_generation_error(format!(
-                    "le profil {} existe déjà ({}) ; relancer avec l'option d'écrasement pour le remplacer",
+                    "profile {} already exists ({}) ; rerun with the overwrite option to replace it",
                     generation.name,
                     file.display()
                 ))
             } else {
                 profile_generation_error(format!(
-                    "écriture de {} impossible : {}",
+                    "cannot write {} : {}",
                     file.display(),
                     e.kind()
                 ))
@@ -3429,24 +3440,20 @@ impl Server {
             .write_all(proposal.yaml.as_bytes())
             .and_then(|()| handle.sync_all())
             .map_err(|e| {
-                profile_generation_error(format!(
-                    "écriture de {} impossible : {}",
-                    file.display(),
-                    e.kind()
-                ))
+                profile_generation_error(format!("cannot write {} : {}", file.display(), e.kind()))
             })?;
         tracing::info!(
             device = %eq.id,
             profile = %generation.name,
             author = %author,
-            "proposition de profil écrite"
+            "profile proposal written"
         );
-        let mut text = format!("{id} : profil proposé écrit dans {}\n", file.display());
+        let mut text = format!("{id} : proposed profile written to {}\n", file.display());
         for warning in &proposal.warnings {
             text.push_str(&format!("avertissement : {warning}\n"));
         }
         text.push_str(&format!(
-            "étape suivante : relire et compléter le fichier, puis ajouter {} dans registre.yaml avec niveau: communautaire ; le serveur doit admettre les profils communautaires\n",
+            "next step : review and complete the file, then add {} to registre.yaml with level: communautaire ; the server must admit profiles marked communautaire\n",
             generation.name
         ));
         Ok(text)
@@ -3479,7 +3486,7 @@ impl Server {
                 (record.address, record.profile, record.identifiers)
             else {
                 return Err(device_cli_error(format!(
-                    "{id} : adresse, profil et identifiants sont obligatoires pour un nouvel équipement"
+                    "{id} : address, profile and credentials are required for a new device"
                 )));
             };
             self.check_adapter_profile(&id, &profile)
@@ -3499,7 +3506,7 @@ impl Server {
                 .add(device, &profiles, author, now())
                 .map_err(error)?;
             return Ok(format!(
-                "{id}: added (commit {number_value}) ; étape suivante : devices device {id} ssh fetch-host-keys\n"
+                "{id}: added (commit {number_value}) ; next step : devices device {id} ssh fetch-host-keys\n"
             ));
         }
         if let Some(profile) = &record.profile {
@@ -3517,8 +3524,8 @@ impl Server {
             .modify(&id, modification, &profiles, author, now())
             .map_err(error)?
         {
-            Some(number_value) => Ok(format!("{id} : modifié (commit {number_value})\n")),
-            None => Ok(format!("{id} : inchangé\n")),
+            Some(number_value) => Ok(format!("{id} : modified (commit {number_value})\n")),
+            None => Ok(format!("{id} : unchanged\n")),
         }
     }
 
@@ -3569,12 +3576,12 @@ impl Server {
                 },
                 Ok(_) => {
                     return Err(device_cli_error(format!(
-                        "{id} : la clé d'hôte n'a pas pu être lue"
+                        "{id} : the host key could not be read"
                     )));
                 }
             };
         if received_entry == device.fingerprint_host {
-            return Ok(format!("{id} : clé d'hôte inchangée {received_entry}\n"));
+            return Ok(format!("{id} : host key unchanged {received_entry}\n"));
         }
         let modification = DeviceModification {
             fingerprint_host: Some(received_entry.clone()),
@@ -3583,7 +3590,7 @@ impl Server {
         inventory
             .modify(id, modification, &self.profile_names(), author, now())
             .map_err(error)?;
-        Ok(format!("{id} : clé d'hôte enregistrée {received_entry}\n"))
+        Ok(format!("{id} : host key recorded {received_entry}\n"))
     }
 }
 
@@ -3609,14 +3616,14 @@ fn observe_listener_call<T>(
         Ok(_) => tracing::info!(
             outcome = "success",
             duration_ms,
-            "requête traitée par le cœur"
+            "request handled by the core"
         ),
         // The text of the error is the one the caller receives: bounded, with no configuration data.
         Err(error) => tracing::info!(
             outcome = "erreur",
             duration_ms,
             error = %describe_failure(error),
-            "requête traitée par le cœur"
+            "request handled by the core"
         ),
     }
     let error_tag = outcome.as_ref().err().and_then(|error| match error {
@@ -3732,7 +3739,7 @@ impl Server {
             Arc::new(CallbackTraceAdapter(callback));
         self.services_registry
             .record_external_callback(point, callback)
-            .map_err(|error| anyhow::anyhow!("enregistrement du point de service {point}: {error}"))
+            .map_err(|error| anyhow::anyhow!("registration of service point {point}: {error}"))
     }
 
     /// Opens the NOS store in the configured data directory.
@@ -3794,23 +3801,17 @@ impl Server {
         support_levels: &std::collections::BTreeMap<String, String>,
         j7: &crate::operations_j7::SettingsJ7,
     ) -> Result<Self> {
-        std::fs::create_dir_all(&configuration.data).with_context(|| {
-            format!(
-                "création du répertoire de données {}",
-                configuration.data.display()
-            )
-        })?;
+        std::fs::create_dir_all(&configuration.data)
+            .with_context(|| format!("creating data directory {}", configuration.data.display()))?;
         let store = Arc::new(
             Store::open(
                 &configuration.data.join("store.redb"),
                 StoreOptions::default(),
             )
-            .with_context(|| {
-                format!("ouverture du magasin dans {}", configuration.data.display())
-            })?,
+            .with_context(|| format!("opening store in {}", configuration.data.display()))?,
         );
         let audit_log = nos_store::audit::AuditLog::open(Arc::clone(&store), j7.audit.clone())
-            .context("ouverture du journal d'audit J7")?;
+            .context("opening J7 audit log")?;
         let table_alarms = Arc::new(
             nos_devices::alarms::AlarmTable::open(Arc::clone(&store), j7.alarms)
                 .map_err(|_| anyhow::anyhow!("cannot open the J7 alarm table"))?,
@@ -3821,12 +3822,12 @@ impl Server {
             support_levels,
         )?;
         let cache = CacheSchemas::new(configuration.cache_schemas.clone())
-            .context("initialisation du cache des modèles")?;
+            .context("initializing the model cache")?;
         let services_registry = Arc::new(ServicePointRegistry::new());
         let schemas_services = Arc::new(SchemaServices::default());
         let devices = Inventory::on(&store)
             .list_entries()
-            .context("lecture de l'inventaire au démarrage")?;
+            .context("reading inventory at startup")?;
         let mut service_profiles = schemas_services
             .profiles
             .lock()
@@ -3957,7 +3958,7 @@ impl Server {
     pub async fn resume_at_startup(&self) -> Result<nos_txn::transaction::ResumptionReport> {
         self.resume_transactions("systeme", false)
             .await
-            .map_err(|e| anyhow::anyhow!("reprise des transactions inachevées au démarrage : {e}"))
+            .map_err(|e| anyhow::anyhow!("resuming unfinished transactions at startup : {e}"))
     }
 
     /// The audit log of the server.
@@ -4088,7 +4089,7 @@ impl Server {
     pub fn persist_alarms_j7(&self) -> Result<usize> {
         self.table_alarms
             .persist()
-            .map_err(|_| anyhow::anyhow!("persistance de la table d'alarmes impossible"))
+            .map_err(|_| anyhow::anyhow!("cannot persist the alarm table"))
     }
 
     fn lock_schemas(&self) -> MutexGuard<'_, SchemasState> {
@@ -4141,7 +4142,7 @@ impl Server {
                 tracing::warn!(
                     folder = %folder.display(),
                     error = %e,
-                    "échec de la création du répertoire de bibliothèques de schémas"
+                    "failed to create the schema library directory"
                 );
             }
         }
@@ -4164,10 +4165,10 @@ impl Server {
                     .insert(id.to_string(), device.profile);
             }
             Ok(None) => {
-                tracing::error!(device = %id, "équipement absent lors de l'inscription du schéma service")
+                tracing::error!(device = %id, "device missing when registering the service schema")
             }
             Err(error) => {
-                tracing::error!(device = %id, error = %error, "lecture de l'équipement lors de l'inscription du schéma service impossible")
+                tracing::error!(device = %id, error = %error, "cannot read the device when registering the service schema")
             }
         }
     }
@@ -4354,7 +4355,7 @@ impl Server {
             tracing::warn!(
                 device = %eq.id,
                 error = %e,
-                "échec de la fermeture de session NETCONF"
+                "failed to close NETCONF session"
             );
         }
 
@@ -4402,7 +4403,7 @@ impl Server {
                             tracing::warn!(
                                 device = %eq.id,
                                 error = %err_ferm,
-                                "échec de la fermeture de session NETCONF"
+                                "failed to close NETCONF session"
                             );
                         }
                         return Err(NorthError::Device(Box::new(e)));
@@ -4427,7 +4428,7 @@ impl Server {
             tracing::warn!(
                 device = %eq.id,
                 error = %e,
-                "échec de la fermeture de session NETCONF"
+                "failed to close NETCONF session"
             );
         }
 
@@ -4437,7 +4438,7 @@ impl Server {
             version = ?report.version,
             size = report.size,
             duration_ms = report.duration.as_millis() as u64,
-            "sync-from terminé"
+            "sync-from finished"
         );
 
         self.record_schema(&eq.id, report.capabilities.clone(), schema);
@@ -4465,7 +4466,7 @@ impl Server {
                 tracing::error!(
                     device = %eq.id,
                     error = %e,
-                    "échec de la clôture des transactions inachevées après sync-from"
+                    "failed to close unfinished transactions after sync-from"
                 );
             }
         }
@@ -4645,7 +4646,7 @@ impl Server {
         let devices = match Inventory::on(&self.store).list_entries() {
             Ok(devices) => devices,
             Err(error) => {
-                tracing::error!(error = %error, "lecture de l'inventaire pour retrouver un schéma impossible");
+                tracing::error!(error = %error, "cannot read the inventory to find a schema");
                 return None;
             }
         };
@@ -4684,7 +4685,7 @@ impl Server {
         memory
             .clone()
             .ok_or_else(|| nos_services::errors::ServiceError::MemoryStorage {
-                reason: "mémoire de service indisponible".to_owned(),
+                reason: "service memory unavailable".to_owned(),
             })
     }
 
@@ -4752,7 +4753,7 @@ impl Server {
                 continue;
             };
             let path = nos_data::path::DataPath::parse(text)
-                .with_context(|| format!("chemin d'instance invalide dans l'annexe {key}"))?;
+                .with_context(|| format!("invalid instance path in the annex {key}"))?;
             let instance = IdInstance::from_path(&path);
             if let Some(point) = self.point_instance(&instance) {
                 *counts.entry(point).or_insert(0.0) += 1.0;
@@ -4867,7 +4868,7 @@ impl Server {
             | nos_north::commands::ServiceRequest::Redeploy { point, .. } => point.as_str(),
         };
         self.schema_service(point).ok_or_else(|| NorthError::Usage {
-            message: format!("aucun schéma chargé pour le point de service {point}"),
+            message: format!("no schema loaded for service point {point}"),
         })
     }
 
@@ -4951,7 +4952,7 @@ impl Server {
                         .read_annex(&annex)
                         .map_err(|e| NorthError::Storage(Box::new(e)))?
                         .ok_or_else(|| NorthError::Usage {
-                            message: "annexe de données de service absente".to_owned(),
+                            message: "service data annex missing".to_owned(),
                         })?;
                     found = Some(String::from_utf8(bytes).map_err(|e| NorthError::Usage {
                         message: e.to_string(),
@@ -4959,7 +4960,7 @@ impl Server {
                     break;
                 }
                 let xml = found.ok_or_else(|| NorthError::Usage {
-                    message: "instance de service inconnue".to_owned(),
+                    message: "unknown service instance".to_owned(),
                 })?;
                 self.load_service_data(&xml, &schema)
                     .map_err(|e| NorthError::Service(Box::new(e)))?
@@ -4969,14 +4970,14 @@ impl Server {
                 .first()
                 .map(|v| v.path())
                 .ok_or_else(|| NorthError::Usage {
-                    message: "le XML ne contient aucune instance de service".to_owned(),
+                    message: "the XML contains no service instance".to_owned(),
                 })?;
             let instance = IdInstance::from_path(&path);
             if let Some(key) = key
                 && !instance_key_matches(&path, key)
             {
                 return Err(NorthError::Usage {
-                    message: "la clé XML ne correspond pas à la clé demandée".to_owned(),
+                    message: "the XML key does not match the requested key".to_owned(),
                 });
             }
             operations.push(match kind {
@@ -5011,7 +5012,7 @@ impl Server {
             }
         }
         let data = merged.ok_or_else(|| NorthError::Usage {
-            message: "aucune requête de service à planifier".to_owned(),
+            message: "no service request to schedule".to_owned(),
         })?;
         let schema = Arc::clone(data.schema());
         // The instance identifiers come from the validated XML. The locks of all the instances are
@@ -5143,7 +5144,7 @@ impl Server {
             }
         }
         let plan = plan.ok_or_else(|| NorthError::Usage {
-            message: "le cycle de service n'a produit aucun plan".to_owned(),
+            message: "the service cycle produced no plan".to_owned(),
         })?;
         Ok((plan, None, schema, freshness, guard))
     }
@@ -5295,18 +5296,18 @@ impl Server {
                         .is_some_and(|path| instance_key_matches(&path, key))
             })
             .ok_or_else(|| NorthError::Usage {
-                message: "instance de service inconnue".to_owned(),
+                message: "unknown service instance".to_owned(),
             })?;
         let point_schema = self.point_instance(&instance);
         if point_schema.as_deref() != Some(point) {
             return Err(NorthError::Usage {
-                message: format!("le point de service de l'instance ne correspond pas à {point}"),
+                message: format!("the instance service point does not match {point}"),
             });
         }
         let schema = self
             .schema_service(point)
             .ok_or_else(|| NorthError::Usage {
-                message: format!("aucun schéma chargé pour le point de service {point}"),
+                message: format!("no schema loaded for service point {point}"),
             })?;
         let data_key = format!("service_donnees/{}", instance.text());
         let xml = self
@@ -5314,7 +5315,7 @@ impl Server {
             .read_annex(&data_key)
             .map_err(|e| NorthError::Storage(Box::new(e)))?
             .ok_or_else(|| NorthError::Usage {
-                message: "données de l'instance absentes".to_owned(),
+                message: "instance data missing".to_owned(),
             })?;
         let xml = String::from_utf8(xml).map_err(|e| NorthError::Usage {
             message: e.to_string(),
@@ -5421,15 +5422,11 @@ fn load_server_profiles_with_levels(
     support_levels: &std::collections::BTreeMap<String, String>,
 ) -> Result<ProfileRegistry> {
     let entries = std::fs::read_dir(directory)
-        .with_context(|| format!("lecture du répertoire des profils {}", directory.display()))?;
+        .with_context(|| format!("reading the profiles directory {}", directory.display()))?;
     let mut paths = Vec::new();
     for entry in entries {
-        let entry = entry.with_context(|| {
-            format!(
-                "lecture d'une entrée de profils dans {}",
-                directory.display()
-            )
-        })?;
+        let entry =
+            entry.with_context(|| format!("reading a profile entry in {}", directory.display()))?;
         let path = entry.path();
         if path.is_dir() && path.join("profil.yaml").is_file() {
             paths.push(path);
@@ -5444,7 +5441,7 @@ fn load_server_profiles_with_levels(
                     path_or_name: path.display().to_string(),
                     line: None,
                     field: Some("nom".to_owned()),
-                    reason: "le dossier doit porter le nom du profil".to_owned(),
+                    reason: "the folder must carry the profile name".to_owned(),
                 });
             }
             let name = profile.name.clone();
@@ -5456,21 +5453,21 @@ fn load_server_profiles_with_levels(
                         == nos_connect::profile::SupportLevel::Community,
                 );
             let level = match registry_level {
-                Some("certifie") => "validé sur matériel",
-                Some("simulateur") => "testé sur simulateur",
-                Some("communautaire") => "communautaire non vérifié",
+                Some("certifie") => "hardware-validated",
+                Some("simulateur") => "tested on simulator",
+                Some("communautaire") => "community, not verified",
                 _ => profile.support_level.label(),
             };
             if !admit_community_profiles && community {
-                tracing::warn!(profile = %name, support_level = level, "profil communautaire ignoré selon la politique configurée");
+                tracing::warn!(profile = %name, support_level = level, "community profile ignored according to the configured policy");
                 return Ok(());
             }
             registry.add(profile)?;
-            tracing::info!(profile = %name, support_level = level, "profil d'équipement chargé");
+            tracing::info!(profile = %name, support_level = level, "device profile loaded");
             Ok(())
         });
         if let Err(error) = outcome {
-            tracing::error!(path = %path.display(), error = %error, "profil d'équipement ignoré");
+            tracing::error!(path = %path.display(), error = %error, "device profile ignored");
         }
     }
     Ok(registry)
@@ -5484,7 +5481,7 @@ fn load_memory_store(store: &Store) -> Result<ServiceMemory> {
             continue;
         };
         let path = nos_data::path::DataPath::parse(text)
-            .with_context(|| format!("identifiant d'annexe invalide {key}"))?;
+            .with_context(|| format!("invalid annex identifier {key}"))?;
         let id = IdInstance::from_path(&path);
         let bytes = read_mandatory_annex(store, &key)?;
         annexes.push((id, bytes));
@@ -5503,7 +5500,7 @@ impl MemoryStorage for Server {
         for key in memory_keys {
             let suffix = key
                 .strip_prefix(MEMORY_ANNEX_PREFIX)
-                .ok_or_else(|| memory_storage_error(format!("préfixe absent de {key}")))?;
+                .ok_or_else(|| memory_storage_error(format!("prefix missing from {key}")))?;
             let path = nos_data::path::DataPath::parse(suffix)
                 .map_err(|e| memory_storage_error(e.to_string()))?;
             let id = IdInstance::from_path(&path);
@@ -5511,7 +5508,7 @@ impl MemoryStorage for Server {
                 .store
                 .read_annex(&key)
                 .map_err(|e| memory_storage_error(e.to_string()))?
-                .ok_or_else(|| memory_storage_error(format!("annexe absente : {key}")))?;
+                .ok_or_else(|| memory_storage_error(format!("annex missing : {key}")))?;
             let version = self
                 .store
                 .commit_number_annex(&key)
@@ -5527,7 +5524,7 @@ impl MemoryStorage for Server {
         for key in data_keys {
             let suffix = key
                 .strip_prefix(DATA_ANNEX_PREFIX)
-                .ok_or_else(|| memory_storage_error(format!("préfixe absent de {key}")))?;
+                .ok_or_else(|| memory_storage_error(format!("prefix missing from {key}")))?;
             let path = nos_data::path::DataPath::parse(suffix)
                 .map_err(|e| memory_storage_error(e.to_string()))?;
             let id = IdInstance::from_path(&path);
@@ -5535,7 +5532,7 @@ impl MemoryStorage for Server {
                 .store
                 .read_annex(&key)
                 .map_err(|e| memory_storage_error(e.to_string()))?
-                .ok_or_else(|| memory_storage_error(format!("annexe absente : {key}")))?;
+                .ok_or_else(|| memory_storage_error(format!("annex missing : {key}")))?;
             let text = String::from_utf8(bytes).map_err(|e| memory_storage_error(e.to_string()))?;
             data.insert(id, text);
         }
@@ -5563,7 +5560,7 @@ fn memory_storage_error(reason: String) -> nos_services::errors::ServiceError {
 fn read_mandatory_annex(store: &Store, key: &str) -> Result<Vec<u8>> {
     store
         .read_annex(key)?
-        .ok_or_else(|| anyhow::anyhow!("annexe de mémoire listée mais absente : {key}"))
+        .ok_or_else(|| anyhow::anyhow!("memory annex listed but missing : {key}"))
 }
 
 fn optional_master_key() -> Result<Option<MasterKey>, NorthError> {
@@ -5575,7 +5572,7 @@ fn optional_master_key() -> Result<Option<MasterKey>, NorthError> {
     MasterKey::from_environment()
         .map(Some)
         .map_err(|error| NorthError::Usage {
-            message: format!("configuration de la clé maîtresse invalide : {error}"),
+            message: format!("invalid master key configuration : {error}"),
         })
 }
 
@@ -5637,11 +5634,11 @@ impl TransactionExecutor for Server {
             let record = Inventory::on(&self.store)
                 .obtain(&id)
                 .map_err(|e| memory_storage_error(e.to_string()))?
-                .ok_or_else(|| memory_storage_error(format!("équipement absent : {name}")))?;
+                .ok_or_else(|| memory_storage_error(format!("device missing : {name}")))?;
             let profile = self
                 .profiles
                 .obtain(&record.profile)
-                .ok_or_else(|| memory_storage_error(format!("profil absent pour {name}")))?;
+                .ok_or_else(|| memory_storage_error(format!("profile missing for {name}")))?;
             let schema = self
                 .obtain_or_rebuild_schema(&record, profile)
                 .map_err(|e| memory_storage_error(e.to_string()))?;
@@ -5663,7 +5660,7 @@ impl TransactionExecutor for Server {
                 .map_err(|e| memory_storage_error(e.to_string()))?;
             if present != *expected {
                 return Err(nos_services::errors::ServiceError::ServiceConflict {
-                    element: format!("annexe {key}"),
+                    element: format!("annex {key}"),
                 });
             }
         }
@@ -5713,7 +5710,7 @@ impl TransactionExecutor for Server {
                 .map_err(|e| memory_storage_error(e.to_string()))?;
             if present != *expected {
                 return Err(nos_services::errors::ServiceError::ServiceConflict {
-                    element: format!("annexe {key}"),
+                    element: format!("annex {key}"),
                 });
             }
         }
@@ -5749,32 +5746,26 @@ fn read_service_file(file: &Path, refuse_link: bool) -> Result<String, String> {
     } else {
         std::fs::metadata(file)
     }
-    .map_err(|error| format!("{} : lecture impossible : {error}", file.display()))?;
+    .map_err(|error| format!("{} : cannot read : {error}", file.display()))?;
     if !metadata.file_type().is_file() {
-        return Err(format!(
-            "{} : un fichier régulier est attendu",
-            file.display()
-        ));
+        return Err(format!("{} : a regular file is expected", file.display()));
     }
     if refuse_link && metadata.file_type().is_symlink() {
-        return Err(format!(
-            "{} : les liens symboliques sont refusés",
-            file.display()
-        ));
+        return Err(format!("{} : symbolic links are refused", file.display()));
     }
     let mut open_file = std::fs::File::open(file)
-        .map_err(|error| format!("{} : ouverture impossible : {error}", file.display()))?;
+        .map_err(|error| format!("{} : cannot open : {error}", file.display()))?;
     let mut bytes = Vec::new();
     open_file
         .by_ref()
         .take(SERVICE_FILE_LIMIT + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("{} : lecture impossible : {error}", file.display()))?;
+        .map_err(|error| format!("{} : cannot read : {error}", file.display()))?;
     if bytes.len() as u64 > SERVICE_FILE_LIMIT {
-        return Err(format!("{} : dépasse la limite de lecture", file.display()));
+        return Err(format!("{} : exceeds the read limit", file.display()));
     }
     String::from_utf8(bytes)
-        .map_err(|error| format!("{} : UTF-8 invalide : {error}", file.display()))
+        .map_err(|error| format!("{} : invalid UTF-8 : {error}", file.display()))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -5796,12 +5787,12 @@ fn load_services(
     let mut processed_substitute = false;
     if let Some(folder) = configuration.packages.as_deref() {
         let metadata = std::fs::metadata(folder)
-            .with_context(|| format!("lecture du dossier de paquets {}", folder.display()))?;
+            .with_context(|| format!("reading package folder {}", folder.display()))?;
         if !metadata.is_dir() {
-            anyhow::bail!("--packages doit désigner un dossier : {}", folder.display());
+            anyhow::bail!("--packages must designate a folder : {}", folder.display());
         }
         std::fs::read_dir(folder)
-            .with_context(|| format!("dossier de paquets illisible : {}", folder.display()))?;
+            .with_context(|| format!("package folder unreadable : {}", folder.display()))?;
         match load_folder_tolerant(folder) {
             Ok(outcome) => {
                 let source_ncs = NcsModelSource::from_environment();
@@ -5857,7 +5848,7 @@ fn load_services(
                             Some("yin") => nos_yang::context::FormatSource::Yin,
                             _ => {
                                 failure =
-                                    Some(format!("extension YANG invalide : {}", file.display()));
+                                    Some(format!("invalid YANG extension : {}", file.display()));
                                 break;
                             }
                         };
@@ -5884,7 +5875,7 @@ fn load_services(
                                 Ok(content) => content,
                                 Err(error) => {
                                     failure = Some(format!(
-                                        "lecture de {} impossible : {error}",
+                                        "cannot read {} : {error}",
                                         entry.file().display()
                                     ));
                                     break;
@@ -5918,7 +5909,7 @@ fn load_services(
                         if let Some(point) = template.servicepoint()
                             && registry.obtain(point).is_ok()
                         {
-                            failure = Some(format!("point de service déjà enregistré : {point}"));
+                            failure = Some(format!("service point already registered : {point}"));
                             break;
                         }
                     }
@@ -5991,12 +5982,12 @@ fn load_services(
                                 .iter()
                                 .find(|(_, templates)| templates.len() != 1)
                             {
-                                let reason = format!("template {name} absent ou ambigu");
+                                let reason = format!("template {name} missing or ambiguous");
                                 eprintln!(
                                     "avertissement : substitut {} : {reason}",
                                     file.display()
                                 );
-                                tracing::warn!(error = %reason, "rappel de substitut non enregistré");
+                                tracing::warn!(error = %reason, "substitute callback not registered");
                             } else {
                                 let templates =
                                     references.into_iter().flat_map(|(_, refs)| refs).collect();
@@ -6014,20 +6005,20 @@ fn load_services(
                                         "avertissement : substitut {} : {reason}",
                                         file.display()
                                     );
-                                    tracing::warn!(error = %reason, "rappel de substitut non enregistré");
+                                    tracing::warn!(error = %reason, "substitute callback not registered");
                                 }
                             }
                         }
                         Err(reason) => {
                             eprintln!("avertissement : substitut {reason}");
-                            tracing::warn!(error = %reason, "substitut de service ignoré");
+                            tracing::warn!(error = %reason, "service substitute ignored");
                         }
                     }
                 }
             }
             Err(error) => {
                 return Err(anyhow::anyhow!(
-                    "dossier de paquets invalide {} : {error}",
+                    "invalid package folder {} : {error}",
                     folder.display()
                 ));
             }
@@ -6037,15 +6028,15 @@ fn load_services(
         match validate_substitute(file) {
             Err(reason) => {
                 eprintln!("avertissement : substitut {reason}");
-                tracing::warn!(error = %reason, "substitut de service ignoré");
+                tracing::warn!(error = %reason, "service substitute ignored");
             }
             Ok(substitute) => {
                 let reason = format!(
-                    "template {} introuvable car aucun paquet n'a été chargé",
+                    "template {} not found because no package was loaded",
                     substitute.rules[0].template
                 );
                 eprintln!("avertissement : substitut {} : {reason}", file.display());
-                tracing::warn!(error = %reason, "rappel de substitut non enregistré");
+                tracing::warn!(error = %reason, "substitute callback not registered");
             }
         }
     }
@@ -6141,14 +6132,14 @@ impl ServiceCallback for CallbackFromSubstitute {
         if let Some(device) = seen_devices.difference(&matching_devices).next() {
             return Err(nos_services::errors::ServiceError::CallbackFailed {
                 point: self.substitute.service_point.clone(),
-                reason: format!("l'équipement {device} ne correspond à aucun profil de règle"),
+                reason: format!("device {device} matches no rule profile"),
             });
         }
         if effects.is_empty() {
             return Err(nos_services::errors::ServiceError::CallbackFailed {
                 point: self.substitute.service_point.clone(),
                 reason: format!(
-                    "aucun équipement de profil correspondant ({})",
+                    "no matching profile device ({})",
                     self.substitute
                         .rules
                         .iter()
@@ -6185,31 +6176,31 @@ fn signal_package(name: &str, reason: &str) {
         .chars()
         .flat_map(char::escape_default)
         .collect::<String>();
-    eprintln!("avertissement : paquet {on_name} : {reason}");
-    tracing::warn!(package = %on_name, error = %reason, "paquet écarté au démarrage");
+    eprintln!("warning : package {on_name} : {reason}");
+    tracing::warn!(package = %on_name, error = %reason, "package discarded at startup");
 }
 
 fn validate_substitute(file: &Path) -> Result<Substitute, String> {
     let content = read_service_file(file, true)?;
     let substitute: Substitute = yaml_serde::from_str(&content)
-        .map_err(|error| format!("{} : YAML invalide : {error}", file.display()))?;
+        .map_err(|error| format!("{} : invalid YAML : {error}", file.display()))?;
     if substitute.version != 1 {
         return Err(format!(
-            "{} : version {} refusée (1 attendue)",
+            "{} : version {} refused (1 expected)",
             file.display(),
             substitute.version
         ));
     }
     if substitute.rules.is_empty() {
-        return Err(format!("{} : la liste regles est vide", file.display()));
+        return Err(format!("{} : the regles list is empty", file.display()));
     }
     let prefixes = Prefixes::new();
     for rule in &substitute.rules {
         Expression::parse(&rule.devices, &prefixes)
-            .map_err(|e| format!("{} : XPath equipements invalide : {e}", file.display()))?;
+            .map_err(|e| format!("{} : invalid XPath equipements : {e}", file.display()))?;
         for expression in rule.variables.values() {
             Expression::parse(expression, &prefixes)
-                .map_err(|e| format!("{} : XPath de variable invalide : {e}", file.display()))?;
+                .map_err(|e| format!("{} : invalid variable XPath : {e}", file.display()))?;
         }
     }
     let _references = (
@@ -6291,7 +6282,7 @@ impl ServicesEngine for Server {
                             entry.instances.push(value_key.clone());
                         }
                     } else {
-                        tracing::warn!(instance = %instance, "point de service non résolu pour une instance persistée");
+                        tracing::warn!(instance = %instance, "service point not resolved for a persisted instance");
                     }
                 }
             }
@@ -6356,7 +6347,7 @@ impl ServicesEngine for Server {
                 .map_err(|e| NorthError::Service(Box::new(e)))?;
             let instance = find_instance_by_key(&memory, point, key, &self.schemas_services)
                 .ok_or_else(|| NorthError::Usage {
-                    message: "instance de service inconnue".to_owned(),
+                    message: "unknown service instance".to_owned(),
                 })?;
             let modifications = if inverse {
                 memory.inverse_modifications(&instance)
@@ -6449,21 +6440,21 @@ impl FournisseurSchemasService for SchemasFromServer<'_> {
         let id = match DeviceId::new(device) {
             Ok(id) => id,
             Err(error) => {
-                tracing::error!(device, error = %error, "identifiant équipement invalide pour le service");
+                tracing::error!(device, error = %error, "invalid device identifier for the service");
                 return None;
             }
         };
         let (eq, profile) = match self.server.device_and_profile(&id) {
             Ok(device) => device,
             Err(error) => {
-                tracing::error!(device, error = %error, "équipement ou profil absent pour le service");
+                tracing::error!(device, error = %error, "device or profile missing for the service");
                 return None;
             }
         };
         match self.server.obtain_or_rebuild_schema(&eq, profile) {
             Ok(schema) => Some(schema),
             Err(error) => {
-                tracing::error!(device, error = %error, "construction du schéma équipement impossible");
+                tracing::error!(device, error = %error, "cannot build the device schema");
                 None
             }
         }
@@ -6472,14 +6463,14 @@ impl FournisseurSchemasService for SchemasFromServer<'_> {
         let id = match DeviceId::new(device) {
             Ok(id) => id,
             Err(error) => {
-                tracing::error!(device, error = %error, "identifiant équipement invalide pour le profil service");
+                tracing::error!(device, error = %error, "invalid device identifier for the service profile");
                 return None;
             }
         };
         match self.server.device_and_profile(&id) {
             Ok((eq, _)) => Some(eq.profile),
             Err(error) => {
-                tracing::error!(device, error = %error, "lecture du profil équipement impossible");
+                tracing::error!(device, error = %error, "cannot read the device profile");
                 None
             }
         }
@@ -6493,7 +6484,7 @@ impl FournisseurSchemasService for SchemasFromServer<'_> {
                 .into_iter()
                 .collect(),
             Err(error) => {
-                tracing::error!(error = %error, "lecture de l'inventaire pour les services impossible");
+                tracing::error!(error = %error, "cannot read the inventory for services");
                 Vec::new()
             }
         }
@@ -6607,7 +6598,7 @@ impl nos_north::commands::PackagesEngine for Server {
                         .collect()
                 })
                 .ok_or_else(|| NorthError::Packages {
-                    reason: "serveur non démarré".to_owned(),
+                    reason: "server not started".to_owned(),
                 }),
         )
     }
@@ -6630,9 +6621,7 @@ impl nos_north::commands::PackagesEngine for Server {
         let instances_by_package = if daemon_active {
             self.instances_by_package()
                 .map_err(|error| NorthError::Packages {
-                    reason: format!(
-                        "lecture des instances de service avant rechargement : {error}"
-                    ),
+                    reason: format!("reading service instances before reload : {error}"),
                 })
         } else {
             Ok(BTreeMap::new())
@@ -6640,11 +6629,11 @@ impl nos_north::commands::PackagesEngine for Server {
         async move {
             if !daemon_active {
                 return Err(NorthError::Packages {
-                    reason: "serveur non démarré".to_owned(),
+                    reason: "server not started".to_owned(),
                 });
             }
             let loader = loader.ok_or_else(|| NorthError::Packages {
-                reason: "serveur non démarré".to_owned(),
+                reason: "server not started".to_owned(),
             })?;
             let instances_by_package = instances_by_package?;
             let report = loader
@@ -6662,7 +6651,7 @@ impl nos_north::commands::PackagesEngine for Server {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
                 .ok_or_else(|| NorthError::Packages {
-                    reason: "serveur non démarré".to_owned(),
+                    reason: "server not started".to_owned(),
                 })?;
             let vm_modified: BTreeSet<String> = report
                 .vm_to_stop
@@ -6771,7 +6760,7 @@ impl nos_north::commands::PackagesEngine for Server {
                         .collect()
                 })
                 .ok_or_else(|| NorthError::Packages {
-                    reason: "serveur non démarré".to_owned(),
+                    reason: "server not started".to_owned(),
                 }),
         )
     }
@@ -6789,7 +6778,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
         tracing::warn!(
             path = %tmp_path.display(),
             error = %e,
-            "échec de l'écriture temporaire de la bibliothèque de schémas"
+            "failed to write the temporary schema library"
         );
         return;
     }
@@ -6798,13 +6787,13 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
             source = %tmp_path.display(),
             target = %path.display(),
             error = %e,
-            "échec du renommage atomique de la bibliothèque de schémas"
+            "failed to atomically rename the schema library"
         );
         if let Err(err_suppr) = std::fs::remove_file(&tmp_path) {
             tracing::warn!(
                 path = %tmp_path.display(),
                 error = %err_suppr,
-                "échec du nettoyage du fichier temporaire de schéma"
+                "failed to clean up the temporary schema file"
             );
         }
     }
@@ -6907,7 +6896,7 @@ impl Engine for Server {
                     device = %id,
                     path = %path.display(),
                     error = %e,
-                    "échec de la suppression de la bibliothèque de schémas de l'équipement retiré"
+                    "failed to delete the schema library of the removed device"
                 );
             }
         }
@@ -7247,7 +7236,7 @@ impl TransactionsEngine for Server {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&plan.id)
             .ok_or_else(|| NorthError::Usage {
-                message: "le plan de transaction n'appartient pas à cette invocation du serveur"
+                message: "the transaction plan does not belong to this server invocation"
                     .to_owned(),
             })?;
         let outcome = transaction
@@ -7396,7 +7385,7 @@ impl TransactionsEngine for Server {
             )
             .map_err(|e| NorthError::Device(Box::new(e)))?
             .ok_or_else(|| NorthError::Usage {
-                message: "l'enregistrement des identifiants n'a créé aucun commit".to_owned(),
+                message: "recording the credentials created no commit".to_owned(),
             })
     }
 
@@ -7480,7 +7469,7 @@ impl TransactionsEngine for Server {
                 })
                 .map_err(|e| NorthError::Storage(Box::new(e))),
             _ => Err(NorthError::Usage {
-                message: "historique --path exige --device et --path".to_owned(),
+                message: "history --path requires --device and --path".to_owned(),
             }),
         };
         std::future::ready(outcome)
@@ -7524,10 +7513,10 @@ impl TransactionsEngine for Server {
                                 i.device,
                                 match i.reason {
                                     nos_store::returned::IgnoreReason::WithoutTargetConfig => {
-                                        "aucune configuration à la version visée".to_owned()
+                                        "no configuration at the target version".to_owned()
                                     }
                                     nos_store::returned::IgnoreReason::RemovedFrom => {
-                                        "équipement retiré depuis".to_owned()
+                                        "device removed since".to_owned()
                                     }
                                 },
                             )
@@ -8372,7 +8361,7 @@ impl Server {
         )?;
         for state in &states {
             if let Some(error) = &state.error {
-                tracing::warn!(package = %state.name, error = %error, "services du paquet non chargés");
+                tracing::warn!(package = %state.name, error = %error, "package services not loaded");
             }
         }
         Ok(states)
@@ -8466,7 +8455,7 @@ fn adapt_result_guards_cluster(
                 error_type: nos_north::errors::ErrorType::Application,
                 label: nos_north::errors::ErrorLabel::OperationFailed,
                 path: None,
-                message: format!("opération impossible, ressource indisponible; meneur : {leader}"),
+                message: format!("operation impossible, resource unavailable; leader : {leader}"),
                 app_tag: Some("not-leader".to_owned()),
                 info: vec![("leader".to_owned(), leader)],
             })
@@ -8478,7 +8467,7 @@ fn adapt_result_guards_cluster(
             error_type: nos_north::errors::ErrorType::Application,
             label: nos_north::errors::ErrorLabel::OperationFailed,
             path: None,
-            message: "opération impossible, quorum de grappe indisponible".to_owned(),
+            message: "operation impossible, cluster quorum unavailable".to_owned(),
             app_tag: Some("not-leader".to_owned()),
             info: Vec::new(),
         }),
@@ -8494,22 +8483,22 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)
-        .with_context(|| format!("création du dossier de contrôle {}", parent.display()))?;
+        .with_context(|| format!("creating control folder {}", parent.display()))?;
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("protection du dossier de contrôle {}", parent.display()))?;
+        .with_context(|| format!("protecting control folder {}", parent.display()))?;
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(path)
             .with_context(|| format!("retrait de l'ancienne socket {}", path.display()))?,
-        Ok(_) => anyhow::bail!("le chemin de contrôle existe et n'est pas une socket"),
+        Ok(_) => anyhow::bail!("the control path exists and is not a socket"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(error).with_context(|| format!("inspection de {}", path.display()));
         }
     }
     let listener = tokio::net::UnixListener::bind(path)
-        .with_context(|| format!("création de la socket de contrôle {}", path.display()))?;
+        .with_context(|| format!("creating control socket {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("protection de la socket de contrôle {}", path.display()))?;
+        .with_context(|| format!("protecting control socket {}", path.display()))?;
     Ok(listener)
 }
 
@@ -8517,7 +8506,7 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
 mod tests {
     use super::*;
 
-    // exigence: NSO-TXN-COMMITQUEUE-22
+    // requirement: NSO-TXN-COMMITQUEUE-22
     #[test]
     fn lsa_lower_failure_text_is_bounded_single_line_and_never_empty() {
         let long = "é".repeat(400);
@@ -8531,7 +8520,7 @@ mod tests {
         assert!(!describe_failure(&"  ").is_empty());
     }
 
-    // exigence: NSO-TXN-COMMITQUEUE-05
+    // requirement: NSO-TXN-COMMITQUEUE-05
     #[test]
     fn lsa_lower_error_option_maps_to_the_queue_policy() {
         use nos_north::tls::LsaErrorOption;
@@ -8547,7 +8536,7 @@ mod tests {
         assert_eq!(queue_error_option(LsaErrorOption::Stop), ErrorOption::Stop);
     }
 
-    // exigence: NSO-TXN-COMMITQUEUE-06
+    // requirement: NSO-TXN-COMMITQUEUE-06
     #[test]
     fn lsa_lower_denial_carries_the_requested_label() {
         let outcome = lsa_denial(
@@ -8605,7 +8594,7 @@ mod tests {
         (top, path)
     }
 
-    // exigence: NSO-HA-LSA-01
+    // requirement: NSO-HA-LSA-01
     #[test]
     fn lsa_wiring_device_commands_map_to_cross_stage_actions() {
         use crate::lsa_wiring::LowerAction;
@@ -8627,7 +8616,7 @@ mod tests {
         assert_eq!(lower_action_of(&DeviceRequest::RecoverHostKeys(id)), None);
     }
 
-    // exigence: NSO-HA-LSA-01
+    // requirement: NSO-HA-LSA-01
     #[tokio::test]
     async fn lsa_wiring_server_without_lsa_section_has_no_top_wiring() {
         let folder = folder_test("lsa-absent");
@@ -8649,7 +8638,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    // exigence: NSO-DEVICE-SYNCFROM-01
+    // requirement: NSO-DEVICE-SYNCFROM-01
     #[test]
     fn lsa_wiring_service_targets_of_an_empty_instance_are_empty() {
         let schema = ContextBuilder::new().compile().expect("empty schema");
@@ -8657,7 +8646,7 @@ mod tests {
         assert!(lsa_service_targets(&tree).is_empty());
     }
 
-    // exigence: NSO-TXN-COMMITQUEUE-06
+    // requirement: NSO-TXN-COMMITQUEUE-06
     #[tokio::test]
     async fn lsa_wiring_top_item_status_follows_the_two_stage_queue() {
         use nos_north::tls::QueueItemState;
@@ -8736,8 +8725,8 @@ mod tests {
             profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let server = Server::open(&configuration).expect("serveur initialisé sans connecteur");
-        let devices = server.list_devices().await.expect("inventaire local lu");
+        let server = Server::open(&configuration).expect("server initialized without connector");
+        let devices = server.list_devices().await.expect("local inventory read");
         assert!(devices.is_empty());
         drop(server);
         let _ = std::fs::remove_dir_all(folder);
@@ -8749,10 +8738,10 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("nos-controle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let path = folder.join("controle.sock");
-        let listener = open_control_socket(&path).expect("socket privée ouverte");
+        let listener = open_control_socket(&path).expect("private socket opened");
         assert_eq!(
             std::fs::metadata(&path)
-                .expect("métadonnées")
+                .expect("metadata")
                 .permissions()
                 .mode()
                 & 0o777,
@@ -8760,7 +8749,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::metadata(&folder)
-                .expect("dossier")
+                .expect("folder")
                 .permissions()
                 .mode()
                 & 0o777,
@@ -8818,14 +8807,13 @@ mod tests {
             &with_restconf,
             "version: 1\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    port: 18443\n    certificate: serveur.pem\n    key: serveur.cle\n",
         )
-        .expect("configuration RESTCONF écrite");
+        .expect("RESTCONF configuration written");
         std::fs::write(&without_restconf, "version: 1\nlisteners: {}\n")
-            .expect("configuration sans RESTCONF écrite");
+            .expect("configuration without RESTCONF written");
 
-        let active =
-            crate::config::load_j4(&with_restconf).expect("configuration RESTCONF chargée");
-        let inactive =
-            crate::config::load_j4(&without_restconf).expect("configuration sans RESTCONF chargée");
+        let active = crate::config::load_j4(&with_restconf).expect("RESTCONF configuration loaded");
+        let inactive = crate::config::load_j4(&without_restconf)
+            .expect("configuration without RESTCONF loaded");
 
         assert!(active.restconf.is_some());
         assert!(inactive.restconf.is_none());
@@ -8840,10 +8828,10 @@ mod tests {
             &path,
             "version: 1\nlisteners:\n  restconf:\n    address: 127.0.0.2\n    port: 18443\n    certificate: serveur.pem\n    key: serveur.cle\n",
         )
-        .expect("configuration RESTCONF écrite");
+        .expect("RESTCONF configuration written");
 
-        let configuration = crate::config::load_j4(&path).expect("configuration RESTCONF chargée");
-        let restconf = configuration.restconf.expect("section RESTCONF présente");
+        let configuration = crate::config::load_j4(&path).expect("RESTCONF configuration loaded");
+        let restconf = configuration.restconf.expect("RESTCONF section present");
 
         assert_eq!(
             restconf.address,
@@ -8856,26 +8844,26 @@ mod tests {
     fn folder_test(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("nos-wp323-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("dossier de test créé");
+        std::fs::create_dir_all(&path).expect("test folder created");
         path
     }
 
-    // exigence: BRIEF-PROD-4
+    // requirement: BRIEF-PROD-4
     #[test]
     fn policy_rejects_community_profile_without_interrupting_load() {
         let root = folder_test("profil-communautaire");
         let folder = root.join("profil-test");
-        std::fs::create_dir_all(&folder).expect("dossier de profil créé");
+        std::fs::create_dir_all(&folder).expect("profile folder created");
         let yaml = include_str!("../../../profils/nokia-sros/profil.yaml")
             .replace("name: nokia-sros", "name: profil-test");
-        std::fs::write(folder.join("profil.yaml"), yaml).expect("profil écrit");
+        std::fs::write(folder.join("profil.yaml"), yaml).expect("profile written");
 
         let levels = std::collections::BTreeMap::from([(
             "profil-test".to_owned(),
             "communautaire".to_owned(),
         )]);
         let admitted = load_server_profiles_with_levels(&root, true, &levels)
-            .expect("profil chargé avec admission");
+            .expect("profile loaded with admission");
         let refused =
             load_server_profiles_with_levels(&root, false, &levels).expect("chargement poursuivi");
 
@@ -8884,7 +8872,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    // exigence: NSO-PKG-STRUCTURE-02
+    // requirement: NSO-PKG-STRUCTURE-02
     #[test]
     fn accepted_substitute_example_and_denied_invalid_schema() {
         let root = folder_test("substitut");
@@ -8893,22 +8881,22 @@ mod tests {
             &valid,
             "version: 1\nservice_point: vpn-service\nrules: [{profile: nokia-sros, template: vpn-template, devices: \"/device\"}]\n",
         )
-        .expect("substitut valide écrit");
+        .expect("valid substitute written");
         let substitute = validate_substitute(&valid).expect("substitut local valide");
         assert_eq!(substitute.version, 1);
 
         let unknown = root.join("inconnu.yaml");
-        std::fs::write(&unknown, "version: 1\ncle_inconnue: x\n").expect("fichier écrit");
+        std::fs::write(&unknown, "version: 1\ncle_inconnue: x\n").expect("file written");
         assert!(validate_substitute(&unknown).is_err());
         let version = root.join("version.yaml");
         std::fs::write(
             &version,
             "version: 2\nservice_point: p\nrules: [{profile: p, template: t, devices: /}]\n",
         )
-        .expect("fichier écrit");
+        .expect("file written");
         assert!(validate_substitute(&version).is_err());
         let empty = root.join("vide.yaml");
-        std::fs::write(&empty, "version: 1\nservice_point: p\nrules: []\n").expect("fichier écrit");
+        std::fs::write(&empty, "version: 1\nservice_point: p\nrules: []\n").expect("file written");
         assert!(validate_substitute(&empty).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
@@ -8919,14 +8907,14 @@ mod tests {
         let root = folder_test("packages");
         for name in ["bon-a", "casse", "bon-b"] {
             let folder = root.join(name);
-            std::fs::create_dir_all(&folder).expect("paquet créé");
+            std::fs::create_dir_all(&folder).expect("package created");
             let content = if name == "casse" {
                 "<ncs-package>"
             } else {
                 "<ncs-package><name>nom</name></ncs-package>"
             };
             std::fs::write(folder.join("package-meta-data.xml"), content)
-                .expect("descripteur écrit");
+                .expect("descriptor written");
         }
         let configuration = Configuration {
             packages: Some(root.clone()),
@@ -8939,7 +8927,7 @@ mod tests {
             &registry,
             &Arc::new(SchemaServices::default()),
         )
-        .expect("dossier de paquets lisible");
+        .expect("readable package folder");
         assert_eq!(states.len(), 3);
         assert!(
             states
@@ -8971,46 +8959,43 @@ mod tests {
             "z-doublon",
         ] {
             let package = packages.join(name);
-            std::fs::create_dir_all(&package).expect("paquet créé");
+            std::fs::create_dir_all(&package).expect("package created");
             std::fs::write(
                 package.join("package-meta-data.xml"),
                 format!("<ncs-package><name>{name}</name></ncs-package>"),
             )
-            .expect("descripteur écrit");
+            .expect("descriptor written");
             if name == "a-yang-ok" {
                 let yang = package.join("src/yang");
-                std::fs::create_dir_all(&yang).expect("dossier YANG créé");
+                std::fs::create_dir_all(&yang).expect("YANG folder created");
                 std::fs::write(
                     yang.join("paquet-test.yang"),
                     r#"module paquet-test { yang-version 1.1; namespace "urn:paquet:test"; prefix pt; revision 2025-01-01; container configure { leaf name { type string; } } }"#,
                 )
-                .expect("modèle YANG écrit");
+                .expect("YANG model written");
                 let templates = package.join("templates");
-                std::fs::create_dir_all(&templates).expect("dossier templates créé");
+                std::fs::create_dir_all(&templates).expect("templates folder created");
                 std::fs::write(templates.join("service.xml"), xml_template)
-                    .expect("template de service écrit");
+                    .expect("service template written");
                 std::fs::write(
                     templates.join("commun.xml"),
                     "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"><configure/></config-template>",
                 )
-                .expect("template sans point écrit");
+                .expect("template without dot written");
             } else if name == "yang-invalide" {
                 let yang = package.join("src/yang");
-                std::fs::create_dir_all(&yang).expect("dossier YANG créé");
-                std::fs::write(
-                    yang.join("casse.yang"),
-                    "module casse { ceci n'est pas du YANG",
-                )
-                .expect("modèle invalide écrit");
+                std::fs::create_dir_all(&yang).expect("YANG folder created");
+                std::fs::write(yang.join("casse.yang"), "module casse { this is not YANG")
+                    .expect("invalid model written");
             } else {
                 let templates = package.join("templates");
-                std::fs::create_dir_all(&templates).expect("dossier templates créé");
+                std::fs::create_dir_all(&templates).expect("templates folder created");
                 let content = if name == "z-doublon" {
                     xml_template
                 } else {
                     "<config-template"
                 };
-                std::fs::write(templates.join("service.xml"), content).expect("template écrit");
+                std::fs::write(templates.join("service.xml"), content).expect("template written");
             }
         }
         let substitute = root.join("substitut.yaml");
@@ -9018,7 +9003,7 @@ mod tests {
             &substitute,
             "version: 1\nservice_point: paquet-point\nrules: [{profile: p, template: absent, devices: '/device'}]\n",
         )
-        .expect("substitut écrit");
+        .expect("substitute written");
         let registry = Arc::new(ServicePointRegistry::new());
         let schemas = Arc::new(SchemaServices::default());
         let states = load_services(
@@ -9030,7 +9015,7 @@ mod tests {
             &registry,
             &schemas,
         )
-        .expect("les erreurs individuelles restent isolées");
+        .expect("individual errors stay isolated");
         assert!(
             states
                 .iter()
@@ -9055,7 +9040,7 @@ mod tests {
             schemas
                 .by_package
                 .lock()
-                .expect("schémas accessibles")
+                .expect("accessible schemas")
                 .contains_key("a-yang-ok")
         );
         assert!(matches!(
@@ -9070,23 +9055,23 @@ mod tests {
     fn substitute_conflict_guards_already_recorded_template() {
         let root = folder_test("substitut-conflit");
         let package = root.join("packages").join("vpn");
-        std::fs::create_dir_all(package.join("templates")).expect("dossier templates créé");
+        std::fs::create_dir_all(package.join("templates")).expect("templates folder created");
         std::fs::write(
             package.join("package-meta-data.xml"),
             "<ncs-package><name>vpn</name></ncs-package>",
         )
-        .expect("descripteur écrit");
+        .expect("descriptor written");
         std::fs::write(
             package.join("templates/t.xml"),
             "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"><configure/></config-template>",
         )
-        .expect("template écrit");
+        .expect("template written");
         let substitute = root.join("substitut.yaml");
         std::fs::write(
             &substitute,
             "version: 1\nservice_point: vpn-service\nrules: [{profile: p, template: t, devices: '/device'}]\n",
         )
-        .expect("substitut écrit");
+        .expect("substitute written");
         let registry = Arc::new(ServicePointRegistry::new());
         let states = load_services(
             &Configuration {
@@ -9097,7 +9082,7 @@ mod tests {
             &registry,
             &Arc::new(SchemaServices::default()),
         )
-        .expect("le conflit de rappel reste un avertissement");
+        .expect("the callback conflict remains a warning");
         assert_eq!(states.len(), 1);
         assert_eq!(states[0].error, None);
         assert!(matches!(
@@ -9112,15 +9097,15 @@ mod tests {
     fn second_template_failure_does_not_publish_first() {
         let root = folder_test("paquet-atomique-templates");
         let package = root.join("vpn");
-        std::fs::create_dir_all(package.join("templates")).expect("dossier templates créé");
+        std::fs::create_dir_all(package.join("templates")).expect("templates folder created");
         std::fs::write(
             package.join("package-meta-data.xml"),
             "<ncs-package><name>vpn</name></ncs-package>",
         )
-        .expect("descripteur écrit");
+        .expect("descriptor written");
         let template = "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"/>";
-        std::fs::write(package.join("templates/a.xml"), template).expect("premier template écrit");
-        std::fs::write(package.join("templates/b.xml"), template).expect("second template écrit");
+        std::fs::write(package.join("templates/a.xml"), template).expect("first template written");
+        std::fs::write(package.join("templates/b.xml"), template).expect("second template written");
         let registry = Arc::new(ServicePointRegistry::new());
         let states = load_services(
             &Configuration {
@@ -9131,7 +9116,7 @@ mod tests {
             &registry,
             &Arc::new(SchemaServices::default()),
         )
-        .expect("échec isolé au niveau paquet");
+        .expect("failure isolated at package level");
         assert!(
             states
                 .iter()
@@ -9148,15 +9133,15 @@ mod tests {
     fn substitute_recorded_callback_only_on_its_point() {
         let root = folder_test("substitut-rappel");
         let package = root.join("packages").join("vpn");
-        std::fs::create_dir_all(package.join("templates")).expect("dossier créé");
+        std::fs::create_dir_all(package.join("templates")).expect("folder created");
         std::fs::write(
             package.join("package-meta-data.xml"),
             "<ncs-package><name>vpn</name></ncs-package>",
         )
-        .expect("descripteur écrit");
-        std::fs::write(package.join("templates/t.xml"), "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"><configure/></config-template>").expect("template écrit");
+        .expect("descriptor written");
+        std::fs::write(package.join("templates/t.xml"), "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"><configure/></config-template>").expect("template written");
         let substitute = root.join("substitut.yaml");
-        std::fs::write(&substitute, "version: 1\nservice_point: vpn-service\nrules: [{profile: p, template: t, devices: '/device'}]\n").expect("substitut écrit");
+        std::fs::write(&substitute, "version: 1\nservice_point: vpn-service\nrules: [{profile: p, template: t, devices: '/device'}]\n").expect("substitute written");
         let configuration = Configuration {
             packages: Some(root.join("packages")),
             substitute: Some(substitute),
@@ -9165,7 +9150,7 @@ mod tests {
         let registry = Arc::new(ServicePointRegistry::new());
         let schemas = Arc::new(SchemaServices::default());
         let packages =
-            load_services(&configuration, &registry, &schemas).expect("dossier de paquets valide");
+            load_services(&configuration, &registry, &schemas).expect("valid package folder");
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].error, None);
         assert_eq!(registry.points(), vec!["vpn-service"]);
@@ -9189,13 +9174,13 @@ mod tests {
             ContextBuilder::new()
                 .add_module_text(yang, nos_yang::context::FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .expect("schéma compilé"),
+                .expect("compiled schema"),
         );
         let data = nos_data::codec_xml::decoder_xml(
             &schema,
             b"<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><service xmlns=\"urn:rappel:test\"><name>x</name><device>r1</device></service></data>",
             &nos_data::codec_xml::DecodingOptions::default(),
-        ).expect("données décodées");
+        ).expect("decoded data");
         let instance = data.roots()[0].path();
         let provider = Arc::new(SchemaServices::default());
         provider
@@ -9208,7 +9193,7 @@ mod tests {
                 "vide",
                 "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\"/>",
             )
-            .expect("template analysé"),
+            .expect("template parsed"),
         );
         let callback = CallbackFromSubstitute {
             substitute: Substitute {
@@ -9228,7 +9213,7 @@ mod tests {
         let context = TemplateContext::new(&data, instance, schema_provider);
         let error = callback
             .create(&context)
-            .expect_err("profil sans règle refusé");
+            .expect_err("profile without rule refused");
         assert!(
             matches!(error, nos_services::errors::ServiceError::CallbackFailed { reason, .. } if reason.contains("r1"))
         );
@@ -9240,9 +9225,9 @@ mod tests {
             .insert("r1".to_owned(), "nokia".to_owned());
         let error = callback
             .create(&context)
-            .expect_err("template sans effet signalé");
+            .expect_err("template with no effect reported");
         assert!(
-            matches!(error, nos_services::errors::ServiceError::CallbackFailed { reason, .. } if reason.contains("aucun équipement"))
+            matches!(error, nos_services::errors::ServiceError::CallbackFailed { reason, .. } if reason.contains("no matching profile device"))
         );
     }
 
@@ -9279,17 +9264,17 @@ mod tests {
         }
         Simulator::start(config_sim)
             .await
-            .expect("simulateur démarré")
+            .expect("simulator started")
     }
 
-    // exigence: RFC8040-4.2-MUST-1, BRIEF-SIG-4
-    // exigence-na: RFC6241-7-SHOULD-2 This test checks the RESTCONF/NETCONF success path, not the handling of rpc-error in RPC replies.
+    // requirement: RFC8040-4.2-MUST-1, BRIEF-SIG-4
+    // requirement-na: RFC6241-7-SHOULD-2 This test checks the RESTCONF/NETCONF success path, not the handling of rpc-error in RPC replies.
     #[tokio::test]
     async fn assembly_j4_linked_https_netconf_history_and_metrics_same_engine() {
         let var_user = "CARGO_PKG_NAME";
         let var_password = "CARGO_MANIFEST_DIR";
-        let user_device = std::env::var(var_user).expect("variable de test définie");
-        let secret_device = std::env::var(var_password).expect("secret de test défini");
+        let user_device = std::env::var(var_user).expect("test variable defined");
+        let secret_device = std::env::var(var_password).expect("test secret defined");
         let simulator = start_nokia_simulator_j2(&user_device, &secret_device).await;
         let simulator_port = simulator.address().port().to_string();
         let fingerprint_host = simulator.fingerprint_host_key();
@@ -9300,7 +9285,7 @@ mod tests {
             profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
+        let server = Arc::new(Server::open(&configuration).expect("test server opened"));
         let (code, _, error) = execute_without_secret(
             &[
                 "device",
@@ -9331,37 +9316,37 @@ mod tests {
         let mut users = nos_north::users::UserBase::empty();
         users
             .create("porte-test", "mot-de-passe-test-j4-423")
-            .expect("compte de porte créé");
+            .expect("gate account created");
         let authenticator = nos_north::users::LocalAuthenticator::try_new(
             Arc::new(std::sync::RwLock::new(users)),
             Vec::new(),
             std::time::Duration::from_secs(30),
             1,
         )
-        .expect("authentificateur créé");
+        .expect("authenticator created");
         let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
-            .expect("certificat généré");
+            .expect("certificate generated");
         let certificate_path = folder.join("serveur.pem");
         let key_path = folder.join("serveur.cle");
-        std::fs::write(&certificate_path, certificate.cert.pem()).expect("certificat écrit");
-        std::fs::write(&key_path, certificate.signing_key.serialize_pem()).expect("clé écrite");
+        std::fs::write(&certificate_path, certificate.cert.pem()).expect("certificate written");
+        std::fs::write(&key_path, certificate.signing_key.serialize_pem()).expect("key written");
         #[cfg(unix)]
         std::fs::set_permissions(
             &key_path,
             std::os::unix::fs::PermissionsExt::from_mode(0o600),
         )
-        .expect("permissions de clé restreintes");
+        .expect("key permissions restricted");
         let schema_server = Arc::new(
             ContextBuilder::new()
                 .add_module_text(
                     nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST,
                     nos_yang::context::FormatSource::Yang,
                 )
-                .expect("module de configuration ajouté")
+                .expect("configuration module added")
                 .add_module_text(MODULE_NCS_ACTIONS, nos_yang::context::FormatSource::Yang)
-                .expect("module d'action NCS ajouté")
+                .expect("NCS action module added")
                 .compile()
-                .expect("schéma de configuration serveur compilé"),
+                .expect("compiled server configuration schema"),
         );
         let core = Arc::new(ServerCore::with_sources(
             Arc::clone(&server),
@@ -9389,7 +9374,7 @@ mod tests {
         let port_free = std::net::TcpListener::bind("127.0.0.1:0")
             .expect("port RESTCONF disponible")
             .local_addr()
-            .expect("adresse du port disponible")
+            .expect("port address available")
             .port();
         let configuration_path = folder.join("serveur-j4.yaml");
         std::fs::write(
@@ -9400,16 +9385,16 @@ mod tests {
                 key_path.display()
             ),
         )
-        .expect("configuration RESTCONF écrite");
+        .expect("RESTCONF configuration written");
         let configuration_j4 =
-            crate::config::load_j4(&configuration_path).expect("configuration RESTCONF chargée");
+            crate::config::load_j4(&configuration_path).expect("RESTCONF configuration loaded");
         let restconf = configuration_j4
             .restconf
-            .expect("porte RESTCONF activée par sa configuration");
+            .expect("RESTCONF gate enabled by its configuration");
         let tls = nos_north::tls::ConfigTls::new_value(restconf.certificate, restconf.key);
         let https = nos_north::restconf::start_https(restconf.address, &tls, Arc::clone(&context))
             .await
-            .expect("porte HTTPS démarrée");
+            .expect("HTTPS gate started");
         assert_eq!(https.local_address(), restconf.address);
         let url = format!(
             "https://127.0.0.1:{}/restconf/data/ncs:devices/device=r1/config/nokia-conf:configure/system",
@@ -9418,7 +9403,7 @@ mod tests {
         let body = folder.join("modification.json");
         let put_output = folder.join("sortie-put.txt");
         std::fs::write(&body, r#"{"nokia-conf:system":{"name":"valeur-j4-423"}}"#)
-            .expect("corps écrit");
+            .expect("body written");
         let put_response = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tokio::process::Command::new("curl")
@@ -9440,7 +9425,7 @@ mod tests {
                 .arg(format!("@{}", body.display()))
                 .args([
                     "-o",
-                    put_output.to_str().expect("chemin UTF-8"),
+                    put_output.to_str().expect("UTF-8 path"),
                     "-w",
                     "%{http_code}",
                     &url,
@@ -9448,8 +9433,8 @@ mod tests {
                 .output(),
         )
         .await
-        .expect("requête RESTCONF bornée")
-        .expect("curl lancé");
+        .expect("bounded RESTCONF request")
+        .expect("curl started");
         let status_put = String::from_utf8_lossy(&put_response.stdout)
             .trim()
             .to_owned();
@@ -9476,29 +9461,29 @@ mod tests {
                 .output(),
         )
         .await
-        .expect("lecture RESTCONF bornée")
-        .expect("curl lancé");
+        .expect("bounded RESTCONF read")
+        .expect("curl started");
         let get_body = String::from_utf8_lossy(&get_response.stdout);
         assert!(
             get_response.status.success() && get_body.contains("valeur-j4-423"),
             "GET RESTCONF : {get_body}"
         );
 
-        let id = DeviceId::new("r1").expect("identifiant valide");
-        let history_log = server.log(Some(&id)).await.expect("historique lu");
+        let id = DeviceId::new("r1").expect("valid identifier");
+        let history_log = server.log(Some(&id)).await.expect("history read");
         assert!(
             history_log
                 .iter()
                 .any(|commit| commit.author == "porte-test"),
-            "l'auteur RESTCONF doit apparaître dans l'historique"
+            "the RESTCONF author must appear in the history"
         );
         let restconf_entry = history_log
             .iter()
             .find(|commit| commit.author == "porte-test")
-            .expect("entrée RESTCONF présente dans l'historique");
+            .expect("RESTCONF entry present in the history");
         assert!(
             restconf_entry.message.starts_with("restconf PUT "),
-            "le message d'historique commence par la porte et l'opération : {}",
+            "the history message starts with the gate and the operation : {}",
             restconf_entry.message
         );
         let transaction_marker = restconf_entry
@@ -9510,19 +9495,19 @@ mod tests {
         assert_eq!(
             restconf_entry.message.matches(transaction_marker).count(),
             1,
-            "une seule occurrence de l'identifiant final doit figurer dans le message : {}",
+            "a single occurrence of the final identifier must appear in the message : {}",
             restconf_entry.message
         );
         let mut confirmed_configuration = server
             .read_config(&id, None)
             .await
-            .expect("configuration courante lue")
-            .expect("configuration initialisée");
+            .expect("current configuration read")
+            .expect("configuration initialized");
         let name_path = nos_data::path::DataPath::parse("/nokia-conf:configure/system/name")
-            .expect("chemin de feuille valide");
+            .expect("valid leaf path");
         confirmed_configuration
             .define_text(&name_path, "valeur-confirmee-j4-423")
-            .expect("valeur confirmée valide");
+            .expect("valid confirmed value");
         let modification = nos_north::tls::NorthboundModification {
             device: Some(id.clone()),
             target: ModificationTarget::Wanted(confirmed_configuration),
@@ -9560,7 +9545,7 @@ mod tests {
             ),
         )
         .await
-        .expect("edit-config candidate borné");
+        .expect("bounded candidate edit-config");
         assert!(
             String::from_utf8_lossy(&candidate_edit_response.xml).contains("<ok"),
             "edit-config candidate : {}",
@@ -9569,15 +9554,15 @@ mod tests {
         let running_before_commit = server
             .read_config(&id, None)
             .await
-            .expect("running lu avant commit")
-            .expect("running initialisé");
+            .expect("running read before commit")
+            .expect("running initialized");
         assert_eq!(
             running_before_commit
                 .obtain(&name_path)
                 .and_then(|n| n.value())
                 .map(|v| v.canonical_form()),
             Some("valeur-j4-423".to_owned()),
-            "edit-config candidate ne modifie pas running"
+            "candidate edit-config does not modify running"
         );
         nos_north::tls::Core::set_lock(
             &*core,
@@ -9585,7 +9570,7 @@ mod tests {
             nos_north::tls::Datastore::Candidate,
         )
         .await
-        .expect("verrou candidate posé");
+        .expect("candidate lock taken");
         let identity_other_session = nos_north::tls::Identity::new_value(
             "autre-session",
             nos_north::tls::Method::Password,
@@ -9610,7 +9595,7 @@ mod tests {
             ),
         )
         .await
-        .expect("édition candidate concurrente bornée");
+        .expect("bounded concurrent candidate edit");
         assert!(
             String::from_utf8_lossy(&modification_denial.xml).contains("lock-denied"),
             "verrou NETCONF candidate : {}",
@@ -9618,12 +9603,12 @@ mod tests {
         );
         let plan_locked = nos_north::tls::Core::prepare_candidate_plan(&*core, &session.identity)
             .await
-            .expect("plan candidate préparé sous verrou");
+            .expect("candidate plan prepared under lock");
         let publication_denial = nos_north::tls::Core::apply_plan(
             &*core,
             &identity_other_session,
             &plan_locked,
-            &nos_north::tls::NorthCommitOptions::new_items("publication refusée"),
+            &nos_north::tls::NorthCommitOptions::new_items("publication refused"),
         )
         .await;
         assert!(matches!(
@@ -9639,7 +9624,7 @@ mod tests {
             nos_north::tls::Datastore::Candidate,
         )
         .await
-        .expect("verrou candidate libéré");
+        .expect("candidate lock released");
         let commit_candidate = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="3"><commit/></rpc>"#;
         let candidate_commit_response = tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -9650,7 +9635,7 @@ mod tests {
             ),
         )
         .await
-        .expect("commit candidate borné");
+        .expect("bounded candidate commit");
         let candidate_commit_body = String::from_utf8_lossy(&candidate_commit_response.xml);
         assert!(
             candidate_commit_body.contains("<ok"),
@@ -9659,25 +9644,22 @@ mod tests {
         let running_after_commit = server
             .read_config(&id, None)
             .await
-            .expect("running lu après commit")
-            .expect("running initialisé après commit");
+            .expect("running read after commit")
+            .expect("running initialized after commit");
         assert_eq!(
             running_after_commit
                 .obtain(&name_path)
                 .and_then(|n| n.value())
                 .map(|v| v.canonical_form()),
             Some("candidate-j4-423".to_owned()),
-            "commit candidate publie la modification"
+            "candidate commit publishes the change"
         );
-        let history_candidate = server
-            .log(Some(&id))
-            .await
-            .expect("historique candidate lu");
+        let history_candidate = server.log(Some(&id)).await.expect("candidate history read");
         assert!(
             history_candidate
                 .iter()
                 .any(|commit| commit.author == "porte-test"),
-            "commit candidate écrit une entrée dans l'historique"
+            "candidate commit writes an entry in the history"
         );
         let edit_abandon = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="4"><edit-config><target><candidate/></target><config><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>discard-j4-423</name></system></configure></config></edit-config></rpc>"#;
         let _ = tokio::time::timeout(
@@ -9689,7 +9671,7 @@ mod tests {
             ),
         )
         .await
-        .expect("édition candidate à abandonner bornée");
+        .expect("bounded candidate edit to discard");
         let abandon = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="5"><discard-changes/></rpc>"#;
         let response_abandon = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -9700,7 +9682,7 @@ mod tests {
             ),
         )
         .await
-        .expect("discard-changes borné");
+        .expect("bounded discard-changes");
         assert!(
             String::from_utf8_lossy(&response_abandon.xml).contains("<ok"),
             "discard-changes : {}",
@@ -9716,7 +9698,7 @@ mod tests {
             ),
         )
         .await
-        .expect("get-config candidate borné");
+        .expect("bounded candidate get-config");
         assert!(
             String::from_utf8_lossy(&candidate_response.xml).contains("candidate-j4-423"),
             "discard-changes remet candidate au niveau de running : {}",
@@ -9732,15 +9714,15 @@ mod tests {
             ),
         )
         .await
-        .expect("édition candidate périmée bornée");
+        .expect("bounded stale candidate edit");
         let mut running_external = server
             .read_config(&id, None)
             .await
-            .expect("running relu avant écriture externe")
-            .expect("running présent");
+            .expect("running re-read before external write")
+            .expect("running present");
         running_external
             .define_text(&name_path, "running-externe-j4-423")
-            .expect("valeur externe valide");
+            .expect("valid external value");
         let plan_external = nos_north::tls::Core::prepare_plan(
             &*core,
             &identity_listener,
@@ -9750,15 +9732,15 @@ mod tests {
             }],
         )
         .await
-        .expect("plan running concurrent préparé");
+        .expect("concurrent running plan prepared");
         nos_north::tls::Core::apply_plan(
             &*core,
             &identity_listener,
             &plan_external,
-            &nos_north::tls::NorthCommitOptions::new_items("écriture concurrente"),
+            &nos_north::tls::NorthCommitOptions::new_items("concurrent write"),
         )
         .await
-        .expect("running concurrent publié");
+        .expect("concurrent running published");
         let commit_expired = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="8"><commit/></rpc>"#;
         let expired_response = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -9769,21 +9751,21 @@ mod tests {
             ),
         )
         .await
-        .expect("commit candidate périmé borné");
+        .expect("bounded stale candidate commit");
         assert!(
             String::from_utf8_lossy(&expired_response.xml).contains("candidate-perime"),
-            "commit sur running périmé : {}",
+            "commit on stale running : {}",
             String::from_utf8_lossy(&expired_response.xml)
         );
         nos_north::tls::Core::cancel_candidate(&*core, &session.identity)
             .await
-            .expect("candidate périmé abandonné");
+            .expect("stale candidate discarded");
         let plan_confirmed =
             nos_north::tls::Core::prepare_plan(&*core, &identity_listener, vec![modification])
                 .await
-                .expect("plan de commit confirmé préparé");
+                .expect("confirmed commit plan prepared");
         let mut options_confirmed =
-            nos_north::tls::NorthCommitOptions::new_items("restconf commit confirmé");
+            nos_north::tls::NorthCommitOptions::new_items("restconf confirmed commit");
         options_confirmed.confirmed = Some(nos_north::tls::ConfirmedNorthbound {
             timeout: std::time::Duration::from_secs(30),
             persist: None,
@@ -9795,18 +9777,18 @@ mod tests {
             &options_confirmed,
         )
         .await
-        .expect("commit confirmé appliqué");
+        .expect("confirmed commit applied");
         assert!(confirmed_result.version.is_none());
         let confirmed_state = nos_north::tls::Core::confirmation_state(&*core)
             .await
-            .expect("état du commit confirmé lu")
+            .expect("confirmed commit state read")
             .expect("confirmation active");
         let waiting_expired = nos_txn::confirmed::MarkWait {
             id: confirmed_result.transaction,
             until: Timestamp(1),
-            token: confirmed_state.persist.expect("persist-id présent"),
+            token: confirmed_state.persist.expect("persist-id present"),
             devices: vec![id.clone()],
-            message: "commit confirmé de porte".to_owned(),
+            message: "gate confirmed commit".to_owned(),
         };
         server
             .store
@@ -9816,7 +9798,7 @@ mod tests {
                 timestamp: now(),
                 changes: Vec::new(),
             })
-            .expect("échéance expirée persistée");
+            .expect("expired deadline persisted");
         let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><get-config><source><running/></source></get-config></rpc>"#;
         let netconf_response = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -9827,7 +9809,7 @@ mod tests {
             ),
         )
         .await
-        .expect("get-config borné");
+        .expect("bounded get-config");
         let netconf_body = String::from_utf8_lossy(&netconf_response.xml);
         assert!(
             netconf_body.contains("running-externe-j4-423"),
@@ -9835,11 +9817,11 @@ mod tests {
         );
         let metrics = folder.join("metriques.prom");
         crate::observability::write_service_metrics(&metrics, &BTreeMap::new())
-            .expect("métriques exposées");
+            .expect("metrics exposed");
         let exposition = std::fs::read_to_string(metrics).expect("exposition relue");
         assert!(
             exposition.contains("nos_requests_total{gate=\"restconf\",outcome=\"success\"}"),
-            "compteur RESTCONF absent: {exposition}"
+            "RESTCONF counter missing: {exposition}"
         );
         https.stop().await;
         drop(operations);
@@ -9847,11 +9829,11 @@ mod tests {
         drop(core_contract);
         drop(core);
         drop(server);
-        let server_resumed = Arc::new(Server::open(&configuration).expect("serveur redémarré"));
+        let server_resumed = Arc::new(Server::open(&configuration).expect("server restarted"));
         let report_resumption = server_resumed
             .resume_at_startup()
             .await
-            .expect("confirmation expirée reprise avant les portes");
+            .expect("expired confirmation resumed before the gates");
         assert!(
             report_resumption.transactions.iter().any(|transaction| {
                 transaction.id == confirmed_result.transaction
@@ -9865,13 +9847,13 @@ mod tests {
                             )
                     })
             }),
-            "la confirmation expirée doit être résolue avant de démarrer HTTPS"
+            "the expired confirmation must be resolved before starting HTTPS"
         );
         let resumed_configuration = server_resumed
             .read_config(&id, None)
             .await
-            .expect("copie relue après reprise")
-            .expect("copie restaurée");
+            .expect("copy re-read after resumption")
+            .expect("copy restored");
         assert_eq!(
             resumed_configuration
                 .obtain(&name_path)
@@ -9885,14 +9867,14 @@ mod tests {
         let mut users_resumed = nos_north::users::UserBase::empty();
         users_resumed
             .create("porte-test", "mot-de-passe-test-j4-423")
-            .expect("compte de porte repris créé");
+            .expect("resumed gate account created");
         let authenticator_resumed = nos_north::users::LocalAuthenticator::try_new(
             Arc::new(std::sync::RwLock::new(users_resumed)),
             Vec::new(),
             std::time::Duration::from_secs(30),
             1,
         )
-        .expect("authentificateur recréé");
+        .expect("authenticator recreated");
         let resumed_context = Arc::new(nos_north::tls::ListenersContext::new(
             Arc::clone(&core_resumed),
             Arc::new(authenticator_resumed),
@@ -9900,7 +9882,7 @@ mod tests {
         ));
         let action_path =
             nos_data::path::DataPath::parse("/ncs:devices/device[name='r1']/sync-from")
-                .expect("chemin d'action valide");
+                .expect("valid action path");
         let action_request = nos_north::restconf::data::RestconfRequest {
             method: nos_north::restconf::request::HttpMethod::Post,
             uri: "/restconf/data/ncs:devices/device=r1/sync-from".to_owned(),
@@ -9927,13 +9909,13 @@ mod tests {
                 && action_body.contains("r1")
                 && action_body.contains("result")
                 && action_body.contains("true"),
-            "résultat sync-from selon le modèle tailf-ncs : {action_body}"
+            "sync-from result according to the tailf-ncs model : {action_body}"
         );
         let configuration_sync = server_resumed
             .read_config(&id, None)
             .await
-            .expect("configuration relue après sync-from")
-            .expect("configuration synchronizede présente");
+            .expect("configuration re-read after sync-from")
+            .expect("synchronized configuration present");
         assert_eq!(
             configuration_sync
                 .obtain(&name_path)
@@ -9941,7 +9923,7 @@ mod tests {
                 .map(nos_data::value::DataValue::canonical_form)
                 .as_deref(),
             Some("running-externe-j4-423"),
-            "sync-from aligne la copie locale sur le simulateur"
+            "sync-from aligns the local copy with the simulator"
         );
         drop(simulator);
         let _ = std::fs::remove_dir_all(folder);
@@ -9968,8 +9950,8 @@ mod tests {
     async fn check_sync_service_rereads_real_configuration_by_netconf() {
         let var_u = "CARGO_PKG_NAME";
         let var_p = "CARGO_MANIFEST_DIR";
-        let user = std::env::var(var_u).expect("variable utilisateur définie");
-        let secret = std::env::var(var_p).expect("variable du secret définie");
+        let user = std::env::var(var_u).expect("user variable defined");
+        let secret = std::env::var(var_p).expect("secret variable defined");
         let sim = start_nokia_simulator(&user, &secret).await;
         let port = sim.address().port().to_string();
         let fingerprint_host = sim.fingerprint_host_key();
@@ -9980,7 +9962,7 @@ mod tests {
             profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let server = Server::open(&config).expect("serveur ouvert");
+        let server = Server::open(&config).expect("server opened");
         let (code, _, errors) = execute_without_secret(
             &[
                 "device",
@@ -10020,7 +10002,7 @@ mod tests {
                     c.add_module_text(yang_service, nos_yang::context::FormatSource::Yang)
                 })
                 .and_then(ContextBuilder::compile)
-                .expect("schéma de service compilé"),
+                .expect("compiled service schema"),
         );
         server
             .schemas_services
@@ -10033,7 +10015,7 @@ mod tests {
             path: nos_data::path::DataPath::parse(
                 "/nokia-conf:configure/nokia-conf:system/nokia-conf:name",
             )
-            .expect("chemin de configuration valide"),
+            .expect("valid configuration path"),
             operation: nos_services::template::OperationTemplate::Replacement,
             value: Some(nos_data::value::DataValue::Chain("sr-service".to_owned())),
             insertion: None,
@@ -10044,7 +10026,7 @@ mod tests {
                 "vpn-service",
                 Implementation::Callback(Arc::new(DeviceFixtureCallback { effect })),
             )
-            .expect("rappel enregistré");
+            .expect("callback registered");
         let request = nos_north::commands::ServiceRequest::Create {
             point: "vpn-service".to_owned(),
             data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>".to_owned(),
@@ -10052,45 +10034,45 @@ mod tests {
         let project = server
             .compute_service(&request, nos_services::preview::PreviewFormat::Diff, false)
             .await
-            .expect("service planifié");
+            .expect("service scheduled");
         assert!(!project.empty);
         let (first_one, second) = tokio::join!(
             server.apply_service(
                 &request,
                 project.fingerprint,
-                "création concurrente",
+                "concurrent creation",
                 "alice"
             ),
             server.apply_service(
                 &request,
                 project.fingerprint,
-                "création concurrente",
+                "concurrent creation",
                 "alice"
             ),
         );
         assert!(
             first_one.is_ok() || second.is_ok(),
-            "une application concurrente doit aboutir ou signaler un conflit"
+            "a concurrent apply must succeed or report a conflict"
         );
         if let (Ok(a), Ok(b)) = (&first_one, &second) {
             assert_ne!(
                 a.devices.is_empty(),
                 b.devices.is_empty(),
-                "la seconde application doit recalculer sous verrou et devenir sans effet"
+                "the second apply must recompute under lock and become a no-op"
             );
         }
         assert!(matches!(
             server
                 .verify_service_sync("vpn-service", "x")
                 .await
-                .expect("check-sync relit l'équipement"),
+                .expect("check-sync re-reads the device"),
             nos_services::redeployment::ServiceSyncState::Synced
         ));
         sim.stop().await;
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    // exigence: BRIEF-TEST-1
+    // requirement: BRIEF-TEST-1
     #[tokio::test]
     async fn assembly_new_store_and_empty_list() {
         let folder = std::env::temp_dir().join(format!("nos-server-neuf-{}", std::process::id()));
@@ -10104,7 +10086,7 @@ mod tests {
             ..Configuration::default()
         };
         let server = Server::open(&config).expect("magasin neuf ouvert");
-        let list = server.list_devices().await.expect("inventaire listé");
+        let list = server.list_devices().await.expect("inventory listed");
         assert!(list.is_empty());
 
         let mut output = Vec::new();
@@ -10140,14 +10122,14 @@ mod tests {
         assert!(
             server
                 .memory_service()
-                .expect("mémoire vide")
+                .expect("empty memory")
                 .instances()
                 .is_empty()
         );
         let list = server
             .list_services()
             .await
-            .expect("liste lue depuis le magasin");
+            .expect("list read from the store");
         assert!(list.points.is_empty());
         assert!(list.packages.is_empty());
         let request = nos_north::commands::ServiceRequest::Create {
@@ -10190,7 +10172,7 @@ mod tests {
             ContextBuilder::new()
                 .add_module_text(yang, nos_yang::context::FormatSource::Yang)
                 .and_then(ContextBuilder::compile)
-                .expect("schéma compilé"),
+                .expect("compiled schema"),
         );
         let folder = folder_test("decode-service");
         let server = Server::open(&Configuration {
@@ -10201,13 +10183,13 @@ mod tests {
             substitute: None,
             ..Configuration::default()
         })
-        .expect("serveur ouvert");
+        .expect("server opened");
         let tree = server
             .load_service_data(
                 "<service xmlns=\"urn:service:fixture\"><name>x</name><value>y</value></service>",
                 &schema,
             )
-            .expect("instance décodée");
+            .expect("instance decoded");
         assert_eq!(tree.roots().len(), 1);
         assert!(server.load_service_data("<service", &schema).is_err());
         let _ = std::fs::remove_dir_all(folder);
@@ -10227,7 +10209,7 @@ mod tests {
                     c.add_module_text(yang_service, nos_yang::context::FormatSource::Yang)
                 })
                 .and_then(ContextBuilder::compile)
-                .expect("schéma de service compilé"),
+                .expect("compiled service schema"),
         );
         let folder = folder_test("service-persistant");
         let config = Configuration {
@@ -10238,18 +10220,18 @@ mod tests {
             substitute: None,
             ..Configuration::default()
         };
-        let server = Server::open(&config).expect("serveur ouvert");
+        let server = Server::open(&config).expect("server opened");
         server
             .schemas_services
             .by_device
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert("service-fixture".to_owned(), Arc::clone(&schema));
-        let template = Template::parse("empty", "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"/>").expect("template analysé");
+        let template = Template::parse("empty", "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\" servicepoint=\"vpn-service\"/>").expect("template parsed");
         server
             .services_registry
             .record_template(template)
-            .expect("template enregistré");
+            .expect("template registered");
         let request = nos_north::commands::ServiceRequest::Create {
             point: "vpn-service".to_owned(),
             data_xml: "<service xmlns=\"urn:service:fixture\"><name>x</name></service>".to_owned(),
@@ -10257,28 +10239,23 @@ mod tests {
         let project = server
             .compute_service(&request, nos_services::preview::PreviewFormat::Xml, false)
             .await
-            .expect("dry-run calculé");
+            .expect("dry-run computed");
         assert!(project.empty);
         assert!(project.memory_modified);
         let report = server
-            .apply_service(
-                &request,
-                project.fingerprint,
-                "creation de service",
-                "alice",
-            )
+            .apply_service(&request, project.fingerprint, "service creation", "alice")
             .await
-            .expect("application annexe seule");
+            .expect("annex-only apply");
         assert!(report.version.is_some());
         assert_eq!(
             server
                 .store
                 .annex_keys("service_memoire/")
-                .expect("annexe créée")
+                .expect("annex created")
                 .len(),
             1
         );
-        let list = server.list_services().await.expect("instances listées");
+        let list = server.list_services().await.expect("instances listed");
         assert_eq!(list.points[0].instances, vec!["x"]);
         assert!(
             server
@@ -10296,7 +10273,7 @@ mod tests {
             server
                 .verify_service_sync("vpn-service", "x")
                 .await
-                .expect("synchro vérifiée"),
+                .expect("sync verified"),
             nos_services::redeployment::ServiceSyncState::Synced
         ));
         let modification = nos_north::commands::ServiceRequest::Modify {
@@ -10311,7 +10288,7 @@ mod tests {
                 false,
             )
             .await
-            .expect("modification calculée");
+            .expect("change computed");
         assert!(project_modification.empty);
         let redeployment = nos_north::commands::ServiceRequest::Redeploy {
             point: "vpn-service".to_owned(),
@@ -10325,7 +10302,7 @@ mod tests {
                     false
                 )
                 .await
-                .expect("re-deploy calculé")
+                .expect("re-deploy computed")
                 .empty
         );
         let deletion = nos_north::commands::ServiceRequest::Delete {
@@ -10333,21 +10310,21 @@ mod tests {
             key: "x".to_owned(),
         };
         let report_deleted = server
-            .apply_service(&deletion, None, "suppression de service", "alice")
+            .apply_service(&deletion, None, "service removal", "alice")
             .await
-            .expect("suppression appliquée");
+            .expect("removal applied");
         assert!(report_deleted.version.is_some());
         let keys = server
             .store
             .annex_keys("service_memoire/")
-            .expect("annexe mémoire écrite");
+            .expect("memory annex written");
         assert!(keys.is_empty());
         drop(server);
-        let service = Server::open(&config).expect("redémarrage réussi");
+        let service = Server::open(&config).expect("restart succeeded");
         assert_eq!(
             service
                 .memory_service()
-                .expect("mémoire rechargée")
+                .expect("memory reloaded")
                 .instances()
                 .len(),
             0
@@ -10355,7 +10332,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    // exigence: BRIEF-SEC-2, BRIEF-SEC-5
+    // requirement: BRIEF-SEC-2, BRIEF-SEC-5
     #[tokio::test]
     async fn transaction_state_new_does_not_claim_master_key() {
         let folder =
@@ -10385,7 +10362,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(cache);
     }
 
-    // exigence: BRIEF-TEST-1
+    // requirement: BRIEF-TEST-1
     #[test]
     fn clock_does_not_return_zero_in_normal_run() {
         assert!(now().0 > 0);
@@ -10402,22 +10379,22 @@ mod tests {
         let err_text = String::from_utf8_lossy(&err).into_owned();
         assert!(
             !out_text.contains(secret),
-            "fuite du secret sur la sortie standard pour {args:?}"
+            "secret leak on standard output for {args:?}"
         );
         assert!(
             !err_text.contains(secret),
-            "fuite du secret sur la sortie d'erreur pour {args:?}"
+            "secret leak on error output for {args:?}"
         );
         (code, out_text, err_text)
     }
 
-    // exigence: BRIEF-TEST-1, BRIEF-SEC-1
+    // requirement: BRIEF-TEST-1, BRIEF-SEC-1
     #[tokio::test]
     async fn traversal_end_to_end_with_netconf_simulator() {
         let var_u = "CARGO_PKG_NAME";
         let var_p = "CARGO_MANIFEST_DIR";
-        let user = std::env::var(var_u).expect("CARGO_PKG_NAME défini par cargo");
-        let secret = std::env::var(var_p).expect("CARGO_MANIFEST_DIR défini par cargo");
+        let user = std::env::var(var_u).expect("CARGO_PKG_NAME defined by cargo");
+        let secret = std::env::var(var_p).expect("CARGO_MANIFEST_DIR defined by cargo");
 
         let sim = start_nokia_simulator(&user, &secret).await;
         let port = sim.address().port().to_string();
@@ -10432,7 +10409,7 @@ mod tests {
             ..Configuration::default()
         };
 
-        let server = Server::open(&config).expect("ouverture serveur");
+        let server = Server::open(&config).expect("server opening");
         let id_r1 = DeviceId::new("r1").expect("id r1 valide");
 
         // 1. Adding device r1
@@ -10477,7 +10454,7 @@ mod tests {
         let ctx2 = server.models(&id_r1).await.expect("contexte 2");
         assert!(
             Arc::ptr_eq(&ctx1, &ctx2),
-            "le ContexteYang compilé doit être réutilisé tant que l'empreinte ne change pas"
+            "the compiled ContexteYang must be reused as long as the fingerprint does not change"
         );
 
         // 4. sync-from
@@ -10494,7 +10471,7 @@ mod tests {
 
         // 6. plan (offline, including on a new Serveur instance)
         drop(server);
-        let serveur2 = Server::open(&config).expect("réouverture serveur");
+        let serveur2 = Server::open(&config).expect("reopening server");
         let (code, texte_plan, err) = execute_without_secret(
             &[
                 "device",
@@ -10549,7 +10526,7 @@ mod tests {
         let last = serveur2
             .store
             .last_commit()
-            .expect("lecture dernier commit")
+            .expect("reading last commit")
             .expect("au moins un commit");
         let number_str = last.0.to_string();
         let (code, texte_detail, err) = execute_without_secret(
@@ -10566,7 +10543,7 @@ mod tests {
         let xml_derived = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>sr-derive</name></system></configure></data>"#;
         sim.replace_config(
             Datastore::Running,
-            NodeXml::parse(xml_derived).expect("xml dérive valide"),
+            NodeXml::parse(xml_derived).expect("valid drift xml"),
         );
         let (code, out, _err) =
             execute_without_secret(&["device", "r1", "check-sync"], &serveur2, &secret).await;
@@ -10582,13 +10559,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(root_temp);
     }
 
-    // exigence: BRIEF-TEST-1
+    // requirement: BRIEF-TEST-1
     #[tokio::test]
     async fn two_devices_same_models_and_commit_detail() {
         let var_u = "CARGO_PKG_NAME";
         let var_p = "CARGO_MANIFEST_DIR";
-        let user = std::env::var(var_u).expect("CARGO_PKG_NAME défini par cargo");
-        let secret = std::env::var(var_p).expect("CARGO_MANIFEST_DIR défini par cargo");
+        let user = std::env::var(var_u).expect("CARGO_PKG_NAME defined by cargo");
+        let secret = std::env::var(var_p).expect("CARGO_MANIFEST_DIR defined by cargo");
 
         let sim = start_nokia_simulator(&user, &secret).await;
         let port = sim.address().port().to_string();
@@ -10603,7 +10580,7 @@ mod tests {
             ..Configuration::default()
         };
 
-        let server = Server::open(&config).expect("ouverture serveur");
+        let server = Server::open(&config).expect("server opening");
         let id_r1 = DeviceId::new("r1").expect("id r1 valide");
         let id_r2 = DeviceId::new("r2").expect("id r2 valide");
 
@@ -10642,42 +10619,42 @@ mod tests {
         // The first `models(&id_r1)` populates `by_fingerprint`, the second `models(&id_r2)`
         // takes the `by_fingerprint.get(&fp)` branch (without double locking).
         drop(server);
-        let server_cold = Server::open(&config).expect("réouverture à froid");
+        let server_cold = Server::open(&config).expect("cold reopening");
         let ctx_r1 = server_cold.models(&id_r1).await.expect("modeles r1");
         let ctx_r2 = server_cold.models(&id_r2).await.expect("modeles r2");
         assert!(
             Arc::ptr_eq(&ctx_r1, &ctx_r2),
-            "r1 et r2 partagent la même instance Arc<ContexteYang>"
+            "r1 and r2 share the same Arc<ContexteYang> instance"
         );
 
         // Same check, going through reconstruction from the capabilities (without .xml files).
         drop(server_cold);
         let _ = std::fs::remove_dir_all(config.data.join("schemas"));
-        let server_without_xml = Server::open(&config).expect("réouverture sans xml");
+        let server_without_xml = Server::open(&config).expect("reopening without xml");
         let ctx_caps_r1 = server_without_xml
             .models(&id_r1)
             .await
-            .expect("modeles r1 depuis capacités");
+            .expect("models r1 from capabilities");
         let ctx_caps_r2 = server_without_xml
             .models(&id_r2)
             .await
-            .expect("modeles r2 depuis capacités");
+            .expect("models r2 from capabilities");
         assert!(Arc::ptr_eq(&ctx_caps_r1, &ctx_caps_r2));
 
         // And check via `detail_commit` cold (without .xml files).
         drop(server_without_xml);
         let _ = std::fs::remove_dir_all(config.data.join("schemas"));
-        let server_detail = Server::open(&config).expect("réouverture pour detail_commit");
+        let server_detail = Server::open(&config).expect("reopening for detail_commit");
         let d1 = server_detail
             .detail_commit(commit_r1)
             .await
             .expect("detail_commit r1")
-            .expect("commit r1 présent");
+            .expect("commit r1 present");
         let d2 = server_detail
             .detail_commit(commit_r2)
             .await
             .expect("detail_commit r2")
-            .expect("commit r2 présent");
+            .expect("commit r2 present");
         assert_eq!(d1.summary.number_value, commit_r1);
         assert_eq!(d2.summary.number_value, commit_r2);
 
@@ -10685,13 +10662,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(root_temp);
     }
 
-    // exigence: BRIEF-TEST-1
+    // requirement: BRIEF-TEST-1
     #[tokio::test]
     async fn invalidation_context_if_capabilities_change_and_device_removal() {
         let var_u = "CARGO_PKG_NAME";
         let var_p = "CARGO_MANIFEST_DIR";
-        let user = std::env::var(var_u).expect("CARGO_PKG_NAME défini par cargo");
-        let secret = std::env::var(var_p).expect("CARGO_MANIFEST_DIR défini par cargo");
+        let user = std::env::var(var_u).expect("CARGO_PKG_NAME defined by cargo");
+        let secret = std::env::var(var_p).expect("CARGO_MANIFEST_DIR defined by cargo");
 
         let sim = start_nokia_simulator(&user, &secret).await;
         let port = sim.address().port().to_string();
@@ -10707,7 +10684,7 @@ mod tests {
             ..Configuration::default()
         };
 
-        let server = Server::open(&config).expect("ouverture serveur");
+        let server = Server::open(&config).expect("server opening");
         let id_r1 = DeviceId::new("r1").expect("id r1 valide");
         let eq = Device {
             id: id_r1.clone(),
@@ -10737,11 +10714,11 @@ mod tests {
             config.cache_schemas.join("nokia-conf@2025-11-01.yang"),
             module_v2,
         )
-        .expect("écriture module nokia-conf@2025-11-01 dans le cache");
+        .expect("writing module nokia-conf@2025-11-01 to the cache");
 
         let new_caps: Vec<String> = Inventory::on(&server.store)
             .obtain(&id_r1)
-            .expect("lecture r1")
+            .expect("reading r1")
             .expect("r1 existe")
             .capabilities
             .into_iter()
@@ -10749,16 +10726,16 @@ mod tests {
             .collect();
         Inventory::on(&server.store)
             .memorize_capabilities(&id_r1, &new_caps, "alice", now())
-            .expect("mémorisation nouvelles capacités");
+            .expect("storing new capabilities");
 
         let ctx_fresh = server
             .models(&id_r1)
             .await
-            .expect("modeles après changement de capacités");
+            .expect("models after capability change");
         assert_ne!(
             ctx_initial.fingerprint(),
             ctx_fresh.fingerprint(),
-            "le contexte doit être reconstruit quand les capacités enregistrées diffèrent du fichier"
+            "the context must be rebuilt when the recorded capabilities differ from the file"
         );
 
         // A failed removal (unknown device) returns an error, while the
@@ -10770,21 +10747,21 @@ mod tests {
         server
             .remove_device(&id_r1, "alice")
             .await
-            .expect("retrait r1 réussi");
+            .expect("removal of r1 succeeded");
         assert!(!server.schema_device_path(&id_r1).exists());
 
         sim.stop().await;
         let _ = std::fs::remove_dir_all(root_temp);
     }
 
-    // exigence: BRIEF-TEST-1
+    // requirement: BRIEF-TEST-1
     // unrecognized spec reference (not an active citation): NSO-TXN-ATOMIQUE-02
     #[tokio::test]
     async fn sync_closes_unfinished_transaction_including_unchanged() {
         let var_u = "CARGO_PKG_NAME";
         let var_p = "CARGO_MANIFEST_DIR";
-        let user = std::env::var(var_u).expect("CARGO_PKG_NAME défini par cargo");
-        let password = std::env::var(var_p).expect("CARGO_MANIFEST_DIR défini par cargo");
+        let user = std::env::var(var_u).expect("CARGO_PKG_NAME defined by cargo");
+        let password = std::env::var(var_p).expect("CARGO_MANIFEST_DIR defined by cargo");
 
         let sim = start_nokia_simulator(&user, &password).await;
         let port = sim.address().port().to_string();
@@ -10800,7 +10777,7 @@ mod tests {
             ..Configuration::default()
         };
 
-        let server = Server::open(&config).expect("ouverture serveur");
+        let server = Server::open(&config).expect("server opening");
         let id_r1 = DeviceId::new("r1").expect("id r1 valide");
         let eq = Device {
             id: id_r1.clone(),
@@ -10820,7 +10797,7 @@ mod tests {
         let r1 = server
             .sync_from(&id_r1, "alice")
             .await
-            .expect("premier sync-from");
+            .expect("first sync-from");
         assert!(!r1.unchanged);
 
         // An unfinished transaction is inserted into the store.
@@ -10833,12 +10810,12 @@ mod tests {
                 timestamp: now(),
                 changes: Vec::new(),
             })
-            .expect("marqueur début");
+            .expect("start marker");
         assert_eq!(
             server
                 .transactions_to_resolve(&id_r1)
                 .await
-                .expect("lecture transactions")
+                .expect("reading transactions")
                 .len(),
             1
         );
@@ -10848,22 +10825,22 @@ mod tests {
         let r2 = server
             .sync_from(&id_r1, "alice")
             .await
-            .expect("second sync-from inchangé");
+            .expect("second sync-from unchanged");
         assert!(r2.unchanged);
         assert!(
             server
                 .transactions_to_resolve(&id_r1)
                 .await
-                .expect("transactions après sync inchangé")
+                .expect("transactions after unchanged sync")
                 .is_empty(),
-            "la transaction inachevée doit être close après synchroniser_depuis, même inchangé"
+            "the unfinished transaction must be closed after synchroniser_depuis, even when unchanged"
         );
 
         // Same check when the configuration has changed on the simulator.
         let xml_mod = r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><name>sr-externe</name></system></configure></data>"#;
         sim.replace_config(
             Datastore::Running,
-            NodeXml::parse(xml_mod).expect("xml modifié"),
+            NodeXml::parse(xml_mod).expect("modified xml"),
         );
         server
             .store
@@ -10873,12 +10850,12 @@ mod tests {
                 timestamp: now(),
                 changes: Vec::new(),
             })
-            .expect("second marqueur début");
+            .expect("second start marker");
         assert_eq!(
             server
                 .transactions_to_resolve(&id_r1)
                 .await
-                .expect("lecture transactions")
+                .expect("reading transactions")
                 .len(),
             1
         );
@@ -10886,15 +10863,15 @@ mod tests {
         let r3 = server
             .sync_from(&id_r1, "alice")
             .await
-            .expect("troisième sync-from avec changement");
+            .expect("third sync-from with change");
         assert!(!r3.unchanged);
         assert!(
             server
                 .transactions_to_resolve(&id_r1)
                 .await
-                .expect("transactions après sync modifié")
+                .expect("transactions after modified sync")
                 .is_empty(),
-            "la transaction inachevée doit être close après synchroniser_depuis"
+            "the unfinished transaction must be closed after synchroniser_depuis"
         );
 
         sim.stop().await;
@@ -10905,13 +10882,13 @@ mod tests {
     fn memory_annex_announced_but_absent_is_error() {
         let root = folder_test("annexe-absente");
         let store =
-            Store::open(&root.join("store.redb"), StoreOptions::default()).expect("magasin créé");
+            Store::open(&root.join("store.redb"), StoreOptions::default()).expect("store created");
         let error = read_mandatory_annex(&store, "service_memoire/module:service[name='x']")
-            .expect_err("annexe absente refusée");
+            .expect_err("missing annex refused");
         assert!(
             error
                 .to_string()
-                .contains("annexe de mémoire listée mais absente")
+                .contains("memory annex listed but missing")
         );
         let _ = std::fs::remove_dir_all(root);
     }
@@ -10931,7 +10908,7 @@ mod tests {
                     builder.add_module_text(yang_b, nos_yang::context::FormatSource::Yang)
                 })
                 .and_then(ContextBuilder::compile)
-                .expect("schéma des deux points compilé"),
+                .expect("compiled schema of both points"),
         );
         let folder = folder_test("points-meme-cle");
         let configuration = Configuration {
@@ -10940,7 +10917,7 @@ mod tests {
             profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let server = Server::open(&configuration).expect("serveur ouvert");
+        let server = Server::open(&configuration).expect("server opened");
         server
             .schemas_services
             .by_device
@@ -10948,7 +10925,7 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner)
             .insert("schema-test".to_owned(), schema);
         let path = nos_data::path::DataPath::parse("/service-b:vpn[name='vpn1']")
-            .expect("chemin du point B analysé");
+            .expect("point B path parsed");
         let instance = IdInstance::from_path(&path);
         assert_eq!(server.point_instance(&instance).as_deref(), Some("pointB"));
         let _ = std::fs::remove_dir_all(folder);
@@ -10957,13 +10934,13 @@ mod tests {
     #[test]
     fn key_service_compare_all_keys_in_their_order() {
         let path = nos_data::path::DataPath::parse("/service-a:vpn[first='alpha'][second='beta']")
-            .expect("chemin à clés multiples analysé");
+            .expect("multi-key path parsed");
         assert!(instance_key_matches(&path, "alpha,beta"));
         assert!(!instance_key_matches(&path, "beta,alpha"));
         assert!(!instance_key_matches(&path, "alpha"));
         let comma_path =
             nos_data::path::DataPath::parse("/service-a:vpn[first='alpha,beta'][second='gamma']")
-                .expect("chemin à valeur contenant une virgule analysé");
+                .expect("path with value containing a comma parsed");
         assert!(!instance_key_matches(&comma_path, "alpha,beta,gamma"));
     }
 
@@ -10980,17 +10957,14 @@ mod tests {
             },
             ..Configuration::default()
         };
-        let server = Server::open(&configuration).expect("serveur ouvert");
+        let server = Server::open(&configuration).expect("server opened");
         let keys = vec!["service:pointA/service-a:vpn[name='vpn1']".to_owned()];
         let guard = server
             .lock_instances(&keys)
             .await
-            .expect("premier verrou obtenu");
+            .expect("first lock obtained");
         let second = server.lock_instances(&keys).await;
-        assert!(
-            second.is_err(),
-            "la seconde modification concurrente doit échouer"
-        );
+        assert!(second.is_err(), "the second concurrent change must fail");
         drop(guard);
         let _ = std::fs::remove_dir_all(folder);
     }
@@ -10999,19 +10973,19 @@ mod tests {
     fn reading_template_is_bounded_and_refuses_symbolic_links() {
         let root = folder_test("fichier-borne");
         let normal = root.join("normal.xml");
-        std::fs::write(&normal, "<template/>").expect("template écrit");
+        std::fs::write(&normal, "<template/>").expect("template written");
         assert_eq!(
             read_service_file(&normal, true).as_deref(),
             Ok("<template/>")
         );
         let too_big = root.join("trop-grand.xml");
         std::fs::write(&too_big, vec![b'x'; SERVICE_FILE_LIMIT as usize + 1])
-            .expect("fichier de test écrit");
+            .expect("test file written");
         assert!(read_service_file(&too_big, true).is_err());
         #[cfg(unix)]
         {
             let link = root.join("lien.yaml");
-            std::os::unix::fs::symlink(&normal, &link).expect("lien de test créé");
+            std::os::unix::fs::symlink(&normal, &link).expect("test link created");
             assert!(read_service_file(&link, true).is_err());
         }
         let _ = std::fs::remove_dir_all(root);
@@ -11027,21 +11001,21 @@ mod tests {
             ..Configuration::default()
         };
         {
-            let server = Server::open(&configuration).expect("ouverture sans lire la mémoire");
+            let server = Server::open(&configuration).expect("opening without reading the memory");
             server
                 .store
                 .validate_commit(NewCommit {
                     author: "test".to_owned(),
-                    message: "annexe de test corrompue".to_owned(),
+                    message: "corrupt test annex".to_owned(),
                     timestamp: now(),
                     changes: vec![nos_store::engine::DeviceChange::Annex {
                         key: format!("{MEMORY_ANNEX_PREFIX}/fixture:service[name='x']"),
                         bytes: Some(vec![0, 1, 2]),
                     }],
                 })
-                .expect("annexe corrompue enregistrée");
+                .expect("corrupt annex recorded");
         }
-        let server = Server::open(&configuration).expect("J1/J2 ne lit pas la mémoire service");
+        let server = Server::open(&configuration).expect("J1/J2 does not read the service memory");
         assert!(
             server
                 .memory_services
@@ -11052,7 +11026,7 @@ mod tests {
         let error = server
             .do_load()
             .await
-            .expect_err("chargement service refuse la corruption");
+            .expect_err("service loading refuses the corruption");
         assert!(matches!(
             error,
             nos_services::errors::ServiceError::CorruptedMemory { .. }
@@ -11066,7 +11040,7 @@ mod tests {
         let schema = Arc::new(
             ContextBuilder::new()
                 .compile()
-                .expect("schéma vide compilé"),
+                .expect("empty compiled schema"),
         );
         {
             let mut by_device = schemas
@@ -11093,7 +11067,7 @@ mod tests {
                 Arc::new(
                     ContextBuilder::new()
                         .compile()
-                        .expect("schéma paquet compilé"),
+                        .expect("compiled package schema"),
                 ),
             );
         assert_eq!(schemas.devices(), vec!["r-a", "r-b"]);
@@ -11139,8 +11113,8 @@ mod tests {
         async fn mount_post_j4(name: &str, count: usize) -> PostJ4 {
             let var_u = "CARGO_PKG_NAME";
             let var_p = "CARGO_MANIFEST_DIR";
-            let user = std::env::var(var_u).expect("variable de test définie");
-            let secret = std::env::var(var_p).expect("secret de test défini");
+            let user = std::env::var(var_u).expect("test variable defined");
+            let secret = std::env::var(var_p).expect("test secret defined");
             let folder = folder_test(name);
             let configuration = Configuration {
                 data: folder.join("donnees"),
@@ -11148,7 +11122,7 @@ mod tests {
                 profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
                 ..Configuration::default()
             };
-            let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
+            let server = Arc::new(Server::open(&configuration).expect("test server opened"));
             let mut simulators = Vec::new();
             let mut ids = Vec::new();
             for rank in 1..=count {
@@ -11177,7 +11151,7 @@ mod tests {
                 ));
                 let simulator = Simulator::start(config_sim)
                     .await
-                    .expect("simulateur démarré");
+                    .expect("simulator started");
                 let identifier = format!("r{rank}");
                 let port = simulator.address().port().to_string();
                 let fingerprint = simulator.fingerprint_host_key();
@@ -11208,15 +11182,15 @@ mod tests {
                     execute_without_secret(&["device", &identifier, "sync-from"], &server, &secret)
                         .await;
                 assert_eq!(code, ExitCode::Success, "{error}");
-                ids.push(DeviceId::new(&identifier).expect("identifiant valide"));
+                ids.push(DeviceId::new(&identifier).expect("valid identifier"));
                 simulators.push(simulator);
             }
             let schema_server = Arc::new(
                 ContextBuilder::new()
                     .add_module_text(MODULE_TWO_LEAVES, nos_yang::context::FormatSource::Yang)
-                    .expect("module ajouté")
+                    .expect("module added")
                     .compile()
-                    .expect("schéma serveur compilé"),
+                    .expect("compiled server schema"),
             );
             let core = Arc::new(ServerCore::new(Arc::clone(&server), schema_server));
             PostJ4 {
@@ -11241,7 +11215,7 @@ mod tests {
 
         fn leaf_path(leaf: &str) -> DataPath {
             DataPath::parse(&format!("/nokia-conf:configure/system/{leaf}"))
-                .expect("chemin de feuille valide")
+                .expect("valid leaf path")
         }
 
         fn value_of(tree: &DataTree, leaf: &str) -> Option<String> {
@@ -11254,8 +11228,8 @@ mod tests {
             let tree = server
                 .read_config(id, None)
                 .await
-                .expect("running lu")
-                .expect("running présent");
+                .expect("running read")
+                .expect("running present");
             value_of(&tree, leaf)
         }
 
@@ -11271,8 +11245,8 @@ mod tests {
                 ReadVersion::Current,
             )
             .await
-            .expect("candidate lue")
-            .expect("candidate présente");
+            .expect("candidate read")
+            .expect("candidate present");
             value_of(&tree, leaf)
         }
 
@@ -11290,7 +11264,7 @@ mod tests {
             leaf: &str,
             value: &str,
         ) -> NorthboundModification {
-            let schema = server.models(id).await.expect("schéma de l'équipement");
+            let schema = server.models(id).await.expect("device schema");
             let xml = format!(
                 r#"<configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"><system><{leaf}>{value}</{leaf}></system></configure>"#
             );
@@ -11299,7 +11273,7 @@ mod tests {
                 xml.as_bytes(),
                 &nos_data::codec_xml::DecodingOptions::default(),
             )
-            .expect("édition décodée");
+            .expect("edit decoded");
             NorthboundModification {
                 device: Some(id.clone()),
                 target: ModificationTarget::Edition(edition),
@@ -11316,10 +11290,10 @@ mod tests {
             let mut tree = server
                 .read_config(id, None)
                 .await
-                .expect("running lu")
-                .expect("running présent");
+                .expect("running read")
+                .expect("running present");
             tree.define_text(&leaf_path(leaf), value)
-                .expect("valeur valide");
+                .expect("valid value");
             NorthboundModification {
                 device: Some(id.clone()),
                 target: ModificationTarget::Wanted(tree),
@@ -11349,7 +11323,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(folder);
         }
 
-        // exigence: RFC6241-8.3.1-MUST-1
+        // requirement: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn two_modify_candidate_concurrent_keep_both_modifications() {
             let post = mount_post_j4("wp423-modif-concurrentes", 1).await;
@@ -11357,7 +11331,7 @@ mod tests {
             for turn in 0..40 {
                 Core::cancel_candidate(&*post.core, &identity_test(1))
                     .await
-                    .expect("candidate remise à zéro");
+                    .expect("candidate reset");
                 let name = edition(&post.server, &id, "name", &format!("nom-{turn}")).await;
                 let contact =
                     edition(&post.server, &id, "contact", &format!("contact-{turn}")).await;
@@ -11370,23 +11344,23 @@ mod tests {
                         Core::modify_candidate(&*c2, &identity_test(2), vec![contact]).await
                     }),
                 );
-                a.expect("tâche 1 terminée").expect("modification nom");
-                b.expect("tâche 2 terminée").expect("modification contact");
+                a.expect("task 1 finished").expect("name change");
+                b.expect("task 2 finished").expect("contact change");
                 assert_eq!(
                     candidate(&post.core, &id, "name").await,
                     Some(format!("nom-{turn}")),
-                    "tour {turn} : la modification de `name` est perdue"
+                    "tour {turn} : the change to `name` is lost"
                 );
                 assert_eq!(
                     candidate(&post.core, &id, "contact").await,
                     Some(format!("contact-{turn}")),
-                    "tour {turn} : la modification de `contact` est perdue"
+                    "tour {turn} : the change to `contact` is lost"
                 );
             }
             end(post);
         }
 
-        // exigence: RFC6241-8.3.1-MUST-1
+        // requirement: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn commit_candidate_and_cancel_candidate_do_not_resurrect_any_entry() {
             let post = mount_post_j4("wp423-commit-annuler", 1).await;
@@ -11398,13 +11372,13 @@ mod tests {
             let modification = edition(&post.server, &id, "name", "abandonne").await;
             Core::modify_candidate(&*post.core, &session, vec![modification])
                 .await
-                .expect("candidate modifiée");
+                .expect("candidate modified");
             let plan = Core::prepare_candidate_plan(&*post.core, &session)
                 .await
                 .expect("plan de candidate");
             Core::cancel_candidate(&*post.core, &session)
                 .await
-                .expect("candidate annulée");
+                .expect("candidate cancelled");
             let error = Core::apply_plan(
                 &*post.core,
                 &session,
@@ -11412,13 +11386,13 @@ mod tests {
                 &NorthCommitOptions::new_items("netconf commit"),
             )
             .await
-            .expect_err("un plan de candidate annulée ne se publie pas");
+            .expect_err("a plan from a cancelled candidate cannot be published");
             assert!(is_candidate_expired(&error), "{error:?}");
             assert_eq!(
                 running(&post.server, &id, "name").await,
                 Some(expected.clone())
             );
-            assert!(candidate_empty(&post.core), "aucune entrée ressuscitée");
+            assert!(candidate_empty(&post.core), "no entry resurrected");
 
             // Simultaneous commit and abort: one then the other, never a mix.
             for turn in 0..15 {
@@ -11426,7 +11400,7 @@ mod tests {
                 let modification = edition(&post.server, &id, "name", &value).await;
                 Core::modify_candidate(&*post.core, &session, vec![modification])
                     .await
-                    .expect("candidate modifiée");
+                    .expect("candidate modified");
                 let plan = Core::prepare_candidate_plan(&*post.core, &session)
                     .await
                     .expect("plan de candidate");
@@ -11446,9 +11420,9 @@ mod tests {
                     ),
                 );
                 cancellation
-                    .expect("tâche d'annulation terminée")
+                    .expect("cancellation task finished")
                     .expect("annulation");
-                match commit.expect("tâche de commit terminée") {
+                match commit.expect("commit task finished") {
                     Ok(_) => expected = value,
                     Err(error) => assert!(
                         is_candidate_expired(&error),
@@ -11457,26 +11431,26 @@ mod tests {
                 }
                 assert!(
                     candidate_empty(&post.core),
-                    "tour {turn} : une entrée de candidate est ressuscitée"
+                    "tour {turn} : a candidate entry is resurrected"
                 );
                 assert_eq!(
                     running(&post.server, &id, "name").await,
                     Some(expected.clone()),
-                    "tour {turn} : running doit refléter l'issue du commit"
+                    "tour {turn} : running must reflect the outcome of the commit"
                 );
                 assert_eq!(
                     candidate(&post.core, &id, "name").await,
                     Some(expected.clone()),
-                    "tour {turn} : la candidate relue doit égaler running"
+                    "tour {turn} : the re-read candidate must equal running"
                 );
                 Core::cancel_candidate(&*post.core, &session)
                     .await
-                    .expect("candidate relue remise à zéro");
+                    .expect("re-read candidate reset");
             }
             end(post);
         }
 
-        // exigence: RFC6241-8.3.1-MUST-1
+        // requirement: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn two_commits_of_candidate_on_same_base_only_one_succeeds() {
             let post = mount_post_j4("wp423-commits-simultanes", 1).await;
@@ -11487,10 +11461,10 @@ mod tests {
                 let modification = edition(&post.server, &id, "name", &value).await;
                 Core::modify_candidate(&*post.core, &session, vec![modification])
                     .await
-                    .expect("candidate modifiée");
+                    .expect("candidate modified");
                 let plan_a = Core::prepare_candidate_plan(&*post.core, &session)
                     .await
-                    .expect("premier plan");
+                    .expect("first plan");
                 let plan_b = if deux_plans {
                     Core::prepare_candidate_plan(&*post.core, &session)
                         .await
@@ -11502,7 +11476,7 @@ mod tests {
                     .server
                     .log(Some(&id))
                     .await
-                    .expect("journal lu")
+                    .expect("journal read")
                     .iter()
                     .filter(|commit| commit.message.starts_with("netconf commit"))
                     .count();
@@ -11527,7 +11501,7 @@ mod tests {
                         .await
                     }),
                 );
-                let results = [a.expect("tâche A terminée"), b.expect("tâche B terminée")];
+                let results = [a.expect("task A finished"), b.expect("task B finished")];
                 let succeeded_all = results.iter().filter(|r| r.is_ok()).count();
                 let expired_entries = results
                     .iter()
@@ -11536,26 +11510,26 @@ mod tests {
                 assert_eq!(
                     (succeeded_all, expired_entries),
                     (1, 1),
-                    "{variant} : un commit réussit, l'autre est candidate-perime : {results:?}"
+                    "{variant} : one commit succeeds, the other is a stale candidate : {results:?}"
                 );
                 let after = post
                     .server
                     .log(Some(&id))
                     .await
-                    .expect("journal lu")
+                    .expect("journal read")
                     .iter()
                     .filter(|commit| commit.message.starts_with("netconf commit"))
                     .count();
-                assert_eq!(after, prior + 1, "{variant} : un seul commit écrit");
+                assert_eq!(after, prior + 1, "{variant} : only one commit written");
                 assert_eq!(running(&post.server, &id, "name").await, Some(value));
                 Core::cancel_candidate(&*post.core, &session)
                     .await
-                    .expect("candidate remise à zéro");
+                    .expect("candidate reset");
             }
             end(post);
         }
 
-        // exigence: RFC6241-8.3.1-MUST-1
+        // requirement: RFC6241-8.3.1-MUST-1
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn candidate_on_two_devices_plan_and_commit_cover_both() {
             let post = mount_post_j4("wp423-deux-equipements", 2).await;
@@ -11567,24 +11541,21 @@ mod tests {
             let change = edition(&post.server, &r2, "contact", "contact-r2").await;
             Core::modify_candidate(&*post.core, &session, vec![unchanged, change])
                 .await
-                .expect("candidate modifiée");
+                .expect("candidate modified");
             let plan = Core::prepare_candidate_plan(&*post.core, &session)
                 .await
                 .expect("plan de candidate");
             assert_eq!(plan.devices, vec![r1.clone(), r2.clone()]);
-            assert!(
-                !plan.empty,
-                "la différence de r2 ne doit pas être masquée par r1"
-            );
+            assert!(!plan.empty, "the difference of r2 must not be hidden by r1");
             let mut has_blank = NorthCommitOptions::new_items("netconf commit");
             has_blank.without_effect = true;
             let outcome = Core::apply_plan(&*post.core, &session, &plan, &has_blank)
                 .await
-                .expect("commit à blanc");
-            let text = outcome.plan_text.expect("texte du plan");
+                .expect("dry commit");
+            let text = outcome.plan_text.expect("plan text");
             assert!(
                 text.contains("contact-r2"),
-                "le plan à blanc doit décrire r2 : {text}"
+                "the dry plan must describe r2 : {text}"
             );
             assert_eq!(
                 running(&post.server, &r2, "contact").await.as_deref(),
@@ -11595,7 +11566,7 @@ mod tests {
             let modification_r1 = edition(&post.server, &r1, "contact", "contact-r1").await;
             Core::modify_candidate(&*post.core, &session, vec![modification_r1])
                 .await
-                .expect("r1 modifié");
+                .expect("r1 modified");
             let plan = Core::prepare_candidate_plan(&*post.core, &session)
                 .await
                 .expect("plan de candidate");
@@ -11608,7 +11579,7 @@ mod tests {
                 &NorthCommitOptions::new_items("netconf commit"),
             )
             .await
-            .expect("commit de la candidate");
+            .expect("commit of the candidate");
             assert_eq!(
                 running(&post.server, &r1, "contact").await.as_deref(),
                 Some("contact-r1")
@@ -11621,7 +11592,7 @@ mod tests {
             end(post);
         }
 
-        // exigence: RFC6241-8.4.1-MUST-5
+        // requirement: RFC6241-8.4.1-MUST-5
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn session_end_keeps_confirmed_commit_with_persist_and_cancels_without() {
             let post = mount_post_j4("wp423-persist", 1).await;
@@ -11636,7 +11607,7 @@ mod tests {
                 vec![desired(&post.server, &id, "name", "avec-persist").await],
             )
             .await
-            .expect("plan préparé");
+            .expect("plan prepared");
             let mut options = NorthCommitOptions::new_items("netconf commit");
             options.confirmed = Some(ConfirmedNorthbound {
                 timeout: std::time::Duration::from_secs(300),
@@ -11644,14 +11615,14 @@ mod tests {
             });
             Core::apply_plan(core, &session, &plan, &options)
                 .await
-                .expect("commit confirmé avec persist");
+                .expect("confirmed commit with persist");
             Core::session_terminated(core, 31)
                 .await
                 .expect("fin de session");
             let state = Core::confirmation_state(core)
                 .await
-                .expect("état lu")
-                .expect("le commit confirmé avec persist survit à sa session");
+                .expect("state read")
+                .expect("the confirmed commit with persist survives its session");
             assert_eq!(state.persist.as_deref(), Some("jeton-wp423"));
             // The local copy only advances on confirmation.
             assert_eq!(
@@ -11660,7 +11631,7 @@ mod tests {
             );
             Core::confirm(core, &identity_test(32), state.persist.as_deref())
                 .await
-                .expect("confirmation depuis une autre session");
+                .expect("confirmation from another session");
             assert_eq!(
                 running(&post.server, &id, "name").await.as_deref(),
                 Some("avec-persist")
@@ -11668,7 +11639,7 @@ mod tests {
             assert!(
                 Core::confirmation_state(core)
                     .await
-                    .expect("état lu")
+                    .expect("state read")
                     .is_none()
             );
 
@@ -11680,7 +11651,7 @@ mod tests {
                 vec![desired(&post.server, &id, "name", "sans-persist").await],
             )
             .await
-            .expect("plan préparé");
+            .expect("plan prepared");
             let mut options = NorthCommitOptions::new_items("netconf commit");
             options.confirmed = Some(ConfirmedNorthbound {
                 timeout: std::time::Duration::from_secs(300),
@@ -11688,11 +11659,11 @@ mod tests {
             });
             Core::apply_plan(core, &session, &plan, &options)
                 .await
-                .expect("commit confirmé sans persist");
+                .expect("confirmed commit without persist");
             assert!(
                 Core::confirmation_state(core)
                     .await
-                    .expect("état lu")
+                    .expect("state read")
                     .is_some()
             );
             Core::session_terminated(core, 33)
@@ -11701,9 +11672,9 @@ mod tests {
             assert!(
                 Core::confirmation_state(core)
                     .await
-                    .expect("état lu")
+                    .expect("state read")
                     .is_none(),
-                "sans persist, la fin de session annule le commit confirmé"
+                "without persist, the end of session cancels the confirmed commit"
             );
             assert_eq!(
                 running(&post.server, &id, "name").await.as_deref(),
@@ -11712,7 +11683,7 @@ mod tests {
             end(post);
         }
 
-        // exigence: RFC6241-8.4.1-MUST-5
+        // requirement: RFC6241-8.4.1-MUST-5
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn stop_server_neither_confirmed_nor_cancelled_then_resumption_processed_it() {
             let post = mount_post_j4("wp423-arret", 1).await;
@@ -11724,7 +11695,7 @@ mod tests {
                 vec![desired(&post.server, &id, "name", "en-attente-arret").await],
             )
             .await
-            .expect("plan préparé");
+            .expect("plan prepared");
             let mut options = NorthCommitOptions::new_items("netconf commit");
             options.confirmed = Some(ConfirmedNorthbound {
                 timeout: std::time::Duration::from_secs(300),
@@ -11732,18 +11703,18 @@ mod tests {
             });
             let outcome = Core::apply_plan(&*post.core, &session, &plan, &options)
                 .await
-                .expect("commit confirmé sans persist");
+                .expect("confirmed commit without persist");
 
             // Shutdown path of `serve_j4`: `mark_stop`, then closing the sessions.
             post.core.mark_stop();
             Core::session_terminated(&*post.core, 41)
                 .await
-                .expect("fermeture de session à l'arrêt");
+                .expect("session closed at shutdown");
             let state = Core::confirmation_state(&*post.core)
                 .await
-                .expect("état lu")
-                .expect("l'arrêt ne doit pas annuler le commit confirmé");
-            let token = state.persist.clone().expect("jeton présent");
+                .expect("state read")
+                .expect("shutdown must not cancel the confirmed commit");
+            let token = state.persist.clone().expect("token present");
             let in_progress = post
                 .server
                 .transaction_states()
@@ -11752,7 +11723,7 @@ mod tests {
             assert!(
                 in_progress.iter().any(|t| t.brand.id == outcome.transaction
                     && t.state == nos_txn::confirmed::ConfirmationState::Waiting),
-                "toujours en attente dans le magasin : {in_progress:?}"
+                "still pending in the store : {in_progress:?}"
             );
 
             // Restart: recovery sees the pending, not-yet-due wait and leaves it; once
@@ -11767,25 +11738,22 @@ mod tests {
             } = post;
             drop(core);
             drop(server);
-            let resumed = Arc::new(Server::open(&configuration).expect("serveur redémarré"));
+            let resumed = Arc::new(Server::open(&configuration).expect("server restarted"));
             let report = resumed
                 .resume_at_startup()
                 .await
-                .expect("reprise au démarrage");
+                .expect("resumption at startup");
             assert!(
                 report.waiting.contains(&outcome.transaction),
-                "la reprise doit reconnaître l'attente non échue : {report:?}"
+                "resumption must recognize the pending wait not yet due : {report:?}"
             );
-            assert!(
-                report.transactions.is_empty(),
-                "rien n'est encore à résoudre"
-            );
+            assert!(report.transactions.is_empty(), "nothing is yet to resolve");
             let deadline_past = nos_txn::confirmed::MarkWait {
                 id: outcome.transaction,
                 until: Timestamp(1),
                 token,
                 devices: vec![id.clone()],
-                message: "arrêt du serveur".to_owned(),
+                message: "server shutdown".to_owned(),
             };
             resumed
                 .store
@@ -11795,11 +11763,11 @@ mod tests {
                     timestamp: now(),
                     changes: Vec::new(),
                 })
-                .expect("échéance passée persistée");
+                .expect("past deadline persisted");
             let report = resumed
                 .resume_at_startup()
                 .await
-                .expect("reprise après échéance");
+                .expect("resumption after deadline");
             assert!(
                 report
                     .transactions
@@ -11814,7 +11782,7 @@ mod tests {
                                         | nos_txn::transaction::IssueResumption::AlreadyCopied
                                 )
                         })),
-                "la reprise du démarrage suivant doit traiter le commit : {report:?}"
+                "the next startup's resumption must process the commit : {report:?}"
             );
             assert_eq!(
                 running(&resumed, &id, "name").await.as_deref(),
@@ -11850,16 +11818,16 @@ mod tests {
         })
     }
 
-    // exigence: NSO-DEVICE-SCHEMAS-08
-    // exigence: NSO-DEVICE-HOSTKEY-01
-    // exigence: BRIEF-SEC-5
+    // requirement: NSO-DEVICE-SCHEMAS-08
+    // requirement: NSO-DEVICE-HOSTKEY-01
+    // requirement: BRIEF-SEC-5
     #[tokio::test]
     async fn devices_cli_declare_keys_sync_check_compare_then_remove() {
         use nos_north::tls::{Core, DeviceRequest};
         let var_user = "CARGO_PKG_NAME";
         let var_password = "CARGO_MANIFEST_DIR";
-        let user = std::env::var(var_user).expect("variable de test définie");
-        let secret = std::env::var(var_password).expect("secret de test défini");
+        let user = std::env::var(var_user).expect("test variable defined");
+        let secret = std::env::var(var_password).expect("test secret defined");
         let simulator = start_nokia_simulator_j2(&user, &secret).await;
         let port = simulator.address().port();
         let folder = folder_test("equipements-cli");
@@ -11869,16 +11837,16 @@ mod tests {
             profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
+        let server = Arc::new(Server::open(&configuration).expect("test server opened"));
         let schema_server = Arc::new(
             ContextBuilder::new()
                 .add_module_text(
                     nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST,
                     nos_yang::context::FormatSource::Yang,
                 )
-                .expect("module ajouté")
+                .expect("module added")
                 .compile()
-                .expect("schéma compilé"),
+                .expect("compiled schema"),
         );
         let core = ServerCore::new(Arc::clone(&server), schema_server);
         let alice = identity_cli_test("alice");
@@ -11890,7 +11858,7 @@ mod tests {
                 cli_test_record("sros1", port, var_user, var_password),
             )
             .await
-            .expect("équipement ajouté");
+            .expect("device added");
         assert!(
             addition.succeeded && addition.text.contains("sros1: added"),
             "{addition:?}"
@@ -11909,33 +11877,33 @@ mod tests {
                 }),
             )
             .await;
-        assert!(incomplete.is_err(), "fiche incomplète refusée");
+        assert!(incomplete.is_err(), "incomplete record refused");
 
         // Before the host key is fetched, the connection is refused.
         let prior = core
             .manage_device(&alice, DeviceRequest::SyncFrom(id.clone()))
             .await
-            .expect("résultat rendu");
-        assert!(!prior.succeeded, "clé d'hôte absente : {prior:?}");
+            .expect("result returned");
+        assert!(!prior.succeeded, "host key missing : {prior:?}");
 
         let keys = core
             .manage_device(&alice, DeviceRequest::RecoverHostKeys(id.clone()))
             .await
-            .expect("clé d'hôte lue");
+            .expect("host key read");
         assert!(
             keys.text.contains(&simulator.fingerprint_host_key()),
-            "empreinte du simulateur : {keys:?}"
+            "simulator fingerprint : {keys:?}"
         );
         let record = Inventory::on(&server.store)
             .obtain(&id)
-            .expect("fiche lue")
-            .expect("fiche présente");
+            .expect("record read")
+            .expect("record present");
         assert_eq!(record.fingerprint_host, simulator.fingerprint_host_key());
         let still = core
             .manage_device(&alice, DeviceRequest::RecoverHostKeys(id.clone()))
             .await
-            .expect("clé d'hôte relue");
-        assert!(still.text.contains("inchangée"), "{still:?}");
+            .expect("host key re-read");
+        assert!(still.text.contains("unchanged"), "{still:?}");
 
         let sync = core
             .manage_device(&alice, DeviceRequest::SyncFrom(id.clone()))
@@ -11956,7 +11924,7 @@ mod tests {
             .expect("compare-config");
         assert!(drifts.succeeded, "{drifts:?}");
         for text in [&addition.text, &keys.text, &sync.text, &check.text] {
-            assert!(!text.contains(&secret), "aucun secret dans les sorties");
+            assert!(!text.contains(&secret), "no secret in the outputs");
         }
 
         // Inventory commits carry the CLI user as author.
@@ -11980,16 +11948,16 @@ mod tests {
             )
             .await
             .expect("modification");
-        assert!(modification.text.contains("inchangé"), "{modification:?}");
+        assert!(modification.text.contains("unchanged"), "{modification:?}");
         let removal = core
             .manage_device(&alice, DeviceRequest::Remove(id.clone()))
             .await
             .expect("retrait");
-        assert!(removal.text.contains("sros1 : retiré"), "{removal:?}");
+        assert!(removal.text.contains("sros1 : removed"), "{removal:?}");
         assert!(
             Inventory::on(&server.store)
                 .obtain(&id)
-                .expect("fiche lue")
+                .expect("record read")
                 .is_none()
         );
         drop(core);
@@ -11997,8 +11965,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    // exigence: NSO-OPS-NACM-03
-    // exigence: NSO-OPS-NACM-12
+    // requirement: NSO-OPS-NACM-03
+    // requirement: NSO-OPS-NACM-12
     #[tokio::test]
     async fn equipment_nacm_denies_before_store_and_counts_cli_refusal() {
         use nos_north::tls::{Core, DeviceRequest};
@@ -12010,20 +11978,20 @@ mod tests {
             profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let server = Arc::new(Server::open(&configuration).expect("serveur ouvert"));
-        let schema = Arc::new(ContextBuilder::new().compile().expect("schéma vide"));
+        let server = Arc::new(Server::open(&configuration).expect("server opened"));
+        let schema = Arc::new(ContextBuilder::new().compile().expect("empty schema"));
         let policy: yaml_serde::Value = yaml_serde::from_str(
             "cmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: deny-sync, groups: [lecteurs], command: [devices, device, '*', sync-from], access: exec, action: deny}]\n",
         )
         .expect("YAML de politique valide");
-        let nacm = crate::nacm_equipements::NacmEquipements::from_yaml(&policy)
-            .expect("politique compilée");
+        let nacm =
+            crate::nacm_equipements::NacmEquipements::from_yaml(&policy).expect("compiled policy");
         let core = ServerCore::new(Arc::clone(&server), schema).avec_nacm_equipements(nacm);
-        let id = DeviceId::new("absent").expect("identifiant valide");
+        let id = DeviceId::new("absent").expect("valid identifier");
 
         let metrics = folder.join("metriques.prom");
-        crate::observability::write_metrics(&metrics).expect("métriques initiales écrites");
-        let prior = std::fs::read_to_string(&metrics).expect("métriques lues");
+        crate::observability::write_metrics(&metrics).expect("initial metrics written");
+        let prior = std::fs::read_to_string(&metrics).expect("metrics read");
         let valeur_avant = cli_nacm_counter(&prior);
 
         let outcome = core
@@ -12042,13 +12010,13 @@ mod tests {
         assert!(
             Inventory::on(&server.store)
                 .obtain(&id)
-                .expect("lecture de l'inventaire")
+                .expect("reading the inventory")
                 .is_none()
         );
         assert!(
             Engine::list_devices(&*server)
                 .await
-                .expect("inventaire listé")
+                .expect("inventory listed")
                 .is_empty()
         );
 
@@ -12063,8 +12031,8 @@ mod tests {
             })
         ));
 
-        crate::observability::write_metrics(&metrics).expect("métriques finales écrites");
-        let after = std::fs::read_to_string(&metrics).expect("métriques finales lues");
+        crate::observability::write_metrics(&metrics).expect("final metrics written");
+        let after = std::fs::read_to_string(&metrics).expect("final metrics read");
         assert_eq!(cli_nacm_counter(&after), valeur_avant + 1);
         let _ = std::fs::remove_dir_all(folder);
     }
@@ -12082,34 +12050,34 @@ mod tests {
         nos_testkit::sim_netconf::SimulatorHandle,
     ) {
         use nos_north::tls::Core;
-        let user = std::env::var("CARGO_PKG_NAME").expect("variable de test définie");
-        let secret = std::env::var("CARGO_MANIFEST_DIR").expect("secret de test défini");
+        let user = std::env::var("CARGO_PKG_NAME").expect("test variable defined");
+        let secret = std::env::var("CARGO_MANIFEST_DIR").expect("test secret defined");
         let simulator = start_nokia_simulator_j2(&user, &secret).await;
         let folder = folder_test(name);
         let profiles = folder.join("profils");
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils/nokia-sros");
-        std::fs::create_dir_all(profiles.join("nokia-sros")).expect("dossier de profil créé");
+        std::fs::create_dir_all(profiles.join("nokia-sros")).expect("profile folder created");
         std::fs::copy(
             source.join("profil.yaml"),
             profiles.join("nokia-sros").join("profil.yaml"),
         )
-        .expect("profil copié");
+        .expect("profile copied");
         let configuration = Configuration {
             data: folder.join("donnees"),
             cache_schemas: folder.join("cache-schemas"),
             profiles,
             ..Configuration::default()
         };
-        let server = Arc::new(Server::open(&configuration).expect("serveur de test ouvert"));
+        let server = Arc::new(Server::open(&configuration).expect("test server opened"));
         let schema_server = Arc::new(
             ContextBuilder::new()
                 .add_module_text(
                     nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST,
                     nos_yang::context::FormatSource::Yang,
                 )
-                .expect("module ajouté")
+                .expect("module added")
                 .compile()
-                .expect("schéma compilé"),
+                .expect("compiled schema"),
         );
         let mut core = ServerCore::new(Arc::clone(&server), schema_server);
         if let Some(nacm) = nacm {
@@ -12127,13 +12095,13 @@ mod tests {
             ),
         )
         .await
-        .expect("équipement ajouté");
+        .expect("device added");
         core.manage_device(
             &alice,
             nos_north::tls::DeviceRequest::RecoverHostKeys(id.clone()),
         )
         .await
-        .expect("clé d'hôte enregistrée");
+        .expect("host key recorded");
         (folder, server, core, id, simulator)
     }
 
@@ -12147,24 +12115,24 @@ mod tests {
         }
     }
 
-    // exigence: NSO-DEVICE-SCHEMAS-01
-    // exigence: BRIEF-SEC-5
+    // requirement: NSO-DEVICE-SCHEMAS-01
+    // requirement: BRIEF-SEC-5
     #[tokio::test]
     async fn generate_profile_writes_a_file_read_back_and_refuses_a_second_call() {
         use nos_north::tls::Core;
         let (folder, server, core, id, simulator) =
             generate_profile_bench("generer-profil-ecriture", None).await;
         let alice = identity_cli_test("alice");
-        let secret = std::env::var("CARGO_MANIFEST_DIR").expect("secret de test défini");
+        let secret = std::env::var("CARGO_MANIFEST_DIR").expect("test secret defined");
 
         let result = core
             .generer_profil(&alice, &id, &profile_options("mon-profil", false))
             .await
-            .expect("profil généré");
+            .expect("profile generated");
         let file = server.profiles_dir.join("mon-profil").join("profil.yaml");
-        let content = std::fs::read_to_string(&file).expect("fichier écrit");
+        let content = std::fs::read_to_string(&file).expect("file written");
         let profile = nos_connect::profile::DeviceProfile::from_yaml(&content)
-            .expect("le profil écrit est relu par from_yaml");
+            .expect("the written profile is re-read by from_yaml");
         assert_eq!(profile.name, "mon-profil");
         assert_eq!(profile.brand, "nokia");
         assert!(
@@ -12181,26 +12149,26 @@ mod tests {
                 "CARGO_MANIFEST_DIR",
                 "127.0.0.1",
             ] {
-                assert!(!text.contains(forbidden), "{forbidden} présent dans {text}");
+                assert!(!text.contains(forbidden), "{forbidden} present in {text}");
             }
         }
         // The registry is never touched.
         assert!(!server.profiles_dir.join("registre.yaml").exists());
 
         // Second call: refused, file unchanged; with overwrite: accepted.
-        std::fs::write(&file, "# marqueur\n").expect("marqueur écrit");
+        std::fs::write(&file, "# marqueur\n").expect("marker written");
         let second = core
             .generer_profil(&alice, &id, &profile_options("mon-profil", false))
             .await;
-        assert!(second.is_err(), "deuxième appel refusé");
+        assert!(second.is_err(), "second call refused");
         assert_eq!(
-            std::fs::read_to_string(&file).expect("fichier relu"),
+            std::fs::read_to_string(&file).expect("file re-read"),
             "# marqueur\n"
         );
         core.generer_profil(&alice, &id, &profile_options("mon-profil", true))
             .await
-            .expect("écrasement accepté");
-        let rewritten = std::fs::read_to_string(&file).expect("fichier relu");
+            .expect("overwrite accepted");
+        let rewritten = std::fs::read_to_string(&file).expect("file re-read");
         assert!(rewritten.contains("name: mon-profil"), "{rewritten}");
         drop(simulator);
         drop(core);
@@ -12208,7 +12176,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    // exigence: BRIEF-SEC-5
+    // requirement: BRIEF-SEC-5
     #[tokio::test]
     async fn generate_profile_refuses_a_name_leaving_the_profiles_folder() {
         use nos_north::tls::Core;
@@ -12219,10 +12187,10 @@ mod tests {
             let outcome = core
                 .generer_profil(&alice, &id, &profile_options(bad, true))
                 .await;
-            assert!(outcome.is_err(), "nom {bad:?} refusé");
+            assert!(outcome.is_err(), "name {bad:?} refused");
         }
         let names: Vec<String> = std::fs::read_dir(&server.profiles_dir)
-            .expect("dossier lu")
+            .expect("folder read")
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
@@ -12234,7 +12202,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    // exigence: NSO-OPS-NACM-03
+    // requirement: NSO-OPS-NACM-03
     #[tokio::test]
     async fn generate_profile_nacm_denial_creates_no_file() {
         use nos_north::tls::Core;
@@ -12242,8 +12210,8 @@ mod tests {
             "cmd_exec_default: permit\ngroups: {lecteurs: [bob]}\nrules: [{name: deny-gen, groups: [lecteurs], command: [devices, device, '*', generate-profile], access: exec, action: deny}]\n",
         )
         .expect("YAML de politique valide");
-        let nacm = crate::nacm_equipements::NacmEquipements::from_yaml(&policy)
-            .expect("politique compilée");
+        let nacm =
+            crate::nacm_equipements::NacmEquipements::from_yaml(&policy).expect("compiled policy");
         let (folder, server, core, id, simulator) =
             generate_profile_bench("generer-profil-nacm", Some(nacm)).await;
         let outcome = core
@@ -12267,7 +12235,7 @@ mod tests {
             &profile_options("mon-profil", false),
         )
         .await
-        .expect("utilisateur autorisé");
+        .expect("authorized user");
         assert!(
             server
                 .profiles_dir
