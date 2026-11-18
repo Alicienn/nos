@@ -59,11 +59,11 @@ fn schema() -> Arc<YangContext> {
             let mut builder = ContextBuilder::new();
             builder = match builder.add_module_text(MODEL_TEST, FormatSource::Yang) {
                 Ok(c) => c,
-                Err(e) => panic!("module synthétique invalide: {e}"),
+                Err(e) => panic!("invalid synthetic module: {e}"),
             };
             match builder.compile() {
                 Ok(c) => Arc::new(c),
-                Err(e) => panic!("compilation du module synthétique impossible: {e}"),
+                Err(e) => panic!("synthetic module compilation impossible: {e}"),
             }
         })
         .clone()
@@ -73,7 +73,7 @@ fn schema() -> Arc<YangContext> {
 fn path(text: &str) -> nos_data::path::DataPath {
     match nos_data::path::DataPath::parse(text) {
         Ok(c) => c,
-        Err(e) => panic!("chemin synthétique invalide: {e}"),
+        Err(e) => panic!("invalid synthetic path: {e}"),
     }
 }
 
@@ -90,13 +90,13 @@ fn tree_interface_name(name: &str, shutdown: bool, address: &str, vrf: &str) -> 
         ("shutdown", shutdown.to_string()),
         ("address", address.to_owned()),
         ("vrf", vrf.to_owned()),
-        ("description", "lien de test".to_owned()),
+        ("description", "test link".to_owned()),
     ] {
         let p = path(&format!(
             "/wp717t-regles:system/interface[name='{name}']/{suffix}"
         ));
         if let Err(e) = tree.define_text(&p, &value) {
-            panic!("configuration synthétique invalide: {e}");
+            panic!("invalid synthetic configuration: {e}");
         }
     }
     tree
@@ -107,10 +107,10 @@ fn plan(base: &DataTree, desired: &DataTree, names: &[&str]) -> PlanTransaction 
     let first = names
         .first()
         .copied()
-        .unwrap_or_else(|| panic!("un plan de test doit viser un équipement"));
+        .unwrap_or_else(|| panic!("a test plan must target a device"));
     let difference = match diff(base, desired) {
         Ok(d) => d,
-        Err(e) => panic!("différence synthétique impossible: {e}"),
+        Err(e) => panic!("synthetic difference impossible: {e}"),
     };
     let fingerprint_schema = desired.fingerprint_schema();
     let devices = names
@@ -118,7 +118,7 @@ fn plan(base: &DataTree, desired: &DataTree, names: &[&str]) -> PlanTransaction 
         .map(|name| {
             let id = match DeviceId::new(name) {
                 Ok(id) => id,
-                Err(e) => panic!("identifiant de test invalide: {e}"),
+                Err(e) => panic!("invalid test identifier: {e}"),
             };
             let p = Plan {
                 id: IdTransaction::from_value(1),
@@ -163,7 +163,7 @@ fn plan(base: &DataTree, desired: &DataTree, names: &[&str]) -> PlanTransaction 
 fn definition_touch(name: &str, pattern: &str, severity: SeverityLevel) -> RuleDefinition {
     RuleDefinition {
         name: name.to_owned(),
-        description: "règle synthétique de test".to_owned(),
+        description: "synthetic test rule".to_owned(),
         severity,
         kind: "touch".to_owned(),
         pattern: Some(pattern.to_owned()),
@@ -187,7 +187,7 @@ fn set_touch(name: &str, pattern: &str) -> RuleSet {
         SeverityLevel::Blocked,
     )]) {
         Ok(j) => j,
-        Err(e) => panic!("règle synthétique invalide: {e}"),
+        Err(e) => panic!("invalid synthetic rule: {e}"),
     }
 }
 
@@ -198,7 +198,7 @@ fn context<'a>(devices: &[&str], actors: Option<&'a ActorIdentity>) -> RuleConte
         .map(|name| {
             let id = match DeviceId::new(name) {
                 Ok(id) => id,
-                Err(e) => panic!("identifiant de test invalide: {e}"),
+                Err(e) => panic!("invalid test identifier: {e}"),
             };
             (id, DeviceContext::default())
         })
@@ -223,8 +223,8 @@ impl PermissionControl for PermissionsTest {
 // exigence: BRIEF-PRUD-2
 #[test]
 fn test_rule_management_shutdown() {
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
-    let desired = tree_interface(true, "192.0.2.10/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
+    let desired = tree_interface(true, "192.0.2.10/24", "management");
     let plan = plan(&base, &desired, &["edge-1"]);
     let set = set_touch(
         "management-intouchable",
@@ -243,11 +243,11 @@ fn test_rule_management_shutdown() {
 // exigence: BRIEF-PRUD-2
 #[test]
 fn test_rule_management_deletion_or_ip() {
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
-    let desired = tree_interface(false, "192.0.2.11/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
+    let desired = tree_interface(false, "192.0.2.11/24", "management");
     let plan = plan(&base, &desired, &["edge-1"]);
     let set = set_touch(
-        "management-adresse",
+        "management-address",
         "/wp717t-regles:system/interface[name='mgmt']/address",
     );
     let context = context(&["edge-1"], None);
@@ -267,7 +267,7 @@ fn test_rule_management_deletion_or_ip() {
 // exigence: BRIEF-PRUD-2
 #[test]
 fn test_rule_management_route_lost() {
-    let mut base = tree_interface(false, "192.0.2.10/24", "gestion");
+    let mut base = tree_interface(false, "192.0.2.10/24", "management");
     let route = path("/wp717t-regles:system/route[prefix='0.0.0.0/0']/next-hop");
     assert!(base.define_text(&route, "192.0.2.1").is_ok());
     let mut desired = base.clone();
@@ -292,8 +292,8 @@ fn test_rule_management_deduction_ip_contact() {
     let contact: IpAddr = "192.0.2.10"
         .parse()
         .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
-    let desired = tree_interface(true, "192.0.2.10/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
+    let desired = tree_interface(true, "192.0.2.10/24", "management");
     let plan = plan(&base, &desired, &["edge-1"]);
     let mut set = set_touch(
         "management-intouchable",
@@ -303,7 +303,7 @@ fn test_rule_management_deduction_ip_contact() {
         vec![
             match PathPattern::parse("/wp717t-regles:system/interface[name=$interface]/address") {
                 Ok(pattern) => pattern,
-                Err(e) => panic!("motif synthétique invalide: {e}"),
+                Err(e) => panic!("invalid synthetic pattern: {e}"),
             },
         ];
     let mut context = context(&["edge-1"], None);
@@ -324,11 +324,7 @@ fn test_rule_client_interface_authorized() {
     let base = tree_interface_name("client", false, "198.51.100.2/24", "service");
     let mut desired = tree_interface_name("client", false, "198.51.100.2/24", "service");
     let p = path("/wp717t-regles:system/interface[name='client']/description");
-    assert!(
-        desired
-            .define_text(&p, "interface client mise à jour")
-            .is_ok()
-    );
+    assert!(desired.define_text(&p, "client interface updated").is_ok());
     let plan = plan(&base, &desired, &["edge-1"]);
     let set = set_touch(
         "management-intouchable",
@@ -347,7 +343,7 @@ fn test_rule_client_interface_authorized() {
 fn test_rule_threshold_massive_deletion() {
     let definition = RuleDefinition {
         name: "mass-deletion".to_owned(),
-        description: "seuil de suppression".to_owned(),
+        description: "deletion threshold".to_owned(),
         severity: SeverityLevel::Blocked,
         kind: "mass-deletion".to_owned(),
         pattern: None,
@@ -358,7 +354,7 @@ fn test_rule_threshold_massive_deletion() {
         permission_waiver: None,
     };
     let set = RuleSet::compile(vec![definition]);
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
     let desired = DataTree::new(Arc::clone(base.schema()));
     let plan = plan(&base, &desired, &["edge-1"]);
     let context = context(&["edge-1"], None);
@@ -376,7 +372,7 @@ fn test_rule_threshold_massive_deletion() {
 #[test]
 fn test_rule_threshold_fleet_without_waves() {
     let set = RuleSet::standard();
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
     let desired = tree_interface(false, "192.0.2.10/24", "production");
     let plan = plan(
         &base,
@@ -424,14 +420,10 @@ fn test_rule_sensitive_paths_aaa() {
         SeverityLevel::Blocked,
     );
     let set = RuleSet::compile(vec![definition]);
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
     let mut desired = base.clone();
     let p = path("/wp717t-regles:system/aaa/admin-password");
-    assert!(
-        desired
-            .define_text(&p, "secret-invente-uniquement-test")
-            .is_ok()
-    );
+    assert!(desired.define_text(&p, "secret-invented-test-only").is_ok());
     let plan = plan(&base, &desired, &["edge-1"]);
     let context = context(&["edge-1"], None);
     assert!(set.is_ok());
@@ -440,7 +432,7 @@ fn test_rule_sensitive_paths_aaa() {
         assert!(verdicts.is_ok());
         if let Ok(verdicts) = verdicts {
             assert_eq!(verdicts[0].issue, Issue::Blocked);
-            assert!(!format!("{:?}", verdicts[0]).contains("secret-invente-uniquement-test"));
+            assert!(!format!("{:?}", verdicts[0]).contains("secret-invented-test-only"));
         }
     }
 }
@@ -448,15 +440,15 @@ fn test_rule_sensitive_paths_aaa() {
 // exigence: BRIEF-SEC-1
 #[test]
 fn test_rule_waiver_validation() {
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
-    let desired = tree_interface(true, "192.0.2.10/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
+    let desired = tree_interface(true, "192.0.2.10/24", "management");
     let plan = plan(&base, &desired, &["edge-1"]);
     let set = set_touch(
         "shutdown",
         "/wp717t-regles:system/interface[name='mgmt']/shutdown",
     );
-    let actor = ActorIdentity::new_value("approbateur", EntryListener::Cli);
-    let author = ActorIdentity::new_value("auteur", EntryListener::Cli);
+    let actor = ActorIdentity::new_value("approver", EntryListener::Cli);
+    let author = ActorIdentity::new_value("author", EntryListener::Cli);
     assert!(actor.is_ok() && author.is_ok());
     if let (Ok(actor), Ok(author)) = (actor, author) {
         let mut context = context(&["edge-1"], Some(&actor));
@@ -479,7 +471,7 @@ fn test_rule_waiver_validation() {
             "shutdown",
             actor.clone(),
             author.clone(),
-            "incident validé",
+            "validated incident",
             fingerprint,
             timestamp,
         );
@@ -503,7 +495,7 @@ fn test_rule_waiver_validation() {
                         .waiver
                         .as_ref()
                         .map(|d| d.justification.as_str()),
-                    Some("incident validé")
+                    Some("validated incident")
                 );
             }
             let other_plan = PlanFingerprint::from_bytes([9; 32]);
@@ -511,7 +503,7 @@ fn test_rule_waiver_validation() {
                 "shutdown",
                 actor.clone(),
                 author,
-                "autre plan",
+                "other plan",
                 other_plan,
                 timestamp,
             );
@@ -522,7 +514,7 @@ fn test_rule_waiver_validation() {
                     Err(RuleError::InvalidWaiver { .. })
                 ));
             }
-            assert!(!format!("{:?}", waiver).contains("incident validé"));
+            assert!(!format!("{:?}", waiver).contains("validated incident"));
         }
     }
 }
@@ -530,11 +522,11 @@ fn test_rule_waiver_validation() {
 // exigence: BRIEF-SIG-1
 #[test]
 fn test_rule_evaluation_on_real_plan() {
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
-    let desired = tree_interface(true, "192.0.2.10/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
+    let desired = tree_interface(true, "192.0.2.10/24", "management");
     let plan = plan(&base, &desired, &["edge-1"]);
     let set = set_touch(
-        "shutdown-produit",
+        "shutdown-product",
         "/wp717t-regles:system/interface[name='mgmt']/shutdown",
     );
     let context = context(&["edge-1"], None);
@@ -552,8 +544,8 @@ fn test_rule_evaluation_on_real_plan() {
 // exigence: BRIEF-PRUD-2
 #[test]
 fn test_rule_blocking_send_network() {
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
-    let desired = tree_interface(true, "192.0.2.10/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
+    let desired = tree_interface(true, "192.0.2.10/24", "management");
     let plan = plan(&base, &desired, &["edge-1"]);
     let set = set_touch(
         "shutdown",
@@ -566,13 +558,13 @@ fn test_rule_blocking_send_network() {
         assert_eq!(global_outcome(&verdicts), Issue::Blocked);
         assert_eq!(blocking_rules(&verdicts), vec!["shutdown"]);
     }
-    // The PlanBloque/avec_regles wiring of §4.5 is absent from the skeleton present on this branch.
+    // The PlanBlocked/with_rules wiring of §4.5 is absent from the skeleton present on this branch.
 }
 
 // exigence: BRIEF-PRUD-2
 #[test]
 fn test_rule_violations_multiple() {
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
     let desired = tree_interface(true, "192.0.2.11/24", "production");
     let plan = plan(&base, &desired, &["edge-1"]);
     let definitions = vec![
@@ -582,7 +574,7 @@ fn test_rule_violations_multiple() {
             SeverityLevel::Blocked,
         ),
         definition_touch(
-            "b-adresse",
+            "b-address",
             "/wp717t-regles:system/interface[name='mgmt']/address",
             SeverityLevel::Blocked,
         ),
@@ -601,7 +593,7 @@ fn test_rule_violations_multiple() {
         if let Ok(verdicts) = verdicts {
             assert_eq!(
                 blocking_rules(&verdicts),
-                vec!["a-shutdown", "b-adresse", "c-vrf"]
+                vec!["a-shutdown", "b-address", "c-vrf"]
             );
             assert!(verdicts.iter().all(|v| v.violations.len() == 1));
         }
@@ -613,7 +605,7 @@ fn test_rule_violations_multiple() {
 fn test_rule_loading_invalid() {
     let registry = RuleRegistry::new(set_touch("initiale", "/wp717t-regles:system/**"));
     let old = registry.active();
-    let invalid = definition_touch("invalide", "chemin sans barre", SeverityLevel::Blocked);
+    let invalid = definition_touch("invalid", "path without slash", SeverityLevel::Blocked);
     assert!(registry.replace(vec![invalid]).is_err());
     let current = registry.active();
     assert_eq!(old.rules, current.rules);
@@ -623,15 +615,15 @@ fn test_rule_loading_invalid() {
 // exigence: BRIEF-PRUD-2
 #[test]
 fn test_rule_performance_large_plan() {
-    let base = tree_interface(false, "192.0.2.10/24", "gestion");
-    let desired = tree_interface(true, "192.0.2.11/24", "gestion");
+    let base = tree_interface(false, "192.0.2.10/24", "management");
+    let desired = tree_interface(true, "192.0.2.11/24", "management");
     let names = (0..500).map(|n| format!("edge-{n:04}")).collect::<Vec<_>>();
     let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
     let plan = plan(&base, &desired, &refs);
     let mut defs = Vec::new();
     for n in 0..1000 {
         defs.push(definition_touch(
-            &format!("regle-{n:04}"),
+            &format!("rule-{n:04}"),
             "/wp717t-regles:system/interface[name='mgmt']/description",
             SeverityLevel::Blocked,
         ));
@@ -646,7 +638,7 @@ fn test_rule_performance_large_plan() {
         assert!(verdicts.is_ok());
         assert!(
             duration < Duration::from_millis(200),
-            "évaluation trop lente: {duration:?}"
+            "evaluation too slow: {duration:?}"
         );
     }
 }
@@ -658,14 +650,14 @@ proptest! {
     // exigence: BRIEF-TEST-4
     #[test]
     fn prop_regle_monotonie_ajout(value in any::<bool>()) {
-        let base = tree_interface(false, "192.0.2.10/24", "gestion");
-        let desired = tree_interface(true, "192.0.2.10/24", "gestion");
+        let base = tree_interface(false, "192.0.2.10/24", "management");
+        let desired = tree_interface(true, "192.0.2.10/24", "management");
         let plan = plan(&base, &desired, &["edge-1"]);
         let context = context(&["edge-1"], None);
-        let first = set_touch("blocage", "/wp717t-regles:system/interface[name='mgmt']/shutdown");
+        let first = set_touch("blocking", "/wp717t-regles:system/interface[name='mgmt']/shutdown");
         let definitions = vec![
-            definition_touch("blocage", "/wp717t-regles:system/interface[name='mgmt']/shutdown", SeverityLevel::Blocked),
-            definition_touch("restriction-ajoutee", if value { "/wp717t-regles:system/interface[name='mgmt']/address" } else { "/wp717t-regles:system/interface[name='mgmt']/vrf" }, SeverityLevel::Blocked),
+            definition_touch("blocking", "/wp717t-regles:system/interface[name='mgmt']/shutdown", SeverityLevel::Blocked),
+            definition_touch("restriction-added", if value { "/wp717t-regles:system/interface[name='mgmt']/address" } else { "/wp717t-regles:system/interface[name='mgmt']/vrf" }, SeverityLevel::Blocked),
         ];
         let scope = RuleSet::compile(definitions);
         let prior = first.evaluate(&plan, &context);
@@ -680,10 +672,10 @@ proptest! {
     // exigence: BRIEF-TEST-4
     #[test]
     fn prop_regle_purete_determinisme(v in 0u8..=2) {
-        let base = tree_interface(false, "192.0.2.10/24", "gestion");
-        let desired = tree_interface(v % 2 == 1, "192.0.2.10/24", "gestion");
+        let base = tree_interface(false, "192.0.2.10/24", "management");
+        let desired = tree_interface(v % 2 == 1, "192.0.2.10/24", "management");
         let plan = plan(&base, &desired, &["edge-1"]);
-        let set = set_touch("regle-pure", "/wp717t-regles:system/interface[name='mgmt']/shutdown");
+        let set = set_touch("pure-rule", "/wp717t-regles:system/interface[name='mgmt']/shutdown");
         let context = context(&["edge-1"], None);
         let first = set.evaluate(&plan, &context);
         let second = set.evaluate(&plan, &context);
@@ -697,13 +689,13 @@ proptest! {
     // exigence: BRIEF-TEST-4
     #[test]
     fn prop_regle_stabilite_sous_arbres(authorized in any::<bool>()) {
-        let base = tree_interface(false, "192.0.2.10/24", "gestion");
-        let mut desired = tree_interface(false, "192.0.2.10/24", "gestion");
+        let base = tree_interface(false, "192.0.2.10/24", "management");
+        let mut desired = tree_interface(false, "192.0.2.10/24", "management");
         let p = path("/wp717t-regles:system/interface[name='mgmt']/description");
-        let text = if authorized { "changement indépendant A" } else { "changement indépendant B" };
+        let text = if authorized { "independent change A" } else { "independent change B" };
         prop_assert!(desired.define_text(&p, text).is_ok());
         let plan = plan(&base, &desired, &["edge-1"]);
-        let set = set_touch("autre-noeud", "/wp717t-regles:system/interface[name='mgmt']/shutdown");
+        let set = set_touch("other-node", "/wp717t-regles:system/interface[name='mgmt']/shutdown");
         let context = context(&["edge-1"], None);
         let verdicts = set.evaluate(&plan, &context);
         prop_assert!(verdicts.is_ok());
@@ -724,8 +716,8 @@ fn patterns_refuse_syntax_and_bounds() {
 #[test]
 fn registry_refuses_duplicate_names_without_replacement() {
     let duplicate = vec![
-        definition_touch("meme", "/wp717t-regles:system/**", SeverityLevel::Blocked),
-        definition_touch("meme", "/wp717t-regles:system/**", SeverityLevel::Warn),
+        definition_touch("same", "/wp717t-regles:system/**", SeverityLevel::Blocked),
+        definition_touch("same", "/wp717t-regles:system/**", SeverityLevel::Warn),
     ];
     assert!(matches!(
         RuleSet::compile(duplicate),

@@ -50,7 +50,7 @@
 //! # Identifier in history
 //!
 //! The store (M3) has no "transaction identifier" field: [`commit_message`] writes it
-//! on the last line of the commit message (`transaction <16 digits hexadécimaux>`), and
+//! on the last line of the commit message (`transaction <16 hexadecimal digits>`), and
 //! [`IdTransaction::from_message`] reads it back. This is what links a version of the history to its
 //! `tracing` spans (`BRIEF-SIG-3`, `BRIEF-SIG-4`).
 //!
@@ -221,7 +221,7 @@ impl IdTransaction {
     ///     IdTransaction::from_message("sync-from r1\n\ntransaction 00000000000000ff\n"),
     ///     Some(IdTransaction::from_value(255))
     /// );
-    /// assert_eq!(IdTransaction::from_message("sans identifiant"), None);
+    /// assert_eq!(IdTransaction::from_message("no identifier"), None);
     /// ```
     pub fn from_message(message: &str) -> Option<IdTransaction> {
         match parse_message(message)? {
@@ -260,7 +260,7 @@ impl FromStr for IdTransaction {
         if text.len() != 16 || !text.bytes().all(|o| o.is_ascii_hexdigit()) {
             return Err(TxnError::InvalidIdentifier {
                 text: text.to_owned(),
-                reason: "16 chiffres hexadécimaux attendus".to_owned(),
+                reason: "16 hexadecimal digits expected".to_owned(),
             });
         }
         u64::from_str_radix(text, 16)
@@ -293,7 +293,7 @@ pub fn commit_message(message: &str, id: IdTransaction) -> String {
 }
 
 /// Message of the **start** commit (intent marker):
-/// `transaction <id> : début (équipement <équipement>, fingerprint <64 digits hexadécimaux>)`, a single line. Written before the connection
+/// `transaction <id> : début (équipement <équipement>, fingerprint <64 hexadecimal digits>)`, a single line. Written before the connection
 /// is opened, in a commit without change.
 ///
 /// ```
@@ -539,7 +539,7 @@ pub fn unfinished_transactions(
 /// commits have author `author` (non-empty) and time `timestamp`.
 ///
 /// Called by command `sync-from` of WP125 after a successful `sync_from`
-/// (including « unchanged »), and by command `device <id> acknowledge`. Idempotent: a
+/// (including "unchanged"), and by command `device <id> acknowledge`. Idempotent: a
 /// second call finds nothing more. Writes no config change.
 ///
 /// # Errors
@@ -805,7 +805,7 @@ mod tests {
             .unwrap();
 
         let unfinished = unfinished_transactions(&store, Some(&r1)).unwrap();
-        // Must contain id3 (EchecModifie), id2 (Ouverte), id1 (EchecIncertain) in this order
+        // Must contain id3 (ModifiedFailure), id2 (Opened), id1 (UncertainFailure) in this order
         assert_eq!(unfinished.len(), 3);
         assert_eq!(unfinished[0].id, id3);
         assert_eq!(unfinished[0].state, TransactionState::ModifiedFailure);
@@ -965,7 +965,7 @@ mod tests {
 
         let id_str = IdTransaction::from_str("000000000000002a").unwrap();
         assert_eq!(id_str, id);
-        assert!(IdTransaction::from_str("invalide").is_err());
+        assert!(IdTransaction::from_str("invalid").is_err());
 
         let r1 = DeviceId::new("r1").unwrap();
         let fp = PlanFingerprint::from_bytes([1u8; 32]);
@@ -986,7 +986,7 @@ mod tests {
         let msg_closed = closure_message(id, "resolu");
         assert_eq!(IdTransaction::from_message(&msg_closed), None);
 
-        assert_eq!(IdTransaction::from_message("message quelconque"), None);
+        assert_eq!(IdTransaction::from_message("some message"), None);
     }
 
     // exigence: NSO-TXN-PROGRESSION-03
@@ -1003,7 +1003,7 @@ mod tests {
                 step: "envoi",
                 start: Duration::from_millis(2),
                 duration: Duration::from_millis(5),
-                outcome: Err("edit-config refusé".into()),
+                outcome: Err("edit-config refused".into()),
             },
         ]);
         assert_eq!(chronology.steps(), vec!["connexion", "envoi"]);
@@ -1014,7 +1014,7 @@ mod tests {
                 .outcome
                 .as_ref()
                 .unwrap_err()
-                .contains("refusé")
+                .contains("refused")
         );
     }
 }

@@ -196,22 +196,22 @@ impl WaveOptions {
         if self.confirmation_timeout < Duration::from_secs(1)
             || self.confirmation_timeout > Duration::from_secs(3600)
         {
-            return Err(invalid("delai_confirmation", "doit être entre 1 s et 1 h"));
+            return Err(invalid("delai_confirmation", "must be between 1 s and 1 h"));
         }
         if self.observation_timeout > Duration::from_secs(3600) {
-            return Err(invalid("delai_observation", "doit être entre 0 et 1 h"));
+            return Err(invalid("delai_observation", "must be between 0 and 1 h"));
         }
         if self.health_timeout < Duration::from_millis(1)
             || self.health_timeout > Duration::from_secs(600)
         {
-            return Err(invalid("delai_sante", "doit être entre 1 ms et 10 min"));
+            return Err(invalid("delai_sante", "must be between 1 ms and 10 min"));
         }
         for (field, value) in [
             ("delai_application_max", self.max_application_timeout),
             ("delai_reprise_max", self.max_resumption_timeout),
         ] {
             if value < Duration::from_millis(1) || value > Duration::from_secs(3600) {
-                return Err(invalid(field, "doit être entre 1 ms et 1 h"));
+                return Err(invalid(field, "must be between 1 ms and 1 h"));
             }
         }
         if self.max_rpc_confirmation_timeout < Duration::from_millis(1)
@@ -219,38 +219,42 @@ impl WaveOptions {
         {
             return Err(invalid(
                 "delai_confirmation_rpc_max",
-                "doit être entre 1 ms et 1 min",
+                "must be between 1 ms and 1 min",
             ));
         }
         if !(1..=256).contains(&self.parallelism_health) {
-            return Err(invalid("parallelisme_sante", "doit être entre 1 et 256"));
+            return Err(invalid("parallelisme_sante", "must be between 1 and 256"));
         }
         if self.threshold_tolerance > 100 {
-            return Err(invalid("seuil_tolerance", "doit être entre 0 et 100"));
+            return Err(invalid("seuil_tolerance", "must be between 0 and 100"));
         }
         if !(1..=DEVICES_MAX).contains(&device_count) {
-            return Err(invalid("nombre_equipements", "doit être entre 1 et 10 000"));
+            return Err(invalid(
+                "nombre_equipements",
+                "must be between 1 and 10,000",
+            ));
         }
         let waves = device_count / self.parallelism_health
             + usize::from(!device_count.is_multiple_of(self.parallelism_health));
         let probes_duration = self
             .health_timeout
             .checked_mul(
-                u32::try_from(waves)
-                    .map_err(|_| invalid("delai_confirmation", "calcul de durée hors limites"))?,
+                u32::try_from(waves).map_err(|_| {
+                    invalid("delai_confirmation", "duration computation out of bounds")
+                })?,
             )
-            .ok_or_else(|| invalid("delai_confirmation", "calcul de durée hors limites"))?;
+            .ok_or_else(|| invalid("delai_confirmation", "duration computation out of bounds"))?;
         let duration = self
             .observation_timeout
             .checked_add(probes_duration)
             .and_then(|v| v.checked_add(self.max_application_timeout))
             .and_then(|v| v.checked_add(self.max_resumption_timeout))
             .and_then(|v| v.checked_add(self.max_rpc_confirmation_timeout))
-            .ok_or_else(|| invalid("delai_confirmation", "calcul de durée hors limites"))?;
+            .ok_or_else(|| invalid("delai_confirmation", "duration computation out of bounds"))?;
         if duration >= self.confirmation_timeout {
             return Err(invalid(
                 "delai_confirmation",
-                "doit dépasser strictement la fenêtre d'observation, d'application et de reprise",
+                "must strictly exceed the observation, application and resumption window",
             ));
         }
         Ok(())
@@ -272,8 +276,8 @@ impl std::fmt::Debug for HealthResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResultatSante")
             .field("sain", &self.healthy)
-            .field("sonde", &"[EXPURGEE]")
-            .field("detail", &"[EXPURGE]")
+            .field("sonde", &"[redacted]")
+            .field("detail", &"[redacted]")
             .finish()
     }
 }
@@ -342,7 +346,7 @@ impl std::fmt::Debug for DeploymentState {
             DeploymentState::Finished => f.write_str("Termine"),
             DeploymentState::Failed { .. } => f
                 .debug_struct("Echoue")
-                .field("raison", &"[EXPURGEE]")
+                .field("raison", &"[redacted]")
                 .finish(),
             DeploymentState::Partial { devices } => f
                 .debug_struct("Partiel")
@@ -517,7 +521,7 @@ impl WaveDeployment {
             reason: reason.to_owned(),
         };
         if devices.len() > DEVICES_MAX {
-            return Err(error("equipements", "plus de 10 000 équipements"));
+            return Err(error("equipements", "more than 10,000 devices"));
         }
         let mut targets = devices;
         targets.sort();
@@ -543,13 +547,13 @@ impl WaveDeployment {
             }
             WavesStrategy::FixedSize(size) => {
                 if *size == 0 {
-                    return Err(error("taille", "doit être supérieure à zéro"));
+                    return Err(error("taille", "must be greater than zero"));
                 }
                 targets.chunks(*size).map(<[DeviceId]>::to_vec).collect()
             }
             WavesStrategy::Percentage(percentage) => {
                 if !(1..=100).contains(percentage) {
-                    return Err(error("pourcentage", "doit être entre 1 et 100"));
+                    return Err(error("pourcentage", "must be between 1 and 100"));
                 }
                 if targets.is_empty() {
                     Vec::new()
@@ -566,29 +570,26 @@ impl WaveDeployment {
                 let mut groups = Vec::with_capacity(list.len());
                 for group in list {
                     if group.is_empty() {
-                        return Err(error("groupes", "un groupe est vide"));
+                        return Err(error("groupes", "a group is empty"));
                     }
                     for id in group {
                         if !set.contains(id) {
                             return Err(WavesError::UnknownTarget { device: id.clone() });
                         }
                         if !seen_items.insert(id.clone()) {
-                            return Err(error("groupes", "un équipement est répété"));
+                            return Err(error("groupes", "a device is repeated"));
                         }
                     }
                     groups.push(group.clone());
                 }
                 if seen_items != set {
-                    return Err(error(
-                        "groupes",
-                        "les groupes ne couvrent pas toute la cible",
-                    ));
+                    return Err(error("groupes", "the groups do not cover the whole target"));
                 }
                 groups
             }
         };
         if groups.len() > WAVES_MAX {
-            return Err(error("vagues", "plus de 1 000 vagues"));
+            return Err(error("vagues", "more than 1,000 waves"));
         }
         let waves = groups
             .into_iter()
@@ -626,7 +627,7 @@ impl WaveDeployment {
     ) -> Result<WavesReport, WavesError> {
         Err(WavesError::InvalidStrategy {
             field: "executer".to_owned(),
-            reason: "exécution de vagues indisponible dans ce contexte d'intégration".to_owned(),
+            reason: "wave execution unavailable in this integration context".to_owned(),
         })
     }
 
@@ -647,7 +648,7 @@ impl WaveDeployment {
     ) -> Result<WavesResumption, WavesError> {
         Err(WavesError::InvalidStrategy {
             field: "reprise".to_owned(),
-            reason: "reprise persistée après arrêt indisponible dans ce contexte d'intégration"
+            reason: "persisted resumption after stop unavailable in this integration context"
                 .to_owned(),
         })
     }
@@ -661,10 +662,10 @@ mod tests {
     // exigence: BRIEF-SIG-1
     fn ids(count: usize) -> Vec<DeviceId> {
         (0..count)
-            .map(|i| match DeviceId::new(&format!("unite-{i:04}")) {
+            .map(|i| match DeviceId::new(&format!("unit-{i:04}")) {
                 Ok(id) => id,
-                Err(_) => DeviceId::new("id-invalide-de-test")
-                    .unwrap_or_else(|_| unreachable!("identifiant constant valide")),
+                Err(_) => DeviceId::new("invalid-test-id")
+                    .unwrap_or_else(|_| unreachable!("valid constant identifier")),
             })
             .collect()
     }
@@ -703,7 +704,7 @@ mod tests {
         if let Ok(plan) = outcome {
             assert_eq!(plan.waves.len(), DEVICES_MAX / 50);
             eprintln!(
-                "mesure partitionnement {} équipements: {:?}",
+                "partitioning measurement {} devices: {:?}",
                 DEVICES_MAX, duration
             );
         }
@@ -868,11 +869,11 @@ mod tests {
 
         let outcome = HealthResult {
             healthy: false,
-            probe: "sonde-sensible".to_owned(),
-            detail: "valeur-sensible".to_owned(),
+            probe: "sensitive-probe".to_owned(),
+            detail: "sensitive-value".to_owned(),
         };
         let rendered_result = format!("{outcome:?}");
-        assert!(!rendered_result.contains("sensible"));
+        assert!(!rendered_result.contains("sensitive"));
 
         for state in [
             DeploymentState::InProgress { wave: 3 },
@@ -899,7 +900,7 @@ mod tests {
             )
             .is_err()
         );
-        let absent = match DeviceId::new("hors-cible") {
+        let absent = match DeviceId::new("out-of-target") {
             Ok(id) => id,
             Err(_) => targets[0].clone(),
         };
@@ -923,7 +924,7 @@ mod tests {
     // exigence: BRIEF-SEC-5
     #[test]
     fn debug_deployment_displayed_only_metadata() {
-        let actor = ActorIdentity::new_value("operateur-test", EntryListener::Internal);
+        let actor = ActorIdentity::new_value("test-operator", EntryListener::Internal);
         assert!(actor.is_ok());
         if let Ok(actor) = actor {
             let deployment = WaveDeployment {
@@ -936,7 +937,7 @@ mod tests {
             };
             let rendered = format!("{deployment:?}");
             assert!(rendered.contains("equipements: 0"));
-            assert!(!rendered.contains("operateur-test"));
+            assert!(!rendered.contains("test-operator"));
         }
     }
 

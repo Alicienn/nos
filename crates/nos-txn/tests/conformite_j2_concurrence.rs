@@ -46,13 +46,13 @@ async fn conc_disjoint_transactions_hold_their_locks_at_same_time() {
 
     let state = v.state();
     assert!(state.waits.is_empty(), "personne n'attend : {state:?}");
-    assert_eq!(state.holders.len(), 4, "quatre équipements tenus");
+    assert_eq!(state.holders.len(), 4, "four devices held");
     assert_eq!(state.holders.get(&eq("r1")), Some(&t(1)));
     assert_eq!(state.holders.get(&eq("r2")), Some(&t(2)));
     assert_eq!(state.holders.get(&eq("r3")), Some(&t(2)));
     assert_eq!(state.holders.get(&eq("r4")), Some(&t(3)));
     drop((g1, g2, g3));
-    assert!(v.state().is_empty(), "tout est rendu");
+    assert!(v.state().is_empty(), "everything released");
 }
 
 // exigence: NSO-TXN-CONCURRENCE-01
@@ -72,7 +72,7 @@ async fn conc_only_overlap_waits() {
             assert_eq!(device, eq("r2"));
             assert_eq!(holder, Some(t(1)));
         }
-        other => panic!("VerrouNonObtenu attendu, obtenu {other:?}"),
+        other => panic!("LockNotObtained expected, got {other:?}"),
     }
     // r3, which T2 did not obtain, was not held by anyone.
     assert_eq!(v.state().holders.get(&eq("r3")), None);
@@ -97,10 +97,7 @@ async fn lock_limited_to_plan_devices() {
     // Neither more nor less than the devices of the plan.
     assert_eq!(g.keys(), &plan);
     let held_locks: BTreeSet<DeviceId> = v.state().holders.keys().cloned().collect();
-    assert_eq!(
-        held_locks, plan,
-        "seuls les équipements du plan sont verrouillés"
-    );
+    assert_eq!(held_locks, plan, "only the devices of the plan are locked");
     // A device outside the plan remains available for another transaction.
     let other = v
         .acquire(&keys(&["r1", "r3", "r4"]), t(8), Some(Duration::ZERO))

@@ -149,7 +149,7 @@ proptest! {
         for s in outputs {
             s.map_err(failure)?.map_err(failure)?.map_err(failure)?;
         }
-        prop_assert!(!violation.load(Ordering::SeqCst), "une clé a eu deux détenteurs");
+        prop_assert!(!violation.load(Ordering::SeqCst), "a key had two holders");
         for c in counters.iter() {
             prop_assert_eq!(c.load(Ordering::SeqCst), 0);
         }
@@ -187,7 +187,7 @@ proptest! {
             Ok::<_, TestCaseError>(outputs)
         })?;
         for s in outputs {
-            s.map_err(|_| TestCaseError::fail("interblocage : borne de temps dépassée"))?
+            s.map_err(|_| TestCaseError::fail("deadlock : time bound exceeded"))?
                 .map_err(failure)?
                 .map_err(failure)?;
         }
@@ -221,7 +221,7 @@ proptest! {
                 }
             })
             .await;
-            start.map_err(|_| TestCaseError::fail("W n'est jamais entrée dans la file"))?;
+            start.map_err(|_| TestCaseError::fail("W never entered the queue"))?;
             // flow of more recent requests, which repeat
             let mut hs = Vec::new();
             for (n, (masked, yields, turns)) in flow.iter().enumerate() {
@@ -246,11 +246,11 @@ proptest! {
             }
             Ok::<_, TestCaseError>((rw, outputs))
         })?;
-        rw.map_err(|_| TestCaseError::fail("famine : W n'a jamais obtenu ses clés"))?
+        rw.map_err(|_| TestCaseError::fail("starvation : W never obtained its keys"))?
             .map_err(failure)?
             .map_err(failure)?;
         for s in outputs {
-            s.map_err(|_| TestCaseError::fail("flux bloqué"))?
+            s.map_err(|_| TestCaseError::fail("stream blocked"))?
                 .map_err(failure)?
                 .map_err(failure)?;
         }
@@ -289,11 +289,11 @@ proptest! {
                     // cancelled or already finished: both are allowed
                     let _ = tokio::time::timeout(BOUND, h)
                         .await
-                        .map_err(|_| TestCaseError::fail("tâche bloquée"))?;
+                        .map_err(|_| TestCaseError::fail("task blocked"))?;
                 } else {
                     let r = tokio::time::timeout(BOUND, h)
                         .await
-                        .map_err(|_| TestCaseError::fail("tâche bloquée"))?;
+                        .map_err(|_| TestCaseError::fail("task blocked"))?;
                     r.map_err(failure)?.map_err(failure)?;
                 }
             }

@@ -902,7 +902,7 @@ pub(crate) fn external_changes(
             .ok_or_else(|| TxnError::UnverifiedApplication {
                 device: device.clone(),
                 source: Box::new(nos_devices::errors::DeviceError::InventoryInvalid {
-                    reason: "relecture absente".into(),
+                    reason: "read-back missing".into(),
                 }),
             })?;
         changes.push(DeviceChange::Config {
