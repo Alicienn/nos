@@ -55,7 +55,7 @@ fn bench_ctx() -> Arc<YangContext> {
         ContextBuilder::new().add_module_text(YANG_BENCH, FormatSource::Yang),
         "YANG syntax",
     );
-    Arc::new(ok_or_panic(builder.compile(), "compilation YANG"))
+    Arc::new(ok_or_panic(builder.compile(), "YANG compilation"))
 }
 
 /// Prepares a tree of 50,000 leaves (25,000 items x 2 leaves: id + val).
@@ -64,7 +64,7 @@ fn prepare_tree_50k(ctx: &Arc<YangContext>) -> DataTree {
     for i in 0..25_000u32 {
         let cur_path = ok_or_panic(
             DataPath::parse(&format!("/ecarts-bench:ecarts/item[id='{i}']/val")),
-            "chemin",
+            "path",
         );
         ok_or_panic(
             a.define_leaf(&cur_path, DataValue::Uint32(i)),
@@ -102,7 +102,7 @@ fn two_variables() -> ((String, String), (String, String)) {
     }
     assert!(
         found_items.len() == 2,
-        "il faut deux variables d'environnement parmi {candidates:?} pour authentifier le simulateur"
+        "two environment variables are needed among {candidates:?} to authenticate the simulator"
     );
     let b = found_items.remove(1);
     let a = found_items.remove(0);
@@ -138,7 +138,7 @@ fn drifts_comparison_50k(c: &mut Criterion) {
     let read_data = kept.clone();
 
     // Check outside the measured loop.
-    let d = ok_or_panic(compare(&kept, &read_data, DefaultMode::Reduce), "comparer");
+    let d = ok_or_panic(compare(&kept, &read_data, DefaultMode::Reduce), "compare");
     assert!(
         d.is_empty(),
         "the unchanged config must yield an empty diff"
@@ -152,7 +152,7 @@ fn drifts_comparison_50k(c: &mut Criterion) {
                     black_box(&read_data),
                     black_box(DefaultMode::Reduce),
                 ),
-                "comparer",
+                "compare",
             );
             black_box(res);
         });
@@ -166,7 +166,7 @@ fn drifts_comparison_50k(c: &mut Criterion) {
                     black_box(&read_data),
                     black_box(DefaultMode::Explicit),
                 ),
-                "comparer",
+                "compare",
             );
             black_box(res);
         });
@@ -219,14 +219,14 @@ fn drifts_simulator_50k(c: &mut Criterion) {
                 },
                 &sim.fingerprint_host_key(),
             ),
-            "équipement",
+            "device",
         )
         .with_port(sim.address().port());
 
         let ctx = bench_ctx();
         let tree = prepare_tree_50k(&ctx);
 
-        let store = ok_or_panic(Store::in_memory(), "magasin");
+        let store = ok_or_panic(Store::in_memory(), "store");
         ok_or_panic(
             Inventory::on(&store).add(
                 eq.clone(),
@@ -276,7 +276,7 @@ fn drifts_simulator_50k(c: &mut Criterion) {
                         black_box(&store),
                     )
                     .await,
-                    "vérification d'écarts",
+                    "drift check",
                 )
             });
             black_box(report);

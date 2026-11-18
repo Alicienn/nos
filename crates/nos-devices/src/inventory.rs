@@ -38,14 +38,14 @@
 //!
 //! ```text
 //! "NOSEQ" (5 octets) | version u8 = 1
-//! id : texte | hote : texte | port : u16 petit-boutiste | profil : texte
-//! source : tag u8 (1 = Environnement) puis utilisateur : texte, mot_de_passe : texte
-//! empreinte_hote : texte | n : u32 petit-boutiste | n × texte (capacites)
-//! texte = longueur u32 petit-boutiste, puis octets UTF-8
+//! id : text | hote : text | port : u16 little-endian | profil : text
+//! source : tag u8 (1 = Environment) then utilisateur : text, mot_de_passe : text
+//! empreinte_hote : text | n : u32 little-endian | n × text (capacites)
+//! text = length u32 little-endian, then UTF-8 bytes
 //! ```
 //!
 //! No byte after the last capability. Source tag 2 (J2, WP203):
-//! encrypted credentials, `2 | n u32 small-boutiste | n bytes` instead of `user` and `password`; tags 3 and
+//! encrypted credentials, `2 | n u32 little-endian | n bytes` instead of `user` and `password`; tags 3 and
 //! above are reserved; a record without encrypted credentials keeps
 //! the J1 bytes (tag 1). The decoder never reserves memory based on
 //! an announced length (`n` is bounded by the remaining bytes). A
@@ -126,7 +126,7 @@ fn is_valid_variable_name(name: &str) -> bool {
 ///     user: "NOS_U".to_owned(),
 ///     password: "NOS_P".to_owned(),
 /// };
-/// assert_eq!(s.to_string(), "variables d'environnement NOS_U (utilisateur) et NOS_P (mot de passe)");
+/// assert_eq!(s.to_string(), "environment variables NOS_U (user) and NOS_P (password)");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredentialsSource {
@@ -143,15 +143,15 @@ pub enum CredentialsSource {
 }
 
 impl fmt::Display for CredentialsSource {
-    /// `variables d'environment <U> (user) and <P> (word de password)`: names, never
+    /// `environment variables <U> (user) and <P> (password)`: names, never
     /// values.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CredentialsSource::Environment { user, password } => write!(
                 f,
-                "variables d'environnement {user} (utilisateur) et {password} (mot de passe)"
+                "environment variables {user} (user) and {password} (password)"
             ),
-            CredentialsSource::Digits(_) => f.write_str("identifiants chiffrés"),
+            CredentialsSource::Digits(_) => f.write_str("encrypted credentials"),
         }
     }
 }
@@ -303,7 +303,7 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// [`DeviceError::InventoryInvalid`], of which `reason` begins with `équipement <id> :`.
+    /// [`DeviceError::InventoryInvalid`], of which `reason` begins with `device <id> :`.
     ///
     /// ```no_run
     /// # fn example(r1: nos_devices::inventory::Device) -> Result<(), nos_devices::errors::DeviceError> {
@@ -320,19 +320,19 @@ impl Device {
                 .any(|c| c.is_control() || c == ' ' || c == '/')
         {
             return Err(DeviceError::InventoryInvalid {
-                reason: format!("équipement {} : hôte invalide", self.id),
+                reason: format!("device {} : invalid host", self.id),
             });
         }
 
         if self.port == 0 {
             return Err(DeviceError::InventoryInvalid {
-                reason: format!("équipement {} : port 0 interdit", self.id),
+                reason: format!("device {} : port 0 forbidden", self.id),
             });
         }
 
         if self.profile.is_empty() {
             return Err(DeviceError::InventoryInvalid {
-                reason: format!("équipement {} : nom de profil vide", self.id),
+                reason: format!("device {} : empty profile name", self.id),
             });
         }
 
@@ -340,16 +340,13 @@ impl Device {
             CredentialsSource::Environment { user, password } => {
                 if !is_valid_variable_name(user) {
                     return Err(DeviceError::InventoryInvalid {
-                        reason: format!(
-                            "équipement {} : variable d'utilisateur « {user} » invalide",
-                            self.id
-                        ),
+                        reason: format!("device {} : invalid user variable « {user} »", self.id),
                     });
                 }
                 if !is_valid_variable_name(password) {
                     return Err(DeviceError::InventoryInvalid {
                         reason: format!(
-                            "équipement {} : variable de mot de passe « {password} » invalide",
+                            "device {} : invalid password variable « {password} »",
                             self.id
                         ),
                     });
@@ -362,7 +359,7 @@ impl Device {
         if self.fingerprint_host.is_empty() || self.fingerprint_host.chars().any(|c| c.is_control())
         {
             return Err(DeviceError::InventoryInvalid {
-                reason: format!("équipement {} : empreinte d'hôte invalide", self.id),
+                reason: format!("device {} : invalid host fingerprint", self.id),
             });
         }
 
@@ -372,7 +369,7 @@ impl Device {
             .any(|c| c.is_empty() || c.chars().any(|cur_path| cur_path.is_control()))
         {
             return Err(DeviceError::InventoryInvalid {
-                reason: format!("équipement {} : capacité invalide", self.id),
+                reason: format!("device {} : invalid capability", self.id),
             });
         }
 
@@ -407,7 +404,7 @@ impl Device {
             return Err(DeviceError::IncompatibleProfile {
                 device: self.id.clone(),
                 reason: format!(
-                    "profil « {} » différent de la fiche « {} »",
+                    "profile « {} » differs from the record « {} »",
                     profile.name, self.profile
                 ),
             });
@@ -435,7 +432,7 @@ impl fmt::Display for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} ({}:{}, profil {})",
+            "{} ({}:{}, profile {})",
             self.id, self.host, self.port, self.profile
         )
     }
@@ -563,7 +560,7 @@ impl<'a> RecordReader<'a> {
         let b = self.read_bytes(len)?;
         std::str::from_utf8(b)
             .map(|s| s.to_owned())
-            .map_err(|e| self.error(format!("UTF-8 invalide : {e}")))
+            .map_err(|e| self.error(format!("invalid UTF-8: {e}")))
     }
 }
 
@@ -581,7 +578,7 @@ impl<'a> RecordReader<'a> {
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let id = DeviceId::new("r1")?;
-/// assert!(decode_record(&id, b"pas une fiche").is_err());
+/// assert!(decode_record(&id, b"not a record").is_err());
 /// # Ok(()) }
 /// ```
 pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError> {
@@ -589,7 +586,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
 
     let magic = reader.read_bytes(5)?;
     if magic != MAGIC_RECORD {
-        return Err(reader.error("magie invalide"));
+        return Err(reader.error("invalid magic"));
     }
 
     let version = reader.read_u8()?;
@@ -600,7 +597,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
     let read_name = reader.read_text()?;
     if read_name != id.as_str() {
         return Err(reader.error(format!(
-            "nom lu « {read_name} » différent de l'identifiant attendu « {id} »"
+            "name read « {read_name} » differs from the expected identifier « {id} »"
         )));
     }
 
@@ -621,7 +618,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
             CredentialsSource::Digits(EncryptedCredentials::from_bytes(value))
         }
         other => {
-            return Err(reader.error(format!("tag de source d'identifiants inconnu : {other}")));
+            return Err(reader.error(format!("unknown credentials source tag: {other}")));
         }
     };
 
@@ -629,9 +626,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
     let n = reader.read_u32()? as usize;
     let remaining_bytes = reader.bytes.len() - reader.pos;
     if n > remaining_bytes / 4 {
-        return Err(
-            reader.error("nombre de capacités disproportionné par rapport aux octets restants")
-        );
+        return Err(reader.error("number of capabilities disproportionate to the remaining bytes"));
     }
 
     let mut capabilities = Vec::with_capacity(n);
@@ -640,7 +635,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
     }
 
     if reader.pos != reader.bytes.len() {
-        return Err(reader.error("octets supplémentaires après la fin de la fiche"));
+        return Err(reader.error("extra bytes after the end of the record"));
     }
 
     Ok(Device {
@@ -1076,25 +1071,25 @@ impl<'m> Inventory<'m> {
                 || host.len() > 255
                 || host.chars().any(|c| c.is_control() || c == ' ' || c == '/')
             {
-                return Err(invalid("hote", "adresse vide ou invalide"));
+                return Err(invalid("hote", "empty or invalid address"));
             }
             eq.host = host;
         }
         if let Some(port) = modification.port {
             if port == 0 {
-                return Err(invalid("port", "le port doit être différent de zéro"));
+                return Err(invalid("port", "the port must be different from zero"));
             }
             eq.port = port;
         }
         if let Some(profile) = modification.profile {
             if profile.is_empty() {
-                return Err(invalid("profil", "nom vide"));
+                return Err(invalid("profil", "empty name"));
             }
             eq.profile = profile;
         }
         if let Some(fp) = modification.fingerprint_host {
             if fp.is_empty() || fp.chars().any(char::is_control) {
-                return Err(invalid("empreinte_hote", "empreinte vide ou invalide"));
+                return Err(invalid("empreinte_hote", "empty or invalid fingerprint"));
             }
             eq.fingerprint_host = fp;
         }
@@ -1102,12 +1097,15 @@ impl<'m> Inventory<'m> {
             if let CredentialsSource::Digits(digits) = &ids
                 && digits.bytes().len() < 28
             {
-                return Err(invalid("identifiants", "chiffré vide ou tronqué"));
+                return Err(invalid(
+                    "identifiants",
+                    "empty or truncated encrypted value",
+                ));
             }
             if let CredentialsSource::Environment { user, password } = &ids
                 && (!is_valid_variable_name(user) || !is_valid_variable_name(password))
             {
-                return Err(invalid("identifiants", "nom de variable vide ou invalide"));
+                return Err(invalid("identifiants", "empty or invalid variable name"));
             }
             eq.identifiers = ids;
         }
@@ -1287,7 +1285,7 @@ mod tests {
             user: "USER".to_owned(),
             password: "PASS".to_owned(),
         };
-        let eq = Device::new("r1", "10.0.0.1", "profil", source, "fp")
+        let eq = Device::new("r1", "10.0.0.1", "profile", source, "fp")
             .unwrap()
             .with_port(830)
             .with_capabilities(vec!["cap1".to_owned(), "cap2".to_owned()]);

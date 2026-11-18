@@ -88,7 +88,7 @@ struct Folder(PathBuf);
 impl Folder {
     fn new() -> Folder {
         let path = std::env::temp_dir().join(random("nos-wp121t-inv-"));
-        ok(std::fs::create_dir_all(&path), "création du dossier");
+        ok(std::fs::create_dir_all(&path), "creating directory");
         Folder(path)
     }
 
@@ -160,7 +160,7 @@ fn source() -> CredentialsSource {
 fn device(name: &str) -> Device {
     ok(
         Device::new(name, "192.0.2.10", PROFILE, source(), FINGERPRINT),
-        "construction de l'équipement",
+        "device construction",
     )
 }
 
@@ -169,7 +169,7 @@ fn profiles() -> Vec<String> {
 }
 
 fn id(name: &str) -> DeviceId {
-    ok(device_name(name), "nom d'équipement")
+    ok(device_name(name), "device name")
 }
 
 fn timestamp(n: u64) -> Timestamp {
@@ -181,8 +181,8 @@ fn write_config(store: &Store, schema: &Arc<YangContext>, eq: &DeviceId) {
     let empty = DataTree::new(Arc::clone(schema));
     let mut full = DataTree::new(Arc::clone(schema));
     let path = ok(DataPath::parse("/nos-wp121t:conf/nom"), "chemin");
-    ok(full.define_text(&path, "a"), "définir le nom");
-    let difference = ok(diff(&empty, &full), "différence");
+    ok(full.define_text(&path, "a"), "set the name");
+    let difference = ok(diff(&empty, &full), "difference");
     ok(
         store.validate_commit(NewCommit {
             author: "test".to_owned(),
@@ -205,37 +205,37 @@ fn write_config(store: &Store, schema: &Arc<YangContext>, eq: &DeviceId) {
 // exigence: NSO-DEVICE-ARBRE-01
 #[tokio::test(flavor = "multi_thread")]
 async fn inventory_empty() {
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     let inventory = Inventory::on(&store);
-    assert!(ok(inventory.list_entries(), "lister").is_empty());
-    assert!(ok(inventory.obtain(&id("r1")), "obtenir").is_none());
+    assert!(ok(inventory.list_entries(), "list").is_empty());
+    assert!(ok(inventory.obtain(&id("r1")), "get").is_none());
 }
 
 // exigence: NSO-DEVICE-ARBRE-01, NSO-DEVICE-ARBRE-03, NSO-DEVICE-ARBRE-04
 #[tokio::test(flavor = "multi_thread")]
 async fn inventory_add_reread() {
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     let inventory = Inventory::on(&store);
     let r1 = device("r1");
     assert_eq!(DEFAULT_PORT, 830);
-    assert_eq!(r1.port, 830, "port omis : 830 par défaut");
+    assert_eq!(r1.port, 830, "port omitted: 830 by default");
 
     let number_value = ok(
         inventory.add(r1.clone(), &profiles(), "alice", timestamp(1)),
-        "ajouter",
+        "add",
     );
     // an addition is a commit to the log
-    assert_eq!(ok(store.last_commit(), "dernier"), Some(number_value));
+    assert_eq!(ok(store.last_commit(), "last"), Some(number_value));
     assert_eq!(number_value, CommitNumber(1));
 
-    let reread = present(ok(inventory.obtain(&id("r1")), "obtenir"), "r1");
-    assert_eq!(reread, r1, "relu à l'identique");
+    let reread = present(ok(inventory.obtain(&id("r1")), "get"), "r1");
+    assert_eq!(reread, r1, "reread identically");
     assert_eq!(reread.port, 830);
     assert_eq!(reread.host, "192.0.2.10");
     assert_eq!(reread.profile, PROFILE);
     assert_eq!(reread.fingerprint_host, FINGERPRINT);
     assert_eq!(reread.identifiers, source());
-    assert_eq!(ok(inventory.list_entries(), "lister"), vec![r1]);
+    assert_eq!(ok(inventory.list_entries(), "list"), vec![r1]);
 }
 
 // exigence: NSO-DEVICE-ARBRE-02
@@ -246,13 +246,13 @@ async fn inventory_invalid_name() {
     for name in ["", "a b", "a/b", long.as_str(), too_long_by_one.as_str()] {
         match device_name(name) {
             Err(DeviceError::InvalidName { name: refused, .. }) => {
-                assert_eq!(refused, name, "l'erreur donne le nom refusé");
+                assert_eq!(refused, name, "the error gives the refused name");
             }
-            other => panic!("nom {name:?} : NomInvalide attendue, reçu {other:?}"),
+            other => panic!("name {name:?}: InvalidName expected, received {other:?}"),
         }
         match Device::new(name, "192.0.2.10", PROFILE, source(), FINGERPRINT) {
             Err(DeviceError::InvalidName { name: refused, .. }) => assert_eq!(refused, name),
-            other => panic!("nom {name:?} : NomInvalide attendue, reçu {other:?}"),
+            other => panic!("name {name:?}: InvalidName expected, received {other:?}"),
         }
     }
     // 64 characters: accepted (contract limit)
@@ -263,27 +263,24 @@ async fn inventory_invalid_name() {
 // exigence: NSO-DEVICE-ARBRE-02
 #[tokio::test(flavor = "multi_thread")]
 async fn inventory_duplicate_name() {
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     let inventory = Inventory::on(&store);
     let first = device("r1");
     ok(
         inventory.add(first.clone(), &profiles(), "alice", timestamp(1)),
-        "premier ajout",
+        "first addition",
     );
-    let last = ok(store.last_commit(), "dernier");
+    let last = ok(store.last_commit(), "last");
 
     let mut second = device("r1");
     second.host = "192.0.2.99".to_owned();
     match inventory.add(second, &profiles(), "alice", timestamp(2)) {
         Err(DeviceError::Duplicate { id: duplicate }) => assert_eq!(duplicate.as_str(), "r1"),
-        other => panic!("Doublon attendue, reçu {other:?}"),
+        other => panic!("Duplicate expected, received {other:?}"),
     }
     // the first is unchanged and nothing is written
-    assert_eq!(
-        present(ok(inventory.obtain(&id("r1")), "obtenir"), "r1"),
-        first
-    );
-    assert_eq!(ok(store.last_commit(), "dernier"), last);
+    assert_eq!(present(ok(inventory.obtain(&id("r1")), "get"), "r1"), first);
+    assert_eq!(ok(store.last_commit(), "last"), last);
     // the name is case-sensitive
     assert!(
         inventory
@@ -295,12 +292,12 @@ async fn inventory_duplicate_name() {
 // exigence: NSO-DEVICE-ARBRE-03, NSO-DEVICE-ARBRE-04
 #[tokio::test(flavor = "multi_thread")]
 async fn inventory_invalid_fields() {
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     let inventory = Inventory::on(&store);
     let mut case: Vec<(&str, Device)> = Vec::new();
     let mut without_host = device("r1");
     without_host.host = String::new();
-    case.push(("hôte vide", without_host));
+    case.push(("empty host", without_host));
     case.push(("port 0", device("r1").with_port(0)));
     for variable in ["", "1abc", "a-b", "a b"] {
         let mut e = device("r1");
@@ -308,28 +305,28 @@ async fn inventory_invalid_fields() {
             user: variable.to_owned(),
             password: VAR_PASSWORD.to_owned(),
         };
-        case.push(("variable d'utilisateur invalide", e));
+        case.push(("invalid user variable", e));
         let mut e = device("r1");
         e.identifiers = CredentialsSource::Environment {
             user: VAR_USER.to_owned(),
             password: variable.to_owned(),
         };
-        case.push(("variable de mot de passe invalide", e));
+        case.push(("invalid password variable", e));
     }
     for (name, e) in case {
         match inventory.add(e.clone(), &profiles(), "alice", timestamp(1)) {
             Err(DeviceError::InventoryInvalid { reason }) => {
                 assert!(
                     reason.contains("r1"),
-                    "{name} : la raison nomme l'équipement : {reason}"
+                    "{name} : the reason names the device: {reason}"
                 );
             }
-            other => panic!("{name} ({e:?}) : InventaireInvalide attendue, reçu {other:?}"),
+            other => panic!("{name} ({e:?}): InventoryInvalid expected, received {other:?}"),
         }
         assert!(e.validate().is_err(), "{name}");
     }
-    assert!(ok(inventory.list_entries(), "lister").is_empty());
-    assert_eq!(ok(store.last_commit(), "dernier"), None, "rien n'est écrit");
+    assert!(ok(inventory.list_entries(), "list").is_empty());
+    assert_eq!(ok(store.last_commit(), "last"), None, "nothing is written");
     // valid variable names (a letter or `_`, then letters, digits, `_`) are accepted
     let mut valid = device("r2");
     valid.identifiers = CredentialsSource::Environment {
@@ -342,7 +339,7 @@ async fn inventory_invalid_fields() {
 // exigence: NSO-DEVICE-ARBRE-05
 #[tokio::test(flavor = "multi_thread")]
 async fn inventory_unknown_profile() {
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     let inventory = Inventory::on(&store);
     let mut r1 = device("r1");
     r1.profile = "inexistant".to_owned();
@@ -353,55 +350,55 @@ async fn inventory_unknown_profile() {
             known_items: lists,
         }) => {
             assert_eq!(profile, "inexistant");
-            assert_eq!(lists, known_items, "l'erreur liste les profils connus");
+            assert_eq!(lists, known_items, "the error lists the known profiles");
         }
-        other => panic!("ProfilInconnu attendue, reçu {other:?}"),
+        other => panic!("UnknownProfile expected, received {other:?}"),
     }
-    assert!(ok(inventory.list_entries(), "lister").is_empty());
-    assert_eq!(ok(store.last_commit(), "dernier"), None);
+    assert!(ok(inventory.list_entries(), "list").is_empty());
+    assert_eq!(ok(store.last_commit(), "last"), None);
 }
 
 // exigence: NSO-DEVICE-ARBRE-01
 #[tokio::test(flavor = "multi_thread")]
 async fn inventory_remove() {
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     let schema = schema();
     let inventory = Inventory::on(&store);
     let r1 = id("r1");
     ok(
         inventory.add(device("r1"), &profiles(), "alice", timestamp(1)),
-        "ajouter",
+        "add",
     );
     write_config(&store, &schema, &r1);
     assert!(
-        ok(store.read_config(&r1, &schema), "lire la config").is_some(),
-        "la copie est lisible avant le retrait"
+        ok(store.read_config(&r1, &schema), "read the config").is_some(),
+        "the copy is readable before removal"
     );
 
-    let prior = ok(store.last_commit(), "dernier");
+    let prior = ok(store.last_commit(), "last");
     let number_value = ok(inventory.remove(&r1, "alice", timestamp(2)), "retirer");
-    assert_eq!(Some(number_value), ok(store.last_commit(), "dernier"));
-    assert!(Some(number_value) > prior, "le retrait est un commit");
-    assert!(ok(inventory.list_entries(), "lister").is_empty());
-    assert!(ok(inventory.obtain(&r1), "obtenir").is_none());
+    assert_eq!(Some(number_value), ok(store.last_commit(), "last"));
+    assert!(Some(number_value) > prior, "the removal is a commit");
+    assert!(ok(inventory.list_entries(), "list").is_empty());
+    assert!(ok(inventory.obtain(&r1), "get").is_none());
     assert!(
-        ok(store.read_config(&r1, &schema), "lire la config").is_none(),
-        "la copie de config n'est plus lisible"
+        ok(store.read_config(&r1, &schema), "read the config").is_none(),
+        "the config copy is no longer readable"
     );
 }
 
 // exigence: NSO-DEVICE-ARBRE-01
 #[tokio::test(flavor = "multi_thread")]
 async fn inventory_remove_absent() {
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     let inventory = Inventory::on(&store);
     match inventory.remove(&id("r9"), "alice", timestamp(1)) {
         Err(DeviceError::UnknownDevice { id: unknown }) => {
             assert_eq!(unknown.as_str(), "r9");
         }
-        other => panic!("EquipementInconnu attendue, reçu {other:?}"),
+        other => panic!("UnknownDevice expected, received {other:?}"),
     }
-    assert_eq!(ok(store.last_commit(), "dernier"), None, "rien n'est écrit");
+    assert_eq!(ok(store.last_commit(), "last"), None, "nothing is written");
 }
 
 // exigence: NSO-DEVICE-ARBRE-01
@@ -411,20 +408,17 @@ async fn inventory_persistence() {
     let file = folder.path().join("magasin.redb");
     let r1 = device("r1");
     {
-        let store = ok(Store::open(&file, StoreOptions::default()), "ouvrir");
+        let store = ok(Store::open(&file, StoreOptions::default()), "open");
         let inventory = Inventory::on(&store);
         ok(
             inventory.add(r1.clone(), &profiles(), "alice", timestamp(1)),
-            "ajouter",
+            "add",
         );
     }
-    let store = ok(Store::open(&file, StoreOptions::default()), "rouvrir");
+    let store = ok(Store::open(&file, StoreOptions::default()), "reopen");
     let inventory = Inventory::on(&store);
-    assert_eq!(ok(inventory.list_entries(), "lister"), vec![r1.clone()]);
-    assert_eq!(
-        present(ok(inventory.obtain(&id("r1")), "obtenir"), "r1"),
-        r1
-    );
+    assert_eq!(ok(inventory.list_entries(), "list"), vec![r1.clone()]);
+    assert_eq!(present(ok(inventory.obtain(&id("r1")), "get"), "r1"), r1);
 }
 
 // exigence: BRIEF-SEC-1
@@ -440,15 +434,15 @@ async fn inventory_secret_never_stored() {
     let folder = Folder::new();
     let file = folder.path().join("magasin.redb");
     {
-        let store = ok(Store::open(&file, StoreOptions::default()), "ouvrir");
+        let store = ok(Store::open(&file, StoreOptions::default()), "open");
         let inventory = Inventory::on(&store);
         let r1 = device("r1");
         ok(
             inventory.add(r1.clone(), &profiles(), "alice", timestamp(1)),
-            "ajouter",
+            "add",
         );
         // reading the credentials and caching the capabilities store nothing secret
-        let target = ok(Inventory::ssh_target(&r1), "cible SSH");
+        let target = ok(Inventory::ssh_target(&r1), "SSH target");
         assert_eq!(target.user, ids.user);
         ok(
             inventory.memorize_capabilities(
@@ -457,15 +451,15 @@ async fn inventory_secret_never_stored() {
                 "alice",
                 timestamp(2),
             ),
-            "capacités",
+            "capabilities",
         );
     }
-    let bytes = ok(std::fs::read(&file), "lecture du fichier de base");
+    let bytes = ok(std::fs::read(&file), "reading the base file");
     assert!(!bytes.is_empty());
     let secret = ids.password.as_bytes();
     assert!(
         !bytes.windows(secret.len()).any(|f| f == secret),
-        "le mot de passe apparaît dans le fichier de base"
+        "the password appears in the base file"
     );
 }
 
@@ -492,19 +486,19 @@ async fn inventory_variable_absent() {
             },
             FINGERPRINT,
         ),
-        "équipement",
+        "device",
     );
     match Inventory::ssh_target(&r1) {
         Err(DeviceError::AbsentCredentials { device, variable }) => {
             assert_eq!(device.as_str(), "r1");
-            assert_eq!(variable, absent, "l'erreur nomme la variable");
+            assert_eq!(variable, absent, "the error names the variable");
         }
-        other => panic!("IdentifiantsAbsents attendue, reçu {other:?}"),
+        other => panic!("AbsentCredentials expected, received {other:?}"),
     }
     // the error displays no value
     let message = match Inventory::ssh_target(&r1) {
         Err(e) => format!("{e} {e:?}"),
-        Ok(_) => panic!("la variable est absente"),
+        Ok(_) => panic!("the variable is absent"),
     };
     assert!(!message.contains(&ids.user));
 
@@ -521,13 +515,13 @@ async fn inventory_variable_absent() {
             },
             FINGERPRINT,
         ),
-        "équipement",
+        "device",
     );
     match Inventory::ssh_target(&r2) {
         Err(DeviceError::AbsentCredentials { variable, .. }) => {
             assert_eq!(variable, without_user);
         }
-        other => panic!("IdentifiantsAbsents attendue, reçu {other:?}"),
+        other => panic!("AbsentCredentials expected, received {other:?}"),
     }
 }
 
@@ -542,7 +536,7 @@ async fn inventory_secret_never_displayed() {
         }
     };
     let r1 = device("r1");
-    let target = ok(Inventory::ssh_target(&r1), "cible SSH");
+    let target = ok(Inventory::ssh_target(&r1), "SSH target");
     // the credentials are indeed resolved: the user is the one from the environment
     assert_eq!(target.user, ids.user);
     assert_eq!(target.host, "192.0.2.10");
@@ -562,7 +556,7 @@ async fn inventory_secret_never_displayed() {
     for output in &outputs {
         assert!(
             !output.contains(secret),
-            "le mot de passe apparaît dans « {output} »"
+            "the password appears in « {output} »"
         );
     }
 }

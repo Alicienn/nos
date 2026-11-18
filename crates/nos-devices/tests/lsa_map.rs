@@ -87,7 +87,7 @@ fn parse(yaml: &str) -> LowerNodeMap {
 
 #[test]
 fn lmp_map_with_two_lower_nodes_is_parsed() {
-    // exigence: NSO-HA-LSA-02
+    // requirement: NSO-HA-LSA-02
     let (a, b) = (
         format!("lower-a{}", random()),
         format!("lower-b{}", random()),
@@ -113,14 +113,14 @@ fn lmp_map_with_two_lower_nodes_is_parsed() {
     assert_eq!(nodes[0].inventory_device.as_str(), a);
     assert!(map.node(&lower_id(&b)).is_some());
     assert!(
-        map.node(&lower_id(&format!("absent{}", random())))
+        map.node(&lower_id(&format!("missing{}", random())))
             .is_none()
     );
 }
 
 #[test]
 fn lmp_device_matches_an_exact_name() {
-    // exigence: NSO-HA-LSA-03
+    // requirement: NSO-HA-LSA-03
     let (a, b) = (format!("la{}", random()), format!("lb{}", random()));
     let (x, y) = (format!("pe{}", random()), format!("pe{}", random()));
     let yaml = map_yaml(&[
@@ -136,7 +136,7 @@ fn lmp_device_matches_an_exact_name() {
 
 #[test]
 fn lmp_device_matches_a_prefix_pattern() {
-    // exigence: NSO-HA-LSA-03
+    // requirement: NSO-HA-LSA-03
     let (a, b) = (format!("la{}", random()), format!("lb{}", random()));
     let r = random();
     let edge = format!("edge{r}-");
@@ -170,7 +170,7 @@ fn lmp_device_matches_a_prefix_pattern() {
 
 #[test]
 fn lmp_device_without_a_lower_node_is_an_error() {
-    // exigence: NSO-HA-LSA-03
+    // requirement: NSO-HA-LSA-03
     let exact = format!("pe{}", random());
     let map = parse(&map_yaml(&[node_yaml(
         "lower-1",
@@ -198,7 +198,7 @@ fn lmp_device_without_a_lower_node_is_an_error() {
 
 #[test]
 fn lmp_device_matching_two_lower_nodes_is_an_error() {
-    // exigence: NSO-HA-LSA-02
+    // requirement: NSO-HA-LSA-02
     let (a, b) = (format!("la{}", random()), format!("lb{}", random()));
     let r = random();
     let name = format!("edge{r}-1");
@@ -227,7 +227,7 @@ fn lmp_device_matching_two_lower_nodes_is_an_error() {
 
 #[test]
 fn lmp_duplicate_lower_node_name_is_rejected() {
-    // exigence: NSO-HA-LSA-02
+    // requirement: NSO-HA-LSA-02
     let n = format!("lower{}", random());
     let yaml = map_yaml(&[
         node_yaml(&n, "c1", None, &[("exact", "x1")]),
@@ -241,7 +241,7 @@ fn lmp_duplicate_lower_node_name_is_rejected() {
 
 #[test]
 fn lmp_top_inventory_refuses_a_direct_device() {
-    // exigence: NSO-HA-LSA-02
+    // requirement: NSO-HA-LSA-02
     let good = format!("lower{}", random());
     let direct = format!("router{}", random());
     let ok_list = [device_with_profile(&good, NOS_LOWER_PROFILE)];
@@ -262,7 +262,7 @@ fn lmp_top_inventory_refuses_a_direct_device() {
 
 #[test]
 fn lmp_group_by_lower_node_keeps_the_order_of_first_appearance() {
-    // exigence: NSO-HA-LSA-04
+    // requirement: NSO-HA-LSA-04
     let (a, b) = (format!("la{}", random()), format!("lb{}", random()));
     let r = random();
     let yaml = map_yaml(&[
@@ -288,7 +288,7 @@ fn lmp_group_by_lower_node_keeps_the_order_of_first_appearance() {
 
 #[test]
 fn lmp_invalid_reload_keeps_the_old_map() {
-    // exigence: NSO-HA-LSA-03
+    // requirement: NSO-HA-LSA-03
     let x = format!("pe{}", random());
     let valid = map_yaml(&[node_yaml("lower-old", "c1", None, &[("exact", &x)])]);
     let mut map = parse(&valid);
@@ -316,7 +316,7 @@ fn lmp_invalid_reload_keeps_the_old_map() {
 
 #[test]
 fn lmp_map_file_with_a_secret_is_rejected() {
-    // exigence: BRIEF-SEC-1
+    // requirement: BRIEF-SEC-1
     for key in ["password", "secret", "token", "key"] {
         let value = format!("v{}", random());
         let yaml = format!(
@@ -340,7 +340,7 @@ fn lmp_map_file_with_a_secret_is_rejected() {
 
 #[test]
 fn lmp_top_and_lower_cluster_names_must_differ() {
-    // exigence: NSO-HA-LSA-06
+    // requirement: NSO-HA-LSA-06
     let (ca, cb) = (format!("ca{}", random()), format!("cb{}", random()));
     let yaml = map_yaml(&[
         node_yaml("lower-a", &ca, None, &[("exact", "x1")]),

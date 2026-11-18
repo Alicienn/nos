@@ -20,18 +20,18 @@
 //!    a snapshot), **before** any reading of the device (as
 //!    `verify_drifts`): the version read is the `base` of the commit.
 //! 6. [`read_device_config`]: a single `get-config` of the datastore `running` (consistent snapshot of
-//!    the config), then decoding. `diff(gardée, read_data)` (`gardée` = empty tree without copy).
+//!    the config), then decoding. `diff(kept, read_data)` (`kept` = empty tree without copy).
 //! 7. Writing in **a single** commit (copy, version and record together; on
 //!    error, nothing is written): `Store::writing()`, re-reading of the record, `add` of `[Record Some(f'), Config { base, difference }]`,
 //!    `validate` (a single commit). `f'` is the record **re-read in the write
 //!    transaction** (not the argument `eq`, which may be stale) whose `capabilities` is
 //!    replaced by the URIs of the `<hello>`, as M6 returns them (no check: a successful
 //!    synchronization cannot fail on a capability). The message is `sync-from <id>
-//!    : <crées> créé(s), <supprimés> supprimé(s), <modifiés> modifié(s), <déplacés>
-//!    déplacé(s)`. Depending on what changed: config changed (or first copy) →
+//!    : <created> created, <deleted> deleted, <modified> modified, <moved>
+//!    moved`. Depending on what changed: config changed (or first copy) →
 //!    commit `[Record?, Config]` (the record is included only if its capabilities change);
 //!    **capabilities changed without config difference → record-only commit**,
-//!    message `inventory : capacités de <id>` (`unchanged == true`, `version` = this commit); **nothing changed → no commit**.
+//!    message `inventory : capabilities of <id>` (`unchanged == true`, `version` = this commit); **nothing changed → no commit**.
 //! 8. `sync_from` closes the session (`close`) **after** step 7, and
 //!    also on error at any step; a closing error is logged
 //!    (`tracing::warn!`, device name and error, never content) and never
@@ -105,13 +105,13 @@
 //! #     connector: &C, store: &Store, profile: &DeviceProfile, mut cache: CacheSchemas,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
 //! let inventory = Inventory::on(store);
-//! let r1 = inventory.obtain(&"r1".parse()?)?.ok_or("r1 inconnu")?;
+//! let r1 = inventory.obtain(&"r1".parse()?)?.ok_or("r1 unknown")?;
 //! let mut session = connector.open(&Inventory::ssh_target(&r1)?, None).await?;
 //! let schema = load_models(&r1.id, &mut session, profile, &mut cache).await?;
 //! let report = sync_on_session(
 //!     &mut session, &r1, None, &schema, store, "alice", Timestamp(1_700_000_000_000),
 //! ).await?;
-//! println!("inchangé : {}", report.unchanged);
+//! println!("unchanged : {}", report.unchanged);
 //! session.close().await?;
 //! # Ok(()) }
 //! ```
@@ -214,7 +214,7 @@ pub fn build_filter(
     if settings.read_filters.is_empty() {
         return Err(DeviceError::IncompatibleProfile {
             device: device.clone(),
-            reason: "la liste des filtres de lecture du profil est vide".to_owned(),
+            reason: "the list of read filters of the profile is empty".to_owned(),
         });
     }
 
@@ -279,7 +279,7 @@ pub fn is_filter_echo(reply: &[u8]) -> bool {
 /// # async fn example<S: DeviceSession>(id: DeviceId, session: &mut S, settings: EffectiveSettings, schema: Arc<YangContext>)
 /// #     -> Result<(), nos_devices::errors::DeviceError> {
 /// let read_data = nos_devices::sync::read_device_config(&id, session, &settings, &schema).await?;
-/// println!("{} nœuds", read_data.size());
+/// println!("{} nodes", read_data.size());
 /// # Ok(()) }
 /// ```
 pub async fn read_device_config<S: DeviceSession>(
@@ -387,7 +387,7 @@ pub struct SyncReport {
 /// let report = nos_devices::sync::sync_on_session(
 ///     session, &eq, None, &schema, &store, "alice", Timestamp(1),
 /// ).await?;
-/// println!("inchangé : {}", report.unchanged);
+/// println!("unchanged : {}", report.unchanged);
 /// # Ok(()) }
 /// ```
 pub async fn sync_on_session<S: DeviceSession>(
@@ -420,7 +420,7 @@ pub async fn sync_on_session<S: DeviceSession>(
             if s != arg {
                 tracing::warn!(
                     device = %eq.id,
-                    "les réglages effectifs de la session diffèrent de l'argument"
+                    "the effective settings of the session differ from the argument"
                 );
             }
             s.clone()
@@ -430,7 +430,7 @@ pub async fn sync_on_session<S: DeviceSession>(
         (None, None) => {
             return Err(DeviceError::IncompatibleProfile {
                 device: eq.id.clone(),
-                reason: "aucun réglage disponible pour cet équipement".to_owned(),
+                reason: "no settings available for this device".to_owned(),
             });
         }
     };
@@ -509,7 +509,7 @@ pub async fn sync_on_session<S: DeviceSession>(
         })?;
 
         let message = format!(
-            "sync-from {} : {} créé(s), {} supprimé(s), {} modifié(s), {} déplacé(s)",
+            "sync-from {} : {} created, {} deleted, {} modified, {} moved",
             eq.id, summary.created_items, summary.deleted_items, summary.modifies, summary.moved
         );
         let number = tx
@@ -531,7 +531,7 @@ pub async fn sync_on_session<S: DeviceSession>(
             source: e,
         })?;
 
-        let message = format!("inventaire : capacités de {}", eq.id);
+        let message = format!("inventory : capabilities of {}", eq.id);
         let number = tx
             .validate(author.to_owned(), message, timestamp)
             .map_err(|e| DeviceError::Storage {
@@ -556,7 +556,7 @@ pub async fn sync_on_session<S: DeviceSession>(
 /// `sync-from` of a device: opens a session, calls [`sync_on_session`], then closes
 /// the session **after** the commit, including on error (steps 1 to 8 of the
 /// module documentation). The `tracing` event at level `info`
-/// `sync-from terminé` carries `device`, `version`, `size` and `duration_ms`; never any config content
+/// `sync-from completed` carries `device`, `version`, `size` and `duration_ms`; never any config content
 /// or secret.
 ///
 /// # Errors
@@ -611,7 +611,7 @@ pub async fn sync_from<C: Connector>(
         tracing::warn!(
             device = %eq.id,
             error = %e,
-            "échec de la fermeture de session NETCONF"
+            "NETCONF session close failed"
         );
     }
 
@@ -621,7 +621,7 @@ pub async fn sync_from<C: Connector>(
             version = ?report.version,
             size = report.size,
             duration_ms = report.duration.as_millis() as u64,
-            "sync-from terminé"
+            "sync-from completed"
         );
     }
 
@@ -688,7 +688,7 @@ mod tests {
                     b"<racine1 xmlns=\"urn:test:1\"/><racine2 xmlns=\"urn:test:2\"/>"
                 );
             }
-            _ => panic!("SousArbre attendu"),
+            _ => panic!("SousArbre expected"),
         }
 
         let empty_settings = EffectiveSettings {
@@ -812,7 +812,7 @@ mod tests {
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
         };
 
-        let mut session = SessionMock::new(Ok(b"<conf><nom>invalide</conf>".to_vec()));
+        let mut session = SessionMock::new(Ok(b"<conf><nom>invalid</conf>".to_vec()));
         let res = sync_on_session(
             &mut session,
             &eq,
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(
             store.last_commit().unwrap(),
             Some(CommitNumber(1)),
-            "aucun commit n'a été ajouté au journal"
+            "no commit was added to the journal"
         );
     }
 
@@ -912,7 +912,7 @@ mod tests {
     #[tokio::test]
     async fn read_config_with_defaults_mode_report_all_marked() {
         let id = DeviceId::new("r1").unwrap();
-        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container conf { leaf nom { type string; default "defaut"; } } }"#;
+        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container conf { leaf nom { type string; default "default-value"; } } }"#;
         let c = ContextBuilder::new()
             .add_module_text(yang, FormatSource::Yang)
             .unwrap();
@@ -928,7 +928,7 @@ mod tests {
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
         };
 
-        let mut session = SessionMock::new(Ok(b"<conf xmlns=\"urn:m\" xmlns:wd=\"urn:ietf:params:xml:ns:netconf:default:1.0\"><nom wd:default=\"true\">defaut</nom></conf>".to_vec()));
+        let mut session = SessionMock::new(Ok(b"<conf xmlns=\"urn:m\" xmlns:wd=\"urn:ietf:params:xml:ns:netconf:default:1.0\"><nom wd:default=\"true\">default-value</nom></conf>".to_vec()));
         let tree = read_device_config(&id, &mut session, &settings, &schema)
             .await
             .unwrap();

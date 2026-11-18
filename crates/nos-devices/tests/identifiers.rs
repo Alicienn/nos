@@ -86,7 +86,7 @@ fn from_hex(text: &str) -> Vec<u8> {
         .map(|i| {
             ok(
                 u8::from_str_radix(&text[2 * i..2 * i + 2], 16),
-                "hexadécimal",
+                "hexadecimal",
             )
         })
         .collect()
@@ -123,7 +123,7 @@ struct Folder(PathBuf);
 impl Folder {
     fn new() -> Folder {
         let path = std::env::temp_dir().join(random("nos-wp215t-id-"));
-        ok(std::fs::create_dir_all(&path), "création du dossier");
+        ok(std::fs::create_dir_all(&path), "creating directory");
         Folder(path)
     }
 
@@ -139,7 +139,7 @@ impl Drop for Folder {
 }
 
 fn id(name: &str) -> DeviceId {
-    ok(device_name(name), "nom d'équipement")
+    ok(device_name(name), "device name")
 }
 
 fn profiles() -> Vec<String> {
@@ -159,7 +159,7 @@ fn device_encrypted(name: &str, digits: EncryptedCredentials) -> Device {
             CredentialsSource::Digits(digits),
             FINGERPRINT,
         ),
-        "construction de l'équipement",
+        "device construction",
     )
 }
 
@@ -214,7 +214,7 @@ fn text(output: &Output) -> String {
 
 /// In the child: the expected key (bytes passed in hexadecimal by the parent).
 fn expected_key() -> MasterKey {
-    let bytes = from_hex(&ok(std::env::var(VAR_KEY_HEX), "clé attendue"));
+    let bytes = from_hex(&ok(std::env::var(VAR_KEY_HEX), "expected key"));
     let mut key = [0u8; KEY_SIZE];
     key.copy_from_slice(&bytes);
     MasterKey::from_bytes(key)
@@ -225,7 +225,7 @@ fn set_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     ok(
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)),
-        "droits du fichier de clé",
+        "key file permissions",
     );
 }
 
@@ -236,7 +236,7 @@ fn set_mode(_path: &Path, _mode: u32) {}
 fn key_file(content: &str) -> (Folder, PathBuf) {
     let folder = Folder::new();
     let file = folder.path().join("cle");
-    ok(std::fs::write(&file, content), "écriture du fichier de clé");
+    ok(std::fs::write(&file, content), "writing the key file");
     set_mode(&file, 0o600);
     (folder, file)
 }
@@ -252,20 +252,20 @@ fn id_encrypt_then_decrypt() {
     let r1 = id("r1");
     let user = random("u");
     let password = random("mdp");
-    let digits = ok(encrypt(&user, &password, &key, &r1), "chiffrer");
+    let digits = ok(encrypt(&user, &password, &key, &r1), "encrypt");
     // nonce ‖ (u32 length ‖ user ‖ u32 length ‖ password) ‖ tag
     assert_eq!(
         digits.bytes().len(),
         NONCE_SIZE + 4 + user.len() + 4 + password.len() + LABEL_SIZE,
-        "forme nonce ‖ chiffré ‖ étiquette"
+        "shape nonce ‖ ciphertext ‖ tag"
     );
-    let plain = ok(decrypt(&digits, &key, &r1), "déchiffrer");
+    let plain = ok(decrypt(&digits, &key, &r1), "decrypt");
     assert_eq!(plain.user(), user);
     assert_eq!(plain.password(), password);
     // the ciphertext read back from its bytes decrypts the same way
     let reread = EncryptedCredentials::from_bytes(digits.bytes().to_vec());
     assert_eq!(reread, digits);
-    let clair2 = ok(decrypt(&reread, &key, &r1), "déchiffrer la copie");
+    let clair2 = ok(decrypt(&reread, &key, &r1), "decrypt the copy");
     assert_eq!(clair2.password(), password);
 }
 
@@ -276,14 +276,14 @@ fn id_secret_absent_in_plain_store() {
     let key_bytes = random_key();
     let key = MasterKey::from_bytes(key_bytes);
     let r1 = id("r1");
-    let user = random("utilisateur-");
-    let password = random("motdepasse-");
+    let user = random("user-");
+    let password = random("password-");
     let folder = Folder::new();
     let file = folder.path().join("magasin.redb");
     {
-        let store = ok(Store::open(&file, StoreOptions::default()), "ouvrir");
+        let store = ok(Store::open(&file, StoreOptions::default()), "open");
         let inventory = Inventory::on(&store);
-        let digits = ok(encrypt(&user, &password, &key, &r1), "chiffrer");
+        let digits = ok(encrypt(&user, &password, &key, &r1), "encrypt");
         ok(
             inventory.add(
                 device_encrypted("r1", digits),
@@ -291,7 +291,7 @@ fn id_secret_absent_in_plain_store() {
                 "alice",
                 timestamp(1),
             ),
-            "ajouter",
+            "add",
         );
         // a later change does not leave the secret in the history either
         let m = DeviceModification {
@@ -304,44 +304,44 @@ fn id_secret_absent_in_plain_store() {
         );
     }
     let mut forbidden: Vec<(String, Vec<u8>)> = Vec::new();
-    for (name, value) in [("utilisateur", &user), ("mot de passe", &password)] {
+    for (name, value) in [("user", &user), ("password", &password)] {
         forbidden.push((format!("{name} UTF-8"), value.as_bytes().to_vec()));
         let u16le: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
         forbidden.push((format!("{name} UTF-16 LE"), u16le));
         let u16be: Vec<u8> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
         forbidden.push((format!("{name} UTF-16 BE"), u16be));
     }
-    forbidden.push(("clé (octets)".to_owned(), key_bytes.to_vec()));
-    forbidden.push(("clé (base 64)".to_owned(), base64(&key_bytes).into_bytes()));
-    forbidden.push(("clé (hex)".to_owned(), hex(&key_bytes).into_bytes()));
+    forbidden.push(("key (bytes)".to_owned(), key_bytes.to_vec()));
+    forbidden.push(("key (base 64)".to_owned(), base64(&key_bytes).into_bytes()));
+    forbidden.push(("key (hex)".to_owned(), hex(&key_bytes).into_bytes()));
 
     let mut total = 0usize;
-    for entry in ok(std::fs::read_dir(folder.path()), "lecture du dossier") {
-        let path = ok(entry, "entrée").path();
+    for entry in ok(std::fs::read_dir(folder.path()), "reading the directory") {
+        let path = ok(entry, "entry").path();
         if !path.is_file() {
             continue;
         }
-        let bytes = ok(std::fs::read(&path), "lecture d'un fichier du magasin");
+        let bytes = ok(std::fs::read(&path), "reading a store file");
         total += bytes.len();
         for (name, pattern) in &forbidden {
             assert!(
                 !bytes
                     .windows(pattern.len())
                     .any(|f| f == pattern.as_slice()),
-                "{name} trouvé en clair dans {}",
+                "{name} found in clear in {}",
                 path.display()
             );
         }
     }
-    assert!(total > 0, "le magasin contient des octets");
+    assert!(total > 0, "the store contains bytes");
 
     // the secret is indeed kept (encrypted): reopen then decrypt
-    let store = ok(Store::open(&file, StoreOptions::default()), "rouvrir");
-    let reread = ok(Inventory::on(&store).obtain(&r1), "obtenir");
+    let store = ok(Store::open(&file, StoreOptions::default()), "reopen");
+    let reread = ok(Inventory::on(&store).obtain(&r1), "get");
     let Some(device) = reread else {
-        panic!("r1 absent après réouverture");
+        panic!("r1 absent after reopening");
     };
-    let target = ok(Inventory::ssh_target_with(&device, &key), "cible SSH");
+    let target = ok(Inventory::ssh_target_with(&device, &key), "SSH target");
     assert_eq!(target.user, user);
 }
 
@@ -352,22 +352,22 @@ fn id_two_different_encryptions() {
     let r1 = id("r1");
     let mut digits = Vec::new();
     for _ in 0..20 {
-        digits.push(ok(encrypt("admin", "motdepasse", &key, &r1), "chiffrer"));
+        digits.push(ok(encrypt("admin", "motdepasse", &key, &r1), "encrypt"));
     }
     let distinct_items: HashSet<Vec<u8>> = digits.iter().map(|c| c.bytes().to_vec()).collect();
     assert_eq!(
         distinct_items.len(),
         digits.len(),
-        "chiffrés tous différents"
+        "all encrypted values different"
     );
     let nonces: HashSet<Vec<u8>> = digits
         .iter()
         .map(|c| c.bytes()[..NONCE_SIZE].to_vec())
         .collect();
-    assert_eq!(nonces.len(), digits.len(), "nonces tous différents");
+    assert_eq!(nonces.len(), digits.len(), "all nonces different");
     // yet all decrypt to the same value
     for c in &digits {
-        let plain = ok(decrypt(c, &key, &r1), "déchiffrer");
+        let plain = ok(decrypt(c, &key, &r1), "decrypt");
         assert_eq!(plain.user(), "admin");
         assert_eq!(plain.password(), "motdepasse");
     }
@@ -375,7 +375,7 @@ fn id_two_different_encryptions() {
     for c in &digits {
         assert!(
             !c.bytes().windows(10).any(|f| f == b"motdepasse"),
-            "mot de passe en clair dans le chiffré"
+            "password in clear in the encrypted value"
         );
     }
 }
@@ -389,16 +389,16 @@ fn id_bad_key() {
     let r1 = id("r1");
     let user = random("u");
     let password = random("mdp");
-    let digits = ok(encrypt(&user, &password, &key, &r1), "chiffrer");
+    let digits = ok(encrypt(&user, &password, &key, &r1), "encrypt");
     let error = match decrypt(&digits, &other, &r1) {
         Err(e) => e,
-        Ok(_) => panic!("une autre clé ne doit pas déchiffrer"),
+        Ok(_) => panic!("another key must not decrypt"),
     };
     match &error {
         DeviceError::DecryptionImpossible { device } => {
-            assert_eq!(device, &r1, "l'erreur nomme l'équipement");
+            assert_eq!(device, &r1, "the error names the device");
         }
-        other => panic!("DechiffrementImpossible attendue, reçu {other:?}"),
+        other => panic!("DecryptionImpossible expected, received {other:?}"),
     }
     let displays = [error.to_string(), format!("{error:?}")];
     let forbidden = [
@@ -411,7 +411,7 @@ fn id_bad_key() {
         format!("{:?}", digits.bytes()),
     ];
     for text in &displays {
-        assert!(text.contains("r1"), "nomme l'équipement : {text}");
+        assert!(text.contains("r1"), "names the device: {text}");
         for forbidden in &forbidden {
             assert!(!text.contains(forbidden.as_str()), "fuite dans : {text}");
         }
@@ -424,10 +424,7 @@ fn id_encrypted_from_other_device_refused() {
     let key = MasterKey::from_bytes(random_key());
     let r1 = id("r1");
     let r2 = id("r2");
-    let digits = ok(
-        encrypt("admin", "motdepasse", &key, &r1),
-        "chiffrer pour r1",
-    );
+    let digits = ok(encrypt("admin", "motdepasse", &key, &r1), "encrypt for r1");
     // for r1: good
     assert!(decrypt(&digits, &key, &r1).is_ok());
     // for r2: refused, even with the right key
@@ -435,7 +432,7 @@ fn id_encrypted_from_other_device_refused() {
         Err(DeviceError::DecryptionImpossible { device }) => {
             assert_eq!(device, r2);
         }
-        other => panic!("DechiffrementImpossible attendue, reçu {other:?}"),
+        other => panic!("DecryptionImpossible expected, received {other:?}"),
     }
     // copied into the record of r2: reading the SSH target fails the same way
     let eq2 = device_encrypted("r2", digits);
@@ -443,7 +440,7 @@ fn id_encrypted_from_other_device_refused() {
         Err(DeviceError::DecryptionImpossible { device }) => {
             assert_eq!(device, r2);
         }
-        other => panic!("DechiffrementImpossible attendue, reçu {other:?}"),
+        other => panic!("DecryptionImpossible expected, received {other:?}"),
     }
 }
 
@@ -461,14 +458,14 @@ fn id_key_absent() {
     }
     let error = match MasterKey::from_environment() {
         Err(e) => e,
-        Ok(_) => panic!("aucune clé ne devrait être trouvée"),
+        Ok(_) => panic!("no key should be found"),
     };
     match &error {
         DeviceError::AbsentMasterKey { device, variable } => {
-            assert!(device.is_none(), "aucun équipement visé à ce stade");
+            assert!(device.is_none(), "no device targeted at this stage");
             assert_eq!(variable, MASTER_KEY_VARIABLE);
         }
-        other => panic!("CleMaitresseAbsente attendue, reçu {other:?}"),
+        other => panic!("AbsentMasterKey expected, received {other:?}"),
     }
     assert!(error.to_string().contains(MASTER_KEY_VARIABLE));
     // and using an encrypted record fails immediately, naming the device
@@ -477,7 +474,7 @@ fn id_key_absent() {
         Err(DeviceError::AbsentMasterKey { device, .. }) => {
             assert_eq!(device, Some(id("r1")));
         }
-        other => panic!("CleMaitresseAbsente attendue, reçu {other:?}"),
+        other => panic!("AbsentMasterKey expected, received {other:?}"),
     }
 }
 
@@ -486,31 +483,34 @@ fn id_key_absent() {
 fn id_key_invalid() {
     let valid = random_key();
     let rejections: Vec<(&str, String)> = vec![
-        ("31 octets", base64(&random_bytes(31))),
-        ("33 octets", base64(&random_bytes(33))),
-        ("64 octets", base64(&random_bytes(64))),
-        ("vide", String::new()),
-        ("espaces seuls", "    ".to_owned()),
-        ("caractères hors alphabet", format!("{}!!!!", random("x"))),
-        ("espace au milieu", {
+        ("31 bytes", base64(&random_bytes(31))),
+        ("33 bytes", base64(&random_bytes(33))),
+        ("64 bytes", base64(&random_bytes(64))),
+        ("empty", String::new()),
+        ("spaces only", "    ".to_owned()),
+        (
+            "characters outside the alphabet",
+            format!("{}!!!!", random("x")),
+        ),
+        ("space in the middle", {
             let t = base64(&valid);
             format!("{} {}", &t[..20], &t[20..])
         }),
-        ("trop de « = »", format!("{}=", base64(&valid))),
-        ("hexadécimal (64 caractères)", hex(&valid)),
+        ("too many « = »", format!("{}=", base64(&valid))),
+        ("hexadecimal (64 characters)", hex(&valid)),
     ];
     for (name, text) in &rejections {
         match MasterKey::from_base64(text) {
             Err(DeviceError::InvalidMasterKey { reason }) => {
-                assert!(!reason.is_empty(), "{name} : raison vide");
+                assert!(!reason.is_empty(), "{name}: empty reason");
                 if !text.trim().is_empty() {
                     assert!(
                         !reason.contains(text.as_str()),
-                        "{name} : la raison recopie la valeur : {reason}"
+                        "{name}: the reason repeats the value: {reason}"
                     );
                 }
             }
-            other => panic!("{name} : CleMaitresseInvalide attendue, reçu {other:?}"),
+            other => panic!("{name}: InvalidMasterKey expected, received {other:?}"),
         }
     }
     // the alphabet is the standard one (+ and /), not the one for addresses (- and _)
@@ -523,7 +523,7 @@ fn id_key_invalid() {
             MasterKey::from_base64(&address),
             Err(DeviceError::InvalidMasterKey { .. })
         ),
-        "alphabet des adresses refusé"
+        "address alphabet refused"
     );
     let key_standard = ok(MasterKey::from_base64(&standard), "alphabet standard");
     assert!(same_key(&key_standard, &MasterKey::from_bytes(more_slash)));
@@ -534,10 +534,10 @@ fn id_key_invalid() {
     let without = with.trim_end_matches('=').to_owned();
     for (name, text) in [("avec =", &with), ("sans =", &without)] {
         let key = ok(MasterKey::from_base64(text), name);
-        assert!(same_key(&key, &expected_value), "{name} : même clé");
+        assert!(same_key(&key, &expected_value), "{name}: same key");
     }
     // another key is not the same
-    let other = ok(MasterKey::from_base64(&base64(&random_key())), "autre clé");
+    let other = ok(MasterKey::from_base64(&base64(&random_key())), "other key");
     assert!(!same_key(&other, &expected_value));
 }
 
@@ -556,7 +556,7 @@ fn id_key_from_variable() {
         assert!(succeeded(&output), "{}", text(&output));
         return;
     }
-    let read_data = ok(MasterKey::from_environment(), "clé de l'environnement");
+    let read_data = ok(MasterKey::from_environment(), "key from the environment");
     assert!(same_key(&read_data, &expected_key()));
 }
 
@@ -572,9 +572,9 @@ fn id_key_variable_invalid_in_environment() {
     let value = ok(std::env::var(MASTER_KEY_VARIABLE), "variable");
     match MasterKey::from_environment() {
         Err(DeviceError::InvalidMasterKey { reason }) => {
-            assert!(!reason.contains(&value), "la raison recopie la valeur");
+            assert!(!reason.contains(&value), "the reason repeats the value");
         }
-        other => panic!("CleMaitresseInvalide attendue, reçu {other:?}"),
+        other => panic!("InvalidMasterKey expected, received {other:?}"),
     }
 }
 
@@ -595,18 +595,15 @@ fn id_key_from_file() {
         assert!(succeeded(&output), "{}", text(&output));
         return;
     }
-    let read_data = ok(MasterKey::from_environment(), "clé du fichier");
+    let read_data = ok(MasterKey::from_environment(), "key from the file");
     assert!(
         same_key(&read_data, &expected_key()),
-        "même clé que les octets"
+        "same key as the bytes"
     );
     // 0400 (read-only for the owner) is also accepted
-    let path = PathBuf::from(ok(
-        std::env::var(MASTER_KEY_FILE_VARIABLE),
-        "chemin du fichier",
-    ));
+    let path = PathBuf::from(ok(std::env::var(MASTER_KEY_FILE_VARIABLE), "file path"));
     set_mode(&path, 0o400);
-    let read_data = ok(MasterKey::from_environment(), "clé du fichier 0400");
+    let read_data = ok(MasterKey::from_environment(), "key from the 0400 file");
     assert!(same_key(&read_data, &expected_key()));
 }
 
@@ -630,10 +627,7 @@ fn id_key_file_readable_by_all_refused() {
     }
     // permissions 0600: accepted (starting check)
     assert!(MasterKey::from_environment().is_ok());
-    let path = PathBuf::from(ok(
-        std::env::var(MASTER_KEY_FILE_VARIABLE),
-        "chemin du fichier",
-    ));
+    let path = PathBuf::from(ok(std::env::var(MASTER_KEY_FILE_VARIABLE), "file path"));
     let content = ok(std::fs::read_to_string(&path), "contenu");
     for mode in [0o640, 0o604, 0o644, 0o660, 0o666, 0o610, 0o601] {
         set_mode(&path, mode);
@@ -641,10 +635,10 @@ fn id_key_file_readable_by_all_refused() {
             Err(DeviceError::InvalidMasterKey { reason }) => {
                 assert!(
                     !reason.contains(content.trim()),
-                    "mode {mode:o} : la raison recopie la clé"
+                    "mode {mode:o}: the reason repeats the key"
                 );
             }
-            other => panic!("mode {mode:o} : CleMaitresseInvalide attendue, reçu {other:?}"),
+            other => panic!("mode {mode:o}: InvalidMasterKey expected, received {other:?}"),
         }
     }
 }
@@ -709,8 +703,8 @@ fn id_debug_and_display_without_secret() {
     let r1 = id("r1");
     let user = random("u");
     let password = random("mdp");
-    let digits = ok(encrypt(&user, &password, &key, &r1), "chiffrer");
-    let plain = ok(decrypt(&digits, &key, &r1), "déchiffrer");
+    let digits = ok(encrypt(&user, &password, &key, &r1), "encrypt");
+    let plain = ok(decrypt(&digits, &key, &r1), "decrypt");
     let device = device_encrypted("r1", digits.clone());
     let modification = DeviceModification {
         identifiers: Some(CredentialsSource::Digits(digits.clone())),
@@ -728,25 +722,25 @@ fn id_debug_and_display_without_secret() {
     );
     assert_eq!(
         CredentialsSource::Digits(digits.clone()).to_string(),
-        "identifiants chiffrés"
+        "encrypted credentials"
     );
 
     let decryption_error = DeviceError::DecryptionImpossible { device: r1.clone() };
     let outputs: Vec<(&str, String)> = vec![
-        ("Debug clé", format!("{key:?}")),
-        ("Debug clé (joli)", format!("{key:#?}")),
-        ("Debug chiffré", format!("{digits:?}")),
-        ("Debug chiffré (joli)", format!("{digits:#?}")),
-        ("Debug clair", format!("{plain:?}")),
-        ("Debug clair (joli)", format!("{plain:#?}")),
-        ("Debug équipement", format!("{device:?}")),
-        ("Debug équipement (joli)", format!("{device:#?}")),
-        ("Display équipement", device.to_string()),
+        ("Debug key", format!("{key:?}")),
+        ("Debug key (pretty)", format!("{key:#?}")),
+        ("Debug encrypted", format!("{digits:?}")),
+        ("Debug encrypted (pretty)", format!("{digits:#?}")),
+        ("Debug clear", format!("{plain:?}")),
+        ("Debug clear (pretty)", format!("{plain:#?}")),
+        ("Debug device", format!("{device:?}")),
+        ("Debug device (pretty)", format!("{device:#?}")),
+        ("Display device", device.to_string()),
         ("Debug source", format!("{:?}", device.identifiers)),
         ("Display source", device.identifiers.to_string()),
         ("Debug modification", format!("{modification:?}")),
-        ("Display erreur", decryption_error.to_string()),
-        ("Debug erreur", format!("{decryption_error:?}")),
+        ("Display error", decryption_error.to_string()),
+        ("Debug error", format!("{decryption_error:?}")),
     ];
     let forbidden = [
         user,
@@ -759,17 +753,17 @@ fn id_debug_and_display_without_secret() {
         format!("{:?}", digits.bytes()),
     ];
     for (name, output) in &outputs {
-        assert!(!output.is_empty(), "{name} : sortie vide");
+        assert!(!output.is_empty(), "{name}: empty output");
         for forbidden in &forbidden {
             assert!(
                 !output.contains(forbidden.as_str()),
-                "{name} : valeur sensible dans la sortie : {output}"
+                "{name}: sensitive value in the output: {output}"
             );
         }
     }
     assert!(
         outputs[4].1.contains("***"),
-        "le secret en clair s'affiche en ***"
+        "the clear secret is shown as ***"
     );
 }
 
@@ -816,14 +810,14 @@ fn id_traces_without_secret() {
     let password = random("mdp");
     tracing::info!("sonde-wp215t");
 
-    let digits = ok(encrypt(&user, &password, &key, &r1), "chiffrer");
-    let plain = ok(decrypt(&digits, &key, &r1), "déchiffrer");
+    let digits = ok(encrypt(&user, &password, &key, &r1), "encrypt");
+    let plain = ok(decrypt(&digits, &key, &r1), "decrypt");
     assert_eq!(plain.password(), password);
     // a decryption failure does not log anything sensitive either
     let other = MasterKey::from_bytes(random_key());
     assert!(decrypt(&digits, &other, &r1).is_err());
 
-    let store = ok(Store::in_memory(), "magasin");
+    let store = ok(Store::in_memory(), "store");
     let inventory = Inventory::on(&store);
     let initial = ok(
         Device::new(
@@ -836,11 +830,11 @@ fn id_traces_without_secret() {
             },
             FINGERPRINT,
         ),
-        "équipement",
+        "device",
     );
     ok(
         inventory.add(initial, &profiles(), "alice", timestamp(1)),
-        "ajouter",
+        "add",
     );
     let m = DeviceModification {
         identifiers: Some(CredentialsSource::Digits(digits.clone())),
@@ -851,11 +845,11 @@ fn id_traces_without_secret() {
         "modifier",
     );
     assert!(commit.is_some());
-    let reread = ok(inventory.obtain(&r1), "obtenir");
+    let reread = ok(inventory.obtain(&r1), "get");
     let Some(reread) = reread else {
         panic!("r1 absent");
     };
-    let target = ok(Inventory::ssh_target_with(&reread, &key), "cible SSH");
+    let target = ok(Inventory::ssh_target_with(&reread, &key), "SSH target");
     assert_eq!(target.user, user);
     drop(guard);
 
@@ -875,7 +869,7 @@ fn id_traces_without_secret() {
     for forbidden in &forbidden {
         assert!(
             !traces.contains(forbidden.as_str()),
-            "valeur sensible dans les traces : {traces}"
+            "sensitive value in the traces: {traces}"
         );
     }
 }
@@ -889,7 +883,7 @@ fn id_traces_without_secret() {
 fn id_encrypted_modified_integrity_error() {
     let key = MasterKey::from_bytes(random_key());
     let r1 = id("r1");
-    let digits = ok(encrypt("admin", "motdepasse", &key, &r1), "chiffrer");
+    let digits = ok(encrypt("admin", "motdepasse", &key, &r1), "encrypt");
     let n = digits.bytes().len();
     assert!(n > NONCE_SIZE + LABEL_SIZE);
     // one byte changes, at each position (nonce, ciphertext, tag)
@@ -902,8 +896,8 @@ fn id_encrypted_modified_integrity_error() {
                 Err(DeviceError::DecryptionImpossible { device }) => {
                     assert_eq!(device, r1);
                 }
-                Err(other) => panic!("position {position} : mauvaise erreur {other:?}"),
-                Ok(_) => panic!("position {position} : un chiffré modifié a été accepté"),
+                Err(other) => panic!("position {position}: wrong error {other:?}"),
+                Ok(_) => panic!("position {position}: a modified ciphertext was accepted"),
             }
         }
     }
@@ -912,7 +906,7 @@ fn id_encrypted_modified_integrity_error() {
     extend.push(0);
     assert!(
         decrypt(&EncryptedCredentials::from_bytes(extend), &key, &r1).is_err(),
-        "octet ajouté"
+        "extra byte added"
     );
     // the original stays readable
     assert!(decrypt(&digits, &key, &r1).is_ok());
@@ -929,12 +923,12 @@ fn id_encrypted_truncated() {
             Err(DeviceError::DecryptionImpossible { device }) => {
                 assert_eq!(device, r1, "longueur {length}");
             }
-            Err(other) => panic!("longueur {length} : mauvaise erreur {other:?}"),
-            Ok(_) => panic!("longueur {length} : un chiffré bidon a été accepté"),
+            Err(other) => panic!("length {length}: wrong error {other:?}"),
+            Ok(_) => panic!("length {length}: a bogus ciphertext was accepted"),
         }
     }
     // a real ciphertext cut, at each length
-    let digits = ok(encrypt("admin", "motdepasse", &key, &r1), "chiffrer");
+    let digits = ok(encrypt("admin", "motdepasse", &key, &r1), "encrypt");
     for cut in 0..digits.bytes().len() {
         let short = EncryptedCredentials::from_bytes(digits.bytes()[..cut].to_vec());
         assert!(
@@ -942,7 +936,7 @@ fn id_encrypted_truncated() {
                 decrypt(&short, &key, &r1),
                 Err(DeviceError::DecryptionImpossible { .. })
             ),
-            "coupé à {cut} octets"
+            "cut at {cut} bytes"
         );
     }
 }
@@ -959,15 +953,15 @@ fn id_secret_empty() {
                 assert_eq!(field, "identifiants");
             }
             other => {
-                panic!("({user:?}, {password:?}) : ModificationInvalide attendue, reçu {other:?}")
+                panic!("({user:?}, {password:?}): InvalidModification expected, received {other:?}")
             }
         }
     }
     // upper bound: 1 024 bytes accepted, 1 025 refused (for each of the two fields)
     let limit = "a".repeat(1024);
     let too_much = "a".repeat(1025);
-    let c = ok(encrypt(&limit, &limit, &key, &r1), "1 024 octets");
-    let plain = ok(decrypt(&c, &key, &r1), "déchiffrer 1 024 octets");
+    let c = ok(encrypt(&limit, &limit, &key, &r1), "1,024 bytes");
+    let plain = ok(decrypt(&c, &key, &r1), "decrypt 1,024 bytes");
     assert_eq!(plain.user(), limit);
     assert_eq!(plain.password(), limit);
     for (user, password) in [(&too_much, &limit), (&limit, &too_much)] {
@@ -976,7 +970,7 @@ fn id_secret_empty() {
                 assert_eq!(field, "identifiants");
                 assert!(!reason.contains(&too_much), "la raison recopie le secret");
             }
-            other => panic!("1 025 octets : ModificationInvalide attendue, reçu {other:?}"),
+            other => panic!("1,025 bytes: InvalidModification expected, received {other:?}"),
         }
     }
 }
@@ -987,20 +981,20 @@ fn id_secret_unicode() {
     let key = MasterKey::from_bytes(random_key());
     let r1 = id("r1");
     let case = [
-        ("héloïse", "mot-de-passe-é€😀"),
+        ("héloïse", "password-é€😀"),
         ("用户", "密码🔑"),
         ("e\u{301}", "\u{1F9D1}\u{200D}\u{1F4BB}"),
-        ("a\0b", "tab\tretour\r\nfin"),
+        ("a\0b", "tab\treturn\r\nend"),
     ];
     for (user, password) in case {
-        let c = ok(encrypt(user, password, &key, &r1), "chiffrer");
-        let plain = ok(decrypt(&c, &key, &r1), "déchiffrer");
+        let c = ok(encrypt(user, password, &key, &r1), "encrypt");
+        let plain = ok(decrypt(&c, &key, &r1), "decrypt");
         assert_eq!(plain.user(), user);
         assert_eq!(plain.password(), password);
         assert_eq!(
             c.bytes().len(),
             NONCE_SIZE + 4 + user.len() + 4 + password.len() + LABEL_SIZE,
-            "longueur en octets UTF-8"
+            "length in UTF-8 bytes"
         );
     }
 }
@@ -1027,9 +1021,9 @@ proptest! {
         let other = MasterKey::from_bytes(others);
         let r1 = id("r1");
         let c = encrypt(&user, &password, &key, &r1)
-            .map_err(|e| TestCaseError::fail(format!("chiffrer : {e:?}")))?;
+            .map_err(|e| TestCaseError::fail(format!("encrypt: {e:?}")))?;
         let plain = decrypt(&c, &key, &r1)
-            .map_err(|e| TestCaseError::fail(format!("déchiffrer : {e:?}")))?;
+            .map_err(|e| TestCaseError::fail(format!("decrypt: {e:?}")))?;
         prop_assert_eq!(plain.user(), user.as_str());
         prop_assert_eq!(plain.password(), password.as_str());
         prop_assert!(
@@ -1037,10 +1031,10 @@ proptest! {
                 decrypt(&c, &other, &r1),
                 Err(DeviceError::DecryptionImpossible { .. })
             ),
-            "une autre clé doit échouer"
+            "another key must fail"
         );
         let second = encrypt(&user, &password, &key, &r1)
-            .map_err(|e| TestCaseError::fail(format!("chiffrer : {e:?}")))?;
+            .map_err(|e| TestCaseError::fail(format!("encrypt: {e:?}")))?;
         let distinct_items: BTreeSet<Vec<u8>> =
             [c.bytes().to_vec(), second.bytes().to_vec()].into_iter().collect();
         prop_assert_eq!(distinct_items.len(), 2);

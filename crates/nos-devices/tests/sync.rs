@@ -126,7 +126,7 @@ struct Folder(PathBuf);
 impl Folder {
     fn new() -> Folder {
         let path = std::env::temp_dir().join(random("nos-wp121t-sync-"));
-        ok(std::fs::create_dir_all(&path), "création du dossier");
+        ok(std::fs::create_dir_all(&path), "creating directory");
         Folder(path)
     }
 
@@ -152,8 +152,8 @@ struct Credentials {
 fn in_child(test: &str) -> Result<Credentials, Output> {
     if std::env::var(VAR_CHILD).as_deref() == Ok(test) {
         return Ok(Credentials {
-            user: ok(std::env::var(VAR_USER), "variable utilisateur"),
-            password: ok(std::env::var(VAR_PASSWORD), "variable mot de passe"),
+            user: ok(std::env::var(VAR_USER), "user variable"),
+            password: ok(std::env::var(VAR_PASSWORD), "password variable"),
         });
     }
     let exe = ok(std::env::current_exe(), "binaire de test");
@@ -245,13 +245,13 @@ fn schema() -> Arc<YangContext> {
 fn schema_of(text: &str) -> Arc<YangContext> {
     let builder = ok(
         ContextBuilder::new().add_module_text(text, FormatSource::Yang),
-        "module de test",
+        "test module",
     );
-    Arc::new(ok(builder.compile(), "compilation du module"))
+    Arc::new(ok(builder.compile(), "module compilation"))
 }
 
 fn path(text: &str) -> DataPath {
-    ok(DataPath::parse(text), "chemin")
+    ok(DataPath::parse(text), "path")
 }
 
 /// What the copy must contain: the `conf` roots of the simulator config, decoded.
@@ -268,7 +268,7 @@ fn expected(schema: &Arc<YangContext>, sim: &SimulatorHandle) -> DataTree {
     }
     ok(
         decoder_xml(schema, xml.as_bytes(), &DecodingOptions::default()),
-        "décodage de la config du simulateur",
+        "decoding the simulator config",
     )
 }
 
@@ -346,9 +346,9 @@ impl Bench {
             namespace_names: NS.to_owned(),
             text: MODULE_YANG.to_owned(),
         }];
-        let sim = ok(Simulator::start(cfg).await, "démarrage du simulateur");
-        let store = ok(Store::in_memory(), "magasin");
-        let profile = ok(DeviceProfile::from_yaml(YAML_PROFILE), "profil de test");
+        let sim = ok(Simulator::start(cfg).await, "starting simulator");
+        let store = ok(Store::in_memory(), "store");
+        let profile = ok(DeviceProfile::from_yaml(YAML_PROFILE), "test profile");
         let r1 = ok(
             Device::new(
                 "r1",
@@ -360,7 +360,7 @@ impl Bench {
                 },
                 &sim.fingerprint_host_key(),
             ),
-            "équipement",
+            "device",
         )
         .with_port(sim.address().port());
         ok(
@@ -370,7 +370,7 @@ impl Bench {
                 "alice",
                 Timestamp(1_700_000_000_000),
             ),
-            "déclaration de r1",
+            "declaration of r1",
         );
         Bench {
             sim,
@@ -384,7 +384,7 @@ impl Bench {
     }
 
     fn id(&self) -> DeviceId {
-        ok(DeviceId::new("r1"), "identifiant")
+        ok(DeviceId::new("r1"), "identifier")
     }
 
     fn timestamp(&self) -> Timestamp {
@@ -394,7 +394,7 @@ impl Bench {
     /// Current record of `r1`.
     fn device(&self) -> Device {
         present(
-            ok(Inventory::on(&self.store).obtain(&self.id()), "obtenir r1"),
+            ok(Inventory::on(&self.store).obtain(&self.id()), "get r1"),
             "r1",
         )
     }
@@ -417,7 +417,7 @@ impl Bench {
     async fn session(&self) -> ClientNetconf {
         ok(
             self.connector().open(&self.target(), None).await,
-            "ouverture de la session",
+            "opening the session",
         )
     }
 
@@ -425,9 +425,9 @@ impl Bench {
     fn settings(&self) -> EffectiveSettings {
         let capabilities = ok(
             Capabilities::from_uris(&self.sim.capabilities()),
-            "capacités du simulateur",
+            "simulator capabilities",
         );
-        ok(self.profile.effective_settings(&capabilities), "réglages")
+        ok(self.profile.effective_settings(&capabilities), "settings")
     }
 
     /// `sync-from` of `r1` on a session opened here, closed afterwards.
@@ -458,9 +458,9 @@ impl Bench {
     fn state(&self) -> State {
         let id = self.id();
         State {
-            last: ok(self.store.last_commit(), "dernier commit"),
-            commits: ok(self.store.log(&LogFilter::default()), "journal").len(),
-            copy: ok(self.store.read_config(&id, &self.schema), "lire la config")
+            last: ok(self.store.last_commit(), "last commit"),
+            commits: ok(self.store.log(&LogFilter::default()), "log").len(),
+            copy: ok(self.store.read_config(&id, &self.schema), "read the config")
                 .map(|c| (c.version, c.tree)),
         }
     }
@@ -485,7 +485,7 @@ impl TestDouble<'_> {
             during_read: None,
             capabilities: ok(
                 Capabilities::from_uris(&bench.sim.capabilities()),
-                "capacités du simulateur",
+                "simulator capabilities",
             ),
             response,
             filters: Arc::new(Mutex::new(Vec::new())),
@@ -605,44 +605,41 @@ async fn wait_close(sim: &SimulatorHandle) -> bool {
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_read_and_recorded() {
     let bench = Bench::new(config_a()).await;
-    assert!(
-        bench.copy().is_none(),
-        "pas de copie avant la synchronisation"
-    );
+    assert!(bench.copy().is_none(), "no copy before synchronization");
 
-    let report = ok(bench.syncing("alice").await, "synchronisation");
+    let report = ok(bench.syncing("alice").await, "synchronization");
     let expected = expected(&bench.schema, &bench.sim);
     assert!(!expected.is_empty());
-    assert!(!report.unchanged, "première synchronisation : changée");
+    assert!(!report.unchanged, "first synchronization: changed");
     assert!(report.version.is_some());
     assert_eq!(report.size, expected.size());
     assert!(report.changes.created_items >= 1);
-    let copy = present(bench.copy(), "copie enregistrée");
-    assert!(copy == expected, "la copie égale la config du simulateur");
+    let copy = present(bench.copy(), "copy saved");
+    assert!(copy == expected, "the copy equals the simulator config");
 }
 
 // exigence: NSO-DEVICE-SYNCFROM-01
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_replaces_copy() {
     let bench = Bench::new(config_a()).await;
-    ok(bench.syncing("alice").await, "première synchronisation");
-    let a = present(bench.copy(), "copie A");
+    ok(bench.syncing("alice").await, "first synchronization");
+    let a = present(bench.copy(), "copy A");
     assert!(
         a.obtain(&path("/nos-wp121t:conf/interface[nom='eth1']"))
             .is_some(),
-        "eth1 est dans la copie A"
+        "eth1 is in copy A"
     );
 
     // changed outside the tool
     bench.sim.replace_config(Datastore::Running, config_b());
-    let report = ok(bench.syncing("alice").await, "seconde synchronisation");
-    let b = present(bench.copy(), "copie B");
-    assert!(b == expected(&bench.schema, &bench.sim), "copie = B");
+    let report = ok(bench.syncing("alice").await, "second synchronization");
+    let b = present(bench.copy(), "copy B");
+    assert!(b == expected(&bench.schema, &bench.sim), "copy = B");
     assert!(b != a);
     assert!(
         b.obtain(&path("/nos-wp121t:conf/interface[nom='eth1']"))
             .is_none(),
-        "le nœud présent seulement dans A a disparu (remplacement, pas fusion)"
+        "the node present only in A is gone (replacement, not merge)"
     );
     assert!(
         b.obtain(&path("/nos-wp121t:conf/interface[nom='eth4']"))
@@ -657,9 +654,9 @@ async fn sync_replaces_copy() {
 // exigence: NSO-DEVICE-SYNCFROM-01
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_profile_roots() {
-    let other = element("autre").with_child(element("x").with_text("hors profil"));
+    let other = element("autre").with_child(element("x").with_text("outside profile"));
     let bench = Bench::new(data(vec![conf("routeur", &[("eth0", 1500)]), other])).await;
-    ok(bench.syncing("alice").await, "synchronisation");
+    ok(bench.syncing("alice").await, "synchronization");
 
     let received_list: Vec<String> = bench
         .sim
@@ -671,24 +668,27 @@ async fn sync_profile_roots() {
     assert_eq!(
         received_list.len(),
         1,
-        "un seul get-config : {received_list:?}"
+        "a single get-config: {received_list:?}"
     );
     let request = &received_list[0];
-    assert!(request.contains("filter"), "le get-config porte un filtre");
+    assert!(
+        request.contains("filter"),
+        "the get-config carries a filter"
+    );
     assert!(request.contains("subtree"));
     assert!(
         request.contains("<conf xmlns=\"urn:nos:wp121t\""),
-        "filtre sur la racine du profil"
+        "filter on the profile root"
     );
     assert!(
         !request.contains("autre"),
-        "la racine hors profil n'est pas demandée"
+        "the root outside the profile is not requested"
     );
 
-    let copy = present(bench.copy(), "copie");
+    let copy = present(bench.copy(), "copy");
     assert!(
         copy.obtain(&path("/nos-wp121t:autre")).is_none(),
-        "la copie ne contient que la racine du profil"
+        "the copy only contains the profile root"
     );
     assert!(copy == expected(&bench.schema, &bench.sim));
     assert!(copy.obtain(&path("/nos-wp121t:conf/nom")).is_some());
@@ -699,19 +699,19 @@ async fn sync_profile_roots() {
 async fn sync_created_version() {
     let bench = Bench::new(config_a()).await;
     let prior = bench.state();
-    let report = ok(bench.syncing("alice").await, "synchronisation");
+    let report = ok(bench.syncing("alice").await, "synchronization");
     let after = bench.state();
-    let number_value = present(report.version, "version créée");
+    let number_value = present(report.version, "version created");
 
-    assert_eq!(after.commits, prior.commits + 1, "une version de plus");
+    assert_eq!(after.commits, prior.commits + 1, "one more version");
     assert_eq!(after.last, Some(number_value));
     let filter = LogFilter {
         device: Some(bench.id()),
         ..LogFilter::default()
     };
-    let log = ok(bench.store.log(&filter), "journal de r1");
+    let log = ok(bench.store.log(&filter), "log of r1");
     let latest = &log[0];
-    assert_eq!(latest.number_value, number_value, "la plus récente d'abord");
+    assert_eq!(latest.number_value, number_value, "most recent first");
     assert_eq!(latest.author, "alice");
     assert!(latest.devices.contains(&bench.id()));
     assert!(
@@ -724,9 +724,9 @@ async fn sync_created_version() {
     let detail = present(
         ok(
             bench.store.detail_commit(number_value, &bench.schema),
-            "détail",
+            "detail",
         ),
-        "détail du commit",
+        "commit detail",
     );
     let record = detail.changes.iter().find_map(|c| match c {
         RecordedChange::Record {
@@ -738,10 +738,10 @@ async fn sync_created_version() {
         .changes
         .iter()
         .any(|c| matches!(c, RecordedChange::Config { .. }));
-    assert!(a_config, "la config est dans le commit");
-    let record = present(record, "la fiche est dans le même commit");
+    assert!(a_config, "the config is in the commit");
+    let record = present(record, "the record is in the same commit");
     assert!(!report.capabilities.is_empty());
-    let reread_entry = ok(decode_record(&bench.id(), &record), "décodage de la fiche");
+    let reread_entry = ok(decode_record(&bench.id(), &record), "decoding the record");
     assert_eq!(reread_entry.capabilities, report.capabilities);
     assert_eq!(bench.device().capabilities, report.capabilities);
 }
@@ -750,19 +750,19 @@ async fn sync_created_version() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_identical_without_version() {
     let bench = Bench::new(config_a()).await;
-    let first = ok(bench.syncing("alice").await, "première synchronisation");
+    let first = ok(bench.syncing("alice").await, "first synchronization");
     assert!(!first.unchanged);
     let prior = bench.state();
 
-    let second = ok(bench.syncing("alice").await, "seconde synchronisation");
-    assert!(second.unchanged, "résultat « inchangé »");
-    assert_eq!(second.version, None, "aucune version créée");
+    let second = ok(bench.syncing("alice").await, "second synchronization");
+    assert!(second.unchanged, "result « unchanged »");
+    assert_eq!(second.version, None, "no version created");
     assert_eq!(second.changes.created_items, 0);
     assert_eq!(second.changes.deleted_items, 0);
     assert_eq!(second.changes.modifies, 0);
     assert_eq!(second.changes.moved, 0);
     let after = bench.state();
-    assert_eq!(after.commits, prior.commits, "nombre de versions inchangé");
+    assert_eq!(after.commits, prior.commits, "number of versions unchanged");
     assert!(after == prior);
 }
 
@@ -777,7 +777,7 @@ async fn sync_unreachable_device() {
         }
     };
     let bench = Bench::with(config_a(), ids.user, ids.password).await;
-    ok(bench.syncing("alice").await, "synchronisation initiale");
+    ok(bench.syncing("alice").await, "initial synchronization");
     let prior = bench.state();
     let Bench {
         sim,
@@ -789,7 +789,7 @@ async fn sync_unreachable_device() {
     let eq = present(
         ok(
             Inventory::on(&store).obtain(&ok(DeviceId::new("r1"), "id")),
-            "obtenir",
+            "get",
         ),
         "r1",
     );
@@ -814,24 +814,24 @@ async fn sync_unreachable_device() {
                 "cause : {source:?}"
             );
             let message = DeviceError::Connection { device, source }.to_string();
-            assert!(message.contains("r1"), "le message nomme r1 : {message}");
+            assert!(message.contains("r1"), "the message names r1: {message}");
         }
-        other => panic!("Connexion attendue, reçu {other:?}"),
+        other => panic!("Connection expected, received {other:?}"),
     }
     let id = ok(DeviceId::new("r1"), "id");
     let after = State {
-        last: ok(store.last_commit(), "dernier"),
-        commits: ok(store.log(&LogFilter::default()), "journal").len(),
+        last: ok(store.last_commit(), "last"),
+        commits: ok(store.log(&LogFilter::default()), "log").len(),
         copy: ok(store.read_config(&id, &schema), "config").map(|c| (c.version, c.tree)),
     };
-    assert!(after == prior, "copie et historique inchangés");
+    assert!(after == prior, "copy and history unchanged");
 }
 
 // exigence: BRIEF-TEST-3
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_unreadable_response() {
     let bench = Bench::new(config_a()).await;
-    ok(bench.syncing("alice").await, "synchronisation initiale");
+    ok(bench.syncing("alice").await, "initial synchronization");
     let prior = bench.state();
     let settings = bench.settings();
 
@@ -853,14 +853,14 @@ async fn sync_unreadable_response() {
         Err(DeviceError::Data { device, .. }) => {
             assert_eq!(device.as_str(), "r1");
         }
-        other => panic!("Donnees attendue, reçu {other:?}"),
+        other => panic!("Data expected, received {other:?}"),
     }
-    assert!(bench.state() == prior, "rien n'est écrit (XML mal formé)");
+    assert!(bench.state() == prior, "nothing is written (malformed XML)");
 
     // 2. the client itself reports an unreadable reply or a broken frame: `Connection`
     let broken = [
         ConnectionError::XmlInvalid {
-            reason: "réponse sans <data>".to_owned(),
+            reason: "reply without <data>".to_owned(),
         },
         ConnectionError::InvalidFrame {
             reason: "taille de morceau nulle".to_owned(),
@@ -882,9 +882,9 @@ async fn sync_unreadable_response() {
             Err(DeviceError::Connection { device, .. }) => {
                 assert_eq!(device.as_str(), "r1", "cause : {broken:?}");
             }
-            other => panic!("Connexion attendue pour {broken:?}, reçu {other:?}"),
+            other => panic!("Connection expected for {broken:?}, received {other:?}"),
         }
-        assert!(bench.state() == prior, "rien n'est écrit ({broken:?})");
+        assert!(bench.state() == prior, "nothing is written ({broken:?})");
     }
 }
 
@@ -892,8 +892,8 @@ async fn sync_unreadable_response() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_obsolete_base() {
     let bench = Bench::new(config_a()).await;
-    ok(bench.syncing("alice").await, "synchronisation initiale");
-    let (version, copy) = present(bench.state().copy, "copie");
+    ok(bench.syncing("alice").await, "initial synchronization");
+    let (version, copy) = present(bench.state().copy, "copy");
     let id = bench.id();
 
     // another write modifies the copy during the read of the device
@@ -904,11 +904,11 @@ async fn sync_obsolete_base() {
             altered.define_text(&path("/nos-wp121t:conf/nom"), "modifie-ailleurs"),
             "modification concurrente",
         );
-        let difference = ok(diff(&copy, &altered), "différence");
+        let difference = ok(diff(&copy, &altered), "difference");
         let number_value = ok(
             bench.store.validate_commit(NewCommit {
                 author: "bob".to_owned(),
-                message: "écriture concurrente".to_owned(),
+                message: "concurrent write".to_owned(),
                 timestamp: bench.timestamp(),
                 changes: vec![DeviceChange::Config {
                     device: id.clone(),
@@ -946,12 +946,12 @@ async fn sync_obsolete_base() {
                 "source : {source:?}"
             );
         }
-        other => panic!("Stockage(BaseObsolete) attendue, reçu {other:?}"),
+        other => panic!("Storage(BaseObsolete) expected, received {other:?}"),
     }
     // the only extra commit is that of the concurrent write
     let after = bench.state();
     let number_value = written.load(Ordering::SeqCst);
-    assert!(number_value > 0, "l'écriture concurrente a eu lieu");
+    assert!(number_value > 0, "the concurrent write took place");
     assert_eq!(after.last, Some(CommitNumber(number_value)));
     assert_eq!(after.commits, prior.commits + 1);
 }
@@ -975,23 +975,23 @@ async fn sync_incompatible_schema() {
     let mut full = DataTree::new(Arc::clone(&other));
     ok(
         full.define_text(&path("/nos-wp121t:conf/nom"), "ancien"),
-        "arbre de l'autre schéma",
+        "tree of the other schema",
     );
     ok(
         bench.store.validate_commit(NewCommit {
             author: "bob".to_owned(),
-            message: "copie d'un autre jeu de modèles".to_owned(),
+            message: "copy from another set of models".to_owned(),
             timestamp: bench.timestamp(),
             changes: vec![DeviceChange::Config {
                 device: bench.id(),
                 base: None,
-                difference: ok(diff(&empty, &full), "différence"),
+                difference: ok(diff(&empty, &full), "difference"),
             }],
         }),
         "commit",
     );
-    let last = ok(bench.store.last_commit(), "dernier");
-    let commits = ok(bench.store.log(&LogFilter::default()), "journal").len();
+    let last = ok(bench.store.last_commit(), "last");
+    let commits = ok(bench.store.log(&LogFilter::default()), "log").len();
 
     match bench.syncing("alice").await.map_err(|e| *e) {
         Err(DeviceError::Storage { device, source, .. }) => {
@@ -1001,12 +1001,12 @@ async fn sync_incompatible_schema() {
                 "source : {source:?}"
             );
         }
-        other => panic!("Stockage(SchemaIncompatible) attendue, reçu {other:?}"),
+        other => panic!("Storage(SchemaIncompatible) expected, received {other:?}"),
     }
     // refused: nothing is converted or replaced
-    assert_eq!(ok(bench.store.last_commit(), "dernier"), last);
+    assert_eq!(ok(bench.store.last_commit(), "last"), last);
     assert_eq!(
-        ok(bench.store.log(&LogFilter::default()), "journal").len(),
+        ok(bench.store.log(&LogFilter::default()), "log").len(),
         commits
     );
 }
@@ -1015,12 +1015,12 @@ async fn sync_incompatible_schema() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_outage_during_read() {
     let bench = Bench::new(config_a()).await;
-    ok(bench.syncing("alice").await, "synchronisation initiale");
+    ok(bench.syncing("alice").await, "initial synchronization");
     let prior = bench.state();
 
     let outage = ConnectionError::Network {
         host: "127.0.0.1".to_owned(),
-        message: "connexion réinitialisée".to_owned(),
+        message: "connection reset".to_owned(),
     };
     let mut test_double = TestDouble::new_value(&bench, Err(outage));
     let settings = bench.settings();
@@ -1039,11 +1039,11 @@ async fn sync_outage_during_read() {
             assert_eq!(device.as_str(), "r1");
             assert!(matches!(source.cause(), ConnectionError::Network { .. }));
         }
-        other => panic!("Connexion attendue, reçu {other:?}"),
+        other => panic!("Connection expected, received {other:?}"),
     }
     assert!(
         bench.state() == prior,
-        "dernier commit et copie inchangés après la coupure"
+        "last commit and copy unchanged after the outage"
     );
 }
 
@@ -1051,7 +1051,7 @@ async fn sync_outage_during_read() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_node_out_of_schema() {
     let bench = Bench::new(config_a()).await;
-    ok(bench.syncing("alice").await, "synchronisation initiale");
+    ok(bench.syncing("alice").await, "initial synchronization");
     let prior = bench.state();
 
     let unknown = element("inconnu").with_text("1");
@@ -1062,13 +1062,13 @@ async fn sync_node_out_of_schema() {
     match bench.syncing("alice").await.map_err(|e| *e) {
         Err(DeviceError::Data { device, source, .. }) => {
             assert_eq!(device.as_str(), "r1");
-            let path = present(source.path(), "chemin de l'élément hors schéma");
-            let latest = present(path.last_step(), "dernière étape");
+            let path = present(source.path(), "path of the element outside the schema");
+            let latest = present(path.last_step(), "last step");
             assert_eq!(latest.name, "inconnu", "chemin : {path}");
         }
-        other => panic!("Donnees attendue, reçu {other:?}"),
+        other => panic!("Data expected, received {other:?}"),
     }
-    assert!(bench.state() == prior, "copie inchangée");
+    assert!(bench.state() == prior, "copy unchanged");
 }
 
 // exigence: NSO-DEVICE-SYNCFROM-02
@@ -1103,11 +1103,11 @@ async fn sync_unknown_device() {
     .await;
     match outcome {
         Err(DeviceError::UnknownDevice { id }) => assert_eq!(id.as_str(), "r9"),
-        other => panic!("EquipementInconnu attendue, reçu {other:?}"),
+        other => panic!("UnknownDevice expected, received {other:?}"),
     }
     assert!(
         bench.sim.log().is_empty(),
-        "aucun message échangé : pas de connexion"
+        "no message exchanged: no connection"
     );
     assert!(bench.state() == prior);
 }
@@ -1125,17 +1125,17 @@ async fn sync_big_config() {
     let bench = Bench::new(data).await;
 
     let start = Instant::now();
-    let report = ok(bench.syncing("alice").await, "synchronisation");
+    let report = ok(bench.syncing("alice").await, "synchronization");
     println!(
-        "synchro_grande_config : {lines} lignes, {} nœuds, durée du rapport {:?}, durée mesurée {:?}",
+        "big_config_sync: {lines} lines, {} nodes, report duration {:?}, measured duration {:?}",
         report.size,
         report.duration,
         start.elapsed()
     );
     let expected = expected(&bench.schema, &bench.sim);
     assert_eq!(report.size, expected.size());
-    let copy = present(bench.copy(), "copie");
-    assert!(copy == expected, "copie égale à la config du simulateur");
+    let copy = present(bench.copy(), "copy");
+    assert!(copy == expected, "copy equal to the simulator config");
 }
 
 // exigence: NSO-DEVICE-SYNCFROM-01
@@ -1144,17 +1144,17 @@ async fn sync_first_connection_load_models() {
     let bench = Bench::new(config_a()).await;
     let folder = Folder::new();
     let directory = folder.path().join("cache");
-    let mut cache = ok(CacheSchemas::new(directory.clone()), "cache de modèles");
+    let mut cache = ok(CacheSchemas::new(directory.clone()), "model cache");
     let id = bench.id();
 
     let mut session = bench.session().await;
     let schema = ok(
         load_models(&id, &mut session, &bench.profile, &mut cache).await,
-        "chargement des modèles",
+        "loading models",
     );
     assert!(
         get_schema_count(&bench.sim) >= 1,
-        "les modèles sont téléchargés par get-schema"
+        "models are downloaded by get-schema"
     );
     let mut in_cache = Vec::new();
     files(&directory, &mut in_cache);
@@ -1162,7 +1162,7 @@ async fn sync_first_connection_load_models() {
         in_cache
             .iter()
             .any(|f| f.to_string_lossy().contains("nos-wp121t")),
-        "le module est dans le cache donné : {in_cache:?}"
+        "the module is in the given cache: {in_cache:?}"
     );
 
     // the config is decoded with these models
@@ -1177,13 +1177,13 @@ async fn sync_first_connection_load_models() {
             bench.timestamp(),
         )
         .await,
-        "synchronisation",
+        "synchronization",
     );
     let _ = session.close().await;
     assert!(report.version.is_some());
     let stored = present(
-        ok(bench.store.read_config(&id, &schema), "lire la config"),
-        "copie",
+        ok(bench.store.read_config(&id, &schema), "read the config"),
+        "copy",
     );
     assert!(stored.tree == expected(&schema, &bench.sim));
 
@@ -1195,11 +1195,7 @@ async fn sync_first_connection_load_models() {
         "second chargement",
     );
     let _ = session.close().await;
-    assert_eq!(
-        get_schema_count(&bench.sim),
-        0,
-        "cache plein : aucun get-schema"
-    );
+    assert_eq!(get_schema_count(&bench.sim), 0, "cache full: no get-schema");
     assert!(schema2.fingerprint() == schema.fingerprint());
 }
 
@@ -1209,16 +1205,16 @@ async fn sync_config_empty_first_time() {
     let bench = Bench::new(data(Vec::new())).await;
     assert!(bench.copy().is_none());
 
-    let report = ok(bench.syncing("alice").await, "synchronisation");
+    let report = ok(bench.syncing("alice").await, "synchronization");
     let number_value = present(
         report.version,
-        "un commit est écrit même pour une config vide",
+        "a commit is written even for an empty config",
     );
     assert!(!report.unchanged);
-    let (version, tree) = present(bench.state().copy, "lire_config rend Some");
-    assert!(tree.is_empty(), "arbre vide");
+    let (version, tree) = present(bench.state().copy, "lire_config returns Some");
+    assert!(tree.is_empty(), "empty tree");
     assert_eq!(version, number_value);
-    let devices = ok(bench.store.devices(), "équipements");
+    let devices = ok(bench.store.devices(), "devices");
     assert!(devices.contains(&bench.id()));
 }
 
@@ -1226,28 +1222,28 @@ async fn sync_config_empty_first_time() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_config_read_empty_copy_filled() {
     let bench = Bench::new(config_a()).await;
-    ok(bench.syncing("alice").await, "première synchronisation");
-    assert!(!present(bench.copy(), "copie A").is_empty());
+    ok(bench.syncing("alice").await, "first synchronization");
+    assert!(!present(bench.copy(), "copy A").is_empty());
 
     // the device's truth takes precedence: the copy is emptied, the log keeps the old one
     bench
         .sim
         .replace_config(Datastore::Running, data(Vec::new()));
     let prior = bench.state();
-    let report = ok(bench.syncing("alice").await, "seconde synchronisation");
+    let report = ok(bench.syncing("alice").await, "second synchronization");
     assert!(!report.unchanged);
     assert!(report.changes.deleted_items >= 1);
     let after = bench.state();
     assert_eq!(after.commits, prior.commits + 1);
-    assert!(present(after.copy, "copie vide").1.is_empty());
+    assert!(present(after.copy, "empty copy").1.is_empty());
 }
 
 // exigence: NSO-DEVICE-SYNCFROM-01, BRIEF-SIG-3
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_capacities_only_record_commit() {
     let bench = Bench::new(config_a()).await;
-    let first = ok(bench.syncing("alice").await, "première synchronisation");
-    let (version_copie, _) = present(bench.state().copy, "copie");
+    let first = ok(bench.syncing("alice").await, "first synchronization");
+    let (version_copie, _) = present(bench.state().copy, "copy");
 
     // the record keeps other capabilities than those of the <hello>
     let others = vec!["urn:ietf:params:netconf:base:1.0".to_owned()];
@@ -1259,18 +1255,18 @@ async fn sync_capacities_only_record_commit() {
             "alice",
             bench.timestamp(),
         ),
-        "mémoriser",
+        "memorize",
     );
     let prior = bench.state();
 
-    let report = ok(bench.syncing("alice").await, "seconde synchronisation");
-    assert!(report.unchanged, "la config n'a pas changé");
-    let number_value = present(report.version, "commit de fiche seul");
+    let report = ok(bench.syncing("alice").await, "second synchronization");
+    assert!(report.unchanged, "the config did not change");
+    let number_value = present(report.version, "record-only commit");
     let after = bench.state();
     assert_eq!(after.last, Some(number_value));
     assert_eq!(after.commits, prior.commits + 1);
-    let (version_apres, tree_after) = present(after.copy, "copie");
-    assert_eq!(version_apres, version_copie, "la copie n'est pas réécrite");
+    let (version_apres, tree_after) = present(after.copy, "copy");
+    assert_eq!(version_apres, version_copie, "the copy is not rewritten");
     assert!(Some(&tree_after) == prior.copy.as_ref().map(|(_, a)| a));
     assert_eq!(bench.device().capabilities, report.capabilities);
 }
@@ -1299,18 +1295,15 @@ async fn sync_closed_session() {
             bench.timestamp(),
         )
         .await,
-        "synchronisation",
+        "synchronization",
     );
     assert!(report.version.is_some());
-    assert!(
-        wait_close(&bench.sim).await,
-        "session fermée après le succès"
-    );
+    assert!(wait_close(&bench.sim).await, "session closed after success");
     assert!(
         wait_close_session(&bench.sim, 1).await,
-        "close-session reçu après le succès"
+        "close-session received after success"
     );
-    assert!(present(bench.copy(), "copie") == expected(&bench.schema, &bench.sim));
+    assert!(present(bench.copy(), "copy") == expected(&bench.schema, &bench.sim));
 
     // error: the session is also closed
     bench.sim.replace_config(
@@ -1327,13 +1320,10 @@ async fn sync_closed_session() {
         bench.timestamp(),
     )
     .await;
-    assert!(outcome.is_err(), "élément hors schéma : erreur");
-    assert!(
-        wait_close(&bench.sim).await,
-        "session fermée après l'erreur"
-    );
+    assert!(outcome.is_err(), "element outside schema: error");
+    assert!(wait_close(&bench.sim).await, "session closed after error");
     assert!(
         wait_close_session(&bench.sim, 2).await,
-        "close-session reçu après l'erreur"
+        "close-session received after error"
     );
 }
