@@ -1960,8 +1960,13 @@ impl LowerShared {
         // What the annexes held before this item: the rollback writes it back. (An item run again
         // after a crash between the annex write and its result records the new values here; its
         // rollback then leaves the annexes as they are.)
+        // With `continue`, the devices that accepted the change keep it although another device
+        // refused: the memory of the service is written too, or a later delete of the service
+        // would not know what to take off those devices (D19).
+        let keeps_partial = element.option_error == ErrorOption::Continue && !applied.is_empty();
+        let write_annexes = failed.is_empty() || keeps_partial;
         let annexes_previous: Vec<crate::lsa_durable::JobAnnex> =
-            if failed.is_empty() && !job.annexes.is_empty() {
+            if write_annexes && !job.annexes.is_empty() {
                 job.annexes
                     .iter()
                     .map(|(key, _)| {
@@ -1975,7 +1980,7 @@ impl LowerShared {
             } else {
                 Vec::new()
             };
-        if failed.is_empty()
+        if write_annexes
             && !job.annexes.is_empty()
             && let Err(reason) = self.write_service_annexes(&job).await
             && let Some((device, _)) = job.targets.first()
