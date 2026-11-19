@@ -3653,6 +3653,8 @@ pub struct Server {
     table_alarms: Arc<nos_devices::alarms::AlarmTable>,
     /// Security rules checked before every application (`rules` section); `None`: no rule.
     rules: Option<Arc<nos_txn::rules::RuleRegistry>>,
+    /// Rights of the committing user for the rules (exemptions); unset: nobody holds a right.
+    rule_permissions: std::sync::OnceLock<Arc<dyn nos_txn::rules::PermissionControl>>,
     adapters: Option<AdaptersRuntime>,
     profiles: ProfileRegistry,
     profiles_dir: PathBuf,
@@ -3859,6 +3861,7 @@ impl Server {
             audit_log,
             table_alarms,
             rules: j7.rules.clone().map(crate::operations_j7::rule_registry),
+            rule_permissions: std::sync::OnceLock::new(),
             adapters,
             profiles,
             profiles_dir: configuration.profiles.clone(),
@@ -3976,6 +3979,12 @@ impl Server {
         &self.table_alarms
     }
 
+    /// Installs the rights of the committing user for the security rules (exemption rights).
+    /// Without it nobody holds a right. Set once; a second call is ignored.
+    pub fn set_rule_permissions(&self, rights: Arc<dyn nos_txn::rules::PermissionControl>) {
+        let _ = self.rule_permissions.set(rights);
+    }
+
     /// Whether security rules are checked before applications.
     pub fn rules_active(&self) -> bool {
         self.rules.is_some()
@@ -4061,7 +4070,7 @@ impl Server {
     /// Rule registry and evaluation context for the application of `plan`, when rules are in
     /// force. Every device of the plan gets a default context (direct commit).
     fn with_security_rules<'a, C: nos_connect::netconf_client::Connector>(
-        &self,
+        &'a self,
         context: TransactionContext<'a, C>,
         actor: &'a nos_store::audit::ActorIdentity,
         plan: &nos_txn::transaction::PlanTransaction,
@@ -4083,7 +4092,7 @@ impl Server {
             Arc::clone(registry),
             nos_txn::rules::RuleContext {
                 actor: Some(actor),
-                permissions: None,
+                permissions: self.rule_permissions.get().map(|rights| &**rights),
                 mode: nos_txn::rules::DeploymentMode::CommitDirect,
                 devices,
             },

@@ -510,6 +510,10 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         let nacm = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)
             .map_err(|error| anyhow::anyhow!("invalid NACM configuration : {error}"))?;
         core = core.avec_nacm_equipements(nacm);
+        // The rights of the security rules (exemption) come from the same NACM section.
+        let rights = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)
+            .map_err(|error| anyhow::anyhow!("invalid NACM configuration : {error}"))?;
+        base.set_rule_permissions(Arc::new(rights));
     }
     let core = Arc::new(core);
     if let Some(node) = &cluster_node {
