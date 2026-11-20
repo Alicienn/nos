@@ -18,10 +18,10 @@ const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 type Work<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Failure>> + 'a>>;
 const HTTP_DEFAULT_TIMEOUT_S: u64 = 30;
 
-pub(super) struct HttpResponse {
-    pub(super) status: u16,
-    pub(super) headers: Vec<(String, String)>,
-    pub(super) body: Vec<u8>,
+pub(crate) struct HttpResponse {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -109,7 +109,7 @@ fn fingerprint(bytes: &[u8]) -> String {
     out
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for c in bytes.chunks(3) {
@@ -172,6 +172,122 @@ fn connector(
             .with_no_client_auth()
     };
     Ok(TlsConnector::from(Arc::new(config)))
+}
+
+/// TLS connector that trusts the certificates of a PEM text (a chain or a single authority).
+pub(crate) fn connector_from_pem(pem: &str) -> Result<TlsConnector, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    let mut added_items = 0usize;
+    for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+        let cert = cert.map_err(|e| format!("invalid TLS authority: {e}"))?;
+        roots
+            .add(cert)
+            .map_err(|e| format!("invalid TLS authority: {e}"))?;
+        added_items += 1;
+    }
+    if added_items == 0 {
+        return Err("the TLS authority contains no certificate".to_owned());
+    }
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+/// One HTTPS exchange without a scenario (used by the RESTCONF conformance driver): connects,
+/// sends the request with the automatic headers (`Host`, `Connection: close`, `Content-Length`,
+/// and `Authorization` when `authorization` is given), and parses the response. Bounded in time
+/// (`timeout`) and size ([`MAX_RESPONSE`]).
+pub(crate) struct ExchangeRequest<'a> {
+    pub(crate) host: &'a str,
+    pub(crate) port: u16,
+    pub(crate) authorization: Option<&'a str>,
+    pub(crate) method: &'a str,
+    pub(crate) path: &'a str,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: &'a [u8],
+}
+
+pub(crate) async fn exchange(
+    connector: &TlsConnector,
+    request: ExchangeRequest<'_>,
+    timeout: Duration,
+) -> Result<HttpResponse, String> {
+    let ExchangeRequest {
+        host,
+        port,
+        authorization,
+        method,
+        path,
+        mut headers,
+        body,
+    } = request;
+    duplicate_special_headers(&mut headers);
+    if let Some(value) = authorization {
+        headers.push(("Authorization".into(), value.to_owned()));
+    }
+    // `add_automatic_headers` adds a Basic authorization only when none is given: a dummy
+    // credential would be wrong, so the header list is completed by hand here.
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        headers.push(("Host".into(), format_host(host, port)));
+    }
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("connection"))
+    {
+        headers.push(("Connection".into(), "close".into()));
+    }
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+    {
+        headers.push(("Content-Length".into(), body.len().to_string()));
+    }
+    if !request_without_injection(method, path, &headers) {
+        return Err("CR/LF injection forbidden in the HTTP request".to_owned());
+    }
+    tokio::time::timeout(timeout, async {
+        let tcp = TcpStream::connect((host, port))
+            .await
+            .map_err(|e| format!("connection failed: {e}"))?;
+        let name = ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
+        let mut stream = connector
+            .connect(name, tcp)
+            .await
+            .map_err(|e| format!("TLS connection failed: {e}"))?;
+        let mut request = format!("{method} {path} HTTP/1.1\r\n");
+        for (k, v) in headers {
+            request.push_str(&format!("{k}: {v}\r\n"));
+        }
+        request.push_str("\r\n");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|e| format!("HTTP send failed: {e}"))?;
+        stream
+            .write_all(body)
+            .await
+            .map_err(|e| format!("HTTP body send failed: {e}"))?;
+        let mut raw = Vec::new();
+        let mut block = [0u8; 8192];
+        loop {
+            let n = stream
+                .read(&mut block)
+                .await
+                .map_err(|e| format!("HTTP read failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            if raw.len().saturating_add(n) > MAX_RESPONSE {
+                return Err("HTTP response beyond 4 MiB".to_owned());
+            }
+            raw.extend_from_slice(&block[..n]);
+        }
+        parse_response_method(&raw, method)
+            .ok_or_else(|| "malformed HTTP/1.1 response or without status".to_owned())
+    })
+    .await
+    .map_err(|_| "HTTP request timeout exceeded".to_owned())?
 }
 
 pub(super) async fn request(

@@ -1053,12 +1053,27 @@ async fn execute(
         let (Some(user), Some(passwd)) = (user, passwd) else {
             return (Err(invalid_params("user and passwd are required")), None);
         };
-        let ident = c.authenticator.verify_password(
-            user,
-            passwd,
-            req.address,
-            crate::tls::Listener::JsonRpc,
-        );
+        // The password hash (argon2) takes a long time: it must not block the async executor.
+        let authenticator = std::sync::Arc::clone(&c.authenticator);
+        let (user_owned, passwd_owned, address) = (user.to_owned(), passwd.to_owned(), req.address);
+        let ident = match tokio::task::spawn_blocking(move || {
+            authenticator.verify_password(
+                &user_owned,
+                &passwd_owned,
+                address,
+                crate::tls::Listener::JsonRpc,
+            )
+        })
+        .await
+        {
+            Ok(ident) => ident,
+            Err(_) => {
+                return (
+                    Err(app("rpc.method.failed", "authentication refused")),
+                    None,
+                );
+            }
+        };
         let Ok(ident) = ident else {
             return (
                 Err(app("rpc.method.failed", "authentication refused")),
@@ -2133,7 +2148,7 @@ async fn execute(
             if dry {
                 return (
                     Ok(
-                        json!({"plan":plan.plan.display(),"empreinte":plan.fingerprint.to_string()}),
+                        json!({"plan":crate::sensitive::display_plan(&plan.plan),"empreinte":plan.fingerprint.to_string()}),
                     ),
                     None,
                 );

@@ -2595,6 +2595,17 @@ impl OperationsNetconf {
             }
             OperationNetconf::CloseSession => Ok("<ok/>".into()),
             OperationNetconf::KillSession(id) => {
+                let owner = self
+                    .context
+                    .sessions
+                    .list_entries()
+                    .into_iter()
+                    .find(|entry| entry.id == *id)
+                    .map(|entry| entry.identity.name);
+                if let Some(owner) = owner {
+                    core.authorize_session_close(identity, &owner)
+                        .map_err(|_| access_denial())?;
+                }
                 self.context.sessions.request_close(*id, identity)?;
                 Ok("<ok/>".into())
             }

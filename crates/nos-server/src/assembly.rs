@@ -162,6 +162,9 @@ fn current_traceparent() -> Option<String> {
     })
 }
 
+mod devices_projection;
+mod multi_device_plan;
+mod preview_mask;
 mod service_north;
 
 use crate::config::{AdaptersConfig, Configuration};
@@ -190,6 +193,10 @@ pub struct ServerCore {
     top_labels: crate::lsa_durable::DurableLabels,
     /// Serializes the  of a top node so that a label is looked up and recorded atomically.
     top_deposit_lock: tokio::sync::Mutex<()>,
+    /// Direct edits of several devices handed out as one plan, by plan identifier: the wanted tree
+    /// of each device, applied in one transaction.
+    multi_plans:
+        Mutex<HashMap<nos_txn::tracked::IdTransaction, Vec<(DeviceId, ModificationTarget)>>>,
     /// Service data wanted by the candidate (started from the running data at the first service edit).
     service_candidate: Mutex<Option<DataTree>>,
     /// Service plans handed out as `NorthPlan`s, by plan identifier.
@@ -288,6 +295,7 @@ impl ServerCore {
                 crate::lsa_durable::TOP_SPACE,
             ),
             top_deposit_lock: tokio::sync::Mutex::new(()),
+            multi_plans: Mutex::new(HashMap::new()),
             service_candidate: Mutex::new(None),
             service_plans: Mutex::new(HashMap::new()),
             service_confirmations: Arc::new(Mutex::new(HashMap::new())),
@@ -322,6 +330,21 @@ impl ServerCore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         refuse_if_follower(node.as_deref())
+    }
+
+    /// What a client may see of a tree it read: the leaves its NACM rules hide are removed
+    /// (RFC 8341 §3.2.4), then the sensitive leaves of the model (hashes, secrets).
+    fn guard_read(
+        &self,
+        identity: &nos_north::tls::Identity,
+        target: &nos_north::tls::NorthboundTarget,
+        tree: DataTree,
+    ) -> DataTree {
+        let tree = match &self.nacm_equipements {
+            Some(nacm) => nacm.filter_read(identity, target, tree),
+            None => tree,
+        };
+        nos_north::sensitive::mask_tree(tree)
     }
 
     async fn read_server_tree(&self) -> Result<DataTree, NorthError> {
@@ -677,12 +700,19 @@ impl nos_north::tls::Core for ServerCore {
                                 }
                             }
                             self.add_service_data(&mut tree, true)?;
+                            if devices_projection::asks_for_devices(&target) {
+                                self.add_devices_container(&mut tree, &target).await?;
+                            }
                             return Ok(Some(tree));
                         }
                     }
                 }
                 let nos_north::tls::NorthboundTarget::Device { id, .. } = &target else {
-                    return self.read_server_tree().await.map(Some);
+                    let mut tree = self.read_server_tree().await?;
+                    if devices_projection::asks_for_devices(&target) {
+                        self.add_devices_container(&mut tree, &target).await?;
+                    }
+                    return Ok(Some(tree));
                 };
                 match version {
                     nos_north::tls::ReadVersion::Current => self.server.read_config(id, None).await,
@@ -699,6 +729,8 @@ impl nos_north::tls::Core for ServerCore {
                 }
             }
             .await;
+            let outcome =
+                outcome.map(|tree| tree.map(|tree| self.guard_read(&author, &target, tree)));
             observe_listener_call(&author, &outcome, start, None);
             outcome
         })
@@ -711,6 +743,7 @@ impl nos_north::tls::Core for ServerCore {
     ) -> nos_north::tls::FutureCore<'_, Option<DataTree>> {
         let identity = identity.clone();
         let target = target.clone();
+        let state_target = target.clone();
         let start = std::time::Instant::now();
         Box::pin(async move {
             let outcome = match target {
@@ -743,6 +776,9 @@ impl nos_north::tls::Core for ServerCore {
                 // J1-J3 does not expose an operational read of devices via `Server`.
                 nos_north::tls::NorthboundTarget::Device { .. } => Ok(None),
             };
+            let outcome = outcome.map(|tree: Option<DataTree>| {
+                tree.map(|tree| self.guard_read(&identity, &state_target, tree))
+            });
             observe_listener_call(&identity, &outcome, start, None);
             outcome
         })
@@ -758,17 +794,8 @@ impl nos_north::tls::Core for ServerCore {
         Box::pin(async move {
             let outcome = async {
                 self.keep_cluster_write()?;
-                if modifications.len() != 1 {
-                    return Err(NorthError::Protocol {
-                        error_type: nos_north::errors::ErrorType::Application,
-                        label: nos_north::errors::ErrorLabel::OperationNotSupported,
-                        path: None,
-                        message:
-                            "J1-J3 does not provide a multi-target plan in a single gate operation"
-                                .to_owned(),
-                        app_tag: None,
-                        info: Vec::new(),
-                    });
+                if modifications.len() > 1 {
+                    return self.plan_multi_device(modifications).await;
                 }
                 let modification =
                     modifications
@@ -793,7 +820,7 @@ impl nos_north::tls::Core for ServerCore {
                         error_type: nos_north::errors::ErrorType::Application,
                         label: nos_north::errors::ErrorLabel::OperationNotSupported,
                         path: None,
-                        message: "writing the server configuration tree not connected to J1-J3"
+                        message: "an edit of the server tree outside the services has no device to apply to; address /devices/device=<name>/config"
                             .to_owned(),
                         app_tag: None,
                         info: Vec::new(),
@@ -887,7 +914,7 @@ impl nos_north::tls::Core for ServerCore {
             let empty = plans.iter().all(Plan::is_empty);
             let text = plans
                 .iter()
-                .map(Plan::display)
+                .map(nos_north::sensitive::display_plan)
                 .collect::<Vec<_>>()
                 .join("\n");
             self.plans_candidate
@@ -1007,11 +1034,22 @@ impl nos_north::tls::Core for ServerCore {
                                 .unwrap_or_else(PoisonError::into_inner)
                                 .get(&plan.plan.id)
                                 .cloned()
-                                .unwrap_or_else(|| plan.plan.display()),
+                                .unwrap_or_else(|| nos_north::sensitive::display_plan(&plan.plan)),
                         ),
                     });
                 }
                 let confirmation = options.confirmed.as_ref();
+                let multi_targets = self
+                    .multi_plans
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&plan.plan.id)
+                    .cloned();
+                if multi_targets.is_none() && candidate_ids.is_none() && plan.devices.len() > 1 {
+                    // A multi-device plan that is no longer known (already applied or dropped):
+                    // applying only its first device would be wrong.
+                    return Err(candidate_expired_error());
+                }
                 let targets = candidate_ids
                     .as_ref()
                     .map(|ids| {
@@ -1027,6 +1065,7 @@ impl nos_north::tls::Core for ServerCore {
                             })
                             .collect::<Vec<_>>()
                     })
+                    .or(multi_targets.clone())
                     .unwrap_or_else(|| {
                         vec![(
                             plan.plan.device.clone(),
@@ -1080,6 +1119,16 @@ impl nos_north::tls::Core for ServerCore {
                         &identity.name,
                     )
                     .await?;
+                if multi_targets.is_some() {
+                    self.multi_plans
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                    self.candidate_plan_texts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                }
                 if let Some(ids) = candidate_ids {
                     let mut candidates = self
                         .candidate
@@ -1725,12 +1774,54 @@ impl nos_north::tls::Core for ServerCore {
 
     fn authorize(
         &self,
-        _identity: &nos_north::tls::Identity,
-        _action: nos_north::tls::AccessAction,
-        _target: &nos_north::tls::NorthboundTarget,
+        identity: &nos_north::tls::Identity,
+        action: nos_north::tls::AccessAction,
+        target: &nos_north::tls::NorthboundTarget,
     ) -> Result<(), NorthError> {
-        // J4 follows the WP402 contract: any authenticated account is authorized until NACM in J7.
-        Ok(())
+        // Without a `nacm:` section every authenticated account is authorized, as before. With one,
+        // the data rules of RFC 8341 decide (see `NacmEquipements::authorize_data`).
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(());
+        };
+        nacm.authorize_data(identity, action, target)
+            .inspect_err(|_| {
+                crate::observability::observe_nacm_denial(match identity.listener {
+                    nos_north::tls::Listener::Restconf => "restconf",
+                    nos_north::tls::Listener::Netconf => "netconf",
+                    nos_north::tls::Listener::JsonRpc => "jsonrpc",
+                    nos_north::tls::Listener::Cli => "cli",
+                });
+            })
+    }
+
+    fn schema_text_served(&self, module: &str) -> bool {
+        // Standard IETF modules, and every module whose text the loader read (project, package and
+        // compatibility YANG). A module without text is not announced as downloadable.
+        module.starts_with("ietf-") || self.sources_yang.keys().any(|(name, _)| name == module)
+    }
+
+    fn authorize_session_close(
+        &self,
+        identity: &nos_north::tls::Identity,
+        owner: &str,
+    ) -> Result<(), NorthError> {
+        if identity.name == owner {
+            return Ok(());
+        }
+        match &self.nacm_equipements {
+            Some(nacm) if nacm.may_close_sessions_of_others(&identity.name) => Ok(()),
+            _ => {
+                crate::observability::observe_nacm_denial("cli");
+                Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::AccessDenied,
+                    path: None,
+                    message: "access denied".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            }
+        }
     }
 
     fn manage_device_deep(
@@ -6427,6 +6518,12 @@ impl Server {
             },
         )
         .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let text = preview_mask::mask_service_text(
+            text,
+            &plan,
+            transaction.as_ref(),
+            &SchemasFromServer { server: self },
+        );
         Ok(nos_north::commands::ServiceProject {
             text,
             fingerprint: transaction.map(|t| t.fingerprint),
@@ -6544,6 +6641,7 @@ impl ServicesEngine for Server {
             .map_err(|e| NorthError::Service(Box::new(e)))?;
             let schemas = SchemasFromServer { server: self };
             render_changes(&modifications, format, &schemas)
+                .map(|text| preview_mask::mask_modifications_text(text, &modifications, &schemas))
                 .map_err(|e| NorthError::Service(Box::new(e)))
         })();
         std::future::ready(outcome)
@@ -11885,6 +11983,75 @@ mod tests {
             end(post);
         }
 
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn direct_edit_of_two_devices_is_planned_and_applied_as_one_transaction() {
+            let post = mount_post_j4("revue-multi-equipements", 2).await;
+            let (a, b) = (post.ids[0].clone(), post.ids[1].clone());
+            let core = &*post.core;
+            let session = identity_test(41);
+            let plan = Core::prepare_plan(
+                core,
+                &session,
+                vec![
+                    desired(&post.server, &b, "name", "multi-b").await,
+                    desired(&post.server, &a, "name", "multi-a").await,
+                ],
+            )
+            .await
+            .expect("one plan for two devices");
+            assert_eq!(plan.devices.len(), 2);
+            assert!(!plan.empty);
+            let applied = Core::apply_plan(
+                core,
+                &session,
+                &plan,
+                &NorthCommitOptions::new_items("restconf PATCH"),
+            )
+            .await
+            .expect("one transaction over both devices");
+            assert!(applied.version.is_some());
+            assert_eq!(
+                running(&post.server, &a, "name").await.as_deref(),
+                Some("multi-a")
+            );
+            assert_eq!(
+                running(&post.server, &b, "name").await.as_deref(),
+                Some("multi-b")
+            );
+            // The plan is spent: applying it again is refused instead of touching one device only.
+            assert!(
+                Core::apply_plan(
+                    core,
+                    &session,
+                    &plan,
+                    &NorthCommitOptions::new_items("restconf PATCH")
+                )
+                .await
+                .is_err()
+            );
+            // Two edits of one device, or a server-tree edit, cannot be combined.
+            let twice = Core::prepare_plan(
+                core,
+                &session,
+                vec![
+                    desired(&post.server, &a, "name", "x").await,
+                    desired(&post.server, &a, "contact", "y").await,
+                ],
+            )
+            .await;
+            assert!(matches!(twice, Err(NorthError::Usage { .. })));
+            let mut server_edit = desired(&post.server, &a, "name", "z").await;
+            server_edit.device = None;
+            let mixed = Core::prepare_plan(
+                core,
+                &session,
+                vec![desired(&post.server, &b, "name", "z").await, server_edit],
+            )
+            .await;
+            assert!(matches!(mixed, Err(NorthError::Usage { .. })));
+            end(post);
+        }
+
         // requirement: RFC6241-8.4.1-MUST-5
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn session_end_keeps_confirmed_commit_with_persist_and_cancels_without() {
@@ -12537,6 +12704,166 @@ mod tests {
                 .is_file()
         );
         drop(simulator);
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    const NCS_DEVICES_MODULE: &str = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs;
+        container devices { list device { key name; leaf name { type string; } leaf address { type string; } leaf port { type uint16; } leaf authgroup { type string; }
+          container device-type { container netconf { presence "netconf"; } } } } }"#;
+
+    async fn devices_core_bench(
+        name: &str,
+        policy: Option<&str>,
+    ) -> (PathBuf, Arc<Server>, ServerCore) {
+        let folder = folder_test(name);
+        let configuration = Configuration {
+            data: folder.join("donnees"),
+            cache_schemas: folder.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Arc::new(Server::open(&configuration).expect("server opened"));
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(NCS_DEVICES_MODULE, nos_yang::context::FormatSource::Yang)
+                .expect("ncs module")
+                .compile()
+                .expect("schema"),
+        );
+        let device = Device::new(
+            "r1",
+            "192.0.2.10",
+            "cli-profile",
+            nos_devices::inventory::CredentialsSource::Environment {
+                user: "U".to_owned(),
+                password: "P".to_owned(),
+            },
+            "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+        )
+        .expect("device");
+        Inventory::on(&server.store)
+            .add(device, &["cli-profile".to_owned()], "alice", Timestamp(1))
+            .expect("device added");
+        let mut core = ServerCore::new(Arc::clone(&server), schema);
+        if let Some(policy) = policy {
+            let value: yaml_serde::Value = yaml_serde::from_str(policy).expect("policy YAML");
+            core = core.avec_nacm_equipements(
+                crate::nacm_equipements::NacmEquipements::from_yaml(&value).expect("policy"),
+            );
+        }
+        (folder, server, core)
+    }
+
+    #[tokio::test]
+    async fn reading_devices_projects_the_inventory_only_when_asked() {
+        use nos_north::tls::{Core, Datastore, NorthboundTarget, ReadVersion};
+        let (folder, server, core) = devices_core_bench("projection-devices", None).await;
+        let alice = identity_cli_test("alice");
+        let devices = nos_data::path::DataPath::parse("/tailf-ncs:devices").expect("path");
+        let tree = core
+            .read_config(
+                &alice,
+                Datastore::Running,
+                &NorthboundTarget::Server(devices),
+                ReadVersion::Current,
+            )
+            .await
+            .expect("read")
+            .expect("tree");
+        let address =
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/address")
+                .expect("path");
+        let node = tree.obtain(&address).expect("the device address is served");
+        assert_eq!(
+            node.value().map(|value| value.canonical_form()).as_deref(),
+            Some("192.0.2.10")
+        );
+        let group =
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/authgroup")
+                .expect("path");
+        assert_eq!(
+            tree.obtain(&group)
+                .and_then(|node| node.value().map(|value| value.canonical_form()))
+                .as_deref(),
+            Some("default")
+        );
+        let root = core
+            .read_config(
+                &alice,
+                Datastore::Running,
+                &NorthboundTarget::Server(nos_data::path::DataPath::root()),
+                ReadVersion::Current,
+            )
+            .await
+            .expect("read")
+            .expect("tree");
+        assert!(
+            root.obtain(&address).is_none(),
+            "a read that does not ask for /devices is unchanged"
+        );
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // requirement: NSO-OPS-NACM-03
+    #[tokio::test]
+    async fn data_rules_gate_reads_and_writes_of_the_server_tree() {
+        use nos_north::tls::{AccessAction, Core, Datastore, NorthboundTarget, ReadVersion};
+        let (folder, server, core) = devices_core_bench(
+            "nacm-donnees",
+            Some(
+                "groups: {admins: [root], readers: [bob]}\nrules:\n  - {name: readers-read, groups: [readers], path: /tailf-ncs:devices, access: read, action: permit}\n  - {name: others-no-port, path: \"/tailf-ncs:devices/device[name='r1']/port\", access: read, action: deny}\ndata_write_default: deny\n",
+            ),
+        )
+        .await;
+        let devices = nos_data::path::DataPath::parse("/tailf-ncs:devices").expect("path");
+        let target = NorthboundTarget::Server(devices);
+        // Writes: denied by default for a reader, allowed for an administrator.
+        assert!(
+            core.authorize(&identity_cli_test("bob"), AccessAction::Write, &target)
+                .is_err()
+        );
+        assert!(
+            core.authorize(&identity_cli_test("root"), AccessAction::Write, &target)
+                .is_ok()
+        );
+        // Reads: the reader sees the address, an unlisted user does not see the denied port.
+        let read = |name: &'static str| {
+            let core = &core;
+            let target = target.clone();
+            async move {
+                core.read_config(
+                    &identity_cli_test(name),
+                    Datastore::Running,
+                    &target,
+                    ReadVersion::Current,
+                )
+                .await
+                .expect("read")
+                .expect("tree")
+            }
+        };
+        let address =
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/address")
+                .expect("path");
+        let port = nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/port")
+            .expect("path");
+        let for_bob = read("bob").await;
+        assert!(for_bob.obtain(&address).is_some());
+        assert!(
+            for_bob.obtain(&port).is_some(),
+            "the reader rule comes first"
+        );
+        let for_root = read("root").await;
+        assert!(for_root.obtain(&port).is_some());
+        let for_nobody = read("carol").await;
+        assert!(
+            for_nobody.obtain(&port).is_none(),
+            "a denied leaf is omitted from the read"
+        );
         drop(core);
         drop(server);
         let _ = std::fs::remove_dir_all(folder);

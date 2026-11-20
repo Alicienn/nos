@@ -1572,19 +1572,45 @@ async fn pump_bytes<R, W>(
 }
 
 /// RESTCONF driver of `nos-server` (implementation of [`ServerDriver`]).
+///
+/// The driver speaks HTTPS only (`http://` is refused, `BRIEF-SEC-1`) and trusts only the
+/// authority it was given. The mapping to the RESTCONF API of `nos-server`:
+///
+/// - `sync_from`: `POST /restconf/data/tailf-ncs:devices/device=<name>/sync-from`;
+/// - `read_config`: `GET /restconf/data/tailf-ncs:devices/device=<name>/config`;
+/// - `verify_sync`: the `check-sync` action, then `compare-config` for the drifting paths;
+/// - `display_plan`: the same request with `?dry-run=native`, nothing is applied;
+/// - `apply`: one `PATCH` of the device configuration for a fragment of updates, one `PUT` for a
+///   single replacement, one `DELETE` for a single deletion;
+/// - `available`: `GET /restconf`.
+///
+/// RESTCONF cannot carry a deletion together with an update in one request (RFC 8040 `PATCH` only
+/// merges), so such a fragment is refused instead of being sent as two transactions (the kit expects
+/// exactly one `Set`).
 pub struct RestconfDriver {
     url_base: String,
+    pem_authority: String,
     variable_token: String,
 }
 
+/// Method, path and JSON body of one RESTCONF request.
+type DriverRequest = (&'static str, String, Option<Value>);
+
+/// Longest response text kept in a driver message.
+const DRIVER_MESSAGE_MAX: usize = 512;
+/// Time limit of one RESTCONF exchange.
+const DRIVER_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl RestconfDriver {
-    /// Prepares a driver. `url_base`: `https://host:port`; `http://` is **refused** at use (`BRIEF-SEC-1`). The
-    /// trust anchor and the credentials come from the environment: `variable_token` is
-    /// the **name** of the variable that holds the token or the password.
+    /// Prepares a driver. `url_base`: `https://host[:port]`; `http://` is **refused** at use
+    /// (`BRIEF-SEC-1`). `pem_authority`: the trusted authority, as PEM text or as the path of a PEM
+    /// file; when empty, the path in the environment variable `NOS_CONFORMANCE_CA` is used, and
+    /// without any authority no connection is made. `variable_token` is the **name** of the variable
+    /// that holds the credential: `user:password` (HTTP Basic) or a bearer token.
     pub fn new(url_base: &str, pem_authority: &str, variable_token: &str) -> RestconfDriver {
-        let _ = pem_authority;
         RestconfDriver {
             url_base: url_base.to_string(),
+            pem_authority: pem_authority.to_string(),
             variable_token: variable_token.to_string(),
         }
     }
@@ -1598,6 +1624,280 @@ impl RestconfDriver {
     pub fn variable_token(&self) -> &str {
         &self.variable_token
     }
+
+    fn endpoint(&self) -> Result<(String, u16), TestkitError> {
+        let rest =
+            self.url_base
+                .strip_prefix("https://")
+                .ok_or_else(|| TestkitError::Configuration {
+                    reason: "the RESTCONF server URL must start with https://".into(),
+                })?;
+        let authority = rest.split('/').next().unwrap_or_default();
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !host.ends_with(']') || host.starts_with('[') => {
+                let port = port
+                    .parse::<u16>()
+                    .map_err(|_| TestkitError::Configuration {
+                        reason: "invalid port in the RESTCONF server URL".into(),
+                    })?;
+                (host, port)
+            }
+            _ => (authority, 443),
+        };
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if host.is_empty() {
+            return Err(TestkitError::Configuration {
+                reason: "missing host in the RESTCONF server URL".into(),
+            });
+        }
+        Ok((host.to_owned(), port))
+    }
+
+    fn authority_pem(&self) -> Result<String, TestkitError> {
+        let given = self.pem_authority.trim();
+        if given.contains("BEGIN CERTIFICATE") {
+            return Ok(given.to_owned());
+        }
+        let path = if given.is_empty() {
+            std::env::var("NOS_CONFORMANCE_CA").unwrap_or_default()
+        } else {
+            given.to_owned()
+        };
+        if path.is_empty() {
+            return Err(TestkitError::Configuration {
+                reason:
+                    "no TLS authority for the RESTCONF server (PEM, file or NOS_CONFORMANCE_CA)"
+                        .into(),
+            });
+        }
+        fs::read_to_string(&path).map_err(|_| TestkitError::Configuration {
+            reason: "the TLS authority file of the RESTCONF server cannot be read".into(),
+        })
+    }
+
+    fn authorization(&self) -> Result<Option<String>, TestkitError> {
+        if self.variable_token.is_empty() {
+            return Ok(None);
+        }
+        let value =
+            std::env::var(&self.variable_token).map_err(|_| TestkitError::Configuration {
+                reason: format!("environment variable {} is not set", self.variable_token),
+            })?;
+        Ok(Some(if value.contains(':') {
+            format!(
+                "Basic {}",
+                crate::scenario::restconf::base64(value.as_bytes())
+            )
+        } else {
+            format!("Bearer {value}")
+        }))
+    }
+
+    /// One RESTCONF call; returns the HTTP status and the body.
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Vec<u8>), TestkitError> {
+        let (host, port) = self.endpoint()?;
+        let connector = crate::scenario::restconf::connector_from_pem(&self.authority_pem()?)
+            .map_err(|reason| TestkitError::Tls { reason })?;
+        let authorization = self.authorization()?;
+        let payload = match body {
+            Some(value) => serde_json::to_vec(value).map_err(|e| protocol(e.to_string()))?,
+            None => Vec::new(),
+        };
+        let mut headers = vec![("Accept".to_owned(), "application/yang-data+json".to_owned())];
+        if body.is_some() {
+            headers.push((
+                "Content-Type".to_owned(),
+                "application/yang-data+json".to_owned(),
+            ));
+        }
+        let response = crate::scenario::restconf::exchange(
+            &connector,
+            crate::scenario::restconf::ExchangeRequest {
+                host: &host,
+                port,
+                authorization: authorization.as_deref(),
+                method,
+                path,
+                headers,
+                body: &payload,
+            },
+            DRIVER_TIMEOUT,
+        )
+        .await
+        .map_err(|reason| TestkitError::Transport { reason })?;
+        Ok((response.status, response.body))
+    }
+
+    fn device_url(device: &str) -> Result<String, TestkitError> {
+        let valid = !device.is_empty()
+            && device.len() <= 64
+            && device
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        if !valid {
+            return Err(TestkitError::Configuration {
+                reason: "invalid device name for a RESTCONF URL".into(),
+            });
+        }
+        Ok(format!("/restconf/data/tailf-ncs:devices/device={device}"))
+    }
+
+    fn message(body: &[u8]) -> String {
+        String::from_utf8_lossy(body)
+            .chars()
+            .take(DRIVER_MESSAGE_MAX)
+            .collect()
+    }
+
+    /// The one RESTCONF request that carries a fragment: method, path, body. `None` for an empty
+    /// fragment. RFC 8040 `PATCH` merges and cannot delete, and `PUT` replaces one resource, so a
+    /// fragment that mixes deletions with updates, or has several replacements, cannot be one
+    /// transaction over RESTCONF and is refused (never sent as two requests).
+    fn request_of(
+        device: &str,
+        operations: &OperationsFragment,
+    ) -> Result<Option<DriverRequest>, TestkitError> {
+        let base = Self::device_url(device)?;
+        let config = format!("{base}/config");
+        Ok(Some(
+            match (
+                operations.deletions.as_slice(),
+                operations.replacements.as_slice(),
+                operations.updates.as_slice(),
+            ) {
+                ([], [], []) => return Ok(None),
+                ([path], [], []) => (
+                    "DELETE",
+                    format!("{config}{}", restconf_resource(path)?),
+                    None,
+                ),
+                ([], [one], []) => (
+                    "PUT",
+                    format!("{config}{}", restconf_resource(&one.path)?),
+                    Some(restconf_body(&one.path, &one.value)?),
+                ),
+                ([], [], updates) => {
+                    let mut merged = Value::Object(serde_json::Map::new());
+                    for update in updates {
+                        merge_json(&mut merged, restconf_body(&update.path, &update.value)?);
+                    }
+                    ("PATCH", config, Some(merged))
+                }
+                _ => {
+                    return Err(protocol(
+                        "RESTCONF (RFC 8040) cannot carry deletions together with updates, or several replacements, in one transaction: PATCH only merges and PUT replaces one resource",
+                    ));
+                }
+            },
+        ))
+    }
+
+    async fn action(&self, device: &str, name: &str) -> Result<Value, TestkitError> {
+        let path = format!("{}/{name}", Self::device_url(device)?);
+        let (status, body) = self
+            .call("POST", &path, Some(&serde_json::json!({})))
+            .await?;
+        if !(200..300).contains(&status) {
+            return Err(protocol(format!(
+                "{name} refused (HTTP {status}): {}",
+                Self::message(&body)
+            )));
+        }
+        if body.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&body).map_err(|e| protocol(format!("unreadable {name} reply: {e}")))
+    }
+}
+
+/// Nested RFC 7951 JSON of a fragment path and its value: `/a/b[k=v]/c` with `1` gives
+/// `{"a":{"b":[{"k":"v","c":1}]}}`. The first element carries its module (`mod:a`).
+fn restconf_body(path: &str, value: &Value) -> Result<Value, TestkitError> {
+    let parsed = ControlPath::parse(path)?;
+    if parsed.elements.is_empty() {
+        return Err(protocol("a fragment path cannot be the root"));
+    }
+    let mut inner = value.clone();
+    for element in parsed.elements.iter().rev() {
+        inner = if element.keys.is_empty() {
+            serde_json::json!({ element.name.clone(): inner })
+        } else {
+            let mut entry = serde_json::Map::new();
+            for (key, key_value) in &element.keys {
+                entry.insert(key.clone(), Value::String(key_value.clone()));
+            }
+            if let Value::Object(members) = inner {
+                entry.extend(members);
+            }
+            serde_json::json!({ element.name.clone(): [Value::Object(entry)] })
+        };
+    }
+    Ok(inner)
+}
+
+/// Every string of a JSON value, depth first.
+fn json_strings(value: &Value) -> Vec<String> {
+    match value {
+        Value::String(text) => vec![text.clone()],
+        Value::Array(items) => items.iter().flat_map(json_strings).collect(),
+        Value::Object(members) => members.values().flat_map(json_strings).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn merge_json(target: &mut Value, other: Value) {
+    match (target, other) {
+        (Value::Object(left), Value::Object(right)) => {
+            for (key, value) in right {
+                match left.get_mut(&key) {
+                    Some(existing) => merge_json(existing, value),
+                    None => {
+                        left.insert(key, value);
+                    }
+                }
+            }
+        }
+        (Value::Array(left), Value::Array(right)) => left.extend(right),
+        (target, other) => *target = other,
+    }
+}
+
+/// RESTCONF URL (relative to the device) of a fragment path: `/a/b[k=v]` gives `a/b=v`.
+fn restconf_resource(path: &str) -> Result<String, TestkitError> {
+    let parsed = ControlPath::parse(path)?;
+    if parsed.elements.is_empty() {
+        return Err(protocol("a fragment path cannot be the root"));
+    }
+    let mut url = String::new();
+    for element in &parsed.elements {
+        url.push('/');
+        url.push_str(&element.name);
+        if !element.keys.is_empty() {
+            let keys: Vec<String> = element
+                .keys
+                .values()
+                .map(|v| {
+                    v.bytes()
+                        .map(|b| {
+                            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                                char::from(b).to_string()
+                            } else {
+                                format!("%{b:02X}")
+                            }
+                        })
+                        .collect::<String>()
+                })
+                .collect();
+            url.push('=');
+            url.push_str(&keys.join(","));
+        }
+    }
+    Ok(url)
 }
 
 impl ServerDriver for RestconfDriver {
@@ -1605,11 +1905,9 @@ impl ServerDriver for RestconfDriver {
         (!self.variable_token.is_empty()).then_some(self.variable_token.as_str())
     }
     fn sync_from<'a>(&'a self, device: &'a str) -> FutureKit<'a, ()> {
-        let _ = device;
-        Box::pin(async {
-            Err(TestkitError::Transport {
-                reason: "RESTCONF driver unavailable".into(),
-            })
+        Box::pin(async move {
+            self.action(device, "sync-from").await?;
+            Ok(())
         })
     }
     fn display_plan<'a>(
@@ -1618,11 +1916,35 @@ impl ServerDriver for RestconfDriver {
         operations: &'a OperationsFragment,
         origin: Option<&'a str>,
     ) -> FutureKit<'a, DisplayedPlan> {
-        let _ = (device, operations, origin);
-        Box::pin(async {
-            Err(TestkitError::Transport {
-                reason: "RESTCONF driver unavailable".into(),
-            })
+        let _ = origin;
+        Box::pin(async move {
+            let Some((method, path, body)) = Self::request_of(device, operations)? else {
+                return Ok(DisplayedPlan::default());
+            };
+            // `?dry-run=native` (NSO): the server computes the plan and sends nothing.
+            let (status, response) = self
+                .call(method, &format!("{path}?dry-run=native"), body.as_ref())
+                .await?;
+            if !(200..300).contains(&status) {
+                return Err(protocol(format!(
+                    "dry-run refused (HTTP {status}): {}",
+                    Self::message(&response)
+                )));
+            }
+            let reply: Value = serde_json::from_slice(&response)
+                .map_err(|e| protocol(format!("unreadable dry-run reply: {e}")))?;
+            let data = reply
+                .pointer("/dry-run-result/native/device/0/data")
+                .and_then(Value::as_str)
+                .ok_or_else(|| protocol("the dry-run reply carries no native data"))?;
+            if data.trim_start().starts_with('<') {
+                Ok(DisplayedPlan {
+                    operations: Vec::new(),
+                    xml: Some(data.to_owned()),
+                })
+            } else {
+                DisplayedPlan::from_gnmi_text(data)
+            }
         })
     }
     fn apply<'a>(
@@ -1631,31 +1953,66 @@ impl ServerDriver for RestconfDriver {
         operations: &'a OperationsFragment,
         origin: Option<&'a str>,
     ) -> FutureKit<'a, ApplicationResult> {
-        let _ = (device, operations, origin);
-        Box::pin(async {
-            Err(TestkitError::Transport {
-                reason: "RESTCONF driver unavailable".into(),
+        let _ = origin;
+        Box::pin(async move {
+            let Some((method, path, body)) = Self::request_of(device, operations)? else {
+                return Ok(ApplicationResult {
+                    plan: DisplayedPlan::default(),
+                    success: true,
+                    message: "nothing to apply".into(),
+                });
+            };
+            let (status, response) = self.call(method, &path, body.as_ref()).await?;
+            Ok(ApplicationResult {
+                plan: DisplayedPlan::default(),
+                success: (200..300).contains(&status),
+                message: Self::message(&response),
             })
         })
     }
     fn read_config<'a>(&'a self, device: &'a str) -> FutureKit<'a, Value> {
-        let _ = device;
-        Box::pin(async {
-            Err(TestkitError::Transport {
-                reason: "RESTCONF driver unavailable".into(),
-            })
+        Box::pin(async move {
+            let path = format!("{}/config", Self::device_url(device)?);
+            let (status, body) = self.call("GET", &path, None).await?;
+            if !(200..300).contains(&status) {
+                return Err(protocol(format!(
+                    "reading the configuration refused (HTTP {status}): {}",
+                    Self::message(&body)
+                )));
+            }
+            serde_json::from_slice(&body).map_err(|e| protocol(format!("unreadable reply: {e}")))
         })
     }
     fn verify_sync<'a>(&'a self, device: &'a str) -> FutureKit<'a, SyncState> {
-        let _ = device;
-        Box::pin(async {
-            Err(TestkitError::Transport {
-                reason: "RESTCONF driver unavailable".into(),
-            })
+        Box::pin(async move {
+            let reply = self.action(device, "check-sync").await?;
+            if json_strings(&reply).iter().any(|text| text == "in-sync") {
+                return Ok(SyncState::InSync);
+            }
+            let detail = self
+                .action(device, "compare-config")
+                .await
+                .unwrap_or(Value::Null);
+            let drifts = json_strings(&detail)
+                .iter()
+                .flat_map(|text| text.lines())
+                .map(str::trim)
+                .filter(|line| line.starts_with('/'))
+                .map(str::to_owned)
+                .collect();
+            Ok(SyncState::OutOfSync { drifts })
         })
     }
     fn available<'a>(&'a self) -> FutureKit<'a, bool> {
-        Box::pin(async { Ok(false) })
+        Box::pin(async move {
+            match self.call("GET", "/restconf", None).await {
+                Ok((status, _)) => Ok((200..300).contains(&status)),
+                Err(TestkitError::Configuration { reason }) => {
+                    Err(TestkitError::Configuration { reason })
+                }
+                Err(_) => Ok(false),
+            }
+        })
     }
 }
 

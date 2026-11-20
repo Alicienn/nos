@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use nos_data::tree::DataTree;
 use nos_north::errors::{ErrorLabel, ErrorType, NorthError};
 use nos_north::nacm::{
     AccessType, DecisionNacm, NacmEngine, NacmRequest, NacmRule, NacmRuleList, NacmRuleType,
     RulesInForce, SessionNacm,
 };
-use nos_north::tls::{DeviceRequest, Identity};
+use nos_north::tls::{DeviceRequest, Identity, NorthboundTarget};
 
 /// NACM policy applied to device management commands.
 #[derive(Debug)]
@@ -15,6 +16,13 @@ pub struct NacmEquipements {
     engine: NacmEngine,
     /// Same rules with a default `exec` of `deny`: a named right is held only when a rule grants it.
     rights_engine: Option<NacmEngine>,
+    /// Engine for the data rules (RFC 8341 `read`, `create`, `update`, `delete`, `exec` on data
+    /// nodes). Same rules as `engine` for data paths, with the `data_*_default` defaults, which are
+    /// `permit` unless configured.
+    data_engine: NacmEngine,
+    /// `true` when the configuration restricts data access (a data rule or a `deny` data default).
+    /// Reads are then filtered and writes to the root are limited to the `admins` group.
+    data_restricted: bool,
     groupes_utilisateur: BTreeMap<String, Vec<String>>,
 }
 
@@ -28,6 +36,9 @@ impl NacmEquipements {
                 "enable_nacm",
                 "cmd_read_default",
                 "cmd_exec_default",
+                "data_read_default",
+                "data_write_default",
+                "data_exec_default",
                 "groups",
                 "rules",
             ],
@@ -41,6 +52,21 @@ impl NacmEquipements {
         let exec_default = parse_decision(
             root.get("cmd_exec_default"),
             "cmd_exec_default",
+            DecisionNacm::Permitted,
+        )?;
+        let data_read_default = parse_decision(
+            root.get("data_read_default"),
+            "data_read_default",
+            DecisionNacm::Permitted,
+        )?;
+        let data_write_default = parse_decision(
+            root.get("data_write_default"),
+            "data_write_default",
+            DecisionNacm::Permitted,
+        )?;
+        let data_exec_default = parse_decision(
+            root.get("data_exec_default"),
+            "data_exec_default",
             DecisionNacm::Permitted,
         )?;
         let mut groupes_utilisateur = BTreeMap::<String, Vec<String>>::new();
@@ -68,6 +94,12 @@ impl NacmEquipements {
                 rules.push(parse_rule(valeur_regle, index)?);
             }
         }
+        let data_restricted = data_read_default == DecisionNacm::Refused
+            || data_write_default == DecisionNacm::Refused
+            || data_exec_default == DecisionNacm::Refused
+            || rules
+                .iter()
+                .any(|rule| rule.rule_type == Some(NacmRuleType::NodeData));
         let mut groups = root
             .get("groups")
             .and_then(yaml_serde::Value::as_mapping)
@@ -97,8 +129,31 @@ impl NacmEquipements {
                 rule_type: Some(NacmRuleType::ProtocolOperation),
             });
         }
+        // Members of `admins` keep every right on data, ahead of any other data rule.
+        let mut data_rules = Vec::new();
+        if groups.iter().any(|group| group == "admins") {
+            data_rules.push(NacmRule {
+                name: "admins-all-data".to_owned(),
+                module: "*".to_owned(),
+                path: None,
+                rpc: None,
+                access: Vec::new(),
+                all_access: true,
+                groups: vec!["admins".to_owned()],
+                command: None,
+                decision: DecisionNacm::Permitted,
+                rule_type: Some(NacmRuleType::NodeData),
+            });
+        }
+        data_rules.extend(
+            rules
+                .iter()
+                .filter(|rule| rule.rule_type == Some(NacmRuleType::NodeData))
+                .cloned(),
+        );
         // This group also makes rules without `groups` evaluable, including without a declared group.
         groups.push("__nacm_all_users__".to_owned());
+        let data_groups = groups.clone();
         let in_force = RulesInForce {
             generation: 1,
             active,
@@ -128,10 +183,28 @@ impl NacmEquipements {
         } else {
             None
         };
+        let data_engine = NacmEngine::do_load(
+            RulesInForce {
+                exec_default: data_exec_default,
+                reading_default: data_read_default,
+                default_write: data_write_default,
+                lists: vec![NacmRuleList {
+                    groups: data_groups,
+                    rules: data_rules,
+                    users: Vec::new(),
+                    external_groups: Vec::new(),
+                }],
+                ..in_force.clone()
+            },
+            None,
+        )
+        .map_err(|_| yaml_error("rules"))?;
         let engine = NacmEngine::do_load(in_force, None).map_err(|_| yaml_error("rules"))?;
         Ok(NacmEquipements {
             engine,
             rights_engine,
+            data_engine,
+            data_restricted,
             groupes_utilisateur,
         })
     }
@@ -222,6 +295,129 @@ impl NacmEquipements {
         )
     }
 
+    /// Whether `user` may close the sessions of other users: a member of `admins`, or a user to
+    /// whom a rule explicitly grants the right `nos:session-logout` (see [`Self::right_held`]).
+    pub fn may_close_sessions_of_others(&self, user: &str) -> bool {
+        self.groupes_utilisateur
+            .get(user)
+            .is_some_and(|groups| groups.iter().any(|group| group == "admins"))
+            || self.right_held(user, "nos:session-logout")
+    }
+
+    fn data_session(&self, identity: &Identity) -> SessionNacm {
+        let mut groups = self
+            .groupes_utilisateur
+            .get(&identity.name)
+            .cloned()
+            .unwrap_or_default();
+        groups.push("__nacm_all_users__".to_owned());
+        SessionNacm::authenticated(identity.name.clone(), groups)
+    }
+
+    fn is_admin(&self, identity: &Identity) -> bool {
+        self.groupes_utilisateur
+            .get(&identity.name)
+            .is_some_and(|groups| groups.iter().any(|group| group == "admins"))
+    }
+
+    /// Absolute path and module of a node for the data rules. A device node is seen under
+    /// `/tailf-ncs:devices/device[name=..]/config`, as NSO shows it.
+    fn data_location(target: &NorthboundTarget) -> (String, String) {
+        match target {
+            NorthboundTarget::Server(path) => (
+                path.to_string(),
+                path.steps()
+                    .first()
+                    .and_then(|step| step.module.clone())
+                    .unwrap_or_default(),
+            ),
+            NorthboundTarget::Device { id, path } => {
+                (device_node_path(id.as_str(), path), "tailf-ncs".to_owned())
+            }
+        }
+    }
+
+    fn data_request(path: String, module: String, access: AccessType) -> NacmRequest {
+        NacmRequest {
+            module,
+            path_or_operation: path,
+            access,
+            default_deny_all: false,
+            command_tokenized: None,
+            rule_type: Some(NacmRuleType::NodeData),
+            default_deny_write: false,
+            close_session: false,
+            protected_operation: false,
+            module_announcement: true,
+        }
+    }
+
+    /// Checks a data access (RFC 8341 §3.4) on a northbound target. `Write` requires `create`,
+    /// `update` and `delete` together (the gates do not tell them apart). Denials reveal nothing.
+    pub fn authorize_data(
+        &self,
+        identity: &Identity,
+        action: nos_north::tls::AccessAction,
+        target: &NorthboundTarget,
+    ) -> Result<(), NorthError> {
+        use nos_north::tls::AccessAction;
+        let accesses: &[AccessType] = match action {
+            AccessAction::Read => &[AccessType::Read],
+            AccessAction::Write => &[AccessType::Create, AccessType::Update, AccessType::Delete],
+            AccessAction::Execution => &[AccessType::Exec],
+        };
+        if target.path().is_root() && target.device().is_none() {
+            // The root cannot be matched by a rule: reading is filtered node by node, and writing
+            // it all needs unrestricted data rights.
+            if action == AccessAction::Read || !self.data_restricted || self.is_admin(identity) {
+                return Ok(());
+            }
+            return Err(denied());
+        }
+        let session = self.data_session(identity);
+        let (path, module) = Self::data_location(target);
+        for access in accesses {
+            let request = Self::data_request(path.clone(), module.clone(), *access);
+            match self.data_engine.authorize_operation(&session, &request) {
+                Ok(DecisionNacm::Permitted) => {}
+                _ => return Err(denied()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes from a read result the leaves the user may not read (RFC 8341 §3.2.4).
+    pub fn filter_read(
+        &self,
+        identity: &Identity,
+        target: &NorthboundTarget,
+        tree: DataTree,
+    ) -> DataTree {
+        if !self.data_restricted || self.is_admin(identity) {
+            return tree;
+        }
+        let session = self.data_session(identity);
+        let device = target.device().map(|id| id.as_str().to_owned());
+        let mut allowed = Vec::new();
+        for (path, view) in tree.browse() {
+            if !view.children().is_empty() {
+                continue;
+            }
+            let (text, module) = match &device {
+                Some(id) => (device_node_path(id, &path), "tailf-ncs".to_owned()),
+                None => (path.to_string(), view.module().to_owned()),
+            };
+            let request = Self::data_request(text, module, AccessType::Read);
+            if matches!(
+                self.data_engine.authorize_operation(&session, &request),
+                Ok(DecisionNacm::Permitted)
+            ) {
+                allowed.push(path);
+            }
+        }
+        tree.extract(&allowed)
+    }
+
     fn authorize_tokens(
         &self,
         identity: &Identity,
@@ -259,6 +455,16 @@ impl NacmEquipements {
 impl nos_txn::rules::PermissionControl for NacmEquipements {
     fn authorized(&self, actor: &nos_store::audit::ActorIdentity, permission: &str) -> bool {
         self.right_held(&actor.user, permission)
+    }
+}
+
+/// `/tailf-ncs:devices/device[name='x']/config` followed by the device-relative `path`.
+fn device_node_path(device: &str, path: &nos_data::path::DataPath) -> String {
+    let base = format!("/tailf-ncs:devices/device[name='{device}']/config");
+    if path.is_root() {
+        base
+    } else {
+        format!("{base}{path}")
     }
 }
 
@@ -324,7 +530,15 @@ fn string_sequence(value: &yaml_serde::Value, key: &str) -> Result<Vec<String>, 
 fn parse_rule(value: &yaml_serde::Value, index: usize) -> Result<NacmRule, NorthError> {
     let context_key = format!("rules[{index}]");
     let mapping = as_mapping(value, &context_key)?;
-    validate_keys(mapping, &["name", "groups", "command", "access", "action"])?;
+    validate_keys(
+        mapping,
+        &[
+            "name", "groups", "command", "path", "module", "access", "action",
+        ],
+    )?;
+    if mapping.contains_key("path") {
+        return parse_data_rule(mapping);
+    }
     let name = mapping
         .get("name")
         .and_then(yaml_serde::Value::as_str)
@@ -365,6 +579,66 @@ fn parse_rule(value: &yaml_serde::Value, index: usize) -> Result<NacmRule, North
         command: Some(command),
         decision,
         rule_type: Some(NacmRuleType::ProtocolOperation),
+    })
+}
+
+/// Reads a data rule (`path` instead of `command`): `access` is `read`, `create`, `update`,
+/// `delete`, `write` (the three write accesses), `exec` or `*`.
+fn parse_data_rule(mapping: &yaml_serde::Mapping) -> Result<NacmRule, NorthError> {
+    if mapping.contains_key("command") {
+        return Err(yaml_error("command"));
+    }
+    let name = mapping
+        .get("name")
+        .and_then(yaml_serde::Value::as_str)
+        .ok_or_else(|| yaml_error("name"))?
+        .to_owned();
+    let groups = match mapping.get("groups") {
+        Some(v) => string_sequence(v, "groups")?,
+        None => Vec::new(),
+    };
+    let path = mapping
+        .get("path")
+        .and_then(yaml_serde::Value::as_str)
+        .filter(|path| path.starts_with('/') && path.len() > 1)
+        .ok_or_else(|| yaml_error("path"))?
+        .to_owned();
+    let module = match mapping.get("module") {
+        None => "*".to_owned(),
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| yaml_error("module"))?
+            .to_owned(),
+    };
+    let (access, all_access) = match mapping.get("access").and_then(yaml_serde::Value::as_str) {
+        Some("read") => (vec![AccessType::Read], false),
+        Some("create") => (vec![AccessType::Create], false),
+        Some("update") => (vec![AccessType::Update], false),
+        Some("delete") => (vec![AccessType::Delete], false),
+        Some("write") => (
+            vec![AccessType::Create, AccessType::Update, AccessType::Delete],
+            false,
+        ),
+        Some("exec") => (vec![AccessType::Exec], false),
+        Some("*") => (Vec::new(), true),
+        _ => return Err(yaml_error("access")),
+    };
+    let decision = match mapping.get("action").and_then(yaml_serde::Value::as_str) {
+        Some("permit") => DecisionNacm::Permitted,
+        Some("deny") => DecisionNacm::Refused,
+        _ => return Err(yaml_error("action")),
+    };
+    Ok(NacmRule {
+        name,
+        module,
+        path: Some(path),
+        rpc: None,
+        access,
+        all_access,
+        groups,
+        command: None,
+        decision,
+        rule_type: Some(NacmRuleType::NodeData),
     })
 }
 
@@ -504,6 +778,134 @@ rules: [{name: block, groups: [readers], command: [devices, device, '*', generat
         assert_eq!(
             NacmEquipements::tokens(&request),
             ["devices", "device", "sros1", "sync-from"].map(str::to_owned)
+        );
+    }
+
+    const DATA_POLICY: &str = "groups: {admins: [root], readers: [bob], ops: [alice]}\nrules:\n  - {name: readers-read, groups: [readers], path: /tailf-ncs:devices, access: read, action: permit}\n  - {name: readers-no-write, groups: [readers], path: /tailf-ncs:devices, access: write, action: deny}\n  - {name: nobody-reads-secrets, path: '/tailf-ncs:devices/authgroups', access: read, action: deny}\n";
+
+    fn server_target(path: &str) -> NorthboundTarget {
+        NorthboundTarget::Server(nos_data::path::DataPath::parse(path).expect("valid path"))
+    }
+
+    #[test]
+    fn data_rules_decide_by_group_path_and_access() {
+        use nos_north::tls::AccessAction;
+        let nacm = NacmEquipements::from_yaml(&yaml(DATA_POLICY)).expect("valid policy");
+        let device = server_target("/tailf-ncs:devices/device[name='r1']");
+        // A reader reads but cannot write; an operator and an administrator can do both.
+        assert!(
+            nacm.authorize_data(&identity("bob"), AccessAction::Read, &device)
+                .is_ok()
+        );
+        assert!(
+            nacm.authorize_data(&identity("bob"), AccessAction::Write, &device)
+                .is_err()
+        );
+        assert!(
+            nacm.authorize_data(&identity("alice"), AccessAction::Write, &device)
+                .is_ok()
+        );
+        assert!(
+            nacm.authorize_data(&identity("root"), AccessAction::Write, &device)
+                .is_ok()
+        );
+        // The first matching rule wins for every group, the administrators' rule coming first.
+        let secrets = server_target("/tailf-ncs:devices/authgroups/group[name='g']");
+        assert!(
+            nacm.authorize_data(&identity("alice"), AccessAction::Read, &secrets)
+                .is_err()
+        );
+        assert!(
+            nacm.authorize_data(&identity("root"), AccessAction::Read, &secrets)
+                .is_ok()
+        );
+        // Writing the whole tree needs unrestricted data rights.
+        let root = NorthboundTarget::Server(nos_data::path::DataPath::root());
+        assert!(
+            nacm.authorize_data(&identity("bob"), AccessAction::Write, &root)
+                .is_err()
+        );
+        assert!(
+            nacm.authorize_data(&identity("root"), AccessAction::Write, &root)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn device_nodes_are_matched_under_the_devices_container() {
+        use nos_north::tls::AccessAction;
+        let nacm = NacmEquipements::from_yaml(&yaml(
+            "groups: {readers: [bob]}\nrules:\n  - {name: no-r1, path: \"/tailf-ncs:devices/device[name='r1']\", access: '*', action: deny}\n",
+        ))
+        .expect("valid policy");
+        let id = |name: &str| nos_store::engine::DeviceId::new(name).expect("valid id");
+        let on = |name: &str| NorthboundTarget::Device {
+            id: id(name),
+            path: nos_data::path::DataPath::root(),
+        };
+        assert!(
+            nacm.authorize_data(&identity("bob"), AccessAction::Read, &on("r1"))
+                .is_err()
+        );
+        assert!(
+            nacm.authorize_data(&identity("bob"), AccessAction::Read, &on("r2"))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn without_data_rules_every_access_stays_permitted() {
+        use nos_north::tls::AccessAction;
+        let nacm =
+            NacmEquipements::from_yaml(&yaml("groups: {ops: [alice]}\ncmd_exec_default: deny\n"))
+                .expect("valid policy");
+        let device = server_target("/tailf-ncs:devices/device[name='r1']");
+        for action in [
+            AccessAction::Read,
+            AccessAction::Write,
+            AccessAction::Execution,
+        ] {
+            assert!(
+                nacm.authorize_data(&identity("alice"), action, &device)
+                    .is_ok()
+            );
+        }
+        let disabled =
+            NacmEquipements::from_yaml(&yaml("enable_nacm: false\ndata_write_default: deny\n"))
+                .expect("valid policy");
+        assert!(
+            disabled
+                .authorize_data(&identity("alice"), AccessAction::Write, &device)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn only_admins_or_a_granted_right_close_other_sessions() {
+        let nacm = NacmEquipements::from_yaml(&yaml(
+            "cmd_exec_default: permit\ngroups: {admins: [root], ops: [alice], readers: [bob]}\nrules: [{name: ops-logout, groups: [ops], command: [rules, right, 'nos:session-logout'], access: exec, action: permit}]\n",
+        ))
+        .expect("valid policy");
+        assert!(nacm.may_close_sessions_of_others("root"));
+        assert!(nacm.may_close_sessions_of_others("alice"));
+        assert!(!nacm.may_close_sessions_of_others("bob"));
+        assert!(!nacm.may_close_sessions_of_others("nobody"));
+    }
+
+    #[test]
+    fn a_data_default_of_deny_applies_without_matching_rule() {
+        use nos_north::tls::AccessAction;
+        let nacm =
+            NacmEquipements::from_yaml(&yaml("data_write_default: deny\ngroups: {ops: [alice]}\n"))
+                .expect("valid policy");
+        let device = server_target("/tailf-ncs:devices/device[name='r1']");
+        assert!(
+            nacm.authorize_data(&identity("alice"), AccessAction::Read, &device)
+                .is_ok()
+        );
+        assert!(
+            nacm.authorize_data(&identity("alice"), AccessAction::Write, &device)
+                .is_err()
         );
     }
 }
