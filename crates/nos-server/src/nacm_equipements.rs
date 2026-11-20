@@ -13,6 +13,8 @@ use nos_north::tls::{DeviceRequest, Identity};
 #[derive(Debug)]
 pub struct NacmEquipements {
     engine: NacmEngine,
+    /// Same rules with a default `exec` of `deny`: a named right is held only when a rule grants it.
+    rights_engine: Option<NacmEngine>,
     groupes_utilisateur: BTreeMap<String, Vec<String>>,
 }
 
@@ -97,27 +99,39 @@ impl NacmEquipements {
         }
         // This group also makes rules without `groups` evaluable, including without a declared group.
         groups.push("__nacm_all_users__".to_owned());
-        let engine = NacmEngine::do_load(
-            RulesInForce {
-                generation: 1,
-                active,
-                operational_configuration: true,
-                active_external_groups: false,
-                exec_default,
-                reading_default,
-                default_write: DecisionNacm::Permitted,
-                lists: vec![NacmRuleList {
-                    groups,
-                    rules,
-                    users: Vec::new(),
-                    external_groups: Vec::new(),
-                }],
-            },
-            None,
-        )
-        .map_err(|_| yaml_error("rules"))?;
+        let in_force = RulesInForce {
+            generation: 1,
+            active,
+            operational_configuration: true,
+            active_external_groups: false,
+            exec_default,
+            reading_default,
+            default_write: DecisionNacm::Permitted,
+            lists: vec![NacmRuleList {
+                groups,
+                rules,
+                users: Vec::new(),
+                external_groups: Vec::new(),
+            }],
+        };
+        let rights_engine = if active {
+            Some(
+                NacmEngine::do_load(
+                    RulesInForce {
+                        exec_default: DecisionNacm::Refused,
+                        ..in_force.clone()
+                    },
+                    None,
+                )
+                .map_err(|_| yaml_error("rules"))?,
+            )
+        } else {
+            None
+        };
+        let engine = NacmEngine::do_load(in_force, None).map_err(|_| yaml_error("rules"))?;
         Ok(NacmEquipements {
             engine,
+            rights_engine,
             groupes_utilisateur,
         })
     }
@@ -172,6 +186,42 @@ impl NacmEquipements {
         self.authorize_tokens(identity, tokens, AccessType::Exec)
     }
 
+    /// Whether `user` holds the named right `right` (for example `nos:derogation` or the
+    /// exemption right of a security rule).
+    ///
+    /// A right is held only when a `permit` rule on the command `rules right <right>` with access
+    /// `exec` covers one of the groups of the user. `cmd_exec_default` does not apply: with no
+    /// rule, nobody holds a right. With `enable_nacm: false` nobody holds a right either.
+    pub fn right_held(&self, user: &str, right: &str) -> bool {
+        let Some(engine) = self.rights_engine.as_ref() else {
+            return false;
+        };
+        let mut groups = self
+            .groupes_utilisateur
+            .get(user)
+            .cloned()
+            .unwrap_or_default();
+        groups.push("__nacm_all_users__".to_owned());
+        let session = SessionNacm::authenticated(user.to_owned(), groups);
+        let tokens = vec!["rules".to_owned(), "right".to_owned(), right.to_owned()];
+        let request = NacmRequest {
+            module: "nos-north".to_owned(),
+            path_or_operation: tokens.join(" "),
+            access: AccessType::Exec,
+            default_deny_all: false,
+            command_tokenized: Some(tokens),
+            rule_type: Some(NacmRuleType::ProtocolOperation),
+            default_deny_write: false,
+            close_session: false,
+            protected_operation: false,
+            module_announcement: true,
+        };
+        matches!(
+            engine.authorize_operation(&session, &request),
+            Ok(DecisionNacm::Permitted)
+        )
+    }
+
     fn authorize_tokens(
         &self,
         identity: &Identity,
@@ -203,6 +253,12 @@ impl NacmEquipements {
             Ok(DecisionNacm::Refused) => Err(denied()),
             Err(_) => Err(denied()),
         }
+    }
+}
+
+impl nos_txn::rules::PermissionControl for NacmEquipements {
+    fn authorized(&self, actor: &nos_store::audit::ActorIdentity, permission: &str) -> bool {
+        self.right_held(&actor.user, permission)
     }
 }
 
@@ -343,6 +399,49 @@ mod tests {
 
     fn sync_request(name: &str) -> DeviceRequest {
         DeviceRequest::SyncFrom(nos_store::engine::DeviceId::new(name).expect("valid id"))
+    }
+
+    const RIGHT_POLICY: &str = "cmd_exec_default: permit\ngroups: {ops: [alice], readers: [bob]}\nrules: [{name: ops-exempt, groups: [ops], command: [rules, right, 'nos:exempt-vlan'], access: exec, action: permit}]\n";
+
+    #[test]
+    fn a_right_is_held_only_through_an_explicit_permit_rule_for_a_group() {
+        let nacm = NacmEquipements::from_yaml(&yaml(RIGHT_POLICY)).expect("valid policy");
+        assert!(nacm.right_held("alice", "nos:exempt-vlan"));
+        assert!(!nacm.right_held("bob", "nos:exempt-vlan"));
+        assert!(!nacm.right_held("nobody", "nos:exempt-vlan"));
+        assert!(
+            !nacm.right_held("alice", "nos:derogation"),
+            "another right is not granted"
+        );
+    }
+
+    #[test]
+    fn a_permissive_exec_default_grants_no_right() {
+        let nacm =
+            NacmEquipements::from_yaml(&yaml("cmd_exec_default: permit\ngroups: {ops: [alice]}\n"))
+                .expect("valid policy");
+        assert!(!nacm.right_held("alice", "nos:derogation"));
+        // The admins group manages devices but holds no rule right.
+        let admins =
+            NacmEquipements::from_yaml(&yaml("groups: {admins: [root]}\n")).expect("valid policy");
+        assert!(!admins.right_held("root", "nos:derogation"));
+    }
+
+    #[test]
+    fn no_right_is_held_when_nacm_is_disabled() {
+        let nacm =
+            NacmEquipements::from_yaml(&yaml(&format!("enable_nacm: false\n{RIGHT_POLICY}")))
+                .expect("valid policy");
+        assert!(!nacm.right_held("alice", "nos:exempt-vlan"));
+    }
+
+    #[test]
+    fn a_deny_rule_before_the_permit_rule_removes_the_right() {
+        let nacm = NacmEquipements::from_yaml(&yaml(
+            "groups: {ops: [alice]}\nrules: [{name: no, groups: [ops], command: [rules, right, '*'], access: exec, action: deny}, {name: yes, groups: [ops], command: [rules, right, 'nos:exempt-vlan'], access: exec, action: permit}]\n",
+        ))
+        .expect("valid policy");
+        assert!(!nacm.right_held("alice", "nos:exempt-vlan"));
     }
 
     #[test]
