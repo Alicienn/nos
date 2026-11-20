@@ -32,6 +32,7 @@ The guide for the people who write adapters is in the repository, in English, an
 | Text command line (SSH, Telnet) | Built-in `cli` adapter and a CLI declaration | None: one YAML file and one YANG model |
 | TL1 (TCP or SSH) | Built-in `tl1` adapter and a TL1 mapping | None: one YAML file and one YANG model |
 | RESTCONF (RFC 8040) | Built-in `restconf` adapter | None: settings only |
+| gNMI | Built-in `gnmi` adapter (`adapters/gnmi`) | None: settings from the profile, and the YANG modules |
 | JSON REST interface | The Python `rest` package (`adapters/rest`) and a mapping file | None: one YAML file and one YANG model |
 | SNMP v1, v2c, v3 | The Python `snmp` package (`adapters/snmp`) | None if a MIB exists |
 | Anything else | A process adapter written with the Python SDK (`adapters/sdk-python`) | Python |
@@ -40,6 +41,24 @@ The guide for the people who write adapters is in the repository, in English, an
 The built-in adapters are part of the server (`crates/nos-adapter/src/builtin/`). The Python adapters and the SDK
 are in `adapters/`; its `README.md` explains the layout, the way to run an adapter by hand and the tests.
 `adapters/example/` is a complete example for an invented device.
+
+## The built-in gNMI adapter
+
+A profile with `transport: type: gnmi` (for example `arista-eos`) is routed to the package named `gnmi` of the
+`adapters` section. The port, origin, read paths and required models come from the profile; the user and password
+come from the environment variables named in the inventory entry. Without a `gnmi` package in the `adapters`
+folder, such a device is refused with an explicit error: it is never handled as a NETCONF device.
+
+- TLS is mandatory: `tls.pinned_sha256` or `tls.ca_file`, or the certificate fingerprint of the inventory entry.
+- One gNMI `Set` per transaction, so it is atomic on the device. `prepare` reads the current values and skips the
+  unchanged ones. `commit` reads the touched values again and refuses to write if they changed. `revert` sends the
+  inverse `Set`.
+- Not offered: `Subscribe` (notifications) and actions. The encoding is JSON_IETF only.
+- Not supported: insertion in an `ordered-by user` list, and several entries of an array on one keyed path
+  (a clear validation error).
+- The package holds a placeholder YANG folder. The OpenConfig and vendor modules are not in the repository: the
+  operator puts them in `yang/`.
+- Tested against the gNMI simulator and the routing is tested apart; the external-target path is covered by routing tests.
 
 ## Packages
 

@@ -108,6 +108,24 @@ Requirements: Python 3.12, `grpcio` and `protobuf`.
 nos-server python etat --components     # state of the Python VMs
 ```
 
+## Reload, properties and restarts
+
+- `packages reload` starts the new Python VMs first while the old ones keep serving. If a start fails, the VMs
+  started by this reload are stopped and the old ones stay. A VM with the same name is replaced at the last
+  moment, and if the replacement fails the previous definition is started again. Limit: the package set itself
+  cannot be rolled back, and the swap of a same-name VM has a short window without a VM for that service point.
+- A Python callback sees only its own transaction: the state of a `Service` is kept per thread, so the callbacks
+  that run in parallel do not mix.
+- Service properties (`proplist`) are kept only when the transaction is applied. A preview or a re-run does not
+  change them. They are stored with the service instance (annex `service_proprietes/<instance>`, written in the
+  same commit) and read back after a restart. Limit: a modification with empty properties leaves the stored ones
+  as they were.
+- A service plan sees the current configuration of the devices on create as on modify. A device that has no kept
+  copy is treated as empty.
+- NSO key paths such as `/device{pe0}/config/ex:iface{eth0}/mtu` are accepted, as well as `[k='v']`.
+- A general rollback of the candidate (`rollback`) also puts back the service memory and the service data written
+  after the target, in the same commit as the devices. A confirmed commit of such a rollback is refused.
+
 ## Known limits
 
 - No Java, no Cisco NED, no nano-services, no Python actions, no data schema upgrade (see `CHANGELOG.md`, J6).
