@@ -27,18 +27,18 @@ import sys
 
 registre = Path(sys.argv[1])
 texte = registre.read_text()
-texte += "  demo-routeur:\n    niveau: communautaire\n"
+texte += "  demo-routeur:\n    level: communautaire\n"
 registre.write_text(texte)
 PY
 (cd "$racine" && cargo build --release -p nos-server && cargo build --release -p nos-testkit --bin nos-sim)
 export NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo
 export NOS_DONNEES="$dossier/data" NOS_CACHE_SCHEMAS="$dossier/cache" NOS_PROFILS="$dossier/profils"
 cat >"$dossier/schema.yaml" <<'YAML'
-listes:
-  - chemin: "/{urn:nosopensource:demo:routeur}interfaces/{urn:nosopensource:demo:routeur}interface"
-    cles: [name]
-  - chemin: "/{urn:nosopensource:demo:routeur}routage/{urn:nosopensource:demo:routeur}route-statique"
-    cles: [destination]
+lists:
+  - path: "/{urn:nosopensource:demo:routeur}interfaces/{urn:nosopensource:demo:routeur}interface"
+    keys: [name]
+  - path: "/{urn:nosopensource:demo:routeur}routage/{urn:nosopensource:demo:routeur}route-statique"
+    keys: [destination]
 YAML
 for nom in pe-paris pe-lyon pe-lille; do
   case "$nom" in
@@ -64,67 +64,65 @@ for nom in pe-paris pe-lyon pe-lille; do
 done
 cat >"$dossier/serveur.yaml" <<YAML
 version: 1
-portes:
+listeners:
   restconf:
-    adresse: 127.0.0.1
+    address: 127.0.0.1
     port: 18888
-    certificat: $dossier/serveur.pem
-    cle: $dossier/serveur.cle
-    delai_session_jsonrpc_s: 1800
+    certificate: $dossier/serveur.pem
+    key: $dossier/serveur.cle
+    jsonrpc_session_timeout_s: 1800
     client_certificate: none
   netconf:
-    adresse: 127.0.0.1
+    address: 127.0.0.1
     port: 1830
-    cle_hote: $dossier/hote.cle
+    host_key: $dossier/hote.cle
   cli:
-    adresse: 127.0.0.1
+    address: 127.0.0.1
     port: 12024
-    cle_hote: $dossier/hote.cle
+    host_key: $dossier/hote.cle
     nom_hote: nos-demo
-profils: $dossier/profils
-registre_profils: $dossier/profils/registre.yaml
-admettre_profils_communautaires: true
-limites: {taille_max_mio: 16, sessions_max: 100, requetes_par_session_jsonrpc: 1000}
-authentification: {duree_cache_s: 30}
-metriques: {adresse: 127.0.0.1:19464, tls: false}
+profiles: $dossier/profils
+profile_registry: $dossier/profils/registre.yaml
+admit_community_profiles: true
+limits: {max_size_mib: 16, sessions_max: 100, jsonrpc_requests_per_session: 1000}
+authentication: {cache_duration_s: 30}
+metrics: {address: 127.0.0.1:19464, tls: false}
 audit: {record_values: true, page_max: 1000, quota_bytes: 67108864}
-alarmes: {history_max: 100, deduplication_s: 60}
-ecarts_direct: {source_preferee: sondage, sondage_repli_s: 30}
+alarms: {history_max: 32, deduplication_s: 60}
 git: {repository: $dossier/config-git, branch: main, flush_interval_ms: 1000}
 rules: {active: false}
-vagues: {strategy: canari, automatic_rollback: true}
+waves: {strategy: canari, automatic_rollback: true}
 YAML
 cat >"$dossier/serveur-docker.yaml" <<YAML
 version: 1
-portes:
+listeners:
   restconf:
-    adresse: 127.0.0.1
+    address: 127.0.0.1
     port: 8888
-    certificat: /etc/nos/serveur.pem
-    cle: /etc/nos/serveur.cle
-    delai_session_jsonrpc_s: 1800
+    certificate: /etc/nos/serveur.pem
+    key: /etc/nos/serveur.cle
+    jsonrpc_session_timeout_s: 1800
     client_certificate: none
   netconf:
-    adresse: 127.0.0.1
+    address: 127.0.0.1
     port: 830
-    cle_hote: /etc/nos/hote.cle
+    host_key: /etc/nos/hote.cle
   cli:
-    adresse: 127.0.0.1
+    address: 127.0.0.1
     port: 2024
-    cle_hote: /etc/nos/hote.cle
+    host_key: /etc/nos/hote.cle
     nom_hote: nos-demo
-profils: /etc/nos/profils
-registre_profils: /etc/nos/profils/registre.yaml
-admettre_profils_communautaires: true
-limites: {taille_max_mio: 16, sessions_max: 100, requetes_par_session_jsonrpc: 1000}
-authentification: {duree_cache_s: 30}
-metriques: {adresse: 127.0.0.1:19464, tls: false}
+profiles: /etc/nos/profils
+profile_registry: /etc/nos/profils/registre.yaml
+admit_community_profiles: true
+limits: {max_size_mib: 16, sessions_max: 100, jsonrpc_requests_per_session: 1000}
+authentication: {cache_duration_s: 30}
+metrics: {address: 127.0.0.1:19464, tls: false}
 audit: {record_values: true, page_max: 1000, quota_bytes: 67108864}
-alarmes: {history_max: 100, deduplication_s: 60}
-ecarts_direct: {source_preferee: sondage, sondage_repli_s: 30}
+alarms: {history_max: 32, deduplication_s: 60}
 git: {repository: /var/lib/nos/config-git, branch: main, flush_interval_ms: 1000}
 rules: {active: false}
-vagues: {strategy: canari, automatic_rollback: true}
+waves: {strategy: canari, automatic_rollback: true}
 YAML
 setsid env NOS_DONNEES="$dossier/data" NOS_CACHE_SCHEMAS="$dossier/cache" NOS_PROFILS="$dossier/profils" NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo "$cible/nos-server" serve --config "$dossier/serveur.yaml" </dev/null >"$dossier/serveur.log" 2>&1 &
 echo "$!" >"$dossier/serveur.pid"

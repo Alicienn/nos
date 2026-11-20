@@ -13,17 +13,17 @@ bash "$o/certificats-j4.sh" "$d"
 mkdir -p "$d/data" "$d/cache" "$d/profils/demo-routeur"
 cp -R "$o/profils/." "$d/profils/"
 cp "$o/demo-routeur/profil.yaml" "$d/profils/demo-routeur/profil.yaml"
-printf '  demo-routeur:\n    niveau: communautaire\n' >>"$d/profils/registre.yaml"
+printf '  demo-routeur:\n    level: communautaire\n' >>"$d/profils/registre.yaml"
 
 export NOS_SIM_UTILISATEUR=demo NOS_SIM_MOT_DE_PASSE=demo
 export NOS_DONNEES="$d/data" NOS_CACHE_SCHEMAS="$d/cache" NOS_PROFILS="$d/profils"
 
 cat >"$d/schema.yaml" <<'YAML'
-listes:
-  - chemin: "/{urn:nosopensource:demo:routeur}interfaces/{urn:nosopensource:demo:routeur}interface"
-    cles: [name]
-  - chemin: "/{urn:nosopensource:demo:routeur}routage/{urn:nosopensource:demo:routeur}route-statique"
-    cles: [destination]
+lists:
+  - path: "/{urn:nosopensource:demo:routeur}interfaces/{urn:nosopensource:demo:routeur}interface"
+    keys: [name]
+  - path: "/{urn:nosopensource:demo:routeur}routage/{urn:nosopensource:demo:routeur}route-statique"
+    keys: [destination]
 YAML
 
 for nom in pe-paris pe-lyon pe-lille; do
@@ -59,35 +59,34 @@ done
 
 cat >"$d/serveur.yaml" <<YAML
 version: 1
-portes:
+listeners:
   restconf:
-    adresse: 0.0.0.0
+    address: 0.0.0.0
     port: 8888
-    certificat: $d/serveur.pem
-    cle: $d/serveur.cle
-    delai_session_jsonrpc_s: 1800
+    certificate: $d/serveur.pem
+    key: $d/serveur.cle
+    jsonrpc_session_timeout_s: 1800
     client_certificate: none
   netconf:
-    adresse: 0.0.0.0
+    address: 0.0.0.0
     port: 830
-    cle_hote: $d/hote.cle
+    host_key: $d/hote.cle
   cli:
-    adresse: 0.0.0.0
+    address: 0.0.0.0
     port: 2024
-    cle_hote: $d/hote.cle
+    host_key: $d/hote.cle
     nom_hote: nos-demo
-profils: $d/profils
-registre_profils: $d/profils/registre.yaml
-admettre_profils_communautaires: true
-limites: {taille_max_mio: 16, sessions_max: 100, requetes_par_session_jsonrpc: 1000}
-authentification: {duree_cache_s: 30}
-metriques: {adresse: 127.0.0.1:9464, tls: false}
+profiles: $d/profils
+profile_registry: $d/profils/registre.yaml
+admit_community_profiles: true
+limits: {max_size_mib: 16, sessions_max: 100, jsonrpc_requests_per_session: 1000}
+authentication: {cache_duration_s: 30}
+metrics: {address: 127.0.0.1:9464, tls: false}
 audit: {record_values: true, page_max: 1000, quota_bytes: 67108864}
-alarmes: {history_max: 100, deduplication_s: 60}
-ecarts_direct: {source_preferee: sondage, sondage_repli_s: 30}
+alarms: {history_max: 32, deduplication_s: 60}
 git: {repository: $d/config-git, branch: main, flush_interval_ms: 1000}
 rules: {active: false}
-vagues: {strategy: canari, automatic_rollback: true}
+waves: {strategy: canari, automatic_rollback: true}
 YAML
 
 cat <<'FIN'
