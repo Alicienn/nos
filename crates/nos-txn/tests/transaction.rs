@@ -2230,7 +2230,7 @@ async fn txn_plan_displayed_equal_edit_config_received() {
     let text = plan.display();
     assert!(
         text.starts_with(&format!(
-            "transaction : 2 équipement(s)\nempreinte : {}\n\n--- r1\n",
+            "transaction: 2 device(s)\nfingerprint: {}\n\n--- r1\n",
             plan.fingerprint
         )),
         "header: {text}"

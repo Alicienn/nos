@@ -2445,14 +2445,14 @@ fn transaction_j2_failure<W: Write + ?Sized>(errors: &mut W, e: NorthError) -> E
                 for id in devices {
                     let _ = writeln!(
                         errors,
-                        "{id} : à résoudre (lancer device {id} sync-from ou transaction resume)"
+                        "{id}: to resolve (run device {id} sync-from or transaction resume)"
                     );
                 }
                 return e.exit_code();
             }
             TxnError::UnrecordedCopy { .. } => {
                 let _ = writeln!(errors, "error: {}", error_text(&e, &[]));
-                let _ = writeln!(errors, "remède : transaction resume");
+                let _ = writeln!(errors, "remedy: transaction resume");
                 return e.exit_code();
             }
             _ => {}
@@ -2590,7 +2590,7 @@ async fn exec_remove<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     let author = engine.author_by_default();
     match engine.remove_device(&id, &author).await {
         Ok(commit) => {
-            let _ = writeln!(output, "{id} : retiré (commit {commit})");
+            let _ = writeln!(output, "{id}: removed (commit {commit})");
             ExitCode::Success
         }
         Err(e) => failure(errors, e),
@@ -2616,7 +2616,7 @@ async fn exec_load_models<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             }
             let _ = writeln!(
                 output,
-                "{id} : modèles chargés ({impl_count} module(s) implémenté(s) sur {total_count})"
+                "{id}: models loaded ({impl_count} of {total_count} module(s) implemented)"
             );
             ExitCode::Success
         }
@@ -2647,11 +2647,11 @@ async fn exec_sync_from<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     } else if let Some(v) = report.version {
         let _ = writeln!(
             output,
-            "{id} : inchangé ({} node(s) ; capacités mises à jour, version {v})",
+            "{id}: unchanged ({} node(s) ; capabilities updated, version {v})",
             report.size
         );
     } else {
-        let _ = writeln!(output, "{id} : inchangé ({} node(s))", report.size);
+        let _ = writeln!(output, "{id}: unchanged ({} node(s))", report.size);
     }
 
     match engine
@@ -2674,7 +2674,7 @@ async fn exec_sync_from<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                 };
                 let _ = writeln!(
                     output,
-                    "{id} : {} transaction(s) close(s) ({commits_str})",
+                    "{id}: {} transaction(s) closed ({commits_str})",
                     commits.len()
                 );
             }
@@ -2684,7 +2684,7 @@ async fn exec_sync_from<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             let _ = writeln!(errors, "error: {}", error_text(&e, &[]));
             let _ = writeln!(
                 errors,
-                "error: {id} : la transaction reste à résoudre (rerun sync-from)"
+                "error: {id} : the transaction remains to be resolved (rerun sync-from)"
             );
             e.exit_code()
         }
@@ -2719,7 +2719,7 @@ async fn exec_check_sync<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     for t in &to_signal {
         let _ = writeln!(
             errors,
-            "{id} : transaction {} à résoudre (commit {}) : {}",
+            "{id}: transaction {} to resolve (commit {}): {}",
             t.id,
             t.commit,
             state_as_text(t.state)
@@ -2728,7 +2728,7 @@ async fn exec_check_sync<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     if !to_signal.is_empty() {
         let _ = writeln!(
             errors,
-            "{id} : remède : device {id} sync-from (ou device {id} acknowledge --reason <texte> --confirm)"
+            "{id}: remedy: device {id} sync-from (or device {id} acknowledge --reason <text> --confirm)"
         );
     }
 
@@ -2739,7 +2739,7 @@ async fn exec_check_sync<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
 
     match report.state {
         SyncState::InPhase => {
-            let _ = writeln!(output, "{id} : en phase");
+            let _ = writeln!(output, "{id}: in sync");
             if to_resolve.is_empty() {
                 ExitCode::Success
             } else {
@@ -2751,7 +2751,7 @@ async fn exec_check_sync<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             let count = r.created_items + r.deleted_items + r.modifies + r.moved;
             let _ = writeln!(
                 output,
-                "{id} : écart avec la copie ({count} changement(s) ; voir compare-config)"
+                "{id}: differs from the stored copy ({count} change(s) ; see compare-config)"
             );
             if let Some(detail) = engine.drift_detail(&id).await {
                 let _ = writeln!(output, "{id} : {detail}");
@@ -2778,12 +2778,12 @@ async fn exec_acknowledge<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
         match engine.transactions_to_resolve(&id).await {
             Ok(to_resolve) => {
                 if to_resolve.is_empty() {
-                    let _ = writeln!(output, "{id} : aucune transaction à résoudre");
+                    let _ = writeln!(output, "{id}: no transaction to resolve");
                     ExitCode::Success
                 } else {
                     let _ = writeln!(
                         output,
-                        "{id} : {} transaction(s) à résoudre :",
+                        "{id}: {} transaction(s) to resolve:",
                         to_resolve.len()
                     );
                     for t in &to_resolve {
@@ -2791,7 +2791,7 @@ async fn exec_acknowledge<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                     }
                     let _ = writeln!(
                         errors,
-                        "error: rien n'a été clos : relancer avec --reason <texte> --confirm pour les clore"
+                        "error: nothing was closed: rerun with --reason <text> --confirm to close them"
                     );
                     ExitCode::Usage
                 }
@@ -2803,12 +2803,12 @@ async fn exec_acknowledge<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
         let aut = author.as_deref().unwrap_or(&default_value);
         let r = reason.as_deref().unwrap_or("");
         match engine
-            .close_transactions(&id, aut, &format!("acquittement manuel : {r}"))
+            .close_transactions(&id, aut, &format!("manual acknowledgement: {r}"))
             .await
         {
             Ok(commits) => {
                 if commits.is_empty() {
-                    let _ = writeln!(output, "{id} : aucune transaction à résoudre");
+                    let _ = writeln!(output, "{id}: no transaction to resolve");
                 } else {
                     let commits_str = if commits.len() == 1 {
                         format!("commit {}", commits[0])
@@ -2824,7 +2824,7 @@ async fn exec_acknowledge<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                     };
                     let _ = writeln!(
                         output,
-                        "{id} : {} transaction(s) close(s) ({commits_str})",
+                        "{id}: {} transaction(s) closed ({commits_str})",
                         commits.len()
                     );
                 }
@@ -2929,7 +2929,7 @@ async fn exec_plan<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
             }
             OutputFormat::Xml => {
                 if plan.is_empty() {
-                    let _ = writeln!(errors, "aucun changement");
+                    let _ = writeln!(errors, "no change");
                     ExitCode::Success
                 } else {
                     let _ = output.write_all(crate::sensitive::native_text(&plan).as_bytes());
@@ -3011,7 +3011,7 @@ async fn exec_apply<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                 }
                 ApplicationResult::NothingToDo => {
                     let _ = writeln!(output);
-                    let _ = writeln!(output, "aucun changement : rien n'a été envoyé");
+                    let _ = writeln!(output, "no change: nothing was sent");
                     ExitCode::Success
                 }
             }
@@ -3144,7 +3144,7 @@ async fn exec_history_commit<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
 ///   (error code), the sync result stays displayed.
 /// - **`check-sync`**: first (without connection) the transactions to resolve on `errors` (all the
 ///   `Opened`, and the first of the `UncertainFailure` / `ModifiedFailure`), then the connection and the state
-///   (`en phase`, `écart`, `never synchronized`) on `output`. Code 0 only if in phase **and**
+///   (`in sync`, `écart`, `never synchronized`) on `output`. Code 0 only if in phase **and**
 ///   with no transaction to resolve, otherwise 1; if the connection fails, the error and its code (the
 ///   transactions have already been reported).
 /// - **`compare-config`**: `DriftReport::text` on standard output (empty if in phase), code 0;
@@ -3294,15 +3294,15 @@ pub fn error_text(error: &NorthError, to_resolve: &[UnfinishedTransaction]) -> S
 /// use nos_north::commands::state_as_text;
 /// use nos_txn::tracked::TransactionState;
 ///
-/// assert_eq!(state_as_text(TransactionState::Opened), "arrêt brutal");
-/// assert_eq!(state_as_text(TransactionState::UncertainFailure), "effet incertain");
-/// assert_eq!(state_as_text(TransactionState::ModifiedFailure), "effet modifié");
+/// assert_eq!(state_as_text(TransactionState::Opened), "crash");
+/// assert_eq!(state_as_text(TransactionState::UncertainFailure), "uncertain effect");
+/// assert_eq!(state_as_text(TransactionState::ModifiedFailure), "modified effect");
 /// ```
 pub fn state_as_text(state: TransactionState) -> &'static str {
     match state {
-        TransactionState::Opened => "arrêt brutal",
-        TransactionState::UncertainFailure => "effet incertain",
-        TransactionState::ModifiedFailure => "effet modifié",
+        TransactionState::Opened => "crash",
+        TransactionState::UncertainFailure => "uncertain effect",
+        TransactionState::ModifiedFailure => "modified effect",
     }
 }
 
@@ -4778,7 +4778,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 Err(e) => transaction_j2_failure(errors, e),
                 Ok(plan) => {
                     if plan.is_empty() {
-                        let _ = writeln!(errors, "aucun changement");
+                        let _ = writeln!(errors, "no change");
                         return ExitCode::Success;
                     }
                     match format {
@@ -4837,7 +4837,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 Err(e) => return failure(errors, e),
             };
             if plan.is_empty() {
-                let _ = writeln!(output, "aucun changement : rien n'a été envoyé");
+                let _ = writeln!(output, "no change: nothing was sent");
                 return ExitCode::Success;
             }
             let _ = write!(output, "{}", crate::sensitive::display_transaction(&plan));
@@ -4958,7 +4958,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 }) {
                     let _ = writeln!(
                         errors,
-                        "avertissement : une transaction reste à résoudre ; lancer transaction resume"
+                        "warning: a transaction remains to be resolved; run transaction resume"
                     );
                     return ExitCode::UnknownEffect;
                 }
@@ -5009,7 +5009,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                     ExitCode::Success
                 }
                 Ok(None) => {
-                    let _ = writeln!(output, "{id} : inchangé");
+                    let _ = writeln!(output, "{id}: unchanged");
                     ExitCode::Success
                 }
             }
@@ -5030,7 +5030,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
         {
             Err(e) => failure(errors, e),
             Ok(_) => {
-                let _ = writeln!(output, "{id} : identifiants enregistrés (chiffrés)");
+                let _ = writeln!(output, "{id}: credentials stored (encrypted)");
                 ExitCode::Success
             }
         },
@@ -5175,7 +5175,7 @@ fn display_transaction_report<W: Write + ?Sized>(
     use nos_txn::transaction::TransactionResult;
     match r.outcome {
         TransactionResult::NothingToDo => {
-            let _ = writeln!(output, "aucun changement : rien n'a été envoyé");
+            let _ = writeln!(output, "no change: nothing was sent");
         }
         TransactionResult::WasApplied { version } => {
             let _ = writeln!(
@@ -5375,7 +5375,7 @@ pub struct ServiceList {
 /// ```
 /// use nos_north::commands::ServiceProject;
 ///
-/// let p = ServiceProject { text: "aucun changement\n".to_owned(), fingerprint: None, empty: true, memory_modified: false };
+/// let p = ServiceProject { text: "no change\n".to_owned(), fingerprint: None, empty: true, memory_modified: false };
 /// assert!(p.empty);
 /// ```
 #[derive(Clone)]
@@ -6076,7 +6076,7 @@ pub async fn execute_services<M: ServicesEngine, S: Write + ?Sized, E: Write + ?
                 Err(error) => return service_failure(errors, error),
             };
             if project.empty && !project.memory_modified {
-                let _ = writeln!(output, "aucun changement : rien n'a été envoyé");
+                let _ = writeln!(output, "no change: nothing was sent");
                 return ExitCode::Success;
             }
             if let Err(source) = output.write_all(project.text.as_bytes()) {
@@ -7319,7 +7319,7 @@ mod tests {
         };
         assert_eq!(
             line_transaction(&t),
-            "0000000067a1c2d3  commit 12  effet incertain  alice  2023-11-14T22:13:20Z"
+            "0000000067a1c2d3  commit 12  uncertain effect  alice  2023-11-14T22:13:20Z"
         );
     }
 
@@ -7389,19 +7389,19 @@ mod tests {
             state: TransactionState::Opened,
         };
         let txt_open = error_text(&err, std::slice::from_ref(&t_open));
-        assert!(txt_open.contains("arrêt brutal"));
+        assert!(txt_open.contains("crash"));
         assert!(txt_open.contains("sync-from"));
         assert!(txt_open.contains("acknowledge"));
 
         let mut t_uncertain = t_open.clone();
         t_uncertain.state = TransactionState::UncertainFailure;
         let txt_uncertain = error_text(&err, &[t_uncertain]);
-        assert!(txt_uncertain.contains("effet incertain"));
+        assert!(txt_uncertain.contains("uncertain effect"));
 
         let mut t_modified = t_open;
         t_modified.state = TransactionState::ModifiedFailure;
         let txt_modified = error_text(&err, &[t_modified]);
-        assert!(txt_modified.contains("effet modifié"));
+        assert!(txt_modified.contains("modified effect"));
 
         let txt_unknown = error_text(&err, &[]);
         assert!(txt_unknown.contains("état inconnu"));
@@ -8888,12 +8888,12 @@ mod tests {
         assert_eq!(code, ExitCode::Storage);
         let out_str = String::from_utf8_lossy(&out);
         assert!(
-            out_str.contains("inchangé"),
+            out_str.contains("unchanged"),
             "sortie synchro attendue : {out_str}"
         );
         let err_str = String::from_utf8_lossy(&err);
         assert!(
-            err_str.contains("la transaction reste à résoudre"),
+            err_str.contains("the transaction remains to be resolved"),
             "error: {err_str}"
         );
         assert!(err_str.contains("rerun sync-from"), "error: {err_str}");
@@ -8985,8 +8985,8 @@ mod tests {
         )
         .await;
         assert_eq!(code, ExitCode::Usage);
-        assert!(String::from_utf8_lossy(&out).contains("1 transaction(s) à résoudre"));
-        assert!(String::from_utf8_lossy(&err).contains("rien n'a été clos"));
+        assert!(String::from_utf8_lossy(&out).contains("1 transaction(s) to resolve"));
+        assert!(String::from_utf8_lossy(&err).contains("nothing was closed"));
         assert!(
             engine
                 .state
@@ -9015,7 +9015,7 @@ mod tests {
         )
         .await;
         assert_eq!(code_ok, ExitCode::Success);
-        assert!(String::from_utf8_lossy(&out).contains("1 transaction(s) close(s)"));
+        assert!(String::from_utf8_lossy(&out).contains("1 transaction(s) closed"));
         let calls = engine
             .state
             .lock()
@@ -9025,7 +9025,7 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, id);
         assert_eq!(calls[0].1, "bob");
-        assert_eq!(calls[0].2, "acquittement manuel : verification manuelle");
+        assert_eq!(calls[0].2, "manual acknowledgement: verification manuelle");
     }
 
     #[test]
@@ -9099,7 +9099,7 @@ mod tests {
         let code = service_failure(&mut output, error);
         let text = String::from_utf8(output).expect("texte UTF-8");
         assert_eq!(code, ExitCode::Storage);
-        assert!(text.contains("remède : transaction resume"));
+        assert!(text.contains("remedy: transaction resume"));
     }
 
     #[test]

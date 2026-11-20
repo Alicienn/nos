@@ -1104,7 +1104,7 @@ mod tests {
         assert_eq!(avec_globales, expected);
         let (code, output, _) = launch(&["device", "r1", "remove"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
-        assert_eq!(output, "r1 : retiré (commit 7)\n");
+        assert_eq!(output, "r1: removed (commit 7)\n");
         let (code, output, _) = launch(&["history", "--device", "r1"], "", &engine).await;
         assert_eq!(code, ExitCode::Success);
         assert_eq!(output, "1  2023-11-14T22:13:20Z  alice  r1  add r1\n");

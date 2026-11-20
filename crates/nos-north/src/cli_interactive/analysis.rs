@@ -1092,11 +1092,11 @@ pub fn complete_now(
     let mut command = Vec::new();
     if complete.is_empty() {
         command = if context.mode == ModeCli::Operational {
-            vec!["configure", "exit", "help", "quit", "show"]
+            vec!["configure", "devices", "exit", "help", "quit", "show"]
         } else {
             vec![
-                "abort", "commit", "do", "end", "exit", "help", "no", "revert", "rollback", "show",
-                "top", "up", "validate",
+                "abort", "commit", "devices", "do", "end", "exit", "help", "no", "revert",
+                "rollback", "show", "top", "up", "validate",
             ]
         };
     }
@@ -1159,6 +1159,7 @@ pub fn complete_now(
             "candidate",
             "commit",
             "configuration",
+            "devices",
             "full-configuration",
             "history",
             "running-config",

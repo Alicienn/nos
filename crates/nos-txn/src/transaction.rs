@@ -911,7 +911,7 @@ impl fmt::Debug for DevicePlan {
 
 impl DevicePlan {
     /// Display of this device's section: that of `Plan::display` (WP106 §2.6) where the line
-    /// `étapes :` is replaced by the J2 sequence (steps of `sequence`, separated by `, `).
+    /// `steps:` is replaced by the J2 sequence (steps of `sequence`, separated by `, `).
     ///
     /// ```no_run
     /// # fn example(p: &nos_txn::transaction::DevicePlan) {
@@ -921,7 +921,7 @@ impl DevicePlan {
     pub fn display(&self) -> String {
         let mut text = self.plan.display();
         let steps = if self.sequence.steps().is_empty() {
-            "aucune".to_owned()
+            "none".to_owned()
         } else {
             self.sequence
                 .steps()
@@ -930,8 +930,8 @@ impl DevicePlan {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        if let Some(line) = text.lines().find(|l| l.starts_with("étapes :")) {
-            text = text.replacen(line, &format!("étapes : {steps}"), 1);
+        if let Some(line) = text.lines().find(|l| l.starts_with("steps:")) {
+            text = text.replacen(line, &format!("steps: {steps}"), 1);
         }
         text
     }
@@ -1036,7 +1036,7 @@ impl PlanTransaction {
         s
     }
 
-    /// Full display (exact format: proposal §7.2): `transaction : <n> équipement(s)`,
+    /// Full display (exact format: proposal §7.2): `transaction: <n> device(s)`,
     /// `fingerprint : <64 hex>`, a blank line, then for each device `--- <name>` and
     /// [`DevicePlan::display`], sections separated by a blank line.
     ///
@@ -1047,7 +1047,7 @@ impl PlanTransaction {
     /// ```
     pub fn display(&self) -> String {
         let mut s = format!(
-            "transaction : {} équipement(s)\nempreinte : {}\n",
+            "transaction: {} device(s)\nfingerprint: {}\n",
             self.devices.len(),
             self.fingerprint
         );
@@ -4126,7 +4126,7 @@ mod tests {
             },
         };
         assert!(format!("{device_plan:?}").contains("PlanEquipement"));
-        assert!(device_plan.display().contains("étapes : aucune"));
+        assert!(device_plan.display().contains("steps: none"));
         let plan_transaction = PlanTransaction {
             id: IdTransaction::from_value(1),
             devices: vec![device_plan],
@@ -4141,12 +4141,12 @@ mod tests {
         assert!(
             plan_transaction
                 .summary()
-                .contains("routeur-test : aucun changement")
+                .contains("routeur-test : no change")
         );
         assert!(
             plan_transaction
                 .display()
-                .contains("transaction : 1 équipement(s)")
+                .contains("transaction: 1 device(s)")
         );
         assert!(format!("{plan_transaction:?}").contains("equipements: 1"));
 

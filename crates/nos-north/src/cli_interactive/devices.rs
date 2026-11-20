@@ -85,24 +85,66 @@ pub fn completer_equipements(
     permitted_writing: bool,
 ) -> Option<Vec<Proposal>> {
     let tokens = words(line_before_cursor);
-    let start = usize::from(
+    let ends_with_space = line_before_cursor
+        .chars()
+        .last()
+        .is_some_and(char::is_whitespace);
+    let is = |index: usize, word: &str| {
         tokens
-            .first()
-            .is_some_and(|word| word.eq_ignore_ascii_case("no")),
-    );
-    if tokens.len() < start + 2
-        || !tokens[start].eq_ignore_ascii_case("devices")
-        || !tokens[start + 1].eq_ignore_ascii_case("device")
-    {
+            .get(index)
+            .is_some_and(|token| token.eq_ignore_ascii_case(word))
+    };
+    let simple = |words: &[&str], path_prefix: &str| {
+        words
+            .iter()
+            .filter(|word| word.starts_with(path_prefix))
+            .map(|word| Proposal {
+                text: (*word).to_owned(),
+                help: None,
+                kind: ProposalKind::Command,
+            })
+            .collect::<Vec<_>>()
+    };
+    // `show devices <list>`, also after `do` in configuration mode. The word `devices` itself is
+    // completed by the generic completer (it is one of the `show` choices).
+    let show_at = usize::from(is(0, "do") && mode == ModeCli::Configuration);
+    if is(show_at, "show") {
+        if !is(show_at + 1, "devices") || (tokens.len() == show_at + 2 && !ends_with_space) {
+            return None;
+        }
+        let path_prefix = if ends_with_space {
+            ""
+        } else {
+            tokens.last().copied().unwrap_or("")
+        };
+        let typed = tokens.len() - show_at - 2 - usize::from(!ends_with_space);
+        return Some(if typed == 0 {
+            simple(&["list"], path_prefix)
+        } else {
+            Vec::new()
+        });
+    }
+    let start = usize::from(is(0, "no"));
+    if !is(start, "devices") {
+        return None;
+    }
+    if tokens.len() == start + 1 && !ends_with_space {
+        // `devices` still being typed: the generic completer proposes the root words.
         return None;
     }
     if start == 1 && mode != ModeCli::Configuration {
         return Some(Vec::new());
     }
-    let termine_espace = line_before_cursor
-        .chars()
-        .last()
-        .is_some_and(char::is_whitespace);
+    if tokens.len() == start + 1 {
+        return Some(simple(&["device"], ""));
+    }
+    if tokens.len() == start + 2 && !ends_with_space {
+        return Some(simple(&["device"], tokens[start + 1]));
+    }
+    if !is(start + 1, "device") {
+        return Some(Vec::new());
+    }
+    let termine_espace = ends_with_space;
     let remains = &tokens[start + 2..];
     let complete = |words: &[&str], path_prefix: &str, kind| {
         words
@@ -154,7 +196,7 @@ pub fn completer_equipements(
         }
         let mut actions = vec!["check-sync", "compare-config"];
         if permitted_writing {
-            actions.extend(["ssh", "sync-from", "generate-profile"]);
+            actions.extend(["ssh", "sync-from", "load-models", "generate-profile"]);
         }
         proposals.extend(complete(&actions, path_prefix, ProposalKind::Command));
         return Some(proposals);
@@ -203,13 +245,15 @@ pub fn line_sensitive(line: &str) -> bool {
         && m[start + 4..].iter().any(|a| !valid_variable_name(a))
 }
 
-/// True for `show devices list` (also after `do` in configuration mode), words compared without case.
+/// True for `show devices list` and its short form `show devices` (also after `do` in configuration
+/// mode), words compared without case.
 ///
 /// ```
 /// use nos_north::cli_interactive::devices::is_list_line;
 ///
 /// assert!(is_list_line("show devices list"));
 /// assert!(is_list_line("do show devices list"));
+/// assert!(is_list_line("show devices"));
 /// assert!(!is_list_line("show devices device r1 config"));
 /// ```
 pub fn is_list_line(line: &str) -> bool {
@@ -218,10 +262,15 @@ pub fn is_list_line(line: &str) -> bool {
         Some((first, remains)) if first.eq_ignore_ascii_case("do") => remains,
         _ => &m[..],
     };
-    matches!(m, [a, b, c]
-        if a.eq_ignore_ascii_case("show")
-            && b.eq_ignore_ascii_case("devices")
-            && c.eq_ignore_ascii_case("list"))
+    match m {
+        [a, b] => a.eq_ignore_ascii_case("show") && b.eq_ignore_ascii_case("devices"),
+        [a, b, c] => {
+            a.eq_ignore_ascii_case("show")
+                && b.eq_ignore_ascii_case("devices")
+                && c.eq_ignore_ascii_case("list")
+        }
+        _ => false,
+    }
 }
 
 /// The table of `show devices list`: name, address, port, profile and sync state, one
@@ -306,6 +355,15 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
         Some((first, remains)) if first.eq_ignore_ascii_case("no") => (true, remains.to_vec()),
         _ => (false, m),
     };
+    if !removal && m.first().is_some_and(|w| w.eq_ignore_ascii_case("devices")) && m.len() < 3 {
+        return Some(Err(match m.get(1) {
+            None => "incomplete command: expected `device` (type ? for help)".to_owned(),
+            Some(w) if w.eq_ignore_ascii_case("device") => {
+                "incomplete command: expected a device name (type ? for help)".to_owned()
+            }
+            Some(_) => return None,
+        }));
+    }
     if m.len() < 3 || !m[0].eq_ignore_ascii_case("devices") || !m[1].eq_ignore_ascii_case("device")
     {
         return None;
@@ -319,10 +377,15 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
         }
         return Some(id(m[2]).map(DeviceLine::Removal));
     }
-    let word = word?;
+    let Some(word) = word else {
+        return Some(Err(
+            "incomplete command: expected an action or field after the device name (type ? for help)"
+                .to_owned(),
+        ));
+    };
     let kind = match word.as_str() {
-        "address" | "port" | "profile" | "credentials" | "ssh" | "sync-from" | "check-sync"
-        | "compare-config" | "generate-profile" => word.as_str(),
+        "address" | "port" | "profile" | "credentials" | "ssh" | "sync-from" | "load-models"
+        | "check-sync" | "compare-config" | "generate-profile" => word.as_str(),
         _ => return None,
     };
     Some(parse_family(m[2], kind, &sequence[1..]))
@@ -399,6 +462,8 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
             Err(usage(&format!("devices device <name> {kind} [deep]")))
         }
         "sync-from" if !args.is_empty() => Err(usage("devices device <name> sync-from")),
+        "load-models" if !args.is_empty() => Err(usage("devices device <name> load-models")),
+        "load-models" => Ok(DeviceLine::Action(DeviceRequest::LoadModels(ident))),
         "sync-from" => Ok(DeviceLine::Action(DeviceRequest::SyncFrom(ident))),
         "check-sync" => Ok(DeviceLine::Action(DeviceRequest::CheckSync(ident))),
         _ => Ok(DeviceLine::Action(DeviceRequest::CompareConfig(
@@ -584,6 +649,152 @@ mod tests {
             Some(Ok(DeviceLine::Removal(_)))
         ));
         assert!(matches!(parse("devices device r1 port 0"), Some(Err(_))));
+    }
+
+    fn texts(proposals: Option<Vec<Proposal>>) -> Vec<String> {
+        proposals
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.text)
+            .collect()
+    }
+
+    fn names() -> Vec<DeviceId> {
+        ["pe-nantes", "pe-paris", "p1"]
+            .iter()
+            .filter_map(|n| DeviceId::new(n).ok())
+            .collect()
+    }
+
+    #[test]
+    fn completion_walks_devices_device_name_and_actions() {
+        let n = names();
+        let op = ModeCli::Operational;
+        let cf = ModeCli::Configuration;
+        // `devi` is left to the root completer (it also proposes the other root words).
+        assert!(completer_equipements("devi", op, &n, true).is_none());
+        assert_eq!(
+            texts(completer_equipements("devices ", op, &n, true)),
+            ["device"]
+        );
+        assert_eq!(
+            texts(completer_equipements("devices dev", op, &n, true)),
+            ["device"]
+        );
+        assert_eq!(
+            texts(completer_equipements("devices device pe-", cf, &n, true)),
+            ["pe-nantes", "pe-paris"]
+        );
+        assert_eq!(
+            texts(completer_equipements("devices device ", op, &n, true)).len(),
+            3
+        );
+        let configuration = texts(completer_equipements(
+            "devices device pe-nantes ",
+            cf,
+            &n,
+            true,
+        ));
+        for word in [
+            "address",
+            "port",
+            "profile",
+            "credentials",
+            "config",
+            "check-sync",
+            "compare-config",
+            "ssh",
+            "sync-from",
+            "load-models",
+            "generate-profile",
+        ] {
+            assert!(configuration.iter().any(|w| w == word), "{word}");
+        }
+        let operational = texts(completer_equipements(
+            "devices device pe-nantes ",
+            op,
+            &n,
+            true,
+        ));
+        assert!(operational.iter().any(|w| w == "load-models"));
+        assert!(!operational.iter().any(|w| w == "address" || w == "config"));
+        assert_eq!(
+            texts(completer_equipements(
+                "devices device pe-nantes load",
+                op,
+                &n,
+                true
+            )),
+            ["load-models"]
+        );
+        // Without the write right, `load-models` is hidden like the other write actions.
+        let read_only = texts(completer_equipements("devices device p1 ", op, &n, false));
+        assert!(!read_only.iter().any(|w| w == "load-models"));
+        assert!(read_only.iter().any(|w| w == "check-sync"));
+    }
+
+    #[test]
+    fn completion_of_show_devices_proposes_list_in_both_modes() {
+        let n = names();
+        for (line, mode) in [
+            ("show devices ", ModeCli::Operational),
+            ("show devices l", ModeCli::Operational),
+            ("show devices ", ModeCli::Configuration),
+            ("do show devices ", ModeCli::Configuration),
+        ] {
+            assert_eq!(
+                texts(completer_equipements(line, mode, &n, true)),
+                ["list"],
+                "{line}"
+            );
+        }
+        // `show devi` is completed by the generic `show` choices.
+        assert!(completer_equipements("show devi", ModeCli::Operational, &n, true).is_none());
+        assert!(
+            texts(completer_equipements(
+                "show devices list ",
+                ModeCli::Operational,
+                &n,
+                true
+            ))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn load_models_is_an_immediate_device_action() {
+        assert!(matches!(
+            parse("devices device r1 load-models"),
+            Some(Ok(DeviceLine::Action(DeviceRequest::LoadModels(id)))) if id.as_str() == "r1"
+        ));
+        assert!(matches!(
+            parse("devices device r1 load-models now"),
+            Some(Err(_))
+        ));
+        let Ok(r1) = DeviceId::new("r1") else {
+            return;
+        };
+        assert_eq!(
+            DeviceRequest::LoadModels(r1).action(),
+            crate::tls::AccessAction::Write
+        );
+    }
+
+    #[test]
+    fn incomplete_device_lines_explain_what_is_missing() {
+        for line in ["devices", "devices device", "devices device r1"] {
+            match parse(line) {
+                Some(Err(message)) => assert!(message.contains("incomplete command"), "{line}"),
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn show_devices_alone_is_the_short_form_of_the_list() {
+        assert!(is_list_line("show devices"));
+        assert!(is_list_line("do show devices"));
+        assert!(!is_list_line("show devices device"));
     }
 
     #[test]

@@ -443,7 +443,8 @@ impl DeviceCore {
                     "{i}: synchronized (version 7 : 3 created, 0 removed, 0 modified, 0 moved ; 3 node(s))\n"
                 ))
             }
-            DeviceRequest::CheckSync(i) => ok(format!("{i} : en phase\n")),
+            DeviceRequest::LoadModels(i) => ok(format!("{i}: models loaded\n")),
+            DeviceRequest::CheckSync(i) => ok(format!("{i}: in sync\n")),
             DeviceRequest::CompareConfig(i) => Ok(DeviceResult {
                 text: format!("{i}: difference\n- ex top name ANCIEN\n+ ex top name ROUTEUR-SIM\n"),
                 succeeded: false,
@@ -775,5 +776,137 @@ async fn ceqa_erreur_de_liste_d_equipements_n_empeche_pas_la_saisie() {
             && sequence.contains("configure")
             && sequence.contains("(config)#"),
         "an inventory error stays silent and the session accepts the rest: help={help:?}, rest={sequence:?}"
+    );
+}
+
+#[tokio::test]
+async fn ceqa_tab_completes_the_devices_family_step_by_step() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    for configuration in [false, true] {
+        let mut terminal = if configuration {
+            bench.configuration("alice").await
+        } else {
+            bench.terminal("alice")
+        };
+        let _ = bytes(&mut terminal, b"devi\t").await;
+        let out = bytes(&mut terminal, b"\t").await;
+        assert!(
+            out.contains("devices device "),
+            "devices then device: {out:?}"
+        );
+        let out = bytes(&mut terminal, b"sr\t").await;
+        assert!(
+            out.contains("devices device sros1 "),
+            "device name: {out:?}"
+        );
+        let out = bytes(&mut terminal, b"load\t").await;
+        assert!(
+            out.contains("devices device sros1 load-models "),
+            "load-models: {out:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ceqa_tab_lists_the_choices_when_the_word_stays_ambiguous() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut terminal = bench.terminal("alice");
+    let out = bytes(&mut terminal, b"devices device sros1 \t").await;
+    assert!(
+        contient_tous(
+            &out,
+            &["check-sync", "compare-config", "sync-from", "load-models"]
+        ),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
+async fn ceqa_help_works_at_every_level_of_the_devices_family() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    for configuration in [false, true] {
+        let mut terminal = if configuration {
+            bench.configuration("alice").await
+        } else {
+            bench.terminal("alice")
+        };
+        let root = bytes(&mut terminal, b"?").await;
+        assert!(
+            root.contains("devices"),
+            "root help lists devices: {root:?}"
+        );
+        let _ = bytes(&mut terminal, &[0x15]).await;
+        let show = bytes(&mut terminal, b"show ?").await;
+        assert!(
+            show.contains("devices"),
+            "show help lists devices: {show:?}"
+        );
+        let _ = bytes(&mut terminal, &[0x15]).await;
+        let level1 = bytes(&mut terminal, b"devices ?").await;
+        assert!(level1.contains("device"), "{level1:?}");
+        assert!(!level1.contains("unknown"), "{level1:?}");
+        let _ = bytes(&mut terminal, &[0x15]).await;
+        let level2 = bytes(&mut terminal, b"devices device ?").await;
+        assert!(level2.contains("sros1"), "{level2:?}");
+        let _ = bytes(&mut terminal, &[0x15]).await;
+        let level3 = bytes(&mut terminal, b"devices device sros1 ?").await;
+        assert!(level3.contains("load-models"), "{level3:?}");
+        let _ = bytes(&mut terminal, &[0x15]).await;
+        let list = bytes(&mut terminal, b"show devices ?").await;
+        assert!(list.contains("list"), "{list:?}");
+    }
+}
+
+#[tokio::test]
+async fn ceqa_incomplete_devices_lines_print_a_usage_not_an_unknown_word() {
+    let bench = Bench::new();
+    for configuration in [false, true] {
+        let mut terminal = if configuration {
+            bench.configuration("alice").await
+        } else {
+            bench.terminal("alice")
+        };
+        for line in ["devices", "devices device", "devices device sros1"] {
+            let out = terminal.line(line).await;
+            assert!(
+                out.contains("incomplete command") && !out.contains("unknown or unexpected"),
+                "{line}: {out:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn ceqa_show_devices_works_in_both_modes_and_after_do() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut operational = bench.terminal("alice");
+    let mut configuration = bench.configuration("alice").await;
+    for line in ["show devices list", "show devices"] {
+        assert!(operational.line(line).await.contains("sros1"), "{line}");
+        assert!(configuration.line(line).await.contains("sros1"), "{line}");
+    }
+    assert!(
+        configuration
+            .line("do show devices list")
+            .await
+            .contains("sros1")
+    );
+}
+
+#[tokio::test]
+async fn ceqa_load_models_calls_the_core_with_the_cli_identity() {
+    let bench = Bench::new();
+    bench.core.know("sros1");
+    let mut terminal = bench.terminal("alice");
+    let out = terminal.line("devices device sros1 load-models").await;
+    assert!(out.contains("models loaded"), "{out:?}");
+    assert!(
+        matches!(bench.core.requests().as_slice(), [DeviceRequest::LoadModels(id)] if id.as_str() == "sros1"),
+        "{:?}",
+        bench.core.requests()
     );
 }

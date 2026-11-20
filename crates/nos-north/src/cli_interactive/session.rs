@@ -92,6 +92,21 @@ fn line_contains_secret(line: &str) -> bool {
             .any(|pair| matches!(pair, ["private", "key"] | ["api", "key"]))
 }
 
+/// Longest common prefix of the words (on character boundaries).
+fn common_prefix(words: &[&str]) -> String {
+    let mut prefix = words.first().copied().unwrap_or("").to_owned();
+    for word in words.iter().skip(1) {
+        let common = prefix
+            .chars()
+            .zip(word.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum::<usize>();
+        prefix.truncate(common);
+    }
+    prefix
+}
+
 fn command_reserved_configuration(lower: &str) -> bool {
     lower == "abort"
         || lower == "revert"
@@ -206,9 +221,10 @@ impl SessionCli {
             .first()
             .is_some_and(|word| word.eq_ignore_ascii_case("no"));
         let offset = usize::from(removal);
-        if words.len() < offset + 2
-            || !words[offset].eq_ignore_ascii_case("devices")
-            || !words[offset + 1].eq_ignore_ascii_case("device")
+        if !words
+            .iter()
+            .take(3)
+            .any(|word| word.eq_ignore_ascii_case("devices"))
         {
             return None;
         }
@@ -614,17 +630,31 @@ impl SessionCli {
                     let word_start = self.line[..self.cursor]
                         .rfind(char::is_whitespace)
                         .map_or(0, |i| i + 1);
-                    let path_prefix = &self.line[word_start..self.cursor];
-                    if props.len() == 1
-                        && let Some(p) = props.first()
-                        && p.text.starts_with(path_prefix)
-                    {
-                        let suffix = &p.text[path_prefix.len()..];
-                        self.insert(suffix);
-                        line_to_redraw = true;
-                    } else if props.len() > 1 {
-                        line_to_redraw = true;
+                    let path_prefix = self.line[word_start..self.cursor].to_owned();
+                    // Placeholders such as `<key>` are hints, never text to insert.
+                    let words = props
+                        .iter()
+                        .map(|p| p.text.as_str())
+                        .filter(|text| !text.starts_with('<') && text.starts_with(&path_prefix))
+                        .collect::<Vec<_>>();
+                    if let [only] = words.as_slice() {
+                        let completion = format!("{} ", &only[path_prefix.len()..]);
+                        self.insert(&completion);
+                    } else if words.len() > 1 {
+                        let common = common_prefix(&words);
+                        if common.len() > path_prefix.len() {
+                            let suffix = common[path_prefix.len()..].to_owned();
+                            self.insert(&suffix);
+                        } else {
+                            out.extend_from_slice(b"\r\n");
+                            for word in &words {
+                                out.extend_from_slice(word.as_bytes());
+                                out.extend_from_slice(b"  ");
+                            }
+                            out.extend_from_slice(b"\r\n");
+                        }
                     }
+                    line_to_redraw = true;
                 }
                 b'?' => {
                     let line = &self.line[..self.cursor];

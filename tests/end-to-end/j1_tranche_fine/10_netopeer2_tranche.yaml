@@ -64,7 +64,7 @@ steps:
     expected:
       exit_code: 0
       output_contains:
-        - "netopeer2 : modèles chargés"
+        - "netopeer2: models loaded"
   - name: synchroniser
     program:
       name: nos-server
@@ -80,7 +80,7 @@ steps:
     expected:
       exit_code: 0
       output_contains:
-        - "équipement : netopeer2"
+        - "device: netopeer2"
         - "+ /ietf-interfaces:interfaces/interface[name='nos-j1-eth9']/description = nos j1 eth9"
   - name: appliquer_creer
     program:
@@ -146,7 +146,7 @@ steps:
     expected:
       exit_code: 0
       output_contains:
-        - "équipement : netopeer2"
+        - "device: netopeer2"
         - "operation=\"delete\""
   - name: appliquer_supprimer
     program:
@@ -178,4 +178,4 @@ steps:
     expected:
       exit_code: 0
       output_contains:
-        - "netopeer2 : en phase"
+        - "netopeer2: in sync"

@@ -424,7 +424,8 @@ impl DeviceCore {
                     "{i}: synchronized (version 7 : 3 created, 0 removed, 0 modified, 0 moved ; 3 node(s))\n"
                 ))
             }
-            DeviceRequest::CheckSync(i) => ok(format!("{i} : en phase\n")),
+            DeviceRequest::LoadModels(i) => ok(format!("{i}: models loaded\n")),
+            DeviceRequest::CheckSync(i) => ok(format!("{i}: in sync\n")),
             DeviceRequest::CompareConfig(i) => Ok(DeviceResult {
                 text: format!("{i} : écart\n- ex top name ANCIEN\n+ ex top name ROUTEUR-SIM\n"),
                 succeeded: false,
@@ -887,7 +888,7 @@ async fn ceq_sync_from_check_sync_and_compare_config_go_through_core() {
         ]
     );
     assert!(sync.contains("sros1: synchronized"), "sync : {sync:?}");
-    assert!(check.contains("sros1 : en phase"), "check : {check:?}");
+    assert!(check.contains("sros1: in sync"), "check : {check:?}");
     assert!(
         drift.contains("- ex top name ANCIEN") && drift.contains("+ ex top name ROUTEUR-SIM"),
         "drift : {drift:?}"
@@ -999,7 +1000,7 @@ async fn ceq_read_only_allows_check_sync_but_not_sync_from() {
     let check = t.command("devices device sros1 check-sync").await;
     let drift = t.command("devices device sros1 compare-config").await;
     assert!(sync.contains("denied"), "sync-from refused : {sync:?}");
-    assert!(check.contains("en phase"), "check-sync allowed : {check:?}");
+    assert!(check.contains("in sync"), "check-sync allowed : {check:?}");
     assert!(
         drift.contains("écart"),
         "compare-config allowed : {drift:?}"
