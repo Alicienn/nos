@@ -1274,3 +1274,49 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn schema_format_prefix_is_stripped() {
+        let xml = b"<netconf-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\"><schemas><schema>\
+            <identifier>m</identifier><version>2024-01-01</version>\
+            <format xmlns:ncm=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\">ncm:yang</format>\
+            <namespace>urn:m</namespace><location>NETCONF</location></schema></schemas></netconf-state>";
+        let list = parse_xml_schemas(xml).expect("parsed");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].format, "yang");
+        assert!(list[0].is_yang());
+    }
+
+    #[test]
+    fn atomic_writes_of_the_same_file_use_distinct_temporary_names() {
+        let dir = std::env::temp_dir().join(format!("nos-atomic-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("dir");
+        let target = dir.join("module.yang");
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let target = target.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        write_file_atomic(&target, &format!("module m{i};")).expect("write");
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("thread");
+        }
+        let content = fs::read_to_string(&target).expect("read");
+        assert!(content.starts_with("module m"), "{content}");
+        let leftovers = fs::read_dir(&dir)
+            .expect("dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+            .count();
+        assert_eq!(leftovers, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

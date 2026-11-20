@@ -576,7 +576,10 @@ impl GnmiPath {
                     break;
                 }
                 if let Ok(node) = context.node(&p.to_string())
-                    && matches!(node.kind(), nos_yang::schema::NodeKind::List)
+                    && matches!(
+                        node.kind(),
+                        nos_yang::schema::NodeKind::List | nos_yang::schema::NodeKind::LeavesList
+                    )
                 {
                     found = Some(p);
                     break;
@@ -597,9 +600,13 @@ impl GnmiPath {
                 if c.steps()
                     .last()
                     .is_some_and(|e| e.predicate == Predicate::NoneValue)
-                    && context
-                        .node(&c.to_string())
-                        .is_ok_and(|n| matches!(n.kind(), nos_yang::schema::NodeKind::List)) =>
+                    && context.node(&c.to_string()).is_ok_and(|n| {
+                        matches!(
+                            n.kind(),
+                            nos_yang::schema::NodeKind::List
+                                | nos_yang::schema::NodeKind::LeavesList
+                        )
+                    }) =>
             {
                 Ok(c)
             }
@@ -1632,9 +1639,10 @@ pub fn encode_gnmi_value(
     }
     let encoded = value.to_vec();
     // Decimal64 leaves below the node, keyed by their member-name path relative to the node
-    // (the JSON object nesting follows the data path names).
+    // (the JSON object nesting follows the data path names, the node itself excluded).
     let mut decimals: Vec<(Vec<String>, String, String)> = Vec::new();
-    let prefix_len = path.steps().len().saturating_sub(1);
+    // The value cut out of the encoded JSON no longer carries the member of the node itself.
+    let prefix_len = path.steps().len();
     for (chemin_valeur, view) in tree.browse() {
         if !chemin_valeur.to_string().starts_with(&format!("{path}/")) {
             continue;

@@ -3479,6 +3479,519 @@ mod tests {
         ));
     }
 
+    fn encrypted_device(name: &str, key: &MasterKey) -> nos_devices::inventory::Device {
+        let id = DeviceId::new(name).unwrap();
+        let digits = nos_devices::identifiers::encrypt("admin", "secret", key, &id).unwrap();
+        nos_devices::inventory::Device::new(
+            name,
+            "127.0.0.4",
+            "profil-reprise",
+            nos_devices::inventory::CredentialsSource::Digits(digits),
+            "SHA256:test",
+        )
+        .unwrap()
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-09
+    #[test]
+    fn context_ssh_target_reads_encrypted_credentials_only_with_the_master_key() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let store = Store::in_memory().unwrap();
+        let connector = nos_connect::netconf_client::NetconfConnector::new();
+        let provider = TestProvider { schema };
+        let locks = crate::locks::LockManager::new();
+        let clock = SystemClock;
+        let key = MasterKey::from_bytes([9; 32]);
+        let device = encrypted_device("chiffre", &key);
+
+        let without = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        assert!(matches!(
+            without.ssh_target(&device),
+            Err(TxnError::Device(error))
+                if matches!(*error, nos_devices::errors::DeviceError::AbsentMasterKey { .. })
+        ));
+        let with = TransactionContext::new(&store, &connector, &locks, &provider, &clock)
+            .with_master_key(&key);
+        let target = with.ssh_target(&device).expect("decrypted target");
+        assert_eq!(target.host, "127.0.0.4");
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-09
+    #[test]
+    fn resumption_with_unreadable_credentials_leaves_the_device_to_resolve() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let store = Store::in_memory().unwrap();
+        let profile = nos_connect::profile::DeviceProfile::from_yaml(
+            "name: profil-reprise\nbrand: test\nmodel: test\nfamily: test\n\
+             support_level: simulateur\nrecognition: [\"urn:ietf:params:netconf:base:1.0\"]\n\
+             modules: {source: get-schema, departure: [test]}\ntarget_datastore: running\n\
+             acquire_lock: false\nvalidate_before_commit: false\nread_filters: [\"<config/>\"]\n\
+             timeouts: {connection_s: 1, response_s: 1}\n",
+        )
+        .unwrap();
+        let connector = nos_connect::netconf_client::NetconfConnector::per_profile(profile);
+        let provider = TestProvider {
+            schema: Arc::clone(&schema),
+        };
+        let locks = crate::locks::LockManager::new();
+        let clock = SystemClock;
+        // No master key in the context: the encrypted credentials cannot be read.
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let key = MasterKey::from_bytes([9; 32]);
+        let device = encrypted_device("reprise-chiffre", &key);
+        let id_device = device.id.clone();
+        nos_devices::inventory::Inventory::on(&store)
+            .add(device, &["profil-reprise".into()], "alice", Timestamp(1))
+            .unwrap();
+        let mut tx = store.writing().unwrap();
+        tx.add(nos_store::engine::DeviceChange::Config {
+            device: id_device.clone(),
+            base: None,
+            difference: nos_data::diff::Difference::empty(Arc::clone(&schema)),
+        })
+        .unwrap();
+        tx.validate("alice".into(), "sync".into(), Timestamp(2))
+            .unwrap();
+        let id = IdTransaction::from_value(801);
+        store
+            .validate_commit(NewCommit {
+                author: "alice".into(),
+                message: start_target_message(
+                    id,
+                    &id_device,
+                    &PlanFingerprint::from_bytes([1; 32]),
+                    &PlanFingerprint::from_bytes([2; 32]),
+                ),
+                timestamp: Timestamp(3),
+                changes: Vec::new(),
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // The credentials error used to abort the whole resume with `?`.
+        let report = runtime
+            .block_on(resume_transactions(&ctx, "alice", false))
+            .expect("one unreadable device does not abort the resume");
+        assert_eq!(report.transactions.len(), 1);
+        assert_eq!(report.transactions[0].id, id);
+        assert!(matches!(
+            report.transactions[0].devices[0].1,
+            IssueResumption::ToResolve
+        ));
+    }
+
+    /// Session whose `discard-changes` takes `delay` (`None`: never answers).
+    struct SlowSession {
+        delay: Option<Duration>,
+        capabilities: nos_connect::netconf_client::Capabilities,
+    }
+
+    impl DeviceSession for SlowSession {
+        fn capabilities(&self) -> &nos_connect::netconf_client::Capabilities {
+            &self.capabilities
+        }
+        fn is_usable(&self) -> bool {
+            true
+        }
+        fn settings(&self) -> Option<&EffectiveSettings> {
+            None
+        }
+        async fn read_config(
+            &mut self,
+            _source: IdDatastore,
+            _filter: Option<&nos_connect::netconf_client::Filter>,
+        ) -> Result<Vec<u8>, ConnectionError> {
+            Ok(Vec::new())
+        }
+        async fn read_state(
+            &mut self,
+            _filter: Option<&nos_connect::netconf_client::Filter>,
+        ) -> Result<Vec<u8>, ConnectionError> {
+            Ok(Vec::new())
+        }
+        async fn obtain_schema(
+            &mut self,
+            _identifier: &str,
+            _version: Option<&str>,
+            _format: &str,
+        ) -> Result<String, ConnectionError> {
+            Ok(String::new())
+        }
+        async fn edit(
+            &mut self,
+            _target: IdDatastore,
+            _config: &[u8],
+            _options: &nos_connect::netconf_client::OptionsEdition,
+        ) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+        async fn acquire_lock(&mut self, _target: IdDatastore) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+        async fn unlock(&mut self, _target: IdDatastore) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+        async fn validate(&mut self, _source: IdDatastore) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+        async fn validate_candidate(&mut self) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+        async fn confirmed_commit(
+            &mut self,
+            _timeout: Duration,
+            _persist: Option<&str>,
+        ) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+        async fn confirm_commit(
+            &mut self,
+            _persist_id: Option<&str>,
+        ) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+        async fn cancel_commit(
+            &mut self,
+            _persist_id: Option<&str>,
+        ) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+        async fn commit_confirmed_extended(
+            &mut self,
+            _timeout: Duration,
+            _persist_id: &str,
+            _new_token: Option<&str>,
+        ) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+        async fn abandon(&mut self) -> Result<(), ConnectionError> {
+            match self.delay {
+                Some(delay) => tokio::time::sleep(delay).await,
+                None => std::future::pending::<()>().await,
+            }
+            Ok(())
+        }
+        async fn close(self) -> Result<(), ConnectionError> {
+            Ok(())
+        }
+    }
+
+    struct SlowConnector;
+
+    impl Connector for SlowConnector {
+        type Session = SlowSession;
+
+        async fn open(
+            &self,
+            _target: &nos_connect::netconf_transport::SshTarget,
+            _observer: Option<Arc<dyn nos_connect::netconf_client::ExchangeObserver>>,
+        ) -> Result<Self::Session, ConnectionError> {
+            Err(ConnectionError::ClosedSession)
+        }
+    }
+
+    // exigence: RFC7950-7.6.5-MUST-1
+    #[test]
+    fn mandatory_leaf_below_an_absent_non_presence_container_is_required() {
+        const YANG: &str = "module m-np { yang-version 1.1; namespace \"urn:nos:test:np\"; prefix n;\
+            container c { leaf x { type string; } }\
+            container np { leaf must { type string; mandatory true; } }\
+            container pres { presence \"p\"; leaf must2 { type string; mandatory true; } } }";
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(YANG, FormatSource::Yang)
+                .unwrap()
+                .compile()
+                .unwrap(),
+        );
+        let store = Store::in_memory().unwrap();
+        let device = DeviceId::new("np1").unwrap();
+        nos_devices::inventory::Inventory::on(&store)
+            .add(
+                nos_devices::inventory::Device::new(
+                    "np1",
+                    "127.0.0.9",
+                    "profil-np",
+                    nos_devices::inventory::CredentialsSource::Environment {
+                        user: "U".into(),
+                        password: "P".into(),
+                    },
+                    "SHA256:test",
+                )
+                .unwrap(),
+                &["profil-np".into()],
+                "alice",
+                Timestamp(1),
+            )
+            .unwrap();
+        let path = |text: &str| nos_data::path::DataPath::parse(text).unwrap();
+        let mut synced = nos_data::tree::DataTree::new(Arc::clone(&schema));
+        synced.define_text(&path("/m-np:np/must"), "a").unwrap();
+        let difference =
+            nos_data::diff::diff(&nos_data::tree::DataTree::new(Arc::clone(&schema)), &synced)
+                .unwrap();
+        let mut tx = store.writing().unwrap();
+        tx.add(nos_store::engine::DeviceChange::Config {
+            device: device.clone(),
+            base: None,
+            difference,
+        })
+        .unwrap();
+        tx.validate("alice".into(), "sync".into(), Timestamp(2))
+            .unwrap();
+
+        let connector = SlowConnector;
+        let provider = TestProvider {
+            schema: Arc::clone(&schema),
+        };
+        let locks = crate::locks::LockManager::new();
+        let clock = SystemClock;
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+
+        // The change drops the whole non-presence container `np`: its mandatory leaf is still
+        // required (the container exists as soon as its parent does) and the transaction
+        // introduces the violation.
+        let mut wanted = nos_data::tree::DataTree::new(Arc::clone(&schema));
+        wanted.define_text(&path("/m-np:c/x"), "1").unwrap();
+        let mut transaction = Transaction::new_value();
+        transaction
+            .modify(device.clone(), ModificationTarget::Wanted(wanted))
+            .unwrap();
+        match transaction.schedule(&ctx, &OptionsTransaction::new_items("alice", "t")) {
+            Err(TxnError::DeviceValidationDenied { report, .. }) => assert!(
+                report.errors.iter().any(|e| matches!(
+                    &e.kind,
+                    nos_data::errors::ValidationKind::MissingMandatory { name } if name == "must"
+                )),
+                "{report:?}"
+            ),
+            other => panic!("the missing mandatory leaf must be refused, got {other:?}"),
+        }
+
+        // Nothing is required below an absent presence container.
+        let mut valid = nos_data::tree::DataTree::new(Arc::clone(&schema));
+        valid.define_text(&path("/m-np:np/must"), "b").unwrap();
+        let mut transaction = Transaction::new_value();
+        transaction
+            .modify(device, ModificationTarget::Wanted(valid))
+            .unwrap();
+        transaction
+            .schedule(&ctx, &OptionsTransaction::new_items("alice", "t"))
+            .expect("a tree without the presence container is valid");
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-01
+    #[test]
+    fn plan_computed_with_a_tolerated_baseline_violation_has_the_regular_fingerprint() {
+        const YANG: &str = "module m-fp { yang-version 1.1; namespace \"urn:nos:test:fp\"; prefix f;\
+            container c { leaf x { type string; } }\
+            container np { leaf must { type string; mandatory true; } } }";
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(YANG, FormatSource::Yang)
+                .unwrap()
+                .compile()
+                .unwrap(),
+        );
+        let store = Store::in_memory().unwrap();
+        let device = DeviceId::new("fp1").unwrap();
+        nos_devices::inventory::Inventory::on(&store)
+            .add(
+                nos_devices::inventory::Device::new(
+                    "fp1",
+                    "127.0.0.9",
+                    "profil-fp",
+                    nos_devices::inventory::CredentialsSource::Environment {
+                        user: "U".into(),
+                        password: "P".into(),
+                    },
+                    "SHA256:test",
+                )
+                .unwrap(),
+                &["profil-fp".into()],
+                "alice",
+                Timestamp(1),
+            )
+            .unwrap();
+        let path = |text: &str| nos_data::path::DataPath::parse(text).unwrap();
+        // The synchronized configuration already violates the model (`np/must` missing): the
+        // device accepted it and the transaction does not touch it.
+        let mut synced = nos_data::tree::DataTree::new(Arc::clone(&schema));
+        synced.define_text(&path("/m-fp:c/x"), "0").unwrap();
+        let difference =
+            nos_data::diff::diff(&nos_data::tree::DataTree::new(Arc::clone(&schema)), &synced)
+                .unwrap();
+        let mut tx = store.writing().unwrap();
+        tx.add(nos_store::engine::DeviceChange::Config {
+            device: device.clone(),
+            base: None,
+            difference,
+        })
+        .unwrap();
+        tx.validate("alice".into(), "sync".into(), Timestamp(2))
+            .unwrap();
+        let connector = SlowConnector;
+        let provider = TestProvider {
+            schema: Arc::clone(&schema),
+        };
+        let locks = crate::locks::LockManager::new();
+        let clock = SystemClock;
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        let mut wanted = nos_data::tree::DataTree::new(Arc::clone(&schema));
+        wanted.define_text(&path("/m-fp:c/x"), "1").unwrap();
+        let mut transaction = Transaction::new_value();
+        transaction
+            .modify(device.clone(), ModificationTarget::Wanted(wanted))
+            .unwrap();
+        let plan = transaction
+            .schedule(&ctx, &OptionsTransaction::new_items("alice", "t"))
+            .expect("the baseline violation is tolerated");
+        let device_plan = &plan.devices[0].plan;
+        let copy = store.read_config(&device, &schema).unwrap().unwrap();
+        let settings = provider
+            .settings(
+                &nos_devices::inventory::Inventory::on(&store)
+                    .obtain(&device)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            device_plan.fingerprint,
+            crate::plan::fingerprint_plan(
+                &device,
+                &copy,
+                &settings,
+                &device_plan.steps,
+                &device_plan.load
+            ),
+            "the fallback plan carries the regular plan fingerprint"
+        );
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-06
+    #[tokio::test]
+    async fn rollback_runs_concurrently_and_a_silent_device_does_not_block_the_others() {
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let store = Store::in_memory().unwrap();
+        let connector = SlowConnector;
+        let provider = TestProvider {
+            schema: Arc::clone(&schema),
+        };
+        let locks = crate::locks::LockManager::new();
+        let clock = SystemClock;
+        let mut ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+        ctx.settings.decision_timeout = Duration::from_millis(800);
+        ctx.settings.parallelism = 8;
+        let make = |name: &str, delay: Option<Duration>| -> DevicePrepare<SlowSession> {
+            let id = DeviceId::new(name).unwrap();
+            let difference =
+                nos_data::diff::Difference::from_changes(Arc::clone(&schema), vec![]).unwrap();
+            let plan = Plan {
+                id: IdTransaction::from_value(900),
+                device: id.clone(),
+                version_base: CommitNumber(1),
+                target: IdDatastore::Candidate,
+                revision_sent: difference.in_revision(nos_data::merge::Deletion::Delete),
+                difference,
+                desired: nos_data::tree::DataTree::new(Arc::clone(&schema)),
+                load: vec![1],
+                steps: vec![],
+                fingerprint: PlanFingerprint::from_bytes([1; 32]),
+                default_operation: nos_data::merge::DefaultOperation::Merge,
+                fingerprint_schema: schema.fingerprint(),
+                defaults_mode: nos_data::defaults::DefaultMode::Explicit,
+            };
+            let sequence = DeviceSequence {
+                device: id.clone(),
+                mode: ModeProtection::CandidateSimple,
+                preparation: vec![],
+                decision: vec![],
+                end: vec![],
+            };
+            let device = Device::new(
+                name,
+                "127.0.0.1",
+                "profil",
+                nos_devices::inventory::CredentialsSource::Environment {
+                    user: "U".into(),
+                    password: "P".into(),
+                },
+                "SHA256:abc",
+            )
+            .unwrap();
+            let target = nos_connect::netconf_transport::SshTarget::new_value(
+                "127.0.0.1",
+                "u",
+                nos_connect::netconf_transport::Authentication::Password(
+                    nos_connect::netconf_transport::Secret::new("p".into()),
+                ),
+                nos_connect::netconf_transport::HostVerification::Fingerprint("SHA256:x".into()),
+            );
+            let copy = nos_store::engine::ConfigStored {
+                tree: nos_data::tree::DataTree::new(Arc::clone(&schema)),
+                version: CommitNumber(1),
+                fingerprint_schema: schema.fingerprint(),
+            };
+            let ready = crate::application::DeviceReady {
+                device: id,
+                session: SlowSession {
+                    delay,
+                    capabilities: nos_connect::netconf_client::Capabilities::default(),
+                },
+                state: crate::application::DeviceState::EditedCandidate,
+                reread_entry: None,
+                sent: Vec::new(),
+                chronology: Vec::new(),
+            };
+            (
+                DevicePlan { plan, sequence },
+                device,
+                target,
+                copy,
+                Arc::clone(&schema),
+                TestProvider {
+                    schema: Arc::clone(&schema),
+                }
+                .settings(
+                    &Device::new(
+                        "x",
+                        "127.0.0.1",
+                        "profil",
+                        nos_devices::inventory::CredentialsSource::Environment {
+                            user: "U".into(),
+                            password: "P".into(),
+                        },
+                        "SHA256:abc",
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                ready,
+            )
+        };
+        let prepared = vec![
+            make("muet", None),
+            make("lent-a", Some(Duration::from_millis(300))),
+            make("lent-b", Some(Duration::from_millis(300))),
+        ];
+        let started = std::time::Instant::now();
+        let failed = rollback_prepared(&ctx, "nos-test", prepared, false).await;
+        let elapsed = started.elapsed();
+        assert_eq!(
+            failed
+                .into_iter()
+                .map(|d| d.to_string())
+                .collect::<Vec<_>>(),
+            ["muet"],
+            "only the silent device fails"
+        );
+        // Sequentially this would take the 800 ms bound of the silent device plus 2 x 300 ms.
+        assert!(elapsed < Duration::from_millis(1250), "{elapsed:?}");
+    }
+
     // exigence: NSO-TXN-ATOMIQUE-06
     #[test]
     fn effect_after_failure_distinguishes_running_and_steps_without_effect() {

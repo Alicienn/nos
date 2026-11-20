@@ -3091,3 +3091,41 @@ mod tests {
         assert!(client.close().await.is_ok());
     }
 }
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn rpc_reply_body_accepts_any_namespace_prefix() {
+        let plain = b"<rpc-reply message-id=\"1\"><data><a/></data></rpc-reply>";
+        let prefixed = b"<nc:rpc-reply xmlns:nc=\"urn:ietf:params:xml:ns:netconf:base:1.0\" message-id=\"1\"><nc:data><a/></nc:data></nc:rpc-reply>";
+        assert_eq!(
+            extract_rpc_reply_body(plain, "r1", "op").expect("plain"),
+            b"<data><a/></data>".to_vec()
+        );
+        assert_eq!(
+            extract_rpc_reply_body(prefixed, "r1", "op").expect("prefixed"),
+            b"<nc:data><a/></nc:data>".to_vec()
+        );
+        assert!(extract_rpc_reply_body(b"<other/>", "r1", "op").is_err());
+    }
+
+    #[test]
+    fn opening_tag_enrichment_ignores_gt_inside_attribute_values() {
+        let mut inherited = BTreeMap::new();
+        inherited.insert("xmlns".to_owned(), "urn:x".to_owned());
+        let out = enrich_opening_tag("<a title=\"x>y\"><b/></a>", &inherited, false);
+        assert_eq!(out, "<a title=\"x>y\" xmlns=\"urn:x\"><b/></a>");
+        let single = enrich_opening_tag("<a title='1 > 0'/>", &inherited, true);
+        assert_eq!(single, "<a title='1 > 0' xmlns=\"urn:x\"/>");
+    }
+
+    #[test]
+    fn opening_tag_enrichment_escapes_a_double_quote_in_a_namespace_value() {
+        let mut inherited = BTreeMap::new();
+        inherited.insert("xmlns:p".to_owned(), "urn:a\"b".to_owned());
+        let out = enrich_opening_tag("<a/>", &inherited, true);
+        assert_eq!(out, "<a xmlns:p=\"urn:a&quot;b\"/>");
+    }
+}

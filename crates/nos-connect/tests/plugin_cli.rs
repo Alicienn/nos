@@ -2110,7 +2110,7 @@ fn s06_command_refused_masked_and_bounded() {
     let mut bench = Bench::purpose(&plugin);
     bench.set(|e| {
         e.refused.push("definir contact".to_owned());
-        e.denial_text = Some("z".repeat(2000));
+        e.denial_text = Some(format!("% {}", "z".repeat(2000)));
     });
     let err = launch(&plugin, &mut bench, &diff_standard())
         .err()
