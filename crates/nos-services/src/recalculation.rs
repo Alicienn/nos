@@ -291,6 +291,7 @@ fn extract_absolute_paths(expression: &str) -> (Vec<DataPath>, bool) {
             steps.push(Step::simple(None, local));
             while position < bytes.len() && bytes[position] == b'[' {
                 position += 1;
+                let predicate_start = position;
                 let mut depth = 1usize;
                 let mut quote = None;
                 while position < bytes.len() && depth > 0 {
@@ -312,6 +313,12 @@ fn extract_absolute_paths(expression: &str) -> (Vec<DataPath>, bool) {
                     valid = false;
                     break;
                 }
+                // The predicate reads data too: its absolute paths (and any unread
+                // construct such as `//` or `..`) are dependencies of the expression.
+                let inner = &expression[predicate_start..position - 1];
+                let (inner_paths, inner_unread) = extract_absolute_paths(inner);
+                results.extend(inner_paths);
+                absolute_unread |= inner_unread;
             }
             if !valid || position >= bytes.len() || bytes[position] != b'/' {
                 break;
@@ -654,7 +661,22 @@ mod tests {
             &["/m:devices/device[name=/svc/cible]/config".to_owned()],
         );
         assert!(!engine.dependency_total.contains(&instance));
-        assert!(!engine.dependencies[&instance].is_empty());
+        // The path read inside the predicate is a dependency too, not only the outer path.
+        let paths = &engine.dependencies[&instance];
+        // (the index keeps the parent of each extracted path)
+        assert!(paths.iter().any(|p| p.to_string() == "/svc"), "{paths:?}");
+        assert!(
+            paths.iter().any(|p| p.to_string() == "/devices/device"),
+            "{paths:?}"
+        );
+    }
+
+    #[test]
+    fn unreadable_construct_inside_predicate_forces_total_recalculation() {
+        let instance = id("/m:vpn[name='a']");
+        let mut engine = RecalculationEngine::new();
+        engine.index(&instance, &["/m:devices/device[name=//x]/config".to_owned()]);
+        assert!(engine.dependency_total.contains(&instance));
     }
 
     #[test]
