@@ -1425,3 +1425,36 @@ def test_traceparent_of_request_in_callback_calls(fake_server, launch_vm):
     hors = [j for j in fake_server.fields("Log") if "hors-rappel" in j["message"]][0]
     assert hors["context"]["traceparent"] not in (TP_A, TP_B)
     assert len(vm.wait("create", 2)) == 2
+
+
+def test_service_callback_state_is_per_thread():
+    """One Service instance serves several threads: transaction, maapi and log must not leak between them."""
+    service = ncs.application.Service(None, "pt-1")
+    barrier = threading.Barrier(4, timeout=4)
+    seen = {}
+    errors = []
+
+    def callback(index):
+        try:
+            service._current_maapi = "maapi-%d" % index
+            service._current_trans = "trans-%d" % index
+            service._local.log = "log-%d" % index
+            barrier.wait()  # every thread has written its own state
+            seen[index] = (service.maapi, service._current_trans, service.log)
+            barrier.wait()
+            service._current_maapi = None
+            service._current_trans = None
+            service._local.log = None
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=callback, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert not errors, errors
+    for i in range(4):
+        assert seen[i] == ("maapi-%d" % i, "trans-%d" % i, "log-%d" % i)
+    assert service.maapi is None and service._current_trans is None
+    assert service.log is service._default_log

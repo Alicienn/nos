@@ -6724,6 +6724,9 @@ impl nos_north::commands::PackagesEngine for Server {
                 reason: "server not started".to_owned(),
             })?;
             let instances_by_package = instances_by_package?;
+            // Definitions in force before the reload: used to put a relaunched VM back if its
+            // replacement does not start.
+            let old_definitions = loader.definitions_vm();
             let report = loader
                 .reload(&nos_compat::loader::ReloadOptions {
                     force,
@@ -6741,59 +6744,106 @@ impl nos_north::commands::PackagesEngine for Server {
                 .ok_or_else(|| NorthError::Packages {
                     reason: "server not started".to_owned(),
                 })?;
-            let vm_modified: BTreeSet<String> = report
-                .vm_to_stop
-                .iter()
-                .chain(&report.vm_to_relaunch)
-                .cloned()
-                .collect();
-            for point in bridge
-                .points_recorded()
-                .into_iter()
-                .filter(|p| vm_modified.contains(p.vm.name()))
-            {
-                let _ = self
-                    .services_registry
-                    .remove_external_callback(&point.point);
-            }
-            for vm in report.vm_to_stop.iter().chain(&report.vm_to_relaunch) {
-                let id = nos_compat::python_bridge::IdVm::new(vm);
-                bridge
-                    .stop_vm(&id)
-                    .await
-                    .map_err(|error| NorthError::Packages {
-                        reason: error.to_string(),
-                    })?;
-            }
-            let vms_to_launch: BTreeSet<String> = report
+            let packages_error = |error: nos_compat::errors::CompatError| NorthError::Packages {
+                reason: error.to_string(),
+            };
+            let register_callbacks = |vms: &BTreeSet<String>| -> Result<(), NorthError> {
+                for point in bridge.points_recorded() {
+                    if vms.contains(point.vm.name()) {
+                        let callback: Arc<dyn nos_services::servicepoint::ExternalServiceCallback> =
+                            Arc::new(CallbackTraceAdapter(bridge.callback_for(&point.point)));
+                        self.services_registry
+                            .replace_external_callback(&point.point, callback)
+                            .map_err(|error| NorthError::Packages {
+                                reason: error.to_string(),
+                            })?;
+                    }
+                }
+                Ok(())
+            };
+            let unregister_callbacks = |vms: &BTreeSet<String>| {
+                for point in bridge.points_recorded() {
+                    if vms.contains(point.vm.name()) {
+                        let _ = self
+                            .services_registry
+                            .remove_external_callback(&point.point);
+                    }
+                }
+            };
+            let relaunched: BTreeSet<String> = report.vm_to_relaunch.iter().cloned().collect();
+            let new_vms: BTreeSet<String> = report
                 .vm_to_launch
                 .iter()
-                .chain(&report.vm_to_relaunch)
+                .filter(|vm| !relaunched.contains(*vm))
                 .cloned()
                 .collect();
-            for definition in loader
-                .definitions_vm()
-                .into_iter()
-                .filter(|d| vms_to_launch.contains(&d.name))
-            {
-                bridge
-                    .launch_vm(definition)
-                    .await
-                    .map_err(|error| NorthError::Packages {
-                        reason: error.to_string(),
-                    })?;
-            }
-            for point in bridge.points_recorded() {
-                if vms_to_launch.contains(point.vm.name()) {
-                    let callback: Arc<dyn nos_services::servicepoint::ExternalServiceCallback> =
-                        Arc::new(CallbackTraceAdapter(bridge.callback_for(&point.point)));
-                    self.services_registry
-                        .replace_external_callback(&point.point, callback)
-                        .map_err(|error| NorthError::Packages {
-                            reason: error.to_string(),
-                        })?;
+            let new_definitions = loader.definitions_vm();
+
+            // Step 1: start the brand-new VMs while the old ones keep serving. A failure stops what
+            // this reload started and leaves every existing VM and callback untouched.
+            let mut started: Vec<String> = Vec::new();
+            for definition in new_definitions.iter().filter(|d| new_vms.contains(&d.name)) {
+                match bridge.launch_vm(definition.clone()).await {
+                    Ok(_) => started.push(definition.name.clone()),
+                    Err(error) => {
+                        // The failed VM stays registered (its supervisor would retry): stop it too.
+                        started.push(definition.name.clone());
+                        for name in &started {
+                            let _ = bridge
+                                .stop_vm(&nos_compat::python_bridge::IdVm::new(name))
+                                .await;
+                        }
+                        return Err(packages_error(error));
+                    }
                 }
             }
+
+            // Step 2: replace the modified VMs (same name: the old process must exit first). The
+            // callbacks of a VM are unregistered only just before its replacement and re-registered
+            // right after; if the replacement fails, the previous definition is started again.
+            for name in &report.vm_to_relaunch {
+                let one: BTreeSet<String> = std::iter::once(name.clone()).collect();
+                unregister_callbacks(&one);
+                let id = nos_compat::python_bridge::IdVm::new(name);
+                let result = match bridge.stop_vm(&id).await {
+                    Ok(()) => match new_definitions.iter().find(|d| &d.name == name) {
+                        Some(definition) => bridge.launch_vm(definition.clone()).await.map(|_| ()),
+                        None => Ok(()),
+                    },
+                    Err(error) => Err(error),
+                };
+                match result {
+                    Ok(()) => {
+                        register_callbacks(&one)?;
+                    }
+                    Err(error) => {
+                        // Roll back: previous definition of this VM and VMs started in step 1.
+                        if let Some(previous) = old_definitions.iter().find(|d| &d.name == name) {
+                            let _ = bridge.stop_vm(&id).await;
+                            if bridge.launch_vm(previous.clone()).await.is_ok() {
+                                let _ = register_callbacks(&one);
+                            }
+                        }
+                        for started_name in &started {
+                            let _ = bridge
+                                .stop_vm(&nos_compat::python_bridge::IdVm::new(started_name))
+                                .await;
+                        }
+                        return Err(packages_error(error));
+                    }
+                }
+            }
+
+            // Step 3: the replacements are up; now retire the VMs that no package needs any more.
+            let removed: BTreeSet<String> = report.vm_to_stop.iter().cloned().collect();
+            unregister_callbacks(&removed);
+            for vm in &report.vm_to_stop {
+                let id = nos_compat::python_bridge::IdVm::new(vm);
+                bridge.stop_vm(&id).await.map_err(packages_error)?;
+            }
+
+            // Step 4: publish the callbacks of the new VMs.
+            register_callbacks(&new_vms)?;
             Ok(nos_north::commands::PackagesReport {
                 results: report
                     .results

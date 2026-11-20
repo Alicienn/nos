@@ -181,7 +181,7 @@ def _start_vm():
             transaction = Transaction(service._maapi_owner, th=context.transaction)
             service._current_trans = transaction
             service._current_maapi = transaction.maapi
-            service.log = _log_mod.Log(_JournalApplication(service._servicepoint))
+            service._local.log = _log_mod.Log(_JournalApplication(service._servicepoint))
             root = get_root(transaction, shared=True)
             properties = [(p.name, p.value) for p in request.properties]
             kind = message.WhichOneof("body")
@@ -216,6 +216,7 @@ def _start_vm():
             if 'service' in locals():
                 service._current_trans = None
                 service._current_maapi = None
+                service._local.log = None
         outgoing.put(_problem.MessageVm(response=reply))
 
     try:
@@ -472,9 +473,35 @@ class Service(object):
         self.daemon = daemon
         self.servicepoint = servicepoint
         self._servicepoint = servicepoint or "service"
-        self.log = __import__("ncs.log", fromlist=["Log"]).Log(log or _JournalApplication(self._servicepoint))
-        self._current_trans = None
-        self._current_maapi = None
+        # One instance serves up to `max_simultaneous_callbacks` threads: the per-callback state
+        # (transaction, maapi, log) lives in a thread-local so concurrent callbacks never see each other.
+        self._local = _threading.local()
+        self._default_log = __import__("ncs.log", fromlist=["Log"]).Log(log or _JournalApplication(self._servicepoint))
+
+    @property
+    def log(self):
+        """Logger of the current callback (per thread); the default logger outside a callback."""
+        return getattr(self._local, "log", None) or self._default_log
+
+    @log.setter
+    def log(self, value):
+        self._default_log = value
+
+    @property
+    def _current_trans(self):
+        return getattr(self._local, "trans", None)
+
+    @_current_trans.setter
+    def _current_trans(self, value):
+        self._local.trans = value
+
+    @property
+    def _current_maapi(self):
+        return getattr(self._local, "maapi", None)
+
+    @_current_maapi.setter
+    def _current_maapi(self, value):
+        self._local.maapi = value
 
     @staticmethod
     def create(fn):

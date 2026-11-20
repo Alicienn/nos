@@ -945,7 +945,11 @@ impl PythonBridge {
         });
         {
             let mut vms = lock(&self.inner.vms);
-            if vms.contains_key(&name) {
+            // A VM stopped on purpose (`WasHalted`) may be replaced: this is how a reload relaunches it.
+            if vms
+                .get(&name)
+                .is_some_and(|old| lock(&old.state).status != VmStatus::WasHalted)
+            {
                 return Err(CompatError::VmAlreadyLaunched { vm: name });
             }
             vms.insert(name.clone(), vm.clone());
@@ -1510,11 +1514,25 @@ fn read_bounded_line<R: BufRead>(
         }
     }
 }
+/// Sends SIGKILL to the process group of `pid`. Never blocks the caller (the runtime threads
+/// included): the `kill` helper is spawned and reaped by a short-lived thread. Call it only while
+/// the child has NOT been reaped yet, otherwise `pid` may already belong to another process.
 fn kill_group(pid: u32) {
-    if pid != 0 {
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .status();
+    if pid == 0 {
+        return;
+    }
+    if let Ok(mut helper) = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        let _ = std::thread::Builder::new()
+            .name("nos-kill-group".into())
+            .spawn(move || {
+                let _ = helper.wait();
+            });
     }
 }
 
@@ -1565,27 +1583,34 @@ async fn stop_process(i: &Arc<Internal>, vm: &Arc<VmInternal>, timeout: Duration
     let timeout = timeout.min(Duration::from_millis(u32::MAX as u64));
     let start = tokio::time::Instant::now();
     let deadline = start.checked_add(timeout).unwrap_or(start);
+    // Once `try_wait` has reaped the child the pid may be recycled: the group is then never signalled.
+    let mut reaped = pid == 0;
     while pid != 0 && tokio::time::Instant::now() < deadline {
         let terminated = lock(&vm.child)
             .as_mut()
             .and_then(|child| child.try_wait().ok().flatten())
             .is_some();
         if terminated {
+            reaped = true;
             break;
         }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         tokio::time::sleep(remaining.min(Duration::from_millis(10))).await;
     }
-    kill_group(pid);
+    if !reaped {
+        kill_group(pid);
+    }
     let child = { lock(&vm.child).take() };
     if let Some(mut child) = child {
         // Polling wait (never a blocking `wait` on an executor thread); the signal is
-        // re-sent at each turn: a lost signal must not block the stop.
-        for _ in 0..500 {
+        // re-sent while the child is still alive: a lost signal must not block the stop.
+        for attempt in 0..500 {
             if child.try_wait().map(|s| s.is_some()).unwrap_or(true) {
                 break;
             }
-            kill_group(pid);
+            if attempt % 20 == 0 {
+                kill_group(pid);
+            }
             let _ = child.kill();
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
