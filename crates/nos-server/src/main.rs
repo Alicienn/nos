@@ -525,6 +525,15 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             tracing::warn!(%error, "the commit queue of the lower node could not be started");
         }
     }
+    // A confirmed commit of service data that was waiting when the node went away is not confirmed:
+    // it is undone (or waits again for the rest of its delay when it has a `persist` token).
+    match core.recover_service_confirmations().await {
+        Ok(0) => {}
+        Ok(found) => tracing::info!(found, "waiting confirmed service commits settled at start"),
+        Err(error) => {
+            tracing::warn!(%error, "waiting confirmed service commits could not be settled")
+        }
+    }
     let mut limits = ListenerLimits::default();
     limits.message_max_size = j4.limits.max_size_mib.saturating_mul(1024 * 1024);
     limits.sessions_max = j4.limits.sessions_max;

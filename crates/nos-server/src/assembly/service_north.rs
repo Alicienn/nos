@@ -37,9 +37,11 @@ pub(super) struct ServiceCommit {
 
 /// A confirmed commit of service data that waits for its confirmation. The service data is applied at
 /// once; when the delay ends (or the commit is cancelled, or its session ends without a `persist`
-/// token) the instances are brought back with the inverse requests. The record lives in memory: a
-/// restart of the node confirms the commit.
+/// token) the instances are brought back with the inverse requests. A copy of the record is kept in
+/// the store (`lsa_durable::ConfirmationRecord`): after a restart the commit is undone, or, when it
+/// has a `persist` token and its delay has not ended, waits again (see `recover_service_confirmations`).
 pub(super) struct ServiceConfirmation {
+    token: String,
     user: String,
     /// The session that made the commit, when it gave no `persist` token.
     session: Option<u32>,
@@ -74,7 +76,18 @@ async fn undo_confirmation(
             .apply_plan_service_batch(batch, None, &message, &entry.user)
             .await?;
     }
+    // Settled: the stored record goes away only now, so that an undo that failed is tried again by
+    // the next start.
+    forget_confirmation(server, &entry.token);
     Ok(())
+}
+
+fn forget_confirmation(server: &Server, token: &str) {
+    if let Err(reason) =
+        crate::lsa_durable::ConfirmationStore::new(Arc::clone(&server.store)).remove(token)
+    {
+        tracing::warn!(%reason, "the record of a settled service commit could not be removed");
+    }
 }
 
 struct Instance {
@@ -317,6 +330,42 @@ impl ServerCore {
         Ok(deletes)
     }
 
+    /// A queued service commit is one queue item with one plan, planned from one data tree, which has
+    /// one schema: it cannot carry the services of several packages. (Two packages could touch the
+    /// same device, and the second plan would have to start from the result of the first; an item is
+    /// also all-or-nothing, which a split into several items would not be.) The error names the
+    /// service points so that the caller can queue the packages one by one.
+    fn ensure_one_package(&self, requests: &[ServiceRequest]) -> Result<(), NorthError> {
+        let groups = self.service_groups(requests)?;
+        if groups.len() <= 1 {
+            return Ok(());
+        }
+        let points = |group: &[usize]| {
+            let mut names = group
+                .iter()
+                .filter_map(|index| requests.get(*index))
+                .map(|request| match request {
+                    ServiceRequest::Create { point, .. }
+                    | ServiceRequest::Modify { point, .. }
+                    | ServiceRequest::Delete { point, .. }
+                    | ServiceRequest::Redeploy { point, .. } => point.clone(),
+                })
+                .collect::<Vec<_>>();
+            names.sort();
+            names.dedup();
+            names.join(", ")
+        };
+        let listed = groups
+            .iter()
+            .map(|group| format!("[{}]", points(group)))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        Err(operation_failed(format!(
+            "a queued service commit must stay within one service package, but this one changes service points of {} packages: {listed}. Queue the packages one by one, or use the ordinary commit",
+            groups.len()
+        )))
+    }
+
     /// Splits request indices by schema: the requests of one group can be planned as one cycle.
     /// Groups keep the order in which their first request appears.
     pub(super) fn service_groups(
@@ -525,12 +574,7 @@ impl ServerCore {
             .into_iter()
             .map(|(request, _)| request)
             .collect::<Vec<_>>();
-        if self.service_groups(&requests)?.len() > 1 {
-            return Err(operation_failed(
-                "a queued service commit must stay within one service package: queue the packages one by one"
-                    .to_owned(),
-            ));
-        }
+        self.ensure_one_package(&requests)?;
         let mut nodes = BTreeMap::new();
         let mut transaction = nos_txn::tracked::IdTransaction::new();
         let mut annexes = Vec::new();
@@ -651,12 +695,7 @@ impl ServerCore {
         if requests.is_empty() {
             return Ok(LowerPayload::default());
         }
-        if self.service_groups(&requests)?.len() > 1 {
-            return Err(operation_failed(
-                "a queued service commit must stay within one service package: queue the packages one by one"
-                    .to_owned(),
-            ));
-        }
+        self.ensure_one_package(&requests)?;
         let (plan_service, _, _, _freshness, _guard) =
             self.server.compute_service_batch_plan(&requests).await?;
         if plan_service.is_empty() && plan_service.memory_modified() {
@@ -709,10 +748,50 @@ impl ServerCore {
                 undo.push(batch);
             }
         }
+        let timeout = confirmed.timeout;
+        let record = crate::lsa_durable::ConfirmationRecord {
+            token: token.clone(),
+            user: identity.name.clone(),
+            session_bound: confirmed.persist.is_none(),
+            deadline_ms: now()
+                .0
+                .saturating_add(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
+            message: message.to_owned(),
+            undo: undo.clone(),
+        };
+        // Stored first: if the node goes away before the confirmation, the start undoes the commit.
+        if let Err(reason) =
+            crate::lsa_durable::ConfirmationStore::new(Arc::clone(&self.server.store)).save(&record)
+        {
+            tracing::warn!(%reason, "the waiting service commit could not be recorded: a restart would keep it");
+        }
+        self.install_service_confirmation(
+            token,
+            identity.name.clone(),
+            if confirmed.persist.is_none() {
+                identity.session
+            } else {
+                None
+            },
+            timeout,
+            undo,
+            message.to_owned(),
+        );
+    }
+
+    /// Registers the waiting commit in memory and starts the timer that undoes it.
+    fn install_service_confirmation(
+        &self,
+        token: String,
+        user: String,
+        session: Option<u32>,
+        timeout: std::time::Duration,
+        undo: Vec<Vec<ServiceRequest>>,
+        message: String,
+    ) {
         let server = Arc::clone(&self.server);
         let confirmations = Arc::clone(&self.service_confirmations);
         let timer_token = token.clone();
-        let timeout = confirmed.timeout;
         let timer = tokio::spawn(async move {
             tokio::time::sleep(timeout).await;
             if let Some(entry) = take_confirmation(&confirmations, &timer_token)
@@ -722,21 +801,75 @@ impl ServerCore {
             }
         });
         let entry = ServiceConfirmation {
-            user: identity.name.clone(),
-            session: if confirmed.persist.is_none() {
-                identity.session
-            } else {
-                None
-            },
+            token: token.clone(),
+            user,
+            session,
             until: std::time::Instant::now() + timeout,
             undo,
-            message: message.to_owned(),
+            message,
             timer,
         };
         self.service_confirmations
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(token, entry);
+    }
+
+    /// At start: settles the confirmed commits of service data that a previous run left waiting. A
+    /// commit made without a `persist` token has lost its session and is undone; one with a token
+    /// whose delay has not ended waits again for the rest of its delay; one whose delay has ended is
+    /// undone. A restart never turns a commit into a confirmed one. Returns the number of commits
+    /// found. A commit that cannot be undone keeps its record (the next start tries again).
+    ///
+    /// # Errors
+    ///
+    /// The store cannot be listed.
+    pub async fn recover_service_confirmations(&self) -> Result<usize, NorthError> {
+        let store = crate::lsa_durable::ConfirmationStore::new(Arc::clone(&self.server.store));
+        let records = store.load_all().map_err(|reason| NorthError::Usage {
+            message: format!("waiting service commits could not be read: {reason}"),
+        })?;
+        let mut found = 0;
+        for record in records {
+            let record = match record {
+                Ok(record) => record,
+                Err(reason) => {
+                    tracing::warn!(%reason, "a record of a waiting service commit is unreadable");
+                    continue;
+                }
+            };
+            found += 1;
+            let remaining = record.deadline_ms.saturating_sub(now().0);
+            if record.session_bound || remaining == 0 {
+                let entry = ServiceConfirmation {
+                    token: record.token.clone(),
+                    user: record.user,
+                    session: None,
+                    until: std::time::Instant::now(),
+                    undo: record.undo,
+                    message: record.message,
+                    timer: tokio::spawn(async {}),
+                };
+                let reason = if record.session_bound {
+                    "node restarted before the confirmation"
+                } else {
+                    "confirmation expired"
+                };
+                if let Err(error) = undo_confirmation(&self.server, &entry, reason).await {
+                    tracing::warn!(error = %describe_failure(&error), "a waiting service commit could not be undone at start");
+                }
+            } else {
+                self.install_service_confirmation(
+                    record.token,
+                    record.user,
+                    None,
+                    std::time::Duration::from_millis(remaining),
+                    record.undo,
+                    record.message,
+                );
+            }
+        }
+        Ok(found)
     }
 
     /// The confirmed commit of services that waits, as `confirmation_state` reports it.
@@ -795,6 +928,7 @@ impl ServerCore {
         match self.take_service_confirmation(identity, persist_id) {
             Some(entry) => {
                 entry.timer.abort();
+                forget_confirmation(&self.server, &entry.token);
                 true
             }
             None => false,
