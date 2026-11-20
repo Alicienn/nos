@@ -162,6 +162,7 @@ fn current_traceparent() -> Option<String> {
 }
 
 mod devices_projection;
+mod multi_device_plan;
 mod service_north;
 
 use crate::config::{AdaptersConfig, Configuration};
@@ -190,6 +191,10 @@ pub struct ServerCore {
     top_labels: crate::lsa_durable::DurableLabels,
     /// Serializes the  of a top node so that a label is looked up and recorded atomically.
     top_deposit_lock: tokio::sync::Mutex<()>,
+    /// Direct edits of several devices handed out as one plan, by plan identifier: the wanted tree
+    /// of each device, applied in one transaction.
+    multi_plans:
+        Mutex<HashMap<nos_txn::tracked::IdTransaction, Vec<(DeviceId, ModificationTarget)>>>,
     /// Service data wanted by the candidate (started from the running data at the first service edit).
     service_candidate: Mutex<Option<DataTree>>,
     /// Service plans handed out as `NorthPlan`s, by plan identifier.
@@ -243,6 +248,7 @@ impl ServerCore {
                 crate::lsa_durable::TOP_SPACE,
             ),
             top_deposit_lock: tokio::sync::Mutex::new(()),
+            multi_plans: Mutex::new(HashMap::new()),
             service_candidate: Mutex::new(None),
             service_plans: Mutex::new(HashMap::new()),
             service_confirmations: Arc::new(Mutex::new(HashMap::new())),
@@ -740,17 +746,8 @@ impl nos_north::tls::Core for ServerCore {
         Box::pin(async move {
             let outcome = async {
                 self.keep_cluster_write()?;
-                if modifications.len() != 1 {
-                    return Err(NorthError::Protocol {
-                        error_type: nos_north::errors::ErrorType::Application,
-                        label: nos_north::errors::ErrorLabel::OperationNotSupported,
-                        path: None,
-                        message:
-                            "J1-J3 does not provide a multi-target plan in a single gate operation"
-                                .to_owned(),
-                        app_tag: None,
-                        info: Vec::new(),
-                    });
+                if modifications.len() > 1 {
+                    return self.plan_multi_device(modifications).await;
                 }
                 let modification =
                     modifications
@@ -775,7 +772,7 @@ impl nos_north::tls::Core for ServerCore {
                         error_type: nos_north::errors::ErrorType::Application,
                         label: nos_north::errors::ErrorLabel::OperationNotSupported,
                         path: None,
-                        message: "writing the server configuration tree not connected to J1-J3"
+                        message: "an edit of the server tree outside the services has no device to apply to; address /devices/device=<name>/config"
                             .to_owned(),
                         app_tag: None,
                         info: Vec::new(),
@@ -994,6 +991,17 @@ impl nos_north::tls::Core for ServerCore {
                     });
                 }
                 let confirmation = options.confirmed.as_ref();
+                let multi_targets = self
+                    .multi_plans
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&plan.plan.id)
+                    .cloned();
+                if multi_targets.is_none() && candidate_ids.is_none() && plan.devices.len() > 1 {
+                    // A multi-device plan that is no longer known (already applied or dropped):
+                    // applying only its first device would be wrong.
+                    return Err(candidate_expired_error());
+                }
                 let targets = candidate_ids
                     .as_ref()
                     .map(|ids| {
@@ -1009,6 +1017,7 @@ impl nos_north::tls::Core for ServerCore {
                             })
                             .collect::<Vec<_>>()
                     })
+                    .or(multi_targets.clone())
                     .unwrap_or_else(|| {
                         vec![(
                             plan.plan.device.clone(),
@@ -1056,6 +1065,16 @@ impl nos_north::tls::Core for ServerCore {
                         &identity.name,
                     )
                     .await?;
+                if multi_targets.is_some() {
+                    self.multi_plans
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                    self.candidate_plan_texts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                }
                 if let Some(ids) = candidate_ids {
                     let mut candidates = self
                         .candidate
@@ -11748,6 +11767,75 @@ mod tests {
                 Some("contact-r2")
             );
             assert!(candidate_empty(&post.core));
+            end(post);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn direct_edit_of_two_devices_is_planned_and_applied_as_one_transaction() {
+            let post = mount_post_j4("revue-multi-equipements", 2).await;
+            let (a, b) = (post.ids[0].clone(), post.ids[1].clone());
+            let core = &*post.core;
+            let session = identity_test(41);
+            let plan = Core::prepare_plan(
+                core,
+                &session,
+                vec![
+                    desired(&post.server, &b, "name", "multi-b").await,
+                    desired(&post.server, &a, "name", "multi-a").await,
+                ],
+            )
+            .await
+            .expect("one plan for two devices");
+            assert_eq!(plan.devices.len(), 2);
+            assert!(!plan.empty);
+            let applied = Core::apply_plan(
+                core,
+                &session,
+                &plan,
+                &NorthCommitOptions::new_items("restconf PATCH"),
+            )
+            .await
+            .expect("one transaction over both devices");
+            assert!(applied.version.is_some());
+            assert_eq!(
+                running(&post.server, &a, "name").await.as_deref(),
+                Some("multi-a")
+            );
+            assert_eq!(
+                running(&post.server, &b, "name").await.as_deref(),
+                Some("multi-b")
+            );
+            // The plan is spent: applying it again is refused instead of touching one device only.
+            assert!(
+                Core::apply_plan(
+                    core,
+                    &session,
+                    &plan,
+                    &NorthCommitOptions::new_items("restconf PATCH")
+                )
+                .await
+                .is_err()
+            );
+            // Two edits of one device, or a server-tree edit, cannot be combined.
+            let twice = Core::prepare_plan(
+                core,
+                &session,
+                vec![
+                    desired(&post.server, &a, "name", "x").await,
+                    desired(&post.server, &a, "contact", "y").await,
+                ],
+            )
+            .await;
+            assert!(matches!(twice, Err(NorthError::Usage { .. })));
+            let mut server_edit = desired(&post.server, &a, "name", "z").await;
+            server_edit.device = None;
+            let mixed = Core::prepare_plan(
+                core,
+                &session,
+                vec![desired(&post.server, &b, "name", "z").await, server_edit],
+            )
+            .await;
+            assert!(matches!(mixed, Err(NorthError::Usage { .. })));
             end(post);
         }
 

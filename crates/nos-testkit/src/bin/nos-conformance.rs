@@ -98,6 +98,7 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
     let mut target = None;
     let mut server = "https://127.0.0.1:8080".to_string();
     let mut variable_token = String::new();
+    let mut server_ca = String::new();
     let mut registry = None;
     let mut report = None;
     let mut transport = TargetTransport::Gnmi;
@@ -123,6 +124,7 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
             "--target" => target = Some(value),
             "--server" => server = value,
             "--token-variable" => variable_token = value,
+            "--server-ca" => server_ca = value,
             "--transport" => {
                 transport = match value.as_str() {
                     "gnmi" => TargetTransport::Gnmi,
@@ -190,7 +192,7 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
             reason: "option --host-key-fingerprint required for NETCONF".into(),
         });
     }
-    let driver = RestconfDriver::new(&server, "", &variable_token);
+    let driver = RestconfDriver::new(&server, &server_ca, &variable_token);
     let profile = ProfilePath::new(&profile);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -234,9 +236,11 @@ fn execute(args: Vec<String>) -> Result<i32, TestkitError> {
         );
         return Ok(4);
     }
-    if !runtime.block_on(driver.available())? {
+    // A configuration error (HTTP URL, no TLS authority, unset token variable) is as much
+    // "unavailable" as a server that does not answer: the registry stays untouched.
+    if !matches!(runtime.block_on(driver.available()), Ok(true)) {
         eprintln!(
-            "nos-conformance: configuration: RESTCONF driver unavailable (integration planned by WP423); registry not modified"
+            "nos-conformance: configuration: RESTCONF server unavailable (https URL, --server-ca or NOS_CONFORMANCE_CA, token variable); registry not modified"
         );
         return Ok(3);
     }

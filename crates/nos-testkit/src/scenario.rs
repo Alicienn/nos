@@ -31,7 +31,7 @@
 
 mod cli_ssh;
 mod jsonrpc;
-mod restconf;
+pub(crate) mod restconf;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
