@@ -591,6 +591,12 @@ pub struct CliSessionRules {
     /// Maximum duration of the rollback, **independent** of `write_deadline` and of the cancellation
     /// (2 min).
     pub rollback_deadline: Duration,
+    /// Regular expressions (matched line by line on a command's response) that make a response a
+    /// **refusal**: typically the `errors` of the CLI profile (`^% Invalid`, `^ERROR:`). The
+    /// default error shape of the CLIs, a line starting with `%` followed by a space
+    /// (`% Invalid input`, `% Incomplete command`), is always applied in addition. Anything else,
+    /// such as `Enter configuration commands, one per line`, is harmless output.
+    pub error_patterns: Vec<String>,
 }
 
 impl CliSessionRules {
@@ -612,6 +618,7 @@ impl CliSessionRules {
             max_lines_per_plan: 10_000,
             write_deadline: Duration::from_secs(600),
             rollback_deadline: Duration::from_secs(120),
+            error_patterns: Vec::new(),
         }
     }
 
@@ -743,6 +750,23 @@ pub struct SupervisedCliSession {
     deadline: Option<Instant>,
     return_deadline: Option<Instant>,
     line_number: usize,
+    error_regexes: Vec<regex::Regex>,
+}
+
+/// Default refusal shape: a line starting with `%` then a space (`% Invalid input detected`).
+/// A syslog-style `%SYS-5-CONFIG_I: ...` notice has no space after the `%` and is not a refusal.
+const DEFAULT_REFUSAL_PATTERN: &str = r"^\s*%\s+\S";
+
+fn compile_refusal_patterns(rules: &CliSessionRules) -> Vec<regex::Regex> {
+    std::iter::once(DEFAULT_REFUSAL_PATTERN)
+        .chain(rules.error_patterns.iter().map(String::as_str))
+        .filter_map(|pattern| {
+            regex::RegexBuilder::new(pattern)
+                .size_limit(1 << 20)
+                .build()
+                .ok()
+        })
+        .collect()
 }
 
 impl SupervisedCliSession {
@@ -758,6 +782,7 @@ impl SupervisedCliSession {
         rules: CliSessionRules,
     ) -> SupervisedCliSession {
         let pagination_valid = !rules.pagination.as_ref().is_some_and(String::is_empty);
+        let error_regexes = compile_refusal_patterns(&rules);
         SupervisedCliSession {
             transport,
             rules,
@@ -777,6 +802,7 @@ impl SupervisedCliSession {
             deadline: None,
             return_deadline: None,
             line_number: 0,
+            error_regexes,
         }
     }
 
@@ -1046,9 +1072,12 @@ impl SessionCli for SupervisedCliSession {
         }
         let waiting = self.rules.command_timeout.min(remaining);
         match self.read_response(line, waiting) {
+            // A refusal is a response line matching the error patterns, not any response
+            // containing a `%` and not any non-empty output: banners such as `Enter configuration
+            // commands, one per line` or a `50% done` progress line are harmless.
             Ok(s)
-                if s.contains('%')
-                    || (!rollback && self.plan_imposed.is_some() && !s.trim().is_empty()) =>
+                if s.lines()
+                    .any(|l| self.error_regexes.iter().any(|r| r.is_match(l))) =>
             {
                 self.usable = false;
                 Err(ConnectionError::CliCommandRefused {

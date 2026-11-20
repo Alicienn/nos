@@ -1842,6 +1842,38 @@ impl DeviceProfile {
         })
     }
 
+    /// Effective settings of a profile whose principal transport is **not** NETCONF (gNMI, CLI,
+    /// adapter): there is no `<hello>` to gate on, so the settings come from the profile alone
+    /// (no capability check, no `validate`). A NETCONF profile must use
+    /// [`DeviceProfile::effective_settings`] with the capabilities of its `<hello>`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectionError::IncompatibleProfile`] if the principal transport is NETCONF.
+    ///
+    /// ```no_run
+    /// # fn example(p: &nos_connect::profile::DeviceProfile) -> Result<(), nos_connect::errors::ConnectionError> {
+    /// let _settings = p.effective_settings_without_netconf()?;
+    /// # Ok(()) }
+    /// ```
+    pub fn effective_settings_without_netconf(&self) -> Result<EffectiveSettings, ConnectionError> {
+        if matches!(self.transport_principal(), ProfileTransport::Netconf(_)) {
+            return Err(ConnectionError::IncompatibleProfile {
+                profile: self.name.clone(),
+                reason: "the principal transport is NETCONF: the settings depend on the capabilities of the <hello>".to_owned(),
+            });
+        }
+        Ok(EffectiveSettings {
+            target: self.target_datastore,
+            acquire_lock: self.acquire_lock,
+            validate: false,
+            deletion: self.deletion,
+            default_operation: self.default_operation,
+            defaults_mode: self.defaults_mode.unwrap_or(DefaultMode::Explicit),
+            read_filters: self.read_filters.clone(),
+        })
+    }
+
     /// Applies the profile's module selection to a set read from the device
     /// (`schemas::read_library`).
     ///

@@ -201,7 +201,13 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                         match field.as_str() {
                             "identifier" => id_opt = Some(txt),
                             "version" if !txt.is_empty() => version_opt = Some(txt),
-                            "format" => format_opt = Some(txt),
+                            // An identityref is sent as `ncm:yang`: keep the identity name only.
+                            "format" => {
+                                format_opt = Some(match txt.rsplit_once(':') {
+                                    Some((_, name)) => name.to_owned(),
+                                    None => txt,
+                                });
+                            }
                             "namespace" => ns_opt = Some(txt),
                             "location" if !txt.is_empty() => locations.push(txt),
                             _ => {}
@@ -560,10 +566,14 @@ fn is_revision(s: &str) -> bool {
 
 fn write_file_atomic(path: &Path, content: &str) -> Result<(), ConnectionError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    // Two tasks of the same process may write the same module: the temporary name carries a
+    // process-wide unique counter next to the pid so that they never share a temporary file.
+    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temp_file = parent.join(format!(
-        ".tmp-{}-{}",
+        ".tmp-{}-{}-{}",
         path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
 
     fs::write(&temp_file, content).map_err(|e| ConnectionError::Io {
@@ -1262,5 +1272,51 @@ mod tests {
             matches!(res, Err(ConnectionError::MessageTooBig { limit }) if limit == BYTES_CAP),
             "must refuse exceeding the total module size"
         );
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn schema_format_prefix_is_stripped() {
+        let xml = b"<netconf-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\"><schemas><schema>\
+            <identifier>m</identifier><version>2024-01-01</version>\
+            <format xmlns:ncm=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\">ncm:yang</format>\
+            <namespace>urn:m</namespace><location>NETCONF</location></schema></schemas></netconf-state>";
+        let list = parse_xml_schemas(xml).expect("parsed");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].format, "yang");
+        assert!(list[0].is_yang());
+    }
+
+    #[test]
+    fn atomic_writes_of_the_same_file_use_distinct_temporary_names() {
+        let dir = std::env::temp_dir().join(format!("nos-atomic-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("dir");
+        let target = dir.join("module.yang");
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let target = target.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        write_file_atomic(&target, &format!("module m{i};")).expect("write");
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("thread");
+        }
+        let content = fs::read_to_string(&target).expect("read");
+        assert!(content.starts_with("module m"), "{content}");
+        let leftovers = fs::read_dir(&dir)
+            .expect("dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+            .count();
+        assert_eq!(leftovers, 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

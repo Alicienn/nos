@@ -230,6 +230,8 @@ pub struct OptionsApplication {
     /// Effective settings: `read_filters` and `defaults_mode` of the re-read and of the comparison.
     /// The sending, for its part, depends only on the plan.
     pub settings: EffectiveSettings,
+    /// Master key for encrypted credentials (`None`: environment credentials only).
+    pub master_key: Option<Arc<nos_devices::identifiers::MasterKey>>,
 }
 
 impl OptionsApplication {
@@ -260,7 +262,15 @@ impl OptionsApplication {
             message: message.to_owned(),
             schema,
             settings,
+            master_key: None,
         }
+    }
+
+    /// Provides the master key used to read encrypted credentials.
+    #[must_use]
+    pub fn with_master_key(mut self, key: Arc<nos_devices::identifiers::MasterKey>) -> Self {
+        self.master_key = Some(key);
+        self
     }
 }
 
@@ -900,7 +910,7 @@ async fn apply_plan_internal<C: Connector>(
         }
 
         // 7. Inventaire::cible_ssh(eq)
-        let target = match Inventory::ssh_target(eq) {
+        let target = match Inventory::ssh_target_opt(eq, options.master_key.as_deref()) {
             Ok(c) => c,
             Err(e) => {
                 let err = TxnError::Device(Box::new(e));
@@ -1627,13 +1637,19 @@ impl TransactionSyncControl {
             self.notification.notify_waiters();
         }
         loop {
+            // Register interest BEFORE reading the flags: `notify_waiters` only wakes futures that
+            // are already registered, so a wake-up between the read and the `await` would
+            // otherwise be lost and the device would hang with its locks held.
+            let notified = self.notification.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
                 return false;
             }
             if self.is_open.load(std::sync::atomic::Ordering::SeqCst) {
                 return true;
             }
-            self.notification.notified().await;
+            notified.await;
         }
     }
 }
@@ -1950,6 +1966,13 @@ pub async fn prepare_device<C: Connector>(
                         },
                         false,
                     ),
+                    // A re-read that times out once the edit or the provisional commit was sent
+                    // says nothing about what the device holds now: the effect is uncertain (P8).
+                    TS::Reread
+                        if !matches!(state, DeviceState::Intact | DeviceState::EditedCandidate) =>
+                    {
+                        EffectOnDevice::Uncertain
+                    }
                     _ => EffectOnDevice::Unchanged,
                 },
                 source: Box::new(ConnectionError::TimeoutExceeded {
@@ -1974,7 +1997,33 @@ pub async fn prepare_device<C: Connector>(
             && let Some(barrier) = &parameters.sync_control
         {
             drop(permitted.take());
-            if !barrier.wait().await {
+            // The barrier is a safety net, bounded by twice the preparation timeout: every step
+            // of a device already has its own `prepare_timeout`, whose failure releases the
+            // barrier (`fail`) and is reported as the cause; this bound only covers a device that
+            // is stuck outside any step, so that it cannot hold the others' locks forever.
+            let barrier_bound = parameters.prepare_timeout.saturating_mul(2);
+            let released = match tokio::time::timeout(barrier_bound, barrier.wait()).await {
+                Ok(released) => released,
+                Err(_) => {
+                    barrier.fail();
+                    return Err(Box::new(DeviceOperationFailure {
+                        error: TxnError::DeviceFailure {
+                            device: parameters.plan.device.clone(),
+                            step: "controle_synchro".into(),
+                            effect: EffectOnDevice::Unchanged,
+                            source: Box::new(ConnectionError::TimeoutExceeded {
+                                operation: "controle_synchro".into(),
+                                duration: barrier_bound,
+                            }),
+                        },
+                        state,
+                        session: Some(session),
+                        sent: observer.recover_messages(),
+                        cancelled_by_control: false,
+                    }));
+                }
+            };
+            if !released {
                 return Err(Box::new(DeviceOperationFailure {
                     error: TxnError::DeviceFailure {
                         device: parameters.plan.device.clone(),
@@ -2033,6 +2082,32 @@ pub async fn prepare_device<C: Connector>(
 /// # Ok(()) }
 /// ```
 pub async fn confirm_device<S: DeviceSession>(
+    ready: &mut DeviceReady<S>,
+    parameters: &DeviceParameters<'_>,
+) -> Result<(), TxnError> {
+    // The decision as a whole is bounded (`prepare_timeout` carries the decision step timeout of the
+    // transaction here): a device that stops answering between `commit` and the re-read must not
+    // hang the transaction. A commit may already have been applied, so the effect is `Uncertain`.
+    match tokio::time::timeout(
+        parameters.prepare_timeout,
+        confirm_device_steps(ready, parameters),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(_) => Err(TxnError::DeviceFailure {
+            device: ready.device.clone(),
+            step: "commit".to_owned(),
+            effect: EffectOnDevice::Uncertain,
+            source: Box::new(ConnectionError::TimeoutExceeded {
+                operation: "decision".into(),
+                duration: parameters.prepare_timeout,
+            }),
+        }),
+    }
+}
+
+async fn confirm_device_steps<S: DeviceSession>(
     ready: &mut DeviceReady<S>,
     parameters: &DeviceParameters<'_>,
 ) -> Result<(), TxnError> {
@@ -2338,9 +2413,8 @@ pub async fn return_to_copy<C: Connector>(
     connector: &C,
     parameters: &ResumptionParameters<'_>,
 ) -> Result<IssueDevice, TxnError> {
-    let target = nos_devices::inventory::Inventory::ssh_target(parameters.device)
-        .map_err(|e| TxnError::Device(Box::new(e)))?;
-    return_to_copy_with_target(connector, parameters, &target).await
+    // The caller resolved the target (with its master key) when it built the parameters.
+    return_to_copy_with_target(connector, parameters, parameters.target).await
 }
 
 async fn call_with_timeout<T>(
@@ -2582,9 +2656,8 @@ pub async fn confirm_by_token<C: Connector>(
     connector: &C,
     parameters: &ResumptionParameters<'_>,
 ) -> Result<DataTree, TxnError> {
-    let target = nos_devices::inventory::Inventory::ssh_target(parameters.device)
-        .map_err(|e| TxnError::Device(Box::new(e)))?;
-    confirm_by_token_with_target(connector, parameters, &target).await
+    // The caller resolved the target (with its master key) when it built the parameters.
+    confirm_by_token_with_target(connector, parameters, parameters.target).await
 }
 
 async fn confirm_by_token_with_target<C: Connector>(
@@ -2686,9 +2759,7 @@ pub async fn extend_by_token<C: Connector>(
     parameters: &ResumptionParameters<'_>,
     timeout: std::time::Duration,
 ) -> Result<(), TxnError> {
-    let target = nos_devices::inventory::Inventory::ssh_target(parameters.device)
-        .map_err(|e| TxnError::Device(Box::new(e)))?;
-    extend_by_token_with_target(connector, parameters, timeout, &target).await
+    extend_by_token_with_target(connector, parameters, timeout, parameters.target).await
 }
 
 async fn extend_by_token_with_target<C: Connector>(
@@ -2789,6 +2860,8 @@ mod tests {
         config_after_edition: Option<Vec<u8>>,
         fail_on: Option<&'static str>,
         operations: Vec<&'static str>,
+        /// Operation that never answers (a silent device).
+        hang_on: Option<&'static str>,
     }
 
     impl SessionStub {
@@ -2843,6 +2916,9 @@ mod tests {
             _filter: Option<&nos_connect::netconf_client::Filter>,
         ) -> Result<Vec<u8>, ConnectionError> {
             self.record("lire_config")?;
+            if self.hang_on == Some("lire_config") {
+                std::future::pending::<()>().await;
+            }
             Ok(self.config.clone())
         }
 
@@ -2890,7 +2966,11 @@ mod tests {
         }
 
         async fn validate_candidate(&mut self) -> Result<(), ConnectionError> {
-            self.record("valider_candidat")
+            self.record("valider_candidat")?;
+            if self.hang_on == Some("valider_candidat") {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
         }
 
         async fn confirmed_commit(
@@ -3029,6 +3109,121 @@ mod tests {
             version: CommitNumber(1),
             fingerprint_schema: schema.fingerprint(),
         }
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-05
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn barrier_never_loses_a_wakeup() {
+        // `notify_waiters` only wakes futures that are already registered: the waiters must
+        // register before reading the flags or a wake-up can be lost between the two.
+        for _ in 0..300 {
+            let barrier = Arc::new(TransactionSyncControl::new_value(3));
+            let mut handles = Vec::new();
+            for _ in 0..3 {
+                let barrier = Arc::clone(&barrier);
+                handles.push(tokio::spawn(async move { barrier.wait().await }));
+            }
+            for handle in handles {
+                let released = tokio::time::timeout(Duration::from_secs(5), handle)
+                    .await
+                    .expect("no lost wake-up: the barrier opens")
+                    .unwrap();
+                assert!(released);
+            }
+        }
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-05
+    #[tokio::test]
+    async fn confirm_device_has_an_overall_timeout_and_the_effect_is_uncertain() {
+        use crate::transaction::{DeviceSequence, ModeProtection, TransactionStep as TS};
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let mut plan = plan_template(schema.clone());
+        plan.target = Candidate;
+        let device = device_template();
+        let copy = empty_copy(&schema);
+        let sequence = DeviceSequence {
+            device: plan.device.clone(),
+            mode: ModeProtection::CandidateSimple,
+            preparation: vec![],
+            decision: vec![TS::CommitSimple],
+            end: vec![],
+        };
+        let target = stub_target();
+        let settings = test_settings();
+        let mut params = parameters_device_test(
+            &device, &plan, &sequence, &copy, &schema, &settings, &target,
+        );
+        params.prepare_timeout = Duration::from_millis(50);
+        let mut ready = DeviceReady {
+            device: plan.device.clone(),
+            session: SessionStub {
+                hang_on: Some("valider_candidat"),
+                ..Default::default()
+            },
+            state: DeviceState::EditedCandidate,
+            reread_entry: None,
+            sent: Vec::new(),
+            chronology: Vec::new(),
+        };
+        let started = Instant::now();
+        let error = confirm_device(&mut ready, &params)
+            .await
+            .expect_err("a silent device must not hang the decision");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            matches!(
+                error,
+                TxnError::DeviceFailure {
+                    effect: EffectOnDevice::Uncertain,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    // exigence: NSO-TXN-ATOMIQUE-05
+    #[tokio::test]
+    async fn reread_timeout_after_the_edit_is_uncertain_not_unchanged() {
+        use crate::transaction::{DeviceSequence, ModeProtection, TransactionStep as TS};
+        let schema = Arc::new(ContextBuilder::new().compile().unwrap());
+        let plan = plan_template(schema.clone());
+        let device = device_template();
+        let copy = empty_copy(&schema);
+        let sequence = DeviceSequence {
+            device: plan.device.clone(),
+            mode: ModeProtection::RunningOnly,
+            preparation: vec![TS::Edit(Running), TS::Reread],
+            decision: vec![],
+            end: vec![],
+        };
+        let target = stub_target();
+        let mut settings = test_settings();
+        settings.read_filters = vec!["<conf xmlns=\"urn:test\"/>".into()];
+        let mut params = parameters_device_test(
+            &device, &plan, &sequence, &copy, &schema, &settings, &target,
+        );
+        params.prepare_timeout = Duration::from_millis(50);
+        let connector = StubConnector::with_session(SessionStub {
+            hang_on: Some("lire_config"),
+            ..Default::default()
+        });
+        let failure = match prepare_device(&connector, &params).await {
+            Err(failure) => failure,
+            Ok(_) => panic!("the re-read of a silent device must time out"),
+        };
+        assert!(
+            matches!(
+                failure.error,
+                TxnError::DeviceFailure {
+                    effect: EffectOnDevice::Uncertain,
+                    ..
+                }
+            ),
+            "{:?}",
+            failure.error
+        );
     }
 
     // exigence: NSO-TXN-CONFIRME-02, NSO-TXN-VERROU-05

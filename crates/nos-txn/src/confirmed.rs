@@ -504,8 +504,7 @@ pub async fn confirm<C: Connector>(
             .ok_or_else(|| TxnError::DeviceNotSynchronized {
                 device: id_device.clone(),
             })?;
-        let target = nos_devices::inventory::Inventory::ssh_target(&device)
-            .map_err(|e| TxnError::Device(Box::new(e)))?;
+        let target = ctx.ssh_target(&device)?;
         let h_target = hash_target_start(&log, waiting.brand.id, id_device);
         let params = crate::application::ResumptionParameters {
             device: &device,
@@ -691,7 +690,7 @@ async fn reread_after_confirmation<C: Connector>(
     device: &nos_devices::inventory::Device,
     schema: &std::sync::Arc<nos_yang::context::YangContext>,
 ) -> Option<nos_data::tree::DataTree> {
-    let target = nos_devices::inventory::Inventory::ssh_target(device).ok()?;
+    let target = ctx.ssh_target(device).ok()?;
     let mut session = ctx.connector.open(&target, None).await.ok()?;
     let bytes = session
         .read_config(nos_data::tree::IdDatastore::Running, None)
@@ -809,8 +808,7 @@ pub async fn cancel<C: Connector>(
                 .ok_or_else(|| TxnError::DeviceNotSynchronized {
                     device: id_device.clone(),
                 })?;
-            let target = nos_devices::inventory::Inventory::ssh_target(&device)
-                .map_err(|e| TxnError::Device(Box::new(e)))?;
+            let target = ctx.ssh_target(&device)?;
             let params = crate::application::ResumptionParameters {
                 device: &device,
                 target: &target,
@@ -951,8 +949,7 @@ pub async fn extend<C: Connector>(
             .ok_or_else(|| TxnError::UnknownDevice {
                 device: id_device.clone(),
             })?;
-        let target = nos_devices::inventory::Inventory::ssh_target(&device)
-            .map_err(|e| TxnError::Device(Box::new(e)))?;
+        let target = ctx.ssh_target(&device)?;
         let mut session =
             ctx.connector
                 .open(&target, None)
@@ -1082,7 +1079,7 @@ async fn rollback_confirmation<C: Connector>(
             failed_items.push(id_device.clone());
             continue;
         };
-        let Ok(target) = nos_devices::inventory::Inventory::ssh_target(&device) else {
+        let Ok(target) = ctx.ssh_target(&device) else {
             failed_items.push(id_device.clone());
             continue;
         };
@@ -1135,7 +1132,7 @@ pub(crate) async fn clear_candidate<C: Connector>(
     ctx: &TransactionContext<'_, C>,
     device: &nos_devices::inventory::Device,
 ) -> bool {
-    let Ok(target) = nos_devices::inventory::Inventory::ssh_target(device) else {
+    let Ok(target) = ctx.ssh_target(device) else {
         return false;
     };
     let Ok(mut session) = ctx.connector.open(&target, None).await else {

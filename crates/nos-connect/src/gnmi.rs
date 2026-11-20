@@ -35,7 +35,8 @@
 //!   right fingerprint is accepted; state this in the user documentation.
 //! - Client certificate (mutual TLS): **optional**, choice to be validated by the human.
 //! - **Limits before allocation**: `tonic` refuses any response larger
-//!   than the smaller of [`GnmiLimits::max_received_message`] and 4 MiB (`max_decoding_message_size`); the requested size is
+//!   than the smaller of [`GnmiLimits::max_received_message`] and [`GnmiLimits::max_transport_message`]
+//!   (`max_decoding_message_size`; 4 MiB by default, raise both to accept larger responses); the requested size is
 //!   passed to `max_encoding_message_size`; **gRPC compression is disabled** (no encoding
 //!   announced: no decompression bomb). After decoding: elements per
 //!   path, length of names and keys, number of paths, notifications and
@@ -575,7 +576,10 @@ impl GnmiPath {
                     break;
                 }
                 if let Ok(node) = context.node(&p.to_string())
-                    && matches!(node.kind(), nos_yang::schema::NodeKind::List)
+                    && matches!(
+                        node.kind(),
+                        nos_yang::schema::NodeKind::List | nos_yang::schema::NodeKind::LeavesList
+                    )
                 {
                     found = Some(p);
                     break;
@@ -596,9 +600,13 @@ impl GnmiPath {
                 if c.steps()
                     .last()
                     .is_some_and(|e| e.predicate == Predicate::NoneValue)
-                    && context
-                        .node(&c.to_string())
-                        .is_ok_and(|n| matches!(n.kind(), nos_yang::schema::NodeKind::List)) =>
+                    && context.node(&c.to_string()).is_ok_and(|n| {
+                        matches!(
+                            n.kind(),
+                            nos_yang::schema::NodeKind::List
+                                | nos_yang::schema::NodeKind::LeavesList
+                        )
+                    }) =>
             {
                 Ok(c)
             }
@@ -1630,7 +1638,11 @@ pub fn encode_gnmi_value(
         }
     }
     let encoded = value.to_vec();
-    let mut decimals = Vec::new();
+    // Decimal64 leaves below the node, keyed by their member-name path relative to the node
+    // (the JSON object nesting follows the data path names, the node itself excluded).
+    let mut decimals: Vec<(Vec<String>, String, String)> = Vec::new();
+    // The value cut out of the encoded JSON no longer carries the member of the node itself.
+    let prefix_len = path.steps().len();
     for (chemin_valeur, view) in tree.browse() {
         if !chemin_valeur.to_string().starts_with(&format!("{path}/")) {
             continue;
@@ -1647,7 +1659,13 @@ pub fn encode_gnmi_value(
                 width = usize::from(*digits)
             );
             if let Some(value) = view.value() {
-                decimals.push((value.canonical_form(), lexical));
+                let names = chemin_valeur
+                    .steps()
+                    .iter()
+                    .skip(prefix_len)
+                    .map(|step| step.name.clone())
+                    .collect();
+                decimals.push((names, value.canonical_form(), lexical));
             }
         }
     }
@@ -1655,13 +1673,114 @@ pub fn encode_gnmi_value(
         && let GnmiJsonValue::Text(decimal) =
             parse_json_complete(&encoded, GnmiLimits::by_default())?
     {
-        decimals.push((decimal.clone(), decimal_formatted(&decimal, digits)));
+        // The node itself is the decimal leaf: the whole value is the bare string.
+        let formatted = decimal_formatted(&decimal, digits);
+        return Ok(GnmiValue::JsonIetf(format!("\"{formatted}\"").into_bytes()));
     }
-    let mut text = String::from_utf8(encoded).map_err(|_| invalid("produced JSON is not UTF-8"))?;
-    for (source, target) in decimals {
-        text = text.replace(&format!("\"{source}\""), &format!("\"{target}\""));
+    let text = String::from_utf8(encoded).map_err(|_| invalid("produced JSON is not UTF-8"))?;
+    Ok(GnmiValue::JsonIetf(
+        rewrite_decimal_strings(&text, &decimals).into_bytes(),
+    ))
+}
+
+/// Rewrites, **structurally**, the JSON string values that are decimal64 leaves: a string is
+/// replaced only when it is the value (or an array element of the value) of a member whose
+/// name path matches a decimal64 node and its text equals that node's canonical form. A string
+/// leaf holding the same text elsewhere is never touched.
+fn rewrite_decimal_strings(json: &str, decimals: &[(Vec<String>, String, String)]) -> String {
+    if decimals.is_empty() {
+        return json.to_owned();
     }
-    Ok(GnmiValue::JsonIetf(text.into_bytes()))
+    enum Context {
+        Object {
+            key: Option<String>,
+            expect_key: bool,
+        },
+        Array,
+    }
+    let bytes = json.as_bytes();
+    let mut out = String::with_capacity(json.len());
+    let mut stack: Vec<Context> = Vec::new();
+    let mut index = 0usize;
+    let mut copied = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => {
+                stack.push(Context::Object {
+                    key: None,
+                    expect_key: true,
+                });
+                index += 1;
+            }
+            b'[' => {
+                stack.push(Context::Array);
+                index += 1;
+            }
+            b'}' | b']' => {
+                stack.pop();
+                index += 1;
+            }
+            b',' => {
+                if let Some(Context::Object { expect_key, .. }) = stack.last_mut() {
+                    *expect_key = true;
+                }
+                index += 1;
+            }
+            b'"' => {
+                let start = index;
+                index += 1;
+                let mut escaped = false;
+                while index < bytes.len() {
+                    let byte = bytes[index];
+                    index += 1;
+                    if escaped {
+                        escaped = false;
+                    } else if byte == b'\\' {
+                        escaped = true;
+                    } else if byte == b'"' {
+                        break;
+                    }
+                }
+                let content = &json[start + 1..index.saturating_sub(1).max(start + 1)];
+                let is_key = matches!(
+                    stack.last(),
+                    Some(Context::Object {
+                        expect_key: true,
+                        ..
+                    })
+                );
+                if is_key {
+                    let local = content.rsplit(':').next().unwrap_or(content).to_owned();
+                    if let Some(Context::Object { key, expect_key }) = stack.last_mut() {
+                        *key = Some(local);
+                        *expect_key = false;
+                    }
+                } else {
+                    let names: Vec<&str> = stack
+                        .iter()
+                        .filter_map(|context| match context {
+                            Context::Object { key: Some(key), .. } => Some(key.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some((_, _, lexical)) = decimals.iter().find(|(path, canonical, _)| {
+                        canonical == content
+                            && path.len() == names.len()
+                            && path.iter().zip(&names).all(|(a, b)| a == b)
+                    }) {
+                        out.push_str(&json[copied..start]);
+                        out.push('"');
+                        out.push_str(lexical);
+                        out.push('"');
+                        copied = index;
+                    }
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    out.push_str(&json[copied..]);
+    out
 }
 
 fn decimal_formatted(decimal: &str, digits: u8) -> String {
@@ -1932,26 +2051,47 @@ pub fn notifications_to_tree(
     if notifications.len() > GnmiLimits::by_default().notifications_max {
         return Err(invalid("too many notifications"));
     }
-    let mut values = BTreeMap::new();
+    // Arrival order is kept (it decides the order of `ordered-by user` entries); a path received
+    // twice keeps its first position and its last value.
+    let mut values: Vec<(DataPath, GnmiValue)> = Vec::new();
+    let mut positions: BTreeMap<DataPath, usize> = BTreeMap::new();
     for notification in notifications {
         for update in notification.absolute_paths()? {
             let path = update.path.to_data_path(context)?;
-            values.insert(path, update.value);
+            match positions.get(&path) {
+                Some(&position) => values[position].1 = update.value,
+                None => {
+                    positions.insert(path.clone(), values.len());
+                    values.push((path, update.value));
+                }
+            }
         }
     }
     let mut result = DataTree::new(context.clone());
     for (path, value) in values {
-        if let GnmiValue::JsonIetf(raw) = &value
-            && matches!(
+        let structured = match &value {
+            GnmiValue::JsonIetf(raw) => matches!(
                 parse_json_complete(raw, GnmiLimits::by_default())?,
                 GnmiJsonValue::Object | GnmiJsonValue::Array(_)
-            )
-        {
-            let subtree = decode_gnmi_value(context, &path, &GnmiValue::JsonIetf(raw.clone()))?;
+            ),
+            // A leaf-list received as an array of scalars.
+            GnmiValue::Array(_) => true,
+            _ => false,
+        };
+        if structured {
+            let subtree = decode_gnmi_value(context, &path, &value)?;
             for (subpath, view) in subtree.browse() {
                 if let Some(value) = view.value() {
                     result
                         .define_text(&subpath, &value.canonical_form())
+                        .map_err(|e| invalid(&e.to_string()))?;
+                } else if matches!(
+                    view.schema().kind(),
+                    nos_yang::schema::NodeKind::Container { presence: true }
+                ) {
+                    // An empty presence container is data: it must survive the merge.
+                    result
+                        .create(&subpath)
                         .map_err(|e| invalid(&e.to_string()))?;
                 }
             }
@@ -1966,9 +2106,7 @@ pub fn notifications_to_tree(
             GnmiValue::Scalar(GnmiScalar::Floating(_)) => {
                 return Err(invalid("non-finite floating value"));
             }
-            GnmiValue::Scalar(GnmiScalar::Bytes(_)) => {
-                return Err(invalid("binary value not supported in Get"));
-            }
+            GnmiValue::Scalar(GnmiScalar::Bytes(bytes)) => encode_base64(&bytes),
             GnmiValue::JsonIetf(raw) => {
                 match parse_json_complete(&raw, GnmiLimits::by_default())? {
                     GnmiJsonValue::Object | GnmiJsonValue::Array(_) => {
@@ -1982,7 +2120,7 @@ pub fn notifications_to_tree(
             }
             GnmiValue::Json(_) => return Err(invalid("plain JSON not supported")),
             GnmiValue::Array(_) => {
-                return Err(invalid("array of scalars not supported in Get"));
+                return Err(invalid("array of scalars handled above"));
             }
             GnmiValue::Unsupported(n) => {
                 return Err(invalid(&format!("value {n} not supported")));
@@ -2353,7 +2491,13 @@ fn check_json_limits(bytes: &[u8], limits: GnmiLimits) -> Result<(), ConnectionE
     let mut nodes = 0usize;
     while i < bytes.len() {
         match bytes[i] {
-            b' ' | b'\n' | b'\r' | b'\t' | b',' | b':' | b']' | b'}' => i += 1,
+            b' ' | b'\n' | b'\r' | b'\t' | b',' | b':' => i += 1,
+            // Closing a container leaves its nesting level (the depth is the nesting, not the
+            // number of containers opened so far).
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
             b'{' | b'[' => {
                 depth = depth.saturating_add(1);
                 nodes = nodes.saturating_add(1);
@@ -3269,10 +3413,14 @@ pub struct ClientTlsIdentity {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GnmiLimits {
-    /// Maximum size of a **received** message, in bytes (64 MiB by default), configurable downward.
-    /// The transport also imposes a hard cap of 4 MiB to limit memory amplification;
-    /// the effective size is `min(max_received_message, 4 MiB)`.
+    /// Maximum size of a **received** message, in bytes (64 MiB by default), configurable.
+    /// The transport applies `min(max_received_message, max_transport_message)` as its decoding
+    /// size (4 MiB by default, to limit memory amplification): a larger response needs both raised.
     pub max_received_message: usize,
+    /// Decoding size announced to the gRPC transport (`max_decoding_message_size`), in bytes
+    /// (4 MiB by default). The effective transport size is
+    /// `min(max_received_message, max_transport_message)` (see [`GnmiLimits::transport_size`]).
+    pub max_transport_message: usize,
     /// Maximum size of a **sent** message (16 MiB); beyond that: refused before any sending.
     pub max_sent_message: usize,
     /// Maximum number of paths in a request (1,024).
@@ -3293,6 +3441,19 @@ pub struct GnmiLimits {
 }
 
 impl GnmiLimits {
+    /// Decoding size of the gRPC transport: `min(max_received_message, max_transport_message)`.
+    ///
+    /// ```
+    /// use nos_connect::gnmi::GnmiLimits;
+    /// let mut l = GnmiLimits::by_default();
+    /// assert_eq!(l.transport_size(), 4 * 1024 * 1024);
+    /// l.max_transport_message = 16 * 1024 * 1024;
+    /// assert_eq!(l.transport_size(), 16 * 1024 * 1024);
+    /// ```
+    pub fn transport_size(&self) -> usize {
+        self.max_received_message.min(self.max_transport_message)
+    }
+
     /// Starting values.
     ///
     /// ```
@@ -3302,6 +3463,7 @@ impl GnmiLimits {
     pub fn by_default() -> GnmiLimits {
         GnmiLimits {
             max_received_message: 64 * 1024 * 1024,
+            max_transport_message: 4 * 1024 * 1024,
             max_sent_message: 16 * 1024 * 1024,
             max_paths: 1024,
             notifications_max: 100_000,
@@ -3478,6 +3640,7 @@ impl GnmiParameters {
         let l = self.limits;
         if [
             l.max_received_message,
+            l.max_transport_message,
             l.max_sent_message,
             l.max_paths,
             l.notifications_max,
@@ -3849,7 +4012,7 @@ impl ClientGnmi {
             extension: Vec::new(),
         };
         let mut grpc = tonic::client::Grpc::new(self.channel.clone())
-            .max_decoding_message_size(self.params.limits.max_received_message.min(4_194_304))
+            .max_decoding_message_size(self.params.limits.transport_size())
             .max_encoding_message_size(self.params.limits.max_sent_message);
         grpc.ready().await.map_err(|e| ConnectionError::Network {
             host: format!("{}:{}", self.params.host, self.params.port),
@@ -3887,7 +4050,7 @@ impl ClientGnmi {
         })?;
         Ok(GnmiFlow {
             stream: response.into_inner(),
-            limit_bytes: self.params.limits.max_received_message.min(4_194_304),
+            limit_bytes: self.params.limits.transport_size(),
         })
     }
 
@@ -3975,7 +4138,7 @@ impl ClientGnmi {
     /// ```
     pub async fn capabilities(&mut self) -> Result<GnmiCapabilities, ConnectionError> {
         let mut c = tonic::client::Grpc::new(self.channel.clone())
-            .max_decoding_message_size(self.params.limits.max_received_message.min(4 * 1024 * 1024))
+            .max_decoding_message_size(self.params.limits.transport_size())
             .max_encoding_message_size(self.params.limits.max_sent_message);
         let mut req = tonic::Request::new(protocol::CapabilityRequest { extension: vec![] });
         self.add_auth(req.metadata_mut());
@@ -4099,7 +4262,7 @@ impl ClientGnmi {
         let bytes = encoder_message_gnmi(&MessageGnmi::ReadRequest(req))
             .map_err(|e| wrap(&self.name, "get", e))?;
         let mut c = tonic::client::Grpc::new(self.channel.clone())
-            .max_decoding_message_size(self.params.limits.max_received_message.min(4 * 1024 * 1024))
+            .max_decoding_message_size(self.params.limits.transport_size())
             .max_encoding_message_size(self.params.limits.max_sent_message);
         use prost::Message;
         let request_message = protocol::GetRequest::decode(bytes.as_slice())
@@ -4236,7 +4399,7 @@ impl ClientGnmi {
             }
         };
         let mut c = tonic::client::Grpc::new(self.channel.clone())
-            .max_decoding_message_size(self.params.limits.max_received_message.min(4 * 1024 * 1024))
+            .max_decoding_message_size(self.params.limits.transport_size())
             .max_encoding_message_size(self.params.limits.max_sent_message);
         let req = to_set_request(&m)?;
         let mut request = tonic::Request::new(req);

@@ -98,6 +98,11 @@ mod rx {
     }
 
     impl Regex {
+        /// Source text of the expression.
+        pub fn as_str(&self) -> &str {
+            self.inner.as_str()
+        }
+
         /// Compiles an expression, or explains why it is refused.
         pub fn new(pattern: &str) -> Result<Regex, String> {
             let length = pattern.chars().count();
@@ -1842,6 +1847,12 @@ impl CliDeclaration {
     pub fn session_rules(&self) -> CliSessionRules {
         let mut rules = CliSessionRules::by_default(&self.prompt);
         rules.pagination = self.pagination_prompt.clone();
+        rules.error_patterns = self
+            .inner
+            .errors
+            .iter()
+            .map(|pattern| pattern.as_str().to_owned())
+            .collect();
         if let Some(ref response) = self.pagination_response {
             rules.pagination_response = response.clone();
         }
