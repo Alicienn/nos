@@ -602,13 +602,8 @@ async fn j7cfg_rules_exemption_right_comes_from_the_nacm_groups_of_the_committin
     let exempt = bench("rules-exempt-yes", &active).await;
     exempt.server.set_rule_permissions(Arc::new(policy("ops")));
     let reply = exempt.write_vlan().await;
-    // The standard rules (no exemption right) still block any creation in this bench, see the
-    // report; what matters here is that the exemptable rule no longer takes part in the refusal.
-    assert!(
-        !reply.contains("no-vlan-creation"),
-        "the exempted user is not stopped by the rule: {reply}"
-    );
-    assert!(!exempt.running().contains("v100"), "{}", exempt.running());
+    assert!(reply.contains("<ok/>"), "exempted user: {reply}");
+    assert!(exempt.running().contains("v100"), "{}", exempt.running());
     let _ = std::fs::remove_dir_all(&folder);
 }
 

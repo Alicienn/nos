@@ -449,13 +449,18 @@ impl PathPattern {
             v: &BTreeMap<String, Vec<String>>,
         ) -> bool {
             if j == n {
-                return true;
+                // The path is used up. Either the rest of the pattern matches nothing more
+                // (`**` only), or the pattern still requires literal steps below the path: the
+                // path is then an ancestor and a creation or deletion there covers the protected
+                // subtree. A `**` is never allowed to swallow the whole path on its own: that
+                // would make a pattern starting with `**` cover every path.
+                return m[i..].iter().all(|step| step == "**") || (i < m.len() && m[i] != "**");
             }
             if i == m.len() {
                 return false;
             }
             if m[i] == "**" {
-                return rec(m, c, n, i + 1, j, v) || (j < n && rec(m, c, n, i, j + 1, v));
+                return rec(m, c, n, i + 1, j, v) || rec(m, c, n, i, j + 1, v);
             }
             c[j].is_some_and(|s| segment_matches(&m[i], s, v)) && rec(m, c, n, i + 1, j + 1, v)
         }
@@ -1389,6 +1394,41 @@ mod tests {
             assert!(wildcard.matches_sub_tree("/m:system/aaa/password", &BTreeMap::new()));
             assert!(!wildcard.matches_sub_tree("/m:system]", &BTreeMap::new()));
         }
+    }
+
+    #[test]
+    fn subtree_match_does_not_let_a_leading_double_star_cover_every_path() {
+        let vars = BTreeMap::new();
+        let aaa = PathPattern::parse("/**/aaa/**").expect("valid pattern");
+        assert!(!aaa.matches_sub_tree("/vlans", &vars));
+        assert!(!aaa.matches_sub_tree("/vlans/vlan[vlan-id='100']", &vars));
+        assert!(aaa.matches_sub_tree("/system/aaa", &vars));
+        assert!(aaa.matches_sub_tree("/system/aaa/password", &vars));
+        let mgmt = PathPattern::parse("/system/interface[name='mgmt']/**").expect("valid pattern");
+        // Creating or deleting an ancestor covers the protected subtree.
+        assert!(mgmt.matches_sub_tree("/system", &vars));
+        assert!(mgmt.matches_sub_tree("/system/interface[name='mgmt']/ip", &vars));
+        assert!(!mgmt.matches_sub_tree("/vlans", &vars));
+        assert!(!mgmt.matches_sub_tree("/system/interface[name='eth0']", &vars));
+    }
+
+    #[test]
+    fn standard_rules_block_changes_inside_the_protected_subtree_only() {
+        let set = RuleSet::standard();
+        let pattern_hits = |text: &str| {
+            set.rules.iter().any(|rule| match &rule.condition {
+                ConditionRule::Touch { pattern, .. } => {
+                    pattern.corresponds(text, &BTreeMap::new())
+                        || pattern.matches_sub_tree(text, &BTreeMap::new())
+                }
+                _ => false,
+            })
+        };
+        assert!(!pattern_hits("/vlans/vlan[vlan-id='100']"));
+        assert!(!pattern_hits("/vlans"));
+        assert!(pattern_hits("/system/aaa/password"));
+        assert!(pattern_hits("/system/interface[name='mgmt']/ip"));
+        assert!(pattern_hits("/router/route[prefix='0.0.0.0/0']/next-hop"));
     }
 
     #[test]
