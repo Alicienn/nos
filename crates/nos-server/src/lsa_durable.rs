@@ -511,9 +511,220 @@ impl DurableLabels {
     }
 }
 
+/// Auxiliary space of the confirmed commits of service data that wait for their confirmation.
+pub(crate) const CONFIRM_SPACE: &str = "svc-confirm";
+
+const CONFIRM_TAG: &[u8; 4] = b"SC01";
+
+/// A confirmed commit of service data that waits: what it takes to bring the instances back if the
+/// commit is not confirmed. It is kept in the store so that a restart of the node does not turn the
+/// commit into a confirmed one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConfirmationRecord {
+    pub(crate) token: String,
+    pub(crate) user: String,
+    /// The commit was made without a `persist` token: it dies with its session, so a restart (which
+    /// ends every session) undoes it at once.
+    pub(crate) session_bound: bool,
+    /// End of the delay, milliseconds since the Unix epoch.
+    pub(crate) deadline_ms: u64,
+    pub(crate) message: String,
+    /// The requests that undo the commit, one batch per applied group, latest group first.
+    pub(crate) undo: Vec<Vec<nos_north::commands::ServiceRequest>>,
+}
+
+fn put_request(
+    out: &mut Vec<u8>,
+    request: &nos_north::commands::ServiceRequest,
+) -> Result<(), String> {
+    use nos_north::commands::ServiceRequest as R;
+    let (kind, point, key, data) = match request {
+        R::Create { point, data_xml } => (0u8, point, "", data_xml.as_str()),
+        R::Modify {
+            point,
+            key,
+            data_xml,
+        } => (1, point, key.as_str(), data_xml.as_str()),
+        R::Delete { point, key } => (2, point, key.as_str(), ""),
+        R::Redeploy { point, key } => (3, point, key.as_str(), ""),
+    };
+    out.push(kind);
+    put_bytes(out, point.as_bytes())?;
+    put_bytes(out, key.as_bytes())?;
+    put_bytes(out, data.as_bytes())
+}
+
+impl Reader<'_> {
+    fn request(&mut self) -> Result<nos_north::commands::ServiceRequest, String> {
+        use nos_north::commands::ServiceRequest as R;
+        let kind = self
+            .take(1)?
+            .first()
+            .copied()
+            .ok_or_else(|| "truncated record".to_owned())?;
+        let point = self.text()?;
+        let key = self.text()?;
+        let data_xml = self.text()?;
+        Ok(match kind {
+            0 => R::Create { point, data_xml },
+            1 => R::Modify {
+                point,
+                key,
+                data_xml,
+            },
+            2 => R::Delete { point, key },
+            3 => R::Redeploy { point, key },
+            _ => return Err("invalid request kind".to_owned()),
+        })
+    }
+}
+
+impl ConfirmationRecord {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
+        let mut out = CONFIRM_TAG.to_vec();
+        put_bytes(&mut out, self.token.as_bytes())?;
+        put_bytes(&mut out, self.user.as_bytes())?;
+        out.push(u8::from(self.session_bound));
+        out.extend_from_slice(&self.deadline_ms.to_le_bytes());
+        put_bytes(&mut out, self.message.as_bytes())?;
+        put_count(&mut out, self.undo.len())?;
+        for batch in &self.undo {
+            put_count(&mut out, batch.len())?;
+            for request in batch {
+                put_request(&mut out, request)?;
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let mut reader = Reader::new(bytes, CONFIRM_TAG)?;
+        let token = reader.text()?;
+        let user = reader.text()?;
+        let session_bound = match reader.take(1)?.first().copied() {
+            Some(0) => false,
+            Some(1) => true,
+            _ => return Err("invalid session flag".to_owned()),
+        };
+        let deadline: [u8; 8] = reader
+            .take(8)?
+            .try_into()
+            .map_err(|_| "truncated record".to_owned())?;
+        let message = reader.text()?;
+        let batches = reader.count()?;
+        let mut undo = Vec::with_capacity(batches);
+        for _ in 0..batches {
+            let requests = reader.count()?;
+            let mut batch = Vec::with_capacity(requests);
+            for _ in 0..requests {
+                batch.push(reader.request()?);
+            }
+            undo.push(batch);
+        }
+        reader.finish()?;
+        Ok(Self {
+            token,
+            user,
+            session_bound,
+            deadline_ms: u64::from_le_bytes(deadline),
+            message,
+            undo,
+        })
+    }
+}
+
+/// The waiting confirmed commits of service data, in the store of the node.
+pub(crate) struct ConfirmationStore {
+    store: Arc<Store>,
+}
+
+impl ConfirmationStore {
+    pub(crate) fn new(store: Arc<Store>) -> Self {
+        Self { store }
+    }
+
+    /// The key of a token: hex, because a `persist` token is free text chosen by the client.
+    fn key(token: &str) -> String {
+        let hex: String = token.bytes().map(|byte| format!("{byte:02x}")).collect();
+        format!("pending/{hex}")
+    }
+
+    pub(crate) fn save(&self, record: &ConfirmationRecord) -> Result<(), String> {
+        write(
+            &self.store,
+            CONFIRM_SPACE,
+            "service confirmed commit: waiting",
+            vec![(Self::key(&record.token), Some(record.encode()?))],
+        )
+    }
+
+    pub(crate) fn remove(&self, token: &str) -> Result<(), String> {
+        write(
+            &self.store,
+            CONFIRM_SPACE,
+            "service confirmed commit: settled",
+            vec![(Self::key(token), None)],
+        )
+    }
+
+    /// Every waiting commit, oldest key first. A record that cannot be read is reported with its
+    /// key and left in place.
+    pub(crate) fn load_all(&self) -> Result<Vec<Result<ConfirmationRecord, String>>, String> {
+        let mut records = Vec::new();
+        for key in keys_of(&self.store, CONFIRM_SPACE, "pending/")? {
+            let Some(bytes) = read(&self.store, CONFIRM_SPACE, &key)? else {
+                continue;
+            };
+            records.push(
+                ConfirmationRecord::decode(&bytes).map_err(|reason| format!("{key}: {reason}")),
+            );
+        }
+        Ok(records)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lsa_durable_confirmation_record_round_trips_and_is_listed() {
+        use nos_north::commands::ServiceRequest as R;
+        let record = ConfirmationRecord {
+            token: "tok/é 1".to_owned(),
+            user: "alice".to_owned(),
+            session_bound: false,
+            deadline_ms: 1_700_000_000_123,
+            message: "commit".to_owned(),
+            undo: vec![
+                vec![
+                    R::Delete {
+                        point: "p".to_owned(),
+                        key: "k".to_owned(),
+                    },
+                    R::Create {
+                        point: "p".to_owned(),
+                        data_xml: "<a/>".to_owned(),
+                    },
+                ],
+                vec![R::Modify {
+                    point: "q".to_owned(),
+                    key: "k2".to_owned(),
+                    data_xml: "<b/>".to_owned(),
+                }],
+            ],
+        };
+        let bytes = record.encode().expect("encode");
+        assert_eq!(ConfirmationRecord::decode(&bytes).expect("decode"), record);
+        assert!(ConfirmationRecord::decode(&bytes[..bytes.len() - 1]).is_err());
+        let store = ConfirmationStore::new(store());
+        store.save(&record).expect("save");
+        let all = store.load_all().expect("list");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].as_ref().expect("record"), &record);
+        store.remove(&record.token).expect("remove");
+        assert!(store.load_all().expect("list").is_empty());
+    }
 
     fn store() -> Arc<Store> {
         Arc::new(Store::in_memory().expect("in-memory store"))

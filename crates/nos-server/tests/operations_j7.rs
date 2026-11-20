@@ -623,6 +623,60 @@ async fn j7cfg_rules_section_blocks_a_plan_before_any_message() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+const EXEMPTABLE_RULES: &str = "version: 1
+rules:
+  - name: no-vlan-creation
+    description: no VLAN may be created
+    severity: block
+    exemption_right: nos:exempt-vlan
+    condition:
+      type: touch
+      pattern: \"/*:vlans/**\"
+      operations: [create]
+";
+
+// exigence: NSO-SEC-RULES-03
+#[tokio::test]
+async fn j7cfg_rules_exemption_right_comes_from_the_nacm_groups_of_the_committing_user() {
+    let folder = temp_folder("rules-exempt");
+    let file = folder.join("rules.yaml");
+    std::fs::write(&file, EXEMPTABLE_RULES).unwrap_or_else(|e| panic!("rule file: {e}"));
+    let active = ConfigurationJ7 {
+        rules: Some(yaml(&format!(
+            "{{file: \"{}\", active: true}}",
+            file.display()
+        ))),
+        ..ConfigurationJ7::default()
+    };
+    let policy = |group: &str| {
+        let text = format!(
+            "groups: {{{group}: [alice]}}\nrules: [{{name: exempt, groups: [ops], command: [rules, right, 'nos:exempt-vlan'], access: exec, action: permit}}]\n"
+        );
+        nos_server::nacm_equipements::NacmEquipements::from_yaml(&yaml(&text))
+            .unwrap_or_else(|e| panic!("NACM policy: {e}"))
+    };
+
+    // The user belongs to a group that holds no right: the plan is still blocked.
+    let refused = bench("rules-exempt-no", &active).await;
+    refused
+        .server
+        .set_rule_permissions(Arc::new(policy("others")));
+    let reply = refused.write_vlan().await;
+    assert!(
+        reply.contains("no-vlan-creation"),
+        "the rule blocks a user without the right: {reply}"
+    );
+    assert!(!refused.running().contains("v100"), "{}", refused.running());
+
+    // The user belongs to the group that holds the exemption right: the plan goes through.
+    let exempt = bench("rules-exempt-yes", &active).await;
+    exempt.server.set_rule_permissions(Arc::new(policy("ops")));
+    let reply = exempt.write_vlan().await;
+    assert!(reply.contains("<ok/>"), "exempted user: {reply}");
+    assert!(exempt.running().contains("v100"), "{}", exempt.running());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 // exigence: NSO-SEC-RULES-02
 #[test]
 fn j7cfg_rules_section_refuses_a_bad_rule_file_without_echoing_values() {

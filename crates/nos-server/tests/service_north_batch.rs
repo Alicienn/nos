@@ -541,3 +541,36 @@ async fn snb_two_instances_on_the_same_device_are_one_edit_of_that_device() {
         "both instances travel together: {edits:?}"
     );
 }
+
+// exigence: NSO-HA-LSA-03
+#[tokio::test]
+async fn snb_a_queued_commit_of_two_packages_is_refused_with_the_service_points_named() {
+    let bench = bench().await;
+    // One instance of each package of the lower node (VLAN and SR OS location) in one candidate.
+    assert_ok(&bench.edit(&vlan_rfs_on("v100", 100, "r1", "1/1/1")).await);
+    assert_ok(
+        &bench
+            .edit(
+                "<sros-location-rfs xmlns=\"urn:example:rfs-sros\"><name>s1</name><device>r1</device><location>lab</location></sros-location-rfs>",
+            )
+            .await,
+    );
+    let reply = bench
+        .rpc("<commit-queued xmlns=\"urn:nos:params:xml:ns:yang:nos-lsa\"/>")
+        .await;
+    assert!(reply.contains("rpc-error"), "{reply}");
+    for expected in [
+        "one service package",
+        "2 packages",
+        "vlan-rfs-p1",
+        "sros-location-rfs-p1",
+    ] {
+        assert!(reply.contains(expected), "{expected} in {reply}");
+    }
+    // Nothing was written: the ordinary commit of the same candidate is still possible.
+    assert!(
+        !bench.running().contains("v100"),
+        "a refused queued commit writes nothing: {}",
+        bench.running()
+    );
+}

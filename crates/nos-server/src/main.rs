@@ -510,6 +510,10 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         let nacm = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)
             .map_err(|error| anyhow::anyhow!("invalid NACM configuration : {error}"))?;
         core = core.avec_nacm_equipements(nacm);
+        // The rights of the security rules (exemption) come from the same NACM section.
+        let rights = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)
+            .map_err(|error| anyhow::anyhow!("invalid NACM configuration : {error}"))?;
+        base.set_rule_permissions(Arc::new(rights));
     }
     let core = Arc::new(core);
     if let Some(node) = &cluster_node {
@@ -523,6 +527,15 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         // starts on the first call, as before: only the leader may run it.
         if let Err(error) = core.start_lower_queue().await {
             tracing::warn!(%error, "the commit queue of the lower node could not be started");
+        }
+    }
+    // A confirmed commit of service data that was waiting when the node went away is not confirmed:
+    // it is undone (or waits again for the rest of its delay when it has a `persist` token).
+    match core.recover_service_confirmations().await {
+        Ok(0) => {}
+        Ok(found) => tracing::info!(found, "waiting confirmed service commits settled at start"),
+        Err(error) => {
+            tracing::warn!(%error, "waiting confirmed service commits could not be settled")
         }
     }
     let mut limits = ListenerLimits::default();
