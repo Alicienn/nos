@@ -216,6 +216,7 @@ impl NacmEquipements {
             DeviceRequest::Remove(_) => "remove",
             DeviceRequest::RecoverHostKeys(_) => "fetch-host-keys",
             DeviceRequest::SyncFrom(_) => "sync-from",
+            DeviceRequest::LoadModels(_) => "load-models",
             DeviceRequest::CheckSync(_) => "check-sync",
             DeviceRequest::CompareConfig(_) => "compare-config",
         };

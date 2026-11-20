@@ -421,7 +421,7 @@ impl Plan {
     ///   `after <entry>`).
     ///
     /// The changes are sorted by `DataPath::cmp` (stable order). Each line ends with
-    /// `\n`. Empty plan: `none change\n`. No colour, no header. Deterministic.
+    /// `\n`. Empty plan: `no change\n`. No colour, no header. Deterministic.
     ///
     /// ```no_run
     /// # fn example(plan: &nos_txn::plan::Plan) {
@@ -432,7 +432,7 @@ impl Plan {
     /// ```
     pub fn summary(&self) -> String {
         if self.difference.is_empty() {
-            return "aucun changement\n".to_owned();
+            return "no change\n".to_owned();
         }
         let mut changes: Vec<_> = self.difference.changes().iter().collect();
         changes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -471,32 +471,32 @@ impl Plan {
     /// `NSO-TXN-DRYRUN-04`), deterministic (neither transaction identifier nor date):
     ///
     /// ```text
-    /// équipement : r1
-    /// version de base : 12
-    /// empreinte : <64 hexadecimal digits>
-    /// étapes : lock candidate, edit-config candidate, validate candidate, commit, unlock candidate
+    /// device: r1
+    /// base version: 12
+    /// fingerprint: <64 hexadecimal digits>
+    /// steps: lock candidate, edit-config candidate, validate candidate, commit, unlock candidate
     ///
-    /// changements :
+    /// changes:
     /// <summary, see resume()>
     ///
-    /// natif :
+    /// native:
     /// <charge>
     /// ```
     ///
-    /// Details: a blank line separates the header, `changes :` and `native :`; the steps are
-    /// separated by `, ` (`étapes : none_one` for an empty plan); the native is the payload decoded in
+    /// Details: a blank line separates the header, `changes:` and `native:`; the steps are
+    /// separated by `, ` (`steps: none` for an empty plan); the native is the payload decoded in
     /// UTF-8 (it is valid by construction) followed by **one** `\n`; for an empty plan the section
-    /// `native :` is omitted. The native text is therefore equal, byte for byte, to [`Plan::load`].
+    /// `native:` is omitted. The native text is therefore equal, byte for byte, to [`Plan::load`].
     ///
     /// ```no_run
     /// # fn example(plan: &nos_txn::plan::Plan) {
     /// let texte = plan.display();
-    /// assert!(texte.starts_with("équipement : "));
+    /// assert!(texte.starts_with("device: "));
     /// # }
     /// ```
     pub fn display(&self) -> String {
         let steps = if self.steps.is_empty() {
-            "aucune".to_owned()
+            "none".to_owned()
         } else {
             self.steps
                 .iter()
@@ -505,7 +505,7 @@ impl Plan {
                 .join(", ")
         };
         let mut text = format!(
-            "équipement : {}\nversion de base : {}\nempreinte : {}\nétapes : {}\n\nchangements :\n{}",
+            "device: {}\nbase version: {}\nfingerprint: {}\nsteps: {}\n\nchanges:\n{}",
             self.device,
             self.version_base,
             self.fingerprint,
@@ -514,7 +514,7 @@ impl Plan {
         );
         if !self.load.is_empty() {
             text.push('\n');
-            text.push_str("natif :\n");
+            text.push_str("native:\n");
             // The codec always produces valid UTF-8.
             text.push_str(&String::from_utf8_lossy(&self.load));
             text.push('\n');

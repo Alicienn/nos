@@ -1371,7 +1371,7 @@ defaults_mode: explicit
         match mode {
             "ok" => {
                 assert_eq!(s.code, ExitCode::Success, "credentials : {}", s.err);
-                assert_eq!(s.out, "r1 : identifiants enregistrés (chiffrés)\n");
+                assert_eq!(s.out, "r1: credentials stored (encrypted)\n");
                 assert!(s.err.is_empty(), "error: {}", s.err);
                 assert!(
                     matches!(record.identifiers, CredentialsSource::Digits(_)),
@@ -2148,9 +2148,9 @@ defaults_mode: explicit
             .launch_v(cmd(&["transaction", "plan"], blocks(&modifications), &[]))
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert_eq!(s.out.lines().next(), Some("transaction : 2 équipement(s)"));
-        let fingerprint = field(&s.out, "empreinte : ").unwrap_or_default();
-        assert!(is_hex64(&fingerprint), "empreinte : {fingerprint}");
+        assert_eq!(s.out.lines().next(), Some("transaction: 2 device(s)"));
+        let fingerprint = field(&s.out, "fingerprint: ").unwrap_or_default();
+        assert!(is_hex64(&fingerprint), "fingerprint: {fingerprint}");
         assert_eq!(fingerprint, reference.fingerprint.to_string());
         assert_eq!(
             s.out.lines().nth(2),
@@ -2247,7 +2247,7 @@ defaults_mode: explicit
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
         assert!(
-            s.out.contains("aucun changement : rien n'a été envoyé"),
+            s.out.contains("no change: nothing was sent"),
             "output: {}",
             s.out
         );
@@ -2348,12 +2348,12 @@ defaults_mode: explicit
         assert!(
             s.err
                 .lines()
-                .any(|l| l == "r2 : à résoudre (lancer device r2 sync-from ou transaction resume)"),
+                .any(|l| l == "r2: to resolve (run device r2 sync-from or transaction resume)"),
             "device to resolve not listed : {}",
             s.err
         );
         assert!(
-            !s.err.contains("r1 : à résoudre"),
+            !s.err.contains("r1: to resolve"),
             "r1 went back to the copy : {}",
             s.err
         );
@@ -2380,11 +2380,11 @@ defaults_mode: explicit
                 &[],
             ))
             .await;
-        let fingerprint_other = field(&other_plan.out, "empreinte : ").unwrap_or_default();
+        let fingerprint_other = field(&other_plan.out, "fingerprint: ").unwrap_or_default();
         let plan = bench
             .launch_v(cmd(&["transaction", "plan"], blocks(&to_apply), &[]))
             .await;
-        let fingerprint_plan = field(&plan.out, "empreinte : ").unwrap_or_default();
+        let fingerprint_plan = field(&plan.out, "fingerprint: ").unwrap_or_default();
         assert!(is_hex64(&fingerprint_other) && is_hex64(&fingerprint_plan));
         assert_ne!(fingerprint_other, fingerprint_plan);
         let s = bench
@@ -2777,12 +2777,12 @@ defaults_mode: explicit
             "devices : {}",
             list.out
         );
-        // No change: `inchangé`, no commit.
+        // No change: `unchanged`, no commit.
         let two = bench
             .launch(&["device", "r1", "modify", "--port", "2022"])
             .await;
         assert_eq!(two.code, ExitCode::Success, "{}", two.err);
-        assert_eq!(two.out, "r1 : inchangé\n");
+        assert_eq!(two.out, "r1: unchanged\n");
         assert_eq!(bench.last(), number_value, "no commit");
         // Unknown device: 9; port out of bounds: 2.
         let unknown = bench
@@ -3186,7 +3186,7 @@ defaults_mode: explicit
             .await;
         assert_eq!(s.code, ExitCode::Success, "output: {} {}", s.out, s.err);
         // The transaction plan, like `transaction plan`, then the ignored devices.
-        assert_eq!(s.out.lines().next(), Some("transaction : 2 équipement(s)"));
+        assert_eq!(s.out.lines().next(), Some("transaction: 2 device(s)"));
         assert!(
             s.out.contains("--- r1\n") && s.out.contains("--- r2\n"),
             "output: {}",

@@ -438,7 +438,7 @@ fn plan_empty_if_no_change() {
     assert!(empty.load.is_empty());
     assert!(empty.native().is_empty());
     assert!(empty.is_empty());
-    assert_eq!(empty.summary(), "aucun changement\n");
+    assert_eq!(empty.summary(), "no change\n");
 
     // B differs from A only by a default value set explicitly (mtu = 1500).
     let b = base_a(&c).f(&l("eth1", "mtu"), "1500").end();
@@ -1240,7 +1240,7 @@ fn plan_display_text() {
     assert!(lines.contains(&format!("+ {}/mtu = 1400", cur_path("lo1")).as_str()));
 
     let expected = format!(
-        "équipement : r1\nversion de base : 12\nempreinte : {}\nétapes : lock candidate, get-config running, edit-config candidate, validate candidate, commit, unlock candidate\n\nchangements :\n{}\nnatif :\n{}\n",
+        "device: r1\nbase version: 12\nfingerprint: {}\nsteps: lock candidate, get-config running, edit-config candidate, validate candidate, commit, unlock candidate\n\nchanges:\n{}\nnative:\n{}\n",
         p.fingerprint, summary, native
     );
     assert_eq!(p.display(), expected);
@@ -1249,7 +1249,7 @@ fn plan_display_text() {
     let empty = plan(&a, &a.clone(), &r);
     let text = empty.display();
     let expected_empty = format!(
-        "équipement : r1\nversion de base : 12\nempreinte : {}\nétapes : aucune\n\nchangements :\naucun changement\n",
+        "device: r1\nbase version: 12\nfingerprint: {}\nsteps: none\n\nchanges:\nno change\n",
         empty.fingerprint
     );
     assert_eq!(text.trim_end(), expected_empty.trim_end());
@@ -1299,7 +1299,7 @@ fn plan_native_identical_to_bytes() {
 
     // The "native" text of the display is the payload, byte for byte, plus a `\n`.
     let text = p.display();
-    let (_, native) = match text.split_once("\nnatif :\n") {
+    let (_, native) = match text.split_once("\nnative:\n") {
         Some(x) => x,
         None => panic!("native section missing from {text}"),
     };

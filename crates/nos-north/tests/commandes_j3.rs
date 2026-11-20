@@ -1304,34 +1304,28 @@ mod tests {
         ] {
             let mut engine = TestEngine::new();
             engine.project = ServiceProject {
-                text: "aucun changement\n".to_owned(),
+                text: "no change\n".to_owned(),
                 fingerprint: None,
                 empty: true,
                 memory_modified: false,
             };
             let (code, output, errors) = launch(&args, &engine).await;
             assert_eq!(code, ExitCode::Success, "{args:?}");
-            assert_eq!(
-                output, "aucun changement : rien n'a été envoyé\n",
-                "{args:?}"
-            );
+            assert_eq!(output, "no change: nothing was sent\n", "{args:?}");
             assert_eq!(errors, "");
             assert_eq!(engine.applications_count(), 0, "{args:?}");
         }
         // Empty plan but service memory changed: the plan is displayed and the apply takes place.
         let mut engine = TestEngine::new();
         engine.project = ServiceProject {
-            text: "aucun changement\n".to_owned(),
+            text: "no change\n".to_owned(),
             fingerprint: None,
             empty: true,
             memory_modified: true,
         };
         let (code, output, _) = launch(&["service", "re-deploy", "vpn-p1", "v1"], &engine).await;
         assert_eq!(code, ExitCode::Success);
-        assert!(
-            output.starts_with("aucun changement\n"),
-            "output : {output}"
-        );
+        assert!(output.starts_with("no change\n"), "output : {output}");
         assert_eq!(engine.applications_count(), 1);
     }
 
@@ -1962,7 +1956,7 @@ mod tests {
         // `remove`: one line, the engine's commit number.
         let (code, output, _) = launch(&["device", "r1", "remove"], &engine).await;
         assert_eq!(code, ExitCode::Success);
-        assert_eq!(output, "r1 : retiré (commit 7)\n");
+        assert_eq!(output, "r1: removed (commit 7)\n");
         // `history_log --device r1` shows only the commits that touch r1.
         let (code, output, _) = launch(&["history", "--device", "r1"], &engine).await;
         assert_eq!(code, ExitCode::Success);

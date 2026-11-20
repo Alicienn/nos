@@ -653,11 +653,11 @@ impl nos_north::tls::Core for ServerCore {
                 .await?
                 .into_iter()
                 .map(|device| nos_north::tls::DeviceSummary {
+                    sync: Some(self.server.sync_status_text(&device.id)),
                     id: device.id,
                     address: Some(device.host),
                     port: Some(device.port),
                     profile: Some(device.profile),
-                    sync: None,
                 })
                 .collect();
             rows.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
@@ -3469,6 +3469,7 @@ impl ServerCore {
                 .await
                 .map(simple),
             DeviceRequest::SyncFrom(id) => execute_text(&engine, &id, "sync-from").await,
+            DeviceRequest::LoadModels(id) => execute_text(&engine, &id, "load-models").await,
             DeviceRequest::CheckSync(id) => execute_text(&engine, &id, "check-sync").await,
             DeviceRequest::CompareConfig(id) => execute_text(&engine, &id, "compare-config").await,
         }
@@ -3509,6 +3510,7 @@ fn lower_action_of(
         DeviceRequest::CompareConfig(_) => Some(LowerAction::CompareConfig),
         DeviceRequest::Declare(_)
         | DeviceRequest::Remove(_)
+        | DeviceRequest::LoadModels(_)
         | DeviceRequest::RecoverHostKeys(_) => None,
     }
 }
@@ -3815,6 +3817,10 @@ struct SchemasState {
     by_fingerprint: HashMap<SchemaFingerprint, Arc<YangContext>>,
     by_device: HashMap<DeviceId, (Vec<String>, Arc<YangContext>)>,
     recent_closures: HashMap<DeviceId, Vec<CommitNumber>>,
+    /// Last known synchronization state per device (`in-sync`, `out-of-sync`, `unknown`) and the
+    /// time (milliseconds since the epoch) of the `sync-from` or `check-sync` that set it. Kept in
+    /// memory only: it is shown by `show devices list` and starts empty after a restart.
+    sync_status: HashMap<DeviceId, (&'static str, u64)>,
 }
 
 /// J1 engine opening the store and the configured paths.
@@ -4639,6 +4645,36 @@ impl Server {
         id: &DeviceId,
         author: &str,
     ) -> Result<SyncReport, NorthError> {
+        let outcome = self.sync_from_unrecorded(id, author).await;
+        if outcome.is_ok() {
+            self.record_sync_status(id, "in-sync");
+        }
+        outcome
+    }
+
+    /// Remembers the synchronization state of a device for `show devices list`.
+    fn record_sync_status(&self, id: &DeviceId, state: &'static str) {
+        self.lock_schemas()
+            .sync_status
+            .insert(id.clone(), (state, now().0));
+    }
+
+    /// Text of the SYNC column of `show devices list`: the last known state and its time.
+    fn sync_status_text(&self, id: &DeviceId) -> String {
+        match self.lock_schemas().sync_status.get(id) {
+            Some((state, millis)) => format!(
+                "{state} ({})",
+                nos_north::commands::format_timestamp(Timestamp(*millis))
+            ),
+            None => "unknown".to_owned(),
+        }
+    }
+
+    async fn sync_from_unrecorded(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> Result<SyncReport, NorthError> {
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
             return self.sync_from_adapter(&eq, adapter, author).await;
@@ -4742,6 +4778,12 @@ impl Server {
     }
 
     async fn verify_internal_drifts(&self, id: &DeviceId) -> Result<DriftReport, NorthError> {
+        let report = self.verify_drifts_unrecorded(id).await?;
+        self.record_sync_status(id, report.state.nso_label());
+        Ok(report)
+    }
+
+    async fn verify_drifts_unrecorded(&self, id: &DeviceId) -> Result<DriftReport, NorthError> {
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
             return self.verify_adapter_drifts(&eq, adapter).await;
@@ -10839,7 +10881,7 @@ mod tests {
         let (code, out, err) =
             execute_without_secret(&["device", "r1", "load-models"], &server, &secret).await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
-        assert!(out.contains("r1 : modèles chargés"));
+        assert!(out.contains("r1: models loaded"));
 
         let ctx1 = server.models(&id_r1).await.expect("context 1");
         let ctx2 = server.models(&id_r1).await.expect("context 2");
@@ -10877,7 +10919,7 @@ mod tests {
         .await;
         assert_eq!(code, ExitCode::Success, "err: {err}");
         assert!(texte_plan.contains("sr-modifie"));
-        assert!(texte_plan.contains("empreinte :"));
+        assert!(texte_plan.contains("fingerprint:"));
 
         // 7. apply
         let (code, out, err) = execute_without_secret(
@@ -10901,7 +10943,7 @@ mod tests {
         let (code, out, _err) =
             execute_without_secret(&["device", "r1", "check-sync"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Success);
-        assert!(out.contains("r1 : en phase"));
+        assert!(out.contains("r1: in sync"));
 
         let (code, out, _err) =
             execute_without_secret(&["device", "r1", "compare-config"], &serveur2, &secret).await;
@@ -10939,7 +10981,7 @@ mod tests {
         let (code, out, _err) =
             execute_without_secret(&["device", "r1", "check-sync"], &serveur2, &secret).await;
         assert_eq!(code, ExitCode::Drift);
-        assert!(out.contains("écart avec la copie"));
+        assert!(out.contains("differs from the stored copy"));
 
         let (code, out, _err) =
             execute_without_secret(&["device", "r1", "compare-config"], &serveur2, &secret).await;
@@ -12339,6 +12381,10 @@ mod tests {
             .await;
         assert!(incomplete.is_err(), "incomplete record refused");
 
+        // `show devices list`: nothing is known before the first synchronization.
+        let rows = core.list_inventory(&alice).await.expect("inventory listed");
+        assert_eq!(rows[0].sync.as_deref(), Some("unknown"), "{rows:?}");
+
         // Before the host key is fetched, the connection is refused.
         let prior = core
             .manage_device(&alice, DeviceRequest::SyncFrom(id.clone()))
@@ -12373,6 +12419,20 @@ mod tests {
             sync.succeeded && sync.text.contains("synchronized"),
             "{sync:?}"
         );
+        // The SYNC column shows the real state and the time of the last sync-from.
+        let rows = core.list_inventory(&alice).await.expect("inventory listed");
+        assert!(
+            rows[0]
+                .sync
+                .as_deref()
+                .is_some_and(|text| text.starts_with("in-sync (") && text.ends_with("Z)")),
+            "{rows:?}"
+        );
+        let models = core
+            .manage_device(&alice, DeviceRequest::LoadModels(id.clone()))
+            .await
+            .expect("load-models");
+        assert!(models.succeeded, "{models:?}");
         let check = core
             .manage_device(&alice, DeviceRequest::CheckSync(id.clone()))
             .await

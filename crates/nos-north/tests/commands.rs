@@ -859,7 +859,7 @@ defaults_mode: explicit
         assert!(s.out.contains("synchronized"), "output: {}", s.out);
         let s2 = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s2.code, ExitCode::Success, "{}", s2.err);
-        assert!(s2.out.contains("inchangé"), "output: {}", s2.out);
+        assert!(s2.out.contains("unchanged"), "output: {}", s2.out);
         assert!(!s2.out.contains("synchronized"));
     }
 
@@ -927,12 +927,12 @@ defaults_mode: explicit
         assert!(s.out.contains("r1"));
         assert!(
             s.out
-                .contains(&format!("version de base : {}", reference.version_base)),
+                .contains(&format!("base version: {}", reference.version_base)),
             "output: {}",
             s.out
         );
         assert_eq!(
-            field(&s.out, "empreinte : "),
+            field(&s.out, "fingerprint: "),
             Some(reference.fingerprint.to_string())
         );
         assert!(s.out.contains(&native), "native missing: {}", s.out);
@@ -965,14 +965,14 @@ defaults_mode: explicit
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "old")])
             .await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert!(s.out.contains("aucun changement"), "output: {}", s.out);
+        assert!(s.out.contains("no change"), "output: {}", s.out);
         // `apply` of an empty plan sends nothing and writes nothing.
         let prior = (bench.last_commit(), bench.connections());
         let ap = bench
             .launch(&["device", "r1", "apply", "--set", &set(DESC_ETH0, "old")])
             .await;
         assert_eq!(ap.code, ExitCode::Success, "{}", ap.err);
-        assert!(ap.out.contains("aucun changement"));
+        assert!(ap.out.contains("no change"));
         assert_eq!((bench.last_commit(), bench.connections()), prior);
     }
 
@@ -1007,7 +1007,7 @@ defaults_mode: explicit
         let p = bench
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "new")])
             .await;
-        let fingerprint = field(&p.out, "empreinte : ").expect("fingerprint shown by plan");
+        let fingerprint = field(&p.out, "fingerprint: ").expect("fingerprint shown by plan");
         bench.sim.clear_log();
         let s = bench
             .launch(&[
@@ -1046,7 +1046,7 @@ defaults_mode: explicit
         let p = bench
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "new")])
             .await;
-        let view = field(&p.out, "empreinte : ").expect("fingerprint shown by plan");
+        let view = field(&p.out, "fingerprint: ").expect("fingerprint shown by plan");
         // The copy changes between `plan` and `apply`: change on the device, then sync-from.
         bench.change_device("changed outside the tool");
         assert_eq!(
@@ -1165,7 +1165,7 @@ defaults_mode: explicit
             .launch(&["device", "r1", "apply", "--set", &set(DESC_ETH0, "new")])
             .await;
         assert_eq!(s.code, ExitCode::ExpiredPlan, "{}", s.err);
-        assert!(s.err.contains("effet incertain"), "message: {}", s.err);
+        assert!(s.err.contains("uncertain effect"), "message: {}", s.err);
         assert!(s.err.contains("sync-from"), "message: {}", s.err);
         assert!(s.err.contains("acknowledge"), "message: {}", s.err);
         assert_eq!(bench.connections(), prior.0, "no connection");
@@ -1279,7 +1279,7 @@ defaults_mode: explicit
         assert_eq!(bench.to_resolve().await.len(), 1);
         let s2 = bench.launch(&["device", "r1", "sync-from"]).await;
         assert_eq!(s2.code, ExitCode::Success, "{}", s2.err);
-        assert!(s2.out.contains("inchangé"), "output: {}", s2.out);
+        assert!(s2.out.contains("unchanged"), "output: {}", s2.out);
         assert!(bench.to_resolve().await.is_empty());
 
         // The closing reason is "sync-from r1".
@@ -1308,7 +1308,7 @@ defaults_mode: explicit
         let bench = Bench::ready().await;
         let s = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(s.code, ExitCode::Success, "{}", s.err);
-        assert!(s.out.contains("en phase"), "output: {}", s.out);
+        assert!(s.out.contains("in sync"), "output: {}", s.out);
         assert!(s.err.is_empty(), "output error: {}", s.err);
         let c = bench.launch(&["device", "r1", "compare-config"]).await;
         assert_eq!(c.code, ExitCode::Success);
@@ -1325,7 +1325,7 @@ defaults_mode: explicit
         assert_eq!(s.code, ExitCode::Drift, "{}", s.err);
         assert_ne!(s.code, ExitCode::Success);
         assert_ne!(s.code, ExitCode::Device);
-        assert!(!s.out.contains("en phase"));
+        assert!(!s.out.contains("in sync"));
         let c = bench.launch(&["device", "r1", "compare-config"]).await;
         assert_eq!(c.code, ExitCode::Drift, "{}", c.err);
         assert!(c.out.contains("interface[nom='eth0']/description"));
@@ -1512,7 +1512,7 @@ defaults_mode: explicit
         );
         assert!(s.err.contains("sync-from"), "remedy missing: {}", s.err);
         assert!(
-            s.out.contains("en phase"),
+            s.out.contains("in sync"),
             "the device is in phase: {}",
             s.out
         );
@@ -1522,7 +1522,7 @@ defaults_mode: explicit
         assert_eq!(sf.code, ExitCode::Success, "{}", sf.err);
         let after = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(after.code, ExitCode::Success, "{}", after.err);
-        assert!(after.out.contains("en phase"));
+        assert!(after.out.contains("in sync"));
         assert!(after.err.is_empty(), "output error: {}", after.err);
     }
 
@@ -1547,7 +1547,7 @@ defaults_mode: explicit
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "new")])
             .await;
         assert_eq!(p.code, ExitCode::Success, "{}", p.err);
-        let fingerprint = field(&p.out, "empreinte : ").expect("empreinte");
+        let fingerprint = field(&p.out, "fingerprint: ").expect("empreinte");
         // apply
         let ap = bench
             .launch(&[
@@ -1567,7 +1567,7 @@ defaults_mode: explicit
         // drift: in sync
         let ph = bench.launch(&["device", "r1", "check-sync"]).await;
         assert_eq!(ph.code, ExitCode::Success, "{}", ph.err);
-        assert!(ph.out.contains("en phase"));
+        assert!(ph.out.contains("in sync"));
         // out-of-band change, then drift
         bench.change_device("changed outside the tool");
         let ec = bench.launch(&["device", "r1", "check-sync"]).await;
@@ -1605,7 +1605,7 @@ defaults_mode: explicit
         let plan = bench
             .launch(&["device", "r1", "plan", "--set", &set(DESC_ETH0, "new")])
             .await;
-        let fingerprint = field(&plan.out, "empreinte : ").unwrap_or_default();
+        let fingerprint = field(&plan.out, "fingerprint: ").unwrap_or_default();
         note(plan);
         note(
             bench

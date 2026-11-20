@@ -236,7 +236,7 @@ async fn esros_commit_ecrit_dans_candidate_puis_commit_et_la_config_courante_cha
 async fn esros_check_sync_vert_apres_ecriture() {
     let mut bench = BancSros::new().await;
     let output = bench.command("devices device sros1 check-sync").await;
-    assert!(output.contains("en phase"), "check-sync: {output:?}");
+    assert!(output.contains("in sync"), "check-sync: {output:?}");
 }
 
 // exigence: NSO-DEVICE-SYNCFROM-01
@@ -251,11 +251,11 @@ async fn esros_modification_hors_bande_detectee_puis_sync_from_remet_en_phase() 
     bench.command("devices device sros1 sync-from").await;
     let after = bench.command("devices device sros1 check-sync").await;
     assert!(
-        !before.contains("en phase") && !compare.is_empty(),
+        !before.contains("in sync") && !compare.is_empty(),
         "out-of-band diff: {before:?} {compare:?}"
     );
     assert!(
-        after.contains("en phase"),
+        after.contains("in sync"),
         "sync-from then check-sync: {after:?}"
     );
 }
@@ -275,7 +275,7 @@ async fn esros_retour_arriere_restaure_la_config_et_check_sync_vert() {
         !rollback.is_empty() && committed.contains("Commit finished"),
         "rollback: {rollback:?} {committed:?}"
     );
-    assert!(running(&bench.simulator).contains("test-lab") && check.contains("en phase"));
+    assert!(running(&bench.simulator).contains("test-lab") && check.contains("in sync"));
 }
 
 // exigence: NSO-TXN-ATOMIQUE-02
@@ -327,7 +327,7 @@ async fn esros_aucun_secret_dans_les_sorties() {
         "secret leaked: {output:?}"
     );
     assert!(
-        check.contains("en phase"),
+        check.contains("in sync"),
         "device command result: {check:?}"
     );
 }
