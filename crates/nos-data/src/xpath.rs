@@ -507,7 +507,9 @@ fn sequence_name(c: char) -> bool {
 
 fn can_start_step(g: &TokenKind) -> bool {
     match g {
-        TokenKind::Name(n) => !matches!(n.as_str(), "and" | "or"),
+        // After `/` or `//` (and at the start of a path) a name is always a node test, even
+        // `and` / `or` (XPath 1.0 §3.7: the operator names only follow an operand).
+        TokenKind::Name(_) => true,
         TokenKind::Sym('.') | TokenKind::Sym('@') | TokenKind::Sym('*') => true,
         _ => false,
     }
@@ -801,7 +803,7 @@ impl<'a> Parser<'a> {
                 return Err(xpath_syntax(self.text.len(), "step expected after //"));
             }
             let mut ps = Vec::new();
-            if can_start_step(self.current()) {
+            if can_start_step(self.current()) && !self.root_operator_follows() {
                 let mut p = self.step(XPathAxis::Child)?;
                 if descendant {
                     ps.push(XPathStep {
@@ -871,11 +873,33 @@ impl<'a> Parser<'a> {
         }
         Ok(prim)
     }
+    /// After the root `/` alone: `and` / `or` followed by an operand (`/ and true()`) is the
+    /// operator applied to the root; otherwise (`/and`, `/and = 1`) it is a node name.
+    fn root_operator_follows(&self) -> bool {
+        matches!(self.current(), TokenKind::Name(n) if n == "and" || n == "or")
+            && matches!(
+                self.ts.get(self.i + 1).map(|t| &t.kind),
+                Some(
+                    TokenKind::Name(_)
+                        | TokenKind::Chain(_)
+                        | TokenKind::Count(_)
+                        | TokenKind::Sym('(' | '/' | '$' | '.' | '@' | '*')
+                        | TokenKind::DoubleSlash
+                )
+            )
+    }
     fn path_sequence(&mut self, ps: &mut Vec<XPathStep>) -> Result<(), XPathError> {
         loop {
             if self.sym('/') {
                 if !can_start_step(self.current()) {
-                    break;
+                    return Err(xpath_syntax(
+                        if matches!(self.current(), TokenKind::End) {
+                            self.text.len()
+                        } else {
+                            self.ts[self.i].start
+                        },
+                        "step expected after /",
+                    ));
                 }
                 let mut p = self.step(XPathAxis::Child)?;
                 ps.append(&mut p);
@@ -951,11 +975,15 @@ impl<'a> Parser<'a> {
             TokenKind::Sym('*') => TestXPath::All,
             TokenKind::Sym('.') => TestXPath::Node,
             TokenKind::Name(n) if n == "node" && self.sym('(') => {
-                self.sym(')');
+                if !self.sym(')') {
+                    return Err(xpath_syntax(self.ts[self.i].start, "')' expected"));
+                }
                 TestXPath::Node
             }
             TokenKind::Name(n) if n == "text" && self.sym('(') => {
-                self.sym(')');
+                if !self.sym(')') {
+                    return Err(xpath_syntax(self.ts[self.i].start, "')' expected"));
+                }
                 TestXPath::Text
             }
             TokenKind::Name(n) if n == "comment" && self.sym('(') => {
@@ -2192,7 +2220,9 @@ fn tested_children(
         schema_of_node(c, n).map_or_else(Vec::new, |s| s.children_data())
     };
     for schema in schemas {
-        if matches!(schema.kind(), NodeKind::Container { presence: false }) {
+        if matches!(schema.kind(), NodeKind::Container { presence: false })
+            && in_active_cases(c.tree, schema, n)
+        {
             let mut steps = n.steps().to_vec();
             steps.push(Step::new_value(
                 Some(schema.module()),
@@ -2206,6 +2236,25 @@ fn tested_children(
         }
     }
     Ok(out)
+}
+
+/// True if every `case` that encloses `schema` (up to its data parent) is in use under the data
+/// node `parent`: a container of a case that is not in use does not exist (RFC 7950 §7.9).
+fn in_active_cases(tree: &DataTree, schema: nos_yang::schema::NodeSchema<'_>, parent: &DataPath) -> bool {
+    let mut cursor = schema.parent();
+    while let Some(p) = cursor {
+        match p.kind() {
+            NodeKind::Case => {
+                if !crate::defaults::case_in_use(tree, p, parent) {
+                    return false;
+                }
+                cursor = p.parent();
+            }
+            NodeKind::Choice => cursor = p.parent(),
+            _ => break,
+        }
+    }
+    true
 }
 
 /// Does the name test `t` accept a node with local name `name` and module `module`?
