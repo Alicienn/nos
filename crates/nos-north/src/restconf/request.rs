@@ -165,6 +165,19 @@ pub struct RequestParameters {
     pub with_defaults: Option<DefaultMode>,
     /// `insert` (and `point`).
     pub insertion: Option<PositionInsertion>,
+    /// `dry-run` (NSO): compute and show the plan of a write without applying it.
+    pub dry_run: Option<DryRun>,
+}
+
+/// Format of the plan shown by `?dry-run=` (NSO): the native payload, the CLI-like changes, or XML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DryRun {
+    /// `dry-run` or `dry-run=native`: what would be sent to each device.
+    Native,
+    /// `dry-run=cli`: the changes as text.
+    Cli,
+    /// `dry-run=xml`: the payload as XML where the device speaks XML.
+    Xml,
 }
 
 /// Decodes the query part of a URI (after `?`, without the `?`), according to the method and the kind of
@@ -205,8 +218,12 @@ pub fn parse(
         return Ok(outcome);
     }
     for pair in request.split('&') {
-        let Some((nom_encode, valeur_encode)) = pair.split_once('=') else {
-            return Err(error("parameter without equal sign"));
+        // NSO accepts a bare `dry-run` (same as `dry-run=native`).
+        let (nom_encode, valeur_encode) = if pair == "dry-run" {
+            ("dry-run", "native")
+        } else {
+            pair.split_once('=')
+                .ok_or_else(|| error("parameter without equal sign"))?
         };
         if nom_encode.is_empty() || pair.is_empty() {
             return Err(error("empty parameter name"));
@@ -265,6 +282,14 @@ pub fn parse(
                 });
             }
             "point" if authorized_write(method, kind) => point = Some(value),
+            "dry-run" if authorized_dry_run(method, kind) => {
+                outcome.dry_run = Some(match value.as_str() {
+                    "native" => DryRun::Native,
+                    "cli" => DryRun::Cli,
+                    "xml" => DryRun::Xml,
+                    _ => return Err(error("dry-run must be native, cli or xml")),
+                });
+            }
             _ => return Err(error("unknown or forbidden parameter for this resource")),
         }
     }
@@ -304,6 +329,13 @@ fn error(message: &str) -> NorthError {
 fn authorized_read(method: HttpMethod, kind: TargetKind) -> bool {
     matches!(method, HttpMethod::Get | HttpMethod::Head)
         && matches!(kind, TargetKind::Data | TargetKind::Discovery)
+}
+
+fn authorized_dry_run(method: HttpMethod, kind: TargetKind) -> bool {
+    matches!(
+        method,
+        HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch | HttpMethod::Delete
+    ) && kind == TargetKind::Data
 }
 
 fn authorized_write(method: HttpMethod, kind: TargetKind) -> bool {
@@ -576,6 +608,19 @@ mod tests {
             point.steps().last().map(|step| &step.predicate),
             Some(nos_data::path::Predicate::DataValue(value)) if value == "O'Reilly"
         ));
+    }
+
+    #[test]
+    fn dry_run_is_accepted_on_writes_only_with_a_known_format() {
+        let bare = parse("dry-run", HttpMethod::Patch, TargetKind::Data).expect("bare dry-run");
+        assert_eq!(bare.dry_run, Some(DryRun::Native));
+        let cli = parse("dry-run=cli", HttpMethod::Put, TargetKind::Data).expect("cli");
+        assert_eq!(cli.dry_run, Some(DryRun::Cli));
+        let xml = parse("dry-run=xml", HttpMethod::Delete, TargetKind::Data).expect("xml");
+        assert_eq!(xml.dry_run, Some(DryRun::Xml));
+        assert!(parse("dry-run=other", HttpMethod::Post, TargetKind::Data).is_err());
+        assert!(parse("dry-run", HttpMethod::Get, TargetKind::Data).is_err());
+        assert!(parse("dry-run=cli&dry-run=xml", HttpMethod::Put, TargetKind::Data).is_err());
     }
 
     #[test]

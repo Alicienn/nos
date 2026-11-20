@@ -2932,7 +2932,7 @@ async fn exec_plan<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                     let _ = writeln!(errors, "aucun changement");
                     ExitCode::Success
                 } else {
-                    let _ = output.write_all(plan.native());
+                    let _ = output.write_all(crate::sensitive::native_text(&plan).as_bytes());
                     ExitCode::Success
                 }
             }
@@ -4783,7 +4783,8 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                     }
                     match format {
                         OutputFormat::Text => {
-                            let _ = write!(output, "{}", plan.display());
+                            let _ =
+                                write!(output, "{}", crate::sensitive::display_transaction(&plan));
                         }
                         OutputFormat::Xml => {
                             for eq in &plan.devices {
@@ -4792,7 +4793,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                                         output,
                                         "{}\t{}",
                                         eq.sequence.device,
-                                        String::from_utf8_lossy(eq.plan.native())
+                                        crate::sensitive::native_text(&eq.plan)
                                     );
                                 }
                             }
@@ -4839,7 +4840,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 let _ = writeln!(output, "aucun changement : rien n'a été envoyé");
                 return ExitCode::Success;
             }
-            let _ = write!(output, "{}", plan.display());
+            let _ = write!(output, "{}", crate::sensitive::display_transaction(&plan));
             match engine
                 .apply_transaction(
                     &plan,
@@ -5142,7 +5143,7 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 Ok(p) => p,
                 Err(e) => return failure(errors, e),
             };
-            let _ = write!(output, "{}", p.display());
+            let _ = write!(output, "{}", crate::sensitive::display_transaction(&p));
             for (eq, reason) in &prep.ignored_fields {
                 let _ = writeln!(output, "{eq} : ignoré ({reason})");
             }

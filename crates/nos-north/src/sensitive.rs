@@ -68,20 +68,13 @@ fn collect(view: &NodeView<'_>, secrets: &mut BTreeSet<String>) {
     }
 }
 
-/// Text of a plan (`Plan::display`) where the value of every sensitive leaf is replaced by
-/// [`MASK`]: the wanted tree, the changes and the native payload are all covered.
-pub fn display_plan(plan: &Plan) -> String {
-    let text = plan.display();
-    let schema = plan.desired.schema();
-    let mut secrets = BTreeSet::new();
-    for (_, view) in plan.desired.browse() {
-        if let Some(value) = view.value()
-            && is_sensitive(&view.schema())
-        {
-            secrets.insert(value.canonical_form());
-        }
-    }
-    for change in plan.difference.changes() {
+/// Adds to `secrets` the sensitive values a difference carries (modified, created or deleted).
+pub fn difference_secrets(
+    difference: &nos_data::diff::Difference,
+    schema: &nos_yang::context::YangContext,
+    secrets: &mut BTreeSet<String>,
+) {
+    for change in difference.changes() {
         match &change.kind {
             ChangeKind::ModifiedValue { prior, after } => {
                 if change
@@ -93,12 +86,47 @@ pub fn display_plan(plan: &Plan) -> String {
                     secrets.insert(after.canonical_form());
                 }
             }
-            ChangeKind::Created { content, .. } => collect(&content.view(), &mut secrets),
-            ChangeKind::Deleted { old, .. } => collect(&old.view(), &mut secrets),
+            ChangeKind::Created { content, .. } => collect(&content.view(), secrets),
+            ChangeKind::Deleted { old, .. } => collect(&old.view(), secrets),
             _ => {}
         }
     }
-    mask_values(text, secrets)
+}
+
+/// Adds to `secrets` every sensitive value of a plan: the wanted tree and the changes.
+pub fn plan_secrets(plan: &Plan, secrets: &mut BTreeSet<String>) {
+    for (_, view) in plan.desired.browse() {
+        if let Some(value) = view.value()
+            && is_sensitive(&view.schema())
+        {
+            secrets.insert(value.canonical_form());
+        }
+    }
+    difference_secrets(&plan.difference, plan.desired.schema(), secrets);
+}
+
+/// Text of a plan (`Plan::display`) where the value of every sensitive leaf is replaced by
+/// [`MASK`]: the wanted tree, the changes and the native payload are all covered.
+pub fn display_plan(plan: &Plan) -> String {
+    let mut secrets = BTreeSet::new();
+    plan_secrets(plan, &mut secrets);
+    mask_values(plan.display(), secrets)
+}
+
+/// Same as [`display_plan`] for the plans of a transaction (`PlanTransaction::display`).
+pub fn display_transaction(transaction: &nos_txn::transaction::PlanTransaction) -> String {
+    let mut secrets = BTreeSet::new();
+    for device in &transaction.devices {
+        plan_secrets(&device.plan, &mut secrets);
+    }
+    mask_values(transaction.display(), secrets)
+}
+
+/// The native payload of a plan as text, with secret values replaced by [`MASK`].
+pub fn native_text(plan: &Plan) -> String {
+    let mut secrets = BTreeSet::new();
+    plan_secrets(plan, &mut secrets);
+    mask_values(String::from_utf8_lossy(plan.native()).into_owned(), secrets)
 }
 
 /// Replaces each secret (longest first) by [`MASK`] in `text`.

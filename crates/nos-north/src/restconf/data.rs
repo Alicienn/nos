@@ -3273,6 +3273,51 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Response of a `?dry-run` write, in the NSO shape: `dry-run-result` with the plan text. Secret
+/// values are masked by the core (and again here for the native payload of a single device).
+fn dry_run_response(
+    mode: request::DryRun,
+    plan: &crate::tls::NorthPlan,
+    plan_text: Option<String>,
+) -> RestconfResponse {
+    let text = plan_text.unwrap_or_default();
+    let body = match mode {
+        request::DryRun::Cli => serde_json::json!({
+            "dry-run-result": {"cli": {"local-node": {"data": text}}}
+        }),
+        request::DryRun::Native | request::DryRun::Xml => {
+            let (key, data) = if plan.devices.len() == 1 && !plan.empty {
+                (
+                    plan.devices[0].to_string(),
+                    crate::sensitive::native_text(&plan.plan),
+                )
+            } else {
+                (
+                    plan.devices
+                        .first()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                    text,
+                )
+            };
+            let name = if mode == request::DryRun::Xml {
+                "xml"
+            } else {
+                "native"
+            };
+            serde_json::json!({
+                "dry-run-result": {name: {"device": [{"name": key, "data": data}]}}
+            })
+        }
+    };
+    let mut response = RestconfResponse::empty(200);
+    response
+        .in_headers
+        .push(("Content-Type".into(), BodyFormat::Json.type_media().into()));
+    response.body = serde_json::to_vec(&body).unwrap_or_default();
+    response
+}
+
 async fn execute_write(
     ctx: &ListenersContext,
     req: &RestconfRequest,
@@ -3336,10 +3381,19 @@ async fn execute_write(
         HttpMethod::Delete => "DELETE",
         _ => "WRITE",
     };
-    let opts = NorthCommitOptions::new_items(&format!(
+    let mut opts = NorthCommitOptions::new_items(&format!(
         "restconf {operation} {}",
         uri_truncated(req.uri.split('?').next().unwrap_or_default())
     ));
+    let dry_run = parse_parameters(req).ok().and_then(|p| p.dry_run);
+    if let Some(mode) = dry_run {
+        // `?dry-run`: the plan is computed and validated, nothing is sent and nothing is kept.
+        opts.without_effect = true;
+        return match ctx.core.apply_plan(&req.identity, &plan, &opts).await {
+            Ok(outcome) => dry_run_response(mode, &plan, outcome.plan_text),
+            Err(e) => error_response(&e, SituationHttp::General, format),
+        };
+    }
     match ctx.core.apply_plan(&req.identity, &plan, &opts).await {
         Ok(outcome) => {
             let mut rep = RestconfResponse::empty(status);

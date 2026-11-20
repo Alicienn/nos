@@ -96,11 +96,22 @@ async fn a_fragment_that_cannot_be_one_request_is_refused_and_the_plan_is_not_fa
         sim.log().await.is_empty(),
         "nothing is sent for a refused fragment"
     );
+    assert!(driver.display_plan("r1", &mixed, None).await.is_err());
+    assert!(sim.log().await.is_empty());
+    // A plan request carries `?dry-run=native` (the simulator has no plan, so it cannot answer).
+    let update = OperationsFragment {
+        updates: vec![ValueToPath {
+            path: "/m:a/c".to_owned(),
+            value: json!(1),
+        }],
+        ..OperationsFragment::default()
+    };
+    assert!(driver.display_plan("r1", &update, None).await.is_err());
+    let log = sim.log().await;
     assert!(
-        driver
-            .display_plan("r1", &OperationsFragment::default(), None)
-            .await
-            .is_err()
+        log.iter()
+            .any(|entry| entry.method == "PATCH" && entry.path.ends_with("?dry-run=native")),
+        "{log:?}"
     );
     assert!(driver.apply("bad name", &mixed, None).await.is_err());
 }

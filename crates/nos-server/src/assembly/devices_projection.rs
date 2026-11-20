@@ -8,10 +8,13 @@
 //!
 //! The configuration of one device (`devices/device/config`) is served through the device target of
 //! the gates (`/restconf/data/tailf-ncs:devices/device=<name>/config/...`), not through this
-//! tree. There is no `authgroup` leaf: the inventory keeps no authentication group, only where the
-//! credentials come from, which is never shown.
+//! tree. `authgroup` is the single implicit group `default` (the inventory keeps credentials per
+//! device, never shown). The kept configuration copy of each device (the one `sync-from` writes)
+//! is placed under `device/config` for the nodes the served schema models there; a read of one
+//! `device[name=..]` only loads that device.
 
 use nos_compat::ncs_models::{InventoryLine, project_inventory};
+use nos_data::path::DataPath;
 use nos_data::tree::DataTree;
 use nos_north::errors::NorthError;
 use nos_north::tls::NorthboundTarget;
@@ -19,6 +22,20 @@ use nos_north::tls::NorthboundTarget;
 use nos_north::commands::Engine as _;
 
 use super::ServerCore;
+
+/// The device named by a `devices/device[name=..]` target, if any.
+fn device_in_target(target: &NorthboundTarget) -> Option<String> {
+    let NorthboundTarget::Server(path) = target else {
+        return None;
+    };
+    match &path.steps().get(1)?.predicate {
+        nos_data::path::Predicate::Keys(keys) => keys
+            .iter()
+            .find(|(key, _)| key == "name")
+            .map(|(_, value)| value.clone()),
+        _ => None,
+    }
+}
 
 /// `true` when a read of the server tree targets `/devices` (module `tailf-ncs`, `ncs` or implied).
 pub(super) fn asks_for_devices(target: &NorthboundTarget) -> bool {
@@ -37,6 +54,7 @@ impl ServerCore {
     pub(super) async fn add_devices_container(
         &self,
         tree: &mut DataTree,
+        target: &NorthboundTarget,
     ) -> Result<(), NorthError> {
         if self
             .schema_server
@@ -68,6 +86,59 @@ impl ServerCore {
             let path = root.path();
             if let Some(sub_tree) = projected.sub_tree(&path) {
                 tree.graft(&path, sub_tree)
+                    .map_err(|e| NorthError::Data(Box::new(e)))?;
+            }
+        }
+        let wanted = device_in_target(target);
+        for line in &lines {
+            let base = format!("/tailf-ncs:devices/device[name='{}']", line.name);
+            if self
+                .schema_server
+                .node("/tailf-ncs:devices/device/authgroup")
+                .is_ok()
+                && let Ok(path) = DataPath::parse(&format!("{base}/authgroup"))
+            {
+                let _ = tree.define_text(&path, "default");
+            }
+            if wanted.as_deref().is_some_and(|name| name != line.name) {
+                continue;
+            }
+            self.add_device_config(tree, &line.name, &base).await?;
+        }
+        Ok(())
+    }
+
+    /// The kept configuration copy of one device under `<base>/config`, for the nodes the served
+    /// schema knows there.
+    async fn add_device_config(
+        &self,
+        tree: &mut DataTree,
+        name: &str,
+        base: &str,
+    ) -> Result<(), NorthError> {
+        let Ok(id) = nos_store::engine::DeviceId::new(name) else {
+            return Ok(());
+        };
+        // A device whose kept copy cannot be read (unknown profile, never synchronized) simply
+        // shows no `config`; the inventory read must not fail for it.
+        let configuration = match self.server.read_config(&id, None).await {
+            Ok(Some(configuration)) => configuration,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                tracing::warn!(device = name, %error, "device configuration not projected");
+                return Ok(());
+            }
+        };
+        for (path, node) in configuration.browse() {
+            let Some(value) = node.value() else {
+                continue;
+            };
+            let text = format!("{base}/config{path}");
+            let Ok(target) = DataPath::parse(&text) else {
+                continue;
+            };
+            if self.schema_server.node(&target.to_string()).is_ok() {
+                tree.define_text(&target, &value.canonical_form())
                     .map_err(|e| NorthError::Data(Box::new(e)))?;
             }
         }

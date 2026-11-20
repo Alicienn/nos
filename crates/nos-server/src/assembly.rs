@@ -163,6 +163,7 @@ fn current_traceparent() -> Option<String> {
 
 mod devices_projection;
 mod multi_device_plan;
+mod preview_mask;
 mod service_north;
 
 use crate::config::{AdaptersConfig, Configuration};
@@ -653,7 +654,7 @@ impl nos_north::tls::Core for ServerCore {
                             }
                             self.add_service_data(&mut tree, true)?;
                             if devices_projection::asks_for_devices(&target) {
-                                self.add_devices_container(&mut tree).await?;
+                                self.add_devices_container(&mut tree, &target).await?;
                             }
                             return Ok(Some(tree));
                         }
@@ -662,7 +663,7 @@ impl nos_north::tls::Core for ServerCore {
                 let nos_north::tls::NorthboundTarget::Device { id, .. } = &target else {
                     let mut tree = self.read_server_tree().await?;
                     if devices_projection::asks_for_devices(&target) {
-                        self.add_devices_container(&mut tree).await?;
+                        self.add_devices_container(&mut tree, &target).await?;
                     }
                     return Ok(Some(tree));
                 };
@@ -6418,6 +6419,12 @@ impl Server {
             },
         )
         .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let text = preview_mask::mask_service_text(
+            text,
+            &plan,
+            transaction.as_ref(),
+            &SchemasFromServer { server: self },
+        );
         Ok(nos_north::commands::ServiceProject {
             text,
             fingerprint: transaction.map(|t| t.fingerprint),
@@ -6535,6 +6542,7 @@ impl ServicesEngine for Server {
             .map_err(|e| NorthError::Service(Box::new(e)))?;
             let schemas = SchemasFromServer { server: self };
             render_changes(&modifications, format, &schemas)
+                .map(|text| preview_mask::mask_modifications_text(text, &modifications, &schemas))
                 .map_err(|e| NorthError::Service(Box::new(e)))
         })();
         std::future::ready(outcome)
@@ -12497,7 +12505,7 @@ mod tests {
     }
 
     const NCS_DEVICES_MODULE: &str = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs;
-        container devices { list device { key name; leaf name { type string; } leaf address { type string; } leaf port { type uint16; }
+        container devices { list device { key name; leaf name { type string; } leaf address { type string; } leaf port { type uint16; } leaf authgroup { type string; }
           container device-type { container netconf { presence "netconf"; } } } } }"#;
 
     async fn devices_core_bench(
@@ -12566,6 +12574,15 @@ mod tests {
         assert_eq!(
             node.value().map(|value| value.canonical_form()).as_deref(),
             Some("192.0.2.10")
+        );
+        let group =
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/authgroup")
+                .expect("path");
+        assert_eq!(
+            tree.obtain(&group)
+                .and_then(|node| node.value().map(|value| value.canonical_form()))
+                .as_deref(),
+            Some("default")
         );
         let root = core
             .read_config(

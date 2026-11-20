@@ -1579,18 +1579,22 @@ async fn pump_bytes<R, W>(
 /// - `sync_from`: `POST /restconf/data/tailf-ncs:devices/device=<name>/sync-from`;
 /// - `read_config`: `GET /restconf/data/tailf-ncs:devices/device=<name>/config`;
 /// - `verify_sync`: the `check-sync` action, then `compare-config` for the drifting paths;
+/// - `display_plan`: the same request with `?dry-run=native`, nothing is applied;
 /// - `apply`: one `PATCH` of the device configuration for a fragment of updates, one `PUT` for a
 ///   single replacement, one `DELETE` for a single deletion;
 /// - `available`: `GET /restconf`.
 ///
-/// RESTCONF cannot carry a deletion together with an update in one request, so such a fragment
-/// is refused instead of being sent as two transactions (the kit expects exactly one `Set`).
-/// `display_plan` is refused: the RESTCONF API has no plan or `dry-run` resource.
+/// RESTCONF cannot carry a deletion together with an update in one request (RFC 8040 `PATCH` only
+/// merges), so such a fragment is refused instead of being sent as two transactions (the kit expects
+/// exactly one `Set`).
 pub struct RestconfDriver {
     url_base: String,
     pem_authority: String,
     variable_token: String,
 }
+
+/// Method, path and JSON body of one RESTCONF request.
+type DriverRequest = (&'static str, String, Option<Value>);
 
 /// Longest response text kept in a driver message.
 const DRIVER_MESSAGE_MAX: usize = 512;
@@ -1750,6 +1754,49 @@ impl RestconfDriver {
             .collect()
     }
 
+    /// The one RESTCONF request that carries a fragment: method, path, body. `None` for an empty
+    /// fragment. RFC 8040 `PATCH` merges and cannot delete, and `PUT` replaces one resource, so a
+    /// fragment that mixes deletions with updates, or has several replacements, cannot be one
+    /// transaction over RESTCONF and is refused (never sent as two requests).
+    fn request_of(
+        device: &str,
+        operations: &OperationsFragment,
+    ) -> Result<Option<DriverRequest>, TestkitError> {
+        let base = Self::device_url(device)?;
+        let config = format!("{base}/config");
+        Ok(Some(
+            match (
+                operations.deletions.as_slice(),
+                operations.replacements.as_slice(),
+                operations.updates.as_slice(),
+            ) {
+                ([], [], []) => return Ok(None),
+                ([path], [], []) => (
+                    "DELETE",
+                    format!("{config}{}", restconf_resource(path)?),
+                    None,
+                ),
+                ([], [one], []) => (
+                    "PUT",
+                    format!("{config}{}", restconf_resource(&one.path)?),
+                    Some(restconf_body(&one.path, &one.value)?),
+                ),
+                ([], [], updates) => {
+                    let mut merged = Value::Object(serde_json::Map::new());
+                    for update in updates {
+                        merge_json(&mut merged, restconf_body(&update.path, &update.value)?);
+                    }
+                    ("PATCH", config, Some(merged))
+                }
+                _ => {
+                    return Err(protocol(
+                        "RESTCONF (RFC 8040) cannot carry deletions together with updates, or several replacements, in one transaction: PATCH only merges and PUT replaces one resource",
+                    ));
+                }
+            },
+        ))
+    }
+
     async fn action(&self, device: &str, name: &str) -> Result<Value, TestkitError> {
         let path = format!("{}/{name}", Self::device_url(device)?);
         let (status, body) = self
@@ -1869,11 +1916,35 @@ impl ServerDriver for RestconfDriver {
         operations: &'a OperationsFragment,
         origin: Option<&'a str>,
     ) -> FutureKit<'a, DisplayedPlan> {
-        let _ = (device, operations, origin);
-        Box::pin(async {
-            Err(protocol(
-                "the RESTCONF API of nos-server has no plan (dry-run) resource: the plan cannot be displayed without applying it",
-            ))
+        let _ = origin;
+        Box::pin(async move {
+            let Some((method, path, body)) = Self::request_of(device, operations)? else {
+                return Ok(DisplayedPlan::default());
+            };
+            // `?dry-run=native` (NSO): the server computes the plan and sends nothing.
+            let (status, response) = self
+                .call(method, &format!("{path}?dry-run=native"), body.as_ref())
+                .await?;
+            if !(200..300).contains(&status) {
+                return Err(protocol(format!(
+                    "dry-run refused (HTTP {status}): {}",
+                    Self::message(&response)
+                )));
+            }
+            let reply: Value = serde_json::from_slice(&response)
+                .map_err(|e| protocol(format!("unreadable dry-run reply: {e}")))?;
+            let data = reply
+                .pointer("/dry-run-result/native/device/0/data")
+                .and_then(Value::as_str)
+                .ok_or_else(|| protocol("the dry-run reply carries no native data"))?;
+            if data.trim_start().starts_with('<') {
+                Ok(DisplayedPlan {
+                    operations: Vec::new(),
+                    xml: Some(data.to_owned()),
+                })
+            } else {
+                DisplayedPlan::from_gnmi_text(data)
+            }
         })
     }
     fn apply<'a>(
@@ -1884,42 +1955,12 @@ impl ServerDriver for RestconfDriver {
     ) -> FutureKit<'a, ApplicationResult> {
         let _ = origin;
         Box::pin(async move {
-            let base = Self::device_url(device)?;
-            let config = format!("{base}/config");
-            let (method, path, body) = match (
-                operations.deletions.as_slice(),
-                operations.replacements.as_slice(),
-                operations.updates.as_slice(),
-            ) {
-                ([], [], []) => {
-                    return Ok(ApplicationResult {
-                        plan: DisplayedPlan::default(),
-                        success: true,
-                        message: "nothing to apply".into(),
-                    });
-                }
-                ([path], [], []) => (
-                    "DELETE",
-                    format!("{config}{}", restconf_resource(path)?),
-                    None,
-                ),
-                ([], [one], []) => (
-                    "PUT",
-                    format!("{config}{}", restconf_resource(&one.path)?),
-                    Some(restconf_body(&one.path, &one.value)?),
-                ),
-                ([], [], updates) => {
-                    let mut merged = Value::Object(serde_json::Map::new());
-                    for update in updates {
-                        merge_json(&mut merged, restconf_body(&update.path, &update.value)?);
-                    }
-                    ("PATCH", config, Some(merged))
-                }
-                _ => {
-                    return Err(protocol(
-                        "RESTCONF cannot carry this mix of deletions, replacements and updates in one transaction",
-                    ));
-                }
+            let Some((method, path, body)) = Self::request_of(device, operations)? else {
+                return Ok(ApplicationResult {
+                    plan: DisplayedPlan::default(),
+                    success: true,
+                    message: "nothing to apply".into(),
+                });
             };
             let (status, response) = self.call(method, &path, body.as_ref()).await?;
             Ok(ApplicationResult {
