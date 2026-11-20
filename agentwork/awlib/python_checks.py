@@ -22,6 +22,24 @@ def _unparse(node: ast.AST) -> str:
     return ast.unparse(node) if hasattr(ast, "unparse") else ""
 
 
+_ASSERT_CALLS = {"raises", "warns", "fail", "deprecated_call", "approx"}
+
+
+def _has_assertion(fn: ast.AST) -> bool:
+    """True when the test body asserts something: `assert`, pytest.raises/warns/fail, self.assert*/fail,
+    or a helper whose name contains "assert" (same spirit as the Rust gate)."""
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assert):
+            return True
+        if isinstance(n, ast.Call):
+            f = n.func
+            name = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else "")
+            low = name.lower()
+            if "assert" in low or low in _ASSERT_CALLS:
+                return True
+    return False
+
+
 def check_python_source(source: str, label: str) -> List[str]:
     """Return gate failure messages for one test file (empty list = clean)."""
     try:
@@ -46,6 +64,9 @@ def check_python_source(source: str, label: str) -> List[str]:
                     (len(stmts) == 1 and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant)
                      and stmts[0].value.value is Ellipsis):
                 errors.append(f"Test function '{node.name}' in {label} is an empty stub.")
+            elif not _has_assertion(node):
+                errors.append(f"Test function '{node.name}' in {label} contains no assertion "
+                              "(assert / pytest.raises / self.assert* / pytest.fail).")
             for dec in node.decorator_list:
                 dec_target = dec.func if isinstance(dec, ast.Call) else dec
                 dec_str = _unparse(dec_target)

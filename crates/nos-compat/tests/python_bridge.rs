@@ -2269,3 +2269,27 @@ async fn callback_for_unknown_point() {
     );
     bridge.stop().await;
 }
+
+// A VM stopped on purpose can be launched again under the same name (this is how a package reload
+// replaces a modified VM); a VM that is still running cannot.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopped_vm_can_be_launched_again_but_running_one_cannot() {
+    let bench = Bench::new("relance");
+    let mut config = bench.config();
+    config.stop_timeout = Duration::from_secs(2);
+    let bridge = start(config).await;
+    let id = launch(&bridge, bench.definition("relance", &[])).await;
+    wait_ready(&bridge, "relance").await;
+    let again = bridge.launch_vm(bench.definition("relance", &[])).await;
+    assert!(
+        matches!(again, Err(CompatError::VmAlreadyLaunched { .. })),
+        "{again:?}"
+    );
+    tokio::time::timeout(LIMIT, bridge.stop_vm(&id))
+        .await
+        .unwrap_or_else(|_| panic!("stop_vm blocked"))
+        .unwrap_or_else(|e| panic!("stop_vm: {e:?}"));
+    let relaunched = launch(&bridge, bench.definition("relance", &[])).await;
+    assert_eq!(relaunched.name(), "relance");
+    wait_ready(&bridge, "relance").await;
+}

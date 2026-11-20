@@ -84,6 +84,7 @@ use nos_yang::context::YangContext;
 use nos_yang::schema::NodeKind;
 
 use crate::errors::DeviceError;
+use crate::identifiers::MasterKey;
 use crate::inventory::{Device, Inventory};
 use crate::sync::read_device_config;
 
@@ -576,6 +577,24 @@ pub async fn verify_drifts<C: Connector>(
     schema: &Arc<YangContext>,
     store: &Store,
 ) -> Result<DriftReport, DeviceError> {
+    verify_drifts_with_key(connector, eq, settings, schema, store, None).await
+}
+
+/// Like [], with the master key needed to read **encrypted** credentials
+/// (: environment credentials only).
+///
+/// # Errors
+///
+/// Those of []; encrypted credentials with  answer
+/// [].
+pub async fn verify_drifts_with_key<C: Connector>(
+    connector: &C,
+    eq: &Device,
+    settings: Option<&EffectiveSettings>,
+    schema: &Arc<YangContext>,
+    store: &Store,
+    key: Option<&MasterKey>,
+) -> Result<DriftReport, DeviceError> {
     // 1 and 2. Record and copy read in a single snapshot before the connection
     let copy = match load_reference_copy(store, &eq.id, schema)? {
         Some(c) => c,
@@ -588,7 +607,7 @@ pub async fn verify_drifts<C: Connector>(
         }
     };
 
-    let target = Inventory::ssh_target(eq)?;
+    let target = Inventory::ssh_target_opt(eq, key)?;
     let mut session = connector
         .open(&target, None)
         .await

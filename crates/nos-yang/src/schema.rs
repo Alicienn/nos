@@ -613,6 +613,36 @@ impl<'c> NodeSchema<'c> {
     pub fn canonize(&self, text: &str) -> Result<CanonicalValue, YangError> {
         self.canonize_internal(text)
     }
+
+    /// The checks common to every type, which [`NodeSchema::canonize`] applies first: maximum
+    /// size (1 MiB) and characters allowed by XML 1.0. For a caller that accepts a value
+    /// without calling `canonize` (a `string` branch of a union chosen from its JSON form).
+    ///
+    /// Errors: `InvalidValue { path, value, reason }`.
+    ///
+    /// ```no_run
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
+    /// assert!(n.verify_value_text("a\u{0}b").is_err());
+    /// # }
+    /// ```
+    pub fn verify_value_text(&self, text: &str) -> Result<(), YangError> {
+        verify_text(text).map_err(|reason| YangError::InvalidValue {
+            path: self.d().path.clone(),
+            value: text.to_owned(),
+            reason,
+        })
+    }
+
+    /// The context that compiled the node (to evaluate the `pattern` of a type, for example).
+    ///
+    /// ```no_run
+    /// # fn example(n: nos_yang::schema::NodeSchema<'_>) {
+    /// let _ctx: &nos_yang::context::YangContext = n.context();
+    /// # }
+    /// ```
+    pub fn context(&self) -> &'c YangContext {
+        self.ctx
+    }
 }
 
 /// Type of a leaf: **effective** restrictions after resolution of the `typedef`.

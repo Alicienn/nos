@@ -1,5 +1,6 @@
 //! Assembly of the storage and command contracts of J1.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
@@ -161,6 +162,9 @@ fn current_traceparent() -> Option<String> {
     })
 }
 
+mod devices_projection;
+mod multi_device_plan;
+mod preview_mask;
 mod service_north;
 
 use crate::config::{AdaptersConfig, Configuration};
@@ -189,13 +193,37 @@ pub struct ServerCore {
     top_labels: crate::lsa_durable::DurableLabels,
     /// Serializes the  of a top node so that a label is looked up and recorded atomically.
     top_deposit_lock: tokio::sync::Mutex<()>,
+    /// Direct edits of several devices handed out as one plan, by plan identifier: the wanted tree
+    /// of each device, applied in one transaction.
+    multi_plans:
+        Mutex<HashMap<nos_txn::tracked::IdTransaction, Vec<(DeviceId, ModificationTarget)>>>,
     /// Service data wanted by the candidate (started from the running data at the first service edit).
     service_candidate: Mutex<Option<DataTree>>,
     /// Service plans handed out as `NorthPlan`s, by plan identifier.
     service_plans: Mutex<HashMap<nos_txn::tracked::IdTransaction, service_north::ServiceCommit>>,
     /// Confirmed commits of service data that wait for their confirmation, by `persist` token.
     service_confirmations: service_north::ServiceConfirmations,
+    /// Service annexes (memory and data of the instances) that the candidate rollback puts back with
+    /// the device configurations, in the same commit.
+    rollback_annexes: Mutex<Vec<nos_store::returned::AnnexRollback>>,
 }
+
+/// Reads back, from the service properties annexes, what the callbacks kept with their instances.
+struct StoredProperties(Arc<Store>);
+
+impl nos_services::servicepoint::PropertiesSource for StoredProperties {
+    fn load(&self, instance: &str) -> Option<nos_services::servicepoint::Properties> {
+        let key = format!(
+            "{}{instance}",
+            nos_services::memory::PROPERTIES_ANNEX_PREFIX
+        );
+        let bytes = self.0.read_annex(&key).ok().flatten()?;
+        nos_services::servicepoint::decode_properties(&bytes)
+    }
+}
+
+/// An annex written by a transaction (`None`: removed).
+type AnnexWrite = (String, Option<Vec<u8>>);
 
 #[derive(Clone)]
 struct CandidateState {
@@ -204,6 +232,31 @@ struct CandidateState {
 }
 
 impl ServerCore {
+    /// The service annexes of a candidate rollback, as writes (`None`: removal) for the transaction
+    /// that commits the candidate: they land in the same commit as the device configurations (all or
+    /// nothing). An annex that changed since the rollback was prepared (a service commit came in
+    /// between) makes the candidate stale, like a device configuration that moved.
+    fn rollback_annex_writes(&self) -> Result<Vec<AnnexWrite>, NorthError> {
+        let annexes = self
+            .rollback_annexes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut writes = Vec::with_capacity(annexes.len());
+        for annex in annexes {
+            let held = self
+                .server
+                .store
+                .read_annex(&annex.key)
+                .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            if held != annex.current {
+                return Err(candidate_expired_error());
+            }
+            writes.push((annex.key, annex.target));
+        }
+        Ok(writes)
+    }
+
     /// Signals an orderly shutdown so that closing the sessions keeps the confirmed commits.
     pub fn mark_stop(&self) {
         self.stop_progress.store(true, Ordering::SeqCst);
@@ -242,9 +295,11 @@ impl ServerCore {
                 crate::lsa_durable::TOP_SPACE,
             ),
             top_deposit_lock: tokio::sync::Mutex::new(()),
+            multi_plans: Mutex::new(HashMap::new()),
             service_candidate: Mutex::new(None),
             service_plans: Mutex::new(HashMap::new()),
             service_confirmations: Arc::new(Mutex::new(HashMap::new())),
+            rollback_annexes: Mutex::new(Vec::new()),
         }
     }
 
@@ -275,6 +330,21 @@ impl ServerCore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         refuse_if_follower(node.as_deref())
+    }
+
+    /// What a client may see of a tree it read: the leaves its NACM rules hide are removed
+    /// (RFC 8341 §3.2.4), then the sensitive leaves of the model (hashes, secrets).
+    fn guard_read(
+        &self,
+        identity: &nos_north::tls::Identity,
+        target: &nos_north::tls::NorthboundTarget,
+        tree: DataTree,
+    ) -> DataTree {
+        let tree = match &self.nacm_equipements {
+            Some(nacm) => nacm.filter_read(identity, target, tree),
+            None => tree,
+        };
+        nos_north::sensitive::mask_tree(tree)
     }
 
     async fn read_server_tree(&self) -> Result<DataTree, NorthError> {
@@ -630,12 +700,19 @@ impl nos_north::tls::Core for ServerCore {
                                 }
                             }
                             self.add_service_data(&mut tree, true)?;
+                            if devices_projection::asks_for_devices(&target) {
+                                self.add_devices_container(&mut tree, &target).await?;
+                            }
                             return Ok(Some(tree));
                         }
                     }
                 }
                 let nos_north::tls::NorthboundTarget::Device { id, .. } = &target else {
-                    return self.read_server_tree().await.map(Some);
+                    let mut tree = self.read_server_tree().await?;
+                    if devices_projection::asks_for_devices(&target) {
+                        self.add_devices_container(&mut tree, &target).await?;
+                    }
+                    return Ok(Some(tree));
                 };
                 match version {
                     nos_north::tls::ReadVersion::Current => self.server.read_config(id, None).await,
@@ -652,6 +729,8 @@ impl nos_north::tls::Core for ServerCore {
                 }
             }
             .await;
+            let outcome =
+                outcome.map(|tree| tree.map(|tree| self.guard_read(&author, &target, tree)));
             observe_listener_call(&author, &outcome, start, None);
             outcome
         })
@@ -664,6 +743,7 @@ impl nos_north::tls::Core for ServerCore {
     ) -> nos_north::tls::FutureCore<'_, Option<DataTree>> {
         let identity = identity.clone();
         let target = target.clone();
+        let state_target = target.clone();
         let start = std::time::Instant::now();
         Box::pin(async move {
             let outcome = match target {
@@ -696,6 +776,9 @@ impl nos_north::tls::Core for ServerCore {
                 // J1-J3 does not expose an operational read of devices via `Server`.
                 nos_north::tls::NorthboundTarget::Device { .. } => Ok(None),
             };
+            let outcome = outcome.map(|tree: Option<DataTree>| {
+                tree.map(|tree| self.guard_read(&identity, &state_target, tree))
+            });
             observe_listener_call(&identity, &outcome, start, None);
             outcome
         })
@@ -711,17 +794,8 @@ impl nos_north::tls::Core for ServerCore {
         Box::pin(async move {
             let outcome = async {
                 self.keep_cluster_write()?;
-                if modifications.len() != 1 {
-                    return Err(NorthError::Protocol {
-                        error_type: nos_north::errors::ErrorType::Application,
-                        label: nos_north::errors::ErrorLabel::OperationNotSupported,
-                        path: None,
-                        message:
-                            "J1-J3 does not provide a multi-target plan in a single gate operation"
-                                .to_owned(),
-                        app_tag: None,
-                        info: Vec::new(),
-                    });
+                if modifications.len() > 1 {
+                    return self.plan_multi_device(modifications).await;
                 }
                 let modification =
                     modifications
@@ -746,7 +820,7 @@ impl nos_north::tls::Core for ServerCore {
                         error_type: nos_north::errors::ErrorType::Application,
                         label: nos_north::errors::ErrorLabel::OperationNotSupported,
                         path: None,
-                        message: "writing the server configuration tree not connected to J1-J3"
+                        message: "an edit of the server tree outside the services has no device to apply to; address /devices/device=<name>/config"
                             .to_owned(),
                         app_tag: None,
                         info: Vec::new(),
@@ -840,7 +914,7 @@ impl nos_north::tls::Core for ServerCore {
             let empty = plans.iter().all(Plan::is_empty);
             let text = plans
                 .iter()
-                .map(Plan::display)
+                .map(nos_north::sensitive::display_plan)
                 .collect::<Vec<_>>()
                 .join("\n");
             self.plans_candidate
@@ -960,11 +1034,22 @@ impl nos_north::tls::Core for ServerCore {
                                 .unwrap_or_else(PoisonError::into_inner)
                                 .get(&plan.plan.id)
                                 .cloned()
-                                .unwrap_or_else(|| plan.plan.display()),
+                                .unwrap_or_else(|| nos_north::sensitive::display_plan(&plan.plan)),
                         ),
                     });
                 }
                 let confirmation = options.confirmed.as_ref();
+                let multi_targets = self
+                    .multi_plans
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&plan.plan.id)
+                    .cloned();
+                if multi_targets.is_none() && candidate_ids.is_none() && plan.devices.len() > 1 {
+                    // A multi-device plan that is no longer known (already applied or dropped):
+                    // applying only its first device would be wrong.
+                    return Err(candidate_expired_error());
+                }
                 let targets = candidate_ids
                     .as_ref()
                     .map(|ids| {
@@ -980,18 +1065,25 @@ impl nos_north::tls::Core for ServerCore {
                             })
                             .collect::<Vec<_>>()
                     })
+                    .or(multi_targets.clone())
                     .unwrap_or_else(|| {
                         vec![(
                             plan.plan.device.clone(),
                             ModificationTarget::Wanted(plan.plan.desired.clone()),
                         )]
                     });
+                let annex_writes = if candidate_ids.is_some() {
+                    self.rollback_annex_writes()?
+                } else {
+                    Vec::new()
+                };
                 let transaction = self
                     .server
-                    .schedule_transaction(
+                    .schedule_transaction_with_annexes(
                         targets,
                         confirmation.map(|confirmed| confirmed.timeout),
                         confirmation.and_then(|confirmed| confirmed.persist.clone()),
+                        &annex_writes,
                     )
                     .await?;
                 if let Some(ids) = &candidate_ids {
@@ -1027,6 +1119,16 @@ impl nos_north::tls::Core for ServerCore {
                         &identity.name,
                     )
                     .await?;
+                if multi_targets.is_some() {
+                    self.multi_plans
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                    self.candidate_plan_texts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                }
                 if let Some(ids) = candidate_ids {
                     let mut candidates = self
                         .candidate
@@ -1035,6 +1137,10 @@ impl nos_north::tls::Core for ServerCore {
                     for id in ids {
                         candidates.remove(&id);
                     }
+                    self.rollback_annexes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clear();
                     self.plans_candidate
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -1277,6 +1383,10 @@ impl nos_north::tls::Core for ServerCore {
             let _cycle = self.candidate_cycle.lock().await;
             self.verify_candidate_lock(&identity)?;
             self.candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            self.rollback_annexes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
@@ -1622,6 +1732,26 @@ impl nos_north::tls::Core for ServerCore {
                     &*self.server,
                 )
                 .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            // The device configurations go back to `target`; the service instances (memory and data
+            // annexes) written since then must go back in the same commit, or they would describe
+            // changes that no longer exist. Other annexes (audit trail, queues) are history: left alone.
+            let annexes = self
+                .server
+                .store
+                .prepare_annex_return(
+                    target,
+                    &[
+                        MEMORY_ANNEX_PREFIX,
+                        DATA_ANNEX_PREFIX,
+                        nos_services::memory::PROPERTIES_ANNEX_PREFIX,
+                    ],
+                    &*self.server,
+                )
+                .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            *self
+                .rollback_annexes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = annexes;
             {
                 let mut candidates = self
                     .candidate
@@ -1644,12 +1774,54 @@ impl nos_north::tls::Core for ServerCore {
 
     fn authorize(
         &self,
-        _identity: &nos_north::tls::Identity,
-        _action: nos_north::tls::AccessAction,
-        _target: &nos_north::tls::NorthboundTarget,
+        identity: &nos_north::tls::Identity,
+        action: nos_north::tls::AccessAction,
+        target: &nos_north::tls::NorthboundTarget,
     ) -> Result<(), NorthError> {
-        // J4 follows the WP402 contract: any authenticated account is authorized until NACM in J7.
-        Ok(())
+        // Without a `nacm:` section every authenticated account is authorized, as before. With one,
+        // the data rules of RFC 8341 decide (see `NacmEquipements::authorize_data`).
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(());
+        };
+        nacm.authorize_data(identity, action, target)
+            .inspect_err(|_| {
+                crate::observability::observe_nacm_denial(match identity.listener {
+                    nos_north::tls::Listener::Restconf => "restconf",
+                    nos_north::tls::Listener::Netconf => "netconf",
+                    nos_north::tls::Listener::JsonRpc => "jsonrpc",
+                    nos_north::tls::Listener::Cli => "cli",
+                });
+            })
+    }
+
+    fn schema_text_served(&self, module: &str) -> bool {
+        // Standard IETF modules, and every module whose text the loader read (project, package and
+        // compatibility YANG). A module without text is not announced as downloadable.
+        module.starts_with("ietf-") || self.sources_yang.keys().any(|(name, _)| name == module)
+    }
+
+    fn authorize_session_close(
+        &self,
+        identity: &nos_north::tls::Identity,
+        owner: &str,
+    ) -> Result<(), NorthError> {
+        if identity.name == owner {
+            return Ok(());
+        }
+        match &self.nacm_equipements {
+            Some(nacm) if nacm.may_close_sessions_of_others(&identity.name) => Ok(()),
+            _ => {
+                crate::observability::observe_nacm_denial("cli");
+                Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::AccessDenied,
+                    path: None,
+                    message: "access denied".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            }
+        }
     }
 
     fn manage_device_deep(
@@ -3396,7 +3568,7 @@ impl Server {
             )
         })?;
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
-        let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
+        let target = ssh_target_keyed(&eq)?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
             NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
@@ -3831,6 +4003,7 @@ impl Server {
         let cache = CacheSchemas::new(configuration.cache_schemas.clone())
             .context("initializing the model cache")?;
         let services_registry = Arc::new(ServicePointRegistry::new());
+        services_registry.set_properties_source(Arc::new(StoredProperties(Arc::clone(&store))));
         let schemas_services = Arc::new(SchemaServices::default());
         let devices = Inventory::on(&store)
             .list_entries()
@@ -4424,7 +4597,7 @@ impl Server {
                 .obtain_or_rebuild_schema(&eq, profile)
                 .map_err(NorthError::Device);
         }
-        let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
+        let target = ssh_target_keyed(&eq)?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
             NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
@@ -4470,7 +4643,7 @@ impl Server {
         if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
             return self.sync_from_adapter(&eq, adapter, author).await;
         }
-        let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
+        let target = ssh_target_keyed(&eq)?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
             NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
@@ -4589,9 +4762,17 @@ impl Server {
         };
 
         let connector = NetconfConnector::per_profile(profile.clone());
-        nos_devices::drifts::verify_drifts(&connector, &eq, None, &schema, &self.store)
-            .await
-            .map_err(|e| NorthError::Device(Box::new(e)))
+        let key = optional_master_key()?;
+        nos_devices::drifts::verify_drifts_with_key(
+            &connector,
+            &eq,
+            None,
+            &schema,
+            &self.store,
+            key.as_ref(),
+        )
+        .await
+        .map_err(|e| NorthError::Device(Box::new(e)))
     }
 
     fn read_internal_config(
@@ -4680,6 +4861,7 @@ impl Server {
             message: message.to_owned(),
             schema,
             settings,
+            master_key: optional_master_key()?.map(Arc::new),
         };
         // This path explicitly calls `NetconfConnector`; the other transports are
         // wired by later packages, even if the profile declares several.
@@ -5429,8 +5611,7 @@ impl Server {
             let schema_device = self
                 .obtain_or_rebuild_schema(&record, profile)
                 .map_err(NorthError::Device)?;
-            let target =
-                Inventory::ssh_target(&record).map_err(|e| NorthError::Device(Box::new(e)))?;
+            let target = ssh_target_keyed(&record)?;
             let connector = NetconfConnector::per_profile(profile.clone());
             let connection_duration = profile.timeouts.connection;
             let mut session =
@@ -5655,6 +5836,15 @@ fn read_mandatory_annex(store: &Store, key: &str) -> Result<Vec<u8>> {
     store
         .read_annex(key)?
         .ok_or_else(|| anyhow::anyhow!("memory annex listed but missing : {key}"))
+}
+
+/// SSH target of a device, with the master key when one is configured: encrypted credentials
+/// work for every command that opens a connection (sync-from, check-sync, load-models...).
+fn ssh_target_keyed(
+    device: &Device,
+) -> Result<nos_connect::netconf_transport::SshTarget, NorthError> {
+    let key = optional_master_key()?;
+    Inventory::ssh_target_opt(device, key.as_ref()).map_err(|e| NorthError::Device(Box::new(e)))
 }
 
 fn optional_master_key() -> Result<Option<MasterKey>, NorthError> {
@@ -6328,6 +6518,12 @@ impl Server {
             },
         )
         .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let text = preview_mask::mask_service_text(
+            text,
+            &plan,
+            transaction.as_ref(),
+            &SchemasFromServer { server: self },
+        );
         Ok(nos_north::commands::ServiceProject {
             text,
             fingerprint: transaction.map(|t| t.fingerprint),
@@ -6445,6 +6641,7 @@ impl ServicesEngine for Server {
             .map_err(|e| NorthError::Service(Box::new(e)))?;
             let schemas = SchemasFromServer { server: self };
             render_changes(&modifications, format, &schemas)
+                .map(|text| preview_mask::mask_modifications_text(text, &modifications, &schemas))
                 .map_err(|e| NorthError::Service(Box::new(e)))
         })();
         std::future::ready(outcome)
@@ -6724,6 +6921,9 @@ impl nos_north::commands::PackagesEngine for Server {
                 reason: "server not started".to_owned(),
             })?;
             let instances_by_package = instances_by_package?;
+            // Definitions in force before the reload: used to put a relaunched VM back if its
+            // replacement does not start.
+            let old_definitions = loader.definitions_vm();
             let report = loader
                 .reload(&nos_compat::loader::ReloadOptions {
                     force,
@@ -6741,59 +6941,106 @@ impl nos_north::commands::PackagesEngine for Server {
                 .ok_or_else(|| NorthError::Packages {
                     reason: "server not started".to_owned(),
                 })?;
-            let vm_modified: BTreeSet<String> = report
-                .vm_to_stop
-                .iter()
-                .chain(&report.vm_to_relaunch)
-                .cloned()
-                .collect();
-            for point in bridge
-                .points_recorded()
-                .into_iter()
-                .filter(|p| vm_modified.contains(p.vm.name()))
-            {
-                let _ = self
-                    .services_registry
-                    .remove_external_callback(&point.point);
-            }
-            for vm in report.vm_to_stop.iter().chain(&report.vm_to_relaunch) {
-                let id = nos_compat::python_bridge::IdVm::new(vm);
-                bridge
-                    .stop_vm(&id)
-                    .await
-                    .map_err(|error| NorthError::Packages {
-                        reason: error.to_string(),
-                    })?;
-            }
-            let vms_to_launch: BTreeSet<String> = report
+            let packages_error = |error: nos_compat::errors::CompatError| NorthError::Packages {
+                reason: error.to_string(),
+            };
+            let register_callbacks = |vms: &BTreeSet<String>| -> Result<(), NorthError> {
+                for point in bridge.points_recorded() {
+                    if vms.contains(point.vm.name()) {
+                        let callback: Arc<dyn nos_services::servicepoint::ExternalServiceCallback> =
+                            Arc::new(CallbackTraceAdapter(bridge.callback_for(&point.point)));
+                        self.services_registry
+                            .replace_external_callback(&point.point, callback)
+                            .map_err(|error| NorthError::Packages {
+                                reason: error.to_string(),
+                            })?;
+                    }
+                }
+                Ok(())
+            };
+            let unregister_callbacks = |vms: &BTreeSet<String>| {
+                for point in bridge.points_recorded() {
+                    if vms.contains(point.vm.name()) {
+                        let _ = self
+                            .services_registry
+                            .remove_external_callback(&point.point);
+                    }
+                }
+            };
+            let relaunched: BTreeSet<String> = report.vm_to_relaunch.iter().cloned().collect();
+            let new_vms: BTreeSet<String> = report
                 .vm_to_launch
                 .iter()
-                .chain(&report.vm_to_relaunch)
+                .filter(|vm| !relaunched.contains(*vm))
                 .cloned()
                 .collect();
-            for definition in loader
-                .definitions_vm()
-                .into_iter()
-                .filter(|d| vms_to_launch.contains(&d.name))
-            {
-                bridge
-                    .launch_vm(definition)
-                    .await
-                    .map_err(|error| NorthError::Packages {
-                        reason: error.to_string(),
-                    })?;
-            }
-            for point in bridge.points_recorded() {
-                if vms_to_launch.contains(point.vm.name()) {
-                    let callback: Arc<dyn nos_services::servicepoint::ExternalServiceCallback> =
-                        Arc::new(CallbackTraceAdapter(bridge.callback_for(&point.point)));
-                    self.services_registry
-                        .replace_external_callback(&point.point, callback)
-                        .map_err(|error| NorthError::Packages {
-                            reason: error.to_string(),
-                        })?;
+            let new_definitions = loader.definitions_vm();
+
+            // Step 1: start the brand-new VMs while the old ones keep serving. A failure stops what
+            // this reload started and leaves every existing VM and callback untouched.
+            let mut started: Vec<String> = Vec::new();
+            for definition in new_definitions.iter().filter(|d| new_vms.contains(&d.name)) {
+                match bridge.launch_vm(definition.clone()).await {
+                    Ok(_) => started.push(definition.name.clone()),
+                    Err(error) => {
+                        // The failed VM stays registered (its supervisor would retry): stop it too.
+                        started.push(definition.name.clone());
+                        for name in &started {
+                            let _ = bridge
+                                .stop_vm(&nos_compat::python_bridge::IdVm::new(name))
+                                .await;
+                        }
+                        return Err(packages_error(error));
+                    }
                 }
             }
+
+            // Step 2: replace the modified VMs (same name: the old process must exit first). The
+            // callbacks of a VM are unregistered only just before its replacement and re-registered
+            // right after; if the replacement fails, the previous definition is started again.
+            for name in &report.vm_to_relaunch {
+                let one: BTreeSet<String> = std::iter::once(name.clone()).collect();
+                unregister_callbacks(&one);
+                let id = nos_compat::python_bridge::IdVm::new(name);
+                let result = match bridge.stop_vm(&id).await {
+                    Ok(()) => match new_definitions.iter().find(|d| &d.name == name) {
+                        Some(definition) => bridge.launch_vm(definition.clone()).await.map(|_| ()),
+                        None => Ok(()),
+                    },
+                    Err(error) => Err(error),
+                };
+                match result {
+                    Ok(()) => {
+                        register_callbacks(&one)?;
+                    }
+                    Err(error) => {
+                        // Roll back: previous definition of this VM and VMs started in step 1.
+                        if let Some(previous) = old_definitions.iter().find(|d| &d.name == name) {
+                            let _ = bridge.stop_vm(&id).await;
+                            if bridge.launch_vm(previous.clone()).await.is_ok() {
+                                let _ = register_callbacks(&one);
+                            }
+                        }
+                        for started_name in &started {
+                            let _ = bridge
+                                .stop_vm(&nos_compat::python_bridge::IdVm::new(started_name))
+                                .await;
+                        }
+                        return Err(packages_error(error));
+                    }
+                }
+            }
+
+            // Step 3: the replacements are up; now retire the VMs that no package needs any more.
+            let removed: BTreeSet<String> = report.vm_to_stop.iter().cloned().collect();
+            unregister_callbacks(&removed);
+            for vm in &report.vm_to_stop {
+                let id = nos_compat::python_bridge::IdVm::new(vm);
+                bridge.stop_vm(&id).await.map_err(packages_error)?;
+            }
+
+            // Step 4: publish the callbacks of the new VMs.
+            register_callbacks(&new_vms)?;
             Ok(nos_north::commands::PackagesReport {
                 results: report
                     .results
@@ -7235,12 +7482,14 @@ impl ReturnVerifier for Server {
     }
 }
 
-impl TransactionsEngine for Server {
-    async fn schedule_transaction(
+impl Server {
+    /// Plans a transaction on `targets`, with annexes (`None`: removal) written in the same commit.
+    async fn schedule_transaction_with_annexes(
         &self,
         targets: Vec<(DeviceId, ModificationTarget)>,
         confirmed: Option<std::time::Duration>,
         persist: Option<String>,
+        annexes: &[AnnexWrite],
     ) -> Result<nos_txn::transaction::PlanTransaction, NorthError> {
         let start = std::time::Instant::now();
         let connector = NetconfConnector::new();
@@ -7264,6 +7513,12 @@ impl TransactionsEngine for Server {
                 .modify(id, target)
                 .map_err(|e| NorthError::Transaction(Box::new(e)))?;
         }
+        for (key, bytes) in annexes {
+            match bytes {
+                Some(bytes) => transaction.write_annex(key, bytes.clone()),
+                None => transaction.remove_annex(key),
+            }
+        }
         let options = OptionsTransaction {
             confirmed,
             persist,
@@ -7277,6 +7532,18 @@ impl TransactionsEngine for Server {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(plan.id, transaction);
         Ok(plan)
+    }
+}
+
+impl TransactionsEngine for Server {
+    async fn schedule_transaction(
+        &self,
+        targets: Vec<(DeviceId, ModificationTarget)>,
+        confirmed: Option<std::time::Duration>,
+        persist: Option<String>,
+    ) -> Result<nos_txn::transaction::PlanTransaction, NorthError> {
+        self.schedule_transaction_with_annexes(targets, confirmed, persist, &[])
+            .await
     }
 
     async fn apply_transaction(
@@ -7675,16 +7942,43 @@ fn host_fingerprint_of(device: &Device) -> Option<String> {
     (!fingerprint.is_empty()).then(|| fingerprint.to_owned())
 }
 
-/// The adapter settings of a profile, if its transport is `adapter`.
-fn adapter_settings(profile: &DeviceProfile) -> Option<&ProfileAdapterSettings> {
+/// Name of the built-in adapter package that serves the profiles with a `gnmi` transport.
+const GNMI_ADAPTER_PACKAGE: &str = "gnmi";
+
+/// The adapter settings of a profile: those of its `adapter` transport, or, for a profile with a
+/// `gnmi` transport, the settings of the built-in `gnmi` package derived from the gNMI parameters
+/// (the credentials come from the inventory, see `adapter_of`).
+fn adapter_settings(profile: &DeviceProfile) -> Option<Cow<'_, ProfileAdapterSettings>> {
     profile
         .extensions
         .transports
         .iter()
         .find_map(|transport| match transport {
-            ProfileTransport::Adapter(settings) => Some(settings),
+            ProfileTransport::Adapter(settings) => Some(Cow::Borrowed(settings)),
+            ProfileTransport::Gnmi(parameters) => {
+                Some(Cow::Owned(gnmi_adapter_settings(parameters)))
+            }
             _ => None,
         })
+}
+
+/// Settings of the built-in `gnmi` adapter for the gNMI parameters of a profile.
+fn gnmi_adapter_settings(
+    parameters: &nos_connect::profile::GnmiProfileParameters,
+) -> ProfileAdapterSettings {
+    let settings = nos_adapter::builtin::gnmi::profile_settings(
+        &parameters.encoding.name().to_ascii_lowercase(),
+        parameters.origin.as_text(),
+        &parameters.read_paths,
+        &parameters.required_models,
+        parameters.target.as_deref(),
+    );
+    ProfileAdapterSettings {
+        package: GNMI_ADAPTER_PACKAGE.to_owned(),
+        port: Some(parameters.port),
+        settings,
+        credential_refs: BTreeMap::new(),
+    }
 }
 
 /// Transaction settings of an adapter device: the adapter owns the write sequence, so only the
@@ -8027,7 +8321,7 @@ impl Server {
             return Ok(());
         };
         if let Some(settings) = adapter_settings(found) {
-            self.adapters_for(device, profile, settings)?;
+            self.adapters_for(device, profile, &settings)?;
         }
         Ok(())
     }
@@ -8041,7 +8335,7 @@ impl Server {
         let Some(settings) = adapter_settings(profile) else {
             return Ok(None);
         };
-        let shared = Arc::clone(self.adapters_for(&eq.id, &profile.name, settings)?);
+        let shared = Arc::clone(self.adapters_for(&eq.id, &profile.name, &settings)?);
         let schema = shared.schema_of(&settings.package).map_err(|reason| {
             Box::new(DeviceError::IncompatibleProfile {
                 device: eq.id.clone(),
@@ -8055,6 +8349,15 @@ impl Server {
                 username_var = Some(variable.clone());
             } else {
                 secret_vars.insert(name.clone(), variable.clone());
+            }
+        }
+        if matches!(settings, Cow::Owned(_)) {
+            // A gNMI profile carries no credential reference: the inventory entry of the device does.
+            if let nos_devices::inventory::CredentialsSource::Environment { user, password } =
+                &eq.identifiers
+            {
+                username_var = Some(user.clone());
+                secret_vars.insert("password".to_owned(), password.clone());
             }
         }
         Ok(Some(AdapterDevice {
@@ -11680,6 +11983,75 @@ mod tests {
             end(post);
         }
 
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn direct_edit_of_two_devices_is_planned_and_applied_as_one_transaction() {
+            let post = mount_post_j4("revue-multi-equipements", 2).await;
+            let (a, b) = (post.ids[0].clone(), post.ids[1].clone());
+            let core = &*post.core;
+            let session = identity_test(41);
+            let plan = Core::prepare_plan(
+                core,
+                &session,
+                vec![
+                    desired(&post.server, &b, "name", "multi-b").await,
+                    desired(&post.server, &a, "name", "multi-a").await,
+                ],
+            )
+            .await
+            .expect("one plan for two devices");
+            assert_eq!(plan.devices.len(), 2);
+            assert!(!plan.empty);
+            let applied = Core::apply_plan(
+                core,
+                &session,
+                &plan,
+                &NorthCommitOptions::new_items("restconf PATCH"),
+            )
+            .await
+            .expect("one transaction over both devices");
+            assert!(applied.version.is_some());
+            assert_eq!(
+                running(&post.server, &a, "name").await.as_deref(),
+                Some("multi-a")
+            );
+            assert_eq!(
+                running(&post.server, &b, "name").await.as_deref(),
+                Some("multi-b")
+            );
+            // The plan is spent: applying it again is refused instead of touching one device only.
+            assert!(
+                Core::apply_plan(
+                    core,
+                    &session,
+                    &plan,
+                    &NorthCommitOptions::new_items("restconf PATCH")
+                )
+                .await
+                .is_err()
+            );
+            // Two edits of one device, or a server-tree edit, cannot be combined.
+            let twice = Core::prepare_plan(
+                core,
+                &session,
+                vec![
+                    desired(&post.server, &a, "name", "x").await,
+                    desired(&post.server, &a, "contact", "y").await,
+                ],
+            )
+            .await;
+            assert!(matches!(twice, Err(NorthError::Usage { .. })));
+            let mut server_edit = desired(&post.server, &a, "name", "z").await;
+            server_edit.device = None;
+            let mixed = Core::prepare_plan(
+                core,
+                &session,
+                vec![desired(&post.server, &b, "name", "z").await, server_edit],
+            )
+            .await;
+            assert!(matches!(mixed, Err(NorthError::Usage { .. })));
+            end(post);
+        }
+
         // requirement: RFC6241-8.4.1-MUST-5
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn session_end_keeps_confirmed_commit_with_persist_and_cancels_without() {
@@ -12337,6 +12709,166 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    const NCS_DEVICES_MODULE: &str = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs;
+        container devices { list device { key name; leaf name { type string; } leaf address { type string; } leaf port { type uint16; } leaf authgroup { type string; }
+          container device-type { container netconf { presence "netconf"; } } } } }"#;
+
+    async fn devices_core_bench(
+        name: &str,
+        policy: Option<&str>,
+    ) -> (PathBuf, Arc<Server>, ServerCore) {
+        let folder = folder_test(name);
+        let configuration = Configuration {
+            data: folder.join("donnees"),
+            cache_schemas: folder.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Arc::new(Server::open(&configuration).expect("server opened"));
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(NCS_DEVICES_MODULE, nos_yang::context::FormatSource::Yang)
+                .expect("ncs module")
+                .compile()
+                .expect("schema"),
+        );
+        let device = Device::new(
+            "r1",
+            "192.0.2.10",
+            "cli-profile",
+            nos_devices::inventory::CredentialsSource::Environment {
+                user: "U".to_owned(),
+                password: "P".to_owned(),
+            },
+            "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+        )
+        .expect("device");
+        Inventory::on(&server.store)
+            .add(device, &["cli-profile".to_owned()], "alice", Timestamp(1))
+            .expect("device added");
+        let mut core = ServerCore::new(Arc::clone(&server), schema);
+        if let Some(policy) = policy {
+            let value: yaml_serde::Value = yaml_serde::from_str(policy).expect("policy YAML");
+            core = core.avec_nacm_equipements(
+                crate::nacm_equipements::NacmEquipements::from_yaml(&value).expect("policy"),
+            );
+        }
+        (folder, server, core)
+    }
+
+    #[tokio::test]
+    async fn reading_devices_projects_the_inventory_only_when_asked() {
+        use nos_north::tls::{Core, Datastore, NorthboundTarget, ReadVersion};
+        let (folder, server, core) = devices_core_bench("projection-devices", None).await;
+        let alice = identity_cli_test("alice");
+        let devices = nos_data::path::DataPath::parse("/tailf-ncs:devices").expect("path");
+        let tree = core
+            .read_config(
+                &alice,
+                Datastore::Running,
+                &NorthboundTarget::Server(devices),
+                ReadVersion::Current,
+            )
+            .await
+            .expect("read")
+            .expect("tree");
+        let address =
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/address")
+                .expect("path");
+        let node = tree.obtain(&address).expect("the device address is served");
+        assert_eq!(
+            node.value().map(|value| value.canonical_form()).as_deref(),
+            Some("192.0.2.10")
+        );
+        let group =
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/authgroup")
+                .expect("path");
+        assert_eq!(
+            tree.obtain(&group)
+                .and_then(|node| node.value().map(|value| value.canonical_form()))
+                .as_deref(),
+            Some("default")
+        );
+        let root = core
+            .read_config(
+                &alice,
+                Datastore::Running,
+                &NorthboundTarget::Server(nos_data::path::DataPath::root()),
+                ReadVersion::Current,
+            )
+            .await
+            .expect("read")
+            .expect("tree");
+        assert!(
+            root.obtain(&address).is_none(),
+            "a read that does not ask for /devices is unchanged"
+        );
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // requirement: NSO-OPS-NACM-03
+    #[tokio::test]
+    async fn data_rules_gate_reads_and_writes_of_the_server_tree() {
+        use nos_north::tls::{AccessAction, Core, Datastore, NorthboundTarget, ReadVersion};
+        let (folder, server, core) = devices_core_bench(
+            "nacm-donnees",
+            Some(
+                "groups: {admins: [root], readers: [bob]}\nrules:\n  - {name: readers-read, groups: [readers], path: /tailf-ncs:devices, access: read, action: permit}\n  - {name: others-no-port, path: \"/tailf-ncs:devices/device[name='r1']/port\", access: read, action: deny}\ndata_write_default: deny\n",
+            ),
+        )
+        .await;
+        let devices = nos_data::path::DataPath::parse("/tailf-ncs:devices").expect("path");
+        let target = NorthboundTarget::Server(devices);
+        // Writes: denied by default for a reader, allowed for an administrator.
+        assert!(
+            core.authorize(&identity_cli_test("bob"), AccessAction::Write, &target)
+                .is_err()
+        );
+        assert!(
+            core.authorize(&identity_cli_test("root"), AccessAction::Write, &target)
+                .is_ok()
+        );
+        // Reads: the reader sees the address, an unlisted user does not see the denied port.
+        let read = |name: &'static str| {
+            let core = &core;
+            let target = target.clone();
+            async move {
+                core.read_config(
+                    &identity_cli_test(name),
+                    Datastore::Running,
+                    &target,
+                    ReadVersion::Current,
+                )
+                .await
+                .expect("read")
+                .expect("tree")
+            }
+        };
+        let address =
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/address")
+                .expect("path");
+        let port = nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/port")
+            .expect("path");
+        let for_bob = read("bob").await;
+        assert!(for_bob.obtain(&address).is_some());
+        assert!(
+            for_bob.obtain(&port).is_some(),
+            "the reader rule comes first"
+        );
+        let for_root = read("root").await;
+        assert!(for_root.obtain(&port).is_some());
+        let for_nobody = read("carol").await;
+        assert!(
+            for_nobody.obtain(&port).is_none(),
+            "a denied leaf is omitted from the read"
+        );
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     fn cli_nacm_counter(metrics: &str) -> u64 {
         metrics
             .lines()
@@ -12344,5 +12876,19 @@ mod tests {
             .and_then(|line| line.split_whitespace().last())
             .and_then(|value| value.parse().ok())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn gnmi_profile_is_routed_to_the_builtin_gnmi_adapter() {
+        let yaml = include_str!("../../../profils/arista-eos/profil.yaml");
+        let profile = DeviceProfile::from_yaml(yaml).expect("gNMI profile");
+        let settings = adapter_settings(&profile).expect("a gNMI profile goes through an adapter");
+        assert_eq!(settings.package, GNMI_ADAPTER_PACKAGE);
+        assert_eq!(settings.port, Some(6030));
+        assert!(matches!(settings, Cow::Owned(_)));
+        assert!(settings.credential_refs.is_empty());
+        let rendered = settings.settings.to_string();
+        assert!(rendered.contains("openconfig"), "{rendered}");
+        assert!(rendered.contains("/interfaces"), "{rendered}");
     }
 }

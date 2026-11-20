@@ -88,6 +88,85 @@ fn validate_non_config(view: NodeView<'_>, errors: &mut Vec<ValidationError>) {
     }
 }
 
+/// What the mandatory check needs to know about the `when` conditions (J2 only).
+#[derive(Clone, Copy)]
+struct WhenEnv<'a> {
+    scope: Scope,
+    /// Status of each present node that carries a `when`; `None` in J1 (`validate`).
+    statuses: Option<&'a HashMap<DataPath, bool>>,
+    masks: &'a MaskSet,
+    limits: XPathLimits,
+}
+
+/// Paths of the nodes whose `when` is false: they and their descendants are not part of the
+/// accessible tree (RFC 7950 §7.21.5, §6.4.1).
+#[derive(Debug, Default)]
+struct MaskSet {
+    paths: HashSet<DataPath>,
+}
+
+impl MaskSet {
+    fn from_statuses(statuses: &HashMap<DataPath, bool>) -> MaskSet {
+        MaskSet {
+            paths: statuses
+                .iter()
+                .filter(|(_, ok)| !**ok)
+                .map(|(p, _)| p.clone())
+                .collect(),
+        }
+    }
+
+    /// True if `path` or one of its ancestors is masked.
+    fn covers(&self, path: &DataPath) -> bool {
+        if self.paths.is_empty() {
+            return false;
+        }
+        let steps = path.steps();
+        (1..=steps.len()).any(|k| {
+            self.paths
+                .contains(&DataPath::from_steps(steps[..k].to_vec()))
+        })
+    }
+
+    fn to_vec(&self) -> Vec<DataPath> {
+        self.paths.iter().cloned().collect()
+    }
+}
+
+/// Evaluates the `when` conditions of a node **absent** from the tree, with the absent node
+/// itself as context node (its parent is then the parent path). `true` if they all hold (or
+/// cannot be evaluated: the error is reported on the nodes that are present).
+fn absent_conditions_hold(
+    tree: &DataTree,
+    schema: NodeSchema<'_>,
+    parent: &DataPath,
+    masks: &MaskSet,
+    limits: XPathLimits,
+) -> bool {
+    let node_path = if schema.kind().is_data_node() {
+        parent.join(Step::simple(Some(schema.module()), schema.name()))
+    } else {
+        parent.clone()
+    };
+    for when in schema.conditions_when() {
+        let context = if when.parent_context {
+            parent.clone()
+        } else {
+            node_path.clone()
+        };
+        let ctx = XPathContext::new(tree, &context)
+            .with_limits(limits)
+            .with_absent_context()
+            .with_masked_nodes(masks.to_vec());
+        if let Ok(false) = compile_expression(&when.constraint, &limits)
+            .and_then(|e| e.evaluate_boolean(&ctx).map_err(|e| e.to_string()))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Checks the mandatory leaves and choices under a reference-ancestor domain.
 fn verify_node_mandatory(
     tree: &DataTree,
@@ -95,18 +174,30 @@ fn verify_node_mandatory(
     path_context: &DataPath,
     parent_data_path: &DataPath,
     in_case: Option<NodeSchema<'_>>,
-    validation_when: (Scope, Option<&HashMap<DataPath, bool>>),
+    validation_when: WhenEnv<'_>,
     errors: &mut Vec<ValidationError>,
 ) {
-    let (scope, statuts_when) = validation_when;
+    let scope = validation_when.scope;
     if is_when_sub_condition(schema_node) {
         let node_path =
             parent_data_path.join(Step::simple(Some(schema_node.module()), schema_node.name()));
-        let active = statuts_when.and_then(|statuses| {
-            statuses
-                .get(&node_path)
-                .or_else(|| statuses.get(path_context))
-                .copied()
+        let active = validation_when.statuses.and_then(|statuses| {
+            if statuses.get(path_context) == Some(&false) {
+                return Some(false);
+            }
+            // A `when` written on the (absent) node itself is evaluated with the node as
+            // context node.
+            match statuses.get(&node_path) {
+                Some(status) => Some(*status),
+                None if !schema_node.conditions_when().is_empty() => Some(absent_conditions_hold(
+                    tree,
+                    schema_node,
+                    parent_data_path,
+                    validation_when.masks,
+                    validation_when.limits,
+                )),
+                None => statuses.get(path_context).copied(),
+            }
         });
         if active != Some(true) {
             return;
@@ -283,6 +374,7 @@ pub fn validate(tree: &DataTree, options: &OptionsValidation) -> Result<(), Vali
 
     // 2. Check of mandatory leaves and choices
     let root_path = DataPath::root();
+    let no_masks = MaskSet::default();
     let ctx = tree.schema();
     for racine_schema in ctx.roots() {
         // Get the topmost root node in the schema (including Choice/Container)
@@ -296,7 +388,12 @@ pub fn validate(tree: &DataTree, options: &OptionsValidation) -> Result<(), Vali
             &root_path,
             &root_path,
             None,
-            (options.scope, None),
+            WhenEnv {
+                scope: options.scope,
+                statuses: None,
+                masks: &no_masks,
+                limits: XPathLimits::default(),
+            },
             &mut errors,
         );
     }
@@ -710,24 +807,184 @@ fn expression_error(path: DataPath, reason: String) -> ValidationError {
 
 fn compile_expression(
     constraint: &nos_yang::schema::XPathConstraint,
+    limits: &XPathLimits,
 ) -> Result<Expression, String> {
     let mut p = Prefixes::new().with_current_module(&constraint.module_definition);
     for (path_prefix, module) in &constraint.prefixes {
         p = p.with(path_prefix, module);
     }
-    Expression::parse(&constraint.text, &p).map_err(|e| e.to_string())
+    Expression::parse_with_limits(&constraint.text, &p, limits).map_err(|e| e.to_string())
 }
 
+/// Evaluates a `must`: the accessible tree excludes the nodes whose `when` is false.
 fn evaluate_expression(
     tree: &DataTree,
     path: &DataPath,
     constraint: &nos_yang::schema::XPathConstraint,
     options: &OptionsValidationComplete,
+    masks: &MaskSet,
 ) -> Result<bool, String> {
-    let expression = compile_expression(constraint)?;
+    let expression = compile_expression(constraint, &options.limits)?;
     expression
-        .evaluate_boolean(&XPathContext::new(tree, path).with_limits(options.limits))
+        .evaluate_boolean(
+            &XPathContext::new(tree, path)
+                .with_limits(options.limits)
+                .with_masked_nodes(masks.to_vec()),
+        )
         .map_err(|e| e.to_string())
+}
+
+/// Names an expression can read: identifiers (without prefix, not followed by `(`), and, when
+/// the expression tests names (`local-name()`, `name()`), its string literals.
+fn expression_names(text: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let tests_names = text.contains("local-name") || text.contains("name()");
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' || c == '"' {
+            let mut j = i + 1;
+            let mut literal = String::new();
+            while j < chars.len() && chars[j] != c {
+                literal.push(chars[j]);
+                j += 1;
+            }
+            if tests_names {
+                names.insert(literal);
+            }
+            i = j + 1;
+        } else if c == '_' || c.is_alphabetic() {
+            let mut j = i;
+            let mut word = String::new();
+            while j < chars.len()
+                && (chars[j] == '_'
+                    || chars[j] == '-'
+                    || chars[j] == '.'
+                    || chars[j].is_alphanumeric()
+                    || chars[j] == ':')
+            {
+                word.push(chars[j]);
+                j += 1;
+            }
+            let mut k = j;
+            while k < chars.len() && chars[k].is_whitespace() {
+                k += 1;
+            }
+            let is_function = k < chars.len() && chars[k] == '(';
+            if !is_function {
+                let local = word.rsplit(':').next().unwrap_or(&word).to_owned();
+                if !local.is_empty() {
+                    names.insert(local);
+                }
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    names
+}
+
+/// Schema nodes whose `when` takes part in a circular dependency (RFC 7950 §7.21.5): a node
+/// depends on the nodes carrying a `when` whose name its conditions mention. The graph is
+/// built per **schema** node (not per instance) and its strongly connected components are
+/// found in linear time, so the cost does not grow with the number of list entries.
+/// A node that reads only itself is not a cycle (its own context node is a dummy node).
+fn when_cycle_schemas(
+    entries: &[(DataPath, NodeSchema<'_>)],
+) -> HashSet<nos_yang::context::SchemaNodeId> {
+    let mut index: HashMap<nos_yang::context::SchemaNodeId, usize> = HashMap::new();
+    let mut schemas: Vec<NodeSchema<'_>> = Vec::new();
+    for (_, schema) in entries {
+        index.entry(schema.id()).or_insert_with(|| {
+            schemas.push(*schema);
+            schemas.len() - 1
+        });
+    }
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, schema) in schemas.iter().enumerate() {
+        by_name.entry(schema.name()).or_default().push(i);
+    }
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); schemas.len()];
+    for (i, schema) in schemas.iter().enumerate() {
+        let mut names = HashSet::new();
+        for condition in schema.conditions_when() {
+            names.extend(expression_names(&condition.constraint.text));
+        }
+        for name in &names {
+            if let Some(targets) = by_name.get(name.as_str()) {
+                for &j in targets {
+                    if j != i && !edges[i].contains(&j) {
+                        edges[i].push(j);
+                    }
+                }
+            }
+        }
+    }
+    // Iterative Tarjan.
+    let n = schemas.len();
+    let mut order = vec![usize::MAX; n];
+    let mut low = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut counter = 0usize;
+    let mut in_cycle = vec![false; n];
+    for root in 0..n {
+        if order[root] != usize::MAX {
+            continue;
+        }
+        let mut work: Vec<(usize, usize)> = vec![(root, 0)];
+        order[root] = counter;
+        low[root] = counter;
+        counter += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        while let Some(&(v, next)) = work.last() {
+            if next < edges[v].len() {
+                if let Some(top) = work.last_mut() {
+                    top.1 += 1;
+                }
+                let w = edges[v][next];
+                if order[w] == usize::MAX {
+                    order[w] = counter;
+                    low[w] = counter;
+                    counter += 1;
+                    stack.push(w);
+                    on_stack[w] = true;
+                    work.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(order[w]);
+                }
+            } else {
+                work.pop();
+                if let Some(&(parent, _)) = work.last() {
+                    low[parent] = low[parent].min(low[v]);
+                }
+                if low[v] == order[v] {
+                    let mut component = Vec::new();
+                    while let Some(w) = stack.pop() {
+                        on_stack[w] = false;
+                        component.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    if component.len() > 1 {
+                        for w in component {
+                            in_cycle[w] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    schemas
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| in_cycle[*i])
+        .map(|(_, schema)| schema.id())
+        .collect()
 }
 
 fn evaluate_whens(
@@ -744,32 +1001,11 @@ fn evaluate_whens(
         }
     }
     let mut results = HashMap::new();
-    let mut reads = vec![vec![false; remaining_entries.len()]; remaining_entries.len()];
-    for (i, (_, schema)) in remaining_entries.iter().enumerate() {
-        let conditions = schema.conditions_when();
-        for (j, (_, target)) in remaining_entries.iter().enumerate() {
-            if i != j
-                && conditions.iter().any(|condition| {
-                    condition
-                        .constraint
-                        .text
-                        .contains(&format!("local-name()='{}'", target.name()))
-                })
-            {
-                reads[i][j] = true;
-            }
-        }
-    }
-    for k in 0..remaining_entries.len() {
-        for i in 0..remaining_entries.len() {
-            for j in 0..remaining_entries.len() {
-                reads[i][j] |= reads[i][k] && reads[k][j];
-            }
-        }
-    }
-    let cyclic: HashSet<_> = (0..remaining_entries.len())
-        .filter(|&i| (0..remaining_entries.len()).any(|j| i != j && reads[i][j] && reads[j][i]))
-        .map(|i| remaining_entries[i].0.clone())
+    let cyclic_schemas = when_cycle_schemas(&remaining_entries);
+    let cyclic: HashSet<DataPath> = remaining_entries
+        .iter()
+        .filter(|(_, schema)| cyclic_schemas.contains(&schema.id()))
+        .map(|(path, _)| path.clone())
         .collect();
     for path in &cyclic {
         errors.push(expression_error(
@@ -808,7 +1044,7 @@ fn evaluate_whens(
                         .collect();
                     ctx = ctx.with_masked_nodes(added_items);
                 }
-                let eval = compile_expression(&when.constraint)
+                let eval = compile_expression(&when.constraint, &options.limits)
                     .and_then(|e| e.evaluate_boolean(&ctx).map_err(|e| e.to_string()));
                 match eval {
                     Ok(v) => status &= v,
@@ -862,6 +1098,7 @@ fn verify_leafref(
     path: &DataPath,
     view: NodeView<'_>,
     options: &OptionsValidationComplete,
+    masks: &MaskSet,
     errors: &mut Vec<ValidationError>,
 ) {
     let Some(value) = view.value() else {
@@ -870,6 +1107,25 @@ fn verify_leafref(
     let Some(ty) = view.schema().leaf_type() else {
         return;
     };
+    if ty.kind() == nos_yang::schema::TypeKind::InstanceIdentifier && ty.requires_instance() {
+        // `require-instance true`: the designated node must exist in the accessible tree.
+        if let crate::value::DataValue::InstanceIdentifier(target) = value {
+            let exists = tree.obtain(target).is_some() && !masks.covers(target);
+            if !exists {
+                let canonical_form = value.canonical_form();
+                errors.push(ValidationError {
+                    path: path.clone(),
+                    kind: ValidationKind::InstanceRequired {
+                        value: canonical_form.clone(),
+                    },
+                    message: format!(
+                        "the instance-identifier value '{canonical_form}' of {path} designates no instance"
+                    ),
+                });
+            }
+        }
+        return;
+    }
     if ty.kind() != nos_yang::schema::TypeKind::Leafref || !ty.requires_instance() {
         return;
     }
@@ -887,8 +1143,13 @@ fn verify_leafref(
     for (path_prefix, target) in prefixes {
         p = p.with(&path_prefix, &target);
     }
-    let outcome = Expression::parse(&text, &p)
-        .and_then(|e| e.evaluate_nodes(&XPathContext::new(tree, path).with_limits(options.limits)));
+    let outcome = Expression::parse_with_limits(&text, &p, &options.limits).and_then(|e| {
+        e.evaluate_nodes(
+            &XPathContext::new(tree, path)
+                .with_limits(options.limits)
+                .with_masked_nodes(masks.to_vec()),
+        )
+    });
     match outcome {
         Ok(targets) => {
             let canonical_form = value.canonical_form();
@@ -920,13 +1181,15 @@ fn sub_path(path: &DataPath, parent: &DataPath) -> bool {
 fn verify_unique(
     tree: &DataTree,
     options: &OptionsValidationComplete,
+    masks: &MaskSet,
     errors: &mut Vec<ValidationError>,
 ) {
     let entries: Vec<_> = tree
         .browse()
-        .filter(|(_, v)| {
+        .filter(|(p, v)| {
             v.schema().kind() == NodeKind::List
                 && (options.scope == Scope::All || v.schema().is_config())
+                && !masks.covers(p)
         })
         .collect();
     let mut group_list = HashSet::new();
@@ -967,6 +1230,7 @@ fn verify_unique(
                     }
                     match tree
                         .obtain(&current)
+                        .filter(|_| !masks.covers(&current))
                         .and_then(|v| v.value().map(|x| (current.clone(), x.canonical_form())))
                     {
                         Some((p, v)) => {
@@ -1011,27 +1275,28 @@ fn find_data_schema<'a>(schema: NodeSchema<'a>, name: &str) -> Option<NodeSchema
     None
 }
 
-fn verify_schema_bounds(
-    tree: &DataTree,
-    options: &OptionsValidationComplete,
-    errors: &mut Vec<ValidationError>,
-) {
+/// What the bounds check needs: options and the status of the `when` conditions.
+struct BoundsEnv<'a> {
+    options: &'a OptionsValidationComplete,
+    statuses: &'a HashMap<DataPath, bool>,
+    masks: &'a MaskSet,
+}
+
+fn verify_schema_bounds(tree: &DataTree, env: &BoundsEnv<'_>, errors: &mut Vec<ValidationError>) {
     // Bounds are evaluated on instantiated nodes and on lists absent directly
     // under each concrete parent; presence-less containers are transparent.
     let mut domains = Vec::new();
     for (p, v) in tree.browse() {
-        if v.schema().kind() == NodeKind::List {
-            domains.push((p, Some(v.schema())));
+        if v.schema().kind() == NodeKind::List && !env.masks.covers(&p) {
+            domains.push((p, v.schema()));
         }
     }
     for schema in tree.schema().roots() {
-        verify_recursive_bound(tree, schema, &DataPath::root(), options, errors);
+        verify_recursive_bound(tree, schema, &DataPath::root(), env, errors);
     }
     for (parent_path, parent_schema) in domains {
-        if let Some(parent_schema) = parent_schema {
-            for schema in parent_schema.children() {
-                verify_recursive_bound(tree, schema, &parent_path, options, errors);
-            }
+        for schema in parent_schema.children() {
+            verify_recursive_bound(tree, schema, &parent_path, env, errors);
         }
     }
 }
@@ -1040,51 +1305,84 @@ fn verify_recursive_bound(
     tree: &DataTree,
     schema: NodeSchema<'_>,
     parent: &DataPath,
-    options: &OptionsValidationComplete,
+    env: &BoundsEnv<'_>,
     errors: &mut Vec<ValidationError>,
 ) {
+    let options = env.options;
     if options.scope == Scope::Config && !schema.is_config() {
         return;
     }
+    if env.masks.covers(parent) {
+        return;
+    }
+    // A node (or choice/case) under a false `when` is out of the accessible tree: its bounds
+    // do not apply. A node that is absent is judged by evaluating its own conditions.
+    let own_conditions = !schema.conditions_when().is_empty();
     match schema.kind() {
-        NodeKind::Choice | NodeKind::Case => {
+        NodeKind::Choice => {
+            if own_conditions
+                && !absent_conditions_hold(tree, schema, parent, env.masks, options.limits)
+            {
+                return;
+            }
             for e in schema.children() {
-                verify_recursive_bound(tree, e, parent, options, errors);
+                verify_recursive_bound(tree, e, parent, env, errors);
+            }
+        }
+        NodeKind::Case => {
+            // Only the case in use (RFC 7950 §7.9.2) is part of the data: the bounds of the
+            // other cases do not apply.
+            if !crate::defaults::case_in_use(tree, schema, parent) {
+                return;
+            }
+            if own_conditions
+                && !absent_conditions_hold(tree, schema, parent, env.masks, options.limits)
+            {
+                return;
+            }
+            for e in schema.children() {
+                verify_recursive_bound(tree, e, parent, env, errors);
             }
         }
         NodeKind::Container { presence: false } => {
             let p = parent.join(Step::simple(Some(schema.module()), schema.name()));
+            if node_under_false_when(tree, schema, &p, parent, env) {
+                return;
+            }
             for e in schema.children() {
-                verify_recursive_bound(tree, e, &p, options, errors);
+                verify_recursive_bound(tree, e, &p, env, errors);
             }
         }
         NodeKind::Container { presence: true } => {
             let p = parent.join(Step::simple(Some(schema.module()), schema.name()));
-            if tree.obtain(&p).is_some() {
+            if tree.obtain(&p).is_some() && !node_under_false_when(tree, schema, &p, parent, env) {
                 for e in schema.children() {
-                    verify_recursive_bound(tree, e, &p, options, errors);
+                    verify_recursive_bound(tree, e, &p, env, errors);
                 }
             }
         }
         NodeKind::List | NodeKind::LeavesList => {
-            let p = parent.join(Step::simple(Some(schema.module()), schema.name()));
-            let n = if schema.kind() == NodeKind::List {
-                // Only the children of the parent are looked at: a scan of the whole tree
-                // per list schema node made this check quadratic (46 s on a real router).
-                let siblings = if parent.depth() == 0 {
-                    tree.roots()
-                } else {
-                    tree.obtain(parent)
-                        .map(|view| view.children())
-                        .unwrap_or_default()
-                };
-                siblings
-                    .into_iter()
-                    .filter(|v| v.schema().id() == schema.id())
-                    .count()
+            // The entries of a list or of a leaf-list are the siblings that share the schema
+            // node. Only the children of the parent are looked at: a scan of the whole tree
+            // per schema node made this check quadratic (46 s on a real router).
+            let siblings = if parent.depth() == 0 {
+                tree.roots()
             } else {
-                tree.obtain(&p).map(|v| v.children().len()).unwrap_or(0)
-            } as u32;
+                tree.obtain(parent)
+                    .map(|view| view.children())
+                    .unwrap_or_default()
+            };
+            let n = siblings
+                .into_iter()
+                .filter(|v| v.schema().id() == schema.id())
+                .filter(|v| env.statuses.get(&v.path()) != Some(&false))
+                .count() as u32;
+            if n == 0
+                && own_conditions
+                && !absent_conditions_hold(tree, schema, parent, env.masks, options.limits)
+            {
+                return;
+            }
             if schema.min_elements() > 0 && n < schema.min_elements() {
                 errors.push(ValidationError {
                     path: parent.clone(),
@@ -1120,6 +1418,24 @@ fn verify_recursive_bound(
             }
         }
         _ => {}
+    }
+}
+
+/// True if the container `schema`, at path `node_path` under `parent`, is out of the
+/// accessible tree because its `when` is false (present: known status; absent: evaluated).
+fn node_under_false_when(
+    tree: &DataTree,
+    schema: NodeSchema<'_>,
+    node_path: &DataPath,
+    parent: &DataPath,
+    env: &BoundsEnv<'_>,
+) -> bool {
+    if schema.conditions_when().is_empty() {
+        return false;
+    }
+    match env.statuses.get(node_path) {
+        Some(status) => !*status,
+        None => !absent_conditions_hold(tree, schema, parent, env.masks, env.options.limits),
     }
 }
 
@@ -1207,11 +1523,15 @@ pub fn validate_complete(
         }
     }
     let conditions = evaluate_whens(&complete, options, &mut errors);
+    let masks = MaskSet::from_statuses(&conditions);
     for (path, view) in complete.browse() {
         if options.scope == Scope::Config && !view.schema().is_config() {
             continue;
         }
         let active = conditions.get(&path).copied().unwrap_or(true);
+        // A node below a node whose `when` is false is out of the accessible tree too: its
+        // `must` and `leafref` are not evaluated (the `when` itself is reported once, above).
+        let reachable = active && !masks.covers(&path);
         if !active {
             for when in view.schema().conditions_when() {
                 errors.push(ValidationError {
@@ -1226,9 +1546,9 @@ pub fn validate_complete(
                 });
             }
         }
-        if active {
+        if reachable {
             for constraint in view.schema().must_constraints() {
-                let outcome = evaluate_expression(&complete, &path, &constraint, options);
+                let outcome = evaluate_expression(&complete, &path, &constraint, options, &masks);
                 match outcome {
                     Ok(true) => {}
                     Ok(false) => errors.push(ValidationError {
@@ -1245,11 +1565,19 @@ pub fn validate_complete(
                     Err(reason) => errors.push(expression_error(path.clone(), reason)),
                 }
             }
-            verify_leafref(&complete, &path, view, options, &mut errors);
+            verify_leafref(&complete, &path, view, options, &masks, &mut errors);
         }
     }
-    verify_unique(&complete, options, &mut errors);
-    verify_schema_bounds(&complete, options, &mut errors);
+    verify_unique(&complete, options, &masks, &mut errors);
+    verify_schema_bounds(
+        &complete,
+        &BoundsEnv {
+            options,
+            statuses: &conditions,
+            masks: &masks,
+        },
+        &mut errors,
+    );
     // Absent conditional nodes are not visited, but the unconditional obligations
     // remain those of J1.
     if let Err(r) = validate(
@@ -1271,7 +1599,12 @@ pub fn validate_complete(
             &DataPath::root(),
             &DataPath::root(),
             None,
-            (options.scope, Some(&conditions)),
+            WhenEnv {
+                scope: options.scope,
+                statuses: Some(&conditions),
+                masks: &masks,
+                limits: options.limits,
+            },
             &mut errors,
         );
     }

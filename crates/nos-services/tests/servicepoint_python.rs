@@ -404,12 +404,30 @@ fn next(state: &State, data: DataTree, plan: &PlanService) -> State {
     }
 }
 
+/// These tests model "compute then apply": once a plan is computed, it counts as applied, so the
+/// callbacks are told (`CycleServices::apply` does this in production; `compute` alone is a dry run
+/// that must not change what a callback keeps with its instances).
+fn commit(m: &World, plan: &PlanService) {
+    for operation in plan.operations() {
+        match operation {
+            OperationService::Create { instance, point }
+            | OperationService::Modify { instance, point } => {
+                m.registry.notify_committed(Some(point), instance, false);
+            }
+            OperationService::Delete { instance } => {
+                m.registry.notify_committed(None, instance, true);
+            }
+        }
+    }
+}
+
 /// `compute` in a runtime task (worker thread): see the file header.
 async fn compute(
     m: &Arc<World>,
     state: &State,
     operations: Vec<OperationService>,
 ) -> Result<PlanService, ServiceError> {
+    let m_world = Arc::clone(m);
     let (m, e) = (Arc::clone(m), state.clone());
     match tokio::spawn(async move {
         m.cycle.compute(&CycleEntry {
@@ -421,7 +439,12 @@ async fn compute(
     })
     .await
     {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            if let Ok(plan) = &outcome {
+                commit(&m_world, plan);
+            }
+            outcome
+        }
         Err(e) => panic!("the calculation task failed : {e}"),
     }
 }
@@ -431,6 +454,7 @@ async fn redeploy_instance(
     state: &State,
     instance: &IdInstance,
 ) -> Result<PlanService, ServiceError> {
+    let m_world = Arc::clone(m);
     let (m, e, i) = (Arc::clone(m), state.clone(), instance.clone());
     match tokio::spawn(async move {
         redeploy(
@@ -446,7 +470,12 @@ async fn redeploy_instance(
     })
     .await
     {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            if let Ok(plan) = &outcome {
+                commit(&m_world, plan);
+            }
+            outcome
+        }
         Err(e) => panic!("the redeployment task failed : {e}"),
     }
 }

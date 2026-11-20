@@ -465,6 +465,24 @@ fn add_path_step(output: &mut String, view: NodeView<'_>, module_parent: Option<
     }
 }
 
+/// Option flag of a tree value that must be read back as a `string` (see [`is_pinned_string`]).
+/// Flags 0 (no value) and 1 (value read by its lexical form) are the original ones.
+const FLAG_PINNED_STRING: u8 = 0x10;
+/// Change tag of a value modification whose values must be read back as `string`s.
+const TAG_MODIFIED_VALUE_PINNED: u8 = 0x05;
+
+/// `true` for a `string` value of a `union` leaf that the lexical reading (`from_lexical`) would
+/// turn into another member (`"42"` is a `uint8` there): the variant is the union member, and the
+/// canonical text does not say which one it is.
+fn is_pinned_string(node: nos_yang::schema::NodeSchema<'_>, value: &DataValue) -> bool {
+    let DataValue::Chain(text) = value else {
+        return false;
+    };
+    node.leaf_type()
+        .is_some_and(|leaf_type| leaf_type.kind() == TypeKind::Union)
+        && DataValue::from_lexical(node, text).is_ok_and(|read| read != *value)
+}
+
 fn encode_node_view(
     view: NodeView<'_>,
     module_parent: Option<&str>,
@@ -493,7 +511,16 @@ fn encode_node_view(
             if is_empty {
                 write_u8(buf, 0);
             } else if let Some(val) = view.value() {
-                write_u8(buf, 1);
+                // A union leaf can hold the string form of a text that another member would
+                // read as a number: the canonical text alone would lose that member.
+                write_u8(
+                    buf,
+                    if is_pinned_string(view.schema(), val) {
+                        FLAG_PINNED_STRING
+                    } else {
+                        1
+                    },
+                );
                 write_text(buf, &val.canonical_form())?;
             } else {
                 write_u8(buf, 0);
@@ -655,6 +682,14 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn read_pinned_flag(&mut self) -> Result<bool, StorageError> {
+        match self.read_u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(self.corrupted("invalid pinned-string flag")),
+        }
+    }
+
     fn read_position(&mut self) -> Result<Position, StorageError> {
         let tag = self.read_u8()?;
         match tag {
@@ -697,6 +732,25 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Value of a tree node: option flag 0 (none), 1 (lexical text) or [`FLAG_PINNED_STRING`]
+    /// (text of a `string` member of a union, remembered in `pinned` to be set after the build).
+    fn read_node_value(
+        &mut self,
+        route: &'a str,
+        pinned: &mut Vec<(&'a str, &'a str)>,
+    ) -> Result<Option<&'a str>, StorageError> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => self.read_text().map(Some),
+            FLAG_PINNED_STRING => {
+                let text = self.read_text()?;
+                pinned.push((route, text));
+                Ok(Some(text))
+            }
+            _ => Err(self.corrupted("invalid option tag")),
+        }
+    }
+
     fn read_subtree(
         &mut self,
         expected_path: &DataPath,
@@ -708,14 +762,18 @@ impl<'a> Reader<'a> {
         }
         let mut tree_temp = DataTree::new(Arc::clone(schema));
         tree_temp.reserve(count.min(self.remaining() / 8));
-        let mut builder = tree_temp.builder();
-        for _ in 0..count {
-            let route_txt = self.read_text()?;
-            let val_opt = self.read_option(|l| l.read_text())?;
-            builder
-                .insert(route_txt, val_opt)
-                .map_err(StorageError::Data)?;
+        let mut pinned = Vec::new();
+        {
+            let mut builder = tree_temp.builder();
+            for _ in 0..count {
+                let route_txt = self.read_text()?;
+                let val_opt = self.read_node_value(route_txt, &mut pinned)?;
+                builder
+                    .insert(route_txt, val_opt)
+                    .map_err(StorageError::Data)?;
+            }
         }
+        apply_pinned_strings(&mut tree_temp, &pinned)?;
         tree_temp
             .sub_tree(expected_path)
             .ok_or_else(|| self.corrupted("subtree absent at the given path"))
@@ -772,14 +830,24 @@ impl<'a> Reader<'a> {
                         former_position,
                     }
                 }
-                0x03 => {
+                0x03 | TAG_MODIFIED_VALUE_PINNED => {
+                    let (pinned_prior, pinned_after) = if tag_kind == TAG_MODIFIED_VALUE_PINNED {
+                        (self.read_pinned_flag()?, self.read_pinned_flag()?)
+                    } else {
+                        (false, false)
+                    };
                     let before_text = self.read_text()?;
                     let after_txt = self.read_text()?;
                     let (_, node) = path.resolve(&schema).map_err(StorageError::Data)?;
-                    let prior =
-                        DataValue::from_lexical(node, before_text).map_err(StorageError::Data)?;
-                    let after =
-                        DataValue::from_lexical(node, after_txt).map_err(StorageError::Data)?;
+                    let read = |text: &str, pinned: bool| {
+                        if pinned {
+                            Ok(DataValue::Chain(text.to_owned()))
+                        } else {
+                            DataValue::from_lexical(node, text).map_err(StorageError::Data)
+                        }
+                    };
+                    let prior = read(before_text, pinned_prior)?;
+                    let after = read(after_txt, pinned_after)?;
                     ChangeKind::ModifiedValue { prior, after }
                 }
                 0x04 => {
@@ -813,6 +881,17 @@ fn validate_framing<'a>(
     bytes: &'a [u8],
     table: &'static str,
     key: &str,
+) -> Result<&'a [u8], StorageError> {
+    validate_framing_with(bytes, table, key, true)
+}
+
+/// Framing check; `check_crc: false` skips the checksum (O(size) of the whole entry) and only
+/// checks version and announced length.
+fn validate_framing_with<'a>(
+    bytes: &'a [u8],
+    table: &'static str,
+    key: &str,
+    check_crc: bool,
 ) -> Result<&'a [u8], StorageError> {
     if bytes.len() < 10 {
         return Err(StorageError::Corrupted {
@@ -849,6 +928,9 @@ fn validate_framing<'a>(
 
     let n = bytes.len();
     let crc_read = u32::from_le_bytes([bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1]]);
+    if !check_crc {
+        return Ok(&bytes[6..6 + len]);
+    }
     let crc_computed = checksum_control(&bytes[..n - 4]);
     if crc_read != crc_computed {
         return Err(StorageError::Corrupted {
@@ -1010,7 +1092,22 @@ fn encode_internal_entry(
                             }
                         }
                         ChangeKind::ModifiedValue { prior, after } => {
-                            write_u8(&mut block_config, 0x03);
+                            let pinned = c
+                                .path
+                                .resolve(difference.schema())
+                                .ok()
+                                .map(|(_, node)| {
+                                    (is_pinned_string(node, prior), is_pinned_string(node, after))
+                                })
+                                .filter(|(a, b)| *a || *b);
+                            match pinned {
+                                None => write_u8(&mut block_config, 0x03),
+                                Some((pinned_prior, pinned_after)) => {
+                                    write_u8(&mut block_config, TAG_MODIFIED_VALUE_PINNED);
+                                    write_u8(&mut block_config, u8::from(pinned_prior));
+                                    write_u8(&mut block_config, u8::from(pinned_after));
+                                }
+                            }
                             write_text(&mut block_config, &prior.canonical_form())?;
                             write_text(&mut block_config, &after.canonical_form())?;
                         }
@@ -1349,7 +1446,31 @@ pub(crate) fn decode_device_changes(
 /// # Ok(()) }
 /// ```
 pub fn decode_summary(bytes: &[u8]) -> Result<CommitSummary, StorageError> {
-    let body = validate_framing(bytes, LOG_TABLE, "resume")?;
+    decode_summary_with(bytes, true)
+}
+
+/// Like [`decode_summary`] but **without the checksum**: only the framing (version, announced
+/// length) and the bounds-checked header are read, in time independent of the size of the changes.
+/// For scans that filter many entries and only need the header of the ones they drop; whatever
+/// is returned to a caller must still go through [`decode_summary`].
+///
+/// # Errors
+///
+/// [`StorageError::Corrupted`], [`StorageError::UnknownFormat`].
+///
+/// ```no_run
+/// # use nos_store::format::decode_summary_unchecked;
+/// # fn example(bytes: &[u8]) -> Result<(), nos_store::errors::StorageError> {
+/// let summary = decode_summary_unchecked(bytes)?;
+/// println!("{}", summary.number_value);
+/// # Ok(()) }
+/// ```
+pub fn decode_summary_unchecked(bytes: &[u8]) -> Result<CommitSummary, StorageError> {
+    decode_summary_with(bytes, false)
+}
+
+fn decode_summary_with(bytes: &[u8], check_crc: bool) -> Result<CommitSummary, StorageError> {
+    let body = validate_framing_with(bytes, LOG_TABLE, "resume", check_crc)?;
     let mut reader = Reader::new(body, LOG_TABLE, "resume".to_owned());
 
     let index = reader.read_u64()?;
@@ -1380,6 +1501,17 @@ pub fn decode_summary(bytes: &[u8]) -> Result<CommitSummary, StorageError> {
         message,
         devices,
     })
+}
+
+/// Sets the `string` variant of the union leaves whose value was written with
+/// [`FLAG_PINNED_STRING`] (the lexical reading chose another member of the union).
+fn apply_pinned_strings(tree: &mut DataTree, pinned: &[(&str, &str)]) -> Result<(), StorageError> {
+    for (route, text) in pinned {
+        let path = DataPath::parse(route).map_err(StorageError::Data)?;
+        tree.define_leaf(&path, DataValue::Chain((*text).to_owned()))
+            .map_err(StorageError::Data)?;
+    }
+    Ok(())
 }
 
 /// Encodes a data tree (body only, without framing): list of nodes in
@@ -1447,14 +1579,18 @@ pub fn decode_tree(bytes: &[u8], schema: &Arc<YangContext>) -> Result<DataTree, 
 
     let mut tree = DataTree::new(Arc::clone(schema));
     tree.reserve(count.min(reader.remaining() / 8));
-    let mut builder = tree.builder();
-    for _ in 0..count {
-        let route_txt = reader.read_text()?;
-        let val_opt = reader.read_option(|l| l.read_text())?;
-        builder
-            .insert(route_txt, val_opt)
-            .map_err(StorageError::Data)?;
+    let mut pinned = Vec::new();
+    {
+        let mut builder = tree.builder();
+        for _ in 0..count {
+            let route_txt = reader.read_text()?;
+            let val_opt = reader.read_node_value(route_txt, &mut pinned)?;
+            builder
+                .insert(route_txt, val_opt)
+                .map_err(StorageError::Data)?;
+        }
     }
+    apply_pinned_strings(&mut tree, &pinned)?;
 
     if reader.remaining() != 0 {
         return Err(reader.corrupted("residual bytes at end of tree"));
@@ -1869,10 +2005,30 @@ impl Store {
         number_value: CommitNumber,
         schemas: &dyn SchemasProvider,
     ) -> Result<Option<Vec<RecordedAnnex>>, StorageError> {
+        self.reading()?.commit_annexes(number_value, schemas)
+    }
+}
+
+impl crate::engine::Snapshot<'_> {
+    /// Like [`Store::commit_annexes`], on the frozen state.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::SchemasProvider;
+    /// # use nos_store::engine::{Snapshot, CommitNumber};
+    /// # fn example(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// let annexes = view.commit_annexes(CommitNumber(3), schemas)?;
+    /// # let _ = annexes;
+    /// # Ok(()) }
+    /// ```
+    pub fn commit_annexes(
+        &self,
+        number_value: CommitNumber,
+        schemas: &dyn SchemasProvider,
+    ) -> Result<Option<Vec<RecordedAnnex>>, StorageError> {
         if number_value.0 == 0 {
             return Ok(None);
         }
-        let view = self.reading()?;
+        let view = self;
         let table = view
             .transaction_read()
             .open_table(crate::engine::LOG_TABLE)
@@ -1901,7 +2057,9 @@ impl Store {
         }
         Ok(Some(annexes))
     }
+}
 
+impl Store {
     /// Checks invariant **S1**: replays the whole log from an empty
     /// state ([`AppliedState`]) and compares the result with the stored state
     /// (tables `configs`, `records`, `versions`, `meta`). Read-only; works on a snapshot;
@@ -2213,6 +2371,36 @@ mod tests {
         let octets1 = encode_tree(&a1).unwrap();
         let octets2 = encode_tree(&a2).unwrap();
         assert_eq!(octets1, octets2);
+    }
+
+    #[test]
+    fn test_summary_unchecked_skips_only_the_checksum() {
+        let entry = LogEntry {
+            index: 7,
+            term: 0,
+            commit: RecordedCommit {
+                author: "alice".to_owned(),
+                message: "msg".to_owned(),
+                timestamp: Timestamp(100),
+                changes: vec![RecordedChange::Record {
+                    device: DeviceId::new("r1").unwrap(),
+                    record: Some(vec![1]),
+                }],
+            },
+        };
+        let mut bytes = encode_entry(&entry).unwrap();
+        assert_eq!(
+            decode_summary_unchecked(&bytes).unwrap(),
+            decode_summary(&bytes).unwrap()
+        );
+        // A flipped checksum is refused by the full decoding only.
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xFF;
+        assert!(decode_summary(&bytes).is_err());
+        assert_eq!(decode_summary_unchecked(&bytes).unwrap().number_value.0, 7);
+        // The framing is still checked.
+        bytes.truncate(bytes.len() - 1);
+        assert!(decode_summary_unchecked(&bytes).is_err());
     }
 
     // exigence: BRIEF-TECH-8

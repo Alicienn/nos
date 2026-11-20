@@ -152,6 +152,10 @@ module ex-extra {
             self.schema()
         }
 
+        fn schema_text_served(&self, module: &str) -> bool {
+            served_by_core(module)
+        }
+
         fn schema_device(&self, _id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
             ready(Ok(self.schema()))
         }

@@ -24,9 +24,16 @@ use axum::routing::any;
 use axum::{Extension, Router};
 
 /// Builds the RESTCONF router, which shares the discovery, data and operations handlers.
+///
+/// The JSON-RPC endpoint (`/jsonrpc`) is mounted on the same router, with its own session state:
+/// it authenticates by `login` and a session cookie, not by the HTTP `Authorization` header.
 pub fn router(context: Arc<ListenersContext>) -> Router {
+    let jsonrpc_state = Arc::new(crate::jsonrpc::JsonRpcState::new());
     Router::new()
+        .route("/jsonrpc", any(process_jsonrpc))
+        .route("/jsonrpc/{*rest}", any(process_jsonrpc))
         .fallback(any(process_http))
+        .layer(Extension(jsonrpc_state))
         .layer(Extension(context.clone()))
         .layer(middleware::from_fn_with_state(
             context,
@@ -53,6 +60,76 @@ async fn apply_request_timeout(
             408,
         ),
     }
+}
+
+/// Serves one HTTP request of `/jsonrpc`: reads the bounded body, runs [`crate::jsonrpc::process`]
+/// and turns its response into an HTTP response.
+async fn process_jsonrpc(
+    Extension(context): Extension<Arc<ListenersContext>>,
+    Extension(state): Extension<Arc<crate::jsonrpc::JsonRpcState>>,
+    client_address: Option<Extension<SocketAddr>>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let maximum = context.limits.message_max_size;
+    let body = match tokio::time::timeout(
+        context.limits.body_read_timeout,
+        to_bytes(body, maximum.saturating_add(1)),
+    )
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) => {
+            return http_error(
+                NorthError::Limit {
+                    limit: "taille-message".into(),
+                    maximum: maximum as u64,
+                },
+                413,
+            );
+        }
+        Err(_) => {
+            return http_error(
+                NorthError::Limit {
+                    limit: "delai-corps".into(),
+                    maximum: maximum as u64,
+                },
+                408,
+            );
+        }
+    };
+    let in_headers = parts
+        .headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|v| (name.as_str().to_owned(), v.to_owned()))
+        })
+        .collect();
+    let http_request = crate::jsonrpc::HttpRequest {
+        method: parts.method.as_str().to_owned(),
+        path: parts.uri.path().to_owned(),
+        in_headers,
+        body: body.to_vec(),
+        address: client_address.map_or(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            |Extension(v)| v.ip(),
+        ),
+    };
+    let answer = crate::jsonrpc::process(&context, &state, &http_request).await;
+    let mut response = Response::new(Body::from(answer.body));
+    *response.status_mut() = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::OK);
+    for (name, value) in answer.in_headers {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&value),
+        ) {
+            response.headers_mut().append(name, value);
+        }
+    }
+    response
 }
 
 struct PrefixedFlow<T> {
@@ -942,6 +1019,57 @@ mod tests {
                 .expect("HTTP response UTF-8")
                 .starts_with("HTTP/1.1 200")
         );
+        bench.server.stop().await;
+        for path in &bench.paths {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Sends one `POST` with a JSON body over TLS and returns the whole raw response.
+    async fn post_json(bench: &HttpsBench, path: &str, body: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let socket = tokio::net::TcpStream::connect(bench.server.local_address())
+            .await
+            .expect("TLS connection");
+        let name =
+            rustls::pki_types::ServerName::try_from("localhost".to_owned()).expect("TLS name");
+        let mut flow = bench
+            .client
+            .connect(name, socket)
+            .await
+            .expect("TLS established");
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        flow.write_all(request.as_bytes()).await.expect("send POST");
+        let mut raw = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), flow.read_to_end(&mut raw))
+            .await
+            .expect("response in time");
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    #[tokio::test]
+    async fn jsonrpc_is_mounted_on_the_https_listener() {
+        let bench = bench_https().await;
+        let login = post_json(
+            &bench,
+            "/jsonrpc",
+            r#"{"jsonrpc":"2.0","id":1,"method":"login","params":{"user":"alice","passwd":"secret"}}"#,
+        )
+        .await;
+        assert!(login.starts_with("HTTP/1.1 200"), "{login}");
+        assert!(login.to_lowercase().contains("set-cookie"), "{login}");
+        assert!(login.contains("\"result\""), "{login}");
+        let refused = post_json(
+            &bench,
+            "/jsonrpc",
+            r#"{"jsonrpc":"2.0","id":2,"method":"login","params":{"user":"alice","passwd":"wrong"}}"#,
+        )
+        .await;
+        assert!(refused.contains("\"error\""), "{refused}");
+        assert!(!refused.to_lowercase().contains("set-cookie"), "{refused}");
         bench.server.stop().await;
         for path in &bench.paths {
             let _ = std::fs::remove_file(path);

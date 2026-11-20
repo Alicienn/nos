@@ -1111,6 +1111,122 @@ pub(crate) trait TextSource {
     /// The text of the module or submodule `name`, at the requested revision, otherwise the latest.
     /// `None` if this text is not available.
     fn text(&self, name: &str, revision: Option<&str>) -> Option<String>;
+
+    /// The YIN text (RFC 7950 §13) of the module or submodule, when the module was supplied in
+    /// YIN form. Tried after [`TextSource::text`]. `None` by default.
+    fn text_yin(&self, _name: &str, _revision: Option<&str>) -> Option<String> {
+        None
+    }
+}
+
+/// An `extension` statement: its name and what its instances must carry.
+struct ExtensionDef {
+    name: String,
+    /// The extension has an `argument`.
+    with_argument: bool,
+    /// Name of the argument (`argument <name>`), empty without argument.
+    argument_name: String,
+    /// `yin-element true`: in YIN, the argument is a child element.
+    yin_element: bool,
+}
+
+const YIN_NAMESPACE: &str = "urn:ietf:params:xml:ns:yang:yin:1";
+
+/// Reads a YIN text (RFC 7950 §13) into the same statement tree as [`parse`]: an element of the
+/// YIN namespace is a statement of that name, an element of another namespace is an extension
+/// instance (`prefix:name`). The argument of a statement is its first attribute (the statements
+/// whose argument is a child element, such as `description`, keep it as a child `text`); the
+/// argument of an extension instance given as a child element (`yin-element true`) stays a
+/// child. `None` if the text is not well-formed XML with a single root element.
+pub(crate) fn parse_yin(text: &str) -> Option<Instruction> {
+    use quick_xml::Reader;
+    use quick_xml::events::{BytesStart, Event};
+
+    fn open(
+        e: &BytesStart<'_>,
+        scopes: &mut Vec<HashMap<String, String>>,
+        line: u32,
+    ) -> Option<Instruction> {
+        let mut declared = HashMap::new();
+        let mut first_attribute: Option<String> = None;
+        for attribute in e.attributes() {
+            let attribute = attribute.ok()?;
+            let key: &str = attribute.key.as_ref();
+            let value = attribute
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .ok()?
+                .into_owned();
+            if key == "xmlns" {
+                declared.insert(String::new(), value);
+            } else if let Some(p) = key.strip_prefix("xmlns:") {
+                declared.insert(p.to_owned(), value);
+            } else if first_attribute.is_none() {
+                first_attribute = Some(value);
+            }
+        }
+        scopes.push(declared);
+        let name: String = e.name().as_ref().to_owned();
+        let (path_prefix, local) = name.split_once(':').unwrap_or(("", name.as_str()));
+        let namespace = scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(path_prefix))
+            .map(String::as_str);
+        let word = if namespace == Some(YIN_NAMESPACE) {
+            local.to_owned()
+        } else {
+            name.clone()
+        };
+        Some(Instruction {
+            word,
+            argument: first_attribute,
+            line,
+            children: Vec::new(),
+        })
+    }
+
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut reader = Reader::from_str(text);
+    let mut scopes: Vec<HashMap<String, String>> = Vec::new();
+    let mut stack: Vec<Instruction> = Vec::new();
+    let mut root: Option<Instruction> = None;
+    let line_at = |position: u64| -> u32 {
+        let end = usize::try_from(position)
+            .unwrap_or(text.len())
+            .min(text.len());
+        let count = text.as_bytes()[..end]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX).saturating_add(1)
+    };
+    loop {
+        let position = reader.buffer_position();
+        match reader.read_event().ok()? {
+            Event::Eof => break,
+            Event::DocType(_) => return None,
+            Event::Start(e) => {
+                let line = line_at(position);
+                stack.push(open(&e, &mut scopes, line)?);
+            }
+            Event::Empty(e) => {
+                let line = line_at(position);
+                let finished = open(&e, &mut scopes, line)?;
+                scopes.pop();
+                attach(finished, &mut stack, &mut root)?;
+            }
+            Event::End(_) => {
+                scopes.pop();
+                let finished = stack.pop()?;
+                attach(finished, &mut stack, &mut root)?;
+            }
+            _ => {}
+        }
+        if stack.len() > NESTING_MAX {
+            return None;
+        }
+    }
+    if stack.is_empty() { root } else { None }
 }
 
 /// Argument of the first sub-statement of keyword `word`.
@@ -1178,6 +1294,11 @@ impl Control<'_> {
             .source
             .text(name, revision)
             .and_then(|t| parse(&t))
+            .or_else(|| {
+                self.source
+                    .text_yin(name, revision)
+                    .and_then(|t| parse_yin(&t))
+            })
             .map(Rc::new);
         self.cache.insert(key, lu.clone());
         lu
@@ -1203,7 +1324,7 @@ impl Control<'_> {
 
     /// The `extension` of a module (and of its submodules): `(name, one argument)`. `None` if the
     /// text of the module is not available.
-    fn definitions(&mut self, name: &str, revision: Option<&str>) -> Option<Vec<(String, bool)>> {
+    fn definitions(&mut self, name: &str, revision: Option<&str>) -> Option<Vec<ExtensionDef>> {
         let tree = self.do_load(name, revision)?;
         let mut texts = vec![Rc::clone(&tree)];
         texts.extend(self.sub_modules(&tree));
@@ -1211,7 +1332,19 @@ impl Control<'_> {
         for t in texts {
             for c in t.children.iter().filter(|c| c.word == "extension") {
                 if let Some(n) = &c.argument {
-                    output.push((n.clone(), c.children.iter().any(|x| x.word == "argument")));
+                    let argument = c.children.iter().find(|x| x.word == "argument");
+                    output.push(ExtensionDef {
+                        name: n.clone(),
+                        with_argument: argument.is_some(),
+                        argument_name: argument
+                            .and_then(|a| a.argument.clone())
+                            .unwrap_or_default(),
+                        yin_element: argument.is_some_and(|a| {
+                            a.children.iter().any(|y| {
+                                y.word == "yin-element" && y.argument.as_deref() == Some("true")
+                            })
+                        }),
+                    });
                 }
             }
         }
@@ -1278,10 +1411,16 @@ impl Control<'_> {
         };
         // Module whose text is missing (libyang internal module, for example): not judged.
         let definitions = self.definitions(&module, revision.as_deref())?;
-        let Some((_, with_argument)) = definitions.iter().find(|(n, _)| n == local) else {
+        let Some(definition) = definitions.iter().find(|d| d.name == local) else {
             return Some(error(ExtensionReason::NotDefined));
         };
-        match (*with_argument, s.argument.is_some()) {
+        // In YIN, the argument of a `yin-element true` extension is a child element.
+        let argument_given = s.argument.is_some()
+            || (definition.yin_element
+                && s.children
+                    .iter()
+                    .any(|c| c.word.rsplit(':').next() == Some(definition.argument_name.as_str())));
+        match (definition.with_argument, argument_given) {
             (true, false) => Some(error(ExtensionReason::MissingArgument)),
             (false, true) => Some(error(ExtensionReason::UnexpectedArgument)),
             _ => None,

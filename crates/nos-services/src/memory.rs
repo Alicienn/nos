@@ -832,6 +832,9 @@ impl<'a> Reader<'a> {
             10 => DataValue::Chain(s),
             11 => DataValue::Boolean(read::<bool>(&s)?),
             12 => DataValue::Enumeration(s),
+            // A bit name is never empty, so the empty text is the empty set (older data
+            // wrote it the same way and used to read it back as `[""]`).
+            13 if s.is_empty() => DataValue::Bits(Vec::new()),
             13 => DataValue::Bits(s.split('\0').map(str::to_owned).collect()),
             14 => {
                 let mut v = Vec::new();
@@ -1321,7 +1324,13 @@ impl ServiceMemory {
                         },
                     ),
                     deleted: if path == effect.path {
-                        deleted.clone()
+                        // Keep the subtree saved by an earlier effect of this same record:
+                        // it is the real origin, a later effect only saw an intermediate state.
+                        index_entries
+                            .get(&key)
+                            .and_then(|index| entries.get(*index))
+                            .and_then(|e| e.deleted.clone())
+                            .or_else(|| deleted.clone())
                     } else {
                         None
                     },
@@ -1457,7 +1466,16 @@ impl ServiceMemory {
             }
             if !references {
                 if entry.preexisting {
-                    if let Some(value) = &entry.origin {
+                    if let Some(saved) = &entry.deleted
+                        && entry.operation != OperationTemplate::Deletion
+                    {
+                        // The node was replaced (or deleted then written again): it still
+                        // exists, so drop what replaced it and put back the saved origin.
+                        if tree.obtain(&entry.path).is_some() {
+                            tree.delete(&entry.path).map_err(data)?;
+                        }
+                        restore_subtree(tree, saved)?;
+                    } else if let Some(value) = &entry.origin {
                         tree.define_leaf(&entry.path, value.clone()).map_err(data)?;
                     } else if entry.written_value && tree.obtain(&entry.path).is_some() {
                         tree.delete(&entry.path).map_err(data)?;
@@ -1676,12 +1694,18 @@ impl ServiceMemory {
                 .and_then(|entries| entries.get(&(m.device.as_str(), &m.path)))
                 .copied()
             {
-                if matches!(
-                    e.operation,
-                    OperationTemplate::Deletion | OperationTemplate::Replacement
-                ) {
+                if e.operation == OperationTemplate::Deletion {
                     m.operation = OperationTemplate::Creation;
                     m.value = e.value.clone();
+                } else if e.operation == OperationTemplate::Replacement {
+                    if e.preexisting {
+                        // Put back what was there before the replacement, not the new value.
+                        m.operation = OperationTemplate::Creation;
+                        m.value = e.origin.clone();
+                    } else {
+                        m.operation = OperationTemplate::Deletion;
+                        m.value = None;
+                    }
                 } else {
                     m.operation = if e.origin.is_some() {
                         OperationTemplate::Merge
@@ -2010,6 +2034,9 @@ pub const MEMORY_ANNEX_PREFIX: &str = "service_memoire/";
 
 /// Prefix of the key of the **service data** annex of an instance (its XML data).
 pub const DATA_ANNEX_PREFIX: &str = "service_donnees/";
+/// Prefix of the annexes that keep the opaque properties of a callback with an instance
+/// (`PROPERTIES_ANNEX_PREFIX` + instance), written in the same commit as the memory annex.
+pub const PROPERTIES_ANNEX_PREFIX: &str = "service_proprietes/";
 
 /// A transaction annex: a key and opaque bytes (WP325).
 ///
@@ -2091,6 +2118,12 @@ pub fn plan_annexes(plan: &PlanService) -> Result<AnnexesService, ServiceError> 
                         instance: instance.clone(),
                     }
                 })?;
+                if let Some(properties) = plan.properties().get(instance) {
+                    writes.insert(
+                        format!("{PROPERTIES_ANNEX_PREFIX}{suffix}"),
+                        crate::servicepoint::encode_properties(properties),
+                    );
+                }
                 writes.insert(format!("{MEMORY_ANNEX_PREFIX}{suffix}"), memory);
                 writes.insert(
                     format!("{DATA_ANNEX_PREFIX}{suffix}"),
@@ -2100,6 +2133,7 @@ pub fn plan_annexes(plan: &PlanService) -> Result<AnnexesService, ServiceError> 
             crate::cycle::OperationService::Delete { .. } => {
                 removals.insert(format!("{MEMORY_ANNEX_PREFIX}{suffix}"));
                 removals.insert(format!("{DATA_ANNEX_PREFIX}{suffix}"));
+                removals.insert(format!("{PROPERTIES_ANNEX_PREFIX}{suffix}"));
             }
         }
     }
@@ -2183,6 +2217,21 @@ mod tests {
     use nos_data::path::DataPath;
     use nos_yang::context::{ContextBuilder, FormatSource};
     use std::sync::Arc;
+
+    #[test]
+    fn bits_values_round_trip_including_the_empty_set() {
+        for bits in [
+            Vec::<String>::new(),
+            vec!["a".to_owned()],
+            vec!["a".to_owned(), "b".to_owned()],
+        ] {
+            let value = DataValue::Bits(bits);
+            let mut writer = Writer(Vec::new());
+            writer.value(Some(&value));
+            let mut reader = Reader { b: &writer.0, p: 0 };
+            assert_eq!(reader.value().ok().flatten(), Some(value));
+        }
+    }
 
     fn schema_test() -> Arc<nos_yang::context::YangContext> {
         let yang = r#"module memoire-test { yang-version 1.1; namespace "urn:memoire:test"; prefix mt;

@@ -1,8 +1,9 @@
-//! Trusted in-process built-in adapters (`runtime.type: builtin`: `cli`, `tl1`, `restconf`).
+//! Trusted in-process built-in adapters (`runtime.type: builtin`: `cli`, `tl1`, `restconf`, `gnmi`).
 //!
 //! Built-in adapters run in the same OS process as NOS with **no process isolation**.
 
 pub mod cli;
+pub mod gnmi;
 pub mod restconf;
 pub mod tl1;
 pub mod tl1_codec;
@@ -26,5 +27,6 @@ pub fn create(kind: BuiltinKind) -> Result<Arc<dyn AdapterBackend>, AdapterError
         BuiltinKind::Cli => cli::create(),
         BuiltinKind::Restconf => restconf::create(),
         BuiltinKind::Tl1 => tl1::create(),
+        BuiltinKind::Gnmi => gnmi::create(),
     }
 }

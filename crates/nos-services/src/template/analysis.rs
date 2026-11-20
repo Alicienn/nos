@@ -1593,12 +1593,11 @@ fn parse_instruction_block(
                             },
                         )?;
                         otherwise = Some(b);
-                        j = q + usize::from(
-                            matches!(ts.get(q), Some(Tok::Pi(end, _)) if pi_parts(end).0 == "end"),
-                        );
-                        break;
+                        j = q;
                     }
                 }
+                // Consume exactly the one `end` closing this instruction (an adjacent
+                // `end` belongs to the enclosing instruction).
                 if matches!(ts.get(j), Some(Tok::Pi(end, _)) if pi_parts(end).0 == "end") {
                     j += 1;
                 }
@@ -1610,9 +1609,7 @@ fn parse_instruction_block(
                     otherwise,
                     position,
                 })],
-                j + usize::from(
-                    matches!(ts.get(j), Some(Tok::Pi(end, _)) if pi_parts(end).0 == "end"),
-                ),
+                j,
             )
         }
         InstructionTemplate::ForEach {
@@ -1779,6 +1776,37 @@ mod edits_tests {
     }
 
     #[test]
+    fn adjacent_end_of_nested_if_closes_only_one_instruction() {
+        for inner in [
+            "<?if {a}?><x/><?end?>",
+            "<?if {a}?><x/><?else?><y/><?end?>",
+            "<?if {a}?><x/><?elif {b}?><y/><?end?>",
+        ] {
+            let source = format!("{ROOT}<?if {{c}}?>{inner}<z/><?end?>{END}");
+            let template = Template::parse("nested.xml", &source)
+                .unwrap_or_else(|e| panic!("nested if with {inner} : {e:?}"));
+            let NodeTemplate::Element { children, .. } = &template.root else {
+                panic!("expected root")
+            };
+            assert_eq!(children.len(), 1, "{inner}: one outer if only");
+            let NodeTemplate::Instruction(InstructionTemplate::If { branches, .. }) = &children[0]
+            else {
+                panic!("expected outer if")
+            };
+            // inner if and the element after it both live inside the outer branch
+            assert_eq!(branches[0].1.len(), 2, "{inner}");
+        }
+    }
+
+    #[test]
+    fn two_braced_expressions_are_rejected() {
+        let source = format!("{ROOT}<?if {{a}} {{b}}?><x/><?end?>{END}");
+        assert!(Template::parse("two.xml", &source).is_err());
+        let source = format!("{ROOT}<?if {{a = '}}'}}?><x/><?end?>{END}");
+        assert!(Template::parse("quoted.xml", &source).is_ok());
+    }
+
+    #[test]
     fn utf8_positions_crlf_and_line_end() {
         let source = "α\r\nβ\rγ\n";
         let _scope = PositionScope::new(source);
@@ -1933,6 +1961,15 @@ fn parse_expr_at(
             "an expression between braces is expected",
         ));
     }
+    if !is_single_braced(t) {
+        return Err(exprerr(
+            n,
+            s,
+            at,
+            a,
+            "a single expression between braces is expected",
+        ));
+    }
     let text = t[1..t.len() - 1].trim().to_owned();
     if text.is_empty() {
         return Err(exprerr(n, s, at, a, "empty expression"));
@@ -1945,6 +1982,31 @@ fn parse_expr_at(
         text,
         position: pos(n, s, at + off),
     })
+}
+/// True when the opening brace at the start of `t` is closed by the very last
+/// character (quotes are respected), so `{a} {b}` is not one expression.
+fn is_single_braced(t: &str) -> bool {
+    let (mut depth, mut quote) = (0i32, None);
+    for (i, c) in t.char_indices() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + c.len_utf8() == t.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 fn instruction_expr(
     a: &str,

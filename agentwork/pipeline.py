@@ -1190,6 +1190,7 @@ def cmd_merge(args):
         portail_ok = tampon_portail.read_text(encoding="utf-8").split()
     except OSError:
         portail_ok = []
+    # A stamp with a third field ("bypass=...") was written under an env bypass: never reused.
     deja_controle = len(portail_ok) == 2 and portail_ok[0] == candidate_sha
 
     # 3. Pre-merge gate check on candidate worktree if present

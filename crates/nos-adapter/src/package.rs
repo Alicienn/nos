@@ -34,15 +34,18 @@ pub enum BuiltinKind {
     Tl1,
     /// Native RESTCONF adapter (RFC 8040).
     Restconf,
+    /// Native gNMI adapter (gRPC over TLS, `JSON_IETF`).
+    Gnmi,
 }
 
 impl BuiltinKind {
-    /// Returns the manifest string for this built-in adapter kind (`cli`, `tl1`, `restconf`).
+    /// Returns the manifest string for this built-in adapter kind (`cli`, `tl1`, `restconf`, `gnmi`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Cli => "cli",
             Self::Tl1 => "tl1",
             Self::Restconf => "restconf",
+            Self::Gnmi => "gnmi",
         }
     }
 }
@@ -530,10 +533,11 @@ fn build_runtime(raw: RawRuntime, root: &Path, label: &str) -> Result<RuntimeSpe
                 Some("cli") => BuiltinKind::Cli,
                 Some("tl1") => BuiltinKind::Tl1,
                 Some("restconf") => BuiltinKind::Restconf,
+                Some("gnmi") => BuiltinKind::Gnmi,
                 _ => {
                     return Err(invalid(
                         label,
-                        "runtime.kind: must be one of cli, tl1, restconf".to_owned(),
+                        "runtime.kind: must be one of cli, tl1, restconf, gnmi".to_owned(),
                     ));
                 }
             };

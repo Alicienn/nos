@@ -1908,6 +1908,41 @@ fn cycle_callback_rust_used() {
     assert!(memory == ServiceMemory::new_value());
 }
 
+/// Callback that records whether it sees the device configs given to the cycle.
+struct ConfigsSeen(AtomicBool);
+
+impl ServiceCallback for ConfigsSeen {
+    fn create(&self, context: &TemplateContext<'_>) -> Result<Effects, ServiceError> {
+        let seen = context
+            .configs()
+            .and_then(|configs| configs.get("r1"))
+            .is_some_and(|tree| !tree.is_empty());
+        self.0.store(seen, Ordering::SeqCst);
+        Ok(Effects::new(Vec::new()))
+    }
+}
+
+// Review fix: on a create the template/callback sees the devices' current configs, like on a modify.
+#[test]
+fn cycle_create_sees_current_device_configs() {
+    let seen = Arc::new(ConfigsSeen(AtomicBool::new(false)));
+    let registry = ServicePointRegistry::new();
+    ok(
+        registry.record("cb-p1", Implementation::Callback(Arc::clone(&seen) as _)),
+        "recording of the callback",
+    );
+    let p = pure(&["r1"], Arc::new(registry));
+    let configs = p.configs();
+    let data = data_cb(&p.svc, &["c1"]);
+    let operation = OperationService::Create {
+        instance: id_cb("c1"),
+        point: "cb-p1".to_owned(),
+    };
+    let memory = ServiceMemory::new_value();
+    ok(p.compute(&data, &configs, &memory, &[operation]), "compute");
+    assert!(seen.0.load(Ordering::SeqCst), "create saw empty configs");
+}
+
 // exigence: NSO-SERVICE-CREATE-01
 // exigence: NSO-SERVICE-MODIFY-01
 #[test]

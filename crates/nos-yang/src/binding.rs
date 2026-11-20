@@ -1645,13 +1645,43 @@ impl TextSource for DiskSource<'_> {
             return Some(t.text.clone());
         }
         let files = self.files.get_or_init(|| self.list_entries());
-        let best = files
+        // A file whose name carries a revision is taken for that revision.
+        let dated = files
             .iter()
             .filter(|(n, r, _)| {
-                n == name && (r.is_none() || revision.is_none() || r.as_deref() == revision)
+                n == name && r.is_some() && (revision.is_none() || r.as_deref() == revision)
             })
             .max_by(|a, b| a.1.cmp(&b.1));
-        best.and_then(|(_, _, path)| std::fs::read_to_string(path).ok())
+        if let Some((_, _, path)) = dated {
+            return std::fs::read_to_string(path).ok();
+        }
+        // A file without revision in its name: when a revision is requested, the module itself
+        // must declare it (it is not taken for any revision).
+        files
+            .iter()
+            .filter(|(n, r, _)| n == name && r.is_none())
+            .filter_map(|(_, _, path)| std::fs::read_to_string(path).ok())
+            .find(|text| {
+                revision.is_none_or(|wanted| {
+                    crate::extensions::parse(text).is_some_and(|tree| {
+                        tree.children
+                            .iter()
+                            .any(|c| c.word == "revision" && c.argument.as_deref() == Some(wanted))
+                    })
+                })
+            })
+    }
+
+    fn text_yin(&self, name: &str, revision: Option<&str>) -> Option<String> {
+        self.texts
+            .iter()
+            .filter(|e| {
+                e.name == name
+                    && e.format == FormatSource::Yin
+                    && (revision.is_none() || e.revision.as_deref() == revision)
+            })
+            .max_by(|a, b| a.revision.cmp(&b.revision))
+            .map(|t| t.text.clone())
     }
 }
 
@@ -1765,6 +1795,11 @@ fn table_prefixes(
             for inc in slice(p.includes) {
                 if let Some(sm) = reference(inc.submodule) {
                     imports.extend(slice(sm.imports));
+                    // The `belongs-to` prefix of a submodule designates the module itself: an
+                    // expression written in the submodule uses it.
+                    if let Some(belongs_to) = chain_opt(sm.prefix) {
+                        others.push((belongs_to, chain(m.name)));
+                    }
                 }
             }
             for i in imports {
@@ -3614,6 +3649,10 @@ mod tests_extensions {
             ("m@2020-01-01.yang", "rev-2020"),
             ("m@2021-06-01.yang", "rev-2021"),
             ("n@2020-01-01.yang", "n-2020"),
+            (
+                "p.yang",
+                "module p { namespace \"urn:p\"; prefix p; revision 2020-05-05; }",
+            ),
             ("lisez-moi.txt", "not a module"),
         ] {
             std::fs::write(d.join(file), content).unwrap();
@@ -3638,11 +3677,13 @@ mod tests_extensions {
         // Files next: the requested revision, otherwise the most recent.
         assert_eq!(s.text("m", None).as_deref(), Some("rev-2021"));
         assert_eq!(s.text("m", Some("2020-01-01")).as_deref(), Some("rev-2020"));
-        // Requested revision absent: the file without a revision in its name replaces it.
-        assert_eq!(
-            s.text("m", Some("1999-01-01")).as_deref(),
-            Some("sans-revision")
-        );
+        // Requested revision absent: a file without a revision in its name is not taken for
+        // it (and "sans-revision" does not declare 1999-01-01).
+        assert_eq!(s.text("m", Some("1999-01-01")), None);
+        // A file without revision in its name serves a revision that the module declares.
+        assert!(s.text("p", Some("2020-05-05")).is_some());
+        assert_eq!(s.text("p", Some("1999-01-01")), None);
+        assert!(s.text("p", None).is_some());
         assert_eq!(s.text("n", Some("2020-01-01")).as_deref(), Some("n-2020"));
         assert_eq!(s.text("n", Some("1999-01-01")), None);
         assert_eq!(s.text("lisez-moi", None), None);

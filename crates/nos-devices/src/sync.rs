@@ -130,6 +130,7 @@ use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, Store, Timestamp};
 use nos_yang::context::{ContextBuilder, YangContext};
 
 use crate::errors::DeviceError;
+use crate::identifiers::MasterKey;
 use crate::inventory::{Device, Inventory, decode_record, encode_record};
 
 /// Loads a device's YANG models and compiles
@@ -464,7 +465,29 @@ pub async fn sync_on_session<S: DeviceSession>(
     let config_must_be_written = kept_copy.is_none() || !difference.is_empty();
     let unchanged = kept_copy.is_some() && difference.is_empty();
 
-    // 7. Atomic write in a single commit
+    // 7. Atomic write in a single commit. A cheap read first: when neither the configuration nor
+    // the capabilities changed, the redb write lock is never taken (a no-op sync must not
+    // serialize against every other writer).
+    if !config_must_be_written {
+        let current_record = store
+            .read_record(&eq.id)
+            .map_err(|e| DeviceError::Storage {
+                device: eq.id.clone(),
+                source: e,
+            })?
+            .ok_or_else(|| DeviceError::UnknownDevice { id: eq.id.clone() })?;
+        let current = decode_record(&eq.id, &current_record)?;
+        if current.capabilities == capabilities_hello {
+            return Ok(SyncReport {
+                version: None,
+                unchanged,
+                changes: summary,
+                size: tree_read.size(),
+                duration: start.elapsed(),
+                capabilities: capabilities_hello,
+            });
+        }
+    }
     let mut tx = store.writing().map_err(|e| DeviceError::Storage {
         device: eq.id.clone(),
         source: e,
@@ -588,6 +611,30 @@ pub async fn sync_from<C: Connector>(
     author: &str,
     timestamp: Timestamp,
 ) -> Result<SyncReport, DeviceError> {
+    sync_from_with_key(
+        connector, eq, settings, schema, store, author, timestamp, None,
+    )
+    .await
+}
+
+/// Like [], with the master key needed to read **encrypted** credentials
+/// (: environment credentials only).
+///
+/// # Errors
+///
+/// Those of []; encrypted credentials with  answer
+/// [].
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_from_with_key<C: Connector>(
+    connector: &C,
+    eq: &Device,
+    settings: Option<&EffectiveSettings>,
+    schema: &Arc<YangContext>,
+    store: &Store,
+    author: &str,
+    timestamp: Timestamp,
+    key: Option<&MasterKey>,
+) -> Result<SyncReport, DeviceError> {
     let record = store
         .read_record(&eq.id)
         .map_err(|e| DeviceError::Storage {
@@ -598,7 +645,7 @@ pub async fn sync_from<C: Connector>(
         return Err(DeviceError::UnknownDevice { id: eq.id.clone() });
     }
 
-    let target = Inventory::ssh_target(eq)?;
+    let target = Inventory::ssh_target_opt(eq, key)?;
     let mut session = connector
         .open(&target, None)
         .await
