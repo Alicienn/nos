@@ -1,8 +1,8 @@
 # Fuzzing (`cargo-fuzz`)
 
-Package `nos-fuzz`, outside the root workspace (`exclude = ["fuzz"]`). Eleven minimal targets (empty body) in
+Package `nos-fuzz`, outside the root workspace (`exclude = ["fuzz"]`). Thirteen targets in
 `fuzz_targets/`: `fuzz_xml`, `fuzz_yang`, `fuzz_netconf_trame`, `fuzz_netconf_serveur`, `fuzz_xpath`,
-`fuzz_template`, `fuzz_json`, `fuzz_restconf_uri`, `fuzz_cli`, `fuzz_gnmi`, `fuzz_paquet_meta`. The WP of each
+`fuzz_template`, `fuzz_json`, `fuzz_restconf_uri`, `fuzz_cli`, `fuzz_gnmi`, `fuzz_paquet_meta`, `fuzz_package_archive` (package `.tar.gz` extractor, `Loader::extract_package_archive`), `fuzz_bridge_protobuf` (protobuf messages of the Python bridge, `decode_vm_messages`). The WP of each
 reader fills in its target.
 
 `cargo-fuzz` requires the **nightly** toolchain: `cargo +nightly fuzz ...` (installed by CI, WP020).

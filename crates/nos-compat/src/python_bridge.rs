@@ -721,6 +721,62 @@ mod proto {
     tonic::include_proto!("nos.pont.v1");
 }
 
+/// Decodes `data` as each protobuf message a Python VM can send to the bridge (the `Callbacks`
+/// stream message and the unary requests) and checks that every message that decodes survives an
+/// encode/decode round trip. Returns how many message types accepted the bytes.
+///
+/// Decoding is done by `prost`, on bytes coming from a process that runs package code: it must
+/// never panic, whatever the bytes. This function exists so that it can be fuzzed.
+///
+/// # Errors
+///
+/// A description of the first message whose round trip is not stable.
+///
+/// ```
+/// use nos_compat::python_bridge::decode_vm_messages;
+///
+/// assert!(decode_vm_messages(&[]).is_ok());
+/// assert!(decode_vm_messages(b"\xff\xff\xff").is_ok());
+/// ```
+pub fn decode_vm_messages(data: &[u8]) -> Result<usize, String> {
+    use prost::Message;
+    let mut accepted = 0usize;
+    macro_rules! probe {
+        ($($message:ty),+ $(,)?) => {$(
+            if let Ok(first) = <$message>::decode(data) {
+                accepted += 1;
+                let bytes = first.encode_to_vec();
+                match <$message>::decode(bytes.as_slice()) {
+                    Ok(second) if second == first => {}
+                    _ => return Err(format!("unstable round trip for {}", stringify!($message))),
+                }
+            }
+        )+};
+    }
+    probe!(
+        proto::MessageVm,
+        proto::ReponseRappel,
+        proto::BonjourDemande,
+        proto::EnregistrerPointDemande,
+        proto::EtatComposantDemande,
+        proto::OuvrirSessionDemande,
+        proto::OuvrirTransactionDemande,
+        proto::LireDemande,
+        proto::EcrireDemande,
+        proto::CreerDemande,
+        proto::SupprimerDemande,
+        proto::ExisteDemande,
+        proto::ListerClesDemande,
+        proto::SchemaDemande,
+        proto::AppliquerTemplateDemande,
+        proto::ValiderDemande,
+        proto::AppliquerDemande,
+        proto::AbandonnerDemande,
+        proto::JournalDemande,
+    );
+    Ok(accepted)
+}
+
 impl PythonBridge {
     /// Starts the bridge: creates the subdirectory [`BRIDGE_DIRECTORY_NAME`] of the state directory in
     /// `0700` (`DirBuilder`, `mode(0o700)`), deletes the stale sockets `*.sock`
