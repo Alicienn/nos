@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import tomllib
 from pathlib import Path
@@ -241,6 +242,9 @@ def test_no_allow_nor_unsafe_in_sources():
             text = f.read_text(encoding="utf-8")
             assert "#![allow" not in text, f
             if c != "nos-yang":  # unsafe is only allowed in the libyang bindings
-                # the word in a comment (`//`, `//!`, `///`) is not unsafe code
-                code = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+                # the word in a comment or in a string literal is not unsafe code (same scanner as the CI check)
+                spec = importlib.util.spec_from_file_location("surete_unsafe", REPO / "outils" / "ci" / "surete_unsafe.py")
+                su = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(su)
+                code = "\n".join(su.code_lines(text))
                 assert not re.search(r"\bunsafe\b", code), f

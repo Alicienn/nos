@@ -300,6 +300,97 @@ fn line_of<T: ToTokens>(node: &T) -> usize {
         .unwrap_or(0)
 }
 
+/// Checks shared by plain `#[test]` functions and tests declared inside `proptest! { .. }`.
+#[allow(clippy::too_many_arguments)]
+fn check_test(ctx: &mut Ctx, qual: &str, line: usize, fp: &str, outer: &[&Attribute],
+              disabled: &Option<String>, body: TokenStream, empty: bool) {
+    ctx.test(qual, line, fp);
+    if let Some(r) = disabled {
+        ctx.find("cfg_disabled", qual, line, fp, &format!("test `{}` disabled: {}", qual, r));
+    }
+    if outer.iter().any(|a| attr_ignores(a)) {
+        ctx.find("ignored", qual, line, fp, &format!("test `{}` is marked #[ignore]", qual));
+    }
+    if empty {
+        ctx.find("empty", qual, line, fp, &format!("test `{}` has an empty body", qual));
+    } else {
+        let should_panic = outer.iter().any(|a| path_string(a) == "should_panic");
+        let mut calls = Vec::new();
+        walk_calls(body.clone(), &mut calls);
+        if !should_panic && !calls.iter().any(|(k, n)| is_assertion(k, n, &ctx.extra)) {
+            ctx.find("no_assertion", qual, line, fp,
+                     &format!("test `{}` contains no assertion (assert!/assert_eq!/... or #[should_panic])", qual));
+        }
+    }
+    todo_findings(ctx, body, qual, line, fp);
+}
+
+fn is_proptest_macro(m: &syn::ItemMacro) -> bool {
+    m.mac.path.segments.last().map(|s| s.ident == "proptest").unwrap_or(false)
+}
+
+fn parse_outer_attrs(toks: Vec<TokenTree>) -> Vec<Attribute> {
+    use syn::parse::Parser;
+    let ts: TokenStream = toks.into_iter().collect();
+    Attribute::parse_outer.parse2(ts).unwrap_or_default()
+}
+
+/// Walk the body of `proptest! { ... }`: `#![proptest_config(..)]`, then items of the form
+/// `#[test] fn name(x in strategy, ..) { body }` (not valid Rust, so parsed at token level).
+fn visit_proptest(ctx: &mut Ctx, ts: TokenStream, path: &[String]) {
+    let toks: Vec<TokenTree> = ts.into_iter().collect();
+    let mut i = 0;
+    let mut prefix: Vec<TokenTree> = Vec::new();
+    while i < toks.len() {
+        let t = toks[i].clone();
+        i += 1;
+        let is_body = matches!(&t, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace)
+            && prefix.iter().any(|p| matches!(p, TokenTree::Ident(id) if id == "fn"));
+        if !is_body {
+            prefix.push(t);
+            continue;
+        }
+        let body = match &t { TokenTree::Group(g) => g.clone(), _ => unreachable!() };
+        let fn_pos = prefix.iter().position(|p| matches!(p, TokenTree::Ident(id) if id == "fn")).unwrap();
+        let name = match prefix.get(fn_pos + 1) {
+            Some(TokenTree::Ident(n)) => n.to_string(),
+            _ => "proptest_fn".to_string(),
+        };
+        let line = prefix.first().map(|p| p.span().start().line).unwrap_or_else(|| body.span().start().line);
+        // Skip inner attributes (`#![..]`) glued before the first item; keep outer ones.
+        let mut attr_toks: Vec<TokenTree> = Vec::new();
+        let mut k = 0;
+        while k < fn_pos {
+            if matches!(&prefix[k], TokenTree::Punct(p) if p.as_char() == '#') {
+                if matches!(prefix.get(k + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!') {
+                    k += 3;
+                    continue;
+                }
+                attr_toks.push(prefix[k].clone());
+                if let Some(g) = prefix.get(k + 1) {
+                    attr_toks.push(g.clone());
+                }
+                k += 2;
+                continue;
+            }
+            k += 1;
+        }
+        let attrs = parse_outer_attrs(attr_toks);
+        let outer: Vec<&Attribute> = attrs.iter().collect();
+        let mut qv = path.to_vec();
+        qv.push(name);
+        let qual = qv.join("::");
+        let all: TokenStream = prefix.iter().cloned().chain(std::iter::once(t.clone())).collect();
+        let fp = fnv(&[&all.to_string()]);
+        let disabled = outer.iter().find_map(|a| attr_disables(a));
+        if outer.iter().any(|a| is_test_attr(a)) {
+            check_test(ctx, &qual, line, &fp, &outer, &disabled, body.stream(), body.stream().is_empty());
+        } else if ctx.is_test_file {
+            todo_findings(ctx, body.stream(), &qual, line, &fp);
+        }
+        prefix.clear();
+    }
+}
 fn visit(ctx: &mut Ctx, items: &[Item], path: &[String], test_ctx: bool) {
     for it in items {
         let attrs = item_attrs(it);
@@ -309,6 +400,7 @@ fn visit(ctx: &mut Ctx, items: &[Item], path: &[String], test_ctx: bool) {
             Item::Mod(m) => m.ident.to_string(),
             Item::Impl(i) => format!("impl {}", i.self_ty.to_token_stream()),
             Item::Trait(t) => t.ident.to_string(),
+            Item::Macro(m) if is_proptest_macro(m) => "proptest".to_string(),
             _ => "item".to_string(),
         };
         let mut qv = path.to_vec();
@@ -326,25 +418,11 @@ fn visit(ctx: &mut Ctx, items: &[Item], path: &[String], test_ctx: bool) {
         let fp = fnv(&[&it.to_token_stream().to_string()]);
         match it {
             Item::Fn(f) if outer.iter().any(|a| is_test_attr(a)) => {
-                ctx.test(&qual, line, &fp);
-                if let Some(r) = &disabled {
-                    ctx.find("cfg_disabled", &qual, line, &fp, &format!("test `{}` disabled: {}", qual, r));
-                }
-                if outer.iter().any(|a| attr_ignores(a)) {
-                    ctx.find("ignored", &qual, line, &fp, &format!("test `{}` is marked #[ignore]", qual));
-                }
-                if f.block.stmts.is_empty() {
-                    ctx.find("empty", &qual, line, &fp, &format!("test `{}` has an empty body", qual));
-                } else {
-                    let should_panic = outer.iter().any(|a| path_string(a) == "should_panic");
-                    let mut calls = Vec::new();
-                    walk_calls(f.block.to_token_stream(), &mut calls);
-                    if !should_panic && !calls.iter().any(|(k, n)| is_assertion(k, n, &ctx.extra)) {
-                        ctx.find("no_assertion", &qual, line, &fp,
-                                 &format!("test `{}` contains no assertion (assert!/assert_eq!/... or #[should_panic])", qual));
-                    }
-                }
-                todo_findings(ctx, f.block.to_token_stream(), &qual, line, &fp);
+                let body = f.block.to_token_stream();
+                check_test(ctx, &qual, line, &fp, &outer, &disabled, body, f.block.stmts.is_empty());
+            }
+            Item::Macro(m) if is_proptest_macro(m) => {
+                visit_proptest(ctx, m.mac.tokens.clone(), &qv);
             }
             Item::Fn(f) => {
                 if test_ctx || ctx.is_test_file {
@@ -393,6 +471,30 @@ fn visit(ctx: &mut Ctx, items: &[Item], path: &[String], test_ctx: bool) {
     }
 }
 
+/// Analyse one source text; returns the tab separated report (or a PARSE_ERROR record).
+fn analyze(src: &str, is_test_file: bool, extra: Vec<String>) -> String {
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let file = match syn::parse_file(src) {
+        Ok(f) => f,
+        Err(e) => {
+            return format!("PARSE_ERROR\t{}\t{}\n", e.span().start().line, clean(&e.to_string()));
+        }
+    };
+    let mut ctx = Ctx { is_test_file, extra, out: String::new() };
+    for a in &file.attrs {
+        if let Some(r) = attr_disables(a) {
+            if is_test_file {
+                let t = attr_text(a);
+                ctx.find("cfg_disabled", "<file>", line_of(a), &fnv(&[&t]), &format!("whole test file disabled: {}", r));
+            }
+        }
+        if let Some(t) = lint_allow_text(a) {
+            ctx.find("lint_allow", "<file>", line_of(a), &fnv(&[&t]), &format!("crate/module-level lint suppression `{}`", t));
+        }
+    }
+    visit(&mut ctx, &file.items, &[], false);
+    ctx.out
+}
 fn main() {
     let mut is_test_file = false;
     let mut extra: Vec<String> = Vec::new();
@@ -429,26 +531,62 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let src = src.strip_prefix('\u{feff}').unwrap_or(&src);
-    let file = match syn::parse_file(src) {
-        Ok(f) => f,
-        Err(e) => {
-            println!("PARSE_ERROR\t{}\t{}", e.span().start().line, clean(&e.to_string()));
-            return;
-        }
-    };
-    let mut ctx = Ctx { is_test_file, extra, out: String::new() };
-    for a in &file.attrs {
-        if let Some(r) = attr_disables(a) {
-            if is_test_file {
-                let t = attr_text(a);
-                ctx.find("cfg_disabled", "<file>", line_of(a), &fnv(&[&t]), &format!("whole test file disabled: {}", r));
-            }
-        }
-        if let Some(t) = lint_allow_text(a) {
-            ctx.find("lint_allow", "<file>", line_of(a), &fnv(&[&t]), &format!("crate/module-level lint suppression `{}`", t));
-        }
+    print!("{}", analyze(&src, is_test_file, extra));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::analyze;
+
+    const PROP: &str = r#"
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(10))]
+    #[test]
+    fn good(x in 0..5u32, y in any::<u8>()) { prop_assert!(x < 9); }
+    #[test]
+    #[ignore]
+    fn ign(x in 0..5u32) { prop_assert_eq!(x, x); }
+    #[test]
+    fn empty(x in 0..5u32) { }
+    #[test]
+    fn todo_(x in 0..5u32) { assert!(true); todo!(); }
+    #[test]
+    fn noassert(x in 0..5u32) { let _ = x; }
+}
+"#;
+
+    fn kinds(out: &str) -> Vec<String> {
+        out.lines()
+            .filter(|l| l.starts_with("FIND"))
+            .map(|l| {
+                let c: Vec<&str> = l.split('\t').collect();
+                format!("{}:{}", c[1], c[2])
+            })
+            .collect()
     }
-    visit(&mut ctx, &file.items, &[], false);
-    print!("{}", ctx.out);
+
+    #[test]
+    fn proptest_tests_are_listed_and_checked() {
+        let out = analyze(PROP, true, vec![]);
+        assert_eq!(out.lines().filter(|l| l.starts_with("TEST")).count(), 5);
+        let k = kinds(&out);
+        assert!(k.contains(&"ignored:proptest::ign".to_string()), "{:?}", k);
+        assert!(k.contains(&"empty:proptest::empty".to_string()), "{:?}", k);
+        assert!(k.contains(&"todo:proptest::todo_".to_string()), "{:?}", k);
+        assert!(k.contains(&"no_assertion:proptest::noassert".to_string()), "{:?}", k);
+        assert!(!k.iter().any(|f| f.ends_with("proptest::good")), "{:?}", k);
+    }
+
+    #[test]
+    fn qualified_proptest_macro_inside_module_is_seen() {
+        let src = "mod t { proptest::proptest! { #[test] fn a(x in 0..3u8) { } } }";
+        let k = kinds(&analyze(src, true, vec![]));
+        assert_eq!(k, vec!["empty:t::proptest::a".to_string()]);
+    }
+
+    #[test]
+    fn plain_tests_still_checked() {
+        let k = kinds(&analyze("#[test] fn a() { let _ = 1; }", true, vec![]));
+        assert_eq!(k, vec!["no_assertion:a".to_string()]);
+    }
 }

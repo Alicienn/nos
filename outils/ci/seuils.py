@@ -38,6 +38,7 @@ SENSITIVE_FILES = (
     "nos-north/src/nacm.rs",
     "nos-north/src/users.rs",
     "nos-devices/src/identifiers.rs",
+    "nos-store/src/replication.rs",
     "nos-store/src/replication/",
 )
 
