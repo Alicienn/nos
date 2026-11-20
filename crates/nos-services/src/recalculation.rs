@@ -675,7 +675,10 @@ mod tests {
     fn unreadable_construct_inside_predicate_forces_total_recalculation() {
         let instance = id("/m:vpn[name='a']");
         let mut engine = RecalculationEngine::new();
-        engine.index(&instance, &["/m:devices/device[name=//x]/config".to_owned()]);
+        engine.index(
+            &instance,
+            &["/m:devices/device[name=//x]/config".to_owned()],
+        );
         assert!(engine.dependency_total.contains(&instance));
     }
 

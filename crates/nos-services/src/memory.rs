@@ -2218,10 +2218,7 @@ mod tests {
             let value = DataValue::Bits(bits);
             let mut writer = Writer(Vec::new());
             writer.value(Some(&value));
-            let mut reader = Reader {
-                b: &writer.0,
-                p: 0,
-            };
+            let mut reader = Reader { b: &writer.0, p: 0 };
             assert_eq!(reader.value().ok().flatten(), Some(value));
         }
     }

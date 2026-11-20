@@ -66,6 +66,14 @@ pub trait ServiceCallback: Send + Sync {
     fn dependencies(&self) -> Vec<String> {
         vec!["/".to_owned()]
     }
+
+    /// Called by `CycleServices::apply` once the plan of an instance has been applied
+    /// (`removed == false`: created or modified; `true`: deleted). `compute` is a dry run and may
+    /// be called many times (preview, retries): state a callback wants to keep with the
+    /// instance must only become definitive here. Default: nothing.
+    fn instance_committed(&self, instance: &crate::memory::IdInstance, removed: bool) {
+        let _ = (instance, removed);
+    }
 }
 
 /// Implementation of a service point.
@@ -186,6 +194,32 @@ impl ServicePointRegistry {
             .ok_or_else(|| ServiceError::UnknownServicePoint {
                 point: point.to_owned(),
             })
+    }
+
+    /// Tells the callbacks that the plan of `instance` was applied (`removed`: it was deleted).
+    /// A creation or modification only reaches the callback of its `point`; a deletion has no
+    /// point at hand, so every callback is told (each one only forgets what it kept for that
+    /// exact instance).
+    pub fn notify_committed(
+        &self,
+        point: Option<&str>,
+        instance: &crate::memory::IdInstance,
+        removed: bool,
+    ) {
+        let callbacks: Vec<Arc<dyn ServiceCallback>> = self
+            .points
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(name, _)| point.is_none_or(|wanted| wanted == name.as_str()))
+            .filter_map(|(_, implementation)| match implementation {
+                Implementation::Callback(callback) => Some(Arc::clone(callback)),
+                Implementation::OnlyTemplate(_) => None,
+            })
+            .collect();
+        for callback in callbacks {
+            callback.instance_committed(instance, removed);
+        }
     }
 
     /// The registered points, sorted.
@@ -891,7 +925,12 @@ pub struct ExternalCallbackAdapter {
     point: String,
     callback: Arc<dyn ExternalServiceCallback>,
     templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+    /// Properties of the instances that were really applied (see `instance_committed`). They live
+    /// in memory only: a restart of the process forgets them (the instance is then seen as new).
     properties: Mutex<BTreeMap<String, Properties>>,
+    /// Properties computed by `create` and not applied yet: a dry run (preview, retry) only ever
+    /// writes here, so it cannot change what the next real call sees.
+    pending_properties: Mutex<BTreeMap<String, Properties>>,
 }
 
 impl ExternalCallbackAdapter {
@@ -902,6 +941,7 @@ impl ExternalCallbackAdapter {
             callback,
             templates: Arc::new(RwLock::new(BTreeMap::new())),
             properties: Mutex::new(BTreeMap::new()),
+            pending_properties: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -915,6 +955,7 @@ impl ExternalCallbackAdapter {
             callback,
             templates,
             properties: Mutex::new(BTreeMap::new()),
+            pending_properties: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -1020,11 +1061,14 @@ impl ServiceCallback for ExternalCallbackAdapter {
                         reason: "number of properties above the limit".to_owned(),
                     });
                 }
-                if let Ok(mut properties) = self.properties.lock() {
-                    let existing_items = properties.entry(service_path).or_default();
-                    if !outcome.properties.is_empty() {
-                        *existing_items = outcome.properties;
-                    }
+                // Only staged: `instance_committed` makes it definitive once the plan is applied.
+                if let Ok(mut pending) = self.pending_properties.lock() {
+                    let staged = if outcome.properties.is_empty() {
+                        previous_properties
+                    } else {
+                        outcome.properties
+                    };
+                    pending.insert(service_path, staged);
                 }
                 Ok(Effects::new(effects_create)
                     .with_out_of_memory_effects(effects_pre, effects_post))
@@ -1039,6 +1083,22 @@ impl ServiceCallback for ExternalCallbackAdapter {
     /// Dependencies declared by the external callback.
     fn dependencies(&self) -> Vec<String> {
         self.callback.dependencies()
+    }
+
+    fn instance_committed(&self, instance: &crate::memory::IdInstance, removed: bool) {
+        let service_path = instance.text().to_owned();
+        let staged = self
+            .pending_properties
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.remove(&service_path));
+        if let Ok(mut properties) = self.properties.lock() {
+            if removed {
+                properties.remove(&service_path);
+            } else if let Some(staged) = staged {
+                properties.insert(service_path, staged);
+            }
+        }
     }
 }
 
@@ -1089,7 +1149,181 @@ fn parse_path(text: &str) -> Result<DataPath, ServiceError> {
     DataPath::parse(text).map_err(|e| ServiceError::Data(Box::new(e)))
 }
 
-fn device_path(text: &str) -> Result<(String, DataPath), ServiceError> {
+/// Template variables arrive as XPath expressions already formatted by the client: the string
+/// literal `'pe0'` stands for the text `pe0`. Any other expression (number, name) is kept as is.
+fn variable_text(raw: &str) -> String {
+    let text = raw.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2
+        && matches!(bytes[0], b'\'' | b'"')
+        && bytes[bytes.len() - 1] == bytes[0]
+        && !text[1..text.len() - 1].contains(char::from(bytes[0]))
+    {
+        return text[1..text.len() - 1].to_owned();
+    }
+    raw.to_owned()
+}
+
+/// Splits a key path on the `/` that are not inside `[..]`, `{..}` or quotes.
+fn split_keypath(text: &str) -> Vec<&str> {
+    let mut steps = Vec::new();
+    let (mut depth, mut quote, mut escaped, mut from) = (0usize, None::<char>, false, 0usize);
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' && q == '"' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth = depth.saturating_sub(1),
+            '/' if depth == 0 => {
+                steps.push(&text[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    steps.push(&text[from..]);
+    steps
+}
+
+/// Values of a key group `{k1 "k 2"}`: blank-separated, optionally quoted.
+fn keypath_values(group: &str) -> Option<Vec<String>> {
+    let mut values = Vec::new();
+    let mut chars = group.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        let Some(&first) = chars.peek() else {
+            return Some(values);
+        };
+        let mut value = String::new();
+        if first == '"' || first == '\'' {
+            chars.next();
+            loop {
+                match chars.next()? {
+                    '\\' if first == '"' => value.push(chars.next()?),
+                    c if c == first => break,
+                    c => value.push(c),
+                }
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                value.push(c);
+                chars.next();
+            }
+        }
+        values.push(value);
+    }
+}
+
+/// Quotes a value for the `[k="v"]` path syntax.
+fn predicate_literal(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t");
+    format!("\"{escaped}\"")
+}
+
+/// NSO key paths write the keys of an entry in braces (`iface{eth0}`, `acl{a "b c"}`); the paths of
+/// the data layer write predicates (`iface[name="eth0"]`). Converts the first form into the second
+/// with the keys of the schema; a path without braces is returned unchanged.
+fn keypath_to_predicates(
+    text: &str,
+    schema: &nos_yang::context::YangContext,
+) -> Result<String, ServiceError> {
+    let steps = split_keypath(text);
+    let mut output = String::with_capacity(text.len() + 16);
+    let mut schema_path = String::new();
+    let mut previous_module = String::new();
+    for (index, step) in steps.iter().enumerate() {
+        if index > 0 {
+            output.push('/');
+        }
+        if step.is_empty() {
+            continue;
+        }
+        // The name ends at the first `[` or `{`.
+        let name_end = step.find(['[', '{']).unwrap_or(step.len());
+        let name = &step[..name_end];
+        let rest = &step[name_end..];
+        let (module, local) = match name.split_once(':') {
+            Some((module, local)) => (Some(module), local),
+            None => (None, name),
+        };
+        schema_path.push('/');
+        if let Some(module) = module
+            && module != previous_module
+        {
+            schema_path.push_str(module);
+            schema_path.push(':');
+            previous_module = module.to_owned();
+        }
+        schema_path.push_str(local);
+        output.push_str(name);
+        if let Some(group) = rest.strip_prefix('{') {
+            let Some(close) = group.rfind('}') else {
+                return Err(path_error(text, "closing brace missing"));
+            };
+            let (keys_text, after) = (&group[..close], &group[close + 1..]);
+            let values = keypath_values(keys_text)
+                .ok_or_else(|| path_error(text, "unterminated quoted key"))?;
+            let node = schema
+                .node(&schema_path)
+                .map_err(|_| path_error(text, "node missing from the schema"))?;
+            if node.kind() == nos_yang::schema::NodeKind::LeavesList {
+                let [value] = values.as_slice() else {
+                    return Err(path_error(text, "one value expected for a leaf-list entry"));
+                };
+                output.push_str(&format!("[.={}]", predicate_literal(value)));
+            } else {
+                let names: Vec<String> = node
+                    .keys()
+                    .iter()
+                    .map(|key| key.name().to_owned())
+                    .collect();
+                if names.is_empty() || names.len() != values.len() {
+                    return Err(path_error(text, "number of keys does not match the list"));
+                }
+                for (key, value) in names.iter().zip(&values) {
+                    output.push_str(&format!("[{key}={}]", predicate_literal(value)));
+                }
+            }
+            output.push_str(after);
+        } else {
+            output.push_str(rest);
+        }
+    }
+    Ok(output)
+}
+
+fn parse_data_path(
+    text: &str,
+    schema: &nos_yang::context::YangContext,
+) -> Result<DataPath, ServiceError> {
+    if text.len() > PATH_LENGTH_MAX {
+        return Err(path_error(text, "path too long"));
+    }
+    parse_path(&keypath_to_predicates(text, schema)?)
+}
+
+fn device_path(
+    text: &str,
+    schemas: &Arc<dyn SchemasProvider>,
+) -> Result<(String, DataPath), ServiceError> {
     let start = text
         .find("/device{")
         .ok_or_else(|| path_error(text, "expected device path"))?
@@ -1108,7 +1342,18 @@ fn device_path(text: &str) -> Result<(String, DataPath), ServiceError> {
     } else {
         format!("/{suffix}")
     };
-    let path = parse_path(&absolute_suffix)?;
+    // The keys of the configuration entries may use the NSO form `name{key}`: that needs the
+    // schema of the device.
+    let path = if absolute_suffix.contains('{') {
+        let schema = schemas
+            .schema(&device)
+            .ok_or_else(|| ServiceError::AbsentDeviceSchema {
+                device: device.clone(),
+            })?;
+        parse_data_path(&absolute_suffix, &schema)?
+    } else {
+        parse_path(&absolute_suffix)?
+    };
     Ok((device, path))
 }
 
@@ -1227,7 +1472,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
-                let (id, c) = device_path(path)?;
+                let (id, c) = device_path(path, &sandbox.schemas)?;
                 if let Some(config) = sandbox.configs.get(&id) {
                     return Ok(config
                         .obtain(&c)
@@ -1242,7 +1487,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                     .obtain(&c)
                     .and_then(|v| v.value().map(DataValue::canonical_form)));
             }
-            let c = parse_path(path)?;
+            let c = parse_data_path(path, sandbox.data.schema())?;
             Ok(sandbox
                 .data
                 .obtain(&c)
@@ -1263,7 +1508,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
-                let (id, c) = device_path(path)?;
+                let (id, c) = device_path(path, &sandbox.schemas)?;
                 if !sandbox.configs.contains_key(&id) {
                     let schema = sandbox
                         .schemas
@@ -1287,9 +1532,10 @@ impl ServiceTransactionAccess for SandboxAccess {
                     insertion: None,
                 });
             } else {
+                let target = parse_data_path(path, sandbox.data.schema())?;
                 sandbox
                     .data
-                    .define_text(&parse_path(path)?, value)
+                    .define_text(&target, value)
                     .map_err(|e| ServiceError::Data(Box::new(e)))?;
             }
             Ok(())
@@ -1302,7 +1548,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
-                let (id, c) = device_path(path)?;
+                let (id, c) = device_path(path, &b.schemas)?;
                 if !b.configs.contains_key(&id) {
                     let schema = b
                         .schemas
@@ -1323,8 +1569,9 @@ impl ServiceTransactionAccess for SandboxAccess {
                     insertion: None,
                 });
             } else {
+                let target = parse_data_path(path, b.data.schema())?;
                 b.data
-                    .create(&parse_path(path)?)
+                    .create(&target)
                     .map_err(|e| ServiceError::Data(Box::new(e)))?;
             }
             Ok(())
@@ -1337,7 +1584,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
-                let (id, c) = device_path(path)?;
+                let (id, c) = device_path(path, &b.schemas)?;
                 if !b.configs.contains_key(&id) {
                     let schema = b
                         .schemas
@@ -1358,8 +1605,9 @@ impl ServiceTransactionAccess for SandboxAccess {
                     insertion: None,
                 });
             } else {
+                let target = parse_data_path(path, b.data.schema())?;
                 b.data
-                    .delete(&parse_path(path)?)
+                    .delete(&target)
                     .map_err(|e| ServiceError::Data(Box::new(e)))?;
             }
             Ok(())
@@ -1372,7 +1620,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
-                let (id, c) = device_path(path)?;
+                let (id, c) = device_path(path, &b.schemas)?;
                 if let Some(config) = b.configs.get(&id) {
                     return Ok(config.obtain(&c).is_some());
                 }
@@ -1382,7 +1630,9 @@ impl ServiceTransactionAccess for SandboxAccess {
                     .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
                 Ok(DataTree::new(schema).obtain(&c).is_some())
             } else {
-                Ok(b.data.obtain(&parse_path(path)?).is_some())
+                Ok(b.data
+                    .obtain(&parse_data_path(path, b.data.schema())?)
+                    .is_some())
             }
         })
     }
@@ -1398,14 +1648,14 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
             if path.contains("/device{") {
-                let (id, c) = device_path(path)?;
+                let (id, c) = device_path(path, &sandbox.schemas)?;
                 let tree = sandbox
                     .configs
                     .get(&id)
                     .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
                 Ok(list_tree_keys(tree, &c, since, batch_size))
             } else {
-                let c = parse_path(path)?;
+                let c = parse_data_path(path, sandbox.data.schema())?;
                 Ok(list_tree_keys(&sandbox.data, &c, since, batch_size))
             }
         })
@@ -1420,7 +1670,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
             let (schema, c) = if path.contains("/device{") {
-                let (id, c) = device_path(path)?;
+                let (id, c) = device_path(path, &b.schemas)?;
                 (
                     b.schemas
                         .schema(&id)
@@ -1428,7 +1678,10 @@ impl ServiceTransactionAccess for SandboxAccess {
                     c,
                 )
             } else {
-                (Arc::clone(b.data.schema()), parse_path(path)?)
+                (
+                    Arc::clone(b.data.schema()),
+                    parse_data_path(path, b.data.schema())?,
+                )
             };
             let n = schema
                 .node(&c.to_string())
@@ -1474,12 +1727,22 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .ok_or_else(|| ServiceError::UnknownServicePoint {
                     point: p.name.clone(),
                 })?;
-            let path = b.instance.clone();
+            // The context node of `Template.apply`: the service node unless the client names another.
+            let path = match &p.context_path {
+                Some(text) => {
+                    let context_path = parse_data_path(text, b.data.schema())?;
+                    if b.data.obtain(&context_path).is_none() {
+                        return Err(path_error(text, "context node not found"));
+                    }
+                    context_path
+                }
+                None => b.instance.clone(),
+            };
             let mut ctx = TemplateContext::new(&b.data, path, Arc::clone(&b.schemas))
                 .with_configs(&b.configs)
                 .with_limits(b.limits);
             for (n, v) in &p.variables {
-                ctx = ctx.with_variable(n, v);
+                ctx = ctx.with_variable(n, &variable_text(v));
             }
             let effects = t
                 .apply(&ctx)
@@ -1558,6 +1821,97 @@ mod tests {
         ) -> FutureCallback<'_, Result<CallbackResult, ExternalCallbackError>> {
             Box::pin(async { Ok(CallbackResult::default()) })
         }
+    }
+
+    struct PropertiesCallback;
+
+    impl ExternalServiceCallback for PropertiesCallback {
+        fn create(
+            &self,
+            _context: CallbackContext,
+        ) -> FutureCallback<'_, Result<CallbackResult, ExternalCallbackError>> {
+            Box::pin(async {
+                Ok(CallbackResult {
+                    properties: vec![("k".to_owned(), "v".to_owned())],
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn dry_run_does_not_change_properties_until_the_plan_is_committed() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap_or_else(|e| panic!("test runtime impossible: {e}"));
+        let schema = schema_test();
+        let adapter = Arc::new(super::ExternalCallbackAdapter::new(
+            "p1",
+            Arc::new(PropertiesCallback),
+        ));
+        let instance_path = DataPath::parse("/servicepoint-test:service")
+            .unwrap_or_else(|e| panic!("invalid test path: {e}"));
+        let id = crate::memory::IdInstance::from_path(&instance_path);
+        let task_adapter = Arc::clone(&adapter);
+        let task_schema = Arc::clone(&schema);
+        runtime
+            .block_on(async move {
+                tokio::spawn(async move {
+                    let data = tree_test(
+                        &task_schema,
+                        "<service xmlns=\"urn:servicepoint-test\"><aux>a</aux></service>",
+                    );
+                    let provider: Arc<dyn SchemasProvider> =
+                        Arc::new(SchemasTest(Arc::clone(&task_schema)));
+                    let context = TemplateContext::new(&data, instance_path, provider);
+                    task_adapter.create(&context).map(|_| ())
+                })
+                .await
+            })
+            .unwrap_or_else(|e| panic!("join: {e}"))
+            .unwrap_or_else(|e| panic!("create: {e}"));
+        let committed = |a: &super::ExternalCallbackAdapter| {
+            a.properties.lock().map(|p| p.len()).unwrap_or(usize::MAX)
+        };
+        // A dry run (compute without apply) leaves the committed properties alone...
+        assert_eq!(committed(&adapter), 0);
+        // ...the applied plan makes them definitive...
+        adapter.instance_committed(&id, false);
+        assert_eq!(committed(&adapter), 1);
+        // ...and a deletion forgets them.
+        adapter.instance_committed(&id, true);
+        assert_eq!(committed(&adapter), 0);
+    }
+
+    #[test]
+    fn xpath_string_literal_variables_are_unquoted() {
+        assert_eq!(super::variable_text("'pe0'"), "pe0");
+        assert_eq!(super::variable_text("\"pe 0\""), "pe 0");
+        assert_eq!(super::variable_text("42"), "42");
+        assert_eq!(super::variable_text("'a'b'"), "'a'b'");
+    }
+
+    #[test]
+    fn nso_key_syntax_is_converted_to_predicates() {
+        let schema = schema_test();
+        let convert = |text: &str| super::keypath_to_predicates(text, &schema).ok();
+        assert_eq!(
+            convert("/servicepoint-test:conf/iface{eth0}/desc").as_deref(),
+            Some("/servicepoint-test:conf/iface[name=\"eth0\"]/desc")
+        );
+        assert_eq!(
+            convert("/servicepoint-test:conf/iface{\"a b/c\"}").as_deref(),
+            Some("/servicepoint-test:conf/iface[name=\"a b/c\"]")
+        );
+        // Predicate syntax and plain paths are untouched.
+        assert_eq!(
+            convert("/servicepoint-test:conf/iface[name='x']").as_deref(),
+            Some("/servicepoint-test:conf/iface[name='x']")
+        );
+        assert!(convert("/servicepoint-test:conf/iface{a b}").is_none());
+        let path = super::parse_data_path("/servicepoint-test:conf/iface{\"a b/c\"}/desc", &schema)
+            .unwrap_or_else(|e| panic!("path: {e}"));
+        assert_eq!(path.depth(), 3);
     }
 
     fn verify<T: Send + Sync>() {}
