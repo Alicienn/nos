@@ -21,7 +21,9 @@ nos-server device r1 remove
 
 - No password goes through the command line.
 - Credentials are encrypted on disk (AES-GCM) with the master key: `NOS_CLE_MAITRESSE` or
-  `NOS_CLE_MAITRESSE_FICHIER`.
+  `NOS_CLE_MAITRESSE_FICHIER`. The key is used on every path that connects to a device: `sync-from`, `check-sync`,
+  fleet commands, confirmed commits, and the resumption of a transaction after a crash. If the credentials of a
+  device cannot be read during that resumption, the device stays unresolved and a warning names it (never a secret).
 - If a variable is missing at connection time, the error names the variable (code 3), never its value.
 
 ### Host key
@@ -116,7 +118,10 @@ timeouts:
 Newer profiles add `transport` (type and port), `write_strategy`, `quirks`, `openconfig` and
 `conformance_kit.fragments`: see `profils/juniper-junos/profil.yaml` and `profils/arista-eos/profil.yaml`.
 The `transport` type is `netconf`, `gnmi`, `cli` or `adapter`. A profile with `type: adapter` hands the device
-to an external adapter: see [Southbound adapters](adapters.md).
+to an external adapter: see [Southbound adapters](adapters.md). A profile with `type: gnmi` is served by the
+built-in `gnmi` adapter, which must be present in the `adapters` folder: without it the device is refused (see
+[The built-in gNMI adapter](adapters.md#the-built-in-gnmi-adapter)). For a device whose transport is not NETCONF,
+the offline settings (used by `plan`) come from the profile.
 
 Rules:
 

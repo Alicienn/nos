@@ -20,7 +20,8 @@ gives the same result whichever entry point is used (scenario `05_quatre_portes_
 - **TLS client certificate**: `listeners.restconf.client_certificate: exiger` (or `accepter`), with
   `client_authority` and `certificate_rules` that map a certificate to a user.
 
-The rights of each user are set by NACM (see [Operations](operations.md)).
+The rights of each user are set by NACM (see [Operations](operations.md#access-rights-nacm-rfc-8341)). NACM
+applies to the commands and to the data on every entry point.
 
 ## RESTCONF (RFC 8040)
 
@@ -44,6 +45,11 @@ The rights of each user are set by NACM (see [Operations](operations.md)).
 
 The configuration of a device is under `ncs:devices/device=<id>/config/`.
 
+A read of `ncs:devices` (running or candidate) returns the inventory: for each device the `name`, `address`, `port`
+and `device-type/netconf`, an `authgroup` leaf (always the implicit group `default`: the inventory has no
+authentication group) and, when the served schema models it, the `config` of the kept copy of the device. A read
+of one `device=<id>` loads only that device. Other reads, the root included, are unchanged.
+
 ```sh
 # Read an interface of the sros device
 curl --cacert ca.pem -u admin \
@@ -60,10 +66,19 @@ curl --cacert ca.pem -u admin -X PUT \
 - Every write returns the **`Nos-Transaction-Id`** header. That identifier is found again in the history and in
   the traces.
 - The `with-defaults` parameter is supported (`report-all`, for example).
+- `?dry-run`, `?dry-run=native`, `?dry-run=cli` and `?dry-run=xml` are accepted on `POST`, `PUT`, `PATCH` and
+  `DELETE` of `/restconf/data`. The plan is computed and validated, nothing is applied, and the answer is `200`
+  with a `dry-run-result` (`native` lists the data of each device; `cli` gives the changes as text). Secret values
+  are masked. Any other format is refused. A request that mixes deletions and updates, or several replacements,
+  is refused: one RESTCONF request cannot carry them.
+- All the YANG modules that the server loaded (project, packages, compatibility) are served at
+  `/restconf/yang/<module>`, as well as the `ietf-*` modules. The text of a vendor model is never served unless
+  the server loaded it.
 
 ## JSON-RPC
 
-The entry point is `POST /jsonrpc`. Work happens inside a session and a transaction:
+The entry point is `POST /jsonrpc`, on the same HTTPS listener as RESTCONF. Work happens inside a session and a
+transaction:
 
 1. `login`, then `new_trans` to open a read or write transaction;
 2. `get_value`, `get_values`, `exists`, `show_config`, `get_schema` to read;
@@ -73,7 +88,7 @@ The entry point is `POST /jsonrpc`. Work happens inside a session and a transact
 
 The query methods (`query`, `start_query`, `run_query`, `stop_query`) and `run_action` exist too. The exact
 list is in `crates/nos-north/src/jsonrpc.rs`. An idle session is closed after `jsonrpc_session_timeout_s`
-seconds.
+seconds. The dry-run of a commit shows the plan with secret values masked.
 
 ## NETCONF server (RFC 6241)
 
@@ -83,7 +98,8 @@ ssh -s -p 830 admin@127.0.0.1 netconf
 
 Operations: `get`, `get-config`, `edit-config`, `copy-config`, `delete-config`, `lock`, `unlock`, `validate`,
 `commit`, `cancel-commit`, `discard-changes`, `get-schema`, `close-session`, `kill-session`. The `subtree` and
-`xpath` filters are accepted.
+`xpath` filters are accepted. `kill-session` of another user's session needs the right `nos:session-logout` or
+the `admins` group.
 
 Announced capabilities: `candidate`, `confirmed-commit`, `rollback-on-error`, `validate`, `with-defaults`,
 `writable-running`, `xpath`, `yang-library`.
@@ -107,7 +123,15 @@ The CLI has two modes.
 | Operational | `show`, `configure`, `help`, `exit`, `quit` |
 | Configuration | edit by path (`devices device <id> config ...`), `no ...` to delete, `show`, `do show`, `top`, `validate`, `commit`, `abort`, `revert`, `rollback configuration <n>`, `end`, `exit` |
 
-`commit` accepts `dry-run` to see the plan without applying it, and `confirmed` for a confirmed commit.
+The prompt shows the node being edited: `nos(config-<last node name>)# `.
+
+`commit` accepts `dry-run` to see the plan without applying it, and `confirmed` for a confirmed commit. A direct
+edit of several devices in one candidate gives one plan and one transaction over all of them. Two edits of the
+same device, or a mix of a server-tree edit and device edits, are refused. A single edit of the server tree
+outside services has no device to apply to: the error says to address `/devices/device=<name>/config`.
+
+`logout session <id>` closes a session. A user may close their own sessions; closing another session needs the
+`admins` group or the right `nos:session-logout`.
 
 `show commit list [<n>]` prints the latest commits of the store, newest first, with their number, date (UTC), author,
 label and comment (the label and the comment come from `commit label <label> comment <text>`). It reads the

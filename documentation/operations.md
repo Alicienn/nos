@@ -8,13 +8,14 @@ This page covers the functions of milestones J7 (operations) and J8 (scale).
 > repository (`rules-j7.yaml` is now provided). The daemon reads the sections `nacm`, `audit`, `alarms`, `git`
 > and `rules` at start-up (see [Configuration](configuration.md#operations-sections-j7)). The `waves` and
 > `direct_drifts` sections are accepted and not read: no server command launches a wave deployment, and the
-> daemon does not start the drift detection from the configuration.
+> daemon does not start the drift detection from the configuration. The `alarms.deduplication_s` key is accepted
+> and ignored too.
 
 ## Access rights (NACM, RFC 8341)
 
 The `nacm` section sets who may run the device management commands (`devices device <id>` with `declare`,
-`remove`, `fetch-host-keys`, `sync-from`, `check-sync` and `compare-config`). It is validated when the daemon
-starts, and an unknown key is refused.
+`remove`, `fetch-host-keys`, `sync-from`, `check-sync` and `compare-config`) and who may read or write the data
+of the server tree. It is validated when the daemon starts, and an unknown key is refused.
 
 ```yaml
 nacm:
@@ -36,6 +37,54 @@ A user of the `admins` group may run every device command. A refusal answers `ac
 the identity. A refusal is counted by the metric `nos_nacm_denials_total`. The NACM engine is in
 `crates/nos-north/src/nacm.rs`; the policy of the `nacm` section is read by
 `crates/nos-server/src/nacm_equipements.rs`.
+
+### Rules on data
+
+The same `rules` list can hold data rules. A data rule has a `path` instead of a `command`, an optional `module`,
+and an `access` of `read`, `create`, `update`, `delete`, `write`, `exec` or `*`. Three more keys set the defaults:
+`data_read_default`, `data_write_default` and `data_exec_default` (`permit` or `deny`, `permit` when absent, so a
+configuration written before these keys behaves as before).
+
+```yaml
+nacm:
+  data_write_default: deny
+  groups:
+    admins: [alice]
+    ops: [bob]
+  rules:
+    - name: ops-edit-interfaces
+      groups: [ops]
+      path: "/tailf-ncs:devices/device[name='r1']/config/**"
+      access: write
+      action: permit
+```
+
+- The gates of the entry points ask for `write`, which needs `create`, `update` and `delete` together.
+- A write of the whole tree is allowed only when no data default is `deny`, or for `admins`.
+- A read is filtered: the leaves that the user may not read are left out of the answer (RFC 8341, 3.2.4), in
+  RESTCONF, NETCONF, JSON-RPC and the CLI.
+- Without a `nacm` section, or with `enable_nacm: false`, every data access is permitted.
+- A device node is matched as `/tailf-ncs:devices/device[name='<id>']/config/...`.
+
+### Sensitive leaves
+
+A leaf is sensitive when its type is `crypt-hash` or an NSO encrypted or digest string, or when its model has
+`tailf:suppress-echo` or `nacm:default-deny-all`. Such a leaf is left out of every read, and the plans shown to the
+user (dry-run, `commit dry-run`, service previews) show `********` in place of its value. Code:
+`crates/nos-north/src/sensitive.rs`.
+
+### Rights
+
+A right is an `exec` rule on the command `rules right <right>`. It is held only by an explicit `permit` rule for a
+group of the user: `cmd_exec_default: permit` and the `admins` group do not grant it. Two rights exist:
+
+| Right | Effect |
+|---|---|
+| `nos:session-logout` | The user may close the sessions of other users (CLI `logout session`, NETCONF `kill-session`) |
+| The name set in `exemption_right` of a rule | The user may commit a plan that this rule blocks (see [Safety rules](#safety-rules)) |
+
+Without this right, only the user's own sessions and, for `admins`, any session may be closed. Without a `nacm`
+section, only the user's own sessions.
 
 ## Audit log
 
@@ -77,9 +126,15 @@ git:
 
 At start-up the export catches up with the commits already in the store, then follows the new ones. One file per
 device is written under `equipements/`. Sensitive values are masked; a leaf that cannot be masked stops the
-export of that commit. Service instances are not exported yet. The export never pushes: it has no network
-operation. The metric `nos_git_lag_commits` counts the commits not yet written. Code:
+export of that commit. The data of the service instances is exported too: one file per instance under
+`services/<list name>/<keys>.xml` (keys joined by a comma, special characters percent-encoded). A file is removed
+in the next commit when its device or instance is deleted, and a folder that becomes empty disappears. The export
+never pushes: it has no network operation. The metric `nos_git_lag_commits` counts the commits not yet written. Code:
 `crates/nos-store/src/git_export.rs`.
+
+Limits: when an old store is caught up, an instance changed several times appears once, at its last commit, so
+its intermediate versions are not in the Git history. An instance whose model is not loaded, or whose data cannot
+be decoded, is skipped (and logged); its file is not deleted.
 
 ## Alarms
 
@@ -91,6 +146,10 @@ alarms:
   history_max: 32          # changes kept per alarm (1 to 32)
   deduplication_s: 60         # accepted and ignored: a warning is logged at start-up
 ```
+
+The table already deduplicates by alarm key: a signal with the same key, severity and text as the active alarm is
+not recorded again, with no time limit. A time window is not implemented, because it would drop real changes of
+state from the history.
 
 ## Live drift detection
 
@@ -132,6 +191,14 @@ rules:
     exemption_right: nos:exemption # optional
     derogation_right: nos:derogation # optional
 ```
+
+A creation or a deletion matches a `touch` pattern when its path is inside the protected subtree, or when it is
+an ancestor of it (deleting `/system` covers `/system/interface[name='mgmt']`). A `**` alone does not cover a path
+that is already used up, and an unrelated path such as `/vlans/...` does not match.
+
+`exemption_right` names a right (see [Rights](#rights)). A user who holds it may commit a plan that the rule blocks.
+`derogation_right` is read but has no effect yet: a waiver needs the proposal workflow, which no server command
+runs.
 
 `touch` takes `pattern` and `operations`; `forbidden_value` takes `pattern` and `values`;
 `mass_deletion` takes `threshold` (percent, 1 to 100); `fleet_without_waves` takes `threshold` (devices). Any other
