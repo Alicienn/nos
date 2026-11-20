@@ -2034,6 +2034,9 @@ pub const MEMORY_ANNEX_PREFIX: &str = "service_memoire/";
 
 /// Prefix of the key of the **service data** annex of an instance (its XML data).
 pub const DATA_ANNEX_PREFIX: &str = "service_donnees/";
+/// Prefix of the annexes that keep the opaque properties of a callback with an instance
+/// (`PROPERTIES_ANNEX_PREFIX` + instance), written in the same commit as the memory annex.
+pub const PROPERTIES_ANNEX_PREFIX: &str = "service_proprietes/";
 
 /// A transaction annex: a key and opaque bytes (WP325).
 ///
@@ -2115,6 +2118,12 @@ pub fn plan_annexes(plan: &PlanService) -> Result<AnnexesService, ServiceError> 
                         instance: instance.clone(),
                     }
                 })?;
+                if let Some(properties) = plan.properties().get(instance) {
+                    writes.insert(
+                        format!("{PROPERTIES_ANNEX_PREFIX}{suffix}"),
+                        crate::servicepoint::encode_properties(properties),
+                    );
+                }
                 writes.insert(format!("{MEMORY_ANNEX_PREFIX}{suffix}"), memory);
                 writes.insert(
                     format!("{DATA_ANNEX_PREFIX}{suffix}"),
@@ -2124,6 +2133,7 @@ pub fn plan_annexes(plan: &PlanService) -> Result<AnnexesService, ServiceError> 
             crate::cycle::OperationService::Delete { .. } => {
                 removals.insert(format!("{MEMORY_ANNEX_PREFIX}{suffix}"));
                 removals.insert(format!("{DATA_ANNEX_PREFIX}{suffix}"));
+                removals.insert(format!("{PROPERTIES_ANNEX_PREFIX}{suffix}"));
             }
         }
     }

@@ -167,6 +167,7 @@ pub struct PlanService {
     memory_modified: bool,
     warnings: Vec<ServiceWarning>,
     data_instances: BTreeMap<IdInstance, String>,
+    properties: BTreeMap<IdInstance, crate::servicepoint::Properties>,
 }
 
 impl PlanService {
@@ -190,7 +191,22 @@ impl PlanService {
             memory_modified,
             warnings,
             data_instances,
+            properties: BTreeMap::new(),
         }
+    }
+
+    /// Adds the properties callbacks set for instances of the plan (written as annexes).
+    pub fn with_properties(
+        mut self,
+        properties: BTreeMap<IdInstance, crate::servicepoint::Properties>,
+    ) -> PlanService {
+        self.properties = properties;
+        self
+    }
+
+    /// Properties set by callbacks, by instance.
+    pub fn properties(&self) -> &BTreeMap<IdInstance, crate::servicepoint::Properties> {
+        &self.properties
     }
 
     /// XML of the data of each instance `Create` or `Modify` of the plan (subtree of the instance in
@@ -573,6 +589,7 @@ impl CycleServices {
         let mut configs = entry.configs.clone();
         let mut memory = entry.memory.clone();
         let mut data_instances = BTreeMap::new();
+        let mut properties_set = BTreeMap::new();
         let mut touched_devices = BTreeSet::new();
         let mut leaves_written = BTreeSet::new();
         for operation in &operations {
@@ -618,6 +635,9 @@ impl CycleServices {
                         }
                         Implementation::Callback(callback) => callback.create(&context)?,
                     };
+                    if let Some(properties) = effects.properties() {
+                        properties_set.insert(instance.clone(), properties.clone());
+                    }
                     for effect in effects.effects_of_plan() {
                         leaves_written.insert((
                             instance.clone(),
@@ -700,7 +720,8 @@ impl CycleServices {
             memory_modified,
             warnings,
             data_instances,
-        ))
+        )
+        .with_properties(properties_set))
     }
 
     /// Builds the `Transaction` of the plan: one `ModificationTarget::Wanted` per device of

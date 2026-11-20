@@ -119,6 +119,71 @@ pub struct ServicePointRegistry {
     /// of an adapter).
     external_items: RwLock<BTreeMap<String, Arc<dyn ExternalServiceCallback>>>,
     templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+    /// Where the adapters read the properties kept with the instances after a restart.
+    properties_source: SharedPropertiesSource,
+}
+
+/// Where the opaque properties of an instance are read back from (the store, in the server).
+pub trait PropertiesSource: Send + Sync {
+    /// The properties kept for the instance (its canonical path), if any.
+    fn load(&self, instance: &str) -> Option<Properties>;
+}
+
+type SharedPropertiesSource = Arc<RwLock<Option<Arc<dyn PropertiesSource>>>>;
+
+/// Text form of the properties kept in an annex: count, then (key, value) as length-prefixed UTF-8.
+pub fn encode_properties(properties: &Properties) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(
+        &u32::try_from(properties.len())
+            .unwrap_or(u32::MAX)
+            .to_be_bytes(),
+    );
+    for (key, value) in properties {
+        for text in [key, value] {
+            out.extend_from_slice(&u32::try_from(text.len()).unwrap_or(u32::MAX).to_be_bytes());
+            out.extend_from_slice(text.as_bytes());
+        }
+    }
+    out
+}
+
+/// Reads [`encode_properties`] back; `None` if the bytes are not a valid encoding.
+pub fn decode_properties(bytes: &[u8]) -> Option<Properties> {
+    fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        let (head, tail) = bytes.split_at_checked(n)?;
+        *bytes = tail;
+        Some(head)
+    }
+    fn number(bytes: &mut &[u8]) -> Option<usize> {
+        let raw: [u8; 4] = take(bytes, 4)?.try_into().ok()?;
+        usize::try_from(u32::from_be_bytes(raw)).ok()
+    }
+    fn text(bytes: &mut &[u8]) -> Option<String> {
+        let n = number(bytes)?;
+        String::from_utf8(take(bytes, n)?.to_vec()).ok()
+    }
+    let mut rest = bytes;
+    let count = number(&mut rest)?;
+    if count > PROPERTIES_MAX {
+        return None;
+    }
+    let mut properties = Vec::with_capacity(count);
+    for _ in 0..count {
+        let key = text(&mut rest)?;
+        properties.push((key, text(&mut rest)?));
+    }
+    rest.is_empty().then_some(properties)
+}
+
+impl ServicePointRegistry {
+    /// Sets where the external callbacks' properties are read back after a restart.
+    pub fn set_properties_source(&self, source: Arc<dyn PropertiesSource>) {
+        *self
+            .properties_source
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
+    }
 }
 
 impl fmt::Debug for ServicePointRegistry {
@@ -322,6 +387,7 @@ impl ServicePointRegistry {
             point,
             Arc::clone(&callback),
             Arc::clone(&self.templates),
+            Arc::clone(&self.properties_source),
         ));
         points.insert(point.to_owned(), Implementation::Callback(adapter));
         self.external_items
@@ -409,6 +475,7 @@ impl ServicePointRegistry {
             point,
             Arc::clone(&callback),
             Arc::clone(&self.templates),
+            Arc::clone(&self.properties_source),
         ));
         points.insert(point.to_owned(), Implementation::Callback(adapter));
         external_items.insert(point.to_owned(), callback);
@@ -931,6 +998,8 @@ pub struct ExternalCallbackAdapter {
     /// Properties computed by `create` and not applied yet: a dry run (preview, retry) only ever
     /// writes here, so it cannot change what the next real call sees.
     pending_properties: Mutex<BTreeMap<String, Properties>>,
+    /// Properties kept in the store (read when the instance is not in `properties`).
+    source: SharedPropertiesSource,
 }
 
 impl ExternalCallbackAdapter {
@@ -942,6 +1011,7 @@ impl ExternalCallbackAdapter {
             templates: Arc::new(RwLock::new(BTreeMap::new())),
             properties: Mutex::new(BTreeMap::new()),
             pending_properties: Mutex::new(BTreeMap::new()),
+            source: SharedPropertiesSource::default(),
         }
     }
 
@@ -949,6 +1019,7 @@ impl ExternalCallbackAdapter {
         point: &str,
         callback: Arc<dyn ExternalServiceCallback>,
         templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+        source: SharedPropertiesSource,
     ) -> Self {
         Self {
             point: point.to_owned(),
@@ -956,7 +1027,26 @@ impl ExternalCallbackAdapter {
             templates,
             properties: Mutex::new(BTreeMap::new()),
             pending_properties: Mutex::new(BTreeMap::new()),
+            source,
         }
+    }
+
+    /// Properties of an applied instance: the ones applied in this run, else the stored ones.
+    fn kept_properties(&self, service_path: &str) -> Option<Properties> {
+        if let Some(found) = self
+            .properties
+            .lock()
+            .ok()
+            .and_then(|kept| kept.get(service_path).cloned())
+        {
+            return Some(found);
+        }
+        let source = self
+            .source
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        source.load(service_path)
     }
 
     /// The served point. Function written.
@@ -996,17 +1086,9 @@ impl ServiceCallback for ExternalCallbackAdapter {
         let access: Arc<dyn ServiceTransactionAccess> = Arc::new(SandboxAccess {
             state: Arc::clone(&sandbox),
         });
-        let previous_properties = self
-            .properties
-            .lock()
-            .map(|i| i.get(&service_path).cloned().unwrap_or_default())
-            .unwrap_or_default();
-        let operation = if self
-            .properties
-            .lock()
-            .map(|i| i.contains_key(&service_path))
-            .unwrap_or(false)
-        {
+        let kept = self.kept_properties(&service_path);
+        let previous_properties = kept.clone().unwrap_or_default();
+        let operation = if kept.is_some() {
             OperationModification::Modification
         } else {
             OperationModification::Creation
@@ -1062,16 +1144,22 @@ impl ServiceCallback for ExternalCallbackAdapter {
                     });
                 }
                 // Only staged: `instance_committed` makes it definitive once the plan is applied.
+                let staged = if outcome.properties.is_empty() {
+                    previous_properties
+                } else {
+                    outcome.properties
+                };
                 if let Ok(mut pending) = self.pending_properties.lock() {
-                    let staged = if outcome.properties.is_empty() {
-                        previous_properties
-                    } else {
-                        outcome.properties
-                    };
-                    pending.insert(service_path, staged);
+                    pending.insert(service_path, staged.clone());
                 }
-                Ok(Effects::new(effects_create)
-                    .with_out_of_memory_effects(effects_pre, effects_post))
+                let effects = Effects::new(effects_create)
+                    .with_out_of_memory_effects(effects_pre, effects_post);
+                // Written with the instance, in the same commit (plan annex).
+                Ok(if staged.is_empty() {
+                    effects
+                } else {
+                    effects.with_properties(staged)
+                })
             }
             Err(error) => Err(ServiceError::CallbackFailed {
                 point: self.point.clone(),
@@ -1881,6 +1969,113 @@ mod tests {
         // ...and a deletion forgets them.
         adapter.instance_committed(&id, true);
         assert_eq!(committed(&adapter), 0);
+    }
+
+    struct Recording(Mutex<Vec<super::Properties>>);
+
+    impl ExternalServiceCallback for Recording {
+        fn create(
+            &self,
+            context: CallbackContext,
+        ) -> FutureCallback<'_, Result<CallbackResult, ExternalCallbackError>> {
+            if let Ok(mut seen) = self.0.lock() {
+                seen.push(context.properties.clone());
+            }
+            Box::pin(async {
+                Ok(CallbackResult {
+                    properties: vec![("k".to_owned(), "v".to_owned())],
+                })
+            })
+        }
+    }
+
+    /// Stands for the annex of the store: what a plan wrote is what the next run reads.
+    #[derive(Default)]
+    struct FakeStore(Mutex<BTreeMap<String, Vec<u8>>>);
+
+    impl super::PropertiesSource for FakeStore {
+        fn load(&self, instance: &str) -> Option<super::Properties> {
+            let kept = self.0.lock().ok()?;
+            super::decode_properties(kept.get(instance)?)
+        }
+    }
+
+    #[test]
+    fn properties_survive_a_restart_through_the_store() {
+        let schema = schema_test();
+        let store = Arc::new(FakeStore::default());
+        let instance = DataPath::parse("/servicepoint-test:service")
+            .unwrap_or_else(|e| panic!("invalid test path: {e}"));
+        let id = crate::memory::IdInstance::from_path(&instance);
+        // One "run" of the core: a fresh registry (nothing in memory), the same store.
+        let run = |store: Arc<FakeStore>| {
+            let recording = Arc::new(Recording(Mutex::new(Vec::new())));
+            let registry = ServicePointRegistry::new();
+            registry.set_properties_source(Arc::clone(&store) as _);
+            let callback: Arc<dyn ExternalServiceCallback> = recording.clone();
+            registry
+                .record_external_callback("p1", callback)
+                .unwrap_or_else(|e| panic!("record: {e}"));
+            let (task_schema, task_path) = (Arc::clone(&schema), instance.clone());
+            let implementation = registry
+                .obtain("p1")
+                .unwrap_or_else(|e| panic!("obtain: {e}"));
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .build()
+                .unwrap_or_else(|e| panic!("test runtime impossible: {e}"));
+            let effects = runtime
+                .block_on(async move {
+                    tokio::spawn(async move {
+                        let data = tree_test(
+                            &task_schema,
+                            "<service xmlns=\"urn:servicepoint-test\"><aux>a</aux></service>",
+                        );
+                        let provider: Arc<dyn SchemasProvider> =
+                            Arc::new(SchemasTest(Arc::clone(&task_schema)));
+                        let context = TemplateContext::new(&data, task_path, provider);
+                        match implementation {
+                            Implementation::Callback(callback) => callback.create(&context),
+                            Implementation::OnlyTemplate(_) => unreachable!("a callback"),
+                        }
+                    })
+                    .await
+                })
+                .unwrap_or_else(|e| panic!("join: {e}"))
+                .unwrap_or_else(|e| panic!("create: {e}"));
+            let seen = recording.0.lock().map(|s| s.clone()).unwrap_or_default();
+            (effects, seen, registry)
+        };
+        let (effects, seen, registry) = run(Arc::clone(&store));
+        assert!(
+            seen[0].is_empty(),
+            "a new instance starts without properties"
+        );
+        let written = effects
+            .properties()
+            .cloned()
+            .unwrap_or_else(|| panic!("the callback properties travel with the effects"));
+        // The plan wrote them in the annex; the process stops.
+        registry.notify_committed(Some("p1"), &id, false);
+        if let Ok(mut kept) = store.0.lock() {
+            kept.insert(id.text().to_owned(), super::encode_properties(&written));
+        }
+        drop(registry);
+        // After the restart the callback receives what was kept.
+        let (_, seen, _) = run(Arc::clone(&store));
+        assert_eq!(seen[0], written);
+    }
+
+    #[test]
+    fn properties_encoding_round_trips_and_rejects_garbage() {
+        let properties = vec![
+            ("clé".to_owned(), "é;=x".to_owned()),
+            (String::new(), "v".to_owned()),
+        ];
+        let bytes = super::encode_properties(&properties);
+        assert_eq!(super::decode_properties(&bytes), Some(properties));
+        assert_eq!(super::decode_properties(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(super::decode_properties(&[0, 0, 0, 1]), None);
     }
 
     #[test]

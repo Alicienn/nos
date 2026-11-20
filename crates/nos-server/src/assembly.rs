@@ -200,6 +200,20 @@ pub struct ServerCore {
     rollback_annexes: Mutex<Vec<nos_store::returned::AnnexRollback>>,
 }
 
+/// Reads back, from the service properties annexes, what the callbacks kept with their instances.
+struct StoredProperties(Arc<Store>);
+
+impl nos_services::servicepoint::PropertiesSource for StoredProperties {
+    fn load(&self, instance: &str) -> Option<nos_services::servicepoint::Properties> {
+        let key = format!(
+            "{}{instance}",
+            nos_services::memory::PROPERTIES_ANNEX_PREFIX
+        );
+        let bytes = self.0.read_annex(&key).ok().flatten()?;
+        nos_services::servicepoint::decode_properties(&bytes)
+    }
+}
+
 /// An annex written by a transaction (`None`: removed).
 type AnnexWrite = (String, Option<Vec<u8>>);
 
@@ -1676,7 +1690,11 @@ impl nos_north::tls::Core for ServerCore {
                 .store
                 .prepare_annex_return(
                     target,
-                    &[MEMORY_ANNEX_PREFIX, DATA_ANNEX_PREFIX],
+                    &[
+                        MEMORY_ANNEX_PREFIX,
+                        DATA_ANNEX_PREFIX,
+                        nos_services::memory::PROPERTIES_ANNEX_PREFIX,
+                    ],
                     &*self.server,
                 )
                 .map_err(|e| NorthError::Storage(Box::new(e)))?;
@@ -3893,6 +3911,7 @@ impl Server {
         let cache = CacheSchemas::new(configuration.cache_schemas.clone())
             .context("initializing the model cache")?;
         let services_registry = Arc::new(ServicePointRegistry::new());
+        services_registry.set_properties_source(Arc::new(StoredProperties(Arc::clone(&store))));
         let schemas_services = Arc::new(SchemaServices::default());
         let devices = Inventory::on(&store)
             .list_entries()

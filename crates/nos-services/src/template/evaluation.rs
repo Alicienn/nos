@@ -168,6 +168,8 @@ pub struct Effects {
     effects_outside_memory: Vec<DeviceEffect>,
     effect_count_before_memory: usize,
     trace: Vec<TraceLine>,
+    /// Opaque properties a callback wants kept with the instance (see `with_properties`).
+    properties: Option<Vec<(String, String)>>,
 }
 
 impl std::fmt::Debug for DeviceEffect {
@@ -201,7 +203,20 @@ impl Effects {
             effects,
             effects_outside_memory: Vec::new(),
             trace: Vec::new(),
+            properties: None,
         }
+    }
+
+    /// Properties to keep with the instance: the plan writes them in an annex, in the same commit
+    /// as the instance. Function written.
+    pub fn with_properties(mut self, properties: Vec<(String, String)>) -> Effects {
+        self.properties = Some(properties);
+        self
+    }
+
+    /// The properties set by the callback, if any.
+    pub(crate) fn properties(&self) -> Option<&Vec<(String, String)>> {
+        self.properties.as_ref()
     }
 
     /// Adds the out-of-memory writes of the plan, before and after the ordinary effects. The
