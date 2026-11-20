@@ -14,6 +14,13 @@ use nos_store::format::{
 };
 use nos_yang::context::{ContextBuilder, FormatSource, SchemaFingerprint, YangContext};
 
+fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("{what} : {e:?}"),
+    }
+}
+
 const UNION: &str = r#"
 module ex-un {
   yang-version 1.1; namespace "urn:nos:test:un"; prefix u;
@@ -25,13 +32,11 @@ module ex-un {
 "#;
 
 fn schema() -> Arc<YangContext> {
-    Arc::new(
-        ContextBuilder::new()
-            .add_module_text(UNION, FormatSource::Yang)
-            .expect("add the module")
-            .compile()
-            .expect("compile the schema"),
-    )
+    let builder = succeeded(
+        ContextBuilder::new().add_module_text(UNION, FormatSource::Yang),
+        "add the module",
+    );
+    Arc::new(succeeded(builder.compile(), "compile the schema"))
 }
 
 struct One(Arc<YangContext>);
@@ -43,12 +48,12 @@ impl SchemasProvider for One {
 }
 
 fn leaf(name: &str) -> DataPath {
-    DataPath::parse(&format!("/ex-un:conf/{name}")).expect("leaf path")
+    succeeded(DataPath::parse(&format!("/ex-un:conf/{name}")), "leaf path")
 }
 
 fn tree_with(schema: &Arc<YangContext>, value: DataValue) -> DataTree {
     let mut tree = DataTree::new(Arc::clone(schema));
-    tree.define_leaf(&leaf("id"), value).expect("define id");
+    succeeded(tree.define_leaf(&leaf("id"), value), "define id");
     tree
 }
 

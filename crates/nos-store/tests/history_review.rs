@@ -12,6 +12,13 @@ use nos_store::format::SchemasProvider;
 use nos_store::history_log::{ChangeNature, TimeFilter};
 use nos_yang::context::{ContextBuilder, FormatSource, SchemaFingerprint, YangContext};
 
+fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("{what} : {e:?}"),
+    }
+}
+
 const SCHEMA_A: &str = r#"
 module ex-rev {
   yang-version 1.1; namespace "urn:nos:test:rev"; prefix r;
@@ -40,33 +47,35 @@ impl SchemasProvider for Schemas {
 }
 
 fn compile(text: &str) -> Arc<YangContext> {
-    Arc::new(
-        ContextBuilder::new()
-            .add_module_text(text, FormatSource::Yang)
-            .expect("add the module")
-            .compile()
-            .expect("compile the schema"),
-    )
+    let builder = succeeded(
+        ContextBuilder::new().add_module_text(text, FormatSource::Yang),
+        "add the module",
+    );
+    Arc::new(succeeded(builder.compile(), "compile the schema"))
 }
 
 fn tree(schema: &Arc<YangContext>, leaves: &[(&str, &str)]) -> DataTree {
     let mut tree = DataTree::new(Arc::clone(schema));
     for (name, value) in leaves {
-        let path = DataPath::parse(&format!("/ex-rev:conf/{name}")).expect("leaf path");
-        tree.define_text(&path, value).expect("define the leaf");
+        let path = succeeded(
+            DataPath::parse(&format!("/ex-rev:conf/{name}")),
+            "leaf path",
+        );
+        succeeded(tree.define_text(&path, value), "define the leaf");
     }
     tree
 }
 
 fn commit(store: &Store, number: u64, changes: Vec<DeviceChange>) {
-    store
-        .validate_commit(NewCommit {
+    succeeded(
+        store.validate_commit(NewCommit {
             author: "test".to_owned(),
             message: format!("commit {number}"),
             timestamp: Timestamp(number),
             changes,
-        })
-        .expect("commit");
+        }),
+        "commit",
+    );
 }
 
 fn path_numbers(changes: &[nos_store::history_log::PathChange]) -> Vec<u64> {

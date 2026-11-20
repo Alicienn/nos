@@ -515,7 +515,130 @@ impl Snapshot<'_> {
     }
 }
 
+/// An annex to put back by a rollback: what it holds now and what it held at the target version.
+///
+/// ```no_run
+/// # use nos_store::returned::AnnexRollback;
+/// # fn example(a: &AnnexRollback) { println!("{} back to {:?} bytes", a.key, a.target.as_ref().map(Vec::len)); }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnexRollback {
+    /// Annex key.
+    pub key: String,
+    /// Content now (`None`: the annex does not exist).
+    pub current: Option<Vec<u8>>,
+    /// Content at the target version (`None`: it did not exist, so the rollback removes it).
+    pub target: Option<Vec<u8>>,
+}
+
+impl Snapshot<'_> {
+    /// Annexes written by the commits **after** `target` whose key starts with one of `prefixes`,
+    /// with the content each one had at `target`. Only the annexes whose content differs from
+    /// the current one are returned, sorted by key. Read-only.
+    ///
+    /// A rollback writes the config of the devices back; an annex that a later commit wrote
+    /// together with those configs (the memory of a service instance, for example) must go back
+    /// in the same commit, or it would describe changes that no longer exist. Annexes that
+    /// record what happened (audit trail, queues) are not part of a rollback: the caller chooses
+    /// the key `prefixes`.
+    ///
+    /// The content at `target` is found by walking the log backwards from `target`, one entry at
+    /// a time, until every key is resolved.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::UnknownCommit`] (as for [`Snapshot::prepare_return`]),
+    /// [`StorageError::SchemaAbsent`] and the decoding errors of the log entries.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::SchemasProvider;
+    /// # use nos_store::engine::{Snapshot, CommitNumber};
+    /// # fn example(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// let annexes = view.prepare_annex_return(CommitNumber(1), &["service_memoire/"], schemas)?;
+    /// # let _ = annexes;
+    /// # Ok(()) }
+    /// ```
+    pub fn prepare_annex_return(
+        &self,
+        target: CommitNumber,
+        prefixes: &[&str],
+        schemas: &dyn SchemasProvider,
+    ) -> Result<Vec<AnnexRollback>, StorageError> {
+        let last = self.last_commit()?.ok_or(StorageError::UnknownCommit {
+            number_value: target,
+        })?;
+        if target.0 == 0 || target > last {
+            return Err(StorageError::UnknownCommit {
+                number_value: target,
+            });
+        }
+        let wanted = |key: &str| prefixes.iter().any(|prefix| key.starts_with(prefix));
+        let mut unresolved = std::collections::BTreeSet::new();
+        for number in (target.0 + 1)..=last.0 {
+            for annex in self
+                .commit_annexes(CommitNumber(number), schemas)?
+                .unwrap_or_default()
+            {
+                if wanted(&annex.key) {
+                    unresolved.insert(annex.key);
+                }
+            }
+        }
+        let keys = unresolved.clone();
+        let mut at_target = std::collections::BTreeMap::<String, Option<Vec<u8>>>::new();
+        for number in (1..=target.0).rev() {
+            if unresolved.is_empty() {
+                break;
+            }
+            for annex in self
+                .commit_annexes(CommitNumber(number), schemas)?
+                .unwrap_or_default()
+                .into_iter()
+                .rev()
+            {
+                // The last write of the commit is the one that stands.
+                if unresolved.remove(&annex.key) {
+                    at_target.insert(annex.key, annex.bytes);
+                }
+            }
+        }
+        let mut result = Vec::new();
+        for key in keys {
+            let current = self.read_annex(&key)?;
+            let target_bytes = at_target.remove(&key).unwrap_or(None);
+            if current != target_bytes {
+                result.push(AnnexRollback {
+                    key,
+                    current,
+                    target: target_bytes,
+                });
+            }
+        }
+        Ok(result)
+    }
+}
+
 impl Store {
+    /// Like [`Snapshot::prepare_annex_return`], on a snapshot taken for the occasion.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::SchemasProvider;
+    /// # use nos_store::engine::{Store, CommitNumber};
+    /// # fn example(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// let a = store.prepare_annex_return(CommitNumber(1), &["service_memoire/"], schemas)?;
+    /// # let _ = a;
+    /// # Ok(()) }
+    /// ```
+    pub fn prepare_annex_return(
+        &self,
+        target: CommitNumber,
+        prefixes: &[&str],
+        schemas: &dyn SchemasProvider,
+    ) -> Result<Vec<AnnexRollback>, StorageError> {
+        self.reading()?
+            .prepare_annex_return(target, prefixes, schemas)
+    }
+
     /// Like [`Snapshot::prepare_return`], on a snapshot taken for the
     /// occasion (same errors, same check order).
     ///
@@ -734,5 +857,63 @@ mod tests {
             matches!(error, crate::errors::StorageError::VersionConflict { .. }),
             "{error:?}"
         );
+    }
+
+    fn annex_commit(store: &Store, number: u64, annexes: &[(&str, Option<&[u8]>)]) {
+        let changes = annexes
+            .iter()
+            .map(|(key, bytes)| DeviceChange::Annex {
+                key: (*key).to_owned(),
+                bytes: bytes.map(<[u8]>::to_vec),
+            })
+            .collect();
+        store
+            .validate_commit(NewCommit {
+                author: "test".to_owned(),
+                message: format!("annexes {number}"),
+                timestamp: Timestamp(number),
+                changes,
+            })
+            .expect("annex commit");
+    }
+
+    /// The annexes a rollback must put back: those of the chosen prefixes written after the target.
+    #[test]
+    fn annex_return_lists_the_service_annexes_written_after_the_target() {
+        let schema = context("2026-01-01");
+        let store = Store::in_memory().expect("in-memory store");
+        annex_commit(
+            &store,
+            1,
+            &[("svc/a", Some(b"A1")), ("audit/1", Some(b"x"))],
+        );
+        annex_commit(&store, 2, &[("svc/a", Some(b"A2")), ("svc/b", Some(b"B2"))]);
+        annex_commit(&store, 3, &[("svc/a", None), ("audit/2", Some(b"y"))]);
+        let back = |target: u64| {
+            store
+                .prepare_annex_return(CommitNumber(target), &["svc/"], &schema)
+                .expect("annex preparation")
+        };
+        // Back to 1: `a` returns to A1, `b` did not exist (removed); audit annexes are left alone.
+        let list = back(1);
+        assert_eq!(
+            list.iter()
+                .map(|a| (a.key.as_str(), a.current.clone(), a.target.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("svc/a", None, Some(b"A1".to_vec())),
+                ("svc/b", Some(b"B2".to_vec()), None)
+            ]
+        );
+        // Back to 2: `a` returns to A2 and `b` is already as it was.
+        let list = back(2);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].target, Some(b"A2".to_vec()));
+        // Back to the current version: nothing to put back.
+        assert!(back(3).is_empty());
+        assert!(matches!(
+            store.prepare_annex_return(CommitNumber(9), &["svc/"], &schema),
+            Err(crate::errors::StorageError::UnknownCommit { .. })
+        ));
     }
 }

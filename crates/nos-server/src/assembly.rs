@@ -195,7 +195,13 @@ pub struct ServerCore {
     service_plans: Mutex<HashMap<nos_txn::tracked::IdTransaction, service_north::ServiceCommit>>,
     /// Confirmed commits of service data that wait for their confirmation, by `persist` token.
     service_confirmations: service_north::ServiceConfirmations,
+    /// Service annexes (memory and data of the instances) that the candidate rollback puts back with
+    /// the device configurations, in the same commit.
+    rollback_annexes: Mutex<Vec<nos_store::returned::AnnexRollback>>,
 }
+
+/// An annex written by a transaction (`None`: removed).
+type AnnexWrite = (String, Option<Vec<u8>>);
 
 #[derive(Clone)]
 struct CandidateState {
@@ -204,6 +210,31 @@ struct CandidateState {
 }
 
 impl ServerCore {
+    /// The service annexes of a candidate rollback, as writes (`None`: removal) for the transaction
+    /// that commits the candidate: they land in the same commit as the device configurations (all or
+    /// nothing). An annex that changed since the rollback was prepared (a service commit came in
+    /// between) makes the candidate stale, like a device configuration that moved.
+    fn rollback_annex_writes(&self) -> Result<Vec<AnnexWrite>, NorthError> {
+        let annexes = self
+            .rollback_annexes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut writes = Vec::with_capacity(annexes.len());
+        for annex in annexes {
+            let held = self
+                .server
+                .store
+                .read_annex(&annex.key)
+                .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            if held != annex.current {
+                return Err(candidate_expired_error());
+            }
+            writes.push((annex.key, annex.target));
+        }
+        Ok(writes)
+    }
+
     /// Signals an orderly shutdown so that closing the sessions keeps the confirmed commits.
     pub fn mark_stop(&self) {
         self.stop_progress.store(true, Ordering::SeqCst);
@@ -245,6 +276,7 @@ impl ServerCore {
             service_candidate: Mutex::new(None),
             service_plans: Mutex::new(HashMap::new()),
             service_confirmations: Arc::new(Mutex::new(HashMap::new())),
+            rollback_annexes: Mutex::new(Vec::new()),
         }
     }
 
@@ -986,12 +1018,18 @@ impl nos_north::tls::Core for ServerCore {
                             ModificationTarget::Wanted(plan.plan.desired.clone()),
                         )]
                     });
+                let annex_writes = if candidate_ids.is_some() {
+                    self.rollback_annex_writes()?
+                } else {
+                    Vec::new()
+                };
                 let transaction = self
                     .server
-                    .schedule_transaction(
+                    .schedule_transaction_with_annexes(
                         targets,
                         confirmation.map(|confirmed| confirmed.timeout),
                         confirmation.and_then(|confirmed| confirmed.persist.clone()),
+                        &annex_writes,
                     )
                     .await?;
                 if let Some(ids) = &candidate_ids {
@@ -1035,6 +1073,10 @@ impl nos_north::tls::Core for ServerCore {
                     for id in ids {
                         candidates.remove(&id);
                     }
+                    self.rollback_annexes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clear();
                     self.plans_candidate
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -1277,6 +1319,10 @@ impl nos_north::tls::Core for ServerCore {
             let _cycle = self.candidate_cycle.lock().await;
             self.verify_candidate_lock(&identity)?;
             self.candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            self.rollback_annexes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
@@ -1622,6 +1668,22 @@ impl nos_north::tls::Core for ServerCore {
                     &*self.server,
                 )
                 .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            // The device configurations go back to `target`; the service instances (memory and data
+            // annexes) written since then must go back in the same commit, or they would describe
+            // changes that no longer exist. Other annexes (audit trail, queues) are history: left alone.
+            let annexes = self
+                .server
+                .store
+                .prepare_annex_return(
+                    target,
+                    &[MEMORY_ANNEX_PREFIX, DATA_ANNEX_PREFIX],
+                    &*self.server,
+                )
+                .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            *self
+                .rollback_annexes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = annexes;
             {
                 let mut candidates = self
                     .candidate
@@ -7235,12 +7297,14 @@ impl ReturnVerifier for Server {
     }
 }
 
-impl TransactionsEngine for Server {
-    async fn schedule_transaction(
+impl Server {
+    /// Plans a transaction on `targets`, with annexes (`None`: removal) written in the same commit.
+    async fn schedule_transaction_with_annexes(
         &self,
         targets: Vec<(DeviceId, ModificationTarget)>,
         confirmed: Option<std::time::Duration>,
         persist: Option<String>,
+        annexes: &[AnnexWrite],
     ) -> Result<nos_txn::transaction::PlanTransaction, NorthError> {
         let start = std::time::Instant::now();
         let connector = NetconfConnector::new();
@@ -7264,6 +7328,12 @@ impl TransactionsEngine for Server {
                 .modify(id, target)
                 .map_err(|e| NorthError::Transaction(Box::new(e)))?;
         }
+        for (key, bytes) in annexes {
+            match bytes {
+                Some(bytes) => transaction.write_annex(key, bytes.clone()),
+                None => transaction.remove_annex(key),
+            }
+        }
         let options = OptionsTransaction {
             confirmed,
             persist,
@@ -7277,6 +7347,18 @@ impl TransactionsEngine for Server {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(plan.id, transaction);
         Ok(plan)
+    }
+}
+
+impl TransactionsEngine for Server {
+    async fn schedule_transaction(
+        &self,
+        targets: Vec<(DeviceId, ModificationTarget)>,
+        confirmed: Option<std::time::Duration>,
+        persist: Option<String>,
+    ) -> Result<nos_txn::transaction::PlanTransaction, NorthError> {
+        self.schedule_transaction_with_annexes(targets, confirmed, persist, &[])
+            .await
     }
 
     async fn apply_transaction(

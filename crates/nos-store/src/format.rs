@@ -2005,10 +2005,30 @@ impl Store {
         number_value: CommitNumber,
         schemas: &dyn SchemasProvider,
     ) -> Result<Option<Vec<RecordedAnnex>>, StorageError> {
+        self.reading()?.commit_annexes(number_value, schemas)
+    }
+}
+
+impl crate::engine::Snapshot<'_> {
+    /// Like [`Store::commit_annexes`], on the frozen state.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::SchemasProvider;
+    /// # use nos_store::engine::{Snapshot, CommitNumber};
+    /// # fn example(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// let annexes = view.commit_annexes(CommitNumber(3), schemas)?;
+    /// # let _ = annexes;
+    /// # Ok(()) }
+    /// ```
+    pub fn commit_annexes(
+        &self,
+        number_value: CommitNumber,
+        schemas: &dyn SchemasProvider,
+    ) -> Result<Option<Vec<RecordedAnnex>>, StorageError> {
         if number_value.0 == 0 {
             return Ok(None);
         }
-        let view = self.reading()?;
+        let view = self;
         let table = view
             .transaction_read()
             .open_table(crate::engine::LOG_TABLE)
@@ -2037,7 +2057,9 @@ impl Store {
         }
         Ok(Some(annexes))
     }
+}
 
+impl Store {
     /// Checks invariant **S1**: replays the whole log from an empty
     /// state ([`AppliedState`]) and compares the result with the stored state
     /// (tables `configs`, `records`, `versions`, `meta`). Read-only; works on a snapshot;
