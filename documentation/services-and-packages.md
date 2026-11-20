@@ -117,7 +117,9 @@ nos-server python etat --components     # state of the Python VMs
 - A Python callback sees only its own transaction: the state of a `Service` is kept per thread, so the callbacks
   that run in parallel do not mix.
 - Service properties (`proplist`) are kept only when the transaction is applied. A preview or a re-run does not
-  change them. **They are kept in memory only: they do not survive a restart.**
+  change them. They are stored with the service instance (annex `service_proprietes/<instance>`, written in the
+  same commit) and read back after a restart. Limit: a modification with empty properties leaves the stored ones
+  as they were.
 - A service plan sees the current configuration of the devices on create as on modify. A device that has no kept
   copy is treated as empty.
 - NSO key paths such as `/device{pe0}/config/ex:iface{eth0}/mtu` are accepted, as well as `[k='v']`.
