@@ -728,13 +728,26 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
     }
 
     // 1. Strict validation on the initial state
+    let mut positions = PositionCache::default();
     for c in &d.changes {
         match &c.kind {
-            ChangeKind::Deleted { old, .. } => {
+            ChangeKind::Deleted {
+                old,
+                former_position,
+            } => {
                 let _view = tree.obtain(&c.path).ok_or_else(|| DataError::Conflict {
                     path: c.path.clone(),
                     reason: "the node to delete does not exist".to_owned(),
                 })?;
+                if let Some(expected) = former_position
+                    && positions.differs(tree, &c.path, expected)
+                {
+                    return Err(DataError::Conflict {
+                        path: c.path.clone(),
+                        reason: "the current position of the entry differs from the expected position"
+                            .to_owned(),
+                    });
+                }
                 let sa = tree.sub_tree(&c.path).ok_or_else(|| DataError::Conflict {
                     path: c.path.clone(),
                     reason: "cannot extract the subtree".to_owned(),
@@ -789,11 +802,18 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                     });
                 }
             }
-            ChangeKind::Moved { after, .. } => {
+            ChangeKind::Moved { prior, after } => {
                 if tree.obtain(&c.path).is_none() {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
                         reason: "the entry to move does not exist".to_owned(),
+                    });
+                }
+                if positions.differs(tree, &c.path, prior) {
+                    return Err(DataError::Conflict {
+                        path: c.path.clone(),
+                        reason: "the current position of the entry differs from the expected position"
+                            .to_owned(),
                     });
                 }
                 if let Position::Before(pred) | Position::After(pred) = after
@@ -982,6 +1002,48 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
             log.abandon();
             Err(e)
         }
+    }
+}
+
+/// Positions of the entries of the user lists of a tree (`Before(next entry)` or `Last`), read
+/// once per list: used to check the expected position of a `Deleted` or `Moved` entry.
+#[derive(Default)]
+struct PositionCache {
+    lists: HashMap<(DataPath, u32), Vec<Predicate>>,
+}
+
+impl PositionCache {
+    /// True if `path` is an entry of a list `ordered-by user` whose current position is known
+    /// to differ from `expected` (`Before` / `Last`). Other positions and other nodes: false.
+    fn differs(&mut self, tree: &DataTree, path: &DataPath, expected: &Position) -> bool {
+        if !matches!(expected, Position::Before(_) | Position::Last) {
+            return false;
+        }
+        let Some(view) = tree.obtain(path) else {
+            return false;
+        };
+        if !view.schema().ordered_by_user() {
+            return false;
+        }
+        let parent = path.parent().unwrap_or_else(DataPath::root);
+        let schema_id = view.schema().id();
+        let key = (parent.clone(), schema_id.rank());
+        let list = self.lists.entry(key).or_insert_with(|| {
+            children_of(tree, &parent)
+                .into_iter()
+                .filter(|v| v.schema().id() == schema_id)
+                .map(|v| v.step().predicate)
+                .collect()
+        });
+        let wanted = view.step().predicate;
+        let Some(index) = list.iter().position(|p| *p == wanted) else {
+            return false;
+        };
+        let current = match list.get(index + 1) {
+            Some(next) => Position::Before(next.clone()),
+            None => Position::Last,
+        };
+        current != *expected
     }
 }
 
