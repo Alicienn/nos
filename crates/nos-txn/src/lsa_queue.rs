@@ -1318,12 +1318,21 @@ fn forget_done(inner: &Inner, evicted: &[IdElement]) {
             expected_version: None,
         })
         .collect();
+    // An element that left the window cannot be rolled back any more: its saved annexes go too.
+    let changes = evicted
+        .iter()
+        .filter(|id| matches!(inner.store.read_annex(&previous_key(**id)), Ok(Some(_))))
+        .map(|id| DeviceChange::Annex {
+            key: previous_key(*id),
+            bytes: None,
+        })
+        .collect();
     let result = inner.store.validate_commit_with(
         NewCommit {
             author: SYSTEM_AUTHOR.to_owned(),
             message: "lsa queue: forget completed elements".to_owned(),
             timestamp: inner.now(),
-            changes: Vec::new(),
+            changes,
         },
         operations,
     );
@@ -1955,6 +1964,51 @@ fn accepted_key(id: IdElement, device: &DeviceId) -> String {
     format!("lsa-top/accepted/{:020}/{device}", id.0)
 }
 
+/// Annex that holds what the annexes written by an element (the memory and the data of the service
+/// instances) held before it, so that the rollback of the element can write it back.
+fn previous_key(id: IdElement) -> String {
+    format!("lsa-top/previous/{:020}", id.0)
+}
+
+fn encode_annexes(annexes: &[TopAnnex]) -> Result<Vec<u8>, LsaError> {
+    let mut out = Vec::new();
+    let n = u32::try_from(annexes.len()).map_err(|_| invalid("too many annexes"))?;
+    out.extend_from_slice(&n.to_le_bytes());
+    for (key, bytes) in annexes {
+        put_field(&mut out, key.as_bytes())?;
+        match bytes {
+            Some(bytes) => {
+                out.push(1);
+                put_field(&mut out, bytes)?;
+            }
+            None => out.push(0),
+        }
+    }
+    Ok(out)
+}
+
+fn decode_annexes(bytes: &[u8]) -> Result<Vec<TopAnnex>, LsaError> {
+    let mut r = Reader { bytes, pos: 0 };
+    let count = r.u32()?;
+    if count > r.remaining() / 5 {
+        return Err(corrupted("invalid annex count"));
+    }
+    let mut annexes = Vec::with_capacity(count);
+    for _ in 0..count {
+        let key = r.text(4096)?;
+        let value = match r.u8()? {
+            0 => None,
+            1 => Some(r.field(LSA_ELEMENT_MAX_BYTES)?.to_vec()),
+            _ => return Err(corrupted("invalid annex flag")),
+        };
+        annexes.push((key, value));
+    }
+    if r.remaining() != 0 {
+        return Err(corrupted("trailing bytes"));
+    }
+    Ok(annexes)
+}
+
 /// Writes the accepted changes into the top store and removes the durable queue record in the
 /// last commit, so that an element is never both recorded as done and still queued.
 fn write_top_store(
@@ -2015,7 +2069,17 @@ fn write_top_store(
                 .map_err(|_| storage_error())?;
             changes.push(DeviceChange::Record { device, record });
         }
-        if index == last {
+        if index == last && !annexes.is_empty() {
+            // What the annexes hold now is kept with the element: its rollback writes it back.
+            let mut held = Vec::with_capacity(annexes.len());
+            for (key, _) in annexes {
+                let value = inner.store.read_annex(key).map_err(|_| storage_error())?;
+                held.push((key.clone(), value));
+            }
+            changes.push(DeviceChange::Annex {
+                key: previous_key(id),
+                bytes: Some(encode_annexes(&held)?),
+            });
             for (key, bytes) in annexes {
                 changes.push(DeviceChange::Annex {
                     key: key.clone(),
@@ -2911,9 +2975,32 @@ impl LsaQueue {
                 rollback_failed: failures.clone(),
             };
             let mut operations = vec![counter_op(new_id), done_op(&record)?];
+            let mut changes = Vec::new();
             if let Some(done) = d.done.get(&id) {
                 let mut updated = done.clone();
                 updated.rolled_back.extend(reverted.keys().cloned());
+                // Once every lower node that took the element is back, the annexes of the top
+                // store (service memory and instance data) go back to what they held before it.
+                // With a node that could not roll back they stay: they still describe it.
+                let all_back = failures.is_empty()
+                    && done
+                        .succeeded
+                        .keys()
+                        .all(|node| updated.rolled_back.contains(node));
+                if all_back
+                    && let Some(bytes) = inner
+                        .store
+                        .read_annex(&previous_key(id))
+                        .map_err(|_| storage_error())?
+                {
+                    for (key, value) in decode_annexes(&bytes)? {
+                        changes.push(DeviceChange::Annex { key, bytes: value });
+                    }
+                    changes.push(DeviceChange::Annex {
+                        key: previous_key(id),
+                        bytes: None,
+                    });
+                }
                 operations.push(done_op(&updated)?);
             }
             inner
@@ -2923,7 +3010,7 @@ impl LsaQueue {
                         author: SYSTEM_AUTHOR.to_owned(),
                         message: format!("lsa queue: rollback of element {:020}", id.0),
                         timestamp: inner.now(),
-                        changes: Vec::new(),
+                        changes,
                     },
                     operations,
                 )
