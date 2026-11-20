@@ -2944,19 +2944,22 @@ fn scalar_union(
         // canonicalization decides (checked below against the JSON form).
         let is_leafref = kind == TypeKind::Leafref;
         let form_ok = match v {
-            JsonValue::String(_) => is_leafref || matches!(
-                kind,
-                TypeKind::Chain
-                    | TypeKind::Enumeration
-                    | TypeKind::Bits
-                    | TypeKind::Binary
-                    | TypeKind::Identityref
-                    | TypeKind::InstanceIdentifier
-                    | TypeKind::Int64
-                    | TypeKind::Uint64
-                    | TypeKind::Decimal64 { .. }
-                    | TypeKind::Union
-            ),
+            JsonValue::String(_) => {
+                is_leafref
+                    || matches!(
+                        kind,
+                        TypeKind::Chain
+                            | TypeKind::Enumeration
+                            | TypeKind::Bits
+                            | TypeKind::Binary
+                            | TypeKind::Identityref
+                            | TypeKind::InstanceIdentifier
+                            | TypeKind::Int64
+                            | TypeKind::Uint64
+                            | TypeKind::Decimal64 { .. }
+                            | TypeKind::Union
+                    )
+            }
             JsonValue::Number(number) => {
                 (is_leafref
                     || matches!(

@@ -41,13 +41,16 @@ module rv {
 fn ctx() -> Arc<YangContext> {
     let b = ContextBuilder::new()
         .add_module_text(MODULE, FormatSource::Yang)
-        .expect("module");
-    Arc::new(b.compile().expect("compilation"))
+        .unwrap_or_else(|e| panic!("module: {e:?}"));
+    Arc::new(b.compile().unwrap_or_else(|e| panic!("compilation: {e:?}")))
 }
 
 fn txt(tree: &mut DataTree, path: &str, value: &str) {
-    tree.define_text(&DataPath::parse(path).expect("path"), value)
-        .unwrap_or_else(|e| panic!("{path}: {e:?}"));
+    tree.define_text(
+        &DataPath::parse(path).unwrap_or_else(|e| panic!("path: {e:?}")),
+        value,
+    )
+    .unwrap_or_else(|e| panic!("{path}: {e:?}"));
 }
 
 fn errors(tree: &DataTree) -> Vec<ValidationError> {

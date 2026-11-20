@@ -744,8 +744,9 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "the current position of the entry differs from the expected position"
-                            .to_owned(),
+                        reason:
+                            "the current position of the entry differs from the expected position"
+                                .to_owned(),
                     });
                 }
                 let sa = tree.sub_tree(&c.path).ok_or_else(|| DataError::Conflict {
@@ -812,8 +813,9 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 if positions.differs(tree, &c.path, prior) {
                     return Err(DataError::Conflict {
                         path: c.path.clone(),
-                        reason: "the current position of the entry differs from the expected position"
-                            .to_owned(),
+                        reason:
+                            "the current position of the entry differs from the expected position"
+                                .to_owned(),
                     });
                 }
                 if let Position::Before(pred) | Position::After(pred) = after

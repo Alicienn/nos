@@ -2240,7 +2240,11 @@ fn tested_children(
 
 /// True if every `case` that encloses `schema` (up to its data parent) is in use under the data
 /// node `parent`: a container of a case that is not in use does not exist (RFC 7950 §7.9).
-fn in_active_cases(tree: &DataTree, schema: nos_yang::schema::NodeSchema<'_>, parent: &DataPath) -> bool {
+fn in_active_cases(
+    tree: &DataTree,
+    schema: nos_yang::schema::NodeSchema<'_>,
+    parent: &DataPath,
+) -> bool {
     let mut cursor = schema.parent();
     while let Some(p) = cursor {
         match p.kind() {

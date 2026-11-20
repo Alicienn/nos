@@ -32,8 +32,8 @@ module rc {
 fn ctx() -> Arc<YangContext> {
     let b = ContextBuilder::new()
         .add_module_text(YANG, FormatSource::Yang)
-        .expect("module");
-    Arc::new(b.compile().expect("compilation"))
+        .unwrap_or_else(|e| panic!("module: {e:?}"));
+    Arc::new(b.compile().unwrap_or_else(|e| panic!("compilation: {e:?}")))
 }
 
 fn read(json: &str) -> Result<DataTree, DataError> {
@@ -46,7 +46,7 @@ fn read(json: &str) -> Result<DataTree, DataError> {
 }
 
 fn value(tree: &DataTree, path: &str) -> Option<DataValue> {
-    tree.obtain(&DataPath::parse(path).expect("path"))
+    tree.obtain(&DataPath::parse(path).unwrap_or_else(|e| panic!("path: {e:?}")))
         .and_then(|v| v.value().cloned())
 }
 
@@ -74,29 +74,35 @@ fn json_union_string_branch_applies_text_checks() {
 
 #[test]
 fn union_string_with_pattern_conforms_when_a_number_member_also_matches() {
-    let tree = read(r#"{"rc:c":{"patterned":"42"}}"#).expect("json string 42");
+    let tree =
+        read(r#"{"rc:c":{"patterned":"42"}}"#).unwrap_or_else(|e| panic!("json string 42: {e:?}"));
     assert_eq!(
         value(&tree, "/rc:c/patterned"),
         Some(DataValue::Chain("42".to_owned()))
     );
     let context = ctx();
-    let node = context.node("/rc:c/patterned").expect("node");
+    let node = context
+        .node("/rc:c/patterned")
+        .unwrap_or_else(|e| panic!("node: {e:?}"));
     assert!(DataValue::Chain("42".to_owned()).conforms_to(node).is_ok());
     assert!(DataValue::Chain("x".to_owned()).conforms_to(node).is_err());
     let mut tree = DataTree::new(ctx());
     tree.define_leaf(
-        &DataPath::parse("/rc:c/patterned").expect("path"),
+        &DataPath::parse("/rc:c/patterned").unwrap_or_else(|e| panic!("path: {e:?}")),
         DataValue::Chain("42".to_owned()),
     )
-    .expect("define");
+    .unwrap_or_else(|e| panic!("define: {e:?}"));
 }
 
 #[test]
 fn union_accepts_empty_and_leafref_members() {
-    let tree = read(r#"{"rc:c":{"maybe":[null]}}"#).expect("[null] in a union");
+    let tree =
+        read(r#"{"rc:c":{"maybe":[null]}}"#).unwrap_or_else(|e| panic!("[null] in a union: {e:?}"));
     assert_eq!(value(&tree, "/rc:c/maybe"), Some(DataValue::Empty));
-    let tree = read(r#"{"rc:c":{"num":7,"by-ref":7}}"#).expect("number for a leafref member");
+    let tree = read(r#"{"rc:c":{"num":7,"by-ref":7}}"#)
+        .unwrap_or_else(|e| panic!("number for a leafref member: {e:?}"));
     assert_eq!(value(&tree, "/rc:c/by-ref"), Some(DataValue::Uint8(7)));
-    let tree = read(r#"{"rc:c":{"by-ref":true}}"#).expect("boolean member");
+    let tree =
+        read(r#"{"rc:c":{"by-ref":true}}"#).unwrap_or_else(|e| panic!("boolean member: {e:?}"));
     assert_eq!(value(&tree, "/rc:c/by-ref"), Some(DataValue::Boolean(true)));
 }

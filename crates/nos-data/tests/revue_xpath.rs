@@ -26,8 +26,8 @@ module rx {
 fn ctx() -> Arc<YangContext> {
     let b = ContextBuilder::new()
         .add_module_text(YANG, FormatSource::Yang)
-        .expect("module");
-    Arc::new(b.compile().expect("compilation"))
+        .unwrap_or_else(|e| panic!("module: {e:?}"));
+    Arc::new(b.compile().unwrap_or_else(|e| panic!("compilation: {e:?}")))
 }
 
 fn prefixes() -> Prefixes {
@@ -40,16 +40,25 @@ fn parse(text: &str) -> Result<Expression, nos_data::errors::XPathError> {
 
 fn tree() -> DataTree {
     let mut t = DataTree::new(ctx());
-    t.define_text(&DataPath::parse("/rx:c/and").expect("path"), "x")
-        .expect("and");
-    t.define_text(&DataPath::parse("/rx:c/or").expect("path"), "y")
-        .expect("or");
+    t.define_text(
+        &DataPath::parse("/rx:c/and").unwrap_or_else(|e| panic!("path: {e:?}")),
+        "x",
+    )
+    .unwrap_or_else(|e| panic!("and: {e:?}"));
+    t.define_text(
+        &DataPath::parse("/rx:c/or").unwrap_or_else(|e| panic!("path: {e:?}")),
+        "y",
+    )
+    .unwrap_or_else(|e| panic!("or: {e:?}"));
     t
 }
 
 fn eval_at(t: &DataTree, at: &str, text: &str) -> XPathValue {
     let e = parse(text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
-    let context = XPathContext::new(t, &DataPath::parse(at).expect("path"));
+    let context = XPathContext::new(
+        t,
+        &DataPath::parse(at).unwrap_or_else(|e| panic!("path: {e:?}")),
+    );
     e.evaluate(&context)
         .unwrap_or_else(|e| panic!("{text}: {e:?}"))
 }
@@ -86,12 +95,12 @@ fn trailing_slash_and_open_node_test_are_syntax_errors() {
 fn container_of_an_inactive_case_is_not_materialised() {
     let mut t = tree();
     // Case `a` is in use: the empty container `inner` of case `b` does not exist.
-    t.define_text(&DataPath::parse("/rx:c/a1").expect("path"), "v")
-        .expect("a1");
-    assert_eq!(
-        eval_at(&t, "/rx:c", "count(inner)"),
-        XPathValue::Count(0.0)
-    );
+    t.define_text(
+        &DataPath::parse("/rx:c/a1").unwrap_or_else(|e| panic!("path: {e:?}")),
+        "v",
+    )
+    .unwrap_or_else(|e| panic!("a1: {e:?}"));
+    assert_eq!(eval_at(&t, "/rx:c", "count(inner)"), XPathValue::Count(0.0));
     assert_eq!(
         eval_at(&t, "/rx:c", "count(/rx:c/inner)"),
         XPathValue::Count(0.0)
