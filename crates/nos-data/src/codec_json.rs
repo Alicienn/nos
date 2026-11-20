@@ -91,6 +91,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use nos_yang::context::{SchemaNodeId, YangContext};
+use nos_yang::errors::YangError;
 use nos_yang::schema::{NodeKind, NodeSchema, TypeKind};
 
 use crate::codec_xml::{ElementIgnore, Unknowns};
@@ -963,7 +964,7 @@ pub fn decode_json_detailed(
     };
     let mut tree = DataTree::new(schema.clone());
     let mut ignored_fields = Vec::new();
-    let mut seen_items = HashSet::new();
+    let mut seen_items = SeenItems::default();
     let mut meta_views = HashSet::new();
     let roots = schema.roots();
     let mut root_marks = Vec::new();
@@ -2159,6 +2160,51 @@ fn parent_paths(parents: &[String]) -> DataPath {
     }
     path
 }
+/// What the decoding has already seen: items (duplicates) and the case chosen in each choice
+/// under each parent (a document must not mix several cases of one choice, as for XML).
+#[derive(Default)]
+struct SeenItems {
+    items: HashSet<DataPath>,
+    cases: HashMap<(DataPath, SchemaNodeId), SchemaNodeId>,
+}
+
+impl SeenItems {
+    fn insert(&mut self, path: DataPath) -> bool {
+        self.items.insert(path)
+    }
+
+    /// Records the cases that the node `n` (child of `parent`) belongs to, outermost choices
+    /// included; `MultipleCases` if another case of one of these choices was already used.
+    fn record_cases(&mut self, n: NodeSchema<'_>, parent: &DataPath) -> Result<(), DataError> {
+        let mut cursor = n.parent();
+        while let Some(p) = cursor {
+            match p.kind() {
+                NodeKind::Case => {
+                    let Some(choice) = p.parent() else {
+                        break;
+                    };
+                    let key = (parent.clone(), choice.id());
+                    match self.cases.get(&key) {
+                        Some(&known) if known != p.id() => {
+                            return Err(DataError::MultipleCases {
+                                path: parent.clone(),
+                            });
+                        }
+                        Some(_) => {}
+                        None => {
+                            self.cases.insert(key, p.id());
+                        }
+                    }
+                    cursor = choice.parent();
+                }
+                NodeKind::Choice => cursor = p.parent(),
+                _ => break,
+            }
+        }
+        Ok(())
+    }
+}
+
 fn decode_node(
     a: &mut DataTree,
     n: NodeSchema<'_>,
@@ -2166,8 +2212,9 @@ fn decode_node(
     parent: &DataPath,
     o: &JsonDecodingOptions,
     ign: &mut Vec<ElementIgnore>,
-    seen_items: &mut HashSet<DataPath>,
+    seen_items: &mut SeenItems,
 ) -> Result<(), DataError> {
+    seen_items.record_cases(n, parent)?;
     let cur_path = parent.join(Step::simple(Some(n.module()), n.name()));
     if o.scope == Scope::Config && !n.is_config() {
         return Err(DataError::NodeNotConfig { path: cur_path });
@@ -2682,7 +2729,7 @@ fn decode_node(
             let array_incompatible = v.as_array().is_some()
                 && leaf_type
                     .as_ref()
-                    .is_none_or(|t| t.kind() != TypeKind::Empty);
+                    .is_none_or(|t| !matches!(t.kind(), TypeKind::Empty | TypeKind::Union));
             if v.is_object()
                 || (array_incompatible
                     && leaf_type
@@ -2868,6 +2915,8 @@ fn scalar_union(
                 "false"
             }
         }
+        // `[null]` is the JSON form of `empty` (RFC 7951 §6.9).
+        JsonValue::Array(a) if a.len() == 1 && a[0].is_null() => "",
         _ => {
             return Err(DataError::InvalidValue {
                 path: c.clone(),
@@ -2877,6 +2926,7 @@ fn scalar_union(
             });
         }
     };
+    let is_empty_form = matches!(v, JsonValue::Array(_));
     for (index, member) in members.iter().enumerate() {
         let kind = member.kind();
         if let JsonValue::Bool(value) = v
@@ -2884,8 +2934,17 @@ fn scalar_union(
         {
             return Ok(DataValue::Boolean(*value));
         }
+        if is_empty_form {
+            if kind == TypeKind::Empty {
+                return Ok(DataValue::Empty);
+            }
+            continue;
+        }
+        // A `leafref` member takes the JSON form of its target: the member that wins the
+        // canonicalization decides (checked below against the JSON form).
+        let is_leafref = kind == TypeKind::Leafref;
         let form_ok = match v {
-            JsonValue::String(_) => matches!(
+            JsonValue::String(_) => is_leafref || matches!(
                 kind,
                 TypeKind::Chain
                     | TypeKind::Enumeration
@@ -2899,17 +2958,19 @@ fn scalar_union(
                     | TypeKind::Union
             ),
             JsonValue::Number(number) => {
-                matches!(
-                    kind,
-                    TypeKind::Int8
-                        | TypeKind::Int16
-                        | TypeKind::Int32
-                        | TypeKind::Uint8
-                        | TypeKind::Uint16
-                        | TypeKind::Uint32
-                ) && is_json_integer(number)
+                (is_leafref
+                    || matches!(
+                        kind,
+                        TypeKind::Int8
+                            | TypeKind::Int16
+                            | TypeKind::Int32
+                            | TypeKind::Uint8
+                            | TypeKind::Uint16
+                            | TypeKind::Uint32
+                    ))
+                    && is_json_integer(number)
             }
-            JsonValue::Bool(_) => kind == TypeKind::Boolean,
+            JsonValue::Bool(_) => kind == TypeKind::Boolean || is_leafref,
             _ => false,
         };
         if !form_ok {
@@ -2932,6 +2993,17 @@ fn scalar_union(
                     .is_ok_and(|matches| matches)
             });
             if lengths_ok && patterns_ok {
+                // This shortcut does not go through `canonize`: the checks common to all
+                // types (size, XML characters) are applied here.
+                n.verify_value_text(value).map_err(|e| match e {
+                    YangError::InvalidValue { reason, .. } => DataError::InvalidValue {
+                        path: c.clone(),
+                        value: short_text(value),
+                        reason,
+                        label_app: None,
+                    },
+                    other => DataError::Schema(other),
+                })?;
                 return Ok(DataValue::Chain(value.clone()));
             }
             continue;
@@ -2939,6 +3011,25 @@ fn scalar_union(
         if let Ok(canonical) = n.canonize(text)
             && canonical.union_member == Some(index)
         {
+            if is_leafref {
+                let integer_kind = matches!(
+                    canonical.kind,
+                    TypeKind::Int8
+                        | TypeKind::Int16
+                        | TypeKind::Int32
+                        | TypeKind::Uint8
+                        | TypeKind::Uint16
+                        | TypeKind::Uint32
+                );
+                let compatible = match v {
+                    JsonValue::Number(_) => integer_kind,
+                    JsonValue::Bool(_) => canonical.kind == TypeKind::Boolean,
+                    _ => !integer_kind && canonical.kind != TypeKind::Boolean,
+                };
+                if !compatible {
+                    continue;
+                }
+            }
             return DataValue::from_lexical(n, text);
         }
     }

@@ -246,12 +246,16 @@ impl DataValue {
     /// ```
     pub fn conforms_to(&self, node: NodeSchema<'_>) -> Result<(), DataError> {
         let text = self.canonical_form();
-        if matches!(self, DataValue::Chain(_))
-            && node
-                .leaf_type()
-                .is_some_and(|leaf_type| leaf_type.kind() == TypeKind::Union)
-            && union_accepts_string(node, &text)
-        {
+        let in_union = node
+            .leaf_type()
+            .is_some_and(|leaf_type| leaf_type.kind() == TypeKind::Union);
+        if in_union && matches!(self, DataValue::Chain(_)) && union_accepts_string(node, &text) {
+            // The common checks (size, characters) still apply to this shortcut.
+            node.verify_value_text(&text)
+                .map_err(|e| convert_error(node, &text, e))?;
+            return Ok(());
+        }
+        if in_union && matches!(self, DataValue::Empty) && union_has_empty_member(node) {
             return Ok(());
         }
         let canonical_form = node
@@ -354,11 +358,14 @@ fn union_accepts_string(node: NodeSchema<'_>, text: &str) -> bool {
                 if !accepted_length {
                     return false;
                 }
-                // Patterns are validated by libyang during normal canonicalization. If another
-                // member has already won this canonicalization, we cannot conclude
-                // that a pattern of this branch is satisfied from the metadata alone.
-                leaf_type.patterns().is_empty()
-                    || node.canonize(text).is_ok_and(|v| v.kind == TypeKind::Chain)
+                // The patterns of this branch are evaluated on their own: another member
+                // (a number, for "42") may win the canonicalization of the text without
+                // making the string branch reject it.
+                leaf_type.patterns().iter().all(|m| {
+                    node.context()
+                        .pattern_matches(&m.expression, m.inverse, text)
+                        .is_ok_and(|matches| matches)
+                })
             }
             TypeKind::Union => leaf_type
                 .union_members()
@@ -378,6 +385,18 @@ fn union_accepts_string(node: NodeSchema<'_>, text: &str) -> bool {
         .union_members()
         .iter()
         .any(|member| branch_accepted(member.kind(), member, node, text))
+}
+
+/// True if the union type of `node` has (possibly nested) an `empty` member.
+fn union_has_empty_member(node: NodeSchema<'_>) -> bool {
+    fn has_empty(t: &nos_yang::schema::LeafType<'_>) -> bool {
+        match t.kind() {
+            TypeKind::Empty => true,
+            TypeKind::Union => t.union_members().iter().any(has_empty),
+            _ => false,
+        }
+    }
+    node.leaf_type().is_some_and(|t| has_empty(&t))
 }
 
 /// Schema path of a node, in the form of `DataPath` without predicate (the `path` of the
