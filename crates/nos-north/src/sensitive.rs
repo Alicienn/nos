@@ -1,0 +1,130 @@
+//! Masking of sensitive leaves in what the northbound interfaces show.
+//!
+//! A leaf is **sensitive** when its type is a `crypt-hash` (RFC 7317) or one of the NSO encrypted
+//! string types, or when the model marks it with `tailf:suppress-echo` or `nacm:default-deny-all`.
+//! Reads omit such leaves (the contract of [`crate::tls::Core`]: secrets never leave in clear), and
+//! the textual previews of a plan (`dry-run`, `commit dry-run`) replace their values by [`MASK`].
+
+use std::collections::BTreeSet;
+
+use nos_data::diff::ChangeKind;
+use nos_data::path::DataPath;
+use nos_data::tree::{DataTree, NodeView};
+use nos_txn::plan::Plan;
+use nos_yang::schema::{NodeKind, NodeSchema};
+
+/// Text that replaces a secret value in a preview.
+pub const MASK: &str = "********";
+
+/// `true` for a leaf or leaf-list the model marks as sensitive.
+///
+/// ```
+/// // The predicate works on a schema node; see `mask_tree` for a complete example.
+/// assert_eq!(nos_north::sensitive::MASK, "********");
+/// ```
+pub fn is_sensitive(node: &NodeSchema<'_>) -> bool {
+    if !matches!(node.kind(), NodeKind::Leaf | NodeKind::LeavesList) {
+        return false;
+    }
+    let typed = node
+        .leaf_type()
+        .and_then(|leaf_type| leaf_type.typedef_name())
+        .is_some_and(|name| {
+            name.ends_with("crypt-hash")
+                || name.contains("encrypted-string")
+                || name.contains("digest-string")
+        });
+    typed
+        || node.extension("nacm", "default-deny-all").is_some()
+        || node
+            .extension("ietf-netconf-acm", "default-deny-all")
+            .is_some()
+        || node.extension("tailf", "suppress-echo").is_some()
+        || node.extension("tailf-common", "suppress-echo").is_some()
+}
+
+/// Removes every sensitive leaf from a tree read for a client.
+pub fn mask_tree(mut tree: DataTree) -> DataTree {
+    let hidden: Vec<DataPath> = tree
+        .browse()
+        .filter(|(_, view)| view.value().is_some() && is_sensitive(&view.schema()))
+        .map(|(path, _)| path)
+        .collect();
+    for path in hidden {
+        // A key leaf cannot be removed alone; the error is ignored on purpose.
+        let _ = tree.delete(&path);
+    }
+    tree
+}
+
+fn collect(view: &NodeView<'_>, secrets: &mut BTreeSet<String>) {
+    if let Some(value) = view.value()
+        && is_sensitive(&view.schema())
+    {
+        secrets.insert(value.canonical_form());
+    }
+    for child in view.children() {
+        collect(&child, secrets);
+    }
+}
+
+/// Text of a plan (`Plan::display`) where the value of every sensitive leaf is replaced by
+/// [`MASK`]: the wanted tree, the changes and the native payload are all covered.
+pub fn display_plan(plan: &Plan) -> String {
+    let text = plan.display();
+    let schema = plan.desired.schema();
+    let mut secrets = BTreeSet::new();
+    for (_, view) in plan.desired.browse() {
+        if let Some(value) = view.value()
+            && is_sensitive(&view.schema())
+        {
+            secrets.insert(value.canonical_form());
+        }
+    }
+    for change in plan.difference.changes() {
+        match &change.kind {
+            ChangeKind::ModifiedValue { prior, after } => {
+                if change
+                    .path
+                    .resolve(schema)
+                    .is_ok_and(|(_, node)| is_sensitive(&node))
+                {
+                    secrets.insert(prior.canonical_form());
+                    secrets.insert(after.canonical_form());
+                }
+            }
+            ChangeKind::Created { content, .. } => collect(&content.view(), &mut secrets),
+            ChangeKind::Deleted { old, .. } => collect(&old.view(), &mut secrets),
+            _ => {}
+        }
+    }
+    mask_values(text, secrets)
+}
+
+/// Replaces each secret (longest first) by [`MASK`] in `text`.
+pub fn mask_values(mut text: String, secrets: BTreeSet<String>) -> String {
+    let mut ordered: Vec<String> = secrets.into_iter().filter(|s| !s.is_empty()).collect();
+    ordered.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    for secret in ordered {
+        text = text.replace(&secret, MASK);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_are_replaced_longest_first() {
+        let secrets: BTreeSet<String> = ["abc", "abcdef"].iter().map(|s| (*s).to_owned()).collect();
+        let text = mask_values("pw=abcdef other=abc".to_owned(), secrets);
+        assert_eq!(text, "pw=******** other=********");
+    }
+
+    #[test]
+    fn empty_secret_is_ignored() {
+        let secrets: BTreeSet<String> = [String::new()].into_iter().collect();
+        assert_eq!(mask_values("keep".to_owned(), secrets), "keep");
+    }
+}

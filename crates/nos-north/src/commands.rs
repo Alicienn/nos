@@ -2924,7 +2924,7 @@ async fn exec_plan<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     {
         Ok(plan) => match format {
             OutputFormat::Text => {
-                let _ = write!(output, "{}", plan.display());
+                let _ = write!(output, "{}", crate::sensitive::display_plan(&plan));
                 ExitCode::Success
             }
             OutputFormat::Xml => {
@@ -2985,7 +2985,7 @@ async fn exec_apply<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
         }
     };
 
-    let _ = write!(output, "{}", plan.display());
+    let _ = write!(output, "{}", crate::sensitive::display_plan(&plan));
 
     let author_default = engine.author_by_default();
     let author_str = author.as_deref().unwrap_or(&author_default);

@@ -8,5 +8,6 @@ pub mod nacm;
 pub mod netconf_server;
 pub mod notifications;
 pub mod restconf;
+pub mod sensitive;
 pub mod tls;
 pub mod users;

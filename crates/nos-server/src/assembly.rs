@@ -277,6 +277,21 @@ impl ServerCore {
         refuse_if_follower(node.as_deref())
     }
 
+    /// What a client may see of a tree it read: the leaves its NACM rules hide are removed
+    /// (RFC 8341 §3.2.4), then the sensitive leaves of the model (hashes, secrets).
+    fn guard_read(
+        &self,
+        identity: &nos_north::tls::Identity,
+        target: &nos_north::tls::NorthboundTarget,
+        tree: DataTree,
+    ) -> DataTree {
+        let tree = match &self.nacm_equipements {
+            Some(nacm) => nacm.filter_read(identity, target, tree),
+            None => tree,
+        };
+        nos_north::sensitive::mask_tree(tree)
+    }
+
     async fn read_server_tree(&self) -> Result<DataTree, NorthError> {
         let mut tree = DataTree::new(Arc::clone(&self.schema_server));
         for device in self.server.list_devices().await? {
@@ -652,6 +667,8 @@ impl nos_north::tls::Core for ServerCore {
                 }
             }
             .await;
+            let outcome =
+                outcome.map(|tree| tree.map(|tree| self.guard_read(&author, &target, tree)));
             observe_listener_call(&author, &outcome, start, None);
             outcome
         })
@@ -664,6 +681,7 @@ impl nos_north::tls::Core for ServerCore {
     ) -> nos_north::tls::FutureCore<'_, Option<DataTree>> {
         let identity = identity.clone();
         let target = target.clone();
+        let state_target = target.clone();
         let start = std::time::Instant::now();
         Box::pin(async move {
             let outcome = match target {
@@ -696,6 +714,9 @@ impl nos_north::tls::Core for ServerCore {
                 // J1-J3 does not expose an operational read of devices via `Server`.
                 nos_north::tls::NorthboundTarget::Device { .. } => Ok(None),
             };
+            let outcome = outcome.map(|tree: Option<DataTree>| {
+                tree.map(|tree| self.guard_read(&identity, &state_target, tree))
+            });
             observe_listener_call(&identity, &outcome, start, None);
             outcome
         })
@@ -840,7 +861,7 @@ impl nos_north::tls::Core for ServerCore {
             let empty = plans.iter().all(Plan::is_empty);
             let text = plans
                 .iter()
-                .map(Plan::display)
+                .map(nos_north::sensitive::display_plan)
                 .collect::<Vec<_>>()
                 .join("\n");
             self.plans_candidate
@@ -960,7 +981,7 @@ impl nos_north::tls::Core for ServerCore {
                                 .unwrap_or_else(PoisonError::into_inner)
                                 .get(&plan.plan.id)
                                 .cloned()
-                                .unwrap_or_else(|| plan.plan.display()),
+                                .unwrap_or_else(|| nos_north::sensitive::display_plan(&plan.plan)),
                         ),
                     });
                 }
@@ -1644,12 +1665,48 @@ impl nos_north::tls::Core for ServerCore {
 
     fn authorize(
         &self,
-        _identity: &nos_north::tls::Identity,
-        _action: nos_north::tls::AccessAction,
-        _target: &nos_north::tls::NorthboundTarget,
+        identity: &nos_north::tls::Identity,
+        action: nos_north::tls::AccessAction,
+        target: &nos_north::tls::NorthboundTarget,
     ) -> Result<(), NorthError> {
-        // J4 follows the WP402 contract: any authenticated account is authorized until NACM in J7.
-        Ok(())
+        // Without a `nacm:` section every authenticated account is authorized, as before. With one,
+        // the data rules of RFC 8341 decide (see `NacmEquipements::authorize_data`).
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(());
+        };
+        nacm.authorize_data(identity, action, target)
+            .inspect_err(|_| {
+                crate::observability::observe_nacm_denial(match identity.listener {
+                    nos_north::tls::Listener::Restconf => "restconf",
+                    nos_north::tls::Listener::Netconf => "netconf",
+                    nos_north::tls::Listener::JsonRpc => "jsonrpc",
+                    nos_north::tls::Listener::Cli => "cli",
+                });
+            })
+    }
+
+    fn authorize_session_close(
+        &self,
+        identity: &nos_north::tls::Identity,
+        owner: &str,
+    ) -> Result<(), NorthError> {
+        if identity.name == owner {
+            return Ok(());
+        }
+        match &self.nacm_equipements {
+            Some(nacm) if nacm.may_close_sessions_of_others(&identity.name) => Ok(()),
+            _ => {
+                crate::observability::observe_nacm_denial("cli");
+                Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::AccessDenied,
+                    path: None,
+                    message: "access denied".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            }
+        }
     }
 
     fn manage_device_deep(

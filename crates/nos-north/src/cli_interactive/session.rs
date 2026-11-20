@@ -821,6 +821,22 @@ impl SessionCli {
                 if id == self.info.id {
                     return ("Error: cannot close your own session\r\n".to_owned(), false);
                 }
+                let owner = self
+                    .listeners_context
+                    .sessions
+                    .list_entries()
+                    .into_iter()
+                    .find(|entry| entry.id == id)
+                    .map(|entry| entry.identity.name);
+                if let Some(owner) = owner
+                    && self
+                        .listeners_context
+                        .core
+                        .authorize_session_close(&self.info.identity, &owner)
+                        .is_err()
+                {
+                    return ("Error: access denied\r\n".to_owned(), false);
+                }
                 return (
                     match self
                         .listeners_context
