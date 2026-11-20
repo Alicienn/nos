@@ -32,7 +32,7 @@
 //! ```
 
 use nos_data::diff::{Difference, apply, diff};
-use nos_data::path::DataPath;
+use nos_data::path::{DataPath, Predicate, Step};
 use nos_data::tree::DataTree;
 
 use crate::engine::{CommitNumber, DeviceId, Snapshot, Store};
@@ -235,7 +235,31 @@ impl PrepareReturn {
 
             let mut branches = Vec::new();
             if config.version != returned.current_version {
-                for path in returned.difference.touched_paths() {
+                let touched = returned.difference.touched_paths();
+                // The fingerprint of an entry says nothing about where it sits in an
+                // `ordered-by user` list: a concurrent reorder of the list would be silently
+                // overwritten. Entries created, deleted or moved by the rollback also depend on
+                // the order of their parent list, so it is compared as a whole.
+                let mut lists = std::collections::BTreeSet::new();
+                for path in &touched {
+                    if let Some(list) = ordered_list_of_entry(&config.tree, path) {
+                        lists.insert(list);
+                    }
+                }
+                if !lists.is_empty() {
+                    let prior_tree =
+                        view.read_version(&returned.device, returned.current_version, &schema)?;
+                    for list in lists {
+                        let before = prior_tree
+                            .as_ref()
+                            .map(|tree| list_order(tree, &list))
+                            .unwrap_or_default();
+                        if before != list_order(&config.tree, &list) {
+                            branches.push(list);
+                        }
+                    }
+                }
+                for path in touched {
                     let prior = view.fingerprint_branch(
                         &returned.device,
                         returned.current_version,
@@ -272,6 +296,48 @@ impl PrepareReturn {
         }
         Ok(targets)
     }
+}
+
+/// The list (path without predicate on its last step) the entry `path` belongs to, when that
+/// list is `ordered-by user`.
+fn ordered_list_of_entry(tree: &DataTree, path: &DataPath) -> Option<DataPath> {
+    let last = path.last_step()?;
+    if matches!(last.predicate, Predicate::NoneValue) {
+        return None;
+    }
+    if !path.resolve(tree.schema()).ok()?.1.ordered_by_user() {
+        return None;
+    }
+    let mut steps = path.steps().to_vec();
+    steps.last_mut()?.predicate = Predicate::NoneValue;
+    Some(DataPath::from_steps(steps))
+}
+
+/// Entries of the list `list` (path without predicate on the last step), in the order of the tree.
+fn list_order(tree: &DataTree, list: &DataPath) -> Vec<Step> {
+    let (Some(parent), Some(last)) = (list.parent(), list.last_step()) else {
+        return Vec::new();
+    };
+    let children = if parent.is_root() {
+        tree.roots()
+            .into_iter()
+            .map(|view| view.path())
+            .collect::<Vec<_>>()
+    } else {
+        tree.obtain(&parent)
+            .map(|view| {
+                view.children()
+                    .into_iter()
+                    .map(|child| child.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    children
+        .into_iter()
+        .filter_map(|child| child.last_step().cloned())
+        .filter(|step| step.name == last.name && step.module == last.module)
+        .collect()
 }
 
 /// Standard text of the commit message of a rollback: `returned to current version <n>`.
@@ -449,7 +515,130 @@ impl Snapshot<'_> {
     }
 }
 
+/// An annex to put back by a rollback: what it holds now and what it held at the target version.
+///
+/// ```no_run
+/// # use nos_store::returned::AnnexRollback;
+/// # fn example(a: &AnnexRollback) { println!("{} back to {:?} bytes", a.key, a.target.as_ref().map(Vec::len)); }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnexRollback {
+    /// Annex key.
+    pub key: String,
+    /// Content now (`None`: the annex does not exist).
+    pub current: Option<Vec<u8>>,
+    /// Content at the target version (`None`: it did not exist, so the rollback removes it).
+    pub target: Option<Vec<u8>>,
+}
+
+impl Snapshot<'_> {
+    /// Annexes written by the commits **after** `target` whose key starts with one of `prefixes`,
+    /// with the content each one had at `target`. Only the annexes whose content differs from
+    /// the current one are returned, sorted by key. Read-only.
+    ///
+    /// A rollback writes the config of the devices back; an annex that a later commit wrote
+    /// together with those configs (the memory of a service instance, for example) must go back
+    /// in the same commit, or it would describe changes that no longer exist. Annexes that
+    /// record what happened (audit trail, queues) are not part of a rollback: the caller chooses
+    /// the key `prefixes`.
+    ///
+    /// The content at `target` is found by walking the log backwards from `target`, one entry at
+    /// a time, until every key is resolved.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::UnknownCommit`] (as for [`Snapshot::prepare_return`]),
+    /// [`StorageError::SchemaAbsent`] and the decoding errors of the log entries.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::SchemasProvider;
+    /// # use nos_store::engine::{Snapshot, CommitNumber};
+    /// # fn example(view: &Snapshot<'_>, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// let annexes = view.prepare_annex_return(CommitNumber(1), &["service_memoire/"], schemas)?;
+    /// # let _ = annexes;
+    /// # Ok(()) }
+    /// ```
+    pub fn prepare_annex_return(
+        &self,
+        target: CommitNumber,
+        prefixes: &[&str],
+        schemas: &dyn SchemasProvider,
+    ) -> Result<Vec<AnnexRollback>, StorageError> {
+        let last = self.last_commit()?.ok_or(StorageError::UnknownCommit {
+            number_value: target,
+        })?;
+        if target.0 == 0 || target > last {
+            return Err(StorageError::UnknownCommit {
+                number_value: target,
+            });
+        }
+        let wanted = |key: &str| prefixes.iter().any(|prefix| key.starts_with(prefix));
+        let mut unresolved = std::collections::BTreeSet::new();
+        for number in (target.0 + 1)..=last.0 {
+            for annex in self
+                .commit_annexes(CommitNumber(number), schemas)?
+                .unwrap_or_default()
+            {
+                if wanted(&annex.key) {
+                    unresolved.insert(annex.key);
+                }
+            }
+        }
+        let keys = unresolved.clone();
+        let mut at_target = std::collections::BTreeMap::<String, Option<Vec<u8>>>::new();
+        for number in (1..=target.0).rev() {
+            if unresolved.is_empty() {
+                break;
+            }
+            for annex in self
+                .commit_annexes(CommitNumber(number), schemas)?
+                .unwrap_or_default()
+                .into_iter()
+                .rev()
+            {
+                // The last write of the commit is the one that stands.
+                if unresolved.remove(&annex.key) {
+                    at_target.insert(annex.key, annex.bytes);
+                }
+            }
+        }
+        let mut result = Vec::new();
+        for key in keys {
+            let current = self.read_annex(&key)?;
+            let target_bytes = at_target.remove(&key).unwrap_or(None);
+            if current != target_bytes {
+                result.push(AnnexRollback {
+                    key,
+                    current,
+                    target: target_bytes,
+                });
+            }
+        }
+        Ok(result)
+    }
+}
+
 impl Store {
+    /// Like [`Snapshot::prepare_annex_return`], on a snapshot taken for the occasion.
+    ///
+    /// ```no_run
+    /// # use nos_store::format::SchemasProvider;
+    /// # use nos_store::engine::{Store, CommitNumber};
+    /// # fn example(store: &Store, schemas: &dyn SchemasProvider) -> Result<(), nos_store::errors::StorageError> {
+    /// let a = store.prepare_annex_return(CommitNumber(1), &["service_memoire/"], schemas)?;
+    /// # let _ = a;
+    /// # Ok(()) }
+    /// ```
+    pub fn prepare_annex_return(
+        &self,
+        target: CommitNumber,
+        prefixes: &[&str],
+        schemas: &dyn SchemasProvider,
+    ) -> Result<Vec<AnnexRollback>, StorageError> {
+        self.reading()?
+            .prepare_annex_return(target, prefixes, schemas)
+    }
+
     /// Like [`Snapshot::prepare_return`], on a snapshot taken for the
     /// occasion (same errors, same check order).
     ///
@@ -589,6 +778,142 @@ mod tests {
             error,
             crate::errors::StorageError::RollbackImpossible { device, .. }
                 if device == DeviceId::new("r9").expect("identifier r9")
+        ));
+    }
+
+    fn ordered_context() -> Arc<YangContext> {
+        Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    "module ordre-test { yang-version 1.1; namespace \"urn:nos:test:ordre\"; prefix o; list rule { key id; ordered-by user; leaf id { type string; } } }",
+                    FormatSource::Yang,
+                )
+                .expect("add the schema")
+                .compile()
+                .expect("compile the schema"),
+        )
+    }
+
+    fn rules(schema: &Arc<YangContext>, ids: &[&str]) -> DataTree {
+        let mut tree = DataTree::new(Arc::clone(schema));
+        for id in ids {
+            let path = nos_data::path::DataPath::parse(&format!("/ordre-test:rule[id='{id}']"))
+                .expect("rule path");
+            tree.create(&path).expect("create the rule");
+        }
+        tree
+    }
+
+    /// A concurrent reorder of an `ordered-by user` list is a conflict, not a silent overwrite.
+    #[test]
+    fn concurrent_reorder_of_ordered_list_is_a_conflict() {
+        let schema = ordered_context();
+        let store = Store::in_memory().expect("in-memory store");
+        let r1 = DeviceId::new("r1").expect("identifier r1");
+        let versions = [
+            (None, rules(&schema, &["a", "b"])),
+            (Some(1), rules(&schema, &["a", "b", "c"])),
+            (Some(2), rules(&schema, &["b", "a", "c"])),
+        ];
+        let mut previous = DataTree::new(Arc::clone(&schema));
+        let mut prepared = None;
+        for (index, (base, tree)) in versions.iter().enumerate() {
+            let mut changes = Vec::new();
+            if base.is_none() {
+                changes.push(DeviceChange::Record {
+                    device: r1.clone(),
+                    record: Some(Vec::new()),
+                });
+            }
+            changes.push(DeviceChange::Config {
+                device: r1.clone(),
+                base: base.map(CommitNumber),
+                difference: diff(&previous, tree).expect("difference"),
+            });
+            if index == 2 {
+                // The rollback to version 1 is prepared before the concurrent reorder.
+                prepared = Some(
+                    store
+                        .prepare_return(CommitNumber(1), &super::ReturnScope::All, &schema)
+                        .expect("preparation"),
+                );
+            }
+            store
+                .validate_commit(NewCommit {
+                    author: "test".to_owned(),
+                    message: format!("version {}", index + 1),
+                    timestamp: Timestamp(index as u64 + 1),
+                    changes,
+                })
+                .expect("commit");
+            previous = tree.clone();
+        }
+        let prepared = prepared.expect("prepared rollback");
+        // The rollback deletes `c`, whose own branch did not change: only the order differs.
+        let error = prepared
+            .verify_freshness(&store, &schema)
+            .expect_err("the reorder must be detected");
+        assert!(
+            matches!(error, crate::errors::StorageError::VersionConflict { .. }),
+            "{error:?}"
+        );
+    }
+
+    fn annex_commit(store: &Store, number: u64, annexes: &[(&str, Option<&[u8]>)]) {
+        let changes = annexes
+            .iter()
+            .map(|(key, bytes)| DeviceChange::Annex {
+                key: (*key).to_owned(),
+                bytes: bytes.map(<[u8]>::to_vec),
+            })
+            .collect();
+        store
+            .validate_commit(NewCommit {
+                author: "test".to_owned(),
+                message: format!("annexes {number}"),
+                timestamp: Timestamp(number),
+                changes,
+            })
+            .expect("annex commit");
+    }
+
+    /// The annexes a rollback must put back: those of the chosen prefixes written after the target.
+    #[test]
+    fn annex_return_lists_the_service_annexes_written_after_the_target() {
+        let schema = context("2026-01-01");
+        let store = Store::in_memory().expect("in-memory store");
+        annex_commit(
+            &store,
+            1,
+            &[("svc/a", Some(b"A1")), ("audit/1", Some(b"x"))],
+        );
+        annex_commit(&store, 2, &[("svc/a", Some(b"A2")), ("svc/b", Some(b"B2"))]);
+        annex_commit(&store, 3, &[("svc/a", None), ("audit/2", Some(b"y"))]);
+        let back = |target: u64| {
+            store
+                .prepare_annex_return(CommitNumber(target), &["svc/"], &schema)
+                .expect("annex preparation")
+        };
+        // Back to 1: `a` returns to A1, `b` did not exist (removed); audit annexes are left alone.
+        let list = back(1);
+        assert_eq!(
+            list.iter()
+                .map(|a| (a.key.as_str(), a.current.clone(), a.target.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("svc/a", None, Some(b"A1".to_vec())),
+                ("svc/b", Some(b"B2".to_vec()), None)
+            ]
+        );
+        // Back to 2: `a` returns to A2 and `b` is already as it was.
+        let list = back(2);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].target, Some(b"A2".to_vec()));
+        // Back to the current version: nothing to put back.
+        assert!(back(3).is_empty());
+        assert!(matches!(
+            store.prepare_annex_return(CommitNumber(9), &["svc/"], &schema),
+            Err(crate::errors::StorageError::UnknownCommit { .. })
         ));
     }
 }

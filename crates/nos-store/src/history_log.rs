@@ -27,7 +27,7 @@ use crate::engine::{
 use crate::errors::StorageError;
 use crate::format::{
     RecordedChange, SchemasProvider, decode_device_changes, decode_entry_with_annexes,
-    decode_summary, decoder_config,
+    decode_summary, decode_summary_unchecked, decoder_config,
 };
 
 /// Filter on [`Store::log`]. All fields at `None`: the whole log.
@@ -895,7 +895,9 @@ impl Snapshot<'_> {
                 key: number_value.to_string(),
                 reason: "entry absent".to_owned(),
             })?;
-            let summary = decode_summary(entry.value())?;
+            // Header only while scanning (the checksum covers the whole entry, changes
+            // included); the entry that is returned is verified in full.
+            let summary = decode_summary_unchecked(entry.value())?;
             if summary.number_value.0 != number_value {
                 return Err(StorageError::Corrupted {
                     table: "journal".to_owned(),
@@ -904,6 +906,7 @@ impl Snapshot<'_> {
                 });
             }
             if summary.timestamp <= instant {
+                decode_summary(entry.value())?;
                 return Ok(Some(CommitNumber(number_value)));
             }
         }
@@ -945,8 +948,41 @@ impl Snapshot<'_> {
             .prior
             .map(|n| n.0.min(last.0.saturating_add(1)))
             .unwrap_or(last.0.saturating_add(1));
+        // With a device, the versions table lists exactly the commits that touched it: no need
+        // to walk the whole journal.
+        let numbers: Vec<u64> = if let Some(device) = &filter.device {
+            let table_versions =
+                self.transaction_read()
+                    .open_table(TABLE_VERSIONS)
+                    .map_err(|e| StorageError::Engine {
+                        message: format!("access to versions table: {e}"),
+                    })?;
+            if bound <= 1 {
+                Vec::new()
+            } else {
+                let range = table_versions
+                    .range((device.as_str(), 1)..=(device.as_str(), bound - 1))
+                    .map_err(|e| StorageError::Corrupted {
+                        table: "versions".to_owned(),
+                        key: device.to_string(),
+                        reason: e.to_string(),
+                    })?;
+                let mut numbers = Vec::new();
+                for item in range.rev() {
+                    let (key, _) = item.map_err(|e| StorageError::Corrupted {
+                        table: "versions".to_owned(),
+                        key: device.to_string(),
+                        reason: e.to_string(),
+                    })?;
+                    numbers.push(key.value().1);
+                }
+                numbers
+            }
+        } else {
+            (1..bound).rev().collect()
+        };
         let mut outcome = Vec::new();
-        for number_value in (1..bound).rev() {
+        for number_value in numbers {
             let entry = table
                 .get(number_value)
                 .map_err(|e| StorageError::Corrupted {
@@ -959,25 +995,26 @@ impl Snapshot<'_> {
                 key: number_value.to_string(),
                 reason: "entry absent".to_owned(),
             })?;
-            let summary = decode_summary(entry.value())?;
-            if summary.number_value.0 != number_value {
+            // Filter on the header alone; only the entries that are kept are verified in full.
+            let header = decode_summary_unchecked(entry.value())?;
+            if header.number_value.0 != number_value {
                 return Err(StorageError::Corrupted {
                     table: "journal".to_owned(),
                     key: number_value.to_string(),
-                    reason: format!("number inconsistent: {}", summary.number_value.0),
+                    reason: format!("number inconsistent: {}", header.number_value.0),
                 });
             }
-            if filter.since.is_some_and(|v| summary.timestamp < v)
-                || filter.until.is_some_and(|v| summary.timestamp > v)
+            if filter.since.is_some_and(|v| header.timestamp < v)
+                || filter.until.is_some_and(|v| header.timestamp > v)
                 || filter
                     .device
                     .as_ref()
-                    .is_some_and(|e| !summary.devices.contains(e))
-                || filter.author.as_ref().is_some_and(|a| &summary.author != a)
+                    .is_some_and(|e| !header.devices.contains(e))
+                || filter.author.as_ref().is_some_and(|a| &header.author != a)
             {
                 continue;
             }
-            outcome.push(summary);
+            outcome.push(decode_summary(entry.value())?);
             if filter.limit.is_some_and(|lim| outcome.len() >= lim) {
                 break;
             }
@@ -1072,6 +1109,8 @@ impl Snapshot<'_> {
         const PAGE_SIZE: usize = 64;
         let mut outcome = Vec::new();
         let mut prior = filter.prior;
+        let mut unresolved: Option<StorageError> = None;
+        let mut resolved_once = false;
         loop {
             let filter_page = TimeFilter {
                 device: Some(device.clone()),
@@ -1104,11 +1143,14 @@ impl Snapshot<'_> {
                                         || path.steps().starts_with(touch.steps())
                                 });
                             schema_config = Some(Arc::clone(difference.schema()));
+                            // Changes apply in order: a config written after a removal means
+                            // the device exists again at the end of the commit.
+                            removes = false;
                         }
                         RecordedChange::Record {
                             device: equipement_changement,
-                            record: None,
-                        } if equipement_changement == device => removes = true,
+                            record,
+                        } if equipement_changement == device => removes = record.is_none(),
                         _ => {}
                     }
                 }
@@ -1134,14 +1176,19 @@ impl Snapshot<'_> {
                     continue;
                 };
                 if !path.is_root() && path.resolve(&schema).is_err() {
-                    return Err(StorageError::InvalidPath {
+                    // The path may belong to a later (or earlier) schema revision: this commit
+                    // cannot say anything about it, so it is skipped instead of aborting the
+                    // whole history. If no commit ever knew the path, that is reported below.
+                    unresolved.get_or_insert_with(|| StorageError::InvalidPath {
                         path: path.clone(),
                         reason: format!(
                             "the path does not resolve in schema {}",
                             schema.fingerprint()
                         ),
                     });
+                    continue;
                 }
+                resolved_once = true;
                 let before_tree = if summary.number_value.0 <= 1 {
                     Some(DataTree::new(Arc::clone(&schema)))
                 } else if let Some(fingerprint) = self
@@ -1189,7 +1236,10 @@ impl Snapshot<'_> {
                 break;
             }
         }
-        Ok(outcome)
+        match unresolved {
+            Some(error) if !resolved_once && outcome.is_empty() => Err(error),
+            _ => Ok(outcome),
+        }
     }
 
     /// Same as [`Store::fingerprint_schema_version`], on the frozen state.

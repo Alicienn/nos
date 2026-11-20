@@ -1627,3 +1627,104 @@ fn memory_from_annexes_refused_inconsistencies() {
         "a truncated appendix was accepted"
     );
 }
+
+// Review fix: `tags="replace"` on a pre-existing subtree must be undone by the inverse.
+#[test]
+fn memory_inverse_after_replace_restores_origin_subtree() {
+    let mut c = configs(vec![(
+        "r1",
+        Cfg::new()
+            .leaf(&mtu("e0"), "1500")
+            .leaf(&desc("e0"), "d")
+            .leaf(&threshold("e0"), "3")
+            .end(),
+    )]);
+    let prior = c.clone();
+    let mut m = ServiceMemory::new_value();
+    let i1 = id("v1");
+    rec(
+        &mut m,
+        &i1,
+        &mut c,
+        vec![
+            effective("r1", &ifc("e0"), OperationTemplate::Replacement, None),
+            effective("r1", &mtu("e0"), Merge, u16v(9000)),
+        ],
+    );
+    // The replacement dropped the description and the threshold.
+    assert!(!exists(&c, "r1", &desc("e0")));
+    assert!(!exists(&c, "r1", &threshold("e0")));
+    assert_eq!(value(&c, "r1", &mtu("e0")), u16v(9000));
+
+    let inverse = m.inverse_modifications(&i1).expected();
+    let mut replayed = c.clone();
+    replay(&mut replayed, &inverse);
+    assert_eq!(replayed, prior, "inverse view: {inverse:?}");
+
+    m.inverse(&i1, &mut c).expected();
+    assert_eq!(c, prior);
+}
+
+// Review fix: the inverse view of a replaced leaf carries the origin, not the new value.
+#[test]
+fn memory_inverse_view_of_replaced_leaf_has_origin_value() {
+    let mut c = configs(vec![("r1", Cfg::new().leaf(&mtu("e0"), "1500").end())]);
+    let mut m = ServiceMemory::new_value();
+    let i1 = id("v1");
+    rec(
+        &mut m,
+        &i1,
+        &mut c,
+        vec![effective(
+            "r1",
+            &mtu("e0"),
+            OperationTemplate::Replacement,
+            u16v(9000),
+        )],
+    );
+    let inverse = m.inverse_modifications(&i1).expected();
+    assert_eq!(
+        find(&inverse, "r1", &mtu("e0")).map(|x| (x.operation, x.value)),
+        Some((Creation, u16v(1500)))
+    );
+}
+
+#[test]
+fn memory_inverse_after_replace_variants() {
+    // Replacement alone (no later effect), then a replaced presence container.
+    for (target, effects_after) in [
+        (ifc("e0"), Vec::<DeviceEffect>::new()),
+        (
+            format!("{}/surveillance", ifc("e0")),
+            vec![effective(
+                "r1",
+                &format!("{}/surveillance/seuil", ifc("e0")),
+                Merge,
+                Some(DataValue::Uint8(9)),
+            )],
+        ),
+    ] {
+        let mut c = configs(vec![(
+            "r1",
+            Cfg::new()
+                .leaf(&mtu("e0"), "1500")
+                .leaf(&desc("e0"), "d")
+                .leaf(&threshold("e0"), "3")
+                .end(),
+        )]);
+        let prior = c.clone();
+        let mut m = ServiceMemory::new_value();
+        let i1 = id("v1");
+        let mut effects = vec![effective(
+            "r1",
+            &target,
+            OperationTemplate::Replacement,
+            None,
+        )];
+        effects.extend(effects_after);
+        rec(&mut m, &i1, &mut c, effects);
+        assert_ne!(c, prior, "{target}");
+        m.inverse(&i1, &mut c).expected();
+        assert_eq!(c, prior, "inverse after replace of {target}");
+    }
+}

@@ -168,6 +168,8 @@ pub struct Effects {
     effects_outside_memory: Vec<DeviceEffect>,
     effect_count_before_memory: usize,
     trace: Vec<TraceLine>,
+    /// Opaque properties a callback wants kept with the instance (see `with_properties`).
+    properties: Option<Vec<(String, String)>>,
 }
 
 impl std::fmt::Debug for DeviceEffect {
@@ -201,7 +203,20 @@ impl Effects {
             effects,
             effects_outside_memory: Vec::new(),
             trace: Vec::new(),
+            properties: None,
         }
+    }
+
+    /// Properties to keep with the instance: the plan writes them in an annex, in the same commit
+    /// as the instance. Function written.
+    pub fn with_properties(mut self, properties: Vec<(String, String)>) -> Effects {
+        self.properties = Some(properties);
+        self
+    }
+
+    /// The properties set by the callback, if any.
+    pub(crate) fn properties(&self) -> Option<&Vec<(String, String)>> {
+        self.properties.as_ref()
     }
 
     /// Adds the out-of-memory writes of the plan, before and after the ordinary effects. The
@@ -1955,6 +1970,10 @@ fn rewrite_absolute_paths(text: &str, root: &DataPath) -> String {
     let mut output = String::with_capacity(text.len().saturating_add(prefix.len()));
     let mut quote = None;
     let mut previous = None;
+    // Last run of name characters and whether whitespace followed it, to spot
+    // the word operators `and` / `or` / `div` / `mod` before an absolute path.
+    let mut word = String::new();
+    let mut gap = false;
     for c in text.chars() {
         if let Some(q) = quote {
             output.push(c);
@@ -1968,18 +1987,22 @@ fn rewrite_absolute_paths(text: &str, root: &DataPath) -> String {
             output.push(c);
             continue;
         }
+        let after_word_operator = gap && matches!(word.as_str(), "and" | "or" | "div" | "mod");
         if c == '/'
-            && matches!(
-                previous,
-                None | Some('(')
-                    | Some('[')
-                    | Some(',')
-                    | Some('|')
-                    | Some('=')
-                    | Some('<')
-                    | Some('>')
-                    | Some('!')
-            )
+            && (after_word_operator
+                || matches!(
+                    previous,
+                    None | Some('(')
+                        | Some('[')
+                        | Some(',')
+                        | Some('|')
+                        | Some('=')
+                        | Some('<')
+                        | Some('>')
+                        | Some('!')
+                        | Some('+')
+                        | Some('-')
+                ))
         {
             if root.is_root() {
                 if text.trim() != "/" {
@@ -1990,8 +2013,20 @@ fn rewrite_absolute_paths(text: &str, root: &DataPath) -> String {
             }
         }
         output.push(c);
-        if !c.is_whitespace() {
+        if c.is_whitespace() {
+            gap = true;
+        } else {
             previous = Some(c);
+            if c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.') {
+                if gap {
+                    word.clear();
+                    gap = false;
+                }
+                word.push(c);
+            } else {
+                word.clear();
+                gap = false;
+            }
         }
     }
     output
@@ -2077,6 +2112,29 @@ const _: () = {
 mod tests {
     use super::*;
     use nos_yang::context::{ContextBuilder, FormatSource};
+
+    #[test]
+    fn absolute_paths_are_rewritten_after_operators() {
+        let root = DataPath::parse("/svc:service[name='s1']").expect("root path");
+        let prefix = root.to_string();
+        for text in [
+            "/a and /b",
+            "/a or /b",
+            "/a + /b",
+            "/a div /b",
+            "/a mod /b",
+            "/a - /b",
+        ] {
+            let rewritten = rewrite_absolute_paths(text, &root);
+            assert_eq!(
+                rewritten.matches(&prefix).count(),
+                2,
+                "both paths must be rewritten: {rewritten}"
+            );
+        }
+        // A relative step named like an operator is untouched.
+        assert_eq!(rewrite_absolute_paths("a/b", &root), "a/b");
+    }
 
     struct DeviceSchemas(Arc<YangContext>, Vec<String>);
 

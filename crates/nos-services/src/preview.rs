@@ -627,7 +627,8 @@ fn render_line_cli(
         ""
     };
     let value = match modification.path.last_step().map(|e| &e.predicate) {
-        Some(Predicate::DataValue(v)) => Some(value_cli(v)),
+        // A leaf-list entry: the caller already printed the value as part of `name`.
+        Some(Predicate::DataValue(_)) => None,
         _ => modification
             .value
             .as_ref()
@@ -911,6 +912,26 @@ mod tests {
             cli,
             "devices {\n    device r1 {\n        config {\n            ex:conf {\n                group g2 {\n                    item second {\n                        value two;\n                    }\n                }\n                group g1 {\n                    item first {\n                        value one;\n                    }\n                }\n            }\n        }\n    }\n}\n"
         );
+    }
+
+    #[test]
+    fn cli_prints_leaf_list_entry_value_once() {
+        let provider = OneSchema(schema());
+        let modifications = [("/ex:conf/dns[.='8.8.8.8']", OperationTemplate::Merge)]
+            .into_iter()
+            .map(|(path, operation)| ModificationInstance {
+                device: "r1".to_owned(),
+                path: DataPath::parse(path).unwrap_or_else(|e| panic!("invalid path : {e}")),
+                operation,
+                value: Some(DataValue::Chain("8.8.8.8".to_owned())),
+                value_origin: None,
+                position: None,
+            })
+            .collect::<Vec<_>>();
+        let cli = render_changes(&modifications, FormatModifications::Cli, &provider)
+            .unwrap_or_else(|e| panic!("cli leaf-list : {e}"));
+        assert!(cli.contains("dns 8.8.8.8;\n"), "{cli}");
+        assert!(!cli.contains("8.8.8.8 8.8.8.8"), "{cli}");
     }
 
     #[test]
