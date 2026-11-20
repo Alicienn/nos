@@ -1,5 +1,6 @@
 //! Assembly of the storage and command contracts of J1.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
@@ -7725,16 +7726,43 @@ fn host_fingerprint_of(device: &Device) -> Option<String> {
     (!fingerprint.is_empty()).then(|| fingerprint.to_owned())
 }
 
-/// The adapter settings of a profile, if its transport is `adapter`.
-fn adapter_settings(profile: &DeviceProfile) -> Option<&ProfileAdapterSettings> {
+/// Name of the built-in adapter package that serves the profiles with a `gnmi` transport.
+const GNMI_ADAPTER_PACKAGE: &str = "gnmi";
+
+/// The adapter settings of a profile: those of its `adapter` transport, or, for a profile with a
+/// `gnmi` transport, the settings of the built-in `gnmi` package derived from the gNMI parameters
+/// (the credentials come from the inventory, see `adapter_of`).
+fn adapter_settings(profile: &DeviceProfile) -> Option<Cow<'_, ProfileAdapterSettings>> {
     profile
         .extensions
         .transports
         .iter()
         .find_map(|transport| match transport {
-            ProfileTransport::Adapter(settings) => Some(settings),
+            ProfileTransport::Adapter(settings) => Some(Cow::Borrowed(settings)),
+            ProfileTransport::Gnmi(parameters) => {
+                Some(Cow::Owned(gnmi_adapter_settings(parameters)))
+            }
             _ => None,
         })
+}
+
+/// Settings of the built-in `gnmi` adapter for the gNMI parameters of a profile.
+fn gnmi_adapter_settings(
+    parameters: &nos_connect::profile::GnmiProfileParameters,
+) -> ProfileAdapterSettings {
+    let settings = nos_adapter::builtin::gnmi::profile_settings(
+        &parameters.encoding.name().to_ascii_lowercase(),
+        parameters.origin.as_text(),
+        &parameters.read_paths,
+        &parameters.required_models,
+        parameters.target.as_deref(),
+    );
+    ProfileAdapterSettings {
+        package: GNMI_ADAPTER_PACKAGE.to_owned(),
+        port: Some(parameters.port),
+        settings,
+        credential_refs: BTreeMap::new(),
+    }
 }
 
 /// Transaction settings of an adapter device: the adapter owns the write sequence, so only the
@@ -8077,7 +8105,7 @@ impl Server {
             return Ok(());
         };
         if let Some(settings) = adapter_settings(found) {
-            self.adapters_for(device, profile, settings)?;
+            self.adapters_for(device, profile, &settings)?;
         }
         Ok(())
     }
@@ -8091,7 +8119,7 @@ impl Server {
         let Some(settings) = adapter_settings(profile) else {
             return Ok(None);
         };
-        let shared = Arc::clone(self.adapters_for(&eq.id, &profile.name, settings)?);
+        let shared = Arc::clone(self.adapters_for(&eq.id, &profile.name, &settings)?);
         let schema = shared.schema_of(&settings.package).map_err(|reason| {
             Box::new(DeviceError::IncompatibleProfile {
                 device: eq.id.clone(),
@@ -8105,6 +8133,15 @@ impl Server {
                 username_var = Some(variable.clone());
             } else {
                 secret_vars.insert(name.clone(), variable.clone());
+            }
+        }
+        if matches!(settings, Cow::Owned(_)) {
+            // A gNMI profile carries no credential reference: the inventory entry of the device does.
+            if let nos_devices::inventory::CredentialsSource::Environment { user, password } =
+                &eq.identifiers
+            {
+                username_var = Some(user.clone());
+                secret_vars.insert("password".to_owned(), password.clone());
             }
         }
         Ok(Some(AdapterDevice {
@@ -12394,5 +12431,19 @@ mod tests {
             .and_then(|line| line.split_whitespace().last())
             .and_then(|value| value.parse().ok())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn gnmi_profile_is_routed_to_the_builtin_gnmi_adapter() {
+        let yaml = include_str!("../../../profils/arista-eos/profil.yaml");
+        let profile = DeviceProfile::from_yaml(yaml).expect("gNMI profile");
+        let settings = adapter_settings(&profile).expect("a gNMI profile goes through an adapter");
+        assert_eq!(settings.package, GNMI_ADAPTER_PACKAGE);
+        assert_eq!(settings.port, Some(6030));
+        assert!(matches!(settings, Cow::Owned(_)));
+        assert!(settings.credential_refs.is_empty());
+        let rendered = settings.settings.to_string();
+        assert!(rendered.contains("openconfig"), "{rendered}");
+        assert!(rendered.contains("/interfaces"), "{rendered}");
     }
 }

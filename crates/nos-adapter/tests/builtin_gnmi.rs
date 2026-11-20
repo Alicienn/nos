@@ -9,7 +9,7 @@ use nos_adapter::backend::{AdapterBackend, Change, ChangeOp, ConnectionTarget};
 use nos_adapter::builtin;
 use nos_adapter::credentials::Credentials;
 use nos_adapter::errors::AdapterError;
-use nos_adapter::package::BuiltinKind;
+use nos_adapter::package::{AdapterCatalog, BuiltinKind, RuntimeSpec, validate_settings};
 use nos_testkit::sim_gnmi::{
     ConfigGnmiSimulator, FixtureTls, GnmiAuthentication, GnmiIdentifier, GnmiSimulator,
     GnmiSimulatorHandle, OptionsFixtureTls, SecretGnmi,
@@ -21,8 +21,19 @@ const USER: &str = "operator";
 const PASSWORD: &str = "test-password-1";
 const IF1: &str = "/interfaces/interface[name='Ethernet1']";
 
+/// Unwraps a setup result, naming what failed.
+fn ok<T, E: std::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{what}: {error:?}"),
+    }
+}
+
 async fn simulator() -> GnmiSimulatorHandle {
-    let fixture = FixtureTls::generate(&OptionsFixtureTls::by_default()).expect("TLS fixture");
+    let fixture = ok(
+        FixtureTls::generate(&OptionsFixtureTls::by_default()),
+        "TLS fixture",
+    );
     let mut config = ConfigGnmiSimulator::new_value("adapter-sim", fixture.identity_server());
     config.authentication = GnmiAuthentication::Credentials(vec![GnmiIdentifier {
         user: USER.to_owned(),
@@ -34,7 +45,7 @@ async fn simulator() -> GnmiSimulatorHandle {
             {"name": "Ethernet1", "config": {"name": "Ethernet1", "mtu": 1500, "description": "uplink"}}
         ]}}),
     );
-    GnmiSimulator::start(config).await.expect("simulator")
+    ok(GnmiSimulator::start(config).await, "simulator")
 }
 
 fn target(sim: &GnmiSimulatorHandle, settings: Value) -> ConnectionTarget {
@@ -63,11 +74,13 @@ fn credentials(password: &str) -> Credentials {
 }
 
 async fn connected(sim: &GnmiSimulatorHandle) -> Arc<dyn AdapterBackend> {
-    let backend = builtin::create(BuiltinKind::Gnmi).expect("gnmi backend");
-    backend
-        .connect(&target(sim, settings(sim)), &credentials(PASSWORD))
-        .await
-        .expect("connect");
+    let backend = ok(builtin::create(BuiltinKind::Gnmi), "gnmi backend");
+    ok(
+        backend
+            .connect(&target(sim, settings(sim)), &credentials(PASSWORD))
+            .await,
+        "connect",
+    );
     backend
 }
 
@@ -82,10 +95,7 @@ fn change(op: ChangeOp, path: &str, value: &str, order: u32) -> Change {
 
 fn mtu(sim: &GnmiSimulatorHandle) -> Value {
     sim.data("openconfig")
-        .and_then(|data| {
-            data.pointer("/interfaces/interface/0/config/mtu")
-                .cloned()
-        })
+        .and_then(|data| data.pointer("/interfaces/interface/0/config/mtu").cloned())
         .unwrap_or(Value::Null)
 }
 
@@ -138,7 +148,11 @@ async fn prepare_commit_then_revert_restores_the_device() {
         .expect("dry run");
     assert!(!dry.nothing_to_do);
     assert_eq!(dry.plan.len(), 2);
-    assert!(dry.plan[0].text.contains("gNMI Set update"), "{:?}", dry.plan);
+    assert!(
+        dry.plan[0].text.contains("gNMI Set update"),
+        "{:?}",
+        dry.plan
+    );
     assert_eq!(mtu(&sim), json!(1500));
 
     let prepared = backend
@@ -188,7 +202,12 @@ async fn unchanged_values_give_nothing_to_do() {
         .prepare(
             DEVICE,
             "tx-noop",
-            &[change(ChangeOp::Merge, &format!("{IF1}/config/mtu"), "1500", 1)],
+            &[change(
+                ChangeOp::Merge,
+                &format!("{IF1}/config/mtu"),
+                "1500",
+                1,
+            )],
             None,
             false,
         )
@@ -253,7 +272,10 @@ async fn delete_of_a_missing_node_is_refused_but_remove_is_not() {
         )
         .await
         .expect_err("delete of a missing node");
-    assert!(matches!(error, AdapterError::Validation { .. }), "{error:?}");
+    assert!(
+        matches!(error, AdapterError::Validation { .. }),
+        "{error:?}"
+    );
     let plan = backend
         .prepare(
             DEVICE,
@@ -279,7 +301,10 @@ async fn wrong_password_is_an_authentication_failure() {
     .await
     .expect("no hang")
     .expect_err("refused");
-    assert!(matches!(error, AdapterError::AuthFailed { .. }), "{error:?}");
+    assert!(
+        matches!(error, AdapterError::AuthFailed { .. }),
+        "{error:?}"
+    );
     sim.stop().await;
 }
 
@@ -288,7 +313,10 @@ async fn settings_without_tls_are_refused() {
     let sim = simulator().await;
     let backend = builtin::create(BuiltinKind::Gnmi).expect("gnmi backend");
     let error = backend
-        .connect(&target(&sim, json!({"origin": "openconfig"})), &credentials(PASSWORD))
+        .connect(
+            &target(&sim, json!({"origin": "openconfig"})),
+            &credentials(PASSWORD),
+        )
         .await
         .expect_err("tls is mandatory");
     assert!(
@@ -307,7 +335,12 @@ async fn fingerprint_follows_the_configuration() {
         .prepare(
             DEVICE,
             "tx-f",
-            &[change(ChangeOp::Merge, &format!("{IF1}/config/mtu"), "9000", 1)],
+            &[change(
+                ChangeOp::Merge,
+                &format!("{IF1}/config/mtu"),
+                "9000",
+                1,
+            )],
             None,
             false,
         )
@@ -320,4 +353,38 @@ async fn fingerprint_follows_the_configuration() {
     let after = backend.fingerprint(DEVICE).await.expect("fingerprint");
     assert_ne!(before.value, after.value);
     sim.stop().await;
+}
+
+#[test]
+fn shipped_package_is_a_valid_builtin_gnmi_package_for_derived_settings() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/gnmi");
+    let temp = std::env::temp_dir().join(format!("nos-gnmi-pkg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    let package = temp.join("gnmi");
+    std::fs::create_dir_all(package.join("yang")).expect("temp package");
+    for file in [
+        "adapter.yaml",
+        "README.md",
+        "yang/nos-gnmi-placeholder.yang",
+    ] {
+        std::fs::copy(source.join(file), package.join(file)).expect("copy package file");
+    }
+    let catalog = AdapterCatalog::scan(&temp).expect("scan");
+    let found = catalog.get("gnmi").expect("package gnmi");
+    assert_eq!(
+        found.manifest.runtime,
+        RuntimeSpec::Builtin {
+            kind: BuiltinKind::Gnmi
+        }
+    );
+    let settings = nos_adapter::builtin::gnmi::profile_settings(
+        "json_ietf",
+        "openconfig",
+        &["/interfaces".to_owned()],
+        &["openconfig-interfaces".to_owned()],
+        Some("eos1"),
+    );
+    validate_settings("gnmi", &found.manifest.settings_schema, &settings)
+        .expect("derived settings fit the manifest");
+    let _ = std::fs::remove_dir_all(&temp);
 }

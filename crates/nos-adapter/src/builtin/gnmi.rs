@@ -26,9 +26,9 @@ use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::backend::{
-    AdapterBackend, BackendFuture, Capabilities, Change, ChangeOp, CommitOutcome,
-    ConnectionTarget, FingerprintKind, FingerprintValue, NativeStep, NotificationStream,
-    PingOutcome, PreparedPlan, RollbackStrategy,
+    AdapterBackend, BackendFuture, Capabilities, Change, ChangeOp, CommitOutcome, ConnectionTarget,
+    FingerprintKind, FingerprintValue, NativeStep, NotificationStream, PingOutcome, PreparedPlan,
+    RollbackStrategy,
 };
 use crate::credentials::Credentials;
 use crate::errors::{AdapterEffect, AdapterError};
@@ -158,13 +158,14 @@ fn map_error(device: &str, error: &ConnectionError, write: bool) -> AdapterError
             device: device.to_owned(),
             message: text,
         },
-        ConnectionError::GnmiStatus { code, .. } if matches!(code, 3 | 5 | 6 | 7 | 9 | 11 | 12) => {
-            AdapterError::RejectedByDevice {
-                device: device.to_owned(),
-                message: text,
-                effect,
-            }
-        }
+        ConnectionError::GnmiStatus {
+            code: 3 | 5 | 6 | 7 | 9 | 11 | 12,
+            ..
+        } => AdapterError::RejectedByDevice {
+            device: device.to_owned(),
+            message: text,
+            effect,
+        },
         ConnectionError::GnmiStatus { .. } if write => AdapterError::RejectedByDevice {
             device: device.to_owned(),
             message: text,
@@ -273,16 +274,28 @@ fn parse_settings(target: &ConnectionTarget) -> Result<Settings, AdapterError> {
     let Value::Object(map) = value else {
         return Err(invalid_setting("settings", "must be a JSON object"));
     };
-    if let Some(encoding) = text_field(&map, "encoding", "encoding")? {
-        if !encoding.eq_ignore_ascii_case("json_ietf") {
-            return Err(invalid_setting("encoding", "only json_ietf is supported"));
-        }
+    if let Some(encoding) = text_field(&map, "encoding", "encoding")?
+        && !encoding.eq_ignore_ascii_case("json_ietf")
+    {
+        return Err(invalid_setting("encoding", "only json_ietf is supported"));
     }
+    let empty = Map::new();
     let tls = match map.get("tls") {
         Some(Value::Object(tls)) => tls,
-        _ => return Err(invalid_setting("tls", "must be an object")),
+        None | Some(Value::Null) => &empty,
+        Some(_) => return Err(invalid_setting("tls", "must be an object")),
     };
-    let pinned = text_field(tls, "pinned_sha256", "tls.pinned_sha256")?;
+    let pinned = text_field(tls, "pinned_sha256", "tls.pinned_sha256")?.or_else(|| {
+        // Without a `tls` setting the fingerprint of the inventory pins the certificate.
+        tls.is_empty()
+            .then(|| {
+                target
+                    .host_fingerprint
+                    .as_deref()
+                    .map(inventory_fingerprint)
+            })
+            .flatten()
+    });
     let ca_file = text_field(tls, "ca_file", "tls.ca_file")?;
     let tls_name = text_field(tls, "server_name", "tls.server_name")?;
     let verification = match (pinned, ca_file) {
@@ -291,7 +304,7 @@ fn parse_settings(target: &ConnectionTarget) -> Result<Settings, AdapterError> {
         _ => {
             return Err(invalid_setting(
                 "tls",
-                "exactly one of pinned_sha256 or ca_file is required",
+                "exactly one of pinned_sha256 or ca_file is required (or a certificate fingerprint in the inventory)",
             ));
         }
     };
@@ -319,10 +332,40 @@ fn parse_settings(target: &ConnectionTarget) -> Result<Settings, AdapterError> {
     })
 }
 
+/// Fingerprint of the inventory as the client wants it: hexadecimal digits only (an optional
+/// `sha256:` prefix and `:` separators are dropped).
+fn inventory_fingerprint(text: &str) -> String {
+    let trimmed = text.trim();
+    let trimmed = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed);
+    trimmed.chars().filter(|c| *c != ':').collect()
+}
+
+/// The `settings` object of a profile with a gNMI transport, as this adapter reads it (the
+/// server derives it from the gNMI parameters of the profile).
+pub fn profile_settings(
+    encoding: &str,
+    origin: &str,
+    read_paths: &[String],
+    required_models: &[String],
+    target: Option<&str>,
+) -> Value {
+    let mut settings = Map::new();
+    settings.insert("encoding".to_owned(), json!(encoding));
+    settings.insert("origin".to_owned(), json!(origin));
+    settings.insert("read_paths".to_owned(), json!(read_paths));
+    settings.insert("required_models".to_owned(), json!(required_models));
+    if let Some(target) = target {
+        settings.insert("target".to_owned(), json!(target));
+    }
+    Value::Object(settings)
+}
+
 fn settings_schema() -> String {
     json!({
         "type": "object",
-        "required": ["tls"],
         "properties": {
             "tls": {
                 "type": "object",
@@ -468,7 +511,11 @@ fn value_json(value: &GnmiValue) -> Option<Value> {
     match value {
         GnmiValue::JsonIetf(bytes) | GnmiValue::Json(bytes) => serde_json::from_slice(bytes).ok(),
         GnmiValue::Scalar(scalar) => scalar_json(scalar),
-        GnmiValue::Array(items) => items.iter().map(scalar_json).collect::<Option<Vec<_>>>().map(Value::Array),
+        GnmiValue::Array(items) => items
+            .iter()
+            .map(scalar_json)
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array),
         GnmiValue::Unsupported(_) => None,
     }
 }
@@ -556,10 +603,11 @@ fn assemble(
             .absolute_paths()
             .map_err(|e| map_error(device, &e, false))?;
         for update in updates {
-            let value = value_json(&update.value).ok_or_else(|| AdapterError::ProtocolViolation {
-                reason: "the device sent a value that is not JSON".to_owned(),
-                effect: AdapterEffect::Unchanged,
-            })?;
+            let value =
+                value_json(&update.value).ok_or_else(|| AdapterError::ProtocolViolation {
+                    reason: "the device sent a value that is not JSON".to_owned(),
+                    effect: AdapterEffect::Unchanged,
+                })?;
             insert_at(&mut root, &update.path.elements, value);
         }
     }
@@ -829,16 +877,14 @@ impl GnmiBackend {
                 ChangeOp::Create | ChangeOp::Merge | ChangeOp::Replace => {
                     let mut value: Value = serde_json::from_str(&change.value_json)
                         .map_err(|_| validation(name, "the change value is not valid JSON"))?;
-                    if keyed {
-                        if let Value::Array(mut entries) = value {
-                            if entries.len() != 1 {
-                                return Err(validation(
-                                    name,
-                                    "a list entry change must carry exactly one entry",
-                                ));
-                            }
-                            value = entries.remove(0);
+                    if keyed && let Value::Array(mut entries) = value {
+                        if entries.len() != 1 {
+                            return Err(validation(
+                                name,
+                                "a list entry change must carry exactly one entry",
+                            ));
                         }
+                        value = entries.remove(0);
                     }
                     let sensitive = sensitive_name || has_sensitive_key(&value);
                     let update = GnmiUpdate {
@@ -982,20 +1028,16 @@ impl GnmiBackend {
             effect: AdapterEffect::Unchanged,
         })?;
         if !undo.is_empty() {
-            device
-                .client
-                .lock()
-                .await
-                .apply(&undo)
-                .await
-                .map_err(|e| AdapterError::RevertFailed {
+            device.client.lock().await.apply(&undo).await.map_err(|e| {
+                AdapterError::RevertFailed {
                     device: name.to_owned(),
                     reason: sanitize(&e.to_string(), 256),
                     effect: match e.effect_writing() {
                         WriteEffect::Unchanged => AdapterEffect::Unchanged,
                         _ => AdapterEffect::Uncertain,
                     },
-                })?;
+                }
+            })?;
         }
         if let Some(entry) = lock(&device.transactions).committed.get_mut(revert_token) {
             entry.reverted = true;
@@ -1079,10 +1121,10 @@ impl AdapterBackend for GnmiBackend {
     fn disconnect<'a>(&'a self, device: &'a str) -> BackendFuture<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let removed = lock(&self.devices).remove(device);
-            if let Some(handle) = removed {
-                if let Ok(handle) = Arc::try_unwrap(handle) {
-                    let _ = handle.client.into_inner().close().await;
-                }
+            if let Some(handle) = removed
+                && let Ok(handle) = Arc::try_unwrap(handle)
+            {
+                let _ = handle.client.into_inner().close().await;
             }
             Ok(())
         })
