@@ -4047,6 +4047,7 @@ impl Server {
                 .map_err(|_| source_error("a device configuration cannot be read"))?;
             tree.devices.insert(id.clone(), configuration);
         }
+        self.git_service_instances(number, &mut tree)?;
         let actor = crate::operations_j7::actor_for_author(&detail.summary.author)
             .ok_or_else(|| source_error("the commit author is not usable"))?;
         let message = if detail.summary.message.is_empty() {
@@ -4065,6 +4066,85 @@ impl Server {
             actor,
             message,
         ))
+    }
+
+    /// Adds the service instances to a Git export snapshot: the data of each instance written by
+    /// commit `number` (decoded with the schema of its service point), and the set of all the
+    /// instances that exist, so the export drops the file of a deleted one. An instance whose
+    /// service schema is not loaded is only listed as present (its file is kept as it is).
+    fn git_service_instances(
+        &self,
+        number: CommitNumber,
+        tree: &mut nos_store::git_export::ConfigTree,
+    ) -> Result<(), nos_store::errors::GitError> {
+        use nos_store::git_export::IdService;
+        let source_error = |message: &str| nos_store::errors::GitError::Source {
+            message: message.to_owned(),
+        };
+        let keys = self
+            .store
+            .annex_keys(DATA_ANNEX_PREFIX)
+            .map_err(|_| source_error("the service data cannot be listed"))?;
+        let mut present = std::collections::BTreeSet::new();
+        for key in keys {
+            let Some(text) = key.strip_prefix(DATA_ANNEX_PREFIX) else {
+                continue;
+            };
+            let Ok(path) = nos_data::path::DataPath::parse(text) else {
+                continue;
+            };
+            let Some(step) = path.steps().first() else {
+                continue;
+            };
+            let id = match (path.steps().len(), &step.predicate) {
+                (1, nos_data::path::Predicate::Keys(keys)) if !keys.is_empty() => IdService {
+                    type_service: step.name.clone(),
+                    instance: keys
+                        .iter()
+                        .map(|(_, value)| value.as_str())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                },
+                _ => IdService {
+                    type_service: step.name.clone(),
+                    instance: text.to_owned(),
+                },
+            };
+            present.insert(id.clone());
+            let version = self
+                .store
+                .commit_number_annex(&key)
+                .map_err(|_| source_error("a service data version cannot be read"))?;
+            if version != Some(number) {
+                continue;
+            }
+            let Some(bytes) = self
+                .store
+                .read_annex(&key)
+                .map_err(|_| source_error("a service data annex cannot be read"))?
+            else {
+                continue;
+            };
+            let (Ok(xml), Some(point)) = (
+                String::from_utf8(bytes),
+                self.point_instance(&IdInstance::from_path(&path)),
+            ) else {
+                continue;
+            };
+            let Some(schema) = self.schema_service(&point) else {
+                continue;
+            };
+            match self.load_service_data(&xml, &schema) {
+                Ok(data) => {
+                    tree.services.insert(id, Some(data));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "a service instance cannot be decoded for the Git export");
+                }
+            }
+        }
+        tree.services_present = Some(present);
+        Ok(())
     }
 
     /// Rule registry and evaluation context for the application of `plan`, when rules are in

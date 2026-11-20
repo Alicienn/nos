@@ -497,6 +497,76 @@ async fn j7cfg_git_section_exports_the_configuration_of_the_device() {
         .unwrap_or_else(|e| panic!("stop git export: {e}"));
 }
 
+// exigence: NSO-OPS-GIT-01
+#[tokio::test]
+async fn j7cfg_git_section_exports_service_instances_and_drops_a_deleted_one() {
+    let bench = bench("git-services", &ConfigurationJ7::default()).await;
+    let repository = bench.folder.join("repository-git-services");
+    let section = ConfigurationJ7 {
+        git: Some(yaml(&format!(
+            "{{repository: \"{}\", branch: main, flush_interval_ms: 20}}",
+            repository.display()
+        ))),
+        ..ConfigurationJ7::default()
+    };
+    let settings =
+        SettingsJ7::from_configuration(&section).unwrap_or_else(|e| panic!("J7 settings: {e}"));
+    let git = settings
+        .git
+        .as_ref()
+        .unwrap_or_else(|| panic!("git settings missing"));
+    let handle = start_git_export(Arc::clone(&bench.server), git)
+        .unwrap_or_else(|e| panic!("git export: {e}"));
+    let reader = ExportGit::new({
+        let mut c = ConfigExportGit::new_value(repository.clone());
+        c.branch = "main".to_owned();
+        c
+    })
+    .unwrap_or_else(|e| panic!("git reader: {e}"));
+    let service_path = "services/vlan-rfs/v100.xml";
+
+    let reply = bench.write_vlan().await;
+    assert!(reply.contains("<ok/>"), "{reply}");
+    let mut exported = String::new();
+    for _ in 0..150 {
+        if let Ok(files) = reader.read_branch("main")
+            && let Some(bytes) = files.files.get(service_path)
+        {
+            exported = String::from_utf8_lossy(bytes).into_owned();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        exported.contains("v100") && exported.contains("1/1/1"),
+        "the repository holds the service instance: {exported}"
+    );
+
+    let reply = bench
+        .edit(&format!(
+            "<vlan-rfs xmlns=\"urn:example:rfs-vlan\" xmlns:nc=\"{BASE_NS}\"              nc:operation=\"delete\"><name>v100</name></vlan-rfs>"
+        ))
+        .await;
+    assert!(reply.contains("<ok/>"), "{reply}");
+    let reply = bench.rpc("<commit/>").await;
+    assert!(reply.contains("<ok/>"), "{reply}");
+    let mut removed = false;
+    for _ in 0..150 {
+        if let Ok(files) = reader.read_branch("main")
+            && !files.files.contains_key(service_path)
+        {
+            removed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(removed, "the file of a deleted service instance is removed");
+    handle
+        .stop()
+        .await
+        .unwrap_or_else(|e| panic!("stop git export: {e}"));
+}
+
 const BLOCKING_RULES: &str = "version: 1
 rules:
   - name: no-vlan-creation

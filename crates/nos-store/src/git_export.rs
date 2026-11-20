@@ -286,6 +286,48 @@ fn read_internal_branch(export: &ExportGit, branch: &str) -> Result<DisposeFiles
     Ok(output)
 }
 
+/// Paths of the files under `services/` in the tree of `commit`, sorted.
+fn service_files(
+    repo: &gix::Repository,
+    commit: &gix::Commit<'_>,
+) -> Result<Vec<String>, GitError> {
+    let tree = commit.tree().map_err(git_error)?;
+    let mut paths = Vec::new();
+    let mut stack = Vec::new();
+    for entry in tree.decode().map_err(git_error)?.entries.iter() {
+        if entry.filename == SERVICES_FOLDER.as_bytes()
+            && entry.mode.kind() == gix::objs::tree::EntryKind::Tree
+        {
+            let sub = repo
+                .find_object(entry.oid.to_owned())
+                .map_err(git_error)?
+                .try_into_tree()
+                .map_err(git_error)?;
+            stack.push((sub, SERVICES_FOLDER.to_owned()));
+        }
+    }
+    while let Some((tree, prefix)) = stack.pop() {
+        for entry in tree.decode().map_err(git_error)?.entries.iter() {
+            let name = std::str::from_utf8(entry.filename).map_err(|_| GitError::Read {
+                message: "Git file name not UTF-8".to_owned(),
+            })?;
+            let path = format!("{prefix}/{name}");
+            if entry.mode.kind() == gix::objs::tree::EntryKind::Tree {
+                let sub = repo
+                    .find_object(entry.oid.to_owned())
+                    .map_err(git_error)?
+                    .try_into_tree()
+                    .map_err(git_error)?;
+                stack.push((sub, path));
+            } else {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
 /// Maximum length of an encoded component (bytes).
 pub const COMPONENT_MAX: usize = 255;
 
@@ -372,6 +414,13 @@ pub struct ConfigTree {
     pub devices: BTreeMap<DeviceId, Option<DataTree>>,
     /// Service instance data.
     pub services: BTreeMap<IdService, Option<DataTree>>,
+    /// Every service instance that exists in the store when the snapshot is taken, whether or
+    /// not it is part of `services`. When `Some`, [`ExportGit::export`] deletes from the branch
+    /// each file under `services/` that belongs to no instance of this set (nor of `services`),
+    /// so a deleted service disappears from the next export commit without the source having to
+    /// remember what it exported. `None`: no such cleaning, only the explicit `None` entries of
+    /// `services` delete files.
+    pub services_present: Option<BTreeSet<IdService>>,
 }
 
 impl std::fmt::Debug for ConfigTree {
@@ -775,7 +824,7 @@ impl ExportGit {
         actor: &ActorIdentity,
         message: &str,
     ) -> Result<ExportReport, GitError> {
-        let dispose = DisposeFiles::prepare(&snapshot.tree, &self._config.masking)?;
+        let mut dispose = DisposeFiles::prepare(&snapshot.tree, &self._config.masking)?;
         let repo = gix::open(&self._config.repository).map_err(git_error)?;
         let lock = repo.git_dir().join("index.lock");
         if lock.exists() {
@@ -799,6 +848,15 @@ impl ExportGit {
             }
             None => None,
         };
+        if let (Some(present), Some(parent)) = (&snapshot.tree.services_present, &parent) {
+            let mut keep: BTreeSet<String> = present.iter().map(IdService::file_path).collect();
+            keep.extend(snapshot.tree.services.keys().map(IdService::file_path));
+            for path in service_files(&repo, parent)? {
+                if !keep.contains(&path) {
+                    dispose.deleted_items.insert(path);
+                }
+            }
+        }
         if dispose.files.is_empty() && dispose.deleted_items.is_empty() {
             return Ok(ExportReport {
                 commit_nos: snapshot.commit,
@@ -831,7 +889,17 @@ impl ExportGit {
             modified_files.push(path.clone());
         }
         for path in &dispose.deleted_items {
-            if editor.to_cursor().get(path.as_str()).is_some() {
+            // `Editor::get` only sees the trees already loaded by an edit, so ask the parent tree.
+            let existing = match &parent {
+                Some(c) => c
+                    .tree()
+                    .map_err(git_error)?
+                    .lookup_entry_by_path(path.as_str())
+                    .map_err(git_error)?
+                    .is_some(),
+                None => false,
+            };
+            if existing {
                 editor
                     .to_cursor()
                     .remove(path.as_str())
