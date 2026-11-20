@@ -32,7 +32,7 @@
 //! ```
 
 use nos_data::diff::{Difference, apply, diff};
-use nos_data::path::DataPath;
+use nos_data::path::{DataPath, Predicate, Step};
 use nos_data::tree::DataTree;
 
 use crate::engine::{CommitNumber, DeviceId, Snapshot, Store};
@@ -235,7 +235,31 @@ impl PrepareReturn {
 
             let mut branches = Vec::new();
             if config.version != returned.current_version {
-                for path in returned.difference.touched_paths() {
+                let touched = returned.difference.touched_paths();
+                // The fingerprint of an entry says nothing about where it sits in an
+                // `ordered-by user` list: a concurrent reorder of the list would be silently
+                // overwritten. Entries created, deleted or moved by the rollback also depend on
+                // the order of their parent list, so it is compared as a whole.
+                let mut lists = std::collections::BTreeSet::new();
+                for path in &touched {
+                    if let Some(list) = ordered_list_of_entry(&config.tree, path) {
+                        lists.insert(list);
+                    }
+                }
+                if !lists.is_empty() {
+                    let prior_tree =
+                        view.read_version(&returned.device, returned.current_version, &schema)?;
+                    for list in lists {
+                        let before = prior_tree
+                            .as_ref()
+                            .map(|tree| list_order(tree, &list))
+                            .unwrap_or_default();
+                        if before != list_order(&config.tree, &list) {
+                            branches.push(list);
+                        }
+                    }
+                }
+                for path in touched {
                     let prior = view.fingerprint_branch(
                         &returned.device,
                         returned.current_version,
@@ -272,6 +296,48 @@ impl PrepareReturn {
         }
         Ok(targets)
     }
+}
+
+/// The list (path without predicate on its last step) the entry `path` belongs to, when that
+/// list is `ordered-by user`.
+fn ordered_list_of_entry(tree: &DataTree, path: &DataPath) -> Option<DataPath> {
+    let last = path.last_step()?;
+    if matches!(last.predicate, Predicate::NoneValue) {
+        return None;
+    }
+    if !path.resolve(tree.schema()).ok()?.1.ordered_by_user() {
+        return None;
+    }
+    let mut steps = path.steps().to_vec();
+    steps.last_mut()?.predicate = Predicate::NoneValue;
+    Some(DataPath::from_steps(steps))
+}
+
+/// Entries of the list `list` (path without predicate on the last step), in the order of the tree.
+fn list_order(tree: &DataTree, list: &DataPath) -> Vec<Step> {
+    let (Some(parent), Some(last)) = (list.parent(), list.last_step()) else {
+        return Vec::new();
+    };
+    let children = if parent.is_root() {
+        tree.roots()
+            .into_iter()
+            .map(|view| view.path())
+            .collect::<Vec<_>>()
+    } else {
+        tree.obtain(&parent)
+            .map(|view| {
+                view.children()
+                    .into_iter()
+                    .map(|child| child.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    children
+        .into_iter()
+        .filter_map(|child| child.last_step().cloned())
+        .filter(|step| step.name == last.name && step.module == last.module)
+        .collect()
 }
 
 /// Standard text of the commit message of a rollback: `returned to current version <n>`.
@@ -590,5 +656,83 @@ mod tests {
             crate::errors::StorageError::RollbackImpossible { device, .. }
                 if device == DeviceId::new("r9").expect("identifier r9")
         ));
+    }
+
+    fn ordered_context() -> Arc<YangContext> {
+        Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    "module ordre-test { yang-version 1.1; namespace \"urn:nos:test:ordre\"; prefix o; list rule { key id; ordered-by user; leaf id { type string; } } }",
+                    FormatSource::Yang,
+                )
+                .expect("add the schema")
+                .compile()
+                .expect("compile the schema"),
+        )
+    }
+
+    fn rules(schema: &Arc<YangContext>, ids: &[&str]) -> DataTree {
+        let mut tree = DataTree::new(Arc::clone(schema));
+        for id in ids {
+            let path = nos_data::path::DataPath::parse(&format!("/ordre-test:rule[id='{id}']"))
+                .expect("rule path");
+            tree.create(&path).expect("create the rule");
+        }
+        tree
+    }
+
+    /// A concurrent reorder of an `ordered-by user` list is a conflict, not a silent overwrite.
+    #[test]
+    fn concurrent_reorder_of_ordered_list_is_a_conflict() {
+        let schema = ordered_context();
+        let store = Store::in_memory().expect("in-memory store");
+        let r1 = DeviceId::new("r1").expect("identifier r1");
+        let versions = [
+            (None, rules(&schema, &["a", "b"])),
+            (Some(1), rules(&schema, &["a", "b", "c"])),
+            (Some(2), rules(&schema, &["b", "a", "c"])),
+        ];
+        let mut previous = DataTree::new(Arc::clone(&schema));
+        let mut prepared = None;
+        for (index, (base, tree)) in versions.iter().enumerate() {
+            let mut changes = Vec::new();
+            if base.is_none() {
+                changes.push(DeviceChange::Record {
+                    device: r1.clone(),
+                    record: Some(Vec::new()),
+                });
+            }
+            changes.push(DeviceChange::Config {
+                device: r1.clone(),
+                base: base.map(CommitNumber),
+                difference: diff(&previous, tree).expect("difference"),
+            });
+            if index == 2 {
+                // The rollback to version 1 is prepared before the concurrent reorder.
+                prepared = Some(
+                    store
+                        .prepare_return(CommitNumber(1), &super::ReturnScope::All, &schema)
+                        .expect("preparation"),
+                );
+            }
+            store
+                .validate_commit(NewCommit {
+                    author: "test".to_owned(),
+                    message: format!("version {}", index + 1),
+                    timestamp: Timestamp(index as u64 + 1),
+                    changes,
+                })
+                .expect("commit");
+            previous = tree.clone();
+        }
+        let prepared = prepared.expect("prepared rollback");
+        // The rollback deletes `c`, whose own branch did not change: only the order differs.
+        let error = prepared
+            .verify_freshness(&store, &schema)
+            .expect_err("the reorder must be detected");
+        assert!(
+            matches!(error, crate::errors::StorageError::VersionConflict { .. }),
+            "{error:?}"
+        );
     }
 }
