@@ -122,6 +122,47 @@ mod tests {
         assert_eq!(text, "pw=******** other=********");
     }
 
+    fn schema() -> std::sync::Arc<nos_yang::context::YangContext> {
+        use nos_yang::context::{ContextBuilder, FormatSource};
+        let acm = "module ietf-netconf-acm { yang-version 1.1; namespace \"urn:ietf:params:xml:ns:yang:ietf-netconf-acm\"; prefix nacm; extension default-deny-all; }";
+        let tailf = "module tailf-common { yang-version 1.1; namespace \"http://tail-f.com/yang/common\"; prefix tailf; extension suppress-echo { argument value; } }";
+        let model = "module m { yang-version 1.1; namespace \"urn:m\"; prefix m; import ietf-netconf-acm { prefix nacm; } import tailf-common { prefix tailf; }
+            container user { leaf name { type string; } leaf shown { type string; }
+              leaf secret { type string; nacm:default-deny-all; }
+              leaf typed { type string; tailf:suppress-echo \"true\"; } } }";
+        std::sync::Arc::new(
+            ContextBuilder::new()
+                .add_module_text(acm, FormatSource::Yang)
+                .and_then(|b| b.add_module_text(tailf, FormatSource::Yang))
+                .and_then(|b| b.add_module_text(model, FormatSource::Yang))
+                .and_then(ContextBuilder::compile)
+                .expect("test schema"),
+        )
+    }
+
+    #[test]
+    fn sensitive_leaves_are_removed_from_a_read_tree() {
+        let mut tree = DataTree::new(schema());
+        for (leaf, value) in [
+            ("name", "bob"),
+            ("shown", "visible"),
+            ("secret", "hunter2"),
+            ("typed", "topsecret"),
+        ] {
+            let path = DataPath::parse(&format!("/m:user/{leaf}")).expect("valid path");
+            tree.define_text(&path, value).expect("leaf defined");
+        }
+        let masked = mask_tree(tree);
+        let present = |leaf: &str| {
+            masked
+                .obtain(&DataPath::parse(&format!("/m:user/{leaf}")).expect("valid path"))
+                .is_some()
+        };
+        assert!(present("name") && present("shown"));
+        assert!(!present("secret"), "default-deny-all leaf must be hidden");
+        assert!(!present("typed"), "suppress-echo leaf must be hidden");
+    }
+
     #[test]
     fn empty_secret_is_ignored() {
         let secrets: BTreeSet<String> = [String::new()].into_iter().collect();

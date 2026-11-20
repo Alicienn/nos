@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use nos_data::path::DataPath;
-use nos_yang::context::{InfoModule, YangContext};
+use nos_yang::context::YangContext;
 use serde_json::{Value, json};
 
 use super::data::{BodyFormat, RestconfRequest, RestconfResponse, error_response};
@@ -115,13 +115,13 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
         "/restconf/data" | "/restconf/data/" => value_response(
             json!({
                 "ietf-yang-library:yang-library": yang_library(&schema),
-                "ietf-yang-library:modules-state": modules_state(&schema)
+                "ietf-yang-library:modules-state": modules_state(&schema, &|name| context.core.schema_text_served(name))
             }),
             format_output(request),
             head,
         ),
         "/restconf/data/ietf-yang-library:modules-state" => value_response(
-            json!({"ietf-yang-library:modules-state": modules_state(&schema)}),
+            json!({"ietf-yang-library:modules-state": modules_state(&schema, &|name| context.core.schema_text_served(name))}),
             format_output(request),
             head,
         ),
@@ -240,7 +240,7 @@ async fn serve_schema(
         rep.status = 404;
         return rep;
     };
-    if !schema_served(module) {
+    if !context.core.schema_text_served(&module.name) {
         return error_for(
             request,
             ErrorLabel::AccessDenied,
@@ -292,7 +292,7 @@ fn decode_segment(ident: &str) -> Option<(String, Option<String>)> {
     Some((name.to_owned(), rev.map(str::to_owned)))
 }
 
-fn modules_state(schema: &YangContext) -> Value {
+fn modules_state(schema: &YangContext, served: &dyn Fn(&str) -> bool) -> Value {
     let modules: Vec<Value> = schema
         .modules_ref()
         .iter()
@@ -302,7 +302,7 @@ fn modules_state(schema: &YangContext) -> Value {
                 .filter_map(|name| schema.module_ref(name).map(|d| { let mut v = json!({"name":d.name}); if let Some(r) = &d.revision { v["revision"] = json!(r); } v })).collect();
             let mut value = json!({"name":m.name,"namespace":m.namespace,"conformance-type":if m.implemented {"implement"} else {"import"},"submodule":sub,"deviation":deviations,"feature":m.active_features});
             if let Some(revision) = &m.revision { value["revision"] = json!(revision); }
-            if schema_served(m) {
+            if served(&m.name) {
                 value["schema"] = json!(format!("/restconf/yang/{}{}",m.name,m.revision.as_ref().map(|r|format!("@{r}")).unwrap_or_default()));
             }
             value
@@ -335,10 +335,6 @@ fn yang_library(schema: &YangContext) -> Value {
         .collect();
     let id = schema.fingerprint().to_string();
     json!({"content-id":id,"module-set":[{"name":"nos-server","module":modules}],"schema":[{"name":"nos-server-schema","module-set":["nos-server"]}],"datastore":[{"name":"ietf-datastores:running","schema":"nos-server-schema"},{"name":"ietf-datastores:candidate","schema":"nos-server-schema"}]})
-}
-
-fn schema_served(m: &InfoModule) -> bool {
-    m.name.starts_with("ietf-") || m.name == "ex" || m.name.starts_with("ex-")
 }
 
 fn format_output(req: &RestconfRequest) -> BodyFormat {
@@ -799,7 +795,7 @@ mod tests {
     #[test]
     fn revisions_absent_omitted_and_xml_repeated_entries() {
         let schema = ContextBuilder::new().compile().expect("valid empty schema");
-        let state = modules_state(&schema);
+        let state = modules_state(&schema, &|_| true);
         assert!(
             state["module"]
                 .as_array()
@@ -824,7 +820,7 @@ mod tests {
             .activate_features("ex", &["option"])
             .compile()
             .expect("declared feature");
-        let state = modules_state(&schema);
+        let state = modules_state(&schema, &|_| true);
         let module = &state["module"][0];
         assert_eq!(module["feature"], serde_json::json!(["option"]));
         assert_eq!(module["schema"], "/restconf/yang/ex");

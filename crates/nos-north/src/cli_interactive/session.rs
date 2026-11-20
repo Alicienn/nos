@@ -287,18 +287,19 @@ impl SessionCli {
     /// println!("{}", s.prompt());
     /// # }
     /// ```
-    pub fn prompt(&self) -> &'static str {
-        match (
-            self.context.mode,
-            self.context
-                .position
-                .as_ref()
-                .map_or(0, |p| p.path().depth()),
-        ) {
-            (ModeCli::Operational, _) => "nos# ",
-            (ModeCli::Configuration, 0) => "nos(config)# ",
-            (ModeCli::Configuration, 1..=2) => "nos(config-ex)# ",
-            (ModeCli::Configuration, _) => "nos(config-ex-top)# ",
+    pub fn prompt(&self) -> String {
+        if self.context.mode == ModeCli::Operational {
+            return "nos# ".to_owned();
+        }
+        // The prompt names the node the user is in: the last step of the current path.
+        let node = self
+            .context
+            .position
+            .as_ref()
+            .and_then(|p| p.path().last_step().map(|step| step.name.clone()));
+        match node {
+            Some(name) => format!("nos(config-{name})# "),
+            None => "nos(config)# ".to_owned(),
         }
     }
 

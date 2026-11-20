@@ -161,6 +161,7 @@ fn current_traceparent() -> Option<String> {
     })
 }
 
+mod devices_projection;
 mod service_north;
 
 use crate::config::{AdaptersConfig, Configuration};
@@ -645,12 +646,19 @@ impl nos_north::tls::Core for ServerCore {
                                 }
                             }
                             self.add_service_data(&mut tree, true)?;
+                            if devices_projection::asks_for_devices(&target) {
+                                self.add_devices_container(&mut tree).await?;
+                            }
                             return Ok(Some(tree));
                         }
                     }
                 }
                 let nos_north::tls::NorthboundTarget::Device { id, .. } = &target else {
-                    return self.read_server_tree().await.map(Some);
+                    let mut tree = self.read_server_tree().await?;
+                    if devices_projection::asks_for_devices(&target) {
+                        self.add_devices_container(&mut tree).await?;
+                    }
+                    return Ok(Some(tree));
                 };
                 match version {
                     nos_north::tls::ReadVersion::Current => self.server.read_config(id, None).await,
@@ -1683,6 +1691,12 @@ impl nos_north::tls::Core for ServerCore {
                     nos_north::tls::Listener::Cli => "cli",
                 });
             })
+    }
+
+    fn schema_text_served(&self, module: &str) -> bool {
+        // Standard IETF modules, and every module whose text the loader read (project, package and
+        // compatibility YANG). A module without text is not announced as downloadable.
+        module.starts_with("ietf-") || self.sources_yang.keys().any(|(name, _)| name == module)
     }
 
     fn authorize_session_close(
@@ -12389,6 +12403,157 @@ mod tests {
                 .is_file()
         );
         drop(simulator);
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    const NCS_DEVICES_MODULE: &str = r#"module tailf-ncs { yang-version 1.1; namespace "http://tail-f.com/yang/ncs"; prefix ncs;
+        container devices { list device { key name; leaf name { type string; } leaf address { type string; } leaf port { type uint16; }
+          container device-type { container netconf { presence "netconf"; } } } } }"#;
+
+    async fn devices_core_bench(
+        name: &str,
+        policy: Option<&str>,
+    ) -> (PathBuf, Arc<Server>, ServerCore) {
+        let folder = folder_test(name);
+        let configuration = Configuration {
+            data: folder.join("donnees"),
+            cache_schemas: folder.join("cache-schemas"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            ..Configuration::default()
+        };
+        let server = Arc::new(Server::open(&configuration).expect("server opened"));
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(NCS_DEVICES_MODULE, nos_yang::context::FormatSource::Yang)
+                .expect("ncs module")
+                .compile()
+                .expect("schema"),
+        );
+        let device = Device::new(
+            "r1",
+            "192.0.2.10",
+            "cli-profile",
+            nos_devices::inventory::CredentialsSource::Environment {
+                user: "U".to_owned(),
+                password: "P".to_owned(),
+            },
+            "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+        )
+        .expect("device");
+        Inventory::on(&server.store)
+            .add(device, &["cli-profile".to_owned()], "alice", Timestamp(1))
+            .expect("device added");
+        let mut core = ServerCore::new(Arc::clone(&server), schema);
+        if let Some(policy) = policy {
+            let value: yaml_serde::Value = yaml_serde::from_str(policy).expect("policy YAML");
+            core = core.avec_nacm_equipements(
+                crate::nacm_equipements::NacmEquipements::from_yaml(&value).expect("policy"),
+            );
+        }
+        (folder, server, core)
+    }
+
+    #[tokio::test]
+    async fn reading_devices_projects_the_inventory_only_when_asked() {
+        use nos_north::tls::{Core, Datastore, NorthboundTarget, ReadVersion};
+        let (folder, server, core) = devices_core_bench("projection-devices", None).await;
+        let alice = identity_cli_test("alice");
+        let devices = nos_data::path::DataPath::parse("/tailf-ncs:devices").expect("path");
+        let tree = core
+            .read_config(
+                &alice,
+                Datastore::Running,
+                &NorthboundTarget::Server(devices),
+                ReadVersion::Current,
+            )
+            .await
+            .expect("read")
+            .expect("tree");
+        let address =
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/address")
+                .expect("path");
+        let node = tree.obtain(&address).expect("the device address is served");
+        assert_eq!(
+            node.value().map(|value| value.canonical_form()).as_deref(),
+            Some("192.0.2.10")
+        );
+        let root = core
+            .read_config(
+                &alice,
+                Datastore::Running,
+                &NorthboundTarget::Server(nos_data::path::DataPath::root()),
+                ReadVersion::Current,
+            )
+            .await
+            .expect("read")
+            .expect("tree");
+        assert!(
+            root.obtain(&address).is_none(),
+            "a read that does not ask for /devices is unchanged"
+        );
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    // requirement: NSO-OPS-NACM-03
+    #[tokio::test]
+    async fn data_rules_gate_reads_and_writes_of_the_server_tree() {
+        use nos_north::tls::{AccessAction, Core, Datastore, NorthboundTarget, ReadVersion};
+        let (folder, server, core) = devices_core_bench(
+            "nacm-donnees",
+            Some(
+                "groups: {admins: [root], readers: [bob]}\nrules:\n  - {name: readers-read, groups: [readers], path: /tailf-ncs:devices, access: read, action: permit}\n  - {name: others-no-port, path: \"/tailf-ncs:devices/device[name='r1']/port\", access: read, action: deny}\ndata_write_default: deny\n",
+            ),
+        )
+        .await;
+        let devices = nos_data::path::DataPath::parse("/tailf-ncs:devices").expect("path");
+        let target = NorthboundTarget::Server(devices);
+        // Writes: denied by default for a reader, allowed for an administrator.
+        assert!(
+            core.authorize(&identity_cli_test("bob"), AccessAction::Write, &target)
+                .is_err()
+        );
+        assert!(
+            core.authorize(&identity_cli_test("root"), AccessAction::Write, &target)
+                .is_ok()
+        );
+        // Reads: the reader sees the address, an unlisted user does not see the denied port.
+        let read = |name: &'static str| {
+            let core = &core;
+            let target = target.clone();
+            async move {
+                core.read_config(
+                    &identity_cli_test(name),
+                    Datastore::Running,
+                    &target,
+                    ReadVersion::Current,
+                )
+                .await
+                .expect("read")
+                .expect("tree")
+            }
+        };
+        let address =
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/address")
+                .expect("path");
+        let port = nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']/port")
+            .expect("path");
+        let for_bob = read("bob").await;
+        assert!(for_bob.obtain(&address).is_some());
+        assert!(
+            for_bob.obtain(&port).is_some(),
+            "the reader rule comes first"
+        );
+        let for_root = read("root").await;
+        assert!(for_root.obtain(&port).is_some());
+        let for_nobody = read("carol").await;
+        assert!(
+            for_nobody.obtain(&port).is_none(),
+            "a denied leaf is omitted from the read"
+        );
         drop(core);
         drop(server);
         let _ = std::fs::remove_dir_all(folder);

@@ -1033,16 +1033,16 @@ module ex-cli {
             body(&s)
         }
 
-        fn prompt(&self) -> &'static str {
+        fn prompt(&self) -> String {
             self.session.prompt()
         }
 
         fn in_configuration(&self) -> bool {
-            prompt_config(self.prompt())
+            prompt_config(&self.prompt())
         }
 
         fn in_operational(&self) -> bool {
-            prompt_operational(self.prompt())
+            prompt_operational(&self.prompt())
         }
     }
 
@@ -1440,7 +1440,7 @@ module ex-cli {
         let b = Bench::new();
         let mut t = b.terminal("admin").await;
         let op = t.prompt();
-        assert!(prompt_operational(op));
+        assert!(prompt_operational(&op));
         let output = t.line("configure").await;
         assert!(t.in_configuration(), "configuration prompt expected");
         assert!(output.trim_end().ends_with(t.prompt().trim_end()));
@@ -1462,11 +1462,11 @@ module ex-cli {
         let root = t.prompt();
         t.line("ex top").await;
         let p1 = t.prompt();
-        assert!(prompt_config(p1));
+        assert!(prompt_config(&p1));
         assert_ne!(p1, root, "the prompt must change in a submode");
         t.line("item a").await;
         let p2 = t.prompt();
-        assert!(prompt_config(p2));
+        assert!(prompt_config(&p2));
         assert_ne!(p2, p1);
         t.line("exit").await;
         assert_eq!(t.prompt(), p1, "exit goes up one level");
