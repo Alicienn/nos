@@ -1,0 +1,9 @@
+module nos-gnmi-placeholder {
+  yang-version 1.1;
+  namespace "urn:nos:adapter:gnmi:placeholder";
+  prefix ngp;
+
+  description
+    "Placeholder model so that the package is valid. Copy the OpenConfig (or vendor) modules
+     the devices implement next to this file: they become the schema of the gNMI devices.";
+}

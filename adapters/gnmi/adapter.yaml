@@ -1,0 +1,29 @@
+name: gnmi
+version: 0.1.0
+protocol: nos.adapter.v1
+runtime:
+  type: builtin
+  kind: gnmi
+yang_dir: yang
+settings_schema:
+  encoding:
+    type: string
+    required: false
+  origin:
+    type: string
+    required: false
+  read_paths:
+    type: array
+    required: false
+  required_models:
+    type: array
+    required: false
+  target:
+    type: string
+    required: false
+  tls:
+    type: object
+    required: false
+  timeouts:
+    type: object
+    required: false

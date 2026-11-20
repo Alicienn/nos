@@ -100,3 +100,17 @@ path = "fuzz_targets/fuzz_paquet_meta.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_package_archive"
+path = "fuzz_targets/fuzz_package_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_bridge_protobuf"
+path = "fuzz_targets/fuzz_bridge_protobuf.rs"
+test = false
+doc = false
+bench = false

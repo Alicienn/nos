@@ -2928,6 +2928,30 @@ impl Loader {
         }))
     }
 
+    /// Extracts one package archive (`.tar`, `.tar.gz`, `.tgz`) under the state directory and
+    /// returns the package root, applying the safety limits of [`ArchiveLimits`] (unsafe paths,
+    /// links, special files, duplicates, sizes, compression ratio).
+    ///
+    /// This is the entry the loader uses for every archive; it is public so that the archive
+    /// reader can be fuzzed and tested on its own.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArchive`, `LimitExceeded`, `Io`.
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    /// use nos_compat::loader::{ConfigLoader, Loader};
+    ///
+    /// # fn main() -> Result<(), nos_compat::errors::CompatError> {
+    /// let loader = Loader::new(ConfigLoader::default());
+    /// let _root = loader.extract_package_archive(Path::new("my-package-1.0.tar.gz"))?;
+    /// # Ok(()) }
+    /// ```
+    pub fn extract_package_archive(&self, file: &Path) -> Result<PathBuf, CompatError> {
+        self.extract_archive(file, false, &mut Vec::new())
+    }
+
     fn extract_archive(
         &self,
         file: &Path,
