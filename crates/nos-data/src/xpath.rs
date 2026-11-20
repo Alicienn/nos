@@ -1224,7 +1224,10 @@ impl Expression {
     /// # Ok(()) }
     /// ```
     pub fn evaluate(&self, context: &XPathContext<'_>) -> Result<XPathValue, XPathError> {
-        if !context.node.is_root() && context.tree.obtain(&context.node).is_none() {
+        if !context.node.is_root()
+            && context.tree.obtain(&context.node).is_none()
+            && !(context.absent_context && schema_of_node(context, &context.node).is_some())
+        {
             return Err(XPathError::NodeUnknown {
                 path: context.node.clone(),
             });
@@ -1302,6 +1305,7 @@ pub struct XPathContext<'a> {
     limits: XPathLimits,
     masks: Vec<DataPath>,
     dummies: Vec<DataPath>,
+    absent_context: bool,
 }
 
 impl<'a> XPathContext<'a> {
@@ -1329,7 +1333,26 @@ impl<'a> XPathContext<'a> {
             limits: XPathLimits::default(),
             masks: Vec::new(),
             dummies: Vec::new(),
+            absent_context: false,
         }
+    }
+
+    /// Accepts a context node that is **absent** from the tree (its path must still resolve in
+    /// the schema): the relative steps (`..`, siblings by name) work from where the node would
+    /// be. Used to evaluate the `when` of a node that does not exist yet (RFC 7950 §7.21.5:
+    /// the context node of a `when` on a node being created). The value of the absent node
+    /// itself stays unavailable.
+    ///
+    /// ```no_run
+    /// use nos_data::path::DataPath;
+    /// # fn example(c: nos_data::xpath::XPathContext<'_>) {
+    /// let c = c.with_absent_context();
+    /// # let _ = c;
+    /// # }
+    /// ```
+    pub fn with_absent_context(mut self) -> XPathContext<'a> {
+        self.absent_context = true;
+        self
     }
 
     /// Defines the variable `$name` (without the `$`); an already defined variable is replaced. Usage:
