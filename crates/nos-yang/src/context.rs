@@ -1308,6 +1308,11 @@ impl<'a> Lexer<'a> {
                     }
                     end = i + cur_path.len_utf8();
                 }
+                // `"a"+"b"` (RFC 7950 §6.1.3): the `+` of a concatenation is a token of its own
+                // even when it touches the next quoted string.
+                if remains.starts_with('+') && remains[1..].starts_with(['"', '\'']) {
+                    end = 1;
+                }
                 self.pos += end;
                 Token::Word(remains[..end].to_owned(), false)
             }
