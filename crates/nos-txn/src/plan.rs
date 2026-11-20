@@ -734,7 +734,7 @@ fn add_length(h: &mut Sha256, bytes: &[u8]) {
     h.update(bytes);
 }
 
-fn fingerprint_plan(
+pub(crate) fn fingerprint_plan(
     device: &DeviceId,
     base: &ConfigStored,
     settings: &EffectiveSettings,

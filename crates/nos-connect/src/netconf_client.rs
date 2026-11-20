@@ -1627,7 +1627,7 @@ fn parse_rpc_response(
 }
 
 /// Parses the `<rpc-error>` elements of a `<rpc-reply>`.
-fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
+pub(crate) fn extract_rpc_errors(xml: &[u8]) -> Result<Vec<RpcError>, ConnectionError> {
     let text = std::str::from_utf8(xml).map_err(|e| ConnectionError::XmlInvalid {
         reason: format!("invalid UTF-8: {e}"),
     })?;
@@ -1916,14 +1916,39 @@ fn extract_rpc_reply_body(
         reason: format!("invalid UTF-8: {e}"),
     })?;
 
-    let p_open = text.find("<rpc-reply");
-    let p_end = text.rfind("</rpc-reply>");
-    let opt_body = match (p_open, p_end) {
-        (Some(o), Some(e)) => text[o..e]
-            .find('>')
-            .map(|close_tag| text[o + close_tag + 1..e].trim().as_bytes().to_vec()),
-        _ => None,
-    };
+    // The envelope may carry any namespace prefix (`<nc:rpc-reply>`): match on the local name
+    // with a real XML pass, and cut the inner text between the end of the opening tag and the
+    // start of the matching closing tag.
+    let mut reader = Reader::from_str(text);
+    let mut depth = 0usize;
+    let mut inner_start: Option<usize> = None;
+    let mut buf = Vec::new();
+    let mut opt_body: Option<Vec<u8>> = None;
+    loop {
+        let before = reader.buffer_position() as usize;
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                if depth == 0 && inner_start.is_none() && e.local_name().as_ref() == "rpc-reply" {
+                    inner_start = Some(reader.buffer_position() as usize);
+                }
+                depth += 1;
+            }
+            Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some(start) = inner_start
+                {
+                    if before >= start {
+                        opt_body = Some(text[start..before].trim().as_bytes().to_vec());
+                    }
+                    break;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
     if let Some(body) = opt_body {
         return Ok(body);
     }
@@ -2187,6 +2212,21 @@ fn inject_namespaces(
     Ok(outcome)
 }
 
+/// Position of the `>` that closes the first tag of `fragment`, ignoring any `>` inside a quoted
+/// attribute value.
+fn find_tag_end(fragment: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (position, c) in fragment.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(open), c) if c == open => quote = None,
+            (None, '>') => return Some(position),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Injects the namespaces into the first tag of an XML element fragment.
 fn enrich_opening_tag(
     raw_elem: &str,
@@ -2198,7 +2238,7 @@ fn enrich_opening_tag(
         return String::new();
     }
 
-    let first_gt = match trimmed.find('>') {
+    let first_gt = match find_tag_end(trimmed) {
         Some(p) => p,
         None => return trimmed.to_owned(),
     };
@@ -2221,7 +2261,9 @@ fn enrich_opening_tag(
     let mut additions = String::new();
     for (k, v) in inherited_items {
         if !ns_present.contains(k) {
-            additions.push_str(&format!(" {k}=\"{v}\""));
+            // The value is kept in its source form (entities already escaped); only a bare
+            // double quote (value read from a single-quoted attribute) must be escaped.
+            additions.push_str(&format!(" {k}=\"{}\"", v.replace('"', "&quot;")));
         }
     }
 
@@ -2491,6 +2533,7 @@ pub struct NetconfConnector {
     _client_capabilities: Vec<String>,
     _timeouts: TransportTimeouts,
     _profile: Option<DeviceProfile>,
+    _message_deadline: std::time::Duration,
 }
 
 impl NetconfConnector {
@@ -2500,6 +2543,7 @@ impl NetconfConnector {
             _client_capabilities: vec![CAP_BASE_1_0.to_owned(), CAP_BASE_1_1.to_owned()],
             _timeouts: profile.timeouts,
             _profile: Some(profile),
+            _message_deadline: crate::netconf_transport::MESSAGE_DEADLINE_DEFAULT,
         }
     }
 
@@ -2509,6 +2553,7 @@ impl NetconfConnector {
             _client_capabilities: vec![CAP_BASE_1_0.to_owned(), CAP_BASE_1_1.to_owned()],
             _timeouts: TransportTimeouts::default(),
             _profile: None,
+            _message_deadline: crate::netconf_transport::MESSAGE_DEADLINE_DEFAULT,
         }
     }
 
@@ -2516,6 +2561,16 @@ impl NetconfConnector {
     pub fn with_timeouts(self, timeouts: TransportTimeouts) -> NetconfConnector {
         NetconfConnector {
             _timeouts: timeouts,
+            ..self
+        }
+    }
+
+    /// Sets the **total** deadline of one RPC reply (the idle timeout of
+    /// [`TransportTimeouts::response`] is reset by every received byte; this one is not). Default:
+    /// [`crate::netconf_transport::MESSAGE_DEADLINE_DEFAULT`] (15 minutes).
+    pub fn with_message_deadline(self, deadline: std::time::Duration) -> NetconfConnector {
+        NetconfConnector {
+            _message_deadline: deadline,
             ..self
         }
     }
@@ -2546,7 +2601,8 @@ impl Connector for NetconfConnector {
         let dev_name = format!("{}:{}", target.host, target.port);
         let transport = TransportNetconf::connect_ssh(target, self._timeouts)
             .await?
-            .with_name(&dev_name);
+            .with_name(&dev_name)
+            .with_message_deadline(self._message_deadline);
 
         let mut client =
             ClientNetconf::open_with_observer(transport, &self._client_capabilities, observer)

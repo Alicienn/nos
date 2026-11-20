@@ -20,6 +20,7 @@ use nos_yang::context::YangContext;
 
 use crate::drifts::SyncState;
 use crate::errors::{DeviceError, FleetError};
+use crate::identifiers::MasterKey;
 use crate::inventory::{Device, Inventory, decode_record};
 
 /// Maximum number of devices indexed by a fleet.
@@ -930,6 +931,7 @@ struct ExecutionDependencies<C: Connector> {
     store: Arc<Store>,
     context: Arc<dyn ContextSource>,
     timestamp: Timestamp,
+    master_key: Option<Arc<MasterKey>>,
 }
 
 fn read_device_store(store: &Store, id: &DeviceId) -> Result<Device, FleetError> {
@@ -960,7 +962,7 @@ async fn execute_device<C: Connector>(
 
     let outcome = match read_device_store(&dependency_list.store, &id) {
         Err(e) => Err(e),
-        Ok(eq) => match Inventory::ssh_target(&eq) {
+        Ok(eq) => match Inventory::ssh_target_opt(&eq, dependency_list.master_key.as_deref()) {
             Err(e) => Err(FleetError::Device(Box::new(e))),
             Ok(target) => {
                 let t0_opening = Instant::now();
@@ -1249,6 +1251,7 @@ pub struct Fleet<'m, C: Connector> {
     inventory: Arc<Inventory<'m>>,
     store: Arc<Store>,
     context: Arc<dyn ContextSource>,
+    master_key: Option<Arc<MasterKey>>,
     budget: Arc<Mutex<ResourceBudget>>,
     devices: Arc<Mutex<Vec<IndexEntry>>>,
     states: Arc<Mutex<HashMap<DeviceId, SyncState>>>,
@@ -1269,11 +1272,20 @@ impl<'m, C: Connector> Fleet<'m, C> {
             inventory,
             store,
             context,
+            master_key: None,
             budget: Arc::new(Mutex::new(budget)),
             devices: Arc::new(Mutex::new(Vec::new())),
             states: Arc::new(Mutex::new(HashMap::new())),
             scheduler: Arc::new(Scheduler::new()),
         }
+    }
+
+    /// Provides the master key used to read **encrypted** credentials of the devices (without it,
+    /// only environment credentials work).
+    #[must_use]
+    pub fn with_master_key(mut self, key: Arc<MasterKey>) -> Self {
+        self.master_key = Some(key);
+        self
     }
 
     /// Loads the inventory into memory at a fixed cost per device, without connection.
@@ -1369,6 +1381,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
         let connector = Arc::clone(&self.connector);
         let store = Arc::clone(&self.store);
         let context = Arc::clone(&self.context);
+        let master_key = self.master_key.clone();
         let budgets = Arc::clone(&self.budget);
         let devices_index = Arc::clone(&self.devices);
         let states = Arc::clone(&self.states);
@@ -1435,6 +1448,7 @@ impl<'m, C: Connector> Fleet<'m, C> {
                                         store: Arc::clone(&store),
                                         context: Arc::clone(&context),
                                         timestamp,
+                                        master_key: master_key.clone(),
                                     };
                                     let id = entry.id;
                                     active_items.spawn(async move {
@@ -2014,6 +2028,7 @@ mod tests {
             store: Arc::clone(&store),
             context: Arc::new(UnusedContext),
             timestamp: Timestamp(1),
+            master_key: None,
         };
         let scheduler = Arc::new(Scheduler::new());
         let permitted = PermittedExecution {
@@ -2542,6 +2557,7 @@ mod tests {
             store,
             context: Arc::new(UnusedContext),
             timestamp: Timestamp(1),
+            master_key: None,
         };
         let scheduler = Arc::new(Scheduler::new());
         let permitted = PermittedExecution {

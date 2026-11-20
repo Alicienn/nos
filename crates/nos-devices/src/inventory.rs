@@ -410,6 +410,16 @@ impl Device {
             });
         }
 
+        // Without NETCONF there is no `<hello>`: the settings come from the profile itself.
+        if !matches!(
+            profile.transport_principal(),
+            nos_connect::profile::ProfileTransport::Netconf(_)
+        ) {
+            return profile
+                .effective_settings_without_netconf()
+                .map_err(|e| DeviceError::from_connection(self.id.clone(), e));
+        }
+
         if self.capabilities.is_empty() {
             return Err(DeviceError::UnknownCapabilities {
                 device: self.id.clone(),
@@ -1157,6 +1167,34 @@ impl<'m> Inventory<'m> {
     /// # Ok(()) }
     /// ```
     pub fn ssh_target_with(device: &Device, key: &MasterKey) -> Result<SshTarget, DeviceError> {
+        Self::ssh_target_opt(device, Some(key))
+    }
+
+    /// Like [`Inventory::ssh_target_with`] with an optional key: `Some(key)` reads encrypted
+    /// credentials too, `None` behaves as [`Inventory::ssh_target`] (encrypted credentials answer
+    /// [`DeviceError::AbsentMasterKey`]). Every code path that opens a connection (sync, check-sync,
+    /// crash resume, confirmed-commit follow-up) goes through this entry point with the key it was
+    /// given, so that encrypted credentials work outside the nominal apply path.
+    ///
+    /// # Errors
+    ///
+    /// Those of `ssh_target_with`.
+    ///
+    /// ```no_run
+    /// # use nos_devices::identifiers::MasterKey;
+    /// # use nos_devices::inventory::{Device, Inventory};
+    /// # fn example(r1: &Device, key: Option<&MasterKey>) -> Result<(), nos_devices::errors::DeviceError> {
+    /// let target = Inventory::ssh_target_opt(r1, key)?;
+    /// println!("{}", target.address());
+    /// # Ok(()) }
+    /// ```
+    pub fn ssh_target_opt(
+        device: &Device,
+        key: Option<&MasterKey>,
+    ) -> Result<SshTarget, DeviceError> {
+        let Some(key) = key else {
+            return Self::ssh_target(device);
+        };
         let (user, password) = match &device.identifiers {
             CredentialsSource::Environment { user, password } => {
                 let user = std::env::var(user)

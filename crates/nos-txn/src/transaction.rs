@@ -177,6 +177,70 @@ impl Drop for TransactionInterruptionGuard {
     }
 }
 
+/// Rolls every prepared device back **concurrently**, at most `parallelism` at a time (like the
+/// preparation), each under its own deadline: a silent device only delays itself, never the
+/// others (T10), and is reported as failed. With `refresh_copy`, the copy of each device is first
+/// re-read from the store (the final commit may have been refused after a concurrent write).
+/// Returns the devices that could not be brought back.
+async fn rollback_prepared<C: Connector>(
+    ctx: &TransactionContext<'_, C>,
+    token: &str,
+    prepared: Vec<DevicePrepare<C::Session>>,
+    refresh_copy: bool,
+) -> std::collections::BTreeSet<DeviceId> {
+    let semaphore = tokio::sync::Semaphore::new(ctx.settings.parallelism.max(1));
+    let bound = ctx.settings.decision_timeout;
+    let outcomes = join_everything(
+        prepared
+            .into_iter()
+            .map(|(pe, eq, target, mut copy, schema, settings, ready)| {
+                let semaphore = &semaphore;
+                async move {
+                    let device = pe.plan.device.clone();
+                    let mut failed = false;
+                    if refresh_copy
+                        && read_current_copy_or_keep(
+                            ctx.store.read_config(&device, &schema),
+                            &mut copy,
+                        )
+                    {
+                        failed = true;
+                    }
+                    let Ok(_permit) = semaphore.acquire().await else {
+                        return (device, true);
+                    };
+                    let params = crate::application::DeviceParameters {
+                        device: &eq,
+                        target: &target,
+                        plan: &pe.plan,
+                        sequence: &pe.sequence,
+                        copy: &copy,
+                        schema: &schema,
+                        settings: &settings,
+                        token,
+                        prepare_timeout: ctx.settings.prepare_timeout,
+                        sync_control: None,
+                    };
+                    let outcome = tokio::time::timeout(
+                        bound,
+                        cancel_or_resume(ctx, ready, &params, ctx.settings.prepare_timeout),
+                    )
+                    .await;
+                    if !matches!(outcome, Ok(Ok(()))) {
+                        failed = true;
+                    }
+                    (device, failed)
+                }
+            })
+            .collect(),
+    )
+    .await;
+    outcomes
+        .into_iter()
+        .filter_map(|(device, failed)| failed.then_some(device))
+        .collect()
+}
+
 async fn cancel_or_resume<C: Connector>(
     ctx: &TransactionContext<'_, C>,
     mut ready: crate::application::DeviceReady<C::Session>,
@@ -194,8 +258,7 @@ async fn cancel_or_resume<C: Connector>(
         // confirmed-commit 1.0 reverts to the previous state at session close;
         // it has neither persist-id nor cancel-commit cross-session.
         let _ = ready.session.close().await;
-        let target =
-            Inventory::ssh_target(params.device).map_err(|e| TxnError::Device(Box::new(e)))?;
+        let target = ctx.ssh_target(params.device)?;
         let resumption = crate::application::ResumptionParameters {
             device: params.device,
             target: &target,
@@ -222,7 +285,7 @@ async fn cancel_or_resume<C: Connector>(
         return outcome;
     }
 
-    let target = Inventory::ssh_target(params.device).map_err(|e| TxnError::Device(Box::new(e)))?;
+    let target = ctx.ssh_target(params.device)?;
     let resumption = crate::application::ResumptionParameters {
         device: params.device,
         target: &target,
@@ -584,6 +647,21 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
     pub fn with_master_key(mut self, key: &'a MasterKey) -> Self {
         self.master_key = Some(key);
         self
+    }
+
+    /// SSH target of a device, honouring the master key of the context: encrypted credentials
+    /// work on every path (apply, crash resume, confirmed-commit follow-up), not only on the
+    /// nominal one.
+    ///
+    /// # Errors
+    ///
+    /// `TxnError::Device` wrapping the credentials error.
+    pub fn ssh_target(
+        &self,
+        device: &Device,
+    ) -> Result<nos_connect::netconf_transport::SshTarget, TxnError> {
+        Inventory::ssh_target_opt(device, self.master_key)
+            .map_err(|e| TxnError::Device(Box::new(e)))
     }
 }
 
@@ -1371,18 +1449,13 @@ impl Transaction {
                     ..Default::default()
                 },
             ) {
-                // The obligations under an optional container only apply when this
-                // container is explicitly present in the requested tree. The normalized tree of the
-                // validator materializes certain virtual ancestors; let's not confuse them with
-                // an explicit request for an empty container.
-                let present: std::collections::BTreeSet<String> =
-                    desired.browse().map(|(path, _)| path.to_string()).collect();
-                report.errors.retain(|error| {
-                    !matches!(
-                        error.kind,
-                        nos_data::errors::ValidationKind::MissingMandatory { .. }
-                    ) || present.contains(&error.path.to_string())
-                });
+                // RFC 7950 §7.6.5 / §7.5.1: a mandatory node below a NON-presence container is
+                // required whether or not the container node appears in the data (a
+                // non-presence container exists as soon as its parent does), while nothing is
+                // required below an absent presence container or list entry. The validator
+                // already walks the schema with exactly these rules, so its MissingMandatory
+                // errors are all genuine and none is dropped here. Violations that were already
+                // in the synchronized configuration are tolerated further down (baseline).
                 if !report.errors.is_empty() {
                     // A violation already present in the synchronized configuration (the
                     // device itself accepted it) and left alone by this transaction does not
@@ -1483,11 +1556,10 @@ impl Transaction {
                             steps.push(crate::plan::PlanStep::Unlock(settings.target));
                         }
                     }
-                    let mut ph = Sha256::new();
-                    ph.update(b"nos-txn-j2-fallback-plan");
-                    ph.update(id.as_str());
-                    ph.update(copy.version.0.to_le_bytes());
-                    ph.update(&load);
+                    // The same fingerprint as a regular plan: what the user reads, approves and
+                    // passes back (`--fingerprint`) is computed from the same fields.
+                    let fingerprint =
+                        crate::plan::fingerprint_plan(id, &copy, &settings, &steps, &load);
                     Plan {
                         id: self.id,
                         device: id.clone(),
@@ -1498,7 +1570,7 @@ impl Transaction {
                         revision_sent,
                         load,
                         steps,
-                        fingerprint: PlanFingerprint::from_bytes(ph.finalize().into()),
+                        fingerprint,
                         default_operation: settings.default_operation,
                         fingerprint_schema: copy.fingerprint_schema,
                         defaults_mode: settings.defaults_mode,
@@ -1835,11 +1907,7 @@ impl Transaction {
                 });
                 continue;
             }
-            let target = if let Some(key) = ctx.master_key {
-                Inventory::ssh_target_with(&eq, key).map_err(|e| TxnError::Device(Box::new(e)))?
-            } else {
-                Inventory::ssh_target(&eq).map_err(|e| TxnError::Device(Box::new(e)))?
-            };
+            let target = ctx.ssh_target(&eq)?;
             ids.insert(id.clone());
             lines.push((pe.clone(), eq, target, copy, schema, settings));
         }
@@ -2268,26 +2336,8 @@ impl Transaction {
             {
                 abandon_failures.insert(device);
             }
-            for (pe, eq, target, copy, schema, settings, ready) in prepared_list {
-                let params = DeviceParameters {
-                    device: &eq,
-                    target: &target,
-                    plan: &pe.plan,
-                    sequence: &pe.sequence,
-                    copy: &copy,
-                    schema: &schema,
-                    settings: &settings,
-                    token: &plan.token,
-                    prepare_timeout: ctx.settings.prepare_timeout,
-                    sync_control: None,
-                };
-                if cancel_or_resume(ctx, ready, &params, ctx.settings.prepare_timeout)
-                    .await
-                    .is_err()
-                {
-                    abandon_failures.insert(pe.plan.device.clone());
-                }
-            }
+            abandon_failures
+                .extend(rollback_prepared(ctx, &plan.token, prepared_list, false).await);
             for pe in plan.devices.iter().filter(|p| !p.plan.is_empty()) {
                 let effect = if abandon_failures.contains(&pe.plan.device) {
                     match cause.effect_on_device() {
@@ -2451,33 +2501,7 @@ impl Transaction {
                     crate::participant::rollback_externals(&book, ctx.settings.prepare_timeout)
                         .await,
                 );
-                for (pe, eq, target, mut copy, schema, settings, ready) in prepared_list {
-                    let reading_invalid = read_current_copy_or_keep(
-                        ctx.store.read_config(&pe.plan.device, &schema),
-                        &mut copy,
-                    );
-                    if reading_invalid {
-                        failed_items.insert(pe.plan.device.clone());
-                    }
-                    let params = DeviceParameters {
-                        device: &eq,
-                        target: &target,
-                        plan: &pe.plan,
-                        sequence: &pe.sequence,
-                        copy: &copy,
-                        schema: &schema,
-                        settings: &settings,
-                        token: &plan.token,
-                        prepare_timeout: ctx.settings.prepare_timeout,
-                        sync_control: None,
-                    };
-                    if cancel_or_resume(ctx, ready, &params, ctx.settings.prepare_timeout)
-                        .await
-                        .is_err()
-                    {
-                        failed_items.insert(pe.plan.device.clone());
-                    }
-                }
+                failed_items.extend(rollback_prepared(ctx, &plan.token, prepared_list, true).await);
                 for pe in plan.devices.iter().filter(|p| !p.plan.is_empty()) {
                     let effect = if failed_items.contains(&pe.plan.device) {
                         match cause.effect_on_device() {
@@ -3032,8 +3056,21 @@ pub async fn resume_transactions<C: Connector>(
                     continue;
                 }
             };
-            let target = nos_devices::inventory::Inventory::ssh_target(&eq)
-                .map_err(|e| TxnError::Device(Box::new(e)))?;
+            // One device whose credentials cannot be read must not abort the resume of the other
+            // transactions: it stays "to resolve" and the cause is logged (never a secret).
+            let target = match ctx.ssh_target(&eq) {
+                Ok(target) => target,
+                Err(error) => {
+                    tracing::warn!(
+                        transaction_id = %id,
+                        device = %t.device,
+                        error = %error,
+                        "crash resume: SSH target unavailable, device left to resolve"
+                    );
+                    results.push((t.device, IssueResumption::ToResolve));
+                    continue;
+                }
+            };
             let token = token_resumption(&confirmation_states, id);
             let pr = ResumptionParameters {
                 device: &eq,

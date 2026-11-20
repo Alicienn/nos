@@ -958,7 +958,13 @@ pub struct TransportNetconf<F> {
     timeouts: TransportTimeouts,
     operation: String,
     unusable: bool,
+    message_deadline: Duration,
 }
+
+/// Default total deadline to receive **one** message (one RPC reply): 15 minutes. It bounds the
+/// whole reception, unlike [`TransportTimeouts::response`] which is an idle timeout reset by every
+/// byte, so a device that trickles bytes forever cannot hold a session for ever.
+pub const MESSAGE_DEADLINE_DEFAULT: Duration = Duration::from_secs(15 * 60);
 
 impl<F> TransportNetconf<F>
 where
@@ -981,6 +987,7 @@ where
             timeouts,
             operation: "transport".to_owned(),
             unusable: false,
+            message_deadline: MESSAGE_DEADLINE_DEFAULT,
         }
     }
 
@@ -1185,19 +1192,46 @@ where
         }
     }
 
+    /// Sets the **total** deadline to receive one message (one RPC reply), whatever the idle
+    /// timeout ([`MESSAGE_DEADLINE_DEFAULT`] by default). Beyond it: `TimeoutExceeded`.
+    ///
+    /// ```no_run
+    /// # fn example<F: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send>(
+    /// #     t: nos_connect::netconf_transport::TransportNetconf<F>) {
+    /// let _t = t.with_message_deadline(std::time::Duration::from_secs(300));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_message_deadline(mut self, deadline: Duration) -> Self {
+        self.message_deadline = deadline;
+        self
+    }
+
     async fn read_message(&mut self) -> Result<Vec<u8>, ConnectionError> {
-        let duration = self.timeouts.response;
+        let idle = self.timeouts.response;
+        let total = self.message_deadline;
+        let overall = std::time::Instant::now().checked_add(total);
         let mut reading = vec![0u8; READ_SIZE];
         loop {
             if let Some(message) = self.decoder.next()? {
                 tracing::debug!(device = %self.name, bytes = message.len(), "message received");
                 return Ok(message);
             }
+            let remaining =
+                overall.map(|end| end.saturating_duration_since(std::time::Instant::now()));
+            if remaining.is_some_and(|r| r.is_zero()) {
+                return Err(ConnectionError::TimeoutExceeded {
+                    operation: self.operation.clone(),
+                    duration: total,
+                });
+            }
+            let duration = remaining.map_or(idle, |r| idle.min(r));
             match tokio::time::timeout(duration, self.flow.read(&mut reading)).await {
                 Err(_) => {
+                    let by_total = remaining.is_some_and(|r| r <= idle);
                     return Err(ConnectionError::TimeoutExceeded {
                         operation: self.operation.clone(),
-                        duration,
+                        duration: if by_total { total } else { idle },
                     });
                 }
                 Ok(Err(error)) => {

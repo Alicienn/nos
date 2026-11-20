@@ -201,7 +201,13 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                         match field.as_str() {
                             "identifier" => id_opt = Some(txt),
                             "version" if !txt.is_empty() => version_opt = Some(txt),
-                            "format" => format_opt = Some(txt),
+                            // An identityref is sent as `ncm:yang`: keep the identity name only.
+                            "format" => {
+                                format_opt = Some(match txt.rsplit_once(':') {
+                                    Some((_, name)) => name.to_owned(),
+                                    None => txt,
+                                });
+                            }
                             "namespace" => ns_opt = Some(txt),
                             "location" if !txt.is_empty() => locations.push(txt),
                             _ => {}
@@ -560,10 +566,14 @@ fn is_revision(s: &str) -> bool {
 
 fn write_file_atomic(path: &Path, content: &str) -> Result<(), ConnectionError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    // Two tasks of the same process may write the same module: the temporary name carries a
+    // process-wide unique counter next to the pid so that they never share a temporary file.
+    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temp_file = parent.join(format!(
-        ".tmp-{}-{}",
+        ".tmp-{}-{}-{}",
         path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
 
     fs::write(&temp_file, content).map_err(|e| ConnectionError::Io {

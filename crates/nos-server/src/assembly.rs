@@ -3396,7 +3396,7 @@ impl Server {
             )
         })?;
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
-        let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
+        let target = ssh_target_keyed(&eq)?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
             NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
@@ -4424,7 +4424,7 @@ impl Server {
                 .obtain_or_rebuild_schema(&eq, profile)
                 .map_err(NorthError::Device);
         }
-        let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
+        let target = ssh_target_keyed(&eq)?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
             NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
@@ -4470,7 +4470,7 @@ impl Server {
         if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
             return self.sync_from_adapter(&eq, adapter, author).await;
         }
-        let target = Inventory::ssh_target(&eq).map_err(|e| NorthError::Device(Box::new(e)))?;
+        let target = ssh_target_keyed(&eq)?;
         let connector = NetconfConnector::per_profile(profile.clone());
         let mut session = connector.open(&target, None).await.map_err(|e| {
             NorthError::Device(Box::new(DeviceError::from_connection(eq.id.clone(), e)))
@@ -4589,9 +4589,17 @@ impl Server {
         };
 
         let connector = NetconfConnector::per_profile(profile.clone());
-        nos_devices::drifts::verify_drifts(&connector, &eq, None, &schema, &self.store)
-            .await
-            .map_err(|e| NorthError::Device(Box::new(e)))
+        let key = optional_master_key()?;
+        nos_devices::drifts::verify_drifts_with_key(
+            &connector,
+            &eq,
+            None,
+            &schema,
+            &self.store,
+            key.as_ref(),
+        )
+        .await
+        .map_err(|e| NorthError::Device(Box::new(e)))
     }
 
     fn read_internal_config(
@@ -4680,6 +4688,7 @@ impl Server {
             message: message.to_owned(),
             schema,
             settings,
+            master_key: optional_master_key()?.map(Arc::new),
         };
         // This path explicitly calls `NetconfConnector`; the other transports are
         // wired by later packages, even if the profile declares several.
@@ -5429,8 +5438,7 @@ impl Server {
             let schema_device = self
                 .obtain_or_rebuild_schema(&record, profile)
                 .map_err(NorthError::Device)?;
-            let target =
-                Inventory::ssh_target(&record).map_err(|e| NorthError::Device(Box::new(e)))?;
+            let target = ssh_target_keyed(&record)?;
             let connector = NetconfConnector::per_profile(profile.clone());
             let connection_duration = profile.timeouts.connection;
             let mut session =
@@ -5655,6 +5663,15 @@ fn read_mandatory_annex(store: &Store, key: &str) -> Result<Vec<u8>> {
     store
         .read_annex(key)?
         .ok_or_else(|| anyhow::anyhow!("memory annex listed but missing : {key}"))
+}
+
+/// SSH target of a device, with the master key when one is configured: encrypted credentials
+/// work for every command that opens a connection (sync-from, check-sync, load-models...).
+fn ssh_target_keyed(
+    device: &Device,
+) -> Result<nos_connect::netconf_transport::SshTarget, NorthError> {
+    let key = optional_master_key()?;
+    Inventory::ssh_target_opt(device, key.as_ref()).map_err(|e| NorthError::Device(Box::new(e)))
 }
 
 fn optional_master_key() -> Result<Option<MasterKey>, NorthError> {
