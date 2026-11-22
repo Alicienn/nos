@@ -1,47 +1,99 @@
-# Construit l'image Docker de nos-server et la publie dans le registre GitHub (ghcr.io), en privé comme le dépôt.
-# Déclenchement MANUEL uniquement (onglet Actions > « Déployer l'image » > Run workflow) : aucune CI automatique
-# sur ce dépôt privé (décision de l'humain du 2026-11-15, quota GitHub Actions).
+# Construit les images Docker de NOS et les publie dans le registre GitHub (ghcr.io), en privé comme le dépôt :
+#   - ghcr.io/<propriétaire>/nos-server : le serveur seul (deploiement/docker/Dockerfile) ;
+#   - ghcr.io/<propriétaire>/nos-demo   : la démo tout-en-un, serveur + routeurs simulés (demo/conteneur/Dockerfile).
+# Déclenchement :
+#   - automatique à chaque étiquette de version poussée (`git tag v1.2.3 && git push origin v1.2.3`) :
+#     images `1.2.3` et `latest` ;
+#   - manuel (onglet Actions > « Déployer l'image » > Run workflow, ou `gh workflow run deployer-image.yml`).
+# Pas de CI à chaque push (décision de l'humain du 2026-11-15, quota GitHub Actions).
 name: Déployer l'image
 
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       etiquette:
         description: "Étiquette de l'image (ex. 0.9.0, essai)"
         required: true
         default: "essai"
+      latest:
+        description: "Mettre aussi l'étiquette latest"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: deployer-image-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   image:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nom: nos-server
+            dockerfile: deploiement/docker/Dockerfile
+          - nom: nos-demo
+            dockerfile: demo/conteneur/Dockerfile
     env:
-      ETIQUETTE: ${{ inputs.etiquette }}
+      ETIQUETTE_MANUELLE: ${{ inputs.etiquette }}
+      LATEST_MANUEL: ${{ inputs.latest }}
+      NOM: ${{ matrix.nom }}
+      DOCKERFILE: ${{ matrix.dockerfile }}
     steps:
       - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
       - name: Dockerfile présent
-        run: test -s deploiement/docker/Dockerfile
-      - name: Étiquette valide
+        run: test -s "$DOCKERFILE"
+      - name: Étiquettes de l'image
         run: |
-          printf '%s' "$ETIQUETTE" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')/$NOM"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            etiquette="${GITHUB_REF_NAME#v}"
+            latest=true
+          else
+            etiquette="$ETIQUETTE_MANUELLE"
+            latest="$LATEST_MANUEL"
+          fi
+          printf '%s' "$etiquette" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          court="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
+          {
+            echo "ETIQUETTES<<FIN"
+            echo "$image:$etiquette"
+            echo "$image:sha-$court"
+            if [ "$latest" = "true" ]; then echo "$image:latest"; fi
+            echo "FIN"
+          } >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v3.7.1
       - uses: docker/login-action@v3.3.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Nom de l'image en minuscules
-        run: echo "IMAGE=ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')/nos-server" >> "$GITHUB_ENV"
       - uses: docker/build-push-action@v6.9.0
         with:
           context: .
-          file: deploiement/docker/Dockerfile
+          file: ${{ matrix.dockerfile }}
           push: true
-          tags: ${{ env.IMAGE }}:${{ inputs.etiquette }}
+          tags: ${{ env.ETIQUETTES }}
+          cache-from: type=gha,scope=${{ matrix.nom }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.nom }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+      - name: Résumé
+        run: |
+          {
+            echo "### $NOM"
+            echo '```'
+            printf '%s\n' "$ETIQUETTES"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
