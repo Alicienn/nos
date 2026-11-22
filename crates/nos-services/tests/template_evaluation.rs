@@ -938,6 +938,126 @@ fn foreach_set_and_context() {
     assert!(e.is_empty());
 }
 
+#[test]
+fn element_foreach_handles_empty_single_and_multiple_lists() {
+    let body =
+        [r#"<interface xmlns="urn:ex314:dev" foreach="{/ep}"><name>{ifnom}</name></interface>"#];
+    for (params, expected) in [
+        (vec![], vec![]),
+        (
+            vec![("/ep[id='1']/ifnom", "eth1")],
+            vec!["r1 Merge /ex-dev:interface[name='eth1']"],
+        ),
+        (
+            vec![
+                ("/ep[id='3']/ifnom", "eth3"),
+                ("/ep[id='1']/ifnom", "eth1"),
+                ("/ep[id='2']/ifnom", "eth2"),
+            ],
+            vec![
+                "r1 Merge /ex-dev:interface[name='eth1']",
+                "r1 Merge /ex-dev:interface[name='eth2']",
+                "r1 Merge /ex-dev:interface[name='eth3']",
+            ],
+        ),
+    ] {
+        let effects = success(render(&body, &params));
+        assert_eq!(summary(&effects), expected);
+    }
+}
+
+#[test]
+fn element_when_filters_the_element_and_foreach_runs_before_when() {
+    let params = [
+        ("/ep[id='1']/ifnom", "eth1"),
+        ("/ep[id='2']/ifnom", "eth2"),
+        ("/ep[id='3']/ifnom", "eth3"),
+    ];
+    let accepted = success(render(
+        &[r#"<interface xmlns="urn:ex314:dev" when="{true()}"><name>all</name></interface>"#],
+        &params,
+    ));
+    assert_eq!(
+        summary(&accepted),
+        ["r1 Merge /ex-dev:interface[name='all']"]
+    );
+
+    let refused = success(render(
+        &[r#"<interface xmlns="urn:ex314:dev" when="{false()}"><name>none</name></interface>"#],
+        &params,
+    ));
+    assert!(refused.is_empty());
+
+    let conditional_if = success(render(
+        &[
+            r#"<interface xmlns="urn:ex314:dev" if="{true()}"><name>if-true</name></interface>"#,
+            r#"<interface xmlns="urn:ex314:dev" if="{false()}"><name>if-false</name></interface>"#,
+        ],
+        &params,
+    ));
+    assert_eq!(
+        summary(&conditional_if),
+        ["r1 Merge /ex-dev:interface[name='if-true']"]
+    );
+
+    let filtered = success(render(
+        &[
+            r#"<interface xmlns="urn:ex314:dev" foreach="{/ep}" when="{ifnom = 'eth2'}"><name>{ifnom}</name></interface>"#,
+        ],
+        &params,
+    ));
+    assert_eq!(
+        summary(&filtered),
+        ["r1 Merge /ex-dev:interface[name='eth2']"]
+    );
+}
+
+#[test]
+fn element_control_attributes_share_instruction_scope_and_errors() {
+    let params = [("/ep[id='1']/ifnom", "eth1"), ("/ep[id='2']/ifnom", "eth2")];
+    let effects = success(render(
+        &[
+            "<?set enabled = yes?>",
+            "<?save-context original?>",
+            "<?foreach {/ep[id='1']}?>",
+            r#"<interface xmlns="urn:ex314:dev" foreach="{/ep}" when="{$enabled}"><name>{ifnom}</name></interface>"#,
+            "<?end?>",
+            "<?switch-context original?>",
+        ],
+        &params,
+    ));
+    assert_eq!(
+        summary(&effects),
+        [
+            "r1 Merge /ex-dev:interface[name='eth1']",
+            "r1 Merge /ex-dev:interface[name='eth2']",
+        ]
+    );
+
+    let error = error(render(
+        &[r#"<interface xmlns="urn:ex314:dev" foreach="{/a/}"><name>x</name></interface>"#],
+        &params,
+    ));
+    assert!(
+        matches!(&error, TemplateError::ExpressionXPath { .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().starts_with("t.xml:6:"), "{error}");
+
+    let unknown = Template::parse(
+        "t.xml",
+        &on(
+            "r1",
+            &[r#"<interface xmlns="urn:ex314:dev" mystery="x"><name>x</name></interface>"#],
+        ),
+    )
+    .expect_err("unknown template attributes remain invalid");
+    assert!(matches!(
+        unknown,
+        TemplateError::InvalidAttribute { name, .. } if name == "mystery"
+    ));
+}
+
 // exigence: NSO-TEMPLATE-BOUCLE-03
 #[test]
 fn foreach_union_and_refused_value() {
