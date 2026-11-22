@@ -15,6 +15,30 @@ words (`device`, `apply`, `serve`, `history`, ...) are written here exactly as t
 - An error never copies the value of an option.
 - An `<instant>` is written in ISO 8601 with a time zone, for example `2026-03-03T14:00:00Z`.
 
+## Interactive configuration CLI
+
+In configuration mode, the interactive CLI accepts both the existing one-line C-style assignments and
+hierarchical blocks. Indentation is optional; braces define the scope. A completed block is submitted as one
+candidate edit. For example:
+
+```text
+configure {
+    system {
+        name edge-1
+    }
+}
+```
+
+Use `devices device <id> config` to enter the device configuration position. `exit` moves up one position,
+`top` returns to the configuration root, and `end` leaves configuration mode. The prompt shows the current
+node, for example `nos(config-config)# `.
+
+`load merge terminal` reads a block, C-style assignments, or XML until Ctrl-D on an empty line. Ctrl-C cancels
+the input. `load replace terminal` uses the same input format and replaces the current subtree. After a
+successful edit, review it with `show configuration commit changes`, then use `commit` to publish it.
+`show configuration ... | display curly-braces` prints hierarchical blocks that can be pasted back into the
+CLI.
+
 ## Global options
 
 They go **before** the command.
