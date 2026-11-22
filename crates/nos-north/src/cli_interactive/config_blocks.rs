@@ -185,6 +185,8 @@ pub fn parse(input: &str) -> Result<Vec<Statement>, BlockError> {
             message: "configuration block exceeds 1 MiB".to_owned(),
         });
     }
+    let expanded = expand_indented(input);
+    let input = expanded.as_deref().unwrap_or(input);
     let tokens = tokenize(input)?;
     let mut brackets = Vec::new();
     for token in &tokens {
@@ -371,6 +373,65 @@ pub fn parse(input: &str) -> Result<Vec<Statement>, BlockError> {
     Ok(statements)
 }
 
+/// Converts the indented style-C output into the brace syntax used by the regular parser.
+/// Indentation opens a block, and `!` closes the current list block.
+fn expand_indented(input: &str) -> Option<String> {
+    let lines = input.lines().collect::<Vec<_>>();
+    let style_c = lines
+        .iter()
+        .any(|line| line.trim() == "!" || line.trim().starts_with("devices device "));
+    if !style_c {
+        return None;
+    }
+
+    let mut output = String::new();
+    let mut blocks = Vec::<usize>::new();
+    let meaningful = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let trimmed = line.trim();
+            (!trimmed.is_empty()
+                && !(index == 0
+                    && trimmed.starts_with("devices device ")
+                    && trimmed.ends_with(" config")))
+            .then_some(*line)
+        })
+        .collect::<Vec<_>>();
+
+    for (position, line) in meaningful.iter().enumerate() {
+        let indentation = line.len() - line.trim_start_matches(' ').len();
+        let statement = line.trim();
+        if statement == "!" {
+            while blocks.last().is_some_and(|level| *level >= indentation) {
+                blocks.pop();
+                output.push_str("}\n");
+            }
+            continue;
+        }
+        while blocks.last().is_some_and(|level| *level >= indentation) {
+            blocks.pop();
+            output.push_str("}\n");
+        }
+        output.push_str(statement);
+        let next = meaningful.get(position + 1).copied();
+        let opens = next.is_some_and(|next| {
+            let next_indent = next.len() - next.trim_start_matches(' ').len();
+            next.trim() == "!" && next_indent == indentation || next_indent > indentation
+        });
+        if opens {
+            output.push_str(" {\n");
+            blocks.push(indentation);
+        } else {
+            output.push('\n');
+        }
+    }
+    while blocks.pop().is_some() {
+        output.push_str("}\n");
+    }
+    Some(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MAX_BLOCK_BYTES, MAX_BLOCK_STATEMENTS, Statement, parse};
@@ -420,6 +481,22 @@ mod tests {
         let error = parse("configure {\n x {\n").expect_err("unclosed block");
         assert_eq!(error.line, 2);
         assert!(error.message.contains("unclosed"));
+    }
+
+    #[test]
+    fn parses_indented_style_c_lists_and_relative_children() {
+        let parsed = parse(
+            "devices device r1 config\n configure card 1\n  card-type iom-1\n  mda 1\n   mda-type me6\n  !\n !\n",
+        )
+        .expect("style-C output can be pasted");
+        assert!(parsed.iter().any(|statement| {
+            statement.path == ["configure", "card", "1", "card-type"]
+                && statement.value.as_deref() == Some("iom-1")
+        }));
+        assert!(parsed.iter().any(|statement| {
+            statement.path == ["configure", "card", "1", "mda", "1", "mda-type"]
+                && statement.value.as_deref() == Some("me6")
+        }));
     }
 
     #[test]

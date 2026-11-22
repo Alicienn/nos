@@ -59,6 +59,7 @@ use crate::tls::{
 use nos_data::codec_json::{JsonEncodingOptions, encoder_json};
 use nos_data::codec_xml::{EncodingOptions, encoder_xml};
 use nos_data::merge::{Edition, OperationKind};
+use nos_store::engine::DeviceId;
 use nos_txn::plan::ModificationTarget;
 use nos_yang::schema::NodeKind;
 
@@ -122,24 +123,19 @@ fn command_reserved_configuration(lower: &str) -> bool {
         || lower.starts_with("commit and-quit")
 }
 
-fn rendered_cli(tree: &nos_data::tree::DataTree) -> String {
-    fn render(
-        view: nos_data::tree::NodeView<'_>,
-        depth: usize,
-        path_prefix: &[String],
-        output: &mut Vec<String>,
-    ) {
-        let mut path = path_prefix.to_vec();
-        path.push(view.name().to_owned());
+fn rendered_cli(tree: &nos_data::tree::DataTree, device: Option<&DeviceId>) -> String {
+    fn render(view: nos_data::tree::NodeView<'_>, depth: usize, output: &mut Vec<String>) {
+        let mut name = view.name().to_owned();
         if view.schema().kind() == NodeKind::List {
             let path_text = view.path().to_string();
             if let Some(start) = path_text.rfind("='")
                 && let Some(end) = path_text[start + 2..].find('\'')
             {
-                path.push(path_text[start + 2..start + 2 + end].to_owned());
+                name.push(' ');
+                name.push_str(&path_text[start + 2..start + 2 + end]);
             }
         }
-        let mut line = format!("{}{}", " ".repeat(depth.saturating_mul(2)), path.join(" "));
+        let mut line = format!("{}{}", " ".repeat(depth), name);
         if view.schema().kind() != NodeKind::List
             && let Some(value) = view.value()
         {
@@ -160,22 +156,78 @@ fn rendered_cli(tree: &nos_data::tree::DataTree) -> String {
             if keys.contains(&child.name()) {
                 continue;
             }
-            render(child, depth.saturating_add(1), &path, output);
+            render(child, depth.saturating_add(1), output);
         }
         if view.schema().kind() == NodeKind::List {
-            output.push("!".to_owned());
+            output.push(format!("{}!", " ".repeat(depth)));
         }
     }
 
-    let mut lines = Vec::new();
+    let mut lines = device
+        .map(|id| vec![format!("devices device {id} config")])
+        .unwrap_or_default();
     let roots = tree.roots();
     for (index, root) in roots.iter().enumerate() {
-        render(*root, 0, &[], &mut lines);
+        render(*root, usize::from(device.is_some()), &mut lines);
         if index + 1 < roots.len() {
             lines.push("!".to_owned());
         }
     }
     lines.join("\n")
+}
+
+fn rendered_cli_changes(candidate: &str, running: &str) -> String {
+    let running = running.lines().collect::<std::collections::HashSet<_>>();
+    let lines = candidate.lines().collect::<Vec<_>>();
+    let mut retained = vec![false; lines.len()];
+    let mut parents = Vec::<(usize, usize)>::new();
+    let mut header = None;
+    for (index, line) in lines.iter().enumerate() {
+        if line.starts_with("devices device ") {
+            header = Some(index);
+            continue;
+        }
+        let indentation = line.len() - line.trim_start_matches(' ').len();
+        if line.trim() == "!" {
+            while parents
+                .last()
+                .is_some_and(|(parent_indent, _)| *parent_indent > indentation)
+            {
+                parents.pop();
+            }
+            if let Some((parent_indent, parent)) = parents.last().copied()
+                && parent_indent == indentation
+            {
+                retained[index] = retained[parent];
+                parents.pop();
+            }
+            continue;
+        }
+        while parents
+            .last()
+            .is_some_and(|(parent_indent, _)| *parent_indent >= indentation)
+        {
+            parents.pop();
+        }
+        if !running.contains(line) {
+            retained[index] = true;
+            for (_, parent) in &parents {
+                retained[*parent] = true;
+            }
+        }
+        parents.push((indentation, index));
+    }
+    if retained.iter().any(|line| *line)
+        && let Some(header) = header
+    {
+        retained[header] = true;
+    }
+    lines
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, line)| retained[index].then_some(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn curly_word(value: &str) -> String {
@@ -342,6 +394,7 @@ pub struct SessionCli {
     paste_in_progress: bool,
     paste_start: Option<std::time::Instant>,
     paste_bytes: usize,
+    paste_buffer: Option<String>,
     block_input: Option<String>,
     terminal_load: Option<(bool, String)>,
 }
@@ -424,6 +477,7 @@ impl SessionCli {
             paste_in_progress: false,
             paste_start: None,
             paste_bytes: 0,
+            paste_buffer: None,
             block_input: None,
             terminal_load: None,
         }
@@ -503,6 +557,7 @@ impl SessionCli {
             self.paste_in_progress = false;
             self.paste_start = None;
             self.paste_bytes = 0;
+            self.paste_buffer = None;
         }
         let max = self
             .listeners_context
@@ -563,10 +618,52 @@ impl SessionCli {
                                     self.paste_in_progress = true;
                                     self.paste_start = Some(std::time::Instant::now());
                                     self.paste_bytes = 0;
+                                    self.paste_buffer = Some(String::new());
                                 } else if self.sequence_terminal == b"\x1b[201~" {
                                     self.paste_in_progress = false;
                                     self.paste_start = None;
                                     self.paste_bytes = 0;
+                                    if let Some(payload) = self.paste_buffer.take() {
+                                        let mut payload = payload;
+                                        if !self.line.is_empty() {
+                                            if !payload.is_empty() {
+                                                payload.push('\n');
+                                            }
+                                            payload.push_str(&self.line);
+                                            self.line.clear();
+                                            self.cursor = 0;
+                                        }
+                                        let block_style = payload.contains('{')
+                                            || payload.contains('}')
+                                            || payload.lines().any(|line| {
+                                                line.trim() == "!"
+                                                    || line.starts_with(' ')
+                                                    || line.starts_with('\t')
+                                            });
+                                        if block_style
+                                            && self.context.mode == ModeCli::Configuration
+                                        {
+                                            let (response, close) =
+                                                self.apply_block(&payload, false).await;
+                                            out.extend_from_slice(response.as_bytes());
+                                            self.is_closed |= close;
+                                        } else {
+                                            for command in payload
+                                                .lines()
+                                                .filter(|line| !line.trim().is_empty())
+                                            {
+                                                let (response, close) = self.execute(command).await;
+                                                out.extend_from_slice(response.as_bytes());
+                                                self.is_closed |= close;
+                                                if close {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if !self.is_closed {
+                                            out.extend_from_slice(self.prompt().as_bytes());
+                                        }
+                                    }
                                 }
                                 match self.sequence_terminal.as_slice() {
                                     b"\x1b[D" => {
@@ -679,6 +776,40 @@ impl SessionCli {
                         i += 1;
                         continue;
                     }
+                    if self.paste_in_progress
+                        && self.paste_buffer.as_deref() == Some("")
+                        && line.eq_ignore_ascii_case("configure")
+                    {
+                        self.paste_in_progress = false;
+                        self.paste_start = None;
+                        self.paste_bytes = 0;
+                        self.paste_buffer = None;
+                        let (response, close) = self.execute(&line).await;
+                        out.extend_from_slice(response.as_bytes());
+                        self.is_closed |= close;
+                        if !self.is_closed {
+                            out.extend_from_slice(self.prompt().as_bytes());
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if self.paste_in_progress
+                        && let Some(content) = &mut self.paste_buffer
+                    {
+                        if !content.is_empty() {
+                            content.push('\n');
+                        }
+                        content.push_str(&line);
+                        if content.len() > PASTE_BYTES_MAX {
+                            self.paste_buffer = None;
+                            self.paste_in_progress = false;
+                            self.paste_start = None;
+                            self.paste_bytes = 0;
+                            out.extend_from_slice(b"Error: paste too large\r\n");
+                        }
+                        i += 1;
+                        continue;
+                    }
                     if !line.trim().is_empty() {
                         let ignore_history = matches!(
                             line.trim().to_ascii_lowercase().as_str(),
@@ -758,6 +889,7 @@ impl SessionCli {
                     self.paste_in_progress = false;
                     self.paste_start = None;
                     self.paste_bytes = 0;
+                    self.paste_buffer = None;
                     self.block_input = None;
                     self.terminal_load = None;
                     out.extend_from_slice(b"\r\n");
@@ -1247,7 +1379,18 @@ impl SessionCli {
     }
 
     async fn apply_block(&mut self, text: &str, replace: bool) -> (String, bool) {
-        if !text.contains('{') && !text.contains('}') && !text.trim_start().starts_with('<') {
+        let indented_style = text
+            .lines()
+            .any(|line| line.starts_with(' ') || line.starts_with('\t') || line.trim() == "!")
+            || text
+                .lines()
+                .next()
+                .is_some_and(|line| line.trim().starts_with("devices device "));
+        if !text.contains('{')
+            && !text.contains('}')
+            && !text.trim_start().starts_with('<')
+            && !indented_style
+        {
             return self.apply_c_lines(text, replace).await;
         }
         if text.trim_start().starts_with('<') {
@@ -1952,6 +2095,8 @@ impl SessionCli {
         }
         if lower == "show"
             || lower == "show configuration"
+            || lower == "show configure"
+            || lower.starts_with("show configure ")
             || lower.starts_with("show running-config")
             || lower.starts_with("show full-configuration")
             || lower.starts_with("show configuration running")
@@ -2887,20 +3032,35 @@ impl SessionCli {
             Ok(None) => return (String::new(), false),
             Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
+        let scoped_tree = if let Some(path) = scope.map(|target| target.path()) {
+            if path.is_root() {
+                tree
+            } else if tree.obtain(path).is_some() {
+                tree.extract(std::slice::from_ref(path))
+            } else {
+                nos_data::tree::DataTree::new(tree.schema().clone())
+            }
+        } else {
+            tree
+        };
+        if scoped_tree.roots().is_empty() {
+            return (String::new(), false);
+        }
+        let device = scope.and_then(crate::tls::NorthboundTarget::device);
         let mut text = if lower.contains("display curly-braces") {
-            rendered_curly(&tree)
+            rendered_curly(&scoped_tree)
         } else if lower.contains("display xml") {
             encoder_xml(
-                &tree,
+                &scoped_tree,
                 &EncodingOptions {
                     indentation: Some(2),
                     ..EncodingOptions::default()
                 },
             )
         } else if lower.contains("display json") {
-            encoder_json(&tree, &JsonEncodingOptions::default())
+            encoder_json(&scoped_tree, &JsonEncodingOptions::default())
         } else {
-            let mut lines = rendered_cli(&tree);
+            let mut lines = rendered_cli(&scoped_tree, device);
             if (lower == "show configuration" && self.context.mode == ModeCli::Configuration)
                 || matches!(
                     &command,
@@ -2921,16 +3081,7 @@ impl SessionCli {
                     )
                     .await;
                 if let Ok(Some(running)) = running {
-                    let previous = rendered_cli(&running)
-                        .lines()
-                        .map(str::to_owned)
-                        .collect::<std::collections::HashSet<_>>();
-                    lines = lines
-                        .lines()
-                        .filter(|l| !previous.contains(*l))
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    lines = rendered_cli_changes(&lines, &rendered_cli(&running, device));
                 }
             }
             for filter in &filters {
@@ -3546,6 +3697,88 @@ module ex-cli {
 
             assert!(output.contains("R1"), "configuration missing: {output:?}");
             assert!(c.g().calls.contains(&"lire_config"));
+        }
+
+        #[tokio::test]
+        async fn show_device_configuration_limits_path_in_all_renderers() {
+            let (mut s, _) = session();
+
+            let count = send(
+                &mut s,
+                b"show configuration devices device sim-a1 config ex top name | count\r",
+            )
+            .await;
+            assert!(
+                count.contains("4"),
+                "expected header and three path nodes: {count:?}"
+            );
+            assert!(
+                !count.contains("slot"),
+                "count must not include the device tree: {count:?}"
+            );
+
+            let curly = send(
+                &mut s,
+                b"show configuration devices device sim-a1 config ex top name | display curly-braces\r",
+            )
+            .await;
+            assert!(
+                curly.contains("name R1"),
+                "requested subtree missing: {curly:?}"
+            );
+            assert!(
+                !curly.contains("slot"),
+                "unrequested subtree leaked: {curly:?}"
+            );
+
+            let missing = send(
+                &mut s,
+                b"show configuration devices device sim-a1 config ex top slot 99\r",
+            )
+            .await;
+            assert!(
+                !missing.contains("\r\ndevices device sim-a1 config"),
+                "missing path must not print a device header: {missing:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn show_from_device_configuration_submode_keeps_the_requested_scope() {
+            let (mut s, _) = session();
+            send(&mut s, b"configure\r").await;
+            send(&mut s, b"devices device sim-a1 config\r").await;
+
+            let output = send(&mut s, b"show ex top name\r").await;
+
+            assert!(
+                output.contains("devices device sim-a1 config"),
+                "device path header missing: {output:?}"
+            );
+            assert!(
+                output.contains("name R1"),
+                "requested leaf missing: {output:?}"
+            );
+            assert!(
+                !output.contains("slot 1"),
+                "unrequested list entry leaked: {output:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn rendered_style_c_configuration_round_trips_through_paste() {
+            let (mut s, c) = session();
+            send(&mut s, b"configure\r").await;
+            let rendered = rendered_cli(&tree(), None);
+            let pasted = format!("\x1b[200~{rendered}\x1b[201~\r");
+
+            let output = send(&mut s, pasted.as_bytes()).await;
+
+            assert!(
+                !output.contains("Error:"),
+                "style-C paste failed: {output:?}"
+            );
+            assert_eq!(c.value("/ex-cli:ex/top/name").as_deref(), Some("R1"));
+            assert_eq!(c.values("/ex-cli:ex/top/item[id='a']/mtu"), ["1400"]);
         }
 
         #[tokio::test]

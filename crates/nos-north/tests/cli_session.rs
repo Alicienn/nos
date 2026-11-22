@@ -2137,17 +2137,11 @@ module ex-cli {
         // Replaying the output in configuration mode on an empty core: same configuration.
         let target = Bench::new();
         let mut c = in_config(&target, "admin").await;
-        for line in s.lines() {
-            let l = line.trim_end();
-            if l.trim().is_empty() || l.trim() == "!" {
-                continue;
-            }
-            if indentation(l) == 0 {
-                c.line("top").await;
-            }
-            c.line(l.trim()).await;
-        }
-        c.line("top").await;
+        let output = c.send(format!("\x1b[200~{s}\x1b[201~").as_bytes()).await;
+        assert!(
+            !output.contains("Error:"),
+            "the indented configuration can be pasted: {output:?}"
+        );
         c.line("commit").await;
         let expected = source.core.running();
         let obtained = target.core.running();
@@ -2717,6 +2711,10 @@ module ex-cli {
         assert!(
             changes.contains("block value"),
             "candidate changes are visible: {changes:?}"
+        );
+        assert!(
+            changes.contains("ex\n top\n  name block value"),
+            "change output keeps its parent path and relative indentation: {changes:?}"
         );
         t.line("commit").await;
         assert_eq!(
