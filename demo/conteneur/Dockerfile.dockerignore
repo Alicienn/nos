@@ -10,3 +10,5 @@ fuzz/
 **/.env.*
 **/*.key
 **/*.pem
+# Rust source files are code, not secrets: re-include them even when their name matches a pattern above.
+!crates/**/src/**/*.rs
