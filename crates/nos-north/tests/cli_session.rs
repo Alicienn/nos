@@ -2347,6 +2347,74 @@ module ex-cli {
     }
 
     #[tokio::test]
+    async fn show_configuration_selects_unkeyed_lists_and_leaf_paths() {
+        let b = Bench::new();
+        let mut initial = tree_empty();
+        set(&mut initial, "/ex-cli:configure/system/name", "SROS");
+        create(&mut initial, "/ex-cli:configure/router[name='Base']");
+        for (name, address) in [("system", "192.0.2.1"), ("loopback", "10.0.0.2")] {
+            create(
+                &mut initial,
+                &format!("/ex-cli:configure/router[name='Base']/interface[name='{name}']"),
+            );
+            set(
+                &mut initial,
+                &format!(
+                    "/ex-cli:configure/router[name='Base']/interface[name='{name}']/ipv4/primary/address"
+                ),
+                address,
+            );
+        }
+        b.core.preload(initial);
+        let mut t = in_config(&b, "admin").await;
+        t.line("devices device sros1 config").await;
+
+        let entries = t
+            .command(
+                "show configuration devices device sros1 config configure router Base interface",
+            )
+            .await;
+        assert!(entries.contains("interface system"), "{entries:?}");
+        assert!(entries.contains("interface loopback"), "{entries:?}");
+        assert!(entries.contains("address 192.0.2.1"), "{entries:?}");
+
+        let count = t
+            .command("show configuration devices device sros1 config configure router Base interface | count")
+            .await;
+        assert!(count.lines().any(|line| line.trim() == "14"), "{count:?}");
+
+        let included = t
+            .command("show configuration devices device sros1 config configure router Base interface | include 10.0.0.2")
+            .await;
+        assert!(included.contains("10.0.0.2"), "{included:?}");
+        assert!(!included.contains("192.0.2.1"), "{included:?}");
+
+        let curly = t
+            .command("show configuration devices device sros1 config configure router Base interface | display curly-braces")
+            .await;
+        assert!(curly.contains("interface system {"), "{curly:?}");
+        assert!(curly.contains("interface loopback {"), "{curly:?}");
+
+        let leaf = t
+            .command("show configuration devices device sros1 config configure system name")
+            .await;
+        assert!(leaf.contains("configure"), "parents missing: {leaf:?}");
+        assert!(leaf.contains("system"), "parents missing: {leaf:?}");
+        assert!(leaf.contains("name SROS"), "leaf missing: {leaf:?}");
+
+        let missing = t
+            .command(
+                "show configuration devices device sros1 config configure system management-interface",
+            )
+            .await;
+        assert!(missing.contains("% No entries found."), "{missing:?}");
+
+        let submode = t.command("show configure router Base interface").await;
+        assert!(submode.contains("interface system"), "{submode:?}");
+        assert!(submode.contains("interface loopback"), "{submode:?}");
+    }
+
+    #[tokio::test]
     async fn display_show_cli() {
         // exigence: NSO-CLI-AFFICHAGE-09
         let b = Bench::new();
@@ -2815,6 +2883,30 @@ module ex-cli {
             candidate
                 .obtain(&path("/ex-cli:configure/system/management-interface"))
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn bracketed_paste_cr_lines_do_not_echo_the_full_prompt() {
+        let b = Bench::new();
+        let mut t = in_config(&b, "admin").await;
+        t.line("devices device sros1 config").await;
+
+        let output = t
+            .send(b"\x1b[200~configure {\r    system {\r        name x\r    }\r}\r\x1b[201~")
+            .await;
+
+        assert!(
+            !output.contains("nos(config-device-sros1)#     "),
+            "pasted lines must not be redrawn with the full prompt: {output:?}"
+        );
+        assert!(
+            !output.contains("> "),
+            "bracketed paste does not need continuation echoes: {output:?}"
+        );
+        assert_eq!(
+            read(&b.core.candidate(), "/ex-cli:configure/system/name").as_deref(),
+            Some("x")
         );
     }
 

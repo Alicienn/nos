@@ -746,10 +746,10 @@ impl SessionCli {
             }
             match b {
                 b'\r' | b'\n' => {
-                    if line_to_redraw {
+                    if line_to_redraw && !self.paste_in_progress {
                         self.redraw(&mut out);
-                        line_to_redraw = false;
                     }
+                    line_to_redraw = false;
                     if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
                         i += 1;
                     }
@@ -1030,7 +1030,7 @@ impl SessionCli {
             }
             i += 1;
         }
-        if line_to_redraw {
+        if line_to_redraw && !self.paste_in_progress {
             self.redraw(&mut out);
         }
         SessionOutput {
@@ -3007,10 +3007,9 @@ impl SessionCli {
             }
             _ => crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
         };
-        let read_target = target
-            .as_ref()
-            .or(self.context.position.as_ref())
-            .unwrap_or(&root);
+        // Read from the root and select the requested path locally. A show target may end at
+        // an unkeyed list, which is a valid query in the CLI but not a concrete datastore path.
+        let read_target = &root;
         let reading_state = lower.contains(" etat") || lower.ends_with(" etat");
         let tree = match if reading_state {
             self.listeners_context
@@ -3029,22 +3028,45 @@ impl SessionCli {
                 .await
         } {
             Ok(Some(a)) => a,
-            Ok(None) => return (String::new(), false),
+            Ok(None) => return ("% No entries found.\r\n".to_owned(), false),
             Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
-        let scoped_tree = if let Some(path) = scope.map(|target| target.path()) {
-            if path.is_root() {
-                tree
-            } else if tree.obtain(path).is_some() {
-                tree.extract(std::slice::from_ref(path))
+        let scoped_tree =
+            if let Some(path) = scope.map(|target| target.path()) {
+                if path.is_root() {
+                    tree
+                } else if path.steps().last().is_some_and(|step| {
+                    step.predicate == nos_data::path::Predicate::Keys(Vec::new())
+                }) {
+                    let steps = path.steps();
+                    let entries = steps
+                        .last()
+                        .map(|wanted| {
+                            tree.browse()
+                                .filter_map(|(candidate, _)| {
+                                    let candidate_steps = candidate.steps();
+                                    (candidate_steps.len() == steps.len()
+                                        && candidate_steps[..steps.len() - 1]
+                                            == steps[..steps.len() - 1]
+                                        && candidate_steps.last().is_some_and(|last| {
+                                            last.module == wanted.module && last.name == wanted.name
+                                        }))
+                                    .then_some(candidate)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    tree.extract(&entries)
+                } else if tree.obtain(path).is_some() {
+                    tree.extract(std::slice::from_ref(path))
+                } else {
+                    nos_data::tree::DataTree::new(tree.schema().clone())
+                }
             } else {
-                nos_data::tree::DataTree::new(tree.schema().clone())
-            }
-        } else {
-            tree
-        };
+                tree
+            };
         if scoped_tree.roots().is_empty() {
-            return (String::new(), false);
+            return ("% No entries found.\r\n".to_owned(), false);
         }
         let device = scope.and_then(crate::tls::NorthboundTarget::device);
         let mut text = if lower.contains("display curly-braces") {
@@ -3084,28 +3106,81 @@ impl SessionCli {
                     lines = rendered_cli_changes(&lines, &rendered_cli(&running, device));
                 }
             }
-            for filter in &filters {
-                match filter {
-                    OutputFilter::Include(text) => {
-                        lines = lines
-                            .lines()
-                            .filter(|l| l.contains(text))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    }
-                    OutputFilter::Exclude(text) => {
-                        lines = lines
-                            .lines()
-                            .filter(|l| !l.contains(text))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    }
-                    OutputFilter::Tally => lines = lines.lines().count().to_string(),
-                    _ => {}
-                }
-            }
             lines
         };
+        let device_entry = target.as_ref().and_then(|target| {
+            let crate::tls::NorthboundTarget::Server(path) = target else {
+                return None;
+            };
+            let step = path.steps().last()?;
+            if step.name != "device" {
+                return None;
+            }
+            let nos_data::path::Predicate::Keys(keys) = &step.predicate else {
+                return None;
+            };
+            let (_, name) = keys.first()?;
+            DeviceId::new(name).ok()
+        });
+        if let Some(id) = device_entry {
+            let device_root = crate::tls::NorthboundTarget::Device {
+                id: id.clone(),
+                path: nos_data::path::DataPath::root(),
+            };
+            if let Ok(Some(device_tree)) = self
+                .listeners_context
+                .core
+                .read_config(
+                    &self.info.identity,
+                    source,
+                    &device_root,
+                    ReadVersion::Current,
+                )
+                .await
+            {
+                let rendered = if lower.contains("display curly-braces") {
+                    rendered_curly(&device_tree)
+                } else if lower.contains("display xml") {
+                    encoder_xml(
+                        &device_tree,
+                        &EncodingOptions {
+                            indentation: Some(2),
+                            ..EncodingOptions::default()
+                        },
+                    )
+                } else if lower.contains("display json") {
+                    encoder_json(&device_tree, &JsonEncodingOptions::default())
+                } else {
+                    rendered_cli(&device_tree, Some(&id))
+                };
+                if !rendered.is_empty() {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&rendered);
+                }
+            }
+        }
+        for filter in &filters {
+            match filter {
+                OutputFilter::Include(pattern) => {
+                    text = text
+                        .lines()
+                        .filter(|line| line.contains(pattern))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+                OutputFilter::Exclude(pattern) => {
+                    text = text
+                        .lines()
+                        .filter(|line| !line.contains(pattern))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+                OutputFilter::Tally => text = text.lines().count().to_string(),
+                _ => {}
+            }
+        }
         if lower.contains("| nomore")
             || filters.contains(&OutputFilter::WithoutPagination)
             || self.terminal.lines == 0
