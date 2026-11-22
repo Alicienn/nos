@@ -178,6 +178,136 @@ fn rendered_cli(tree: &nos_data::tree::DataTree) -> String {
     lines.join("\n")
 }
 
+fn curly_word(value: &str) -> String {
+    if value
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '{' | '}' | '[' | ']' | ';' | '"' | '#'))
+    {
+        format!("\"{value}\"")
+    } else {
+        value.to_owned()
+    }
+}
+
+fn rendered_curly(tree: &nos_data::tree::DataTree) -> String {
+    fn render(view: nos_data::tree::NodeView<'_>, depth: usize, lines: &mut Vec<String>) {
+        let indent = " ".repeat(depth.saturating_mul(4));
+        let kind = view.schema().kind();
+        if matches!(kind, NodeKind::Container { .. } | NodeKind::List) {
+            let mut header = format!("{indent}{}", view.name());
+            if kind == NodeKind::List
+                && let Some(nos_data::path::Predicate::Keys(keys)) =
+                    view.path().steps().last().map(|s| &s.predicate)
+            {
+                for (_, value) in keys {
+                    header.push(' ');
+                    header.push_str(&curly_word(value));
+                }
+            }
+            header.push_str(" {");
+            lines.push(header);
+            let key_names = if kind == NodeKind::List {
+                view.schema()
+                    .keys()
+                    .iter()
+                    .map(|key| key.name())
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let children = view.children();
+            let mut index = 0;
+            while index < children.len() {
+                let child = children[index];
+                if key_names.contains(&child.name()) {
+                    index += 1;
+                    continue;
+                }
+                if child.schema().kind() == NodeKind::LeavesList {
+                    let name = child.name().to_owned();
+                    let mut values = Vec::new();
+                    while index < children.len()
+                        && children[index].name() == name
+                        && children[index].schema().kind() == NodeKind::LeavesList
+                    {
+                        if let Some(value) = children[index].value() {
+                            values.push(curly_word(&value.canonical_form()));
+                        }
+                        index += 1;
+                    }
+                    lines.push(format!(
+                        "{}{} [{}]",
+                        " ".repeat((depth + 1).saturating_mul(4)),
+                        name,
+                        values.join(" ")
+                    ));
+                } else {
+                    render(child, depth + 1, lines);
+                    index += 1;
+                }
+            }
+            lines.push(format!("{indent}}}"));
+        } else {
+            let mut line = format!("{indent}{}", view.name());
+            if let Some(value) = view.value()
+                && *value != nos_data::value::DataValue::Empty
+            {
+                line.push(' ');
+                line.push_str(&curly_word(&value.canonical_form()));
+            }
+            lines.push(line);
+        }
+    }
+    let mut lines = Vec::new();
+    for root in tree.roots() {
+        render(root, 0, &mut lines);
+    }
+    lines.join("\n")
+}
+
+fn brace_depth(text: &str) -> i64 {
+    let mut depth = 0i64;
+    let mut quoted = false;
+    let mut comment = false;
+    let mut hash_comment = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\n' {
+            hash_comment = false;
+            continue;
+        }
+        if hash_comment {
+            continue;
+        }
+        if comment {
+            if ch == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                comment = false;
+            }
+            continue;
+        }
+        if quoted {
+            if ch == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            quoted = true;
+        } else if ch == '#' {
+            hash_comment = true;
+        } else if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            comment = true;
+        } else if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+        }
+    }
+    depth
+}
+
 /// The session of a CLI user.
 ///
 /// ```no_run
@@ -212,6 +342,8 @@ pub struct SessionCli {
     paste_in_progress: bool,
     paste_start: Option<std::time::Instant>,
     paste_bytes: usize,
+    block_input: Option<String>,
+    terminal_load: Option<(bool, String)>,
 }
 
 impl SessionCli {
@@ -292,6 +424,8 @@ impl SessionCli {
             paste_in_progress: false,
             paste_start: None,
             paste_bytes: 0,
+            block_input: None,
+            terminal_load: None,
         }
     }
 
@@ -315,7 +449,12 @@ impl SessionCli {
             .and_then(|p| p.path().last_step().map(|step| step.name.clone()));
         match node {
             Some(name) => format!("nos(config-{name})# "),
-            None => "nos(config)# ".to_owned(),
+            None => match self.context.position.as_ref() {
+                Some(crate::tls::NorthboundTarget::Device { id, .. }) => {
+                    format!("nos(config-device-{id})# ")
+                }
+                _ => "nos(config)# ".to_owned(),
+            },
         }
     }
 
@@ -521,6 +660,25 @@ impl SessionCli {
                     let line = std::mem::take(&mut self.line);
                     self.cursor = 0;
                     self.index_history = None;
+                    if self.terminal_load.as_ref().is_some_and(|(_, content)| {
+                        content.len().saturating_add(line.len()).saturating_add(1) > PASTE_BYTES_MAX
+                    }) {
+                        self.terminal_load = None;
+                        out.extend_from_slice(b"Error: load input too large\r\n");
+                        i += 1;
+                        continue;
+                    }
+                    if let Some((_, content)) = &mut self.terminal_load {
+                        if !content.is_empty() {
+                            content.push('\n');
+                        }
+                        content.push_str(&line);
+                        if !self.paste_in_progress {
+                            out.extend_from_slice(b"nos(config-load)# ");
+                        }
+                        i += 1;
+                        continue;
+                    }
                     if !line.trim().is_empty() {
                         let ignore_history = matches!(
                             line.trim().to_ascii_lowercase().as_str(),
@@ -551,12 +709,45 @@ impl SessionCli {
                                 history_log.remove(0);
                             }
                         }
-                        let (response, close) = self.execute(&line).await;
+                        let (response, close) = if self.block_input.is_some()
+                            || self.context.mode == ModeCli::Configuration
+                                && (line.contains('{') || line.contains('}'))
+                        {
+                            if self.block_input.as_ref().is_some_and(|buffer| {
+                                buffer.len().saturating_add(line.len()).saturating_add(1)
+                                    > PASTE_BYTES_MAX
+                            }) {
+                                self.block_input = None;
+                                out.extend_from_slice(b"Error: configuration block too large\r\n");
+                                i += 1;
+                                continue;
+                            }
+                            let buffer = self.block_input.get_or_insert_with(String::new);
+                            if !buffer.is_empty() {
+                                buffer.push('\n');
+                            }
+                            buffer.push_str(&line);
+                            let depth = brace_depth(buffer);
+                            if depth > 0 {
+                                (String::new(), false)
+                            } else {
+                                let block = self.block_input.take().unwrap_or_default();
+                                self.apply_block(&block, false).await
+                            }
+                        } else {
+                            self.execute(&line).await
+                        };
                         out.extend_from_slice(response.as_bytes());
                         self.is_closed |= close;
                     }
-                    if !self.is_closed {
-                        out.extend_from_slice(self.prompt().as_bytes());
+                    if !self.is_closed && self.terminal_load.is_none() {
+                        if self.block_input.is_some() {
+                            if !self.paste_in_progress {
+                                out.extend_from_slice(b"nos(config)> ");
+                            }
+                        } else {
+                            out.extend_from_slice(self.prompt().as_bytes());
+                        }
                     }
                 }
                 0x03 => {
@@ -567,11 +758,19 @@ impl SessionCli {
                     self.paste_in_progress = false;
                     self.paste_start = None;
                     self.paste_bytes = 0;
+                    self.block_input = None;
+                    self.terminal_load = None;
                     out.extend_from_slice(b"\r\n");
                 }
                 0x04 if self.line.is_empty() => {
-                    out.extend_from_slice(self.close().await.as_bytes());
-                    self.is_closed = true;
+                    if let Some((replace, content)) = self.terminal_load.take() {
+                        let (response, _) = self.apply_block(&content, replace).await;
+                        out.extend_from_slice(response.as_bytes());
+                        out.extend_from_slice(self.prompt().as_bytes());
+                    } else {
+                        out.extend_from_slice(self.close().await.as_bytes());
+                        self.is_closed = true;
+                    }
                 }
                 0x1a => {
                     self.context.mode = ModeCli::Operational;
@@ -797,12 +996,583 @@ impl SessionCli {
         message
     }
 
+    async fn replacement_edition(
+        &self,
+        edition: Edition,
+        device: Option<nos_store::engine::DeviceId>,
+    ) -> Result<Edition, String> {
+        let root = match &device {
+            Some(id) => crate::tls::NorthboundTarget::Device {
+                id: id.clone(),
+                path: nos_data::path::DataPath::root(),
+            },
+            None => crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+        };
+        let prior = self
+            .listeners_context
+            .core
+            .read_config(
+                &self.info.identity,
+                Datastore::Candidate,
+                &root,
+                ReadVersion::Current,
+            )
+            .await
+            .map_err(|error| rendered_error(&error))?
+            .unwrap_or_else(|| nos_data::tree::DataTree::new(edition.schema.clone()));
+        let mut desired = if self.context.position.as_ref().is_some_and(|position| {
+            !position.path().is_root() && position.device() == device.as_ref()
+        }) {
+            let mut tree = prior.clone();
+            if let Some(position) = self.context.position.as_ref()
+                && let Err(error) = tree.delete(position.path())
+            {
+                return Err(error.to_string());
+            }
+            tree
+        } else {
+            nos_data::tree::DataTree::new(edition.schema.clone())
+        };
+        nos_data::merge::apply_edition(
+            &mut desired,
+            &edition,
+            nos_data::merge::DefaultOperation::Merge,
+        )
+        .map_err(|error| error.to_string())?;
+        let difference =
+            nos_data::diff::diff(&prior, &desired).map_err(|error| error.to_string())?;
+        Ok(difference.in_revision(nos_data::merge::Deletion::Delete))
+    }
+
+    async fn apply_c_lines(&mut self, text: &str, replace: bool) -> (String, bool) {
+        let mut edition: Option<Edition> = None;
+        let mut device = None;
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let parsed = match self.parse(line).await {
+                Ok(command) => command,
+                Err(error) => {
+                    return (
+                        format!("Error: line {}: {}\r\n", index + 1, error.message),
+                        false,
+                    );
+                }
+            };
+            let (target, value) = match parsed {
+                CliCommand::Define { target, value } => (target, value),
+                _ => {
+                    return (
+                        format!(
+                            "Error: line {}: expected a configuration assignment\r\n",
+                            index + 1
+                        ),
+                        false,
+                    );
+                }
+            };
+            let schema = if let Some(id) = target.device() {
+                match self.listeners_context.core.schema_device(id).await {
+                    Ok(schema) => schema,
+                    Err(error) => {
+                        return (
+                            format!("Error: line {}: {}\r\n", index + 1, rendered_error(&error)),
+                            false,
+                        );
+                    }
+                }
+            } else {
+                self.listeners_context.core.schema_server()
+            };
+            let path = nos_data::path::DataPath::from_steps(
+                target
+                    .path()
+                    .steps()
+                    .iter()
+                    .cloned()
+                    .map(|mut step| {
+                        step.predicate = nos_data::path::Predicate::NoneValue;
+                        step
+                    })
+                    .collect(),
+            );
+            let Some(node) = schema.node(&path.to_string()).ok() else {
+                return (
+                    format!("Error: line {}: unknown configuration node\r\n", index + 1),
+                    false,
+                );
+            };
+            let value = match value {
+                Some(value) => {
+                    let mut tree = nos_data::tree::DataTree::new(schema.clone());
+                    if let Err(error) = tree.define_text(target.path(), &value) {
+                        return (format!("Error: line {}: {error}\r\n", index + 1), false);
+                    }
+                    tree.obtain(target.path())
+                        .and_then(|view| view.value())
+                        .cloned()
+                }
+                None if node.kind() == NodeKind::LeavesList => {
+                    let mut tree = nos_data::tree::DataTree::new(schema.clone());
+                    if let Err(error) = tree.create(target.path()) {
+                        return (format!("Error: line {}: {error}\r\n", index + 1), false);
+                    }
+                    tree.obtain(target.path())
+                        .and_then(|view| view.value())
+                        .cloned()
+                }
+                None if node.kind() == NodeKind::Leaf
+                    && node
+                        .leaf_type()
+                        .is_some_and(|t| t.kind() == nos_yang::schema::TypeKind::Empty) =>
+                {
+                    Some(nos_data::value::DataValue::Empty)
+                }
+                None => None,
+            };
+            let edit = edition.get_or_insert_with(|| Edition::new_value(schema.clone()));
+            if let Err(error) = edit.add(
+                target.path(),
+                Some(
+                    if matches!(node.kind(), NodeKind::Container { .. } | NodeKind::List) {
+                        OperationKind::Creation
+                    } else {
+                        OperationKind::Replacement
+                    },
+                ),
+                value,
+                None,
+            ) {
+                return (format!("Error: line {}: {error}\r\n", index + 1), false);
+            }
+            device = target.device().cloned();
+        }
+        let Some(mut edition) = edition else {
+            return (String::new(), false);
+        };
+        if replace {
+            edition = match self.replacement_edition(edition, device.clone()).await {
+                Ok(edition) => edition,
+                Err(error) => return (format!("Error: {error}\r\n"), false),
+            };
+        }
+        let modification = NorthboundModification {
+            device,
+            target: ModificationTarget::Edition(edition),
+        };
+        match self
+            .listeners_context
+            .core
+            .modify_candidate(&self.info.identity, vec![modification])
+            .await
+        {
+            Ok(()) => {
+                self.candidate_modified
+                    .store(true, std::sync::atomic::Ordering::Release);
+                (String::new(), false)
+            }
+            Err(error) => (format!("Error: {}\r\n", rendered_error(&error)), false),
+        }
+    }
+
+    async fn apply_block(&mut self, text: &str, replace: bool) -> (String, bool) {
+        if !text.contains('{') && !text.contains('}') && !text.trim_start().starts_with('<') {
+            return self.apply_c_lines(text, replace).await;
+        }
+        if text.trim_start().starts_with('<') {
+            let schema = if let Some(id) = self
+                .context
+                .position
+                .as_ref()
+                .and_then(|target| target.device())
+            {
+                match self.listeners_context.core.schema_device(id).await {
+                    Ok(schema) => schema,
+                    Err(error) => return (format!("Error: {}\r\n", rendered_error(&error)), false),
+                }
+            } else {
+                self.listeners_context.core.schema_server()
+            };
+            let mut edition = match nos_data::codec_xml::decoder_edition_xml(
+                &schema,
+                text.as_bytes(),
+                &nos_data::codec_xml::DecodingOptions::default(),
+            ) {
+                Ok(edition) => edition,
+                Err(error) => return (format!("Error: {error}\r\n"), false),
+            };
+            let device = self
+                .context
+                .position
+                .as_ref()
+                .and_then(|target| target.device().cloned());
+            if replace {
+                edition = match self.replacement_edition(edition, device.clone()).await {
+                    Ok(edition) => edition,
+                    Err(error) => return (format!("Error: {error}\r\n"), false),
+                };
+            }
+            let modification = NorthboundModification {
+                device,
+                target: ModificationTarget::Edition(edition),
+            };
+            return match self
+                .listeners_context
+                .core
+                .modify_candidate(&self.info.identity, vec![modification])
+                .await
+            {
+                Ok(()) => {
+                    self.candidate_modified
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    (String::new(), false)
+                }
+                Err(error) => (format!("Error: {}\r\n", rendered_error(&error)), false),
+            };
+        }
+        let statements = match super::config_blocks::parse(text) {
+            Ok(statements) => statements,
+            Err(error) => return (format!("Error: {error}\r\n"), false),
+        };
+        let mut schema_device = None;
+        if let Some(crate::tls::NorthboundTarget::Device { id, .. }) = &self.context.position {
+            match self.listeners_context.core.schema_device(id).await {
+                Ok(schema) => schema_device = Some(schema),
+                Err(error) => return (format!("Error: {}\r\n", rendered_error(&error)), false),
+            }
+        }
+        let mut edition: Option<Edition> = None;
+        let mut target_device = None;
+        for statement in statements {
+            if statement.path.as_slice() == ["configure"] && statement.value.is_none() {
+                continue;
+            }
+            let mut path = statement
+                .path
+                .iter()
+                .map(|word| {
+                    if word.chars().any(char::is_whitespace) {
+                        format!("\"{word}\"")
+                    } else {
+                        word.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if statement
+                .path
+                .first()
+                .is_some_and(|word| word == "configure")
+                && let Some(crate::tls::NorthboundTarget::Device { id, .. }) =
+                    &self.context.position
+            {
+                path = format!("devices device {id} config {path}");
+            }
+            let assignment = statement
+                .value
+                .as_ref()
+                .map_or_else(|| path.clone(), |value| format!("{path} {value}"));
+            if let Some(values) = statement.leaf_list_values.as_ref() {
+                for item in values {
+                    let assignment = format!("{path} {}", curly_word(item));
+                    let target = match self.parse(&assignment).await {
+                        Ok(CliCommand::Define {
+                            target,
+                            value: None,
+                        }) => target,
+                        Ok(_) => {
+                            return (
+                                format!("Error: line {}: expected a leaf-list\r\n", statement.line),
+                                false,
+                            );
+                        }
+                        Err(error) => {
+                            return (
+                                format!("Error: line {}: {}\r\n", statement.line, error.message),
+                                false,
+                            );
+                        }
+                    };
+                    let schema = if let Some(id) = target.device() {
+                        match schema_device.clone() {
+                            Some(schema) => schema,
+                            None => match self.listeners_context.core.schema_device(id).await {
+                                Ok(schema) => schema,
+                                Err(error) => {
+                                    return (
+                                        format!(
+                                            "Error: line {}: {}\r\n",
+                                            statement.line,
+                                            rendered_error(&error)
+                                        ),
+                                        false,
+                                    );
+                                }
+                            },
+                        }
+                    } else {
+                        self.listeners_context.core.schema_server()
+                    };
+                    let mut tree = nos_data::tree::DataTree::new(schema.clone());
+                    if let Err(error) = tree.create(target.path()) {
+                        return (
+                            format!("Error: line {}: {error}\r\n", statement.line),
+                            false,
+                        );
+                    }
+                    let value = tree
+                        .obtain(target.path())
+                        .and_then(|view| view.value())
+                        .cloned();
+                    let edit = edition.get_or_insert_with(|| Edition::new_value(schema));
+                    if let Err(error) =
+                        edit.add(target.path(), Some(OperationKind::Creation), value, None)
+                    {
+                        return (
+                            format!("Error: line {}: {error}\r\n", statement.line),
+                            false,
+                        );
+                    }
+                    target_device = target.device().cloned();
+                }
+                continue;
+            }
+            let parsed = match self.parse(&assignment).await {
+                Ok(command) => command,
+                Err(error) => {
+                    if error.message == "unknown or unexpected word" {
+                        let element = statement.path.last().map(String::as_str).unwrap_or("");
+                        let parent = statement
+                            .path
+                            .iter()
+                            .take(statement.path.len().saturating_sub(1))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        return (
+                            format!(
+                                "Error: line {}: unknown element '{element}' under {parent}\r\n",
+                                statement.line
+                            ),
+                            false,
+                        );
+                    }
+                    return (
+                        format!("Error: line {}: {}\r\n", statement.line, error.message),
+                        false,
+                    );
+                }
+            };
+            let (target, value) = match parsed {
+                CliCommand::Define { target, value } => (target, value),
+                CliCommand::MultipleTargets {
+                    targets,
+                    value,
+                    deletion: false,
+                } => {
+                    let Some(first) = targets.first().cloned() else {
+                        continue;
+                    };
+                    let schema = schema_device
+                        .clone()
+                        .unwrap_or_else(|| self.listeners_context.core.schema_server());
+                    let edit = edition.get_or_insert_with(|| Edition::new_value(schema.clone()));
+                    for target in targets {
+                        let mut tree = nos_data::tree::DataTree::new(schema.clone());
+                        let Some(value) = value.as_deref() else {
+                            continue;
+                        };
+                        if let Err(error) = tree.define_text(target.path(), value) {
+                            return (
+                                format!("Error: line {}: {error}\r\n", statement.line),
+                                false,
+                            );
+                        }
+                        let value = tree
+                            .obtain(target.path())
+                            .and_then(|view| view.value())
+                            .cloned();
+                        if let Err(error) =
+                            edit.add(target.path(), Some(OperationKind::Creation), value, None)
+                        {
+                            return (
+                                format!("Error: line {}: {error}\r\n", statement.line),
+                                false,
+                            );
+                        }
+                    }
+                    target_device = first.device().cloned();
+                    continue;
+                }
+                _ => {
+                    return (
+                        format!(
+                            "Error: line {}: expected a configuration node\r\n",
+                            statement.line
+                        ),
+                        false,
+                    );
+                }
+            };
+            let schema = if let Some(id) = target.device() {
+                match schema_device.clone() {
+                    Some(schema) => schema,
+                    None => match self.listeners_context.core.schema_device(id).await {
+                        Ok(schema) => schema,
+                        Err(error) => {
+                            return (
+                                format!(
+                                    "Error: line {}: {}\r\n",
+                                    statement.line,
+                                    rendered_error(&error)
+                                ),
+                                false,
+                            );
+                        }
+                    },
+                }
+            } else {
+                self.listeners_context.core.schema_server()
+            };
+            let target_schema_path = nos_data::path::DataPath::from_steps(
+                target
+                    .path()
+                    .steps()
+                    .iter()
+                    .cloned()
+                    .map(|mut step| {
+                        step.predicate = nos_data::path::Predicate::NoneValue;
+                        step
+                    })
+                    .collect(),
+            );
+            let Some(node) = schema.node(&target_schema_path.to_string()).ok() else {
+                return (
+                    format!(
+                        "Error: line {}: unknown configuration node '{}'\r\n",
+                        statement.line, target_schema_path
+                    ),
+                    false,
+                );
+            };
+            if statement.empty_block
+                && matches!(node.kind(), NodeKind::Container { presence: false })
+            {
+                continue;
+            }
+            let edit = edition.get_or_insert_with(|| Edition::new_value(schema.clone()));
+            let value = match value {
+                Some(value) => {
+                    let mut tree = nos_data::tree::DataTree::new(schema.clone());
+                    if let Err(error) = tree.define_text(target.path(), &value) {
+                        return (
+                            format!("Error: line {}: {error}\r\n", statement.line),
+                            false,
+                        );
+                    }
+                    tree.obtain(target.path())
+                        .and_then(|view| view.value())
+                        .cloned()
+                }
+                None if node.kind() == NodeKind::Leaf
+                    && node
+                        .leaf_type()
+                        .is_some_and(|t| t.kind() == nos_yang::schema::TypeKind::Empty) =>
+                {
+                    Some(nos_data::value::DataValue::Empty)
+                }
+                None => None,
+            };
+            if let Err(error) = edit.add(
+                target.path(),
+                Some(if value.is_some() {
+                    OperationKind::Replacement
+                } else {
+                    OperationKind::Creation
+                }),
+                value,
+                None,
+            ) {
+                return (
+                    format!("Error: line {}: {error}\r\n", statement.line),
+                    false,
+                );
+            }
+            target_device = target.device().cloned();
+        }
+        let Some(mut edition) = edition else {
+            return (String::new(), false);
+        };
+        if replace {
+            edition = match self
+                .replacement_edition(edition, target_device.clone())
+                .await
+            {
+                Ok(edition) => edition,
+                Err(error) => return (format!("Error: {error}\r\n"), false),
+            };
+        }
+        let modification = NorthboundModification {
+            device: target_device,
+            target: ModificationTarget::Edition(edition),
+        };
+        match self
+            .listeners_context
+            .core
+            .modify_candidate(&self.info.identity, vec![modification])
+            .await
+        {
+            Ok(()) => {
+                self.candidate_modified
+                    .store(true, std::sync::atomic::Ordering::Release);
+                (String::new(), false)
+            }
+            Err(error) => (format!("Error: {}\r\n", rendered_error(&error)), false),
+        }
+    }
+
     async fn execute(&mut self, raw: &str) -> (String, bool) {
         let line = raw.trim();
         if line.is_empty() {
             return (String::new(), false);
         }
         let lower = line.to_ascii_lowercase();
+        if self.context.mode == ModeCli::Configuration
+            && matches!(
+                lower.as_str(),
+                "load merge terminal" | "load replace terminal"
+            )
+        {
+            self.terminal_load = Some((lower == "load replace terminal", String::new()));
+            return (
+                "Paste configuration; finish with Ctrl-D, cancel with Ctrl-C.\r\n".to_owned(),
+                false,
+            );
+        }
+        if self.context.mode == ModeCli::Configuration {
+            let words = line.split_whitespace().collect::<Vec<_>>();
+            if words.len() == 4
+                && words[0].eq_ignore_ascii_case("devices")
+                && words[1].eq_ignore_ascii_case("device")
+                && words[3].eq_ignore_ascii_case("config")
+            {
+                let id = match nos_store::engine::DeviceId::new(words[2]) {
+                    Ok(id) => id,
+                    Err(_) => return ("Error: invalid device identifier\r\n".to_owned(), false),
+                };
+                if let Err(error) = self.listeners_context.core.schema_device(&id).await {
+                    return (format!("Error: {}\r\n", rendered_error(&error)), false);
+                }
+                self.previous_positions.push(self.context.position.clone());
+                self.context.position = Some(crate::tls::NorthboundTarget::Device {
+                    id,
+                    path: nos_data::path::DataPath::root(),
+                });
+                return (String::new(), false);
+            }
+        }
         if devices::is_list_line(line) {
             return (self.show_devices_list().await, false);
         }
@@ -1057,7 +1827,7 @@ impl SessionCli {
                 (String::new(), false)
             }
             Ok(CliCommand::Help) => (
-                "Commands: show, configure, commit, abort, exit\r\n".to_owned(),
+                "Commands: show, configure, load merge terminal, load replace terminal, commit, abort, exit\r\n".to_owned(),
                 false,
             ),
             Ok(CliCommand::Root) => {
@@ -1911,7 +2681,10 @@ impl SessionCli {
             source
         };
         let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
-        let read_target = target.as_ref().unwrap_or(&root);
+        let read_target = target
+            .as_ref()
+            .or(self.context.position.as_ref())
+            .unwrap_or(&root);
         let reading_state = lower.contains(" etat") || lower.ends_with(" etat");
         let tree = match if reading_state {
             self.listeners_context
@@ -1933,7 +2706,9 @@ impl SessionCli {
             Ok(None) => return (String::new(), false),
             Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
-        let mut text = if lower.contains("display xml") {
+        let mut text = if lower.contains("display curly-braces") {
+            rendered_curly(&tree)
+        } else if lower.contains("display xml") {
             encoder_xml(
                 &tree,
                 &EncodingOptions {

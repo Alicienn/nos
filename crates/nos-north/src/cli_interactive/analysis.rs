@@ -1095,7 +1095,7 @@ pub fn complete_now(
             vec!["configure", "devices", "exit", "help", "quit", "show"]
         } else {
             vec![
-                "abort", "commit", "devices", "do", "end", "exit", "help", "no", "revert",
+                "abort", "commit", "devices", "do", "end", "exit", "help", "no", "revert", "load",
                 "rollback", "show", "top", "up", "validate",
             ]
         };
@@ -2427,6 +2427,12 @@ mod tests {
             targeted_device("top devices device r2 config", &op()).expect("analysis"),
             None
         );
+    }
+
+    #[test]
+    fn configuration_completion_includes_load() {
+        let proposals = complete_now("lo", &cfg(), schema(), None);
+        assert!(proposals.iter().any(|proposal| proposal.text == "load"));
     }
 
     #[test]
