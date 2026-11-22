@@ -743,7 +743,7 @@ impl SessionCli {
                     if !self.is_closed && self.terminal_load.is_none() {
                         if self.block_input.is_some() {
                             if !self.paste_in_progress {
-                                out.extend_from_slice(b"nos(config)> ");
+                                out.extend_from_slice(b"> ");
                             }
                         } else {
                             out.extend_from_slice(self.prompt().as_bytes());
@@ -916,7 +916,11 @@ impl SessionCli {
 
     fn redraw(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\r\x1b[K");
-        out.extend_from_slice(self.prompt().as_bytes());
+        if self.block_input.is_some() {
+            out.extend_from_slice(b"> ");
+        } else {
+            out.extend_from_slice(self.prompt().as_bytes());
+        }
         if !self.line_contains_secret(&self.line) && !devices::line_sensitive(&self.line) {
             out.extend_from_slice(self.line.as_bytes());
             let after_cursor = self.line[self.cursor..].chars().count();
@@ -1115,8 +1119,19 @@ impl SessionCli {
                         .cloned()
                 }
                 None if node.kind() == NodeKind::LeavesList => {
+                    let Some(nos_data::path::Predicate::DataValue(text)) = target
+                        .path()
+                        .steps()
+                        .last()
+                        .map(|step| step.predicate.clone())
+                    else {
+                        return (
+                            format!("Error: line {}: leaf-list value is missing\r\n", index + 1),
+                            false,
+                        );
+                    };
                     let mut tree = nos_data::tree::DataTree::new(schema.clone());
-                    if let Err(error) = tree.create(target.path()) {
+                    if let Err(error) = tree.define_text(target.path(), &text) {
                         return (format!("Error: line {}: {error}\r\n", index + 1), false);
                     }
                     tree.obtain(target.path())
@@ -1135,13 +1150,11 @@ impl SessionCli {
             let edit = edition.get_or_insert_with(|| Edition::new_value(schema.clone()));
             if let Err(error) = edit.add(
                 target.path(),
-                Some(
-                    if matches!(node.kind(), NodeKind::Container { .. } | NodeKind::List) {
-                        OperationKind::Creation
-                    } else {
-                        OperationKind::Replacement
-                    },
-                ),
+                Some(if node.kind() == NodeKind::Leaf {
+                    OperationKind::Replacement
+                } else {
+                    OperationKind::Merge
+                }),
                 value,
                 None,
             ) {
@@ -1175,6 +1188,62 @@ impl SessionCli {
             }
             Err(error) => (format!("Error: {}\r\n", rendered_error(&error)), false),
         }
+    }
+
+    fn known_block_roots(&self, device_schema: Option<&nos_yang::context::YangContext>) -> String {
+        let server_schema;
+        let schema = if let Some(schema) = device_schema {
+            schema
+        } else {
+            server_schema = self.listeners_context.core.schema_server();
+            &server_schema
+        };
+        let mut names = schema
+            .roots()
+            .into_iter()
+            .map(|node| node.name().to_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        let truncated = names.len() > 10;
+        names.truncate(10);
+        let mut rendered = names.join(", ");
+        if truncated {
+            if !rendered.is_empty() {
+                rendered.push_str(", ");
+            }
+            rendered.push('…');
+        }
+        rendered
+    }
+
+    fn block_statement_schema_node<'a>(
+        schema: &'a nos_yang::context::YangContext,
+        path: &[String],
+    ) -> Option<nos_yang::schema::NodeSchema<'a>> {
+        let mut current = schema
+            .roots()
+            .into_iter()
+            .find(|node| node.name() == path.first().map(String::as_str).unwrap_or(""))?;
+        let mut index = 1;
+        while index < path.len() {
+            let next = current
+                .children_data()
+                .into_iter()
+                .find(|node| node.name() == path[index])?;
+            current = next;
+            index += 1;
+            if current.kind() == NodeKind::List && index < path.len() {
+                let key = current
+                    .children_data()
+                    .into_iter()
+                    .find(|node| node.is_key());
+                index += 1;
+                if index == path.len() {
+                    return key;
+                }
+            }
+        }
+        Some(current)
     }
 
     async fn apply_block(&mut self, text: &str, replace: bool) -> (String, bool) {
@@ -1316,7 +1385,7 @@ impl SessionCli {
                         self.listeners_context.core.schema_server()
                     };
                     let mut tree = nos_data::tree::DataTree::new(schema.clone());
-                    if let Err(error) = tree.create(target.path()) {
+                    if let Err(error) = tree.define_text(target.path(), item) {
                         return (
                             format!("Error: line {}: {error}\r\n", statement.line),
                             false,
@@ -1328,7 +1397,7 @@ impl SessionCli {
                         .cloned();
                     let edit = edition.get_or_insert_with(|| Edition::new_value(schema));
                     if let Err(error) =
-                        edit.add(target.path(), Some(OperationKind::Creation), value, None)
+                        edit.add(target.path(), Some(OperationKind::Merge), value, None)
                     {
                         return (
                             format!("Error: line {}: {error}\r\n", statement.line),
@@ -1342,7 +1411,10 @@ impl SessionCli {
             let parsed = match self.parse(&assignment).await {
                 Ok(command) => command,
                 Err(error) => {
-                    if error.message == "unknown or unexpected word" {
+                    if matches!(
+                        error.message.as_str(),
+                        "unknown or unexpected word" | "ambiguous word"
+                    ) {
                         let element = statement.path.last().map(String::as_str).unwrap_or("");
                         let parent = statement
                             .path
@@ -1351,10 +1423,88 @@ impl SessionCli {
                             .cloned()
                             .collect::<Vec<_>>()
                             .join(" ");
+                        if statement.path.len() == 1 {
+                            let known = self.known_block_roots(schema_device.as_deref());
+                            let location = self
+                                .context
+                                .position
+                                .as_ref()
+                                .and_then(|target| target.device())
+                                .map_or_else(
+                                    || "at the configuration root".to_owned(),
+                                    |id| format!("at the root of devices device {id} config"),
+                                );
+                            return (
+                                format!(
+                                    "Error: line {}: unknown element '{element}' {location} (known: {known})\r\n",
+                                    statement.line
+                                ),
+                                false,
+                            );
+                        }
                         return (
                             format!(
                                 "Error: line {}: unknown element '{element}' under {parent}\r\n",
                                 statement.line
+                            ),
+                            false,
+                        );
+                    }
+                    if matches!(
+                        error.message.as_str(),
+                        "invalid value for the YANG type" | "invalid list key"
+                    ) {
+                        let schema = schema_device
+                            .clone()
+                            .unwrap_or_else(|| self.listeners_context.core.schema_server());
+                        let node = Self::block_statement_schema_node(&schema, &statement.path);
+                        let offending_value = statement
+                            .value
+                            .as_deref()
+                            .or_else(|| statement.path.last().map(String::as_str))
+                            .unwrap_or("");
+                        let node_name = node.map_or_else(
+                            || statement.path.last().cloned().unwrap_or_default(),
+                            |node| node.name().to_owned(),
+                        );
+                        let type_name = node
+                            .and_then(|node| node.leaf_type())
+                            .map(|leaf_type| {
+                                leaf_type
+                                    .typedef_name()
+                                    .and_then(|name| name.rsplit(':').next().map(str::to_owned))
+                                    .unwrap_or_else(|| {
+                                        format!("{:?}", leaf_type.kind()).to_ascii_lowercase()
+                                    })
+                            })
+                            .unwrap_or_else(|| "YANG type".to_owned());
+                        let mut source = if error.message == "invalid list key" {
+                            let mut words = statement.path
+                                [..statement.path.len().saturating_sub(1)]
+                                .iter()
+                                .map(|word| curly_word(word))
+                                .collect::<Vec<_>>();
+                            words.push(format!("\"{}\"", offending_value));
+                            words.join(" ")
+                        } else {
+                            statement
+                                .path
+                                .iter()
+                                .map(|word| curly_word(word))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        };
+                        if let Some(value) = statement.value.as_deref() {
+                            source.push(' ');
+                            source.push_str(&curly_word(value));
+                        }
+                        if statement.empty_block || error.message == "invalid list key" {
+                            source.push_str(" {");
+                        }
+                        return (
+                            format!(
+                                "Error: line {}: invalid value '{}' for {} ({}): \"{}\"\r\n",
+                                statement.line, offending_value, node_name, type_name, source
                             ),
                             false,
                         );
@@ -1395,7 +1545,7 @@ impl SessionCli {
                             .and_then(|view| view.value())
                             .cloned();
                         if let Err(error) =
-                            edit.add(target.path(), Some(OperationKind::Creation), value, None)
+                            edit.add(target.path(), Some(OperationKind::Merge), value, None)
                         {
                             return (
                                 format!("Error: line {}: {error}\r\n", statement.line),
@@ -1476,6 +1626,32 @@ impl SessionCli {
                         .and_then(|view| view.value())
                         .cloned()
                 }
+                None if node.kind() == NodeKind::LeavesList => {
+                    let Some(nos_data::path::Predicate::DataValue(text)) = target
+                        .path()
+                        .steps()
+                        .last()
+                        .map(|step| step.predicate.clone())
+                    else {
+                        return (
+                            format!(
+                                "Error: line {}: leaf-list value is missing\r\n",
+                                statement.line
+                            ),
+                            false,
+                        );
+                    };
+                    let mut tree = nos_data::tree::DataTree::new(schema.clone());
+                    if let Err(error) = tree.define_text(target.path(), &text) {
+                        return (
+                            format!("Error: line {}: {error}\r\n", statement.line),
+                            false,
+                        );
+                    }
+                    tree.obtain(target.path())
+                        .and_then(|view| view.value())
+                        .cloned()
+                }
                 None if node.kind() == NodeKind::Leaf
                     && node
                         .leaf_type()
@@ -1485,16 +1661,12 @@ impl SessionCli {
                 }
                 None => None,
             };
-            if let Err(error) = edit.add(
-                target.path(),
-                Some(if value.is_some() {
-                    OperationKind::Replacement
-                } else {
-                    OperationKind::Creation
-                }),
-                value,
-                None,
-            ) {
+            let operation = if node.kind() == NodeKind::Leaf {
+                OperationKind::Replacement
+            } else {
+                OperationKind::Merge
+            };
+            if let Err(error) = edit.add(target.path(), Some(operation), value, None) {
                 return (
                     format!("Error: line {}: {error}\r\n", statement.line),
                     false,
@@ -2680,7 +2852,16 @@ impl SessionCli {
         } else {
             source
         };
-        let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        let scope = target.as_ref().or(self.context.position.as_ref());
+        let root = match scope {
+            Some(crate::tls::NorthboundTarget::Device { id, .. }) => {
+                crate::tls::NorthboundTarget::Device {
+                    id: id.clone(),
+                    path: nos_data::path::DataPath::root(),
+                }
+            }
+            _ => crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+        };
         let read_target = target
             .as_ref()
             .or(self.context.position.as_ref())

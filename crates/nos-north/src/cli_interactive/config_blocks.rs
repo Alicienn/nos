@@ -373,7 +373,7 @@ pub fn parse(input: &str) -> Result<Vec<Statement>, BlockError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Statement, parse};
+    use super::{MAX_BLOCK_BYTES, MAX_BLOCK_STATEMENTS, Statement, parse};
 
     #[test]
     fn parses_nested_blocks_lists_comments_and_literal_backslash() {
@@ -461,5 +461,26 @@ mod tests {
             "1/1/c1".to_owned(),
             "admin-state".to_owned()
         ])));
+    }
+
+    #[test]
+    fn parses_a_block_at_the_statement_limit() {
+        let mut input = String::with_capacity(850_000);
+        input.push_str("ex {\ntop {\n");
+        for index in 0..49_998 {
+            input.push_str("name value");
+            input.push_str(&format!("{index:05}\n"));
+        }
+        input.push_str("}\n}\n");
+        assert!(input.len() < MAX_BLOCK_BYTES);
+        let started = std::time::Instant::now();
+        let parsed = parse(&input).expect("a maximum-size statement batch is valid");
+        let elapsed = started.elapsed();
+        eprintln!(
+            "50,000-statement block parsing: {elapsed:?} ({} bytes)",
+            input.len()
+        );
+        assert_eq!(parsed.len(), MAX_BLOCK_STATEMENTS);
+        assert!(elapsed < std::time::Duration::from_secs(2));
     }
 }

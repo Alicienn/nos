@@ -75,10 +75,14 @@ module ex-cli {
   yang-version 1.1;
   namespace "urn:nos:test:ex-cli";
   prefix exc;
+  typedef ip-address {
+    type string { pattern '[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+'; }
+  }
   container ex {
     container top {
       leaf name { type string; }
       leaf description { type string; }
+      leaf-list area-address { type string; }
       list item {
         key "id";
         ordered-by user;
@@ -127,6 +131,11 @@ module ex-cli {
     list router {
       key "name";
       leaf name { type string; }
+      list neighbor {
+        key "address";
+        leaf address { type ip-address; }
+        leaf group { type string; }
+      }
       list interface {
         key "name";
         leaf name { type string; }
@@ -139,6 +148,15 @@ module ex-cli {
       }
     }
   }
+  leaf zzunused01 { type string; }
+  leaf zzunused02 { type string; }
+  leaf zzunused03 { type string; }
+  leaf zzunused04 { type string; }
+  leaf zzunused05 { type string; }
+  leaf zzunused06 { type string; }
+  leaf zzunused07 { type string; }
+  leaf zzunused08 { type string; }
+  leaf zzunused09 { type string; }
 }
 "#;
 
@@ -515,13 +533,24 @@ module ex-cli {
             _version: ReadVersion,
         ) -> FutureCore<'_, Option<DataTree>> {
             let mut e = self.g();
-            e.calls.push("lire_config".to_owned());
+            let scope = if matches!(target, NorthboundTarget::Device { .. }) {
+                "device"
+            } else {
+                "server"
+            };
+            e.calls
+                .push(format!("lire_config_{scope}_{}", datastore.name()));
             let tree = match datastore {
                 Datastore::Running => &e.running,
                 Datastore::Candidate => &e.candidate,
             };
             let r = if target.path().is_root() {
-                tree.clone()
+                if matches!(target, NorthboundTarget::Device { .. }) {
+                    let config_root = path("/ex-cli:configure");
+                    tree.extract(std::slice::from_ref(&config_root))
+                } else {
+                    tree.clone()
+                }
             } else {
                 tree.extract(std::slice::from_ref(target.path()))
             };
@@ -2788,6 +2817,230 @@ module ex-cli {
             candidate
                 .obtain(&path("/ex-cli:configure/system/management-interface"))
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn single_leaf_list_values_work_in_curly_and_c_style_input() {
+        let b = Bench::new();
+        let mut t = in_config(&b, "admin").await;
+        let block = t.send(b"ex { top { area-address 49.0001 } }\r").await;
+        assert!(
+            !block.contains("Error:"),
+            "single block value is accepted: {block:?}"
+        );
+        assert_eq!(
+            read(
+                &b.core.candidate(),
+                "/ex-cli:ex/top/area-address[.='49.0001']"
+            )
+            .as_deref(),
+            Some("49.0001")
+        );
+        let c_style = t.line("ex top area-address 49.0002").await;
+        assert!(
+            !c_style.contains("Error:"),
+            "single C style value is accepted: {c_style:?}"
+        );
+        let candidate = b.core.candidate();
+        assert!(
+            candidate
+                .obtain(&path("/ex-cli:ex/top/area-address[.='49.0002']"))
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn pasted_blocks_merge_existing_nodes_and_repeat_idempotently() {
+        let b = Bench::new();
+        let mut initial = tree_empty();
+        set(
+            &mut initial,
+            "/ex-cli:configure/card[slot='1']/card-type",
+            "old-type",
+        );
+        set(&mut initial, "/ex-cli:configure/system/name", "old-name");
+        set(
+            &mut initial,
+            "/ex-cli:configure/system/cli-engine[.='classic-cli']",
+            "classic-cli",
+        );
+        create(
+            &mut initial,
+            "/ex-cli:configure/system/management-interface",
+        );
+        b.core.preload(initial);
+
+        let mut t = in_config(&b, "admin").await;
+        t.line("devices device sros1 config").await;
+        let block = "configure {\ncard 1 {\ncard-type iom-1\nmda 1 { mda-type me6-100gb-qsfp28 }\n}\nsystem {\nname new-name\ncli-engine [md-cli classic-cli]\nmanagement-interface {}\n}\n}\r";
+        let first = t.send(block.as_bytes()).await;
+        assert!(!first.contains("Error:"), "existing nodes merge: {first:?}");
+        let candidate = b.core.candidate();
+        assert_eq!(
+            read(&candidate, "/ex-cli:configure/card[slot='1']/card-type").as_deref(),
+            Some("iom-1")
+        );
+        assert_eq!(
+            read(
+                &candidate,
+                "/ex-cli:configure/card[slot='1']/mda[slot='1']/mda-type"
+            )
+            .as_deref(),
+            Some("me6-100gb-qsfp28")
+        );
+        assert_eq!(
+            read(&candidate, "/ex-cli:configure/system/name").as_deref(),
+            Some("new-name")
+        );
+        assert!(
+            candidate
+                .obtain(&path("/ex-cli:configure/system/cli-engine[.='md-cli']"))
+                .is_some()
+        );
+        assert!(
+            candidate
+                .obtain(&path(
+                    "/ex-cli:configure/system/cli-engine[.='classic-cli']"
+                ))
+                .is_some()
+        );
+        let before_repeat = candidate.clone();
+        let second = t.send(block.as_bytes()).await;
+        assert!(
+            !second.contains("Error:"),
+            "repeated block is accepted: {second:?}"
+        );
+        assert!(
+            diff(&before_repeat, &b.core.candidate())
+                .expect("same schema diff")
+                .is_empty(),
+            "repeating the same merge makes no change"
+        );
+        t.command("load merge terminal").await;
+        let load_body = format!("{}\n", block.trim_end_matches('\r'));
+        let loaded = t.send(load_body.as_bytes()).await;
+        let loaded = format!("{loaded}{}", t.send(&[0x04]).await);
+        assert!(
+            !loaded.contains("Error:"),
+            "load merge accepts the block: {loaded:?}"
+        );
+        assert!(
+            diff(&before_repeat, &b.core.candidate())
+                .expect("same schema diff")
+                .is_empty(),
+            "loading the same merge makes no change"
+        );
+    }
+
+    #[tokio::test]
+    async fn device_submode_show_and_commit_changes_stay_device_scoped() {
+        let b = Bench::new();
+        let mut initial = tree_empty();
+        set(&mut initial, "/ex-cli:ex/top/name", "server-only");
+        set(&mut initial, "/ex-cli:configure/system/name", "device-only");
+        b.core.preload(initial);
+        let mut t = in_config(&b, "admin").await;
+        t.line("devices device sros1 config").await;
+        let show = t.command("show").await;
+        let show_configuration = t.command("show configuration").await;
+        let count = t.command("show configuration commit changes | count").await;
+        assert!(
+            !show.contains("991"),
+            "show uses the current device: {show:?}"
+        );
+        assert!(
+            !show_configuration.contains("991"),
+            "show configuration uses the current device: {show_configuration:?}"
+        );
+        assert!(
+            show.contains("device-only"),
+            "show renders device config: {show:?}"
+        );
+        assert!(!show.contains("server-only"));
+        assert!(!show_configuration.contains("server-only"));
+        assert!(
+            count.lines().any(|line| line.trim() == "0"),
+            "no changes: {count:?}"
+        );
+        let calls = &b.core.g().calls;
+        assert!(
+            calls
+                .iter()
+                .any(|call| call == "lire_config_device_running"),
+            "the comparison reads running from the device scope: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn block_errors_include_bad_value_and_root_context() {
+        let b = Bench::new();
+        let mut t = in_config(&b, "admin").await;
+        t.line("devices device sros1 config").await;
+        let invalid = t
+            .send(b"configure { router Base { neighbor 192.0.2.100.1 { group RR } } }\r")
+            .await;
+        assert!(
+            invalid.contains("invalid value '192.0.2.100.1'"),
+            "value included: {invalid:?}"
+        );
+        assert!(
+            invalid.contains("address (ip-address)"),
+            "YANG leaf and type included: {invalid:?}"
+        );
+        assert!(
+            invalid.contains("neighbor"),
+            "offending line included: {invalid:?}"
+        );
+        assert!(
+            invalid.contains("neighbor \"192.0.2.100.1\" {"),
+            "the offending list entry is shown: {invalid:?}"
+        );
+
+        t.line("exit").await;
+        let unknown = t.send(b"bof {}\r").await;
+        assert!(
+            unknown.contains("unknown element 'bof' at the configuration root (known:"),
+            "server root context and known elements are included: {unknown:?}"
+        );
+        assert!(
+            unknown.contains('…'),
+            "known roots are truncated: {unknown:?}"
+        );
+        assert!(
+            !unknown.contains("zzunused09"),
+            "only the first ten roots are listed: {unknown:?}"
+        );
+        t.line("devices device sros1 config").await;
+        let device_unknown = t.send(b"bof {}\r").await;
+        assert!(
+            device_unknown.contains(
+                "unknown element 'bof' at the root of devices device sros1 config (known:"
+            ),
+            "device root context and known elements are included: {device_unknown:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn open_configuration_block_uses_short_continuation_echo() {
+        let b = Bench::new();
+        let mut t = in_config(&b, "admin").await;
+        t.line("devices device sros1 config").await;
+        let output = t
+            .send(b"configure {\nsystem {\nname echo-test\n}\n}\r")
+            .await;
+        assert!(
+            output.contains("> "),
+            "continuation prompt is emitted: {output:?}"
+        );
+        assert_eq!(
+            output.matches("nos(config-device-sros1)#").count(),
+            2,
+            "the full prompt appears at block entry and returns after the block: {output:?}"
+        );
+        assert_eq!(
+            read(&b.core.candidate(), "/ex-cli:configure/system/name").as_deref(),
+            Some("echo-test")
         );
     }
 
