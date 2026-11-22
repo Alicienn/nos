@@ -811,8 +811,8 @@ fn translation_path_config_without_valid_name() {
 // exigence: BRIEF-JUR-2, BRIEF-JUR-3
 #[test]
 fn provenance_header_mandatory() {
-    let common = include_str!("../yang/ncs/tailf-common.yang");
-    let ncs = include_str!("../yang/ncs/tailf-ncs.yang");
+    let common = include_str!("../yang/ncs/ncs-common-compat.yang");
+    let ncs = include_str!("../yang/ncs/ncs-core-compat.yang");
     assert_eq!(common.lines().next(), Some(PROVENANCE_HEADER));
     assert_eq!(ncs.lines().next(), Some(PROVENANCE_HEADER));
 
