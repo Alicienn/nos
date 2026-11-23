@@ -33,6 +33,10 @@ pub(super) struct ServiceCommit {
     pub(super) text: String,
     /// The plan comes from the service candidate (cleared once applied).
     pub(super) candidate: bool,
+    /// Server configuration snapshot committed with the last service group, when present.
+    pub(super) server_config: Option<Vec<u8>>,
+    /// Device candidate targets folded into the last service transaction.
+    pub(super) candidate_targets: Vec<(DeviceId, DataTree)>,
 }
 
 /// A confirmed commit of service data that waits for its confirmation. The service data is applied at
@@ -108,55 +112,60 @@ fn operation_failed(message: String) -> NorthError {
 }
 
 impl ServerCore {
-    /// The service point of the list or container at the root of `path`, if it is one.
+    /// The service point of the nearest service-point list on `path`, if there is one.
     fn root_service_point(&self, path: &nos_data::path::DataPath) -> Option<String> {
-        let step = path.steps().first()?;
-        let module = step.module.as_deref()?;
-        self.schema_server
-            .node(&format!("/{module}:{}", step.name))
-            .ok()
-            .and_then(|node| node.service_point())
+        for end in 0..path.steps().len() {
+            let prefix = nos_data::path::DataPath::from_steps(
+                path.steps()[..=end]
+                    .iter()
+                    .map(|step| {
+                        nos_data::path::Step::new_value(
+                            step.module.as_deref(),
+                            &step.name,
+                            nos_data::path::Predicate::NoneValue,
+                        )
+                    })
+                    .collect(),
+            );
+            if let Ok(node) = self.schema_server.node(&prefix.to_string())
+                && let Some(point) = node.service_point()
+            {
+                return Some(point);
+            }
+        }
+        None
     }
 
-    /// Returns `true` if `root` targets a service point (either a top-level service list/container
-    /// or `/tailf-ncs:services/<nano-service>` where every edited child is a nano servicepoint).
-    fn node_edition_is_service(&self, root: &nos_data::merge::NodeEdition) -> bool {
-        if self.root_service_point(&root.path).is_some() {
-            return true;
+    fn partition_edition_node(
+        &self,
+        node: &nos_data::merge::NodeEdition,
+        service: &mut Vec<nos_data::merge::NodeEdition>,
+        other: &mut Vec<nos_data::merge::NodeEdition>,
+    ) {
+        if self.root_service_point(&node.path).is_some() {
+            service.push(node.clone());
+            return;
         }
-        let Some(first) = root.path.steps().first() else {
-            return false;
-        };
-        if first.module.as_deref() != Some("tailf-ncs") || first.name != "services" {
-            return false;
+        let mut service_children = Vec::new();
+        let mut other_children = Vec::new();
+        for child in &node.children {
+            self.partition_edition_node(child, &mut service_children, &mut other_children);
         }
-        if root.path.steps().len() >= 2 {
-            return self.nested_nano_service_point(&root.path).is_some();
+        let leaf_without_service_ancestor =
+            service_children.is_empty() && other_children.is_empty();
+        if !service_children.is_empty() {
+            let mut parent = node.clone();
+            parent.children = service_children;
+            service.push(parent);
         }
-        !root.children.is_empty()
-            && root
-                .children
-                .iter()
-                .all(|child| self.nested_nano_service_point(&child.path).is_some())
-    }
-
-    fn nested_nano_service_point(&self, path: &nos_data::path::DataPath) -> Option<String> {
-        let steps = path.steps();
-        if steps.len() < 2 {
-            return None;
+        if !other_children.is_empty() {
+            let mut parent = node.clone();
+            parent.children = other_children;
+            other.push(parent);
         }
-        let first = &steps[0];
-        let second = &steps[1];
-        if first.module.as_deref() != Some("tailf-ncs") || first.name != "services" {
-            return None;
+        if leaf_without_service_ancestor {
+            other.push(node.clone());
         }
-        let child_mod = second.module.as_deref()?;
-        let sp = self
-            .schema_server
-            .node(&format!("/tailf-ncs:services/{child_mod}:{}", second.name))
-            .ok()
-            .and_then(|node| node.service_point())?;
-        self.server.is_nano_servicepoint(&sp).then_some(sp)
     }
 
     /// Splits an edit of the server tree into `(service roots, other roots)`.
@@ -167,11 +176,11 @@ impl ServerCore {
         Option<nos_data::merge::Edition>,
         Option<nos_data::merge::Edition>,
     ) {
-        let (service, other): (Vec<_>, Vec<_>) = edition
-            .roots
-            .iter()
-            .cloned()
-            .partition(|root| self.node_edition_is_service(root));
+        let mut service = Vec::new();
+        let mut other = Vec::new();
+        for root in &edition.roots {
+            self.partition_edition_node(root, &mut service, &mut other);
+        }
         let part = |roots: Vec<nos_data::merge::NodeEdition>| {
             (!roots.is_empty()).then(|| nos_data::merge::Edition {
                 schema: Arc::clone(&edition.schema),
@@ -184,7 +193,7 @@ impl ServerCore {
     /// The service data of the running configuration, on the schema of the server.
     fn running_service_tree(&self) -> Result<DataTree, NorthError> {
         let store = &self.server.store;
-        let mut xml = String::new();
+        let mut tree = DataTree::new(Arc::clone(&self.schema_server));
         for key in store
             .annex_keys(DATA_ANNEX_PREFIX)
             .map_err(|e| NorthError::Storage(Box::new(e)))?
@@ -204,20 +213,20 @@ impl ServerCore {
                 .map_err(|e| NorthError::Storage(Box::new(e)))?
                 && let Ok(text) = String::from_utf8(bytes)
             {
-                xml.push_str(&text);
+                let envelope = format!(
+                    "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{text}</data>"
+                );
+                let instance = nos_data::codec_xml::decoder_xml(
+                    &self.schema_server,
+                    envelope.as_bytes(),
+                    &nos_data::codec_xml::DecodingOptions::default(),
+                )
+                .map_err(|e| NorthError::Data(Box::new(e)))?;
+                super::merge_tree_contents(&mut tree, &instance)
+                    .map_err(|e| NorthError::Data(Box::new(e)))?;
             }
         }
-        if xml.is_empty() {
-            return Ok(DataTree::new(Arc::clone(&self.schema_server)));
-        }
-        let envelope =
-            format!("<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{xml}</data>");
-        nos_data::codec_xml::decoder_xml(
-            &self.schema_server,
-            envelope.as_bytes(),
-            &nos_data::codec_xml::DecodingOptions::default(),
-        )
-        .map_err(|e| NorthError::Data(Box::new(e)))
+        Ok(tree)
     }
 
     /// Adds the service instances (running, or the service candidate when `candidate` is set and
@@ -240,13 +249,7 @@ impl ServerCore {
             Some(tree) => tree,
             None => self.running_service_tree()?,
         };
-        for root in services.roots() {
-            let path = root.path();
-            if let Some(sub_tree) = services.sub_tree(&path) {
-                tree.graft(&path, sub_tree)
-                    .map_err(|e| NorthError::Data(Box::new(e)))?;
-            }
-        }
+        super::merge_tree_contents(tree, &services).map_err(|e| NorthError::Data(Box::new(e)))?;
         Ok(())
     }
 
@@ -287,43 +290,39 @@ impl ServerCore {
 
     fn instances_of(&self, tree: &DataTree) -> BTreeMap<String, Instance> {
         let mut found = BTreeMap::new();
-        for root in tree.roots() {
-            let path = root.path();
-            if let Some(point) = self.root_service_point(&path) {
-                let xml = nos_data::codec_xml::encoder_xml(
-                    &tree.extract(std::slice::from_ref(&path)),
-                    &nos_data::codec_xml::EncodingOptions::default(),
-                );
-                found.insert(
-                    IdInstance::from_path(&path).text().to_owned(),
-                    Instance {
-                        point,
-                        key: instance_key(&path),
-                        xml,
-                    },
-                );
+        for (path, _) in tree.browse() {
+            let schema_path = nos_data::path::DataPath::from_steps(
+                path.steps()
+                    .iter()
+                    .map(|step| {
+                        nos_data::path::Step::new_value(
+                            step.module.as_deref(),
+                            &step.name,
+                            nos_data::path::Predicate::NoneValue,
+                        )
+                    })
+                    .collect(),
+            );
+            let Some(point) = self
+                .schema_server
+                .node(&schema_path.to_string())
+                .ok()
+                .and_then(|schema| schema.service_point())
+            else {
                 continue;
-            }
-            if root.schema().module() == "tailf-ncs" && root.name() == "services" {
-                for child in root.children() {
-                    let child_path = child.path();
-                    let Some(point) = self.nested_nano_service_point(&child_path) else {
-                        continue;
-                    };
-                    let xml = nos_data::codec_xml::encoder_xml(
-                        &tree.extract(std::slice::from_ref(&child_path)),
-                        &nos_data::codec_xml::EncodingOptions::default(),
-                    );
-                    found.insert(
-                        IdInstance::from_path(&child_path).text().to_owned(),
-                        Instance {
-                            point,
-                            key: instance_key(&child_path),
-                            xml,
-                        },
-                    );
-                }
-            }
+            };
+            let xml = nos_data::codec_xml::encoder_xml(
+                &tree.extract(std::slice::from_ref(&path)),
+                &nos_data::codec_xml::EncodingOptions::default(),
+            );
+            found.insert(
+                IdInstance::from_path(&path).text().to_owned(),
+                Instance {
+                    point,
+                    key: instance_key(&path),
+                    xml,
+                },
+            );
         }
         found
     }
@@ -469,64 +468,28 @@ impl ServerCore {
                 text.push('\n');
             }
         }
-        let all_nano = !requests.is_empty()
-            && requests
-                .iter()
-                .all(|req| self.server.is_nano_servicepoint(service_request_point(req)));
-        let maybe_device = self
+        let device = self
             .server
             .list_devices()
             .await?
             .into_iter()
             .map(|device| device.id)
             .min_by(|a, b| a.as_str().cmp(b.as_str()));
-        let (plan, devices) = match maybe_device {
-            Some(device) => {
-                let schema = self.server.models(&device).await?;
-                let plan = self
-                    .server
-                    .compute_plan(
-                        &device,
-                        ModificationTarget::Edition(nos_data::merge::Edition {
-                            schema,
-                            roots: Vec::new(),
-                        }),
-                    )
-                    .await?;
-                (plan, vec![device])
-            }
-            None if all_nano => {
-                let empty_tree = DataTree::new(Arc::clone(&self.schema_server));
-                let empty_diff = nos_data::diff::diff(&empty_tree, &empty_tree)
-                    .map_err(|e| NorthError::Data(Box::new(e)))?;
-                let device = DeviceId::new("nano-local").map_err(|e| NorthError::Usage {
-                    message: e.to_string(),
-                })?;
-                let plan = Plan {
-                    id: nos_txn::tracked::IdTransaction::new(),
-                    device,
-                    version_base: CommitNumber(0),
-                    target: nos_data::tree::IdDatastore::Running,
-                    difference: empty_diff,
-                    desired: empty_tree,
-                    revision_sent: nos_data::merge::Edition {
-                        schema: Arc::clone(&self.schema_server),
+        let (plan, devices) = if let Some(device) = device {
+            let schema = self.server.models(&device).await?;
+            let plan = self
+                .server
+                .compute_plan(
+                    &device,
+                    ModificationTarget::Edition(nos_data::merge::Edition {
+                        schema,
                         roots: Vec::new(),
-                    },
-                    load: Vec::new(),
-                    steps: Vec::new(),
-                    fingerprint: PlanFingerprint::from_bytes([0u8; 32]),
-                    default_operation: nos_data::merge::DefaultOperation::Merge,
-                    fingerprint_schema: self.schema_server.fingerprint(),
-                    defaults_mode: nos_data::defaults::DefaultMode::Explicit,
-                };
-                (plan, Vec::new())
-            }
-            None => {
-                return Err(operation_failed(
-                    "no device declared to plan the service".to_owned(),
-                ));
-            }
+                    }),
+                )
+                .await?;
+            (plan, vec![device])
+        } else {
+            (self.server_only_north_plan()?.plan, Vec::new())
         };
         let fingerprint = plan.fingerprint;
         self.service_plans
@@ -539,6 +502,8 @@ impl ServerCore {
                     undo,
                     text,
                     candidate,
+                    server_config: None,
+                    candidate_targets: Vec::new(),
                 },
             );
         Ok(NorthPlan {
@@ -576,7 +541,76 @@ impl ServerCore {
             return Ok(None);
         };
         let requests = self.requests_towards(&wanted)?;
-        self.register_service_plan(requests, true).await.map(Some)
+        let server_config = self.server_config_candidate_write().await?;
+        let candidates = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, state)| (id.clone(), state.clone()))
+            .collect::<Vec<_>>();
+        if !candidates.is_empty() && server_config.is_none() {
+            // Keep the legacy service/device-only candidate rule. A server configuration edit
+            // makes this the NSO-style combined transaction path, where all three data classes
+            // are committed atomically below.
+            return Err(super::mixed_service_edit_error());
+        }
+        let mut candidate_targets = Vec::with_capacity(candidates.len());
+        for (id, state) in &candidates {
+            let schema = self.server.models(id).await?;
+            let current = self
+                .server
+                .store
+                .read_config(id, &schema)
+                .map_err(|e| NorthError::Storage(Box::new(e)))?
+                .map(|config| config.version);
+            if current != state.base {
+                return Err(candidate_expired_error());
+            }
+            nos_data::validation::validate(
+                &state.tree,
+                &nos_data::validation::OptionsValidation::default(),
+            )
+            .map_err(|report| {
+                operation_failed(format!(
+                    "candidate configuration validation refused: {} error(s)",
+                    report.errors.len()
+                ))
+            })?;
+            candidate_targets.push((id.clone(), state.tree.clone()));
+        }
+        let plan = self.register_service_plan(requests, true).await?;
+        let mut candidate_text = String::new();
+        for (id, state) in &candidates {
+            let device_plan = self
+                .server
+                .compute_plan(id, ModificationTarget::Wanted(state.tree.clone()))
+                .await?;
+            candidate_text.push_str(&nos_north::sensitive::display_plan(&device_plan));
+        }
+        if let Some(commit) = self
+            .service_plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&plan.plan.id)
+        {
+            commit.server_config = server_config;
+            commit.candidate_targets = candidate_targets;
+            if !candidate_text.is_empty() {
+                commit.text.push_str(&candidate_text);
+            }
+            if commit.server_config.is_some() {
+                commit.text.push_str("server configuration will change\n");
+            }
+        }
+        if !candidates.is_empty() {
+            let ids = candidates.into_iter().map(|(id, _)| id).collect();
+            self.plans_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(plan.plan.id, ids);
+        }
+        Ok(Some(plan))
     }
 
     /// The plan registered for `id`, if it is a service plan.
@@ -615,19 +649,45 @@ impl ServerCore {
         }
         let mut version = None;
         let mut applied: Vec<Vec<usize>> = Vec::new();
-        for group in self.service_groups(&commit.requests)? {
+        let groups = self.service_groups(&commit.requests)?;
+        for (group_index, group) in groups.iter().enumerate() {
             let batch = group
                 .iter()
                 .filter_map(|index| commit.requests.get(*index).cloned())
                 .collect::<Vec<_>>();
+            let extra_annexes = if group_index + 1 == groups.len() {
+                commit
+                    .server_config
+                    .as_ref()
+                    .map_or_else(AnnexesService::default, |bytes| AnnexesService {
+                        writes: vec![nos_services::memory::MemoryAnnex {
+                            key: SERVER_CONFIG_ANNEX_KEY.to_owned(),
+                            bytes: bytes.clone(),
+                        }],
+                        removals: Vec::new(),
+                    })
+            } else {
+                AnnexesService::default()
+            };
             match self
                 .server
-                .apply_plan_service_batch(&batch, None, &message, &identity.name)
+                .apply_plan_service_batch_with_annexes(
+                    &batch,
+                    None,
+                    &message,
+                    &identity.name,
+                    &extra_annexes,
+                    if group_index + 1 == groups.len() {
+                        &commit.candidate_targets
+                    } else {
+                        &[]
+                    },
+                )
                 .await
             {
                 Ok(report) => {
                     version = report.version.or(version);
-                    applied.push(group);
+                    applied.push(group.clone());
                 }
                 Err(error) => {
                     // Nothing of this group was written (one transaction). The groups before it
@@ -644,6 +704,30 @@ impl ServerCore {
             .remove(&id);
         if commit.candidate {
             self.clear_service_candidate();
+            if !commit.candidate_targets.is_empty() {
+                let mut candidates = self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for (device, _) in &commit.candidate_targets {
+                    candidates.remove(device);
+                }
+                self.plans_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+            }
+            if commit.server_config.is_some() {
+                *self
+                    .server_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+                *self
+                    .server
+                    .server_candidate_data
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+            }
         }
         if let Some(confirmed) = &options.confirmed {
             self.wait_for_service_confirmation(

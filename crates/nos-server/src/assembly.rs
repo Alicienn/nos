@@ -42,6 +42,52 @@ use nos_services::memory::{
     AnnexesService, DevicesState, MemoryStorage, ServiceFreshness, ServiceLoading,
 };
 use nos_services::memory::{DATA_ANNEX_PREFIX, IdInstance, MEMORY_ANNEX_PREFIX, ServiceMemory};
+
+/// Versioned server configuration stored as a single commit annex.
+const SERVER_CONFIG_ANNEX_KEY: &str = "server_configuration";
+
+/// Adds every node in `source` to `target` while preserving unrelated siblings already present.
+fn merge_tree_contents(
+    target: &mut DataTree,
+    source: &DataTree,
+) -> Result<(), nos_data::errors::DataError> {
+    fn merge_node(
+        target: &mut DataTree,
+        source: &DataTree,
+        path: &nos_data::path::DataPath,
+    ) -> Result<(), nos_data::errors::DataError> {
+        if target.obtain(path).is_none() {
+            if let Some(subtree) = source.sub_tree(path) {
+                target.graft(path, subtree)?;
+            }
+            return Ok(());
+        }
+        let children = source
+            .obtain(path)
+            .map(|node| {
+                node.children()
+                    .into_iter()
+                    .map(|child| child.path())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if children.is_empty() {
+            if let Some(subtree) = source.sub_tree(path) {
+                target.graft(path, subtree)?;
+            }
+        } else {
+            for child in children {
+                merge_node(target, source, &child)?;
+            }
+        }
+        Ok(())
+    }
+
+    for root in source.roots() {
+        merge_node(target, source, &root.path())?;
+    }
+    Ok(())
+}
 use nos_services::preview::{PreviewOptions, make_preview, render_changes};
 use nos_services::servicepoint::ServicePointRegistry;
 use nos_services::servicepoint::{Implementation, ServiceCallback};
@@ -182,10 +228,14 @@ pub struct ServerCore {
     confirmations_session: Mutex<HashMap<u32, (nos_txn::tracked::IdTransaction, String)>>,
     stop_progress: std::sync::atomic::AtomicBool,
     candidate: Mutex<HashMap<DeviceId, CandidateState>>,
+    /// Candidate snapshot of server-level configuration (outside devices and service instances).
+    server_candidate: Mutex<Option<CandidateState>>,
     candidate_cycle: tokio::sync::Mutex<()>,
     plans_candidate: Mutex<HashMap<nos_txn::tracked::IdTransaction, Vec<DeviceId>>>,
     candidate_plan_texts: Mutex<HashMap<nos_txn::tracked::IdTransaction, String>>,
     plans_candidate_expired: Mutex<BTreeSet<nos_txn::tracked::IdTransaction>>,
+    /// Server-only candidate plans, keyed by the synthetic northbound plan identifier.
+    server_config_plans: Mutex<HashMap<nos_txn::tracked::IdTransaction, Vec<u8>>>,
     cluster_node: Mutex<Option<Arc<crate::cluster::ClusterNode>>>,
     /// Commit queue of the `nos-lsa` operations (WP1009), started on the first call.
     lower_queue: tokio::sync::OnceCell<Arc<LowerQueue>>,
@@ -284,10 +334,12 @@ impl ServerCore {
             confirmations_session: Mutex::new(HashMap::new()),
             stop_progress: std::sync::atomic::AtomicBool::new(false),
             candidate: Mutex::new(HashMap::new()),
+            server_candidate: Mutex::new(None),
             candidate_cycle: tokio::sync::Mutex::new(()),
             plans_candidate: Mutex::new(HashMap::new()),
             candidate_plan_texts: Mutex::new(HashMap::new()),
             plans_candidate_expired: Mutex::new(BTreeSet::new()),
+            server_config_plans: Mutex::new(HashMap::new()),
             cluster_node: Mutex::new(None),
             lower_queue: tokio::sync::OnceCell::new(),
             top_labels: crate::lsa_durable::DurableLabels::new(
@@ -347,8 +399,205 @@ impl ServerCore {
         nos_north::sensitive::mask_tree(tree)
     }
 
+    /// The committed server-level configuration snapshot.
+    fn running_server_config_tree(&self) -> Result<DataTree, NorthError> {
+        let Some(bytes) = self
+            .server
+            .store
+            .read_annex(SERVER_CONFIG_ANNEX_KEY)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?
+        else {
+            return Ok(DataTree::new(Arc::clone(&self.schema_server)));
+        };
+        let text = String::from_utf8(bytes).map_err(|e| NorthError::Usage {
+            message: format!("invalid stored server configuration: {e}"),
+        })?;
+        let envelope =
+            format!("<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{text}</data>");
+        nos_data::codec_xml::decoder_xml(
+            &self.schema_server,
+            envelope.as_bytes(),
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .map_err(|e| NorthError::Data(Box::new(e)))
+    }
+
+    /// Adds the committed or candidate server-level snapshot to a server-tree read.
+    fn add_server_config(&self, tree: &mut DataTree, candidate: bool) -> Result<(), NorthError> {
+        let pending = if candidate {
+            self.server_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .map(|state| state.tree.clone())
+        } else {
+            None
+        };
+        let config = match pending {
+            Some(config) => config,
+            None => self.running_server_config_tree()?,
+        };
+        merge_tree_contents(tree, &config).map_err(|e| NorthError::Data(Box::new(e)))?;
+        Ok(())
+    }
+
+    /// Applies a server-level edit to its candidate, retaining the annex version it was based on.
+    fn edit_server_candidate(&self, edition: &nos_data::merge::Edition) -> Result<(), NorthError> {
+        let mut guard = self
+            .server_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = match guard.as_ref() {
+            Some(state) => state.clone(),
+            None => CandidateState {
+                base: self
+                    .server
+                    .store
+                    .commit_number_annex(SERVER_CONFIG_ANNEX_KEY)
+                    .map_err(|e| NorthError::Storage(Box::new(e)))?,
+                tree: self.running_server_config_tree()?,
+            },
+        };
+        let converted = if edition.fingerprint_schema() == state.tree.fingerprint_schema() {
+            edition.clone()
+        } else {
+            nos_data::merge::Edition {
+                schema: Arc::clone(state.tree.schema()),
+                roots: edition.roots.clone(),
+            }
+        };
+        nos_data::merge::apply_edition(
+            &mut state.tree,
+            &converted,
+            nos_data::merge::DefaultOperation::Merge,
+        )
+        .map_err(|e| NorthError::Data(Box::new(e)))?;
+        *self
+            .server
+            .server_candidate_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(
+            nos_data::codec_xml::encoder_xml(
+                &state.tree,
+                &nos_data::codec_xml::EncodingOptions::default(),
+            )
+            .into_bytes(),
+        );
+        *guard = Some(state);
+        Ok(())
+    }
+
+    /// Checks the server candidate base and returns the serialized snapshot to attach to a commit.
+    async fn server_config_candidate_write(&self) -> Result<Option<Vec<u8>>, NorthError> {
+        let state = self
+            .server_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(state) = state else {
+            let rollback = self.rollback_annex_writes()?;
+            return Ok(rollback
+                .into_iter()
+                .find(|(key, _)| key == SERVER_CONFIG_ANNEX_KEY)
+                .map(|(_, bytes)| bytes.unwrap_or_default()));
+        };
+        let current = self
+            .server
+            .store
+            .commit_number_annex(SERVER_CONFIG_ANNEX_KEY)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        if current != state.base {
+            return Err(candidate_expired_error());
+        }
+        let mut validation_tree = state.tree.clone();
+        if self
+            .schema_server
+            .node("/tailf-ncs:devices/tailf-ncs:device")
+            .is_ok()
+        {
+            let devices = self.server.list_devices().await?;
+            let inventory = nos_compat::ncs_models::project_inventory(
+                &self.schema_server,
+                &devices
+                    .into_iter()
+                    .map(|device| nos_compat::ncs_models::InventoryLine {
+                        name: device.id.as_str().to_owned(),
+                        address: device.host,
+                        port: device.port,
+                        profile: device.profile,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|e| NorthError::Usage {
+                message: format!("server inventory could not be projected: {e}"),
+            })?;
+            for root in inventory.roots() {
+                let path = root.path();
+                if let Some(sub_tree) = inventory.sub_tree(&path) {
+                    validation_tree
+                        .graft(&path, sub_tree)
+                        .map_err(|e| NorthError::Data(Box::new(e)))?;
+                }
+            }
+        }
+        nos_data::validation::validate_complete(
+            &validation_tree,
+            &nos_data::validation::OptionsValidationComplete::default(),
+        )
+        .map_err(|report| NorthError::Protocol {
+            error_type: nos_north::errors::ErrorType::Application,
+            label: nos_north::errors::ErrorLabel::OperationFailed,
+            path: None,
+            message: format!(
+                "server configuration validation refused: {} error(s)",
+                report.errors.len()
+            ),
+            app_tag: None,
+            info: Vec::new(),
+        })?;
+        Ok(Some(
+            nos_data::codec_xml::encoder_xml(
+                &state.tree,
+                &nos_data::codec_xml::EncodingOptions::default(),
+            )
+            .into_bytes(),
+        ))
+    }
+
+    /// A no-device northbound plan used to carry a server-only annex commit through the common API.
+    fn server_only_north_plan(&self) -> Result<nos_north::tls::NorthPlan, NorthError> {
+        let schema = Arc::clone(&self.schema_server);
+        let empty = DataTree::new(Arc::clone(&schema));
+        let difference =
+            nos_data::diff::diff(&empty, &empty).map_err(|e| NorthError::Data(Box::new(e)))?;
+        let id = nos_txn::tracked::IdTransaction::new();
+        let fingerprint = PlanFingerprint::from_bytes([0; 32]);
+        let plan = Plan {
+            id,
+            device: DeviceId::new("server-config").map_err(|e| NorthError::Storage(Box::new(e)))?,
+            version_base: CommitNumber(0),
+            target: nos_data::tree::IdDatastore::Running,
+            difference,
+            desired: empty,
+            revision_sent: nos_data::merge::Edition::new_value(schema.clone()),
+            load: Vec::new(),
+            steps: Vec::new(),
+            fingerprint,
+            default_operation: nos_data::merge::DefaultOperation::Merge,
+            fingerprint_schema: schema.fingerprint(),
+            defaults_mode: nos_data::defaults::DefaultMode::Explicit,
+        };
+        Ok(nos_north::tls::NorthPlan {
+            plan,
+            fingerprint,
+            devices: Vec::new(),
+            empty: false,
+        })
+    }
+
     async fn read_server_tree(&self) -> Result<DataTree, NorthError> {
         let mut tree = DataTree::new(Arc::clone(&self.schema_server));
+        self.add_server_config(&mut tree, false)?;
         for device in self.server.list_devices().await? {
             let schema = match self.server.models(&device.id).await {
                 Ok(schema) => schema,
@@ -435,6 +684,13 @@ impl ServerCore {
             .unwrap_or_else(PoisonError::into_inner);
         let ids = plans.keys().copied().collect::<Vec<_>>();
         plans.clear();
+        let mut expired = ids;
+        let mut server_plans = self
+            .server_config_plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        expired.extend(server_plans.keys().copied());
+        server_plans.clear();
         self.candidate_plan_texts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -442,7 +698,7 @@ impl ServerCore {
         self.plans_candidate_expired
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .extend(ids);
+            .extend(expired);
     }
 }
 
@@ -699,6 +955,7 @@ impl nos_north::tls::Core for ServerCore {
                                     }
                                 }
                             }
+                            self.add_server_config(&mut tree, true)?;
                             self.add_service_data(&mut tree, true)?;
                             if devices_projection::asks_for_devices(&target) {
                                 self.add_devices_container(&mut tree, &target).await?;
@@ -861,24 +1118,35 @@ impl nos_north::tls::Core for ServerCore {
                 .collect::<Vec<_>>();
             let mut candidates = candidates;
             candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+            let server_config_write = self.server_config_candidate_write().await?;
             let service_pending = self
                 .service_candidate
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_some();
-            if service_pending {
-                if !candidates.is_empty() {
-                    return Err(mixed_service_edit_error());
-                }
-                if let Some(plan) = self.plan_service_candidate().await? {
-                    return Ok(plan);
-                }
+            if service_pending && let Some(plan) = self.plan_service_candidate().await? {
+                return Ok(plan);
             }
             if candidates.is_empty() && self.has_service_confirmation() {
                 // The commit that confirms a confirmed commit of services has nothing to write.
                 return self.register_service_plan(Vec::new(), true).await;
             }
             if candidates.is_empty() {
+                if let Some(bytes) = server_config_write {
+                    let plan = self.server_only_north_plan()?;
+                    self.server_config_plans
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(plan.plan.id, bytes.clone());
+                    self.candidate_plan_texts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(
+                            plan.plan.id,
+                            "server configuration will change\n".to_owned(),
+                        );
+                    return Ok(plan);
+                }
                 return Err(NorthError::Protocol {
                     error_type: nos_north::errors::ErrorType::Application,
                     label: nos_north::errors::ErrorLabel::OperationFailed,
@@ -918,6 +1186,15 @@ impl nos_north::tls::Core for ServerCore {
                 .map(nos_north::sensitive::display_plan)
                 .collect::<Vec<_>>()
                 .join("\n");
+            let plan_text = if let Some(bytes) = server_config_write {
+                self.server_config_plans
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(id_plan, bytes);
+                format!("{text}server configuration will change\n")
+            } else {
+                text
+            };
             self.plans_candidate
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -928,7 +1205,7 @@ impl nos_north::tls::Core for ServerCore {
             self.candidate_plan_texts
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id_plan, text);
+                .insert(id_plan, plan_text);
             Ok(nos_north::tls::NorthPlan {
                 plan,
                 fingerprint,
@@ -1039,6 +1316,60 @@ impl nos_north::tls::Core for ServerCore {
                         ),
                     });
                 }
+                let server_only_bytes = if candidate_ids.is_none() {
+                    self.server_config_plans
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&plan.plan.id)
+                        .cloned()
+                } else {
+                    None
+                };
+                if let Some(bytes) = server_only_bytes {
+                    let _rollback_writes = self.rollback_annex_writes()?;
+                    let annexes = [(SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes))];
+                    let transaction = self
+                        .server
+                        .schedule_transaction_with_annexes(Vec::new(), None, None, &annexes)
+                        .await?;
+                    let report = self
+                        .server
+                        .apply_transaction(
+                            &transaction,
+                            Some(transaction.fingerprint),
+                            &options.message,
+                            &identity.name,
+                        )
+                        .await?;
+                    self.server_config_plans
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id);
+                    *self
+                        .server_candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                    *self
+                        .server
+                        .server_candidate_data
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                    self.rollback_annexes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clear();
+                    return Ok(nos_north::tls::NorthboundCommitResult {
+                        transaction: report.id,
+                        version: match report.outcome {
+                            nos_txn::transaction::TransactionResult::WasApplied { version } => {
+                                Some(version)
+                            }
+                            nos_txn::transaction::TransactionResult::NothingToDo
+                            | nos_txn::transaction::TransactionResult::Waiting { .. } => None,
+                        },
+                        plan_text: None,
+                    });
+                }
                 let confirmation = options.confirmed.as_ref();
                 let multi_targets = self
                     .multi_plans
@@ -1073,11 +1404,23 @@ impl nos_north::tls::Core for ServerCore {
                             ModificationTarget::Wanted(plan.plan.desired.clone()),
                         )]
                     });
-                let annex_writes = if candidate_ids.is_some() {
+                let mut annex_writes = if candidate_ids.is_some() {
                     self.rollback_annex_writes()?
                 } else {
                     Vec::new()
                 };
+                let server_candidate_bytes = if candidate_ids.is_some() {
+                    self.server_config_plans
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&plan.plan.id)
+                        .cloned()
+                } else {
+                    None
+                };
+                if let Some(bytes) = server_candidate_bytes {
+                    annex_writes.push((SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes)));
+                }
                 let transaction = self
                     .server
                     .schedule_transaction_with_annexes(
@@ -1155,6 +1498,23 @@ impl nos_north::tls::Core for ServerCore {
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(plan.plan.id);
                 }
+                let server_config_committed = self
+                    .server_config_plans
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&plan.plan.id)
+                    .is_some();
+                if server_config_committed {
+                    *self
+                        .server_candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                    *self
+                        .server
+                        .server_candidate_data
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                }
                 if matches!(
                     report.outcome,
                     nos_txn::transaction::TransactionResult::Waiting { .. }
@@ -1215,15 +1575,25 @@ impl nos_north::tls::Core for ServerCore {
                     continue;
                 };
                 let (service, other) = self.split_service_edition(edition);
-                let Some(service) = service else {
+                let has_ncs_services = self.schema_server.node("/tailf-ncs:services").is_ok();
+                if service.is_none() && other.is_some() && !has_ncs_services {
+                    // Compatibility for a server schema that is only a device schema: an
+                    // unqualified edit still targets its equipment candidate. In an NSO-shaped
+                    // schema, unmatched data belongs to the server configuration candidate.
                     continue;
-                };
-                if other.is_some() {
-                    return Err(mixed_service_edit_error());
                 }
-                self.edit_service_candidate(&service)?;
+                let handled = service.is_some() || other.is_some();
+                if let Some(service) = service {
+                    self.edit_service_candidate(&service)?;
+                }
+                if let Some(other) = other {
+                    self.edit_server_candidate(&other)?;
+                }
+                if !handled {
+                    continue;
+                }
                 modification.target = ModificationTarget::Edition(nos_data::merge::Edition {
-                    schema: Arc::clone(&service.schema),
+                    schema: Arc::clone(&edition.schema),
                     roots: Vec::new(),
                 });
             }
@@ -1232,6 +1602,7 @@ impl nos_north::tls::Core for ServerCore {
                     && matches!(&modification.target, ModificationTarget::Edition(e) if e.roots.is_empty()))
             });
             if modifications.is_empty() {
+                self.invalidate_candidate_plans();
                 return Ok(());
             }
             for modification in modifications {
@@ -1387,6 +1758,15 @@ impl nos_north::tls::Core for ServerCore {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
+            *self
+                .server_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            *self
+                .server
+                .server_candidate_data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
             self.rollback_annexes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1672,28 +2052,30 @@ impl nos_north::tls::Core for ServerCore {
             let exact = revision
                 .as_ref()
                 .and_then(|r| self.sources_yang.get(&(name.clone(), Some(r.clone()))));
-            let text = match (&revision, in_schema) {
-                (Some(_), _) if exact.is_some() => exact,
-                (Some(r), Some(module)) if module.revision.as_ref() == Some(r) => self
-                    .sources_yang
-                    .get(&(name.clone(), module.revision.clone()))
-                    .or_else(|| self.sources_yang.get(&(name.clone(), None))),
-                (None, Some(module)) => self
-                    .sources_yang
-                    .get(&(name.clone(), module.revision.clone()))
-                    .or_else(|| self.sources_yang.get(&(name.clone(), None))),
+            if let Some(text) = exact {
+                return Ok(text.clone());
+            }
+            let module = match (&revision, in_schema) {
+                (Some(r), Some(module)) if module.revision.as_deref() == Some(r.as_str()) => module,
+                (None, Some(module)) => module,
                 _ => {
                     return Err(unconnected_operation_error(
                         "get-schema : module/revision missing from the loaded schema",
                     ));
                 }
             };
-            let Some(text) = text else {
-                return Err(unconnected_operation_error(
-                    "get-schema : the source text of this module is not kept",
-                ));
-            };
-            Ok(text.clone())
+            if let Some(text) = self
+                .sources_yang
+                .get(&(name.clone(), module.revision.clone()))
+                .or_else(|| self.sources_yang.get(&(name.clone(), None)))
+            {
+                return Ok(text.clone());
+            }
+            self.schema_server
+                .module_yang(&name)
+                .map_err(|error| NorthError::Usage {
+                    message: format!("get-schema : {error}"),
+                })
         })
     }
 
@@ -1745,6 +2127,7 @@ impl nos_north::tls::Core for ServerCore {
                         MEMORY_ANNEX_PREFIX,
                         DATA_ANNEX_PREFIX,
                         nos_services::memory::PROPERTIES_ANNEX_PREFIX,
+                        SERVER_CONFIG_ANNEX_KEY,
                     ],
                     &*self.server,
                 )
@@ -1796,9 +2179,11 @@ impl nos_north::tls::Core for ServerCore {
     }
 
     fn schema_text_served(&self, module: &str) -> bool {
-        // Standard IETF modules, and every module whose text the loader read (project, package and
-        // compatibility YANG). A module without text is not announced as downloadable.
-        module.starts_with("ietf-") || self.sources_yang.keys().any(|(name, _)| name == module)
+        // A loaded module is downloadable from its retained source or from libyang's compiled
+        // schema printer. Unknown and non-implemented modules are not advertised.
+        self.schema_server.module_ref(module).is_some()
+            && (self.sources_yang.keys().any(|(name, _)| name == module)
+                || self.schema_server.module_yang(module).is_ok())
     }
 
     fn authorize_session_close(
@@ -3451,6 +3836,9 @@ impl ServerCore {
                 .map_err(|error| NorthError::Usage {
                     message: describe_failure(&error),
                 })?;
+            if matches!(action, crate::lsa_wiring::LowerAction::SyncFrom) && outcome.succeeded {
+                self.server.record_sync_status(request.device(), "in-sync");
+            }
             return Ok(DeviceResult {
                 text: outcome.text,
                 succeeded: outcome.succeeded,
@@ -3850,6 +4238,8 @@ pub struct Server {
     packages: Vec<PackageState>,
     schemas_services: Arc<SchemaServices>,
     memory_services: Mutex<Option<ServiceMemory>>,
+    /// Candidate server configuration supplied by the northbound facade to service templates.
+    server_candidate_data: Mutex<Option<Vec<u8>>>,
     loader_j6: Mutex<Option<Arc<nos_compat::loader::Loader>>>,
     bridge_j6: Mutex<Option<Arc<nos_compat::python_bridge::PythonBridge>>>,
     /// LSA wiring of a top node (WP1018); `None` without an `lsa:` section or in the role lower.
@@ -4258,6 +4648,7 @@ impl Server {
             packages,
             schemas_services,
             memory_services: Mutex::new(None),
+            server_candidate_data: Mutex::new(None),
             loader_j6: Mutex::new(None),
             bridge_j6: Mutex::new(None),
             lsa_top: Mutex::new(None),
@@ -4469,22 +4860,46 @@ impl Server {
             let Ok(path) = nos_data::path::DataPath::parse(text) else {
                 continue;
             };
-            let Some(step) = path.steps().first() else {
+            let Some(point) = self.point_instance(&IdInstance::from_path(&path)) else {
                 continue;
             };
-            let id = match (path.steps().len(), &step.predicate) {
-                (1, nos_data::path::Predicate::Keys(keys)) if !keys.is_empty() => IdService {
-                    type_service: step.name.clone(),
-                    instance: keys
+            let Some(schema) = self.schema_service(&point) else {
+                continue;
+            };
+            let service_step = path.steps().iter().enumerate().find_map(|(end, step)| {
+                let schema_path = nos_data::path::DataPath::from_steps(
+                    path.steps()[..=end]
                         .iter()
-                        .map(|(_, value)| value.as_str())
-                        .collect::<Vec<_>>()
-                        .join(","),
-                },
-                _ => IdService {
-                    type_service: step.name.clone(),
-                    instance: text.to_owned(),
-                },
+                        .map(|step| {
+                            nos_data::path::Step::new_value(
+                                step.module.as_deref(),
+                                &step.name,
+                                nos_data::path::Predicate::NoneValue,
+                            )
+                        })
+                        .collect(),
+                );
+                schema
+                    .node(&schema_path.to_string())
+                    .ok()
+                    .and_then(|node| node.service_point())
+                    .filter(|candidate| candidate == &point)
+                    .map(|_| step)
+            });
+            let Some(step) = service_step else {
+                continue;
+            };
+            let instance = match &step.predicate {
+                nos_data::path::Predicate::Keys(keys) if !keys.is_empty() => keys
+                    .iter()
+                    .map(|(_, value)| value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(","),
+                _ => text.to_owned(),
+            };
+            let id = IdService {
+                type_service: step.name.clone(),
+                instance,
             };
             present.insert(id.clone());
             let version = self
@@ -5344,8 +5759,6 @@ impl Server {
 
     fn point_instance(&self, instance: &IdInstance) -> Option<String> {
         let path = instance.path().ok()?;
-        let step = path.steps().first()?;
-        let module = step.module.as_deref()?;
         let devices = self
             .schemas_services
             .by_device
@@ -5360,10 +5773,28 @@ impl Server {
             .values()
             .chain(packages.values())
             .find_map(|schema| {
-                schema
-                    .node(&format!("/{module}:{}", step.name))
-                    .ok()
-                    .and_then(|node| node.service_point())
+                for end in 0..path.steps().len() {
+                    let schema_path = nos_data::path::DataPath::from_steps(
+                        path.steps()[..=end]
+                            .iter()
+                            .map(|step| {
+                                nos_data::path::Step::new_value(
+                                    step.module.as_deref(),
+                                    &step.name,
+                                    nos_data::path::Predicate::NoneValue,
+                                )
+                            })
+                            .collect(),
+                    );
+                    if let Some(point) = schema
+                        .node(&schema_path.to_string())
+                        .ok()
+                        .and_then(|node| node.service_point())
+                    {
+                        return Some(point);
+                    }
+                }
+                None
             })
     }
 
@@ -5588,11 +6019,30 @@ impl Server {
                     .map_err(|e| NorthError::Service(Box::new(e)))?
             };
             let path = data
-                .roots()
-                .first()
-                .map(|v| v.path())
+                .browse()
+                .find_map(|(path, _)| {
+                    let schema_path = nos_data::path::DataPath::from_steps(
+                        path.steps()
+                            .iter()
+                            .map(|step| {
+                                nos_data::path::Step::new_value(
+                                    step.module.as_deref(),
+                                    &step.name,
+                                    nos_data::path::Predicate::NoneValue,
+                                )
+                            })
+                            .collect(),
+                    );
+                    schema
+                        .node(&schema_path.to_string())
+                        .ok()
+                        .and_then(|node| node.service_point())
+                        .filter(|candidate| candidate == point)
+                        .map(|_| path)
+                })
                 .ok_or_else(|| NorthError::Usage {
-                    message: "the XML contains no service instance".to_owned(),
+                    message: "the XML contains no service instance for its service point"
+                        .to_owned(),
                 })?;
             let instance = IdInstance::from_path(&path);
             if let Some(key) = key
@@ -5633,10 +6083,54 @@ impl Server {
                 }
             }
         }
-        let data = merged.ok_or_else(|| NorthError::Usage {
+        let mut data = merged.ok_or_else(|| NorthError::Usage {
             message: "no service request to schedule".to_owned(),
         })?;
         let schema = Arc::clone(data.schema());
+        let candidate_server_data = self
+            .server_candidate_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let server_data = match candidate_server_data {
+            Some(bytes) => Some(bytes),
+            None => self
+                .store
+                .read_annex(SERVER_CONFIG_ANNEX_KEY)
+                .map_err(|e| NorthError::Storage(Box::new(e)))?,
+        };
+        if let Some(bytes) = server_data {
+            let text = String::from_utf8(bytes).map_err(|e| NorthError::Usage {
+                message: format!("invalid stored server configuration: {e}"),
+            })?;
+            let envelope =
+                format!("<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{text}</data>");
+            let config = nos_data::codec_xml::decoder_xml(
+                &schema,
+                envelope.as_bytes(),
+                &nos_data::codec_xml::DecodingOptions::default(),
+            )
+            .map_err(|e| NorthError::Data(Box::new(e)))?;
+            merge_tree_contents(&mut data, &config).map_err(|e| NorthError::Data(Box::new(e)))?;
+        }
+        let devices = self.list_devices().await?;
+        if schema.node("/tailf-ncs:devices/device").is_ok()
+            && let Ok(inventory) = nos_compat::ncs_models::project_inventory(
+                &schema,
+                &devices
+                    .into_iter()
+                    .map(|device| nos_compat::ncs_models::InventoryLine {
+                        name: device.id.as_str().to_owned(),
+                        address: device.host,
+                        port: device.port,
+                        profile: device.profile,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        {
+            merge_tree_contents(&mut data, &inventory)
+                .map_err(|e| NorthError::Data(Box::new(e)))?;
+        }
         // The instance identifiers come from the validated XML. The locks of all the instances are
         // taken together, before any read of memory or of the side versions/configurations.
         let cycle = CycleServices::new(
@@ -5851,16 +6345,58 @@ impl Server {
         message: &str,
         author: &str,
     ) -> Result<nos_north::commands::ServiceReport, NorthError> {
+        self.apply_plan_service_batch_with_annexes(
+            requests,
+            fingerprint,
+            message,
+            author,
+            &AnnexesService::default(),
+            &[],
+        )
+        .await
+    }
+
+    async fn apply_plan_service_batch_with_annexes(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+        fingerprint: Option<PlanFingerprint>,
+        message: &str,
+        author: &str,
+        extra_annexes: &AnnexesService,
+        candidate_targets: &[(DeviceId, DataTree)],
+    ) -> Result<nos_north::commands::ServiceReport, NorthError> {
         if !requests.is_empty()
             && requests
                 .iter()
                 .all(|req| self.is_nano_servicepoint(service_request_point(req)))
         {
+            if !extra_annexes.is_empty() || !candidate_targets.is_empty() {
+                return Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::OperationNotSupported,
+                    path: None,
+                    message: "a nano-service commit cannot be combined with server configuration or direct device candidate edits in the same transaction: commit them separately".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                });
+            }
             return self.apply_nano_service_batch(requests);
         }
-        let (plan_service, _, _, freshness, _guard) =
+        let (mut plan_service, _, _, freshness, _guard) =
             self.compute_service_batch_plan(requests).await?;
-        if plan_service.is_empty() && !plan_service.memory_modified() {
+        for (device, candidate) in candidate_targets {
+            let schema = self.models(device).await?;
+            let base = self
+                .store
+                .read_config(device, &schema)
+                .map_err(|e| NorthError::Storage(Box::new(e)))?
+                .map(|stored| stored.tree)
+                .unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
+            plan_service
+                .merge_device_candidate(device.as_str().to_owned(), &base, candidate)
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+        }
+        if plan_service.is_empty() && !plan_service.memory_modified() && extra_annexes.is_empty() {
             return Ok(nos_north::commands::ServiceReport {
                 version: None,
                 devices: Vec::new(),
@@ -5875,7 +6411,14 @@ impl Server {
             Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
         );
         let outcome = match cycle
-            .apply(&plan_service, self, options, self, &freshness)
+            .apply_with_annexes(
+                &plan_service,
+                self,
+                options,
+                self,
+                &freshness,
+                extra_annexes,
+            )
             .await
         {
             Ok(outcome) => outcome,
@@ -10182,6 +10725,11 @@ mod tests {
                 .expect("configuration module added")
                 .add_module_text(MODULE_NCS_ACTIONS, nos_yang::context::FormatSource::Yang)
                 .expect("NCS action module added")
+                .add_module_text(
+                    "module schema-import-fixture { yang-version 1.1; namespace \"urn:test:schema-import\"; prefix sif; import ietf-inet-types { prefix inet; } leaf address { type inet:ip-address; } }",
+                    nos_yang::context::FormatSource::Yang,
+                )
+                .expect("module importing ietf-inet-types added")
                 .compile()
                 .expect("compiled server configuration schema"),
         );
@@ -10200,6 +10748,22 @@ mod tests {
         assert_eq!(
             source_module,
             nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST
+        );
+        let inet_types = nos_north::tls::Core::source_module(&*core, "ietf-inet-types", None)
+            .await
+            .expect("compiled IETF source is returned");
+        assert!(
+            inet_types.contains("module ietf-inet-types"),
+            "{inet_types}"
+        );
+        let importing_module =
+            nos_north::tls::Core::source_module(&*core, "schema-import-fixture", None)
+                .await
+                .expect("compiled package source is returned");
+        assert!(
+            importing_module.contains("module schema-import-fixture")
+                && importing_module.contains("leaf address"),
+            "{importing_module}"
         );
         let core_contract: Arc<dyn nos_north::tls::Core> = core.clone();
         let authenticator: Arc<dyn nos_north::tls::Authenticator> = Arc::new(authenticator);
@@ -11165,6 +11729,489 @@ mod tests {
                 .instances()
                 .len(),
             0
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[tokio::test]
+    async fn server_configuration_candidate_commits_and_reads_from_versioned_annex() {
+        let package = r#"module example-cfs { yang-version 1.1; namespace "urn:example:cfs"; prefix cfs;
+            import tailf-ncs { prefix ncs; }
+            augment /ncs:services {
+                list dispatch-map { key router; must "router != 'invalid'"; leaf router { type string; } leaf rfs-node { type leafref { path "/ncs:devices/ncs:device/ncs:name"; } } }
+                list my-service { key cust; leaf cust { type uint32; } uses ncs:service-data; ncs:servicepoint my-service-servicepoint; leaf pe { type leafref { path "../../dispatch-map/router"; } } }
+            }
+        }"#;
+        let schema = Arc::new(
+            Ok::<_, nos_yang::errors::YangError>(ContextBuilder::new())
+                .and_then(|builder| {
+                    nos_compat::ncs_models::EMBEDDED_YANG_MODELS
+                        .iter()
+                        .try_fold(builder, |builder, (_, model)| {
+                            builder.add_module_text(model, nos_yang::context::FormatSource::Yang)
+                        })
+                })
+                .and_then(|builder| {
+                    builder.add_module_text(package, nos_yang::context::FormatSource::Yang)
+                })
+                .and_then(ContextBuilder::compile)
+                .expect("NSO-shaped package schema compiles"),
+        );
+        let folder = folder_test("server-config-candidate");
+        let server = Arc::new(
+            Server::open(&Configuration {
+                data: folder.join("data"),
+                cache_schemas: folder.join("cache"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                packages: None,
+                substitute: None,
+                ..Configuration::default()
+            })
+            .expect("server opened"),
+        );
+        let core = ServerCore::new(server, schema);
+        let schema_service_point = core
+            .schema_server
+            .node("/tailf-ncs:services/example-cfs:my-service")
+            .expect("service list schema path resolves")
+            .service_point();
+        assert_eq!(
+            schema_service_point.as_deref(),
+            Some("my-service-servicepoint")
+        );
+        let mixed = nos_data::codec_xml::decoder_edition_xml(
+            &core.schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ncs="http://tail-f.com/ns/ncs" xmlns:cfs="urn:example:cfs"><ncs:services><cfs:dispatch-map><cfs:router>sros1</cfs:router></cfs:dispatch-map><cfs:my-service><cfs:cust>100</cfs:cust></cfs:my-service></ncs:services></data>"#,
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .expect("NSO-shaped mixed edit decodes");
+        let (service_part, config_part) = core.split_service_edition(&mixed);
+        assert!(
+            service_part.is_some(),
+            "the nested servicepoint is detected in {mixed:?}"
+        );
+        assert!(config_part.is_some(), "dispatch-map remains server config");
+        let identity = nos_north::tls::Identity::new_value(
+            "writer",
+            nos_north::tls::Method::Password,
+            "127.0.0.1".parse().expect("loopback address"),
+            nos_north::tls::Listener::Netconf,
+        )
+        .with_session(44);
+        struct DispatchMapReader;
+        impl ServiceCallback for DispatchMapReader {
+            fn create(
+                &self,
+                context: &nos_services::template::evaluation::TemplateContext<'_>,
+            ) -> Result<
+                nos_services::template::evaluation::Effects,
+                nos_services::errors::ServiceError,
+            > {
+                let path = nos_data::path::DataPath::parse(
+                    "/tailf-ncs:services/example-cfs:dispatch-map[router='sros1']/router",
+                )
+                .map_err(|error| {
+                    nos_services::errors::ServiceError::CallbackFailed {
+                        point: "my-service-servicepoint".to_owned(),
+                        reason: error.to_string(),
+                    }
+                })?;
+                let value = context
+                    .data()
+                    .obtain(&path)
+                    .and_then(|node| node.value())
+                    .map(nos_data::value::DataValue::canonical_form);
+                if value.as_deref() != Some("sros1") {
+                    return Err(nos_services::errors::ServiceError::CallbackFailed {
+                        point: "my-service-servicepoint".to_owned(),
+                        reason: "the dispatch map is missing from service data".to_owned(),
+                    });
+                }
+                Ok(nos_services::template::evaluation::Effects::new(Vec::new()))
+            }
+        }
+        core.server
+            .schemas_services
+            .by_package
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("example-cfs".to_owned(), Arc::clone(&core.schema_server));
+        core.server
+            .services_registry
+            .record(
+                "my-service-servicepoint",
+                Implementation::Callback(Arc::new(DispatchMapReader)),
+            )
+            .expect("servicepoint callback registered");
+        nos_north::tls::Core::modify_candidate(
+            &core,
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: ModificationTarget::Edition(mixed.clone()),
+            }],
+        )
+        .await
+        .expect("mixed server and service edit enters the candidate");
+        let candidate = nos_north::tls::Core::read_config(
+            &core,
+            &identity,
+            nos_north::tls::Datastore::Candidate,
+            &nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+            nos_north::tls::ReadVersion::Current,
+        )
+        .await
+        .expect("mixed candidate is readable")
+        .expect("candidate tree exists");
+        assert!(
+            candidate
+                .obtain(
+                    &nos_data::path::DataPath::parse(
+                        "/tailf-ncs:services/example-cfs:dispatch-map[router='sros1']/router",
+                    )
+                    .expect("nested server config candidate path")
+                )
+                .is_some(),
+            "candidate paths: {:?}",
+            candidate
+                .browse()
+                .map(|(path, _)| path.to_string())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            candidate
+                .obtain(
+                    &nos_data::path::DataPath::parse(
+                        "/tailf-ncs:services/example-cfs:my-service[cust='100']/cust",
+                    )
+                    .expect("nested service candidate path")
+                )
+                .is_some()
+        );
+        let mixed_plan = nos_north::tls::Core::prepare_candidate_plan(&core, &identity)
+            .await
+            .expect("mixed service and server configuration candidate plans");
+        let mut mixed_dry_run =
+            nos_north::tls::NorthCommitOptions::new_items("mixed service dry-run");
+        mixed_dry_run.without_effect = true;
+        let mixed_preview =
+            nos_north::tls::Core::apply_plan(&core, &identity, &mixed_plan, &mixed_dry_run)
+                .await
+                .expect("mixed service dry-run succeeds");
+        assert!(mixed_preview.plan_text.is_some());
+        assert!(
+            core.server
+                .store
+                .read_annex(SERVER_CONFIG_ANNEX_KEY)
+                .expect("server config annex is readable")
+                .is_none()
+        );
+        let mixed_commit = nos_north::tls::Core::apply_plan(
+            &core,
+            &identity,
+            &mixed_plan,
+            &nos_north::tls::NorthCommitOptions::new_items("mixed service commit"),
+        )
+        .await
+        .expect("mixed service and server configuration commit applies");
+        assert!(mixed_commit.version.is_some());
+        let mixed_running = nos_north::tls::Core::read_config(
+            &core,
+            &identity,
+            nos_north::tls::Datastore::Running,
+            &nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+            nos_north::tls::ReadVersion::Current,
+        )
+        .await
+        .expect("mixed running tree is readable")
+        .expect("running tree exists");
+        assert!(
+            mixed_running
+                .obtain(
+                    &nos_data::path::DataPath::parse(
+                        "/tailf-ncs:services/example-cfs:dispatch-map[router='sros1']/router",
+                    )
+                    .expect("committed dispatch map path")
+                )
+                .is_some()
+        );
+        assert!(
+            mixed_running
+                .obtain(
+                    &nos_data::path::DataPath::parse(
+                        "/tailf-ncs:services/example-cfs:my-service[cust='100']/cust",
+                    )
+                    .expect("committed service path")
+                )
+                .is_some()
+        );
+        assert_eq!(
+            core.server
+                .store
+                .annex_keys(DATA_ANNEX_PREFIX)
+                .expect("service data annex is readable")
+                .len(),
+            1
+        );
+        let edit = |router: &str| {
+            nos_data::codec_xml::decoder_edition_xml(
+                &core.schema_server,
+                format!(
+                    "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" xmlns:ncs=\"http://tail-f.com/ns/ncs\" xmlns:cfs=\"urn:example:cfs\"><ncs:services><cfs:dispatch-map><cfs:router>{router}</cfs:router></cfs:dispatch-map></ncs:services></data>"
+                )
+                .as_bytes(),
+                &nos_data::codec_xml::DecodingOptions::default(),
+            )
+            .expect("server config edit decodes")
+        };
+        let modification = nos_north::tls::NorthboundModification {
+            device: None,
+            target: ModificationTarget::Edition(edit("sros1")),
+        };
+        nos_north::tls::Core::modify_candidate(&core, &identity, vec![modification])
+            .await
+            .expect("server configuration enters candidate");
+        let planned = nos_north::tls::Core::prepare_candidate_plan(&core, &identity)
+            .await
+            .expect("server-only candidate plans without a device");
+        let annex_before_dry_run = core
+            .server
+            .store
+            .read_annex(SERVER_CONFIG_ANNEX_KEY)
+            .expect("server config annex is readable");
+        let mut dry_run =
+            nos_north::tls::NorthCommitOptions::new_items("server configuration dry-run");
+        dry_run.without_effect = true;
+        let preview = nos_north::tls::Core::apply_plan(&core, &identity, &planned, &dry_run)
+            .await
+            .expect("server configuration dry-run succeeds");
+        assert!(preview.plan_text.is_some());
+        assert_eq!(
+            core.server
+                .store
+                .read_annex(SERVER_CONFIG_ANNEX_KEY)
+                .expect("server config annex is readable"),
+            annex_before_dry_run
+        );
+        let committed = nos_north::tls::Core::apply_plan(
+            &core,
+            &identity,
+            &planned,
+            &nos_north::tls::NorthCommitOptions::new_items("server configuration commit"),
+        )
+        .await
+        .expect("server-only annex commit applies");
+        assert!(committed.version.is_some());
+        let running = nos_north::tls::Core::read_config(
+            &core,
+            &identity,
+            nos_north::tls::Datastore::Running,
+            &nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+            nos_north::tls::ReadVersion::Current,
+        )
+        .await
+        .expect("server configuration reads")
+        .expect("running tree exists");
+        let router = nos_data::path::DataPath::parse(
+            "/tailf-ncs:services/example-cfs:dispatch-map[router='sros1']/router",
+        )
+        .expect("router path");
+        assert_eq!(
+            running
+                .obtain(&router)
+                .and_then(|node| node.value())
+                .map(nos_data::value::DataValue::canonical_form),
+            Some("sros1".to_owned())
+        );
+        let separate_service = nos_north::commands::ServiceRequest::Create {
+            point: "my-service-servicepoint".to_owned(),
+            data_xml: "<ncs:services xmlns:ncs=\"http://tail-f.com/ns/ncs\" xmlns:cfs=\"urn:example:cfs\"><cfs:my-service><cfs:cust>101</cfs:cust></cfs:my-service></ncs:services>"
+                .to_owned(),
+        };
+        let separate_plan = core
+            .server
+            .compute_service(
+                &separate_service,
+                nos_services::preview::PreviewFormat::Diff,
+                false,
+            )
+            .await
+            .expect("service reads committed dispatch map in a later commit");
+        let separate_commit = core
+            .server
+            .apply_service(
+                &separate_service,
+                separate_plan.fingerprint,
+                "separate service commit",
+                "writer",
+            )
+            .await
+            .expect("separate service commit applies");
+        assert!(separate_commit.version.is_some());
+        let second_modification = nos_north::tls::NorthboundModification {
+            device: None,
+            target: ModificationTarget::Edition(edit("sros2")),
+        };
+        nos_north::tls::Core::modify_candidate(&core, &identity, vec![second_modification])
+            .await
+            .expect("second server config enters candidate");
+        let second_plan = nos_north::tls::Core::prepare_candidate_plan(&core, &identity)
+            .await
+            .expect("second server-only plan prepared");
+        nos_north::tls::Core::apply_plan(
+            &core,
+            &identity,
+            &second_plan,
+            &nos_north::tls::NorthCommitOptions::new_items("second server configuration commit"),
+        )
+        .await
+        .expect("second server-only commit applies");
+        nos_north::tls::Core::rollback_candidate(
+            &core,
+            &identity,
+            committed.version.expect("first commit version"),
+        )
+        .await
+        .expect("server config rollback enters candidate");
+        let rollback_plan = nos_north::tls::Core::prepare_candidate_plan(&core, &identity)
+            .await
+            .expect("server-only rollback plan prepared");
+        nos_north::tls::Core::apply_plan(
+            &core,
+            &identity,
+            &rollback_plan,
+            &nos_north::tls::NorthCommitOptions::new_items("server configuration rollback"),
+        )
+        .await
+        .expect("server-only rollback applies");
+        let after_rollback = nos_north::tls::Core::read_config(
+            &core,
+            &identity,
+            nos_north::tls::Datastore::Running,
+            &nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+            nos_north::tls::ReadVersion::Current,
+        )
+        .await
+        .expect("server configuration reads after rollback")
+        .expect("running tree exists");
+        assert!(after_rollback.obtain(&router).is_some());
+        let nested_service = nos_data::path::DataPath::parse(
+            "/tailf-ncs:services/example-cfs:my-service[cust='100']/cust",
+        )
+        .expect("nested service path after rollback");
+        assert!(after_rollback.obtain(&nested_service).is_some());
+        assert!(
+            after_rollback
+                .obtain(
+                    &nos_data::path::DataPath::parse(
+                        "/ncs:services/example-cfs:dispatch-map[router='sros2']/router",
+                    )
+                    .expect("second router path")
+                )
+                .is_none()
+        );
+        let redeploy = nos_north::commands::ServiceRequest::Redeploy {
+            point: "my-service-servicepoint".to_owned(),
+            key: "100".to_owned(),
+        };
+        let redeploy_plan = core
+            .server
+            .compute_service(&redeploy, nos_services::preview::PreviewFormat::Diff, false)
+            .await
+            .expect("nested service redeploy reads server configuration");
+        core.server
+            .apply_service(
+                &redeploy,
+                redeploy_plan.fingerprint,
+                "nested service redeploy",
+                "writer",
+            )
+            .await
+            .expect("nested service redeploy applies");
+        let deletion = nos_north::commands::ServiceRequest::Delete {
+            point: "my-service-servicepoint".to_owned(),
+            key: "100".to_owned(),
+        };
+        core.server
+            .apply_service(&deletion, None, "nested service delete", "writer")
+            .await
+            .expect("nested service delete applies");
+        let after_delete = nos_north::tls::Core::read_config(
+            &core,
+            &identity,
+            nos_north::tls::Datastore::Running,
+            &nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+            nos_north::tls::ReadVersion::Current,
+        )
+        .await
+        .expect("running tree is readable after service deletion")
+        .expect("running tree exists");
+        assert!(after_delete.obtain(&nested_service).is_none());
+        let invalid = nos_data::codec_xml::decoder_edition_xml(
+            &core.schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ncs="http://tail-f.com/ns/ncs" xmlns:cfs="urn:example:cfs"><ncs:services><cfs:dispatch-map><cfs:router>invalid</cfs:router><cfs:rfs-node>missing-device</cfs:rfs-node></cfs:dispatch-map></ncs:services></data>"#,
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .expect("invalid server config edit decodes before YANG validation");
+        nos_north::tls::Core::modify_candidate(
+            &core,
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: ModificationTarget::Edition(invalid),
+            }],
+        )
+        .await
+        .expect("invalid leafref enters candidate for validation");
+        assert!(
+            nos_north::tls::Core::prepare_candidate_plan(&core, &identity)
+                .await
+                .is_err()
+        );
+        nos_north::tls::Core::cancel_candidate(&core, &identity)
+            .await
+            .expect("invalid must candidate is discarded");
+        let invalid_leafref = nos_data::codec_xml::decoder_edition_xml(
+            &core.schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ncs="http://tail-f.com/ns/ncs" xmlns:cfs="urn:example:cfs"><ncs:services><cfs:dispatch-map><cfs:router>missing-inventory</cfs:router><cfs:rfs-node>missing-device</cfs:rfs-node></cfs:dispatch-map></ncs:services></data>"#,
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .expect("invalid inventory leafref edit decodes before YANG validation");
+        nos_north::tls::Core::modify_candidate(
+            &core,
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: ModificationTarget::Edition(invalid_leafref),
+            }],
+        )
+        .await
+        .expect("invalid inventory leafref enters candidate for validation");
+        assert!(
+            nos_north::tls::Core::prepare_candidate_plan(&core, &identity)
+                .await
+                .is_err()
+        );
+        let after_invalid = nos_north::tls::Core::read_config(
+            &core,
+            &identity,
+            nos_north::tls::Datastore::Running,
+            &nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+            nos_north::tls::ReadVersion::Current,
+        )
+        .await
+        .expect("running config remains readable")
+        .expect("running tree exists");
+        assert!(after_invalid.obtain(&router).is_some());
+        assert!(
+            after_invalid
+                .obtain(
+                    &nos_data::path::DataPath::parse(
+                        "/tailf-ncs:services/example-cfs:dispatch-map[router='invalid']/rfs-node",
+                    )
+                    .expect("invalid leafref path")
+                )
+                .is_none()
         );
         let _ = std::fs::remove_dir_all(folder);
     }
