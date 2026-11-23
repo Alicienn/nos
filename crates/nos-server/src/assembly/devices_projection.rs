@@ -31,10 +31,13 @@ use nos_north::commands::Engine as _;
 
 use super::{ServerCore, now};
 
+/// One device `ned-id` update (`None` clears the stored identity).
+pub(super) type NedIdUpdate = (DeviceId, Option<String>);
+
 /// Pending northbound plan targeting `/tailf-ncs:devices/device/device-type/netconf/ned-id`.
 #[derive(Clone)]
 pub(super) struct InventoryNedPlan {
-    pub(super) updates: Vec<(DeviceId, Option<String>)>,
+    pub(super) updates: Vec<NedIdUpdate>,
     pub(super) from_candidate: bool,
 }
 
@@ -199,7 +202,7 @@ impl ServerCore {
     pub(super) fn split_inventory_ned_edition(
         &self,
         edition: &Edition,
-    ) -> Result<(Vec<(DeviceId, Option<String>)>, Option<Edition>), NorthError> {
+    ) -> Result<(Vec<NedIdUpdate>, Option<Edition>), NorthError> {
         let mut updates = BTreeMap::<DeviceId, Option<String>>::new();
         let mut remaining_roots = Vec::new();
         for root in &edition.roots {
@@ -342,14 +345,15 @@ impl ServerCore {
             if !is_devices_step(steps.first()) {
                 continue;
             }
-            if steps.len() == 2 && steps[1].name == "device" {
-                if let Some(name) = device_name_from_step(&steps[1]) {
-                    let id = DeviceId::new(&name).map_err(|e| NorthError::Storage(Box::new(e)))?;
-                    if !known_devices.contains(&name) {
-                        return Err(NorthError::Device(Box::new(DeviceError::UnknownDevice {
-                            id,
-                        })));
-                    }
+            if steps.len() == 2
+                && steps[1].name == "device"
+                && let Some(name) = device_name_from_step(&steps[1])
+            {
+                let id = DeviceId::new(&name).map_err(|e| NorthError::Storage(Box::new(e)))?;
+                if !known_devices.contains(&name) {
+                    return Err(NorthError::Device(Box::new(DeviceError::UnknownDevice {
+                        id,
+                    })));
                 }
             }
             if is_device_ned_id_path(&path)
@@ -365,8 +369,8 @@ impl ServerCore {
             }
         }
 
-        let diff = nos_data::diff::diff(&current, wanted)
-            .map_err(|e| NorthError::Data(Box::new(e)))?;
+        let diff =
+            nos_data::diff::diff(&current, wanted).map_err(|e| NorthError::Data(Box::new(e)))?;
         if diff.is_empty() {
             // Idempotent write to an existing device's ned-id (already validated above).
             return Ok(Some(Vec::new()));
@@ -471,12 +475,12 @@ impl ServerCore {
         let difference =
             nos_data::diff::diff(&empty, &empty).map_err(|e| NorthError::Data(Box::new(e)))?;
         let id = nos_txn::tracked::IdTransaction::new();
-        let first_device = updates
-            .first()
-            .map(|(device, _)| device.clone())
-            .unwrap_or_else(|| {
-                DeviceId::new("server-inventory").expect("static device identifier")
-            });
+        let first_device = match updates.first() {
+            Some((device, _)) => device.clone(),
+            None => {
+                DeviceId::new("server-inventory").map_err(|e| NorthError::Storage(Box::new(e)))?
+            }
+        };
         let devices: Vec<DeviceId> = updates.iter().map(|(device, _)| device.clone()).collect();
         let plan = Plan {
             id,
@@ -617,9 +621,7 @@ fn is_device_netconf_container_path(path: &DataPath) -> bool {
     is_devices_step(steps.first())
         && steps.get(1).is_some_and(|s| s.name == "device")
         && ((steps.len() == 3 && steps[2].name == "device-type")
-            || (steps.len() == 4
-                && steps[2].name == "device-type"
-                && steps[3].name == "netconf"))
+            || (steps.len() == 4 && steps[2].name == "device-type" && steps[3].name == "netconf"))
 }
 
 #[cfg(test)]

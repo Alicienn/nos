@@ -67,11 +67,7 @@ fn valid_yang_identifier(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-fn ned_identity_module_text(
-    module_name: &str,
-    namespace: &str,
-    identity_name: &str,
-) -> String {
+fn ned_identity_module_text(module_name: &str, namespace: &str, identity_name: &str) -> String {
     let escaped_ns = namespace.replace('\\', "\\\\").replace('"', "\\\"");
     format!(
         "module {module_name} {{ yang-version 1.1; namespace \"{escaped_ns}\"; prefix {module_name}; import tailf-ncs-ned {{ prefix ned; }} identity {identity_name} {{ base ned:netconf-ned-id; }} }}"
@@ -248,8 +244,9 @@ mod tests {
                 "http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0".to_owned(),
             ),
         ]);
-        let tree = nos_compat::ncs_models::project_inventory_with_ned_ids(&schema, &lines, &ned_ids)
-            .expect("inventory projected with both ned-ids");
+        let tree =
+            nos_compat::ncs_models::project_inventory_with_ned_ids(&schema, &lines, &ned_ids)
+                .expect("inventory projected with both ned-ids");
         let p1 = nos_data::path::DataPath::parse(
             "/tailf-ncs:devices/device[name='r1']/device-type/netconf/ned-id",
         )

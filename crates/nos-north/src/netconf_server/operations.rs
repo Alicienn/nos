@@ -1547,10 +1547,12 @@ fn normalize_config_defaults(
 fn netconf_read_target(filter: Option<&Filter>) -> crate::tls::NorthboundTarget {
     let asks_devices = match filter {
         Some(Filter::Subject(xml)) => {
-            let wrapped = format!("<netconf-filter>{xml}</netconf-filter>");
-            read_xml(wrapped.as_bytes())
+            read_xml(xml.as_bytes())
                 .ok()
-                .is_some_and(|(_, _, children, _)| children.iter().any(|n| n.name == "devices"))
+                .is_some_and(|(root, _, children, _)| {
+                    root == "devices"
+                        || (root == "__subtree" && children.iter().any(|n| n.name == "devices"))
+                })
         }
         Some(Filter::XPath(expr)) => {
             let trimmed = expr.trim_start();
@@ -1560,9 +1562,7 @@ fn netconf_read_target(filter: Option<&Filter>) -> crate::tls::NorthboundTarget 
         }
         None => false,
     };
-    if asks_devices
-        && let Ok(path) = DataPath::parse("/tailf-ncs:devices")
-    {
+    if asks_devices && let Ok(path) = DataPath::parse("/tailf-ncs:devices") {
         return crate::tls::NorthboundTarget::Server(path);
     }
     crate::tls::NorthboundTarget::Server(DataPath::root())
@@ -2409,7 +2409,8 @@ impl OperationsNetconf {
                                         )]),
                                     ),
                                 ]);
-                                let server_target = crate::tls::NorthboundTarget::Server(target_path);
+                                let server_target =
+                                    crate::tls::NorthboundTarget::Server(target_path);
                                 core.authorize(
                                     identity,
                                     crate::tls::AccessAction::Write,

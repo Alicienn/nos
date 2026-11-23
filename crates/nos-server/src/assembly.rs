@@ -901,11 +901,7 @@ impl nos_north::tls::Core for ServerCore {
     }
 
     fn list_ned_ids(&self) -> nos_north::tls::FutureCore<'_, Vec<String>> {
-        Box::pin(async move {
-            Ok(self
-                .server
-                .list_known_ned_ids(Some(&self.schema_server)))
-        })
+        Box::pin(async move { Ok(self.server.list_known_ned_ids(Some(&self.schema_server))) })
     }
 
     fn list_devices(&self) -> nos_north::tls::FutureCore<'_, Vec<DeviceId>> {
@@ -1018,8 +1014,20 @@ impl nos_north::tls::Core for ServerCore {
                         nos_north::tls::NorthboundTarget::Server(_) => {
                             let mut tree = DataTree::new(Arc::clone(&self.schema_server));
                             for device in self.server.list_devices().await? {
-                                let state = self.load_candidate(&device.id).await?;
-                                for (path, node) in state.tree.browse() {
+                                let existing = self
+                                    .candidate
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .get(&device.id)
+                                    .map(|state| state.tree.clone());
+                                let device_tree = match existing {
+                                    Some(tree) => tree,
+                                    None => match self.server.read_config(&device.id, None).await {
+                                        Ok(Some(tree)) => tree,
+                                        Ok(None) | Err(_) => continue,
+                                    },
+                                };
+                                for (path, node) in device_tree.browse() {
                                     if let Some(value) = node.value()
                                         && self
                                             .schema_server
@@ -1043,7 +1051,8 @@ impl nos_north::tls::Core for ServerCore {
                 let nos_north::tls::NorthboundTarget::Device { id, .. } = &target else {
                     let mut tree = self.read_server_tree().await?;
                     if devices_projection::asks_for_devices(&target) {
-                        self.add_devices_container(&mut tree, &target, false).await?;
+                        self.add_devices_container(&mut tree, &target, false)
+                            .await?;
                     }
                     return Ok(Some(tree));
                 };
@@ -1696,10 +1705,11 @@ impl nos_north::tls::Core for ServerCore {
                 }
                 let Some(edition_ref) = remaining_after_ned.as_ref() else {
                     if handled_ned {
-                        modification.target = ModificationTarget::Edition(nos_data::merge::Edition {
-                            schema: Arc::clone(&edition.schema),
-                            roots: Vec::new(),
-                        });
+                        modification.target =
+                            ModificationTarget::Edition(nos_data::merge::Edition {
+                                schema: Arc::clone(&edition.schema),
+                                roots: Vec::new(),
+                            });
                     }
                     continue;
                 };
@@ -4297,13 +4307,9 @@ impl Server {
                         .iter()
                         .find(|module| module.namespace == identity.namespace)
                 });
-                let ned_module = schema
-                    .modules_ref()
-                    .iter()
-                    .find(|module| {
-                        module.namespace == identity.namespace
-                            && module.name != "nos-ned-identity"
-                    });
+                let ned_module = schema.modules_ref().iter().find(|module| {
+                    module.namespace == identity.namespace && module.name != "nos-ned-identity"
+                });
                 let display_prefix = server_module
                     .map(|m| m.name.as_str())
                     .or_else(|| ned_module.map(|m| m.name.as_str()))
@@ -4375,9 +4381,7 @@ impl Server {
             error_type: nos_north::errors::ErrorType::Application,
             label: nos_north::errors::ErrorLabel::InvalidValue,
             path: None,
-            message: format!(
-                "unknown ned-id '{input}'; known loaded NETCONF ned-ids: {choices}"
-            ),
+            message: format!("unknown ned-id '{input}'; known loaded NETCONF ned-ids: {choices}"),
             app_tag: None,
             info: Vec::new(),
         })

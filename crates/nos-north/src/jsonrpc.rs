@@ -3070,26 +3070,25 @@ async fn read_jsonrpc_base(
     else {
         return Ok(None);
     };
-    let has_devices = core.schema_server().node("/tailf-ncs:devices/device").is_ok();
-    if has_devices
-        && let Ok(devices_path) = DataPath::parse("/tailf-ncs:devices")
-    {
+    let has_devices = core
+        .schema_server()
+        .node("/tailf-ncs:devices/device")
+        .is_ok();
+    if has_devices && let Ok(devices_path) = DataPath::parse("/tailf-ncs:devices") {
         let devices_target = crate::tls::NorthboundTarget::Server(devices_path);
         if core
             .authorize(ident, crate::tls::AccessAction::Read, &devices_target)
             .is_ok()
             && let Ok(Some(devices_tree)) = core
-                .read_config(
-                    ident,
-                    db,
-                    &devices_target,
-                    crate::tls::ReadVersion::Current,
-                )
+                .read_config(ident, db, &devices_target, crate::tls::ReadVersion::Current)
                 .await
         {
             for root in devices_tree.roots() {
                 let root_path = root.path();
-                if root_path.steps().first().is_some_and(|s| s.name == "devices")
+                if root_path
+                    .steps()
+                    .first()
+                    .is_some_and(|s| s.name == "devices")
                     && let Some(sub) = devices_tree.sub_tree(&root_path)
                 {
                     let _ = tree.graft(&root_path, sub);
@@ -3146,9 +3145,7 @@ fn normalize_module_prefixes(path_text: &str, schema: &nos_yang::context::YangCo
                     result.push('/');
                     i += 1;
                     let start = i;
-                    while i < bytes.len()
-                        && !matches!(bytes[i], b'/' | b'[' | b'{' | b':')
-                    {
+                    while i < bytes.len() && !matches!(bytes[i], b'/' | b'[' | b'{' | b':') {
                         i += 1;
                     }
                     if i < bytes.len() && bytes[i] == b':' {

@@ -505,7 +505,7 @@ pub fn encode_record(device: &Device) -> Vec<u8> {
     encode_record_with_ned_id(device, None)
 }
 
-fn encode_record_with_ned_id(device: &Device, ned_id: Option<&str>) -> Vec<u8> {
+pub(crate) fn encode_record_with_ned_id(device: &Device, ned_id: Option<&str>) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(MAGIC_RECORD);
     buf.push(if ned_id.is_some() {
@@ -623,7 +623,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
     decode_record_with_ned_id(id, bytes).map(|(device, _)| device)
 }
 
-fn decode_record_with_ned_id(
+pub(crate) fn decode_record_with_ned_id(
     id: &DeviceId,
     bytes: &[u8],
 ) -> Result<(Device, Option<String>), DeviceError> {
@@ -1029,11 +1029,9 @@ impl<'m> Inventory<'m> {
             }
             deduplicated.insert(id.clone(), ned_id.as_deref());
         }
-        let first_id = deduplicated
-            .keys()
-            .next()
-            .expect("non-empty updates")
-            .clone();
+        let Some(first_id) = deduplicated.keys().next().cloned() else {
+            return Ok(None);
+        };
         let mut tx = self
             .store
             .writing()
@@ -1072,7 +1070,10 @@ impl<'m> Inventory<'m> {
         let message = if changed_devices.len() == 1 {
             format!("inventory : NED identity of {}", changed_devices[0])
         } else {
-            format!("inventory : NED identities of {}", changed_devices.join(", "))
+            format!(
+                "inventory : NED identities of {}",
+                changed_devices.join(", ")
+            )
         };
         let commit = tx
             .validate(author.to_owned(), message, timestamp)
@@ -1740,7 +1741,10 @@ mod tests {
         // Updating both valid devices uses a single inventory commit.
         let commit = inventory
             .set_ned_ids(
-                &[(r1.clone(), Some(v1.clone())), (r2.clone(), Some(v2.clone()))],
+                &[
+                    (r1.clone(), Some(v1.clone())),
+                    (r2.clone(), Some(v2.clone())),
+                ],
                 "alice",
                 Timestamp(3),
             )
@@ -1758,11 +1762,7 @@ mod tests {
 
         // Re-applying identical values is a no-op with no new commit.
         let noop = inventory
-            .set_ned_ids(
-                &[(r1, Some(v1)), (r2, Some(v2))],
-                "alice",
-                Timestamp(4),
-            )
+            .set_ned_ids(&[(r1, Some(v1)), (r2, Some(v2))], "alice", Timestamp(4))
             .expect("idempotent batch");
         assert_eq!(noop, None);
     }

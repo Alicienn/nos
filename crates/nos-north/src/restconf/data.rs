@@ -2237,13 +2237,7 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
                     ) {
                         a
                     } else {
-                        return unknown_ned_id_restconf_response(
-                            ctx,
-                            &req.body,
-                            format,
-                            &e,
-                        )
-                        .await;
+                        return unknown_ned_id_restconf_response(ctx, &req.body, format, &e).await;
                     }
                 } else {
                     return unknown_ned_id_restconf_response(ctx, &req.body, format, &e).await;
