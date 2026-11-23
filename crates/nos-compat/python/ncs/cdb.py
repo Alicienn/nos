@@ -10,11 +10,33 @@ Status: skeleton. Requirement: NSO-PYAPI-CDB-01, NSO-PYAPI-CDB-02, NSO-PYAPI-CDB
 
 import threading as _threading
 
-__all__ = ["OperSubscriber", "Subscriber", "TwoPhaseSubscriber"]
+__all__ = [
+    "OperSubscriber",
+    "Subscriber",
+    "TwoPhaseSubscriber",
+    "connect",
+    "end_session",
+    "start_session",
+]
 
 
 def _unsupported(name):
     return NotImplementedError("%s : non pris en charge par NOS" % name)
+
+
+def connect(*args, **kwargs):
+    """Stub for `ncs.cdb.connect`."""
+    raise _unsupported("ncs.cdb.connect")
+
+
+def start_session(*args, **kwargs):
+    """Stub for `ncs.cdb.start_session`."""
+    raise _unsupported("ncs.cdb.start_session")
+
+
+def end_session(*args, **kwargs):
+    """Stub for `ncs.cdb.end_session`."""
+    raise _unsupported("ncs.cdb.end_session")
 
 
 
