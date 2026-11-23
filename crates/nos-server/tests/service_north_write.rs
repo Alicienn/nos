@@ -8,7 +8,7 @@
 //! - `edit-config` on `candidate` then `commit` creates the instance and its output on the device;
 //! - a modification changes the output, a deletion removes it;
 //! - `commit dry-run` shows the plan and sends nothing;
-//! - an edit that mixes service and device data is refused as a whole, nothing is applied.
+//! - an edit that mixes service and device data is accepted and committed atomically (NSO conformance).
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -31,7 +31,7 @@ use nos_store::engine::Timestamp;
 use nos_testkit::sim_netconf::{
     Authentication, ConfigSimulator, ModuleYang, Simulator, SimulatorHandle,
 };
-use nos_testkit::sim_store::{Datastore, NodeXml};
+use nos_testkit::sim_store::{Datastore, LightSchema, NodeXml};
 
 static NEXT_FOLDER: AtomicUsize = AtomicUsize::new(0);
 
@@ -167,6 +167,10 @@ async fn bench() -> Bench {
             password: secret,
         },
     );
+    sim.schema = LightSchema::from_yaml(
+        "lists:\n  - path: /{urn:example:device-vlan}vlans/{urn:example:device-vlan}vlan\n    keys: [vlan-id]\n",
+    )
+    .unwrap_or_else(|e| panic!("light schema: {e}"));
     sim.capabilities_additional
         .push("urn:example:device-vlan?module=example-device-vlan&revision=2026-11-17".to_owned());
     sim.modules.push(ModuleYang {
@@ -417,7 +421,7 @@ async fn snw_a_candidate_mixing_service_and_device_data_is_refused_whole() {
     let on_device = decoder_edition_xml(
         &device_schema,
         format!(
-            "<config xmlns=\"{BASE_NS}\"><vlans xmlns=\"urn:example:device-vlan\"><vlan><vlan-id>7</vlan-id></vlan></vlans></config>"
+            "<config xmlns=\"{BASE_NS}\"><vlans xmlns=\"urn:example:device-vlan\"><vlan><vlan-id>7</vlan-id><name>direct-v7</name></vlan></vlans></config>"
         )
         .as_bytes(),
         &DecodingOptions::default(),
@@ -433,20 +437,98 @@ async fn snw_a_candidate_mixing_service_and_device_data_is_refused_whole() {
                     target: ModificationTarget::Edition(service),
                 },
                 NorthboundModification {
-                    device: Some(device),
+                    device: Some(device.clone()),
                     target: ModificationTarget::Edition(on_device),
                 },
             ],
         )
         .await
         .unwrap_or_else(|e| panic!("modify candidate: {e:?}"));
-    let refused = bench.core.prepare_candidate_plan(&id).await;
-    assert!(refused.is_err(), "a mixed candidate must be refused");
-    let _ = bench.rpc("<commit/>").await;
+
+    // NSO conformance: a candidate mixing service and direct device data is accepted and
+    // previewed together without side effects on dry-run.
+    let plan = bench
+        .core
+        .prepare_candidate_plan(&id)
+        .await
+        .unwrap_or_else(|e| panic!("mixed candidate plan must succeed: {e:?}"));
+    assert!(!plan.empty, "mixed plan must be non-empty");
+    let mut dry_opts = NorthCommitOptions::new_items("netconf commit");
+    dry_opts.without_effect = true;
+    let preview = bench
+        .core
+        .apply_plan(&id, &plan, &dry_opts)
+        .await
+        .unwrap_or_else(|e| panic!("mixed dry-run must succeed: {e:?}"));
+    let preview_text = preview.plan_text.unwrap_or_default();
+    assert!(
+        preview_text.contains("100") && preview_text.contains("direct-v7"),
+        "dry-run must show both service and direct device changes: {preview_text}"
+    );
+    let before_commit = bench.running();
+    assert!(
+        !before_commit.contains("v100") && !before_commit.contains("direct-v7"),
+        "dry-run must not apply anything: {before_commit}"
+    );
+
+    // Real commit applies both service output and direct device edit atomically.
+    assert_ok(&bench.rpc("<commit/>").await);
     let running = bench.running();
     assert!(
-        !running.contains("v100") && !running.contains("<vlan-id>7"),
-        "nothing applied: {running}"
+        running.contains("v100")
+            && running.contains("100")
+            && running.contains("direct-v7")
+            && running.contains("<vlan-id>7")
+            || (running.contains("v100") && running.contains("direct-v7")),
+        "both service and direct device edits must be applied: {running}"
+    );
+
+    // Atomicity check: a subsequent mixed candidate with a failing service (unknown device)
+    // must apply neither the service nor the accompanying direct device edit.
+    let bad_service = decoder_edition_xml(
+        &bench.core.schema_server(),
+        format!(
+            "<config xmlns=\"{BASE_NS}\"><vlan-rfs xmlns=\"urn:example:rfs-vlan\"><name>vbad</name><vlan-id>200</vlan-id><member><device>missing-dev</device><port>1/1/2</port></member></vlan-rfs></config>"
+        )
+        .as_bytes(),
+        &DecodingOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("bad service edit: {e:?}"));
+    let extra_device = decoder_edition_xml(
+        &device_schema,
+        format!(
+            "<config xmlns=\"{BASE_NS}\"><vlans xmlns=\"urn:example:device-vlan\"><vlan><vlan-id>8</vlan-id><name>direct-v8</name></vlan></vlans></config>"
+        )
+        .as_bytes(),
+        &DecodingOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("extra device edit: {e:?}"));
+    bench
+        .core
+        .modify_candidate(
+            &id,
+            vec![
+                NorthboundModification {
+                    device: None,
+                    target: ModificationTarget::Edition(bad_service),
+                },
+                NorthboundModification {
+                    device: Some(device),
+                    target: ModificationTarget::Edition(extra_device),
+                },
+            ],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("modify failing mixed candidate: {e:?}"));
+    let failed = bench.core.prepare_candidate_plan(&id).await;
+    assert!(
+        failed.is_err(),
+        "mixed candidate referencing an unsynchronized device must fail"
+    );
+    let after_failure = bench.running();
+    assert!(
+        !after_failure.contains("vbad") && !after_failure.contains("direct-v8"),
+        "failed mixed commit must apply nothing: {after_failure}"
     );
 }
 

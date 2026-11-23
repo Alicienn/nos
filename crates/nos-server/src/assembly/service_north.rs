@@ -443,38 +443,39 @@ impl ServerCore {
         Ok(groups.into_iter().map(|(_, members)| members).collect())
     }
 
-    /// Plans the requests with the service engine and registers them under a new plan identifier.
-    pub(super) async fn register_service_plan(
+    /// Plans the requests (alongside optional server configuration and direct device edits) and
+    /// registers them under a new plan identifier.
+    pub(super) async fn register_mixed_service_plan(
         &self,
         pairs: Vec<(ServiceRequest, Option<ServiceRequest>)>,
         candidate: bool,
+        server_config: Option<Vec<u8>>,
+        candidate_targets: Vec<(DeviceId, DataTree)>,
     ) -> Result<NorthPlan, NorthError> {
         let (requests, undo): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
-        let mut text = String::new();
-        let mut empty = true;
-        // The preview is the plan the commit will apply: one cycle per group of requests.
-        for group in self.service_groups(&requests)? {
-            let batch = group
-                .iter()
-                .filter_map(|index| requests.get(*index).cloned())
-                .collect::<Vec<_>>();
-            let project = self
-                .server
-                .compute_service_batch(&batch, nos_services::preview::PreviewFormat::Diff, false)
-                .await?;
-            empty &= project.empty && !project.memory_modified;
-            text.push_str(&project.text);
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-        }
-        let device = self
+        let (text, empty, touched_devices) = self
             .server
-            .list_devices()
-            .await?
-            .into_iter()
-            .map(|device| device.id)
-            .min_by(|a, b| a.as_str().cmp(b.as_str()));
+            .preview_mixed_commit(
+                &requests,
+                server_config.as_deref(),
+                Some(&self.schema_server),
+                &candidate_targets,
+            )
+            .await?;
+        let device = touched_devices
+            .first()
+            .cloned()
+            .or_else(|| candidate_targets.first().map(|(id, _)| id.clone()));
+        let device = match device {
+            Some(id) => Some(id),
+            None => self
+                .server
+                .list_devices()
+                .await?
+                .into_iter()
+                .map(|device| device.id)
+                .min_by(|a, b| a.as_str().cmp(b.as_str())),
+        };
         let (plan, devices) = if let Some(device) = device {
             let schema = self.server.models(&device).await?;
             let plan = self
@@ -487,7 +488,12 @@ impl ServerCore {
                     }),
                 )
                 .await?;
-            (plan, vec![device])
+            let devices = if touched_devices.is_empty() {
+                vec![device]
+            } else {
+                touched_devices
+            };
+            (plan, devices)
         } else {
             (self.server_only_north_plan()?.plan, Vec::new())
         };
@@ -502,8 +508,8 @@ impl ServerCore {
                     undo,
                     text,
                     candidate,
-                    server_config: None,
-                    candidate_targets: Vec::new(),
+                    server_config,
+                    candidate_targets,
                 },
             );
         Ok(NorthPlan {
@@ -514,23 +520,90 @@ impl ServerCore {
         })
     }
 
-    /// `edit-config` on `running` of service roots: the edit is planned against the running data.
-    pub(super) async fn plan_service_edition(
+    /// Plans the requests with the service engine and registers them under a new plan identifier.
+    pub(super) async fn register_service_plan(
         &self,
-        edition: &nos_data::merge::Edition,
+        pairs: Vec<(ServiceRequest, Option<ServiceRequest>)>,
+        candidate: bool,
     ) -> Result<NorthPlan, NorthError> {
-        let mut wanted = self.running_service_tree()?;
-        nos_data::merge::apply_edition(
-            &mut wanted,
-            edition,
-            nos_data::merge::DefaultOperation::Merge,
-        )
-        .map_err(|e| NorthError::Data(Box::new(e)))?;
-        let requests = self.requests_towards(&wanted)?;
-        self.register_service_plan(requests, false).await
+        self.register_mixed_service_plan(pairs, candidate, None, Vec::new())
+            .await
     }
 
-    /// `commit` of the service candidate. `None`: there is no service candidate.
+    /// Direct (`running`) edit combining any subset of service data, server configuration, and
+    /// direct device modifications (NETCONF `<running/>`, RESTCONF, JSON-RPC).
+    pub(super) async fn plan_direct_mixed_edition(
+        &self,
+        service_edition: Option<&nos_data::merge::Edition>,
+        server_config_edition: Option<&nos_data::merge::Edition>,
+        device_modifications: Vec<nos_north::tls::NorthboundModification>,
+    ) -> Result<NorthPlan, NorthError> {
+        let wanted_services = if let Some(edition) = service_edition {
+            let mut wanted = self.running_service_tree()?;
+            nos_data::merge::apply_edition(
+                &mut wanted,
+                edition,
+                nos_data::merge::DefaultOperation::Merge,
+            )
+            .map_err(|e| NorthError::Data(Box::new(e)))?;
+            Some(wanted)
+        } else {
+            None
+        };
+        let pairs = match &wanted_services {
+            Some(wanted) => self.requests_towards(wanted)?,
+            None => Vec::new(),
+        };
+        let server_config = if let Some(edition) = server_config_edition {
+            let mut tree = self.running_server_config_tree()?;
+            let converted = if edition.fingerprint_schema() == tree.fingerprint_schema() {
+                edition.clone()
+            } else {
+                nos_data::merge::Edition {
+                    schema: Arc::clone(tree.schema()),
+                    roots: edition.roots.clone(),
+                }
+            };
+            nos_data::merge::apply_edition(
+                &mut tree,
+                &converted,
+                nos_data::merge::DefaultOperation::Merge,
+            )
+            .map_err(|e| NorthError::Data(Box::new(e)))?;
+            let bytes = self
+                .validate_server_config_tree(&tree, wanted_services.as_ref())
+                .await?;
+            Some(bytes)
+        } else {
+            None
+        };
+        let mut seen = BTreeSet::new();
+        let mut device_requests = Vec::with_capacity(device_modifications.len());
+        for modification in device_modifications {
+            let Some(id) = modification.device else {
+                continue;
+            };
+            if !seen.insert(id.as_str().to_owned()) {
+                return Err(NorthError::Usage {
+                    message: format!(
+                        "device {id} is edited twice in one plan; combine the edits first"
+                    ),
+                });
+            }
+            device_requests.push((id, modification.target));
+        }
+        device_requests.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        let mut candidate_targets = Vec::with_capacity(device_requests.len());
+        for (id, target) in device_requests {
+            let device_plan = self.server.compute_plan(&id, target).await?;
+            candidate_targets.push((id, device_plan.desired));
+        }
+        self.register_mixed_service_plan(pairs, false, server_config, candidate_targets)
+            .await
+    }
+
+    /// `commit` of the service candidate (optionally combined with server configuration and direct
+    /// device candidate edits). `None`: there is no service candidate.
     pub(super) async fn plan_service_candidate(&self) -> Result<Option<NorthPlan>, NorthError> {
         let wanted = self
             .service_candidate
@@ -541,20 +614,17 @@ impl ServerCore {
             return Ok(None);
         };
         let requests = self.requests_towards(&wanted)?;
-        let server_config = self.server_config_candidate_write().await?;
-        let candidates = self
+        let server_config = self
+            .server_config_candidate_write_with_services(Some(&wanted))
+            .await?;
+        let mut candidates = self
             .candidate
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|(id, state)| (id.clone(), state.clone()))
             .collect::<Vec<_>>();
-        if !candidates.is_empty() && server_config.is_none() {
-            // Keep the legacy service/device-only candidate rule. A server configuration edit
-            // makes this the NSO-style combined transaction path, where all three data classes
-            // are committed atomically below.
-            return Err(super::mixed_service_edit_error());
-        }
+        candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         let mut candidate_targets = Vec::with_capacity(candidates.len());
         for (id, state) in &candidates {
             let schema = self.server.models(id).await?;
@@ -567,9 +637,9 @@ impl ServerCore {
             if current != state.base {
                 return Err(candidate_expired_error());
             }
-            nos_data::validation::validate(
+            nos_data::validation::validate_complete(
                 &state.tree,
-                &nos_data::validation::OptionsValidation::default(),
+                &nos_data::validation::OptionsValidationComplete::default(),
             )
             .map_err(|report| {
                 operation_failed(format!(
@@ -579,30 +649,9 @@ impl ServerCore {
             })?;
             candidate_targets.push((id.clone(), state.tree.clone()));
         }
-        let plan = self.register_service_plan(requests, true).await?;
-        let mut candidate_text = String::new();
-        for (id, state) in &candidates {
-            let device_plan = self
-                .server
-                .compute_plan(id, ModificationTarget::Wanted(state.tree.clone()))
-                .await?;
-            candidate_text.push_str(&nos_north::sensitive::display_plan(&device_plan));
-        }
-        if let Some(commit) = self
-            .service_plans
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(&plan.plan.id)
-        {
-            commit.server_config = server_config;
-            commit.candidate_targets = candidate_targets;
-            if !candidate_text.is_empty() {
-                commit.text.push_str(&candidate_text);
-            }
-            if commit.server_config.is_some() {
-                commit.text.push_str("server configuration will change\n");
-            }
-        }
+        let plan = self
+            .register_mixed_service_plan(requests, true, server_config, candidate_targets)
+            .await?;
         if !candidates.is_empty() {
             let ids = candidates.into_iter().map(|(id, _)| id).collect();
             self.plans_candidate
@@ -625,7 +674,8 @@ impl ServerCore {
             .cloned()
     }
 
-    /// Applies a service plan, request after request (each request is one service transaction).
+    /// Applies a mixed service plan (classic services, nano-services, server configuration, and
+    /// direct device candidate edits) as one atomic `nos-txn` transaction.
     pub(super) async fn apply_service_commit(
         &self,
         id: nos_txn::tracked::IdTransaction,
@@ -647,57 +697,21 @@ impl ServerCore {
         if let Some(label) = &options.label {
             message.push_str(&format!(" label {label}"));
         }
-        let mut version = None;
-        let mut applied: Vec<Vec<usize>> = Vec::new();
         let groups = self.service_groups(&commit.requests)?;
-        for (group_index, group) in groups.iter().enumerate() {
-            let batch = group
-                .iter()
-                .filter_map(|index| commit.requests.get(*index).cloned())
-                .collect::<Vec<_>>();
-            let extra_annexes = if group_index + 1 == groups.len() {
-                commit
-                    .server_config
-                    .as_ref()
-                    .map_or_else(AnnexesService::default, |bytes| AnnexesService {
-                        writes: vec![nos_services::memory::MemoryAnnex {
-                            key: SERVER_CONFIG_ANNEX_KEY.to_owned(),
-                            bytes: bytes.clone(),
-                        }],
-                        removals: Vec::new(),
-                    })
-            } else {
-                AnnexesService::default()
-            };
-            match self
-                .server
-                .apply_plan_service_batch_with_annexes(
-                    &batch,
-                    None,
-                    &message,
-                    &identity.name,
-                    &extra_annexes,
-                    if group_index + 1 == groups.len() {
-                        &commit.candidate_targets
-                    } else {
-                        &[]
-                    },
-                )
-                .await
-            {
-                Ok(report) => {
-                    version = report.version.or(version);
-                    applied.push(group.clone());
-                }
-                Err(error) => {
-                    // Nothing of this group was written (one transaction). The groups before it
-                    // are written: bring their instances back so that the commit applies nothing.
-                    return Err(self
-                        .undo_service_groups(&commit, &applied, &message, identity, error)
-                        .await);
-                }
-            }
-        }
+        let report = self
+            .server
+            .apply_mixed_commit(
+                &commit.requests,
+                None,
+                &message,
+                &identity.name,
+                commit.server_config.as_deref(),
+                Some(&self.schema_server),
+                &AnnexesService::default(),
+                &commit.candidate_targets,
+            )
+            .await?;
+        let version = report.version;
         self.service_plans
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -716,6 +730,10 @@ impl ServerCore {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&id);
+                self.plans_candidate_expired
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(id);
             }
             if commit.server_config.is_some() {
                 *self
@@ -728,11 +746,13 @@ impl ServerCore {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner) = None;
             }
+            self.rollback_annexes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
         }
         if let Some(confirmed) = &options.confirmed {
-            self.wait_for_service_confirmation(
-                &commit, &applied, confirmed, id, &message, identity,
-            );
+            self.wait_for_service_confirmation(&commit, &groups, confirmed, id, &message, identity);
         }
         Ok(NorthboundCommitResult {
             transaction: id,
@@ -752,6 +772,8 @@ impl ServerCore {
         identity: &nos_north::tls::Identity,
         request: &nos_north::tls::QueuedCommitRequest,
         wanted: &DataTree,
+        server_config: Option<&[u8]>,
+        candidate_targets: &[(DeviceId, DataTree)],
     ) -> Result<u64, NorthError> {
         use nos_txn::lsa_queue::{LowerNodePayload, LowerNodePlan, LsaDepositResult};
         let requests = self
@@ -766,8 +788,15 @@ impl ServerCore {
         // The instance locks are held until the element is deposited.
         let mut guard = None;
         if !requests.is_empty() {
-            let (plan_service, _, _, _freshness, lock) =
-                self.server.compute_service_batch_plan(&requests).await?;
+            let (plan_service, _, _, _freshness, lock) = self
+                .server
+                .compute_service_batch_plan_with_context(
+                    &requests,
+                    server_config,
+                    Some(&self.schema_server),
+                    candidate_targets,
+                )
+                .await?;
             guard = Some(lock);
             if plan_service.is_empty() && plan_service.memory_modified() {
                 return Err(operation_failed(
@@ -775,8 +804,14 @@ impl ServerCore {
                 ));
             }
             if !plan_service.is_empty() {
-                let stored = nos_services::memory::plan_annexes(&plan_service)
+                let mut stored = nos_services::memory::plan_annexes(&plan_service)
                     .map_err(|e| NorthError::Service(Box::new(e)))?;
+                if let Some(bytes) = server_config {
+                    stored.writes.push(nos_services::memory::MemoryAnnex {
+                        key: SERVER_CONFIG_ANNEX_KEY.to_owned(),
+                        bytes: bytes.to_vec(),
+                    });
+                }
                 let cycle = CycleServices::new(
                     Arc::clone(&self.server.services_registry),
                     Arc::clone(&self.server.schemas_services) as Arc<dyn FournisseurSchemasService>,
@@ -865,12 +900,14 @@ impl ServerCore {
         Ok(id)
     }
 
-    /// The devices a service candidate changes, with their wanted configuration, and the annexes
-    /// (memory and data of the instances) that go with them: what a lower node queues for a service
-    /// commit. A candidate that changes no device gives an empty list.
+    /// The devices a service candidate changes (optionally merged with direct device and server
+    /// configuration candidate edits), with their wanted configuration, and the annexes (memory,
+    /// service data, and server configuration) that go with them.
     pub(super) async fn lsa_service_targets(
         &self,
         wanted: &DataTree,
+        server_config: Option<&[u8]>,
+        candidate_targets: &[(DeviceId, DataTree)],
     ) -> Result<LowerPayload, NorthError> {
         let requests = self
             .requests_towards(wanted)?
@@ -878,11 +915,25 @@ impl ServerCore {
             .map(|(request, _)| request)
             .collect::<Vec<_>>();
         if requests.is_empty() {
-            return Ok(LowerPayload::default());
+            let mut annexes = Vec::new();
+            if let Some(bytes) = server_config {
+                annexes.push((SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes.to_vec())));
+            }
+            return Ok(LowerPayload {
+                targets: candidate_targets.to_vec(),
+                annexes,
+            });
         }
         self.ensure_one_package(&requests)?;
-        let (plan_service, _, _, _freshness, _guard) =
-            self.server.compute_service_batch_plan(&requests).await?;
+        let (plan_service, _, _, _freshness, _guard) = self
+            .server
+            .compute_service_batch_plan_with_context(
+                &requests,
+                server_config,
+                Some(&self.schema_server),
+                candidate_targets,
+            )
+            .await?;
         if plan_service.is_empty() && plan_service.memory_modified() {
             return Err(operation_failed(
                 "the service commit changes no device: use the ordinary commit".to_owned(),
@@ -903,6 +954,9 @@ impl ServerCore {
             .map(|annex| (annex.key, Some(annex.bytes)))
             .collect::<Vec<_>>();
         annexes.extend(stored.removals.into_iter().map(|key| (key, None)));
+        if let Some(bytes) = server_config {
+            annexes.push((SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes.to_vec())));
+        }
         Ok(LowerPayload { targets, annexes })
     }
 
@@ -1152,46 +1206,5 @@ impl ServerCore {
             }
         }
         Ok(())
-    }
-
-    /// Undoes the groups already applied, latest first. Returns the error to report: the original
-    /// one when everything was undone, else an error that says what could not be.
-    async fn undo_service_groups(
-        &self,
-        commit: &ServiceCommit,
-        applied: &[Vec<usize>],
-        message: &str,
-        identity: &nos_north::tls::Identity,
-        error: NorthError,
-    ) -> NorthError {
-        let mut left_applied = Vec::new();
-        for group in applied.iter().rev() {
-            let mut batch = Vec::new();
-            for index in group {
-                match commit.undo.get(*index).cloned().flatten() {
-                    Some(request) => batch.push(request),
-                    None => left_applied.push(*index),
-                }
-            }
-            if batch.is_empty() {
-                continue;
-            }
-            let undo_message = format!("{message} (undo)");
-            if let Err(undo_error) = self
-                .server
-                .apply_plan_service_batch(&batch, None, &undo_message, &identity.name)
-                .await
-            {
-                tracing::warn!(error = %undo_error, "the undo of a service group failed");
-                left_applied.extend(group.iter().copied());
-            }
-        }
-        if left_applied.is_empty() {
-            return error;
-        }
-        operation_failed(format!(
-            "service commit failed ({error}) and {} instance(s) applied before could not be undone",
-            left_applied.len()
-        ))
     }
 }
