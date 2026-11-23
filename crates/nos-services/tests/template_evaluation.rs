@@ -2157,7 +2157,8 @@ fn nso_functions_sort_by_compare_max_min() {
         ("d", "max(/mot)", "NaN"),
         ("e", "compare(2, 2)", "0"),
         ("f", "compare(3, 2)", "1"),
-        ("g", "compare('9', '11')", "-1"),
+        // NSO: two constants are compared with string-compare ('9' > '11' as strings).
+        ("g", "compare('9', '11')", "1"),
         ("h", "compare('b', 'a')", "1"),
         ("i", "compare('abc', 'abd')", "-1"),
         // ascending and stable: among the two `alpha`, `b` precedes `d` in the document.
