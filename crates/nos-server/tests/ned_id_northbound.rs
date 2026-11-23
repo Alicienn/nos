@@ -300,6 +300,13 @@ async fn server_starts_with_metadata_named_ned_and_isolates_an_invalid_package()
         "http://tail-f.com/ns/ned-id/x-nc-1.0",
         YANG_V1,
     );
+    write_ned_package(
+        &packages,
+        "ned-lsa",
+        "lsa-netconf",
+        "http://tail-f.com/ns/ncs-ned",
+        YANG_V1,
+    );
     let metadata = packages.join("ned_t/package-meta-data.xml");
     let text = std::fs::read_to_string(&metadata).expect("metadata is readable");
     std::fs::write(
@@ -364,6 +371,21 @@ async fn server_starts_with_metadata_named_ned_and_isolates_an_invalid_package()
     }));
     server.attach_loader_j6(loader);
     assert!(server.ned_identities().contains(&identity));
+    let source = NcsModelSource::embedded();
+    let served = server_schema::build_with_ned_identities(
+        Some(&source),
+        &server.package_yang_files(),
+        &server.ned_identities(),
+    )
+    .expect("server schema includes loaded identities");
+    let core = ServerCore::new(Arc::clone(&server), Arc::new(served.schema));
+    let known = core.list_ned_ids().await.expect("known ned-ids");
+    assert!(
+        known
+            .iter()
+            .any(|identity| identity == "tailf-ncs-ned:lsa-netconf"),
+        "the identity prefix must come from its defining module namespace: {known:?}"
+    );
 }
 
 fn restconf_identity() -> Identity {
@@ -417,20 +439,19 @@ async fn netconf_reads_and_writes_ned_id_running_and_candidate_with_validation()
     let commits_before = store.last_commit().expect("last commit");
 
     // 1. edit-config on running sets ned-id atomically in one commit.
-    let edit_v1 = format!(
-        r#"<edit-config><target><running/></target><config>
+    let edit_v1 = r#"<edit-config><target><running/></target><config>
             <devices xmlns="http://tail-f.com/ns/ncs">
               <device>
                 <name>r1</name>
                 <device-type>
                   <netconf>
-                    <ned-id xmlns:x1="{NS_V1}">x1:x-nc-1.0</ned-id>
+                    <ned-id>x-nc-1.0</ned-id>
                   </netconf>
                 </device-type>
               </device>
             </devices>
           </config></edit-config>"#
-    );
+        .to_owned();
     let reply = send_netconf(&bench, &edit_v1).await;
     assert!(reply.contains("<ok"), "edit-config running reply: {reply}");
     assert_eq!(
@@ -602,7 +623,7 @@ async fn restconf_put_patch_get_ned_id_json_and_xml_with_validation() {
             ),
             ("Accept".to_owned(), "application/yang-data+json".to_owned()),
         ],
-        body: br#"{"tailf-ncs:ned-id":"x-nc-1.0:x-nc-1.0"}"#.to_vec(),
+        body: br#"{"tailf-ncs:ned-id":"x-nc-1.0"}"#.to_vec(),
         identity: restconf_identity(),
     };
     let resp = restconf_data::process(&bench.context, &put_json).await;
@@ -701,7 +722,7 @@ async fn restconf_put_patch_get_ned_id_json_and_xml_with_validation() {
         Some("http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0")
     );
 
-    // 4. PUT XML and PATCH XML both work with prefix:identity form.
+    // 4. PUT XML accepts an unprefixed identity and PATCH accepts prefix:identity.
     let put_xml = RestconfRequest {
         method: HttpMethod::Put,
         uri: uri_r1.to_owned(),
@@ -712,10 +733,9 @@ async fn restconf_put_patch_get_ned_id_json_and_xml_with_validation() {
             ),
             ("Accept".to_owned(), "application/yang-data+xml".to_owned()),
         ],
-        body: format!(
-            r#"<ned-id xmlns="http://tail-f.com/ns/ncs" xmlns:v1="{NS_V1}">v1:x-nc-1.0</ned-id>"#
-        )
-        .into_bytes(),
+        body: r#"<ned-id xmlns="http://tail-f.com/ns/ncs">x-nc-1.0</ned-id>"#
+            .as_bytes()
+            .to_vec(),
         identity: restconf_identity(),
     };
     let resp = restconf_data::process(&bench.context, &put_xml).await;
@@ -845,7 +865,7 @@ async fn jsonrpc_set_value_and_get_value_ned_id_with_validation() {
         &state,
         Some(&cookie),
         &format!(
-            r#"{{"jsonrpc":"2.0","id":3,"method":"set_value","params":{{"th":{th},"path":"/ncs:devices/device{{r1}}/device-type/netconf/ned-id","value":"x-nc-1.0:x-nc-1.0"}}}}"#
+            r#"{{"jsonrpc":"2.0","id":3,"method":"set_value","params":{{"th":{th},"path":"/ncs:devices/device{{r1}}/device-type/netconf/ned-id","value":"x-nc-1.0"}}}}"#
         ),
     )
     .await;

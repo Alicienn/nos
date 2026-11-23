@@ -4685,9 +4685,9 @@ impl Server {
             .map(|(identity, schema)| {
                 let canonical = identity.to_string();
                 let server_module = server_schema.and_then(|ctx| {
-                    ctx.modules_ref()
-                        .iter()
-                        .find(|module| module.namespace == identity.namespace)
+                    ctx.modules_ref().iter().find(|module| {
+                        module.namespace == identity.namespace && module.name != "nos-ned-identity"
+                    })
                 });
                 let ned_module = schema.modules_ref().iter().find(|module| {
                     module.namespace == identity.namespace && module.name != "nos-ned-identity"
@@ -4748,6 +4748,17 @@ impl Server {
             .iter()
             .find(|(_, _, aliases)| aliases.iter().any(|alias| alias == input))
         {
+            return Ok(canonical.clone());
+        }
+        let local_matches = known
+            .iter()
+            .filter(|(canonical, _, _)| {
+                canonical
+                    .rsplit_once(':')
+                    .is_some_and(|(_, name)| name == input)
+            })
+            .collect::<Vec<_>>();
+        if let [(canonical, _, _)] = local_matches.as_slice() {
             return Ok(canonical.clone());
         }
         let choices = if known.is_empty() {
@@ -5394,9 +5405,38 @@ impl Server {
         let (record, profile) = self
             .device_and_profile(device)
             .map_err(NorthError::Device)?;
+        if record.capabilities.is_empty()
+            && self
+                .ned_schema_for_device(&record)
+                .map_err(NorthError::Device)?
+                .is_some()
+        {
+            let target = ssh_target_keyed(&record)?;
+            let connector = NetconfConnector::per_profile(
+                self.profile_for_device(&record, profile)
+                    .map_err(NorthError::Device)?,
+            );
+            let session = connector.open(&target, None).await.map_err(|e| {
+                NorthError::Device(Box::new(DeviceError::from_connection(record.id.clone(), e)))
+            })?;
+            let capabilities = session.capabilities().all_of_them.clone();
+            if let Err(error) = session.close().await {
+                tracing::warn!(device = %record.id, error = %error, "failed to close NETCONF session");
+            }
+            Inventory::on(&self.store)
+                .memorize_capabilities(device, &capabilities, author, now())
+                .map_err(|error| NorthError::Device(Box::new(error)))?;
+        }
+        let (record, profile) = self
+            .device_and_profile(device)
+            .map_err(NorthError::Device)?;
         let settings = record
             .offline_settings(profile)
             .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let mut settings = settings;
+        if profile.name == nos_connect::profile::NED_ID_DEFAULT_PROFILE {
+            settings.read_filters = Self::ned_config_read_filters(&schema, &record.capabilities);
+        }
         let filter = nos_devices::sync::build_filter(device, &settings)
             .map_err(|e| NorthError::Device(Box::new(e)))?;
         let service_filter_xml = match filter {
@@ -5960,31 +6000,47 @@ impl Server {
         if profile.name == nos_connect::profile::NED_ID_DEFAULT_PROFILE
             && let Some(schema) = self.ned_schema_for_device(device)?
         {
-            let filters = schema
-                .roots()
-                .into_iter()
-                .filter(|root| {
-                    root.is_config()
-                        && !matches!(
-                            root.module(),
-                            "tailf-common" | "tailf-ncs" | "tailf-ncs-ned" | "nos-ned-identity"
-                        )
-                })
-                .map(|root| {
-                    let namespace = root
-                        .namespace()
-                        .replace('&', "&amp;")
-                        .replace('"', "&quot;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;");
-                    format!("<{} xmlns=\"{}\"/>", root.name(), namespace)
-                })
-                .collect::<Vec<_>>();
+            let filters = Self::ned_config_read_filters(&schema, &device.capabilities);
             if !filters.is_empty() {
                 profile.read_filters = filters;
             }
         }
         Ok(profile)
+    }
+
+    fn ned_config_read_filters(schema: &YangContext, capabilities: &[String]) -> Vec<String> {
+        let announced: BTreeSet<_> = capabilities
+            .iter()
+            .filter_map(|capability| {
+                capability
+                    .split_once("?module=")?
+                    .1
+                    .split(['&', '?'])
+                    .next()
+            })
+            .filter(|name| !name.is_empty())
+            .collect();
+        schema
+            .roots()
+            .into_iter()
+            .filter(|root| {
+                root.is_config()
+                    && announced.contains(root.module())
+                    && !matches!(
+                        root.module(),
+                        "tailf-common" | "tailf-ncs" | "tailf-ncs-ned" | "nos-ned-identity"
+                    )
+            })
+            .map(|root| {
+                let namespace = root
+                    .namespace()
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
+                format!("<{} xmlns=\"{}\"/>", root.name(), namespace)
+            })
+            .collect()
     }
 
     fn warn_ned_schema_mismatch(
@@ -6190,7 +6246,13 @@ impl Server {
             }
         };
 
-        let settings = session.settings().cloned();
+        let mut settings = session.settings().cloned();
+        if profile.name == nos_connect::profile::NED_ID_DEFAULT_PROFILE
+            && let Some(settings) = settings.as_mut()
+        {
+            settings.read_filters = Self::ned_config_read_filters(&schema, &caps_session);
+            session.update_settings(settings.clone());
+        }
         let outcome = nos_devices::sync::sync_on_session(
             &mut session,
             &eq,
