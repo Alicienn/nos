@@ -342,6 +342,10 @@ class Node(object):
         self._schema_path = "/" if is_root else _schema_child_path(parent, self._name, self._module)
         self._children = {}
         self._is_root = is_root
+        self._prefixes = _merge_prefixes(
+            getattr(parent, "_prefixes", None) if parent is not None else getattr(self, "_namespaces", None),
+            cs_node,
+        )
 
     def _trans(self):
         return self._backend if hasattr(self._backend, "th") else None
@@ -356,50 +360,25 @@ class Node(object):
         return self._backend.maapi if self._trans() is not None else self._backend
 
     def _schema_child(self, name):
-        actual, module = _resolve_child(self._cs_node, name, self._module)
+        actual, module = _resolve_child(self._cs_node, name, self._module, self._prefixes)
         if actual is None:
             raise AttributeError("%s n'a pas d'attribut %r" % (self._path, name))
-        cache_key = self._schema_path.rstrip("/") + "/" + actual
-        if "{" in cache_key:
-            cache_key = cache_key.split("{", 1)[0]
-        return _schema(cache_key, self._backend), actual, module
+        is_device_cfg = _is_device_config_child(self, actual, module)
+        if is_device_cfg:
+            cache_key = self._path.rstrip("/") + "/" + actual
+        else:
+            cache_key = _schema_cache_key(self._schema_path, actual)
+        return _schema(cache_key, self._backend), actual, module, cache_key, is_device_cfg
 
     def __getattr__(self, name):
         if name.startswith("_"):
             raise AttributeError(name)
-        module = None
-        local = name
-        if "__" in name:
-            module, local = name.split("__", 1)
-        candidate_names = [local.replace("_", "-")]
-        if local.replace("_", "-") != local:
-            candidate_names.append(local)
-        for candidate in candidate_names:
-            try:
-                cs_node, actual, found_module = self._schema_child(candidate if module is None else module + ":" + candidate)
-            except AttributeError:
-                continue
-            if module is not None and found_module != module:
-                continue
-            key = module + "__" + local if module else local
-            if key in self._children:
-                cached = self._children[key]
-                if isinstance(cached, Choice):
-                    return cached.get_value()
-                if isinstance(cached, Leaf) and _base_yang_type(cached._cs_node) != "empty":
-                    return cached.get_value()
-                return cached
-            node = self._make_child(cs_node, found_module)
-            node._module = found_module
-            node._path = _child_path(self, actual, found_module)
-            node._schema_path = self._schema_path.rstrip("/") + "/" + actual
-            self._children[key] = node
-            if isinstance(node, Choice):
-                return node.get_value()
-            if isinstance(node, Leaf) and _base_yang_type(node._cs_node) != "empty":
-                return node.get_value()
-            return node
-        raise AttributeError("%s n'a pas d'attribut %r" % (self._path, name))
+        node = self._lookup_child(name)
+        if isinstance(node, Choice):
+            return node.get_value()
+        if isinstance(node, Leaf) and _base_yang_type(node._cs_node) != "empty":
+            return node.get_value()
+        return node
 
     def _make_child(self, cs_node, module):
         if getattr(cs_node, "type_yang", "") == "choice":
@@ -418,7 +397,7 @@ class Node(object):
         return cls(self._backend, cs_node, self)
 
     def __setattr__(self, name, value):
-        if name.startswith("_") or name in ("_backend", "_cs_node", "_parent", "_name", "_module", "_path", "_schema_path", "_children", "_is_root"):
+        if name.startswith("_"):
             object.__setattr__(self, name, value)
             return
         child = self._lookup_child(name)
@@ -442,26 +421,23 @@ class Node(object):
             module, local = name.split(":", 1)
         elif "__" in name:
             module, local = name.split("__", 1)
-        candidates = [local]
         dashed = local.replace("_", "-")
-        if dashed != local:
-            candidates = [dashed, local]
+        candidates = [dashed, local] if dashed != local else [local]
         for candidate in candidates:
-            requested = module + ":" + candidate if module else candidate
+            requested = (module + ":" + candidate) if module is not None else candidate
             try:
-                cs_node, actual, found_module = self._schema_child(requested)
+                cs_node, actual, found_module, schema_path, is_device_cfg = self._schema_child(requested)
             except AttributeError:
                 continue
-            if module is not None and found_module != module:
-                continue
-            key = (module + "__" + local.replace("-", "_")) if module else local.replace("-", "_")
-            if key not in self._children:
+            cache_key = (found_module, actual)
+            if cache_key not in self._children:
                 node = self._make_child(cs_node, found_module)
-                node._module = found_module
+                node._module = "" if is_device_cfg else found_module
                 node._path = _child_path(self, actual, found_module)
-                node._schema_path = self._schema_path.rstrip("/") + "/" + actual
-                self._children[key] = node
-            return self._children[key]
+                node._schema_path = schema_path
+                node._prefixes = _merge_prefixes(self._prefixes, cs_node)
+                self._children[cache_key] = node
+            return self._children[cache_key]
         raise AttributeError("%s n'a pas d'attribut %r" % (self._path, name))
 
 
@@ -894,9 +870,22 @@ class Case(Node):
     def __getattr__(self, name):
         if name.startswith("_"):
             raise AttributeError(name)
-        local = name.replace("_", "-")
-        child, actual, module = _schema_child_at(self._schema_path, self._case, local, self._module, self._backend)
-        return self._make_child(child, module)
+        module = None
+        local = name
+        if "__" in name:
+            module, local = name.split("__", 1)
+        dashed = local.replace("_", "-")
+        candidates = [dashed, local] if dashed != local else [local]
+        for candidate in candidates:
+            requested = (module + ":" + candidate) if module is not None else candidate
+            try:
+                child, actual, found_module = _schema_child_at(
+                    self._schema_path, self._case, requested, self._module, self._backend, self._prefixes
+                )
+            except AttributeError:
+                continue
+            return self._make_child(child, found_module)
+        raise AttributeError("%s n'a pas d'attribut %r" % (self._path, name))
 
 
 _SCHEMA_CACHE = {}
@@ -955,12 +944,94 @@ def _schema_child_path(parent, name, module):
     return base + "/" + (name if ":" in name or not module else module + ":" + name)
 
 
-def _resolve_child(cs_node, requested, inherited_module):
+def _extract_prefixes(cs_node):
+    """Returns a `prefix -> module` dict from a schema node's `prefixes` metadata."""
+    mapping = {}
+    if cs_node is None:
+        return mapping
+    raw = getattr(cs_node, "prefixes", None)
+    if not raw:
+        return mapping
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if k and v:
+                mapping[str(k)] = str(v)
+        return mapping
+    for item in raw:
+        if isinstance(item, tuple) and len(item) == 2:
+            if item[0] and item[1]:
+                mapping[str(item[0])] = str(item[1])
+        elif hasattr(item, "name") and hasattr(item, "value"):
+            if item.name and item.value:
+                mapping[str(item.name)] = str(item.value)
+    return mapping
+
+
+def _merge_prefixes(base, cs_node):
+    mapping = dict(base) if isinstance(base, dict) else {}
+    mapping.update(_extract_prefixes(cs_node))
+    return mapping
+
+
+def _module_matches(wanted, actual_module, prefixes=None):
+    """Checks whether a module qualifier (YANG prefix or module name, `_` or `-`) matches `actual_module`."""
+    if wanted is None:
+        return True
+    wanted_dashed = wanted.replace("_", "-")
+    if actual_module in (wanted, wanted_dashed):
+        return True
+    if not prefixes:
+        return False
+    for key in (wanted, wanted_dashed):
+        if prefixes.get(key) == actual_module:
+            return True
+    for pref, mod in prefixes.items():
+        if mod == actual_module and pref in (wanted, wanted_dashed):
+            return True
+        if pref == actual_module and mod in (wanted, wanted_dashed):
+            return True
+    return False
+
+
+def _is_device_config_child(parent, actual, module):
+    """Returns True when navigating from `/ncs:devices/device{<name>}` into its per-device `config`."""
+    if not isinstance(parent, ListElement):
+        return False
+    if parent._name != "device":
+        return False
+    if actual.split(":", 1)[-1] != "config":
+        return False
+    if not _module_matches("ncs", parent._module, parent._prefixes) and parent._module != "tailf-ncs":
+        return False
+    if module and not _module_matches("ncs", module, parent._prefixes) and module != "tailf-ncs":
+        return False
+    return True
+
+
+def _schema_cache_key(schema_path, actual):
+    """Builds the schema lookup path, preserving `device{<name>}` before `/config` for per-device schemas."""
+    raw = schema_path.rstrip("/") + "/" + actual
+    if "{" not in raw:
+        return raw
+    segments = _split_path_segments(raw)
+    cleaned = []
+    for idx, seg in enumerate(segments):
+        keep_keys = False
+        if "{" in seg and idx + 1 < len(segments):
+            base_name = seg.split("{", 1)[0].split(":", 1)[-1]
+            next_name = segments[idx + 1].split("{", 1)[0].split(":", 1)[-1]
+            if base_name == "device" and next_name == "config":
+                keep_keys = True
+        cleaned.append(seg if keep_keys else seg.split("{", 1)[0])
+    return "/" + "/".join(cleaned)
+
+
+def _resolve_child(cs_node, requested, inherited_module, prefixes=None):
     wanted_module, wanted_name = (requested.split(":", 1) if ":" in requested else (None, requested))
     candidates = []
     for child_name in cs_node.children:
         module, local = child_name.split(":", 1) if ":" in child_name else (inherited_module, child_name)
-        if local == wanted_name and (wanted_module is None or module == wanted_module):
+        if local == wanted_name and _module_matches(wanted_module, module, prefixes):
             candidates.append((child_name, module))
     if not candidates:
         return None, None
@@ -968,8 +1039,8 @@ def _resolve_child(cs_node, requested, inherited_module):
     return actual, module
 
 
-def _schema_child_at(base, cs_node, name, inherited_module, backend):
-    actual, module = _resolve_child(cs_node, name, inherited_module)
+def _schema_child_at(base, cs_node, name, inherited_module, backend, prefixes=None):
+    actual, module = _resolve_child(cs_node, name, inherited_module, prefixes)
     if actual is None:
         raise AttributeError("node without child %r" % name)
     node = _schema(base.rstrip("/") + "/" + actual, backend)
@@ -1258,7 +1329,8 @@ def as_pyval(mobj, name_type=3, include_operations=False, enum_as_string=True):
             else:
                 module, raw = mobj._module, child_name
             try:
-                child = mobj._lookup_child(module + "__" + raw.replace("-", "_") if module != mobj._module else raw.replace("-", "_"))
+                lookup = (module + ":" + raw) if module and module != mobj._module else raw
+                child = mobj._lookup_child(lookup)
             except AttributeError:
                 continue
             if isinstance(child, Choice) or isinstance(child, Case):

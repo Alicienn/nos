@@ -1020,7 +1020,11 @@ class Maapi(object):
             return self.get_elem(th, path)
         except Exception as exc:
             from ncs.maagic import Error
-            if isinstance(exc, Error) and (exc.path == path or "absente" in str(exc)):
+            if isinstance(exc, Error) and (
+                exc.path == path
+                or exc.confd_errno == _error.ERR_NOEXISTS
+                or "absente" in str(exc)
+            ):
                 return None
             raise
 
