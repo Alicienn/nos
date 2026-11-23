@@ -36,12 +36,12 @@ pub trait SchemasProvider: Send + Sync {
     fn schema(&self, device: &str) -> Option<Arc<YangContext>>;
     /// Profile (M6) of the device, or `None` if it is unknown. No `ned-id` in J3.
     fn profile(&self, device: &str) -> Option<String>;
-    /// All known devices, sorted.
-    fn devices(&self) -> Vec<String>;
-    /// NED identifier of the device (e.g. `cisco-ios-cli-6.90:cisco-ios-cli-6.90`), if known.
+    /// Canonical `namespace:name` NED identity, if the device is associated with a loaded NED.
     fn ned_id(&self, _device: &str) -> Option<String> {
         None
     }
+    /// All known devices, sorted.
+    fn devices(&self) -> Vec<String>;
 }
 
 /// Bounds of a template application (starting values: 64, 100 000, 1 000 000).

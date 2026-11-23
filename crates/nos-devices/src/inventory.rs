@@ -99,6 +99,7 @@ pub const DEFAULT_PORT: u16 = NETCONF_DEFAULT_PORT;
 
 const MAGIC_RECORD: &[u8; 5] = b"NOSEQ";
 const VERSION_RECORD: u8 = 1;
+const VERSION_RECORD_NED_ID: u8 = 2;
 const TAG_SOURCE_ENVIRONMENT: u8 = 1;
 /// Encrypted credentials record tag (J2, WP203): `2 | n u32 LE | n bytes` (nonce, ciphertext, tag).
 const TAG_SOURCE_DIGITS: u8 = 2;
@@ -474,6 +475,22 @@ fn write_text(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(bytes);
 }
 
+fn valid_ned_id(value: &str) -> bool {
+    if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((namespace, name)) = value.rsplit_once(':') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    !namespace.is_empty()
+        && (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
 /// Encodes a record (format: see the module documentation). Deterministic: same fields, same bytes.
 /// Checks nothing (see [`Device::validate`]).
 ///
@@ -485,9 +502,17 @@ fn write_text(buf: &mut Vec<u8>, s: &str) {
 /// # Ok(()) }
 /// ```
 pub fn encode_record(device: &Device) -> Vec<u8> {
+    encode_record_with_ned_id(device, None)
+}
+
+fn encode_record_with_ned_id(device: &Device, ned_id: Option<&str>) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(MAGIC_RECORD);
-    buf.push(VERSION_RECORD);
+    buf.push(if ned_id.is_some() {
+        VERSION_RECORD_NED_ID
+    } else {
+        VERSION_RECORD
+    });
     write_text(&mut buf, device.id.as_str());
     write_text(&mut buf, &device.host);
     buf.extend_from_slice(&device.port.to_le_bytes());
@@ -511,6 +536,9 @@ pub fn encode_record(device: &Device) -> Vec<u8> {
     buf.extend_from_slice(&n.to_le_bytes());
     for cap in &device.capabilities {
         write_text(&mut buf, cap);
+    }
+    if let Some(ned_id) = ned_id {
+        write_text(&mut buf, ned_id);
     }
     buf
 }
@@ -592,6 +620,13 @@ impl<'a> RecordReader<'a> {
 /// # Ok(()) }
 /// ```
 pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError> {
+    decode_record_with_ned_id(id, bytes).map(|(device, _)| device)
+}
+
+fn decode_record_with_ned_id(
+    id: &DeviceId,
+    bytes: &[u8],
+) -> Result<(Device, Option<String>), DeviceError> {
     let mut reader = RecordReader::new(id, bytes);
 
     let magic = reader.read_bytes(5)?;
@@ -600,7 +635,7 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
     }
 
     let version = reader.read_u8()?;
-    if version != VERSION_RECORD {
+    if version != VERSION_RECORD && version != VERSION_RECORD_NED_ID {
         return Err(reader.error(format!("unknown format version: {version}")));
     }
 
@@ -644,19 +679,28 @@ pub fn decode_record(id: &DeviceId, bytes: &[u8]) -> Result<Device, DeviceError>
         capabilities.push(reader.read_text()?);
     }
 
+    let ned_id = if version == VERSION_RECORD_NED_ID {
+        Some(reader.read_text()?)
+    } else {
+        None
+    };
+
     if reader.pos != reader.bytes.len() {
         return Err(reader.error("extra bytes after the end of the record"));
     }
 
-    Ok(Device {
-        id: id.clone(),
-        host,
-        port,
-        profile,
-        identifiers,
-        fingerprint_host,
-        capabilities,
-    })
+    Ok((
+        Device {
+            id: id.clone(),
+            host,
+            port,
+            profile,
+            identifiers,
+            fingerprint_host,
+            capabilities,
+        },
+        ned_id,
+    ))
 }
 
 /// View on the store that holds the inventory. Freely copyable (a reference).
@@ -726,6 +770,34 @@ impl<'m> Inventory<'m> {
         author: &str,
         timestamp: Timestamp,
     ) -> Result<CommitNumber, DeviceError> {
+        self.add_inner(device, known_profiles, author, timestamp, None)
+    }
+
+    /// Adds a device and its NETCONF NED identity in one inventory commit.
+    pub fn add_with_ned_id(
+        &self,
+        device: Device,
+        ned_id: &str,
+        known_profiles: &[String],
+        author: &str,
+        timestamp: Timestamp,
+    ) -> Result<CommitNumber, DeviceError> {
+        if !valid_ned_id(ned_id) {
+            return Err(DeviceError::InventoryInvalid {
+                reason: format!("device {} : invalid ned-id", device.id),
+            });
+        }
+        self.add_inner(device, known_profiles, author, timestamp, Some(ned_id))
+    }
+
+    fn add_inner(
+        &self,
+        device: Device,
+        known_profiles: &[String],
+        author: &str,
+        timestamp: Timestamp,
+        ned_id: Option<&str>,
+    ) -> Result<CommitNumber, DeviceError> {
         device.validate()?;
 
         if !known_profiles.contains(&device.profile) {
@@ -755,7 +827,7 @@ impl<'m> Inventory<'m> {
             });
         }
 
-        let bytes = encode_record(&device);
+        let bytes = encode_record_with_ned_id(&device, ned_id);
         tx.add(DeviceChange::Record {
             device: device.id.clone(),
             record: Some(bytes),
@@ -864,6 +936,75 @@ impl<'m> Inventory<'m> {
         }
     }
 
+    /// Reads the canonical `namespace:name` NED identity associated with a device.
+    pub fn ned_id(&self, id: &DeviceId) -> Result<Option<String>, DeviceError> {
+        let bytes = self
+            .store
+            .read_record(id)
+            .map_err(|source| DeviceError::Storage {
+                device: id.clone(),
+                source,
+            })?
+            .ok_or_else(|| DeviceError::UnknownDevice { id: id.clone() })?;
+        decode_record_with_ned_id(id, &bytes).map(|(_, ned_id)| ned_id)
+    }
+
+    /// Sets or clears a NED identity with one inventory commit.
+    pub fn set_ned_id(
+        &self,
+        id: &DeviceId,
+        ned_id: Option<&str>,
+        author: &str,
+        timestamp: Timestamp,
+    ) -> Result<Option<CommitNumber>, DeviceError> {
+        if ned_id.is_some_and(|value| !valid_ned_id(value)) {
+            return Err(DeviceError::InvalidModification {
+                device: id.clone(),
+                field: "ned-id".to_owned(),
+                reason: "invalid identity".to_owned(),
+            });
+        }
+        let mut tx = self
+            .store
+            .writing()
+            .map_err(|source| DeviceError::Storage {
+                device: id.clone(),
+                source,
+            })?;
+        let record = self
+            .store
+            .read_record(id)
+            .map_err(|source| DeviceError::Storage {
+                device: id.clone(),
+                source,
+            })?
+            .ok_or_else(|| DeviceError::UnknownDevice { id: id.clone() })?;
+        let (device, previous) = decode_record_with_ned_id(id, &record)?;
+        if previous.as_deref() == ned_id {
+            return Ok(None);
+        }
+        let new_record = encode_record_with_ned_id(&device, ned_id);
+        tx.add(DeviceChange::Record {
+            device: id.clone(),
+            record: Some(new_record),
+        })
+        .map_err(|source| DeviceError::Storage {
+            device: id.clone(),
+            source,
+        })?;
+        let commit = tx
+            .validate(
+                author.to_owned(),
+                format!("inventory : NED identity of {id}"),
+                timestamp,
+            )
+            .map_err(|source| DeviceError::Storage {
+                device: id.clone(),
+                source,
+            })?;
+        Ok(Some(commit))
+    }
+
     /// All devices, **sorted by identifier** (byte order of the
     /// name), read in a single store snapshot. A single corrupt
     /// record makes the whole list fail ([`DeviceError::CorruptRecord`]): never a partial list.
@@ -937,13 +1078,13 @@ impl<'m> Inventory<'m> {
             None => return Err(DeviceError::UnknownDevice { id: id.clone() }),
         };
 
-        let mut eq = decode_record(id, &record_bytes)?;
+        let (mut eq, ned_id) = decode_record_with_ned_id(id, &record_bytes)?;
         if eq.capabilities.as_slice() == capabilities {
             return Ok(None);
         }
 
         eq.capabilities = capabilities.to_vec();
-        let new_record = encode_record(&eq);
+        let new_record = encode_record_with_ned_id(&eq, ned_id.as_deref());
 
         tx.add(DeviceChange::Record {
             device: id.clone(),
@@ -1070,7 +1211,7 @@ impl<'m> Inventory<'m> {
                 source,
             })?
             .ok_or_else(|| DeviceError::UnknownDevice { id: id.clone() })?;
-        let mut eq = decode_record(id, &record)?;
+        let (mut eq, ned_id) = decode_record_with_ned_id(id, &record)?;
         let invalid = |field: &str, reason: &str| DeviceError::InvalidModification {
             device: id.clone(),
             field: field.to_owned(),
@@ -1125,7 +1266,7 @@ impl<'m> Inventory<'m> {
                 known_items: known_profiles.to_vec(),
             });
         }
-        let new_value = encode_record(&eq);
+        let new_value = encode_record_with_ned_id(&eq, ned_id.as_deref());
         if new_value == record {
             return Ok(None);
         }
@@ -1354,5 +1495,45 @@ mod tests {
 
         // Truncation
         assert!(decode_record(&id, &bytes[..10]).is_err());
+    }
+
+    #[test]
+    fn ned_identity_survives_inventory_updates_and_can_be_cleared() {
+        let store = Store::in_memory().expect("store");
+        let inventory = Inventory::on(&store);
+        let device = Device::new(
+            "r1",
+            "10.0.0.1",
+            "profile",
+            CredentialsSource::Environment {
+                user: "USER".to_owned(),
+                password: "PASS".to_owned(),
+            },
+            "fp",
+        )
+        .expect("device");
+        let id = device.id.clone();
+        inventory
+            .add_with_ned_id(
+                device,
+                "http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0",
+                &["profile".to_owned()],
+                "alice",
+                Timestamp(1),
+            )
+            .expect("add device with NED identity");
+
+        inventory
+            .memorize_capabilities(&id, &["urn:example:base".to_owned()], "alice", Timestamp(2))
+            .expect("memorize capabilities");
+        assert_eq!(
+            inventory.ned_id(&id).expect("read NED identity").as_deref(),
+            Some("http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0")
+        );
+
+        inventory
+            .set_ned_id(&id, None, "alice", Timestamp(3))
+            .expect("clear NED identity");
+        assert_eq!(inventory.ned_id(&id).expect("read cleared identity"), None);
     }
 }
