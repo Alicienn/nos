@@ -2292,10 +2292,18 @@ impl OperationsNetconf {
                     ));
                 }
                 let wrapped = format!("<netconf-config>{}</netconf-config>", config.0);
-                let (_, attributs_config, mut roots, _) = read_xml(wrapped.as_bytes())?;
-                let devices_node = roots.iter().find(|n| n.name == "devices").cloned();
-                let device_contents = devices_node.as_ref().map(|n| n.children.clone());
-                if device_contents.is_some() && roots.len() != 1 {
+                let (_, attributs_config, roots, _) = read_xml(wrapped.as_bytes())?;
+                let devices_node = roots.iter().find(|node| node.name == "devices").cloned();
+                let (devices_roots, server_roots): (Vec<NodeXml>, Vec<NodeXml>) =
+                    roots.into_iter().partition(|n| n.name == "devices");
+                let has_device_entries = devices_roots
+                    .iter()
+                    .any(|d| d.children.iter().any(|c| c.name == "device"));
+                if !devices_roots.is_empty()
+                    && !server_roots.is_empty()
+                    && !has_device_entries
+                    && core.schema_server().node("/tailf-ncs:devices").is_err()
+                {
                     return Err(protocol(
                         ErrorLabel::InvalidValue,
                         "config mixes server and device roots; send them separately",
@@ -2303,15 +2311,14 @@ impl OperationsNetconf {
                         vec![],
                     ));
                 }
-                let root = if let Some(devices) = device_contents {
-                    roots = devices;
-                    "devices"
-                } else {
-                    "config"
-                };
                 let mut modifications = Vec::new();
-                if root == "devices" {
-                    for device in roots.iter().filter(|e| e.name == "device") {
+                if !devices_roots.is_empty() {
+                    let device_children: Vec<&NodeXml> = devices_roots
+                        .iter()
+                        .flat_map(|d| d.children.iter())
+                        .filter(|e| e.name == "device")
+                        .collect();
+                    for device in device_children {
                         let operation = device
                             .attrs
                             .iter()
@@ -2530,13 +2537,25 @@ impl OperationsNetconf {
                             target: ModificationTarget::Edition(ed),
                         });
                     }
-                } else {
+                }
+                if !server_roots.is_empty() {
                     let schema = core.schema_server();
+                    let server_xml = if devices_roots.is_empty() {
+                        config.0.clone()
+                    } else {
+                        let mut rendered = String::new();
+                        for node in &server_roots {
+                            rendered.push_str(&serialize_node_rpc_bound(node, config.0.len())?);
+                        }
+                        rendered
+                    };
+                    let mut skip_server_edit = false;
                     if default_operation == "none" {
-                        let _ = normalize_config_defaults(&config.0, &schema, "none")?;
-                        let wrapped = format!("<netconf-config>{}</netconf-config>", config.0);
-                        let (_, _, roots, _) = read_xml(wrapped.as_bytes())?;
-                        if !roots.iter().any(contains_operation) {
+                        let _ = normalize_config_defaults(&server_xml, &schema, "none")?;
+                        let wrapped_server =
+                            format!("<netconf-config>{server_xml}</netconf-config>");
+                        let (_, _, parsed_server_roots, _) = read_xml(wrapped_server.as_bytes())?;
+                        if !parsed_server_roots.iter().any(contains_operation) {
                             let northbound = crate::tls::NorthboundTarget::Server(
                                 nos_data::path::DataPath::root(),
                             );
@@ -2549,7 +2568,7 @@ impl OperationsNetconf {
                                 )
                                 .await?;
                             let present = tree.as_ref().is_some_and(|tree| {
-                                roots
+                                parsed_server_roots
                                     .iter()
                                     .all(|n| existing_config_path(n, "", &schema, tree))
                             });
@@ -2561,24 +2580,27 @@ impl OperationsNetconf {
                                     vec![],
                                 ));
                             }
-                            return Ok("<ok/>".into());
+                            skip_server_edit = true;
                         }
                     }
-                    let payload = normalize_config_defaults(&config.0, &schema, default_operation)?;
-                    let ed = decoder_edition_xml(
-                        &schema,
-                        payload.as_bytes(),
-                        &DecodingOptions {
-                            attribute_default: true,
-                            ..DecodingOptions::default()
-                        },
-                    )
-                    .map_err(|e| NorthError::Data(Box::new(e)))?;
-                    let modification_target = ModificationTarget::Edition(ed);
-                    modifications.push(NorthboundModification {
-                        device: None,
-                        target: modification_target,
-                    });
+                    if !skip_server_edit {
+                        let payload =
+                            normalize_config_defaults(&server_xml, &schema, default_operation)?;
+                        let ed = decoder_edition_xml(
+                            &schema,
+                            payload.as_bytes(),
+                            &DecodingOptions {
+                                attribute_default: true,
+                                ..DecodingOptions::default()
+                            },
+                        )
+                        .map_err(|e| NorthError::Data(Box::new(e)))?;
+                        let modification_target = ModificationTarget::Edition(ed);
+                        modifications.push(NorthboundModification {
+                            device: None,
+                            target: modification_target,
+                        });
+                    }
                 }
                 if modifications.is_empty() {
                     return Ok("<ok/>".into());

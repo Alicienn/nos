@@ -16,7 +16,7 @@ pub mod side_effect;
 
 pub use engine::{
     ExternalNanoCallback, NanoCallbackContext, NanoCallbackRegistry, NanoCallbackResult, NanoClock,
-    NanoEngine, NanoEvalOutput, NanoStateCallback, ReactiveOutcome,
+    NanoEngine, NanoEngineSnapshot, NanoEvalOutput, NanoStateCallback, ReactiveOutcome,
 };
 pub use kicker::{DataKicker, KickerPhase, KickerRegistry, ReactiveLoopGuard};
 pub use model::{

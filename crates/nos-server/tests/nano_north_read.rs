@@ -513,8 +513,64 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
         "modify combined candidate",
     );
     let plan = ok(core.prepare_candidate_plan(&identity).await, "prepare plan");
-    let err = core
-        .apply_plan(
+
+    // Dry-run must preview BOTH the nano-service progression (seeing candidate allocations!)
+    // and the server configuration change, while persisting NEITHER.
+    let dry = ok(
+        core.apply_plan(
+            &identity,
+            &plan,
+            &nos_north::tls::NorthCommitOptions {
+                message: "combined nano and server config dry-run".to_owned(),
+                without_effect: true,
+                confirmed: None,
+                comment: None,
+                label: None,
+            },
+        )
+        .await,
+        "dry-run combined nano and server config",
+    );
+    let dry_text = dry.plan_text.unwrap_or_default();
+    assert!(
+        dry_text.contains("vm-requested")
+            && dry_text.contains("skipped (dry-run)")
+            && dry_text.contains("server configuration will change"),
+        "combined dry-run must show nano state transition seeing candidate allocations and server config change:\n{dry_text}"
+    );
+
+    let alloc_path = ok(
+        DataPath::parse("/vm-nano:allocations/entry[name='gamma']/ip"),
+        "alloc path",
+    );
+    let running_before = some(
+        ok(
+            core.read_config(
+                &identity,
+                nos_north::tls::Datastore::Running,
+                &NorthboundTarget::Server(DataPath::root()),
+                nos_north::tls::ReadVersion::Current,
+            )
+            .await,
+            "read running before commit",
+        ),
+        "running tree before commit",
+    );
+    assert!(running_before.obtain(&alloc_path).is_none());
+    let gamma_inst = IdInstance::from_path(&ok(
+        DataPath::parse("/tailf-ncs:services/vm-nano:vm-svc[name='gamma']"),
+        "gamma path",
+    ));
+    assert!(!some(
+        server.with_nano_engine(|engine| engine.plan(&gamma_inst).is_some()),
+        "nano engine"
+    ));
+
+    // Real commit accepts both server configuration and nano-service atomically in one transaction:
+    // the nano-service sees `allocations/entry[name='gamma']/ip = 10.2.3.4` from the candidate so
+    // `vm-requested` reaches `reached` and queues `boot-vm` immediately.
+    let committed = ok(
+        core.apply_plan(
             &identity,
             &plan,
             &nos_north::tls::NorthCommitOptions {
@@ -525,26 +581,14 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
                 label: None,
             },
         )
-        .await
-        .expect_err("combined nano-service + server config commit must be refused");
+        .await,
+        "apply combined nano and server config",
+    );
     assert!(
-        matches!(
-            &err,
-            NorthError::Protocol {
-                label: nos_north::errors::ErrorLabel::OperationNotSupported,
-                message,
-                ..
-            } if message.contains("nano-service")
-        ),
-        "unexpected error for combined nano + server config commit: {err}"
+        committed.version.is_some(),
+        "combined nano + server config commit must produce a store version"
     );
-
-    // Neither server config nor nano plan was partially persisted.
-    let alloc_path = ok(
-        DataPath::parse("/vm-nano:allocations/entry[name='gamma']/ip"),
-        "alloc path",
-    );
-    let running = some(
+    let running_after = some(
         ok(
             core.read_config(
                 &identity,
@@ -553,29 +597,38 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
                 nos_north::tls::ReadVersion::Current,
             )
             .await,
-            "read running",
+            "read running after combined commit",
         ),
-        "running tree",
+        "running tree after combined commit",
     );
-    assert!(running.obtain(&alloc_path).is_none());
-    let gamma_inst = IdInstance::from_path(&ok(
-        DataPath::parse("/tailf-ncs:services/vm-nano:vm-svc[name='gamma']"),
-        "gamma path",
-    ));
-    assert!(!some(
-        server.with_nano_engine(|engine| engine.plan(&gamma_inst).is_some()),
-        "nano engine"
-    ));
+    assert_eq!(
+        running_after
+            .obtain(&alloc_path)
+            .and_then(|node| node.value())
+            .map(|v| v.canonical_form()),
+        Some("10.2.3.4".to_owned())
+    );
+    let gamma_plan = some(
+        server.show_nano_plan(&gamma_inst, "vm-svc", "gamma"),
+        "gamma nano plan",
+    );
+    assert!(
+        gamma_plan.contains("vm-nano:vm-requested") && gamma_plan.contains("reached"),
+        "nano plan must have progressed past pre-condition using candidate allocations:\n{gamma_plan}"
+    );
+    assert!(
+        server.show_side_effect_queue().contains("boot-vm"),
+        "post-action boot-vm must be queued after combined commit"
+    );
 
-    // Discard and commit server configuration and nano-service separately: both succeed.
-    ok(core.cancel_candidate(&identity).await, "cancel candidate");
+    // Separate commits remain supported as well (verify with a second instance `delta`).
     let server_only_edition = ok(
         nos_data::codec_xml::decoder_edition_xml(
             &schema_server,
             br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
                       xmlns:vn="urn:test:server-vm-nano">
                   <vn:allocations>
-                    <vn:entry><vn:name>gamma</vn:name><vn:ip>10.2.3.4</vn:ip></vn:entry>
+                    <vn:entry><vn:name>delta</vn:name><vn:ip>10.2.3.5</vn:ip></vn:entry>
                   </vn:allocations>
                 </data>"#,
             &DecodingOptions::default(),
@@ -612,6 +665,10 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
         .await,
         "apply server config",
     );
+    let delta_alloc_path = ok(
+        DataPath::parse("/vm-nano:allocations/entry[name='delta']/ip"),
+        "delta alloc path",
+    );
     let running_after_server = some(
         ok(
             core.read_config(
@@ -627,10 +684,10 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
     );
     assert_eq!(
         running_after_server
-            .obtain(&alloc_path)
+            .obtain(&delta_alloc_path)
             .and_then(|node| node.value())
             .map(|v| v.canonical_form()),
-        Some("10.2.3.4".to_owned())
+        Some("10.2.3.5".to_owned())
     );
 
     let nano_only_edition = ok(
@@ -640,7 +697,7 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
                       xmlns:ncs="http://tail-f.com/ns/ncs"
                       xmlns:vn="urn:test:server-vm-nano">
                   <ncs:services>
-                    <vn:vm-svc><vn:name>gamma</vn:name><vn:flavor>large</vn:flavor></vn:vm-svc>
+                    <vn:vm-svc><vn:name>delta</vn:name><vn:flavor>large</vn:flavor></vn:vm-svc>
                   </ncs:services>
                 </data>"#,
             &DecodingOptions::default(),
@@ -677,8 +734,12 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
         .await,
         "apply nano service",
     );
+    let delta_inst = IdInstance::from_path(&ok(
+        DataPath::parse("/tailf-ncs:services/vm-nano:vm-svc[name='delta']"),
+        "delta path",
+    ));
     assert!(some(
-        server.with_nano_engine(|engine| engine.plan(&gamma_inst).is_some()),
+        server.with_nano_engine(|engine| engine.plan(&delta_inst).is_some()),
         "nano engine"
     ));
 }

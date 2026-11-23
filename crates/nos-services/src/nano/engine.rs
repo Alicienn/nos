@@ -432,6 +432,18 @@ pub struct ReactiveOutcome {
     pub loops_broken: Vec<IdInstance>,
 }
 
+/// Opaque snapshot of mutable [`NanoEngine`] state used to roll back on failed commits.
+#[derive(Clone)]
+pub struct NanoEngineSnapshot {
+    instances: BTreeMap<IdInstance, NanoInstanceRecord>,
+    zombies: BTreeMap<IdInstance, ZombieService>,
+    memory: ServiceMemory,
+    kickers: KickerRegistry,
+    side_effects: SideEffectQueue,
+    loop_guard: ReactiveLoopGuard,
+    alarms: Vec<NanoAlarm>,
+}
+
 /// The nano-service engine managing plans, per-state FASTMAP memory, kickers, zombies, and
 /// post-commit side-effects.
 pub struct NanoEngine {
@@ -531,6 +543,30 @@ impl NanoEngine {
     /// Returns all active nano-service instance IDs.
     pub fn active_instances(&self) -> Vec<IdInstance> {
         self.instances.keys().cloned().collect()
+    }
+
+    /// Captures a snapshot of mutable engine state for transactional rollback.
+    pub fn snapshot(&self) -> NanoEngineSnapshot {
+        NanoEngineSnapshot {
+            instances: self.instances.clone(),
+            zombies: self.zombies.clone(),
+            memory: self.memory.clone(),
+            kickers: self.kickers.clone(),
+            side_effects: self.side_effects.clone(),
+            loop_guard: self.loop_guard.clone(),
+            alarms: self.alarms.clone(),
+        }
+    }
+
+    /// Restores mutable engine state from a previously captured [`NanoEngineSnapshot`].
+    pub fn restore(&mut self, snapshot: NanoEngineSnapshot) {
+        self.instances = snapshot.instances;
+        self.zombies = snapshot.zombies;
+        self.memory = snapshot.memory;
+        self.kickers = snapshot.kickers;
+        self.side_effects = snapshot.side_effects;
+        self.loop_guard = snapshot.loop_guard;
+        self.alarms = snapshot.alarms;
     }
 
     /// Evaluates a nano-service create, modify, or re-deploy.
@@ -2669,4 +2705,125 @@ fn strip_predicates(path: &DataPath) -> String {
         out.push_str(&step.name);
     }
     out
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use crate::nano::model::extract_nano_models;
+    use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+    use nos_yang::context::{ContextBuilder, FormatSource};
+
+    struct EmptySchemas;
+    impl SchemasProvider for EmptySchemas {
+        fn schema(&self, _device: &str) -> Option<Arc<nos_yang::context::YangContext>> {
+            None
+        }
+
+        fn profile(&self, _device: &str) -> Option<String> {
+            None
+        }
+
+        fn devices(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    const NCS_STUB: &str = r#"module tailf-ncs {
+      yang-version 1.1;
+      namespace "http://tail-f.com/ns/ncs";
+      prefix ncs;
+      extension servicepoint { argument id; }
+      extension plan-outline { argument name; }
+      extension component-type { argument name; }
+      extension state { argument name; }
+      extension service-behavior-tree { argument name; }
+      extension plan-outline-ref { argument name; }
+      extension selector;
+      extension create-component { argument name; }
+      extension component-type-ref { argument name; }
+      identity plan-component-type;
+      identity self { base plan-component-type; }
+      identity plan-state;
+      identity init { base plan-state; }
+      identity ready { base plan-state; }
+      container services;
+    }"#;
+
+    #[test]
+    fn nano_engine_snapshot_and_restore_rolls_back_all_mutable_state() {
+        let yang = r#"module snap-nano {
+          yang-version 1.1;
+          namespace "urn:test:snap-nano";
+          prefix sn;
+          import tailf-ncs { prefix ncs; }
+
+          identity comp { base ncs:plan-component-type; }
+          identity step1 { base ncs:plan-state; }
+
+          ncs:plan-outline snap-plan {
+            ncs:component-type "ncs:self" {
+              ncs:state "ncs:init";
+              ncs:state "ncs:ready";
+            }
+            ncs:component-type "sn:comp" {
+              ncs:state "ncs:init";
+              ncs:state "sn:step1";
+              ncs:state "ncs:ready";
+            }
+          }
+
+          ncs:service-behavior-tree snap-sp {
+            ncs:plan-outline-ref "snap-plan";
+            ncs:selector {
+              ncs:create-component "'c1'" {
+                ncs:component-type-ref "sn:comp";
+              }
+            }
+          }
+
+          augment /ncs:services {
+            list svc {
+              key name;
+              ncs:servicepoint "snap-sp";
+              leaf name { type string; }
+            }
+          }
+        }"#;
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(NCS_STUB, FormatSource::Yang)
+                .and_then(|b| b.add_module_text(yang, FormatSource::Yang))
+                .and_then(ContextBuilder::compile)
+                .expect("compile snap-nano schema"),
+        );
+        let models = extract_nano_models(&schema).expect("extract nano models");
+        let mut engine = NanoEngine::new(
+            models,
+            Arc::new(NanoCallbackRegistry::new()),
+            Arc::new(EmptySchemas),
+        );
+        let snap = engine.snapshot();
+
+        let data = decoder_xml(
+            &schema,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ncs="http://tail-f.com/ns/ncs" xmlns:sn="urn:test:snap-nano">
+              <ncs:services><sn:svc><sn:name>inst1</sn:name></sn:svc></ncs:services>
+            </data>"#,
+            &DecodingOptions::default(),
+        )
+        .expect("decode data");
+        let inst = IdInstance::from_path(
+            &DataPath::parse("/tailf-ncs:services/snap-nano:svc[name='inst1']").expect("path"),
+        );
+        let mut configs = DevicesState::new();
+        engine
+            .create_or_update(&inst, "snap-sp", &data, &mut configs, false)
+            .expect("create nano instance");
+        assert!(engine.plan(&inst).is_some());
+
+        engine.restore(snap);
+        assert!(engine.plan(&inst).is_none());
+        assert!(engine.active_instances().is_empty());
+    }
 }
