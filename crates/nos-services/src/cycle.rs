@@ -1784,4 +1784,89 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn merge_device_candidate_keeps_direct_edits_on_overlap_and_allows_direct_deletions() {
+        let schema = Arc::new(
+            nos_yang::context::ContextBuilder::new()
+                .add_module_text(
+                    r#"module dev-test {
+                      yang-version 1.1;
+                      namespace "urn:test:dev-merge";
+                      prefix dt;
+                      container cfg {
+                        leaf a { type string; }
+                        leaf b { type string; }
+                        leaf c { type string; }
+                        leaf obsolete { type string; }
+                      }
+                    }"#,
+                    nos_yang::context::FormatSource::Yang,
+                )
+                .and_then(nos_yang::context::ContextBuilder::compile)
+                .expect("device schema compiles"),
+        );
+        let mut base = DataTree::new(Arc::clone(&schema));
+        base.define_text(
+            &nos_data::path::DataPath::parse("/dev-test:cfg/obsolete").expect("path"),
+            "gone",
+        )
+        .expect("define obsolete");
+
+        // Candidate deletes `obsolete`, adds `a = direct-a` and `b = direct-b`.
+        let mut candidate = DataTree::new(Arc::clone(&schema));
+        candidate
+            .define_text(
+                &nos_data::path::DataPath::parse("/dev-test:cfg/a").expect("path"),
+                "direct-a",
+            )
+            .expect("define a");
+        candidate
+            .define_text(
+                &nos_data::path::DataPath::parse("/dev-test:cfg/b").expect("path"),
+                "direct-b",
+            )
+            .expect("define b");
+
+        // Service computed on `candidate`: overwrites `b = svc-b` and adds `c = svc-c`.
+        let mut svc_after = candidate.clone();
+        svc_after
+            .define_text(
+                &nos_data::path::DataPath::parse("/dev-test:cfg/b").expect("path"),
+                "svc-b",
+            )
+            .expect("define svc b");
+        svc_after
+            .define_text(
+                &nos_data::path::DataPath::parse("/dev-test:cfg/c").expect("path"),
+                "svc-c",
+            )
+            .expect("define svc c");
+
+        let svc_diff = diff(&candidate, &svc_after).expect("svc diff");
+        let mut plan = PlanService::from_parts(
+            Vec::new(),
+            BTreeMap::from([("r1".to_owned(), svc_diff)]),
+            BTreeMap::from([("r1".to_owned(), svc_after)]),
+            ServiceMemory::new_value(),
+            true,
+            Vec::new(),
+            BTreeMap::new(),
+        );
+
+        plan.merge_device_candidate("r1".to_owned(), &base, &candidate)
+            .expect("merge candidate onto service target");
+
+        let target = plan.targets().get("r1").expect("r1 target present");
+        let val = |p: &str| {
+            target
+                .obtain(&nos_data::path::DataPath::parse(p).expect("path"))
+                .and_then(|n| n.value())
+                .map(|v| v.canonical_form())
+        };
+        assert_eq!(val("/dev-test:cfg/a").as_deref(), Some("direct-a"));
+        assert_eq!(val("/dev-test:cfg/b").as_deref(), Some("direct-b"));
+        assert_eq!(val("/dev-test:cfg/c").as_deref(), Some("svc-c"));
+        assert_eq!(val("/dev-test:cfg/obsolete"), None);
+    }
 }

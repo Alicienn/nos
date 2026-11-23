@@ -2400,7 +2400,8 @@ impl OperationsNetconf {
                     let mut skip_server_edit = false;
                     if default_operation == "none" {
                         let _ = normalize_config_defaults(&server_xml, &schema, "none")?;
-                        let wrapped_server = format!("<netconf-config>{server_xml}</netconf-config>");
+                        let wrapped_server =
+                            format!("<netconf-config>{server_xml}</netconf-config>");
                         let (_, _, parsed_server_roots, _) = read_xml(wrapped_server.as_bytes())?;
                         if !parsed_server_roots.iter().any(contains_operation) {
                             let northbound = crate::tls::NorthboundTarget::Server(

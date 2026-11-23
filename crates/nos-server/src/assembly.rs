@@ -544,11 +544,13 @@ impl ServerCore {
             app_tag: None,
             info: Vec::new(),
         })?;
-        Ok(nos_data::codec_xml::encoder_xml(
-            tree,
-            &nos_data::codec_xml::EncodingOptions::default(),
+        Ok(
+            nos_data::codec_xml::encoder_xml(
+                tree,
+                &nos_data::codec_xml::EncodingOptions::default(),
+            )
+            .into_bytes(),
         )
-        .into_bytes())
     }
 
     /// Checks the server candidate base and returns the serialized snapshot to attach to a commit.
@@ -4741,7 +4743,12 @@ impl Server {
                     server_schema,
                 )
                 .await?;
-                Ok((IdInstance::from_path(&path), data, false, Some(instance_xml)))
+                Ok((
+                    IdInstance::from_path(&path),
+                    data,
+                    false,
+                    Some(instance_xml),
+                ))
             }
             nos_north::commands::ServiceRequest::Delete { point, key }
             | nos_north::commands::ServiceRequest::Redeploy { point, key } => {
@@ -6769,11 +6776,9 @@ impl Server {
             .await?;
         for (device, candidate) in candidate_targets {
             let name = device.as_str();
-            let base = base_configs
-                .get(name)
-                .ok_or_else(|| NorthError::Usage {
-                    message: format!("missing base config for candidate device {name}"),
-                })?;
+            let base = base_configs.get(name).ok_or_else(|| NorthError::Usage {
+                message: format!("missing base config for candidate device {name}"),
+            })?;
             plan.merge_device_candidate(name.to_owned(), base, candidate)
                 .map_err(|e| NorthError::Service(Box::new(e)))?;
         }
@@ -7463,8 +7468,14 @@ impl Server {
                     if options.fingerprint_expected.is_none() {
                         options.fingerprint_expected = Some(plan_tx.fingerprint);
                     }
-                    self.apply(&transaction, &plan_tx, &options, &combined_annexes, &freshness)
-                        .await
+                    self.apply(
+                        &transaction,
+                        &plan_tx,
+                        &options,
+                        &combined_annexes,
+                        &freshness,
+                    )
+                    .await
                 }
                 Err(error) => Err(nos_services::errors::ServiceError::Transaction(Box::new(
                     error,

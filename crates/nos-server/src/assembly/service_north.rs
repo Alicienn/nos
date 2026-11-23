@@ -462,11 +462,10 @@ impl ServerCore {
                 &candidate_targets,
             )
             .await?;
-        let device = touched_devices.first().cloned().or_else(|| {
-            candidate_targets
-                .first()
-                .map(|(id, _)| id.clone())
-        });
+        let device = touched_devices
+            .first()
+            .cloned()
+            .or_else(|| candidate_targets.first().map(|(id, _)| id.clone()));
         let device = match device {
             Some(id) => Some(id),
             None => self
@@ -753,9 +752,7 @@ impl ServerCore {
                 .clear();
         }
         if let Some(confirmed) = &options.confirmed {
-            self.wait_for_service_confirmation(
-                &commit, &groups, confirmed, id, &message, identity,
-            );
+            self.wait_for_service_confirmation(&commit, &groups, confirmed, id, &message, identity);
         }
         Ok(NorthboundCommitResult {
             transaction: id,
