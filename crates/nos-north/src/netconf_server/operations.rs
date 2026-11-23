@@ -1544,6 +1544,85 @@ fn normalize_config_defaults(
     }
 }
 
+fn netconf_read_target(filter: Option<&Filter>) -> crate::tls::NorthboundTarget {
+    let asks_devices = match filter {
+        Some(Filter::Subject(xml)) => {
+            read_xml(xml.as_bytes())
+                .ok()
+                .is_some_and(|(root, _, children, _)| {
+                    root == "devices"
+                        || (root == "__subtree" && children.iter().any(|n| n.name == "devices"))
+                })
+        }
+        Some(Filter::XPath(expr)) => {
+            let trimmed = expr.trim_start();
+            trimmed.starts_with("/ncs:devices")
+                || trimmed.starts_with("/tailf-ncs:devices")
+                || trimmed.starts_with("/devices")
+        }
+        None => false,
+    };
+    if asks_devices && let Ok(path) = DataPath::parse("/tailf-ncs:devices") {
+        return crate::tls::NorthboundTarget::Server(path);
+    }
+    crate::tls::NorthboundTarget::Server(DataPath::root())
+}
+
+fn wrap_devices_inventory_edit(
+    devices_node: Option<&NodeXml>,
+    attributs_config: &[(String, std::sync::Arc<str>)],
+    device: &NodeXml,
+) -> Result<String, NorthError> {
+    let mut ns_attrs = std::collections::BTreeMap::<String, String>::new();
+    for (k, v) in attributs_config {
+        if k == "xmlns" || k.starts_with("xmlns:") {
+            ns_attrs.insert(k.clone(), v.to_string());
+        }
+    }
+    if let Some(devices) = devices_node {
+        for (prefix, uri) in &devices.ancestor_declarations {
+            let key = if prefix.is_empty() {
+                "xmlns".to_owned()
+            } else {
+                format!("xmlns:{prefix}")
+            };
+            ns_attrs.insert(key, uri.to_string());
+        }
+        for (k, v) in &devices.attrs {
+            if k == "xmlns" || k.starts_with("xmlns:") {
+                ns_attrs.insert(k.clone(), v.to_string());
+            }
+        }
+        if !devices.ns.is_empty() {
+            ns_attrs.insert("xmlns".to_owned(), devices.ns.to_string());
+        }
+    }
+    ns_attrs
+        .entry("xmlns".to_owned())
+        .or_insert_with(|| "http://tail-f.com/ns/ncs".to_owned());
+    let mut open = String::from("<devices");
+    for (k, v) in ns_attrs {
+        open.push(' ');
+        open.push_str(&k);
+        open.push_str("=\"");
+        open.push_str(&escape(&v));
+        open.push('"');
+    }
+    open.push('>');
+    Ok(format!("{open}{}</devices>", serialize_node(device)?))
+}
+
+fn extract_xml_ned_id(device: &NodeXml) -> Option<String> {
+    device
+        .children
+        .iter()
+        .find(|n| n.name == "device-type")
+        .and_then(|dt| dt.children.iter().find(|n| n.name == "netconf"))
+        .and_then(|nc| nc.children.iter().find(|n| n.name == "ned-id"))
+        .map(|ned| ned.text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
 fn has_operation(n: &NodeXml) -> bool {
     n.attrs
         .iter()
@@ -2026,7 +2105,12 @@ impl OperationsNetconf {
                     OperationNetconf::GetConfig { source, .. } => *source,
                     _ => Datastore::Running,
                 };
-                let target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+                let filter = match op {
+                    OperationNetconf::Get { filter, .. }
+                    | OperationNetconf::GetConfig { filter, .. } => filter.as_ref(),
+                    _ => None,
+                };
+                let target = netconf_read_target(filter);
                 core.authorize(identity, crate::tls::AccessAction::Read, &target)?;
                 let conf = core
                     .read_config(identity, ds, &target, crate::tls::ReadVersion::Current)
@@ -2035,11 +2119,6 @@ impl OperationsNetconf {
                 {
                     return Ok("<data/>".into());
                 }
-                let filter = match op {
-                    OperationNetconf::Get { filter, .. }
-                    | OperationNetconf::GetConfig { filter, .. } => filter.as_ref(),
-                    _ => None,
-                };
                 let mode = match with_defaults.unwrap_or(NetconfDefaultMode::Explicit) {
                     NetconfDefaultMode::Explicit => DefaultMode::Explicit,
                     NetconfDefaultMode::ReportAll => DefaultMode::ReportAll,
@@ -2314,18 +2393,90 @@ impl OperationsNetconf {
                                     vec![],
                                 )
                             })?;
-                        let cfg = device
-                            .children
-                            .iter()
-                            .find(|e| e.name == "config")
-                            .ok_or_else(|| {
-                                protocol(
-                                    ErrorLabel::MissingElement,
-                                    "missing device configuration",
-                                    None,
-                                    vec![],
+                        let cfg = device.children.iter().find(|e| e.name == "config");
+                        let Some(cfg) = cfg else {
+                            if device.children.iter().any(|e| e.name == "device-type") {
+                                let _id = nos_store::engine::DeviceId::new(name).map_err(|_| {
+                                    protocol(
+                                        ErrorLabel::InvalidValue,
+                                        "invalid device name",
+                                        None,
+                                        vec![],
+                                    )
+                                })?;
+                                let target_path = DataPath::from_steps(vec![
+                                    nos_data::path::Step::simple(Some("tailf-ncs"), "devices"),
+                                    nos_data::path::Step::new_value(
+                                        Some("tailf-ncs"),
+                                        "device",
+                                        nos_data::path::Predicate::Keys(vec![(
+                                            "name".to_owned(),
+                                            name.to_owned(),
+                                        )]),
+                                    ),
+                                ]);
+                                let server_target =
+                                    crate::tls::NorthboundTarget::Server(target_path);
+                                core.authorize(
+                                    identity,
+                                    crate::tls::AccessAction::Write,
+                                    &server_target,
                                 )
-                            })?;
+                                .map_err(|_| access_denial())?;
+                                let payload = wrap_devices_inventory_edit(
+                                    devices_node.as_ref(),
+                                    &attributs_config,
+                                    device,
+                                )?;
+                                let schema = core.schema_server();
+                                let normalized = normalize_config_defaults(
+                                    &payload,
+                                    &schema,
+                                    default_operation,
+                                )?;
+                                let edition = match decoder_edition_xml(
+                                    &schema,
+                                    normalized.as_bytes(),
+                                    &DecodingOptions {
+                                        attribute_default: true,
+                                        ..DecodingOptions::default()
+                                    },
+                                ) {
+                                    Ok(edition) => edition,
+                                    Err(err) => {
+                                        if let Some(raw_ned) = extract_xml_ned_id(device) {
+                                            let known =
+                                                core.list_ned_ids().await.unwrap_or_default();
+                                            let choices = if known.is_empty() {
+                                                "none".to_owned()
+                                            } else {
+                                                known.join(", ")
+                                            };
+                                            return Err(protocol(
+                                                ErrorLabel::InvalidValue,
+                                                &format!(
+                                                    "unknown ned-id '{raw_ned}'; known loaded NETCONF ned-ids: {choices}"
+                                                ),
+                                                None,
+                                                vec![],
+                                            ));
+                                        }
+                                        return Err(NorthError::Data(Box::new(err)));
+                                    }
+                                };
+                                modifications.push(NorthboundModification {
+                                    device: None,
+                                    target: ModificationTarget::Edition(edition),
+                                });
+                                continue;
+                            }
+                            return Err(protocol(
+                                ErrorLabel::MissingElement,
+                                "missing device configuration",
+                                None,
+                                vec![],
+                            ));
+                        };
                         let id = nos_store::engine::DeviceId::new(name).map_err(|_| {
                             protocol(
                                 ErrorLabel::InvalidValue,

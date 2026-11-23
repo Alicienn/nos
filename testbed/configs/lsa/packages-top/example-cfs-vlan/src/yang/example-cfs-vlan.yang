@@ -9,6 +9,7 @@ module example-cfs-vlan {
     key "name";
     nss:servicepoint "vlan-cfs-p1";
     leaf name { type string; }
+    leaf rfs-node { type string; }
     leaf vlan-id { type uint32; }
     list endpoint {
       key "device";
