@@ -1515,7 +1515,11 @@ pub fn validate_complete(
     tree: &DataTree,
     options: &OptionsValidationComplete,
 ) -> Result<(), ValidationReport> {
-    let complete = crate::defaults::full_form(tree);
+    let complete = if options.scope == Scope::Config {
+        crate::defaults::full_config_form(tree)
+    } else {
+        crate::defaults::full_form(tree)
+    };
     let mut errors = Vec::new();
     if options.scope == Scope::Config {
         for view in complete.roots() {
