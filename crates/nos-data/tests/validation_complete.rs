@@ -911,7 +911,8 @@ fn vc_all_violations_sorted() {
     assert_eq!(complete(&a), Err(r));
 }
 
-// exigence: RFC7950-6.4-MUST-3 An unknown function is rejected as
+// exigence: RFC7950-6.4-MUST-3
+// An unknown function is rejected as
 // soon as M1 compiles the model; `count(1)` (an argument that is not a node
 // set) compiles and fails at evaluation: XPath type error.
 #[test]

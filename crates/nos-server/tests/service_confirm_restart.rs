@@ -335,7 +335,7 @@ fn running(sim: &SimulatorHandle) -> String {
     format!("{:?}", sim.config(Datastore::Running))
 }
 
-// exigence: NSO-TXN-CONFIRMED-01
+// exigence: NSO-TXN-CONFIRME-01
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scr_a_restart_undoes_a_confirmed_service_commit_without_persist() -> Res {
     let folder = folder()?;
@@ -369,7 +369,7 @@ async fn scr_a_restart_undoes_a_confirmed_service_commit_without_persist() -> Re
     result
 }
 
-// exigence: NSO-TXN-CONFIRMED-01
+// exigence: NSO-TXN-CONFIRME-01
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scr_a_persistent_confirmed_commit_waits_again_after_a_restart() -> Res {
     let folder = folder()?;
@@ -403,7 +403,7 @@ async fn scr_a_persistent_confirmed_commit_waits_again_after_a_restart() -> Res 
     result
 }
 
-// exigence: NSO-TXN-CONFIRMED-01
+// exigence: NSO-TXN-CONFIRME-01
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scr_a_persistent_commit_whose_delay_ended_while_the_node_was_down_is_undone() -> Res {
     let folder = folder()?;
