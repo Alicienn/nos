@@ -131,7 +131,9 @@ use nos_yang::context::{ContextBuilder, YangContext};
 
 use crate::errors::DeviceError;
 use crate::identifiers::MasterKey;
-use crate::inventory::{Device, Inventory, decode_record, encode_record};
+use crate::inventory::{
+    Device, Inventory, decode_record, decode_record_with_ned_id, encode_record_with_ned_id,
+};
 
 /// Loads a device's YANG models and compiles
 /// the schema context (`NSO-DEVICE-SCHEMAS-03`, `NSO-DEVICE-SCHEMAS-04`, `NSO-DEVICE-SCHEMAS-08`).
@@ -505,13 +507,13 @@ pub async fn sync_on_session<S: DeviceSession>(
         }
     };
 
-    let mut record_reread = decode_record(&eq.id, &record_bytes)?;
+    let (mut record_reread, ned_id) = decode_record_with_ned_id(&eq.id, &record_bytes)?;
     let capabilities_changed = record_reread.capabilities != capabilities_hello;
 
     let version = if config_must_be_written {
         if capabilities_changed {
             record_reread.capabilities = capabilities_hello.clone();
-            let new_record = encode_record(&record_reread);
+            let new_record = encode_record_with_ned_id(&record_reread, ned_id.as_deref());
             tx.add(DeviceChange::Record {
                 device: eq.id.clone(),
                 record: Some(new_record),
@@ -544,7 +546,7 @@ pub async fn sync_on_session<S: DeviceSession>(
         Some(number)
     } else if capabilities_changed {
         record_reread.capabilities = capabilities_hello.clone();
-        let new_record = encode_record(&record_reread);
+        let new_record = encode_record_with_ned_id(&record_reread, ned_id.as_deref());
         tx.add(DeviceChange::Record {
             device: eq.id.clone(),
             record: Some(new_record),
@@ -1289,6 +1291,102 @@ mod tests {
         assert_eq!(
             record_updated.capabilities,
             session_caps.capabilities.all_of_them
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_on_session_preserves_ned_id_when_capabilities_change() {
+        let store = Store::in_memory().unwrap();
+        let eq = Device::new(
+            "r1",
+            "127.0.0.1",
+            "p1",
+            CredentialsSource::Environment {
+                user: "U".to_owned(),
+                password: "P".to_owned(),
+            },
+            "SHA256:abc",
+        )
+        .unwrap();
+        let expected_ned_id = "http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0";
+        Inventory::on(&store)
+            .add_with_ned_id(
+                eq.clone(),
+                expected_ned_id,
+                &["p1".to_owned()],
+                "admin",
+                Timestamp(1),
+            )
+            .unwrap();
+
+        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container conf { leaf nom { type string; } } }"#;
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang, FormatSource::Yang)
+                .unwrap()
+                .compile()
+                .unwrap(),
+        );
+        let settings = EffectiveSettings {
+            target: IdDatastore::Running,
+            acquire_lock: false,
+            validate: false,
+            deletion: Deletion::Delete,
+            default_operation: DefaultOperation::Merge,
+            defaults_mode: DefaultMode::Explicit,
+            read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+        };
+
+        // First sync: both configuration and capabilities change.
+        let mut session =
+            SessionMock::new(Ok(b"<conf xmlns=\"urn:m\"><nom>val</nom></conf>".to_vec()));
+        session.capabilities = Capabilities {
+            base_1_0: true,
+            all_of_them: vec!["urn:ietf:params:netconf:base:1.0".to_owned()],
+            ..Capabilities::default()
+        };
+        sync_on_session(
+            &mut session,
+            &eq,
+            Some(&settings),
+            &schema,
+            &store,
+            "admin",
+            Timestamp(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            Inventory::on(&store).ned_id(&eq.id).unwrap().as_deref(),
+            Some(expected_ned_id)
+        );
+
+        // Second sync: only capabilities change (config unchanged).
+        let mut session_caps =
+            SessionMock::new(Ok(b"<conf xmlns=\"urn:m\"><nom>val</nom></conf>".to_vec()));
+        session_caps.capabilities = Capabilities {
+            base_1_0: true,
+            candidate: true,
+            all_of_them: vec![
+                "urn:ietf:params:netconf:base:1.0".to_owned(),
+                "urn:ietf:params:netconf:capability:candidate:1.0".to_owned(),
+            ],
+            ..Capabilities::default()
+        };
+        sync_on_session(
+            &mut session_caps,
+            &eq,
+            Some(&settings),
+            &schema,
+            &store,
+            "admin",
+            Timestamp(3),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            Inventory::on(&store).ned_id(&eq.id).unwrap().as_deref(),
+            Some(expected_ned_id)
         );
     }
 }

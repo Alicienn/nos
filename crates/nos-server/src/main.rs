@@ -500,7 +500,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             }
         }
     }
-    let served = nos_server::server_schema::build(source_ncs.as_ref(), &base.package_yang_files())?;
+    let served = nos_server::server_schema::build_with_ned_identities(
+        source_ncs.as_ref(),
+        &base.package_yang_files(),
+        &base.ned_identities(),
+    )?;
     for (package, reason) in &served.refused {
         tracing::warn!(package = %package, error = %reason, "package YANG models missing from the served schema");
     }

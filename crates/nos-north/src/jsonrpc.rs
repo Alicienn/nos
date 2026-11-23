@@ -1442,15 +1442,7 @@ async fn execute(
                     None,
                 );
             }
-            let base_result = c
-                .core
-                .read_config(
-                    &ident,
-                    db,
-                    &crate::tls::NorthboundTarget::Server(DataPath::root()),
-                    crate::tls::ReadVersion::Current,
-                )
-                .await;
+            let base_result = read_jsonrpc_base(c.core.as_ref(), &ident, db).await;
             let base = match base_result {
                 Ok(Some(a)) => a,
                 other => {
@@ -1758,69 +1750,119 @@ async fn execute(
             let path_text = normalize_path(path_text, &schema);
             let path =
                 rpc_try!(DataPath::parse(&path_text).map_err(|_| invalid_params("invalid path")));
-            let mut ss = state
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(t) = ss
-                .get_mut(&cookie)
-                .and_then(|s| s.transactions.get_mut(&th))
-            else {
-                return (Err(invalid_params("unknown transaction")), None);
-            };
-            if transaction_read_only(&t.mode) {
-                return (
-                    Err(app("rpc.method.failed", "transaction is read-only")),
-                    None,
-                );
-            };
-            if modifications_limit_reached(t.changes.len()) {
-                return (
-                    Err(app(
-                        "session.overload",
-                        "too many changes in the transaction",
-                    )),
-                    None,
-                );
-            }
-            if t.commit_in_progress {
-                return (
-                    Err(app("trans.conflict", "commit already in progress")),
-                    None,
-                );
-            }
             let dry = p.get("dryrun").and_then(Value::as_bool).unwrap_or(false);
             let value = p.get("value").cloned().unwrap_or(Value::Null);
-            let version = t.version;
-            t.revisions_in_progress = t.revisions_in_progress.saturating_add(1);
-            let mut working = t.current.clone();
-            drop(ss);
+            let (version, mut working) = {
+                let mut ss = state
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(t) = ss
+                    .get_mut(&cookie)
+                    .and_then(|s| s.transactions.get_mut(&th))
+                else {
+                    return (Err(invalid_params("unknown transaction")), None);
+                };
+                if transaction_read_only(&t.mode) {
+                    return (
+                        Err(app("rpc.method.failed", "transaction is read-only")),
+                        None,
+                    );
+                };
+                if modifications_limit_reached(t.changes.len()) {
+                    return (
+                        Err(app(
+                            "session.overload",
+                            "too many changes in the transaction",
+                        )),
+                        None,
+                    );
+                }
+                if t.commit_in_progress {
+                    return (
+                        Err(app("trans.conflict", "commit already in progress")),
+                        None,
+                    );
+                }
+                let version = t.version;
+                t.revisions_in_progress = t.revisions_in_progress.saturating_add(1);
+                (version, t.current.clone())
+            };
+            let effective_value = if r.method == RpcMethod::SetValue
+                && is_device_ned_id_path(&path)
+                && let Some(raw) = value.as_str()
+                && let Some((prefix, ident_name)) = raw.split_once(':')
+                && schema.module_ref(prefix).is_none()
+                && let Some(module) = schema
+                    .modules_ref()
+                    .iter()
+                    .find(|m| m.path_prefix == prefix)
+            {
+                json!(format!("{}:{ident_name}", module.name))
+            } else {
+                value.clone()
+            };
             // Arc::make_mut may copy the entire tree: this copy is done outside the global mutex.
             let edit_result = modify_tree_rpc(
                 std::sync::Arc::make_mut(&mut working),
                 r.method,
                 &path,
                 &path_text,
-                &value,
+                &effective_value,
             );
-            let mut ss = state
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(t) = ss
-                .get_mut(&cookie)
-                .and_then(|s| s.transactions.get_mut(&th))
-            else {
-                return (Err(invalid_params("unknown transaction")), None);
+            let applied = {
+                let mut ss = state
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(t) = ss
+                    .get_mut(&cookie)
+                    .and_then(|s| s.transactions.get_mut(&th))
+                else {
+                    return (Err(invalid_params("unknown transaction")), None);
+                };
+                t.revisions_in_progress = t.revisions_in_progress.saturating_sub(1);
+                if t.version != version {
+                    return (
+                        Err(app("trans.conflict", "transaction modified concurrently")),
+                        None,
+                    );
+                }
+                if edit_result.is_ok() {
+                    if !dry {
+                        t.current = working;
+                        t.version = t.version.wrapping_add(1);
+                        t.changes.push(json!({"op":if r.method==RpcMethod::Create{"created"}else if r.method==RpcMethod::Delete||value.is_null(){"deleted"}else{"value_set"},"keypath":path_text,"value":value}));
+                        t.valid = false;
+                        t.fingerprint_validated = None;
+                        t.no_networking_valid = false;
+                    }
+                    true
+                } else {
+                    false
+                }
             };
-            t.revisions_in_progress = t.revisions_in_progress.saturating_sub(1);
-            if t.version != version {
-                return (
-                    Err(app("trans.conflict", "transaction modified concurrently")),
-                    None,
-                );
-            }
-            if edit_result.is_err() {
+            if !applied {
+                if r.method == RpcMethod::SetValue
+                    && is_device_ned_id_path(&path)
+                    && let Some(raw) = value.as_str()
+                {
+                    let known = c.core.list_ned_ids().await.unwrap_or_default();
+                    let choices = if known.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        known.join(", ")
+                    };
+                    return (
+                        Err(app(
+                            "rpc.method.failed",
+                            &format!(
+                                "unknown ned-id '{raw}'; known loaded NETCONF ned-ids: {choices}"
+                            ),
+                        )),
+                        None,
+                    );
+                }
                 tracing::warn!("JSON-RPC edit refused");
                 return (
                     Err(app(
@@ -1835,14 +1877,6 @@ async fn execute(
                     )),
                     None,
                 );
-            };
-            if !dry {
-                t.current = working;
-                t.version = t.version.wrapping_add(1);
-                t.changes.push(json!({"op":if r.method==RpcMethod::Create{"created"}else if r.method==RpcMethod::Delete||value.is_null(){"deleted"}else{"value_set"},"keypath":path_text,"value":value}));
-                t.valid = false;
-                t.fingerprint_validated = None;
-                t.no_networking_valid = false;
             }
             Ok(json!({}))
         }
@@ -2153,16 +2187,7 @@ async fn execute(
                     None,
                 );
             }
-            if let Ok(now) = c
-                .core
-                .read_config(
-                    &ident,
-                    t.db,
-                    &crate::tls::NorthboundTarget::Server(DataPath::root()),
-                    crate::tls::ReadVersion::Current,
-                )
-                .await
-            {
+            if let Ok(now) = read_jsonrpc_base(c.core.as_ref(), &ident, t.db).await {
                 if now.as_ref() != Some(&t.base) {
                     return (
                         Err(app("trans.conflict", "running changed since new_trans")),
@@ -2990,6 +3015,17 @@ fn validation_error(e: crate::errors::NorthError) -> JsonRpcError {
         rpc.data = json!({"errors":errors});
         return rpc;
     }
+    if let crate::errors::NorthError::Protocol { message, .. } = &e {
+        return app("trans.validation_failed", message);
+    }
+    if let crate::errors::NorthError::Device(dev) = &e
+        && matches!(
+            dev.as_ref(),
+            nos_devices::errors::DeviceError::UnknownDevice { .. }
+        )
+    {
+        return app("trans.validation_failed", &dev.to_string());
+    }
     tracing::warn!("core validation refused");
     app("trans.validation_failed", "validation refused")
 }
@@ -3018,9 +3054,132 @@ fn param_error(typ: &str, param: &str, msg: &str) -> JsonRpcError {
     e
 }
 
+async fn read_jsonrpc_base(
+    core: &dyn crate::tls::Core,
+    ident: &crate::tls::Identity,
+    db: crate::tls::Datastore,
+) -> Result<Option<DataTree>, crate::errors::NorthError> {
+    let Some(mut tree) = core
+        .read_config(
+            ident,
+            db,
+            &crate::tls::NorthboundTarget::Server(DataPath::root()),
+            crate::tls::ReadVersion::Current,
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let has_devices = core
+        .schema_server()
+        .node("/tailf-ncs:devices/device")
+        .is_ok();
+    if has_devices && let Ok(devices_path) = DataPath::parse("/tailf-ncs:devices") {
+        let devices_target = crate::tls::NorthboundTarget::Server(devices_path);
+        if core
+            .authorize(ident, crate::tls::AccessAction::Read, &devices_target)
+            .is_ok()
+            && let Ok(Some(devices_tree)) = core
+                .read_config(ident, db, &devices_target, crate::tls::ReadVersion::Current)
+                .await
+        {
+            for root in devices_tree.roots() {
+                let root_path = root.path();
+                if root_path
+                    .steps()
+                    .first()
+                    .is_some_and(|s| s.name == "devices")
+                    && let Some(sub) = devices_tree.sub_tree(&root_path)
+                {
+                    let _ = tree.graft(&root_path, sub);
+                }
+            }
+        }
+    }
+    Ok(Some(tree))
+}
+
+fn is_device_ned_id_path(path: &DataPath) -> bool {
+    let steps = path.steps();
+    steps.len() == 5
+        && steps[0].name == "devices"
+        && matches!(steps[0].module.as_deref(), None | Some("tailf-ncs" | "ncs"))
+        && steps[1].name == "device"
+        && steps[2].name == "device-type"
+        && steps[3].name == "netconf"
+        && steps[4].name == "ned-id"
+}
+
+fn normalize_module_prefixes(path_text: &str, schema: &nos_yang::context::YangContext) -> String {
+    if !path_text.starts_with('/') {
+        return path_text.to_owned();
+    }
+    let mut result = String::with_capacity(path_text.len());
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_bracket = 0usize;
+    let mut in_brace = 0usize;
+    let bytes = path_text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = path_text[i..].chars().next().unwrap_or('\0');
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            result.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            result.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if !in_single && !in_double {
+            match ch {
+                '[' => in_bracket += 1,
+                ']' => in_bracket = in_bracket.saturating_sub(1),
+                '{' => in_brace += 1,
+                '}' => in_brace = in_brace.saturating_sub(1),
+                '/' if in_bracket == 0 && in_brace == 0 => {
+                    result.push('/');
+                    i += 1;
+                    let start = i;
+                    while i < bytes.len() && !matches!(bytes[i], b'/' | b'[' | b'{' | b':') {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == b':' {
+                        let prefix = &path_text[start..i];
+                        if schema.module_ref(prefix).is_none()
+                            && let Some(module) = schema
+                                .modules_ref()
+                                .iter()
+                                .find(|m| m.path_prefix == prefix)
+                        {
+                            result.push_str(&module.name);
+                        } else {
+                            result.push_str(prefix);
+                        }
+                        result.push(':');
+                        i += 1;
+                    } else {
+                        result.push_str(&path_text[start..i]);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        result.push(ch);
+        i += ch.len_utf8();
+    }
+    result
+}
+
 fn normalize_path(path_text: &str, schema: &nos_yang::context::YangContext) -> String {
-    let mut output = String::with_capacity(path_text.len());
-    let mut remains = path_text;
+    let prefixed = normalize_module_prefixes(path_text, schema);
+    let mut output = String::with_capacity(prefixed.len());
+    let mut remains = prefixed.as_str();
     while let Some(i) = remains.find('{') {
         output.push_str(&remains[..i]);
         let Some(end) = remains[i + 1..].find('}') else {
