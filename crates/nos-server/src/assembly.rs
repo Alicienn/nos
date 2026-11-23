@@ -758,6 +758,18 @@ fn unconnected_operation_error(name: &'static str) -> NorthError {
     }
 }
 
+fn mixed_service_edit_error() -> NorthError {
+    NorthError::Protocol {
+        error_type: nos_north::errors::ErrorType::Application,
+        label: nos_north::errors::ErrorLabel::OperationFailed,
+        path: None,
+        message: "one change cannot mix service data and device data : validate them separately"
+            .to_owned(),
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
 fn candidate_expired_error() -> NorthError {
     NorthError::Protocol {
         error_type: nos_north::errors::ErrorType::Application,
@@ -1237,6 +1249,9 @@ impl nos_north::tls::Core for ServerCore {
                                     .in_revision(nos_data::merge::Deletion::Delete)
                                     .roots,
                             );
+                        }
+                    }
+                }
                 let combined_edition = nos_data::merge::Edition {
                     schema: Arc::clone(&self.schema_server),
                     roots: combined_roots,
@@ -6424,6 +6439,17 @@ impl Server {
         server_config_override: Option<&[u8]>,
         server_schema: Option<&Arc<YangContext>>,
     ) -> Result<(), NorthError> {
+        self.merge_server_data(data, server_config_override, server_schema)
+            .await?;
+        self.merge_inventory_data(data).await
+    }
+
+    async fn merge_server_data(
+        &self,
+        data: &mut DataTree,
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
+    ) -> Result<(), NorthError> {
         let schema = Arc::clone(data.schema());
         let server_data = match server_config_override {
             Some(bytes) => Some(bytes.to_vec()),
@@ -6495,6 +6521,11 @@ impl Server {
                 }
             }
         }
+        Ok(())
+    }
+
+    async fn merge_inventory_data(&self, data: &mut DataTree) -> Result<(), NorthError> {
+        let schema = Arc::clone(data.schema());
         let devices = self.list_devices().await?;
         if schema.node("/tailf-ncs:devices/device").is_ok()
             && let Ok(inventory) = nos_compat::ncs_models::project_inventory(
@@ -6731,7 +6762,7 @@ impl Server {
         let mut data = merged.ok_or_else(|| NorthError::Usage {
             message: "no service request to schedule".to_owned(),
         })?;
-        self.merge_server_and_inventory_data(&mut data, server_config_override, server_schema)
+        self.merge_server_data(&mut data, server_config_override, server_schema)
             .await?;
         if let Some(top) = self.lsa_top() {
             // Dispatch maps are part of the candidate server tree. Include their targets after
@@ -6746,6 +6777,9 @@ impl Server {
                 }
             }
         }
+        // Inventory projection supplies the server-side device list to the service cycle, but
+        // those device names must not become implicit dispatch selectors.
+        self.merge_inventory_data(&mut data).await?;
         Ok((data, operations, prepared))
     }
 
@@ -6895,7 +6929,7 @@ impl Server {
                 break;
             }
         }
-        plan.ok_or_else(|| NorthError::Usage {
+        let plan = plan.ok_or_else(|| NorthError::Usage {
             message: "the service cycle produced no plan".to_owned(),
         })?;
         if let Some(top) = &lsa_top {

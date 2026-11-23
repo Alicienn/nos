@@ -2293,6 +2293,7 @@ impl OperationsNetconf {
                 }
                 let wrapped = format!("<netconf-config>{}</netconf-config>", config.0);
                 let (_, attributs_config, roots, _) = read_xml(wrapped.as_bytes())?;
+                let devices_node = roots.iter().find(|node| node.name == "devices").cloned();
                 let (devices_roots, server_roots): (Vec<NodeXml>, Vec<NodeXml>) =
                     roots.into_iter().partition(|n| n.name == "devices");
                 let has_device_entries = devices_roots
