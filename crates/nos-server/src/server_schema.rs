@@ -74,6 +74,49 @@ fn ned_identity_module_text(module_name: &str, namespace: &str, identity_name: &
     )
 }
 
+/// Generates synthesized identity-only YANG module texts for each NETCONF NED identity whose
+/// namespace is not yet present in `existing`. Shared by server schema and per-package service
+/// schema compilation so `/tailf-ncs:devices/device/device-type/netconf/ned-id` validates
+/// identically in both trees.
+pub fn synthesize_ned_identity_modules(
+    existing: &YangContext,
+    ned_identities: &[nos_compat::meta_package::NedIdentity],
+) -> Vec<(String, String)> {
+    if existing.module_ref("tailf-ncs-ned").is_none() {
+        return Vec::new();
+    }
+    let mut used_namespaces: HashSet<String> = existing
+        .modules_ref()
+        .iter()
+        .map(|module| module.namespace.clone())
+        .collect();
+    let mut used_names: HashSet<String> = existing
+        .modules_ref()
+        .iter()
+        .map(|module| module.name.clone())
+        .collect();
+    let mut modules = Vec::new();
+    for (index, identity) in ned_identities.iter().enumerate() {
+        if !valid_yang_identifier(&identity.name)
+            || !used_namespaces.insert(identity.namespace.clone())
+        {
+            continue;
+        }
+        let module_name = if used_names.insert(identity.name.clone()) {
+            identity.name.clone()
+        } else {
+            let mut candidate_name = format!("{}-ned-{}", identity.name, index + 1);
+            while !used_names.insert(candidate_name.clone()) {
+                candidate_name.push('x');
+            }
+            candidate_name
+        };
+        let text = ned_identity_module_text(&module_name, &identity.namespace, &identity.name);
+        modules.push((identity.to_string(), text));
+    }
+    modules
+}
+
 fn read_text(file: &Path) -> Option<String> {
     std::fs::read_to_string(file).ok()
 }
@@ -142,43 +185,16 @@ pub fn build_with_ned_identities(
         }
     }
     let mut extra_modules = Vec::new();
-    if schema.module_ref("tailf-ncs-ned").is_some() {
-        let mut used_namespaces: HashSet<String> = schema
-            .modules_ref()
-            .iter()
-            .map(|module| module.namespace.clone())
-            .collect();
-        let mut used_names: HashSet<String> = schema
-            .modules_ref()
-            .iter()
-            .map(|module| module.name.clone())
-            .collect();
-        for (index, identity) in ned_identities.iter().enumerate() {
-            if !valid_yang_identifier(&identity.name)
-                || !used_namespaces.insert(identity.namespace.clone())
-            {
-                continue;
+    for (label, text) in synthesize_ned_identity_modules(&schema, ned_identities) {
+        let mut next = extra_modules.clone();
+        next.push(text);
+        match compile(ncs, &accepted, &next) {
+            Ok(compiled) => {
+                schema = compiled;
+                extra_modules = next;
             }
-            let module_name = if used_names.insert(identity.name.clone()) {
-                identity.name.clone()
-            } else {
-                let mut candidate_name = format!("{}-ned-{}", identity.name, index + 1);
-                while !used_names.insert(candidate_name.clone()) {
-                    candidate_name.push('x');
-                }
-                candidate_name
-            };
-            let text = ned_identity_module_text(&module_name, &identity.namespace, &identity.name);
-            let mut next = extra_modules.clone();
-            next.push(text);
-            match compile(ncs, &accepted, &next) {
-                Ok(compiled) => {
-                    schema = compiled;
-                    extra_modules = next;
-                }
-                Err(error) => {
-                    refused.push((identity.to_string(), format!("{error:#}")));
-                }
+            Err(error) => {
+                refused.push((label, format!("{error:#}")));
             }
         }
     }

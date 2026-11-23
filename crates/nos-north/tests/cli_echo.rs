@@ -8,7 +8,7 @@ use nos_data::codec_json::OperationTree;
 use nos_data::tree::DataTree;
 use nos_north::cli_interactive::session::SessionCli;
 use nos_north::errors::NorthError;
-use nos_north::netconf_server::session::TerminalParameters;
+use nos_north::netconf_server::session::{SessionBytes, TerminalParameters};
 use nos_north::tls::{
     Authenticator, Core, Datastore, FutureCore, Identity, InfoSession, Listener, ListenerLimits,
     ListenersContext, Method, NorthCommitOptions, NorthConfirmationState, NorthPlan,
@@ -55,6 +55,46 @@ impl Core for TestCore {
 
     fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn packages_state(&self) -> FutureCore<'_, Vec<nos_north::commands::PackageSummary>> {
+        Box::pin(std::future::ready(Ok(vec![
+            nos_north::commands::PackageSummary {
+                name: "alpha".to_owned(),
+                version: "1.2".to_owned(),
+                active: true,
+                error: None,
+                warnings: Vec::new(),
+                components: vec![nos_north::commands::ComponentSummary {
+                    name: "svc".to_owned(),
+                    kind: "service".to_owned(),
+                    class_name: None,
+                    status: "active".to_owned(),
+                }],
+            },
+            nos_north::commands::PackageSummary {
+                name: "broken".to_owned(),
+                version: "0.0".to_owned(),
+                active: false,
+                error: Some("invalid descriptor".to_owned()),
+                warnings: Vec::new(),
+                components: Vec::new(),
+            },
+        ])))
+    }
+
+    fn package_detail(&self, name: &str) -> FutureCore<'_, Option<String>> {
+        let name = name.to_owned();
+        Box::pin(async move {
+            if name == "slow" {
+                tokio::time::sleep(Duration::from_millis(2_100)).await;
+            }
+            Ok(match name.as_str() {
+                "alpha" => Some("Package: alpha\nVersion: 1.2\nComponent: svc (service)\nTemplate: svc/main\nPython VM: -".to_owned()),
+                "broken" => Some("Package: broken\nVersion: 0.0\nOper-status: error\nError: invalid descriptor".to_owned()),
+                _ => None,
+            })
+        })
     }
 
     fn read_config(
@@ -238,6 +278,105 @@ async fn echo_printable_characters() {
     assert!(
         output.contains("sh"),
         "the input must be echoed back: {output:?}"
+    );
+}
+
+#[tokio::test]
+async fn show_packages_lists_loaded_and_failed_packages() {
+    let mut session = session();
+    let output = receive(&mut session, b"show packages\r").await;
+    assert!(
+        output.contains("NAME  VERSION  OPER-STATUS  COMPONENTS"),
+        "table header missing: {output:?}"
+    );
+    assert!(
+        output.contains("alpha  1.2  up  svc"),
+        "active package missing: {output:?}"
+    );
+    assert!(
+        output.contains("broken  0.0  error"),
+        "failed package missing: {output:?}"
+    );
+    assert!(
+        output.contains("invalid descriptor"),
+        "package failure cause missing: {output:?}"
+    );
+}
+
+#[tokio::test]
+async fn show_packages_package_displays_detail_in_configuration_mode() {
+    let mut session = session();
+    let _ = receive(&mut session, b"configure\r").await;
+    let list = receive(&mut session, b"do show packages\r").await;
+    assert!(
+        list.contains("alpha  1.2  up  svc"),
+        "configuration-mode package list missing: {list:?}"
+    );
+    let output = receive(&mut session, b"do show packages package alpha\r").await;
+    assert!(
+        output.contains("Package: alpha"),
+        "package detail missing: {output:?}"
+    );
+    assert!(
+        output.contains("Template: svc/main"),
+        "template missing: {output:?}"
+    );
+    let output = receive(&mut session, b"do show packages package broken\r").await;
+    assert!(
+        output.contains("invalid descriptor"),
+        "failed package detail missing its cause: {output:?}"
+    );
+}
+
+#[tokio::test]
+async fn package_and_package_names_are_completable() {
+    let mut session = session();
+    let output = receive(&mut session, b"show pa\t").await;
+    assert!(
+        output.contains("show packages"),
+        "Tab should complete the command: {output:?}"
+    );
+    let output = receive(&mut session, b"\x15show packages package al\t").await;
+    assert!(
+        output.contains("alpha"),
+        "Tab should complete a package name: {output:?}"
+    );
+    let output = receive(&mut session, b"\x15show ?").await;
+    assert!(
+        output.contains("packages"),
+        "help should propose packages: {output:?}"
+    );
+    let output = receive(&mut session, b"\x15show packages package ?").await;
+    assert!(
+        output.contains("alpha"),
+        "help should propose package names: {output:?}"
+    );
+}
+
+#[tokio::test]
+async fn enter_is_sent_before_a_slow_command_finishes() {
+    let session = session();
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let receiving = tokio::spawn(async move {
+        let mut session = session;
+        session
+            .receive_incremental(b"show packages package slow\r", sender)
+            .await
+    });
+    let first = tokio::time::timeout(Duration::from_millis(100), receiver.recv())
+        .await
+        .expect("Enter output should arrive while the command is still running")
+        .expect("the CLI must emit output for Enter");
+    let first = String::from_utf8(first).expect("output should be UTF-8");
+    assert!(
+        first.ends_with("\r\n"),
+        "Enter return must be sent first: {first:?}"
+    );
+    let result = receiving.await.expect("CLI receive task should finish");
+    assert!(
+        String::from_utf8(result.bytes)
+            .expect("final output should be UTF-8")
+            .contains("No package named slow")
     );
 }
 

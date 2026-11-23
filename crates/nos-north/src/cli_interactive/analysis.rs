@@ -1162,6 +1162,7 @@ pub fn complete_now(
             "devices",
             "full-configuration",
             "history",
+            "packages",
             "running-config",
         ];
         return prop_words(
