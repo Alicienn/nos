@@ -2301,6 +2301,11 @@ impl Extractor {
         let nodetype = u32::from(n.nodetype);
         let flags = u32::from(n.flags);
         let module = reference(n.module);
+        if parent.is_none()
+            && is_libyang_internal_root(nodetype, module.map(|m| chain(m.name)), &chain(n.name))
+        {
+            return None;
+        }
         let is_leaf = nodetype == ffi::LYS_LEAF || nodetype == ffi::LYS_LEAFLIST;
         let key = nodetype == ffi::LYS_LEAF && flags & ffi::LYS_KEY != 0;
         let mut data = NodeData {
@@ -2708,6 +2713,16 @@ impl Extractor {
         self.types[idx as usize] = dt;
         idx
     }
+}
+
+/// libyang adds internal statements to every module named `ietf-netconf`, among them a top-level
+/// `rpc-error` container (used by libyang to parse NETCONF error replies). The flag marking them
+/// (`LYS_INTERNAL`) does not survive compilation. RFC 6241's `ietf-netconf` defines no data node, so
+/// that container is not part of any device or server data model and is left out of the schema.
+fn is_libyang_internal_root(nodetype: u32, module: Option<String>, name: &str) -> bool {
+    nodetype == ffi::LYS_CONTAINER
+        && name == "rpc-error"
+        && module.as_deref() == Some("ietf-netconf")
 }
 
 #[cfg(test)]
