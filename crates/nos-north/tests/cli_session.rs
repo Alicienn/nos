@@ -525,6 +525,16 @@ module ex-cli {
             ready(Ok(Vec::new()))
         }
 
+        fn package_detail(&self, name: &str) -> FutureCore<'_, Option<String>> {
+            let name = name.to_owned();
+            Box::pin(async move {
+                if name == "slow" {
+                    tokio::time::sleep(Duration::from_millis(2_100)).await;
+                }
+                Ok(None)
+            })
+        }
+
         fn read_config(
             &self,
             _identity: &Identity,
@@ -1315,6 +1325,50 @@ module ex-cli {
         }
         let l = read_up_to(&mut channel, TIMEOUT, |t| t.contains('#')).await;
         (channel, l)
+    }
+
+    #[tokio::test]
+    async fn ssh_sends_enter_before_a_slow_cli_command_finishes() {
+        let bench = Bench::new();
+        let server = start(bench).await;
+        let (client, accepted) = connect(server.address(), "alice", &server.bench.secret).await;
+        assert!(accepted, "the test client must authenticate");
+        let (mut channel, opening) = open_shell(&client).await;
+        assert!(opening.text.contains('#'), "the shell prompt must be ready");
+
+        assert!(
+            channel
+                .data(&b"show packages package slow\r"[..])
+                .await
+                .is_ok()
+        );
+        let returned = read_up_to(&mut channel, Duration::from_millis(500), |text| {
+            text.contains("\r\n")
+        })
+        .await;
+        assert!(
+            !returned.text.is_empty(),
+            "the client must receive Enter output promptly"
+        );
+        assert!(
+            !returned.text.contains("No package named slow"),
+            "the command result must still be pending: {:?}",
+            returned.text
+        );
+
+        let result = read_up_to(&mut channel, TIMEOUT, |text| {
+            text.contains("No package named slow") && text.trim_end().ends_with('#')
+        })
+        .await;
+        assert!(
+            result.text.contains("No package named slow"),
+            "the command result must arrive later: {:?}",
+            result.text
+        );
+        let _ = channel.close().await;
+        let _ = client
+            .disconnect(russh::Disconnect::ByApplication, "test complete", "en")
+            .await;
     }
 
     /// Sends a line and reads up to the next prompt (a `#` after the line break of the echo).

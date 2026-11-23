@@ -642,9 +642,9 @@ impl ServerCore {
                 &nos_data::validation::OptionsValidationComplete::default(),
             )
             .map_err(|report| {
-                operation_failed(format!(
-                    "candidate configuration validation refused: {} error(s)",
-                    report.errors.len()
+                operation_failed(super::validation_report_message(
+                    "candidate configuration validation refused",
+                    &report,
                 ))
             })?;
             candidate_targets.push((id.clone(), state.tree.clone()));
@@ -660,6 +660,40 @@ impl ServerCore {
                 .insert(plan.plan.id, ids);
         }
         Ok(Some(plan))
+    }
+
+    /// Evaluates the candidate service requests and validates their device targets without
+    /// registering a transaction plan or mutating candidate state.
+    pub(super) async fn validate_service_candidate(&self) -> Result<(), NorthError> {
+        let wanted = self
+            .service_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(wanted) = wanted else {
+            return Ok(());
+        };
+        let pairs = self.requests_towards(&wanted)?;
+        let (requests, _undo): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+        let server_config = self
+            .server_config_candidate_write_with_services(Some(&wanted))
+            .await?;
+        let candidates = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, state)| (id.clone(), state.tree.clone()))
+            .collect::<Vec<_>>();
+        self.server
+            .preview_mixed_commit(
+                &requests,
+                server_config.as_deref(),
+                Some(&self.schema_server),
+                &candidates,
+            )
+            .await
+            .map(|_| ())
     }
 
     /// The plan registered for `id`, if it is a service plan.

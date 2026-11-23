@@ -54,7 +54,7 @@ const LOWER_MODULE: &str = r#"module example-rfs-vlan {
     key "name";
     leaf name { type string; }
     leaf vlan-id { type uint16 { range "1..4094"; } }
-    leaf tag { type string; }
+    leaf tag { type string; mandatory true; }
   }
 }
 "#;
@@ -137,6 +137,21 @@ const MON_TEMPLATE_XML: &str = r#"<config-template xmlns="http://tail-f.com/ns/c
           <name>{$RFS_NAME}</name>
           <vlan-id>{$VLAN_ID}</vlan-id>
           <tag>from-mon-template</tag>
+        </vlan-rfs>
+      </config>
+    </device>
+  </devices>
+</config-template>
+"#;
+
+const INVALID_TEMPLATE_XML: &str = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+  <devices xmlns="http://tail-f.com/ns/ncs">
+    <device>
+      <name>{$LOWER_NODE}</name>
+      <config>
+        <vlan-rfs xmlns="urn:example:rfs-vlan">
+          <name>{$RFS_NAME}</name>
+          <vlan-id>310</vlan-id>
         </vlan-rfs>
       </config>
     </device>
@@ -248,10 +263,7 @@ fn env_python() -> &'static EnvPython {
 
 fn work_folder(tag: &str) -> PathBuf {
     let n = NEXT_FOLDER.fetch_add(1, Ordering::SeqCst);
-    let base = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
-        .join("lsa-py-tpl");
+    let base = std::env::temp_dir().join("lsa-py-tpl");
     let dir = base.join(format!("{}-{n}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
@@ -318,6 +330,11 @@ fn write_test_packages(packages_dir: &Path) {
     fs::write(pkg.join("templates/mon-template.xml"), MON_TEMPLATE_XML)
         .unwrap_or_else(|e| panic!("mon-template: {e}"));
     fs::write(
+        pkg.join("templates/invalid-template.xml"),
+        INVALID_TEMPLATE_XML,
+    )
+    .unwrap_or_else(|e| panic!("invalid-template: {e}"));
+    fs::write(
         pkg.join("templates/sub/nested-template.xml"),
         NESTED_TEMPLATE_XML,
     )
@@ -339,6 +356,7 @@ fn write_test_packages(packages_dir: &Path) {
 
 struct Bench {
     core: Arc<ServerCore>,
+    cli: SessionCli,
     ops: OperationsNetconf,
     session: InfoSession,
     simulator: Option<SimulatorHandle>,
@@ -532,6 +550,7 @@ impl Bench {
         };
         Self {
             core,
+            cli,
             ops: OperationsNetconf::new_items(context),
             session,
             simulator: Some(simulator),
@@ -584,6 +603,65 @@ impl Bench {
             simulator.stop().await;
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lsa_top_service_validation_refusal_identifies_lower_device_and_instance() {
+    let mut bench = Bench::start("validation").await;
+    let create = bench
+        .edit(&cfs_xml("invalid-output", 310, "invalid-template"))
+        .await;
+    assert!(create.contains("<ok/>"), "create failed: {create}");
+    let validate_reply = bench.cli.receive_bytes(b"validate\r").await;
+    let validate_text = String::from_utf8_lossy(&validate_reply.bytes);
+    assert!(
+        validate_text.contains("mandatory leaf 'tag' missing")
+            && validate_text.contains("devices device nos-low-1")
+            && validate_text.contains("py-vlan-cfs-sp instance invalid-output"),
+        "validate error: {validate_text}"
+    );
+    let cli_reply = bench.cli.receive_bytes(b"commit dry-run\r").await;
+    let cli_text = String::from_utf8_lossy(&cli_reply.bytes);
+    assert!(
+        cli_text.contains("device nos-low-1"),
+        "CLI error: {cli_text}"
+    );
+    assert!(
+        cli_text.contains("rfs:vlan-rfs rfs-invalid-output"),
+        "CLI error: {cli_text}"
+    );
+    assert!(cli_text.contains("mandatory"), "CLI error: {cli_text}");
+    assert!(
+        cli_text.contains("py-vlan-cfs-sp instance invalid-output"),
+        "CLI service context: {cli_text}"
+    );
+    let commit_reply = bench.cli.receive_bytes(b"commit\r").await;
+    let commit_text = String::from_utf8_lossy(&commit_reply.bytes);
+    assert!(
+        commit_text.contains("mandatory leaf 'tag' missing")
+            && commit_text.contains("devices device nos-low-1"),
+        "CLI commit error: {commit_text}"
+    );
+
+    let rpc_reply = bench.rpc("<commit/>").await;
+    assert!(
+        rpc_reply.contains("<rpc-error>"),
+        "NETCONF error expected: {rpc_reply}"
+    );
+    assert!(
+        rpc_reply.contains("<error-path>"),
+        "NETCONF path absent: {rpc_reply}"
+    );
+    assert!(
+        rpc_reply.contains("<error-message>"),
+        "NETCONF message absent: {rpc_reply}"
+    );
+    assert!(rpc_reply.contains("vlan-rfs"), "NETCONF error: {rpc_reply}");
+    assert!(
+        rpc_reply.contains("mandatory"),
+        "NETCONF error: {rpc_reply}"
+    );
+    bench.stop().await;
 }
 
 impl Drop for Bench {

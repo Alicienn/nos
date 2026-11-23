@@ -2909,9 +2909,18 @@ mod tests {
         )
         .await;
         wait_ok(&r);
-        // Session B is closed: its next exchange fails.
-        let sequence = rpc_ssh_result(&mut b, "<get/>").await;
-        assert!(sequence.is_err(), "the killed session is closed");
+        // Session B is closed: an exchange fails. The transport closes the channel just after the reply
+        // to kill-session, so on a slow machine one more exchange may still pass: allow 5 s, as for the locks.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut closed = false;
+        while std::time::Instant::now() < deadline {
+            if rpc_ssh_result(&mut b, "<get/>").await.is_err() {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(closed, "the killed session is closed");
         // Its locks are released and it leaves the registry.
         let core = Arc::clone(&ssh.bench.core);
         assert!(
