@@ -941,6 +941,15 @@ pub trait ServiceTransactionAccess: Send + Sync {
         path: &'a str,
     ) -> FutureCallback<'a, Result<NodeDescription, ServiceError>>;
 
+    /// Maps YANG module prefixes (e.g. `ncs`) to their module names (`tailf-ncs`) for the schema
+    /// visible at `path`. Default: empty map.
+    fn schema_prefixes<'a>(
+        &'a self,
+        _path: &'a str,
+    ) -> FutureCallback<'a, Result<BTreeMap<String, String>, ServiceError>> {
+        Box::pin(async { Ok(BTreeMap::new()) })
+    }
+
     /// Applies a template (M7) in the write buffer, with the auxiliary data already written.
     fn apply_template<'a>(
         &'a self,
@@ -1444,6 +1453,7 @@ struct SandboxWrites {
     limits: crate::template::evaluation::TemplateLimits,
     templates: Arc<RwLock<TemplateCatalog>>,
     effects: Vec<DeviceEffect>,
+    read_only: bool,
 }
 
 impl SandboxWrites {
@@ -1456,6 +1466,7 @@ impl SandboxWrites {
             limits: ctx.limits(),
             templates,
             effects: Vec::new(),
+            read_only: false,
         }
     }
 }
@@ -1491,6 +1502,26 @@ pub(crate) fn create_sandbox(
         state: Arc::clone(&state),
     });
     (access, SandboxDrain { state })
+}
+
+/// Creates a read-only [`ServiceTransactionAccess`] over a snapshot of server/inventory `data` and
+/// per-device `configs`. Used by MAAPI read sessions, action callbacks, and validation callbacks.
+pub fn create_read_only_sandbox(
+    data: DataTree,
+    configs: crate::memory::DevicesState,
+    schemas: Arc<dyn SchemasProvider>,
+) -> Arc<dyn ServiceTransactionAccess> {
+    let state = Arc::new(Mutex::new(SandboxWrites {
+        data,
+        instance: DataPath::root(),
+        configs,
+        schemas,
+        limits: crate::template::evaluation::TemplateLimits::default(),
+        templates: Arc::new(RwLock::new(TemplateCatalog::default())),
+        effects: Vec::new(),
+        read_only: true,
+    }));
+    Arc::new(SandboxAccess { state })
 }
 
 fn path_error(text: &str, reason: &str) -> ServiceError {
@@ -1597,9 +1628,47 @@ fn predicate_literal(value: &str) -> String {
     format!("\"{escaped}\"")
 }
 
+/// Resolves a module name or YANG prefix (`ncs` -> `tailf-ncs`) against `schema`.
+fn resolve_module_or_prefix<'a>(
+    schema: &'a nos_yang::context::YangContext,
+    token: &'a str,
+) -> &'a str {
+    if schema.module_ref(token).is_some() {
+        return token;
+    }
+    if let Some(m) = schema
+        .modules_ref()
+        .iter()
+        .find(|m| m.implemented && m.path_prefix == token)
+    {
+        return m.name.as_str();
+    }
+    if let Some(m) = schema.modules_ref().iter().find(|m| m.path_prefix == token) {
+        return m.name.as_str();
+    }
+    token
+}
+
+/// Collects `prefix -> module_name` mappings for all modules loaded in `schema`.
+fn schema_prefix_map(schema: &nos_yang::context::YangContext) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for m in schema.modules_ref() {
+        if !m.path_prefix.is_empty() && !m.implemented {
+            map.entry(m.path_prefix.clone())
+                .or_insert_with(|| m.name.clone());
+        }
+    }
+    for m in schema.modules_ref() {
+        if !m.path_prefix.is_empty() && m.implemented {
+            map.insert(m.path_prefix.clone(), m.name.clone());
+        }
+    }
+    map
+}
+
 /// NSO key paths write the keys of an entry in braces (`iface{eth0}`, `acl{a "b c"}`); the paths of
 /// the data layer write predicates (`iface[name="eth0"]`). Converts the first form into the second
-/// with the keys of the schema; a path without braces is returned unchanged.
+/// with the keys of the schema and canonicalizes YANG module prefixes to module names.
 fn keypath_to_predicates(
     text: &str,
     schema: &nos_yang::context::YangContext,
@@ -1608,6 +1677,7 @@ fn keypath_to_predicates(
     let mut output = String::with_capacity(text.len() + 16);
     let mut schema_path = String::new();
     let mut previous_module = String::new();
+    let mut saw_step = false;
     for (index, step) in steps.iter().enumerate() {
         if index > 0 {
             output.push('/');
@@ -1620,19 +1690,33 @@ fn keypath_to_predicates(
         let name = &step[..name_end];
         let rest = &step[name_end..];
         let (module, local) = match name.split_once(':') {
-            Some((module, local)) => (Some(module), local),
+            Some((module, local)) => (Some(resolve_module_or_prefix(schema, module)), local),
+            None if !saw_step => {
+                let mut matches = schema
+                    .roots()
+                    .into_iter()
+                    .filter(|r| r.name() == name)
+                    .map(|r| r.module());
+                let resolved = matches.next();
+                (resolved, name)
+            }
             None => (None, name),
         };
+        saw_step = true;
         schema_path.push('/');
-        if let Some(module) = module
-            && module != previous_module
-        {
-            schema_path.push_str(module);
-            schema_path.push(':');
-            previous_module = module.to_owned();
+        if let Some(module) = module {
+            if module != previous_module {
+                schema_path.push_str(module);
+                schema_path.push(':');
+                previous_module = module.to_owned();
+            }
+            output.push_str(module);
+            output.push(':');
+            output.push_str(local);
+        } else {
+            output.push_str(local);
         }
         schema_path.push_str(local);
-        output.push_str(name);
         if let Some(group) = rest.strip_prefix('{') {
             let Some(close) = group.rfind('}') else {
                 return Err(path_error(text, "closing brace missing"));
@@ -1679,41 +1763,245 @@ fn parse_data_path(
     parse_path(&keypath_to_predicates(text, schema)?)
 }
 
-fn device_path(
-    text: &str,
-    schemas: &Arc<dyn SchemasProvider>,
-) -> Result<(String, DataPath), ServiceError> {
-    let start = text
-        .find("/device{")
-        .ok_or_else(|| path_error(text, "expected device path"))?
-        + 8;
-    let end = text[start..]
-        .find("}/config/")
-        .map(|i| start + i)
-        .ok_or_else(|| path_error(text, "configuration path expected"))?;
-    if start == end {
-        return Err(path_error(text, "empty device identifier"));
+enum DeviceConfigTarget {
+    /// The `.../device{<id>}/config` container itself (children are the device's root nodes).
+    Root { device: String },
+    /// A path strictly underneath `.../device{<id>}/config/<suffix>`.
+    SubPath { device: String, suffix: String },
+}
+
+fn is_ncs_step_name(raw_name: &str, expected_local: &str) -> bool {
+    match raw_name.split_once(':') {
+        Some((m, local)) => matches!(m, "tailf-ncs" | "ncs") && local == expected_local,
+        None => raw_name == expected_local,
     }
-    let device = text[start..end].to_owned();
-    let suffix = &text[end + 9..];
-    let absolute_suffix = if suffix.starts_with('/') {
-        suffix.to_owned()
-    } else {
-        format!("/{suffix}")
-    };
-    // The keys of the configuration entries may use the NSO form `name{key}`: that needs the
-    // schema of the device.
-    let path = if absolute_suffix.contains('{') {
-        let schema = schemas
-            .schema(&device)
-            .ok_or_else(|| ServiceError::AbsentDeviceSchema {
-                device: device.clone(),
-            })?;
-        parse_data_path(&absolute_suffix, &schema)?
-    } else {
-        parse_path(&absolute_suffix)?
-    };
-    Ok((device, path))
+}
+
+fn extract_device_key(rest: &str) -> Option<String> {
+    if let Some(group) = rest.strip_prefix('{') {
+        let close = group.rfind('}')?;
+        if !group[close + 1..].is_empty() {
+            return None;
+        }
+        let values = keypath_values(&group[..close])?;
+        if values.len() == 1 {
+            return Some(values.into_iter().next().unwrap_or_default());
+        }
+        return None;
+    }
+    if let Some(pred) = rest.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let (k, v) = pred.split_once('=')?;
+        let k_local = k.trim().split_once(':').map_or(k.trim(), |(_, l)| l);
+        if k_local != "name" {
+            return None;
+        }
+        let v = v.trim();
+        let unquoted = v
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .or_else(|| v.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+            .unwrap_or(v);
+        return Some(unquoted.to_owned());
+    }
+    None
+}
+
+/// Recognizes `/[ncs:|tailf-ncs:]devices/[ncs:|tailf-ncs:]device{<id>}/[ncs:|tailf-ncs:]config[/...]`.
+/// Any path outside `.../config` (e.g. `.../device{r1}`, `.../device{r1}/device-type/netconf/ned-id`)
+/// returns `Ok(None)` so it is served from the inventory/server `DataTree`.
+fn split_device_config_path(text: &str) -> Result<Option<DeviceConfigTarget>, ServiceError> {
+    if text.len() > PATH_LENGTH_MAX {
+        return Err(path_error(text, "path too long"));
+    }
+    let raw_steps = split_keypath(text);
+    let steps: Vec<&str> = raw_steps.into_iter().filter(|s| !s.is_empty()).collect();
+    if steps.len() < 3 {
+        return Ok(None);
+    }
+    if !is_ncs_step_name(steps[0], "devices") {
+        return Ok(None);
+    }
+    let dev_end = steps[1].find(['[', '{']).unwrap_or(steps[1].len());
+    let dev_name = &steps[1][..dev_end];
+    let dev_rest = &steps[1][dev_end..];
+    if !is_ncs_step_name(dev_name, "device") || dev_rest.is_empty() {
+        return Ok(None);
+    }
+    if !is_ncs_step_name(steps[2], "config") {
+        return Ok(None);
+    }
+    let device = extract_device_key(dev_rest)
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| path_error(text, "empty device identifier"))?;
+    if steps.len() == 3 {
+        return Ok(Some(DeviceConfigTarget::Root { device }));
+    }
+    let suffix = format!("/{}", steps[3..].join("/"));
+    Ok(Some(DeviceConfigTarget::SubPath { device, suffix }))
+}
+
+fn device_subpath(
+    device: &str,
+    suffix: &str,
+    schemas: &Arc<dyn SchemasProvider>,
+) -> Result<(Arc<nos_yang::context::YangContext>, DataPath), ServiceError> {
+    let schema = schemas
+        .schema(device)
+        .ok_or_else(|| ServiceError::AbsentDeviceSchema {
+            device: device.to_owned(),
+        })?;
+    let path = parse_data_path(suffix, &schema)?;
+    Ok((schema, path))
+}
+
+fn resolve_schema_node<'c>(
+    schema: &'c nos_yang::context::YangContext,
+    raw_path: &str,
+) -> Option<nos_yang::schema::NodeSchema<'c>> {
+    let steps: Vec<&str> = split_keypath(raw_path)
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if steps.is_empty() {
+        return None;
+    }
+    let mut normalized = String::new();
+    let mut prev_mod = String::new();
+    let mut parsed_steps: Vec<(Option<&str>, &str)> = Vec::with_capacity(steps.len());
+    for (idx, step) in steps.iter().enumerate() {
+        let name_end = step.find(['[', '{']).unwrap_or(step.len());
+        let name = &step[..name_end];
+        let (module, local) = match name.split_once(':') {
+            Some((m, l)) => (Some(resolve_module_or_prefix(schema, m)), l),
+            None if idx == 0 => {
+                let resolved = schema
+                    .roots()
+                    .into_iter()
+                    .find(|r| r.name() == name)
+                    .map(|r| r.module());
+                (resolved, name)
+            }
+            None => (None, name),
+        };
+        parsed_steps.push((module, local));
+        normalized.push('/');
+        if let Some(m) = module
+            && m != prev_mod
+        {
+            normalized.push_str(m);
+            normalized.push(':');
+            prev_mod = m.to_owned();
+        }
+        normalized.push_str(local);
+    }
+    if let Ok(node) = schema.node(&normalized) {
+        return Some(node);
+    }
+    // Fallback walk through Choice and Case nodes (which `YangContext::node` skips).
+    let (first_mod, first_local) = parsed_steps[0];
+    let mut current = schema
+        .roots()
+        .into_iter()
+        .find(|r| r.name() == first_local && first_mod.is_none_or(|m| r.module() == m))?;
+    for &(step_mod, step_local) in &parsed_steps[1..] {
+        let wanted_mod = step_mod.unwrap_or(current.module());
+        let next = current
+            .children()
+            .into_iter()
+            .find(|c| c.name() == step_local && c.module() == wanted_mod)
+            .or_else(|| current.child(Some(wanted_mod), step_local))?;
+        current = next;
+    }
+    Some(current)
+}
+
+fn describe_schema_node(n: nos_yang::schema::NodeSchema<'_>) -> NodeDescription {
+    match n.kind() {
+        nos_yang::schema::NodeKind::Choice => NodeDescription {
+            name: n.name().to_owned(),
+            namespace: n.namespace().to_owned(),
+            kind: NodeKind::Other,
+            type_yang: Some("choice".to_owned()),
+            keys: Vec::new(),
+            children: n
+                .children()
+                .iter()
+                .map(|c| {
+                    if c.module() == n.module() {
+                        c.name().to_owned()
+                    } else {
+                        format!("{}:{}", c.module(), c.name())
+                    }
+                })
+                .collect(),
+            presence: false,
+            config: n.is_config(),
+        },
+        nos_yang::schema::NodeKind::Case => NodeDescription {
+            name: n.name().to_owned(),
+            namespace: n.namespace().to_owned(),
+            kind: NodeKind::Other,
+            type_yang: Some("case".to_owned()),
+            keys: Vec::new(),
+            children: n
+                .children_data()
+                .iter()
+                .map(|c| {
+                    if c.module() == n.module() {
+                        c.name().to_owned()
+                    } else {
+                        format!("{}:{}", c.module(), c.name())
+                    }
+                })
+                .collect(),
+            presence: false,
+            config: n.is_config(),
+        },
+        _ => {
+            let (kind, presence) = match n.kind() {
+                nos_yang::schema::NodeKind::Container { presence } => {
+                    (NodeKind::Container, presence)
+                }
+                nos_yang::schema::NodeKind::List => (NodeKind::List, false),
+                nos_yang::schema::NodeKind::Leaf => (NodeKind::Leaf, false),
+                nos_yang::schema::NodeKind::LeavesList => (NodeKind::LeafList, false),
+                _ => (NodeKind::Other, false),
+            };
+            let mut children: Vec<String> = n
+                .children_data()
+                .iter()
+                .map(|x| {
+                    if x.module() == n.module() {
+                        x.name().to_owned()
+                    } else {
+                        format!("{}:{}", x.module(), x.name())
+                    }
+                })
+                .collect();
+            for x in n.children() {
+                if x.kind() == nos_yang::schema::NodeKind::Choice {
+                    let entry = if x.module() == n.module() {
+                        x.name().to_owned()
+                    } else {
+                        format!("{}:{}", x.module(), x.name())
+                    };
+                    if !children.contains(&entry) {
+                        children.push(entry);
+                    }
+                }
+            }
+            NodeDescription {
+                name: n.name().to_owned(),
+                namespace: n.namespace().to_owned(),
+                kind,
+                type_yang: n.leaf_type().map(|t| format_yang_type(&t)),
+                keys: n.keys().iter().map(|k| k.name().to_owned()).collect(),
+                children,
+                presence,
+                config: n.is_config(),
+            }
+        }
+    }
 }
 
 fn effects_from_template(
@@ -1974,27 +2262,28 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .state
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
-            if path.contains("/device{") {
-                let (id, c) = device_path(path, &sandbox.schemas)?;
-                if let Some(config) = sandbox.configs.get(&id) {
-                    return Ok(config
+            match split_device_config_path(path)? {
+                Some(DeviceConfigTarget::Root { .. }) => Ok(None),
+                Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    let (schema, c) = device_subpath(&device, &suffix, &sandbox.schemas)?;
+                    if let Some(config) = sandbox.configs.get(&device) {
+                        return Ok(config
+                            .obtain(&c)
+                            .and_then(|v| v.value().map(DataValue::canonical_form)));
+                    }
+                    let empty = DataTree::new(schema);
+                    Ok(empty
                         .obtain(&c)
-                        .and_then(|v| v.value().map(DataValue::canonical_form)));
+                        .and_then(|v| v.value().map(DataValue::canonical_form)))
                 }
-                let schema = sandbox
-                    .schemas
-                    .schema(&id)
-                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                let empty = DataTree::new(schema);
-                return Ok(empty
-                    .obtain(&c)
-                    .and_then(|v| v.value().map(DataValue::canonical_form)));
+                None => {
+                    let c = parse_data_path(path, sandbox.data.schema())?;
+                    Ok(sandbox
+                        .data
+                        .obtain(&c)
+                        .and_then(|v| v.value().map(DataValue::canonical_form)))
+                }
             }
-            let c = parse_data_path(path, sandbox.data.schema())?;
-            Ok(sandbox
-                .data
-                .obtain(&c)
-                .and_then(|v| v.value().map(DataValue::canonical_form)))
         })
     }
     fn write<'a>(
@@ -2010,36 +2299,47 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .state
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
-            if path.contains("/device{") {
-                let (id, c) = device_path(path, &sandbox.schemas)?;
-                if !sandbox.configs.contains_key(&id) {
-                    let schema = sandbox
-                        .schemas
-                        .schema(&id)
-                        .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                    sandbox.configs.insert(id.clone(), DataTree::new(schema));
+            if sandbox.read_only {
+                return Err(path_error(path, "read-only transaction"));
+            }
+            match split_device_config_path(path)? {
+                Some(DeviceConfigTarget::Root { .. }) => {
+                    return Err(path_error(
+                        path,
+                        "cannot write leaf value to device config root",
+                    ));
                 }
-                let config = sandbox
-                    .configs
-                    .get_mut(&id)
-                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                config
-                    .define_text(&c, value)
-                    .map_err(|e| ServiceError::Data(Box::new(e)))?;
-                let value_canonical = config.obtain(&c).and_then(|v| v.value().cloned());
-                sandbox.effects.push(DeviceEffect {
-                    device: id,
-                    path: c,
-                    operation: OperationTemplate::Merge,
-                    value: value_canonical,
-                    insertion: None,
-                });
-            } else {
-                let target = parse_data_path(path, sandbox.data.schema())?;
-                sandbox
-                    .data
-                    .define_text(&target, value)
-                    .map_err(|e| ServiceError::Data(Box::new(e)))?;
+                Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    let (schema, c) = device_subpath(&device, &suffix, &sandbox.schemas)?;
+                    if !sandbox.configs.contains_key(&device) {
+                        sandbox
+                            .configs
+                            .insert(device.clone(), DataTree::new(schema));
+                    }
+                    let config = sandbox.configs.get_mut(&device).ok_or_else(|| {
+                        ServiceError::AbsentDeviceSchema {
+                            device: device.clone(),
+                        }
+                    })?;
+                    config
+                        .define_text(&c, value)
+                        .map_err(|e| ServiceError::Data(Box::new(e)))?;
+                    let value_canonical = config.obtain(&c).and_then(|v| v.value().cloned());
+                    sandbox.effects.push(DeviceEffect {
+                        device,
+                        path: c,
+                        operation: OperationTemplate::Merge,
+                        value: value_canonical,
+                        insertion: None,
+                    });
+                }
+                None => {
+                    let target = parse_data_path(path, sandbox.data.schema())?;
+                    sandbox
+                        .data
+                        .define_text(&target, value)
+                        .map_err(|e| ServiceError::Data(Box::new(e)))?;
+                }
             }
             Ok(())
         })
@@ -2050,32 +2350,38 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .state
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
-            if path.contains("/device{") {
-                let (id, c) = device_path(path, &b.schemas)?;
-                if !b.configs.contains_key(&id) {
-                    let schema = b
-                        .schemas
-                        .schema(&id)
-                        .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                    b.configs.insert(id.clone(), DataTree::new(schema));
+            if b.read_only {
+                return Err(path_error(path, "read-only transaction"));
+            }
+            match split_device_config_path(path)? {
+                Some(DeviceConfigTarget::Root { .. }) => {
+                    return Err(path_error(path, "cannot create device config root"));
                 }
-                let a = b
-                    .configs
-                    .get_mut(&id)
-                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                a.create(&c).map_err(|e| ServiceError::Data(Box::new(e)))?;
-                b.effects.push(DeviceEffect {
-                    device: id,
-                    path: c,
-                    operation: OperationTemplate::Creation,
-                    value: None,
-                    insertion: None,
-                });
-            } else {
-                let target = parse_data_path(path, b.data.schema())?;
-                b.data
-                    .create(&target)
-                    .map_err(|e| ServiceError::Data(Box::new(e)))?;
+                Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    let (schema, c) = device_subpath(&device, &suffix, &b.schemas)?;
+                    if !b.configs.contains_key(&device) {
+                        b.configs.insert(device.clone(), DataTree::new(schema));
+                    }
+                    let a = b.configs.get_mut(&device).ok_or_else(|| {
+                        ServiceError::AbsentDeviceSchema {
+                            device: device.clone(),
+                        }
+                    })?;
+                    a.create(&c).map_err(|e| ServiceError::Data(Box::new(e)))?;
+                    b.effects.push(DeviceEffect {
+                        device,
+                        path: c,
+                        operation: OperationTemplate::Creation,
+                        value: None,
+                        insertion: None,
+                    });
+                }
+                None => {
+                    let target = parse_data_path(path, b.data.schema())?;
+                    b.data
+                        .create(&target)
+                        .map_err(|e| ServiceError::Data(Box::new(e)))?;
+                }
             }
             Ok(())
         })
@@ -2086,30 +2392,36 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .state
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
-            if path.contains("/device{") {
-                let (id, c) = device_path(path, &b.schemas)?;
-                if !b.configs.contains_key(&id) {
-                    let schema = b
-                        .schemas
-                        .schema(&id)
-                        .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                    b.configs.insert(id.clone(), DataTree::new(schema));
+            if b.read_only {
+                return Err(path_error(path, "read-only transaction"));
+            }
+            match split_device_config_path(path)? {
+                Some(DeviceConfigTarget::Root { .. }) => {
+                    return Err(path_error(path, "cannot delete device config root"));
                 }
-                let a = b
-                    .configs
-                    .get_mut(&id)
-                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                delete_tree_path(a, &c)?;
-                b.effects.push(DeviceEffect {
-                    device: id,
-                    path: c,
-                    operation: OperationTemplate::Deletion,
-                    value: None,
-                    insertion: None,
-                });
-            } else {
-                let target = parse_data_path(path, b.data.schema())?;
-                delete_tree_path(&mut b.data, &target)?;
+                Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    let (schema, c) = device_subpath(&device, &suffix, &b.schemas)?;
+                    if !b.configs.contains_key(&device) {
+                        b.configs.insert(device.clone(), DataTree::new(schema));
+                    }
+                    let a = b.configs.get_mut(&device).ok_or_else(|| {
+                        ServiceError::AbsentDeviceSchema {
+                            device: device.clone(),
+                        }
+                    })?;
+                    delete_tree_path(a, &c)?;
+                    b.effects.push(DeviceEffect {
+                        device,
+                        path: c,
+                        operation: OperationTemplate::Deletion,
+                        value: None,
+                        insertion: None,
+                    });
+                }
+                None => {
+                    let target = parse_data_path(path, b.data.schema())?;
+                    delete_tree_path(&mut b.data, &target)?;
+                }
             }
             Ok(())
         })
@@ -2120,21 +2432,30 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .state
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
-            if path.contains("/device{") {
-                let (id, c) = device_path(path, &b.schemas)?;
-                if let Some(config) = b.configs.get(&id) {
-                    return Ok(exists_tree_path(config, &c));
+            match split_device_config_path(path)? {
+                Some(DeviceConfigTarget::Root { device }) => {
+                    if b.configs.contains_key(&device) || b.schemas.schema(&device).is_some() {
+                        return Ok(true);
+                    }
+                    let dev_path = format!(
+                        "/tailf-ncs:devices/device[name={}]",
+                        predicate_literal(&device)
+                    );
+                    Ok(parse_data_path(&dev_path, b.data.schema())
+                        .ok()
+                        .is_some_and(|p| exists_tree_path(&b.data, &p)))
                 }
-                let schema = b
-                    .schemas
-                    .schema(&id)
-                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                Ok(exists_tree_path(&DataTree::new(schema), &c))
-            } else {
-                Ok(exists_tree_path(
+                Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    let (schema, c) = device_subpath(&device, &suffix, &b.schemas)?;
+                    if let Some(config) = b.configs.get(&device) {
+                        return Ok(exists_tree_path(config, &c));
+                    }
+                    Ok(exists_tree_path(&DataTree::new(schema), &c))
+                }
+                None => Ok(exists_tree_path(
                     &b.data,
                     &parse_data_path(path, b.data.schema())?,
-                ))
+                )),
             }
         })
     }
@@ -2149,16 +2470,25 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .state
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
-            if path.contains("/device{") {
-                let (id, c) = device_path(path, &sandbox.schemas)?;
-                let tree = sandbox
-                    .configs
-                    .get(&id)
-                    .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                Ok(list_tree_keys(tree, &c, since, batch_size))
-            } else {
-                let c = parse_data_path(path, sandbox.data.schema())?;
-                Ok(list_tree_keys(&sandbox.data, &c, since, batch_size))
+            match split_device_config_path(path)? {
+                Some(DeviceConfigTarget::Root { .. }) => Ok(KeyBatch::default()),
+                Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    let (schema, c) = device_subpath(&device, &suffix, &sandbox.schemas)?;
+                    if let Some(tree) = sandbox.configs.get(&device) {
+                        Ok(list_tree_keys(tree, &c, since, batch_size))
+                    } else {
+                        Ok(list_tree_keys(
+                            &DataTree::new(schema),
+                            &c,
+                            since,
+                            batch_size,
+                        ))
+                    }
+                }
+                None => {
+                    let c = parse_data_path(path, sandbox.data.schema())?;
+                    Ok(list_tree_keys(&sandbox.data, &c, since, batch_size))
+                }
             }
         })
     }
@@ -2190,52 +2520,63 @@ impl ServiceTransactionAccess for SandboxAccess {
                     config: true,
                 });
             }
-            let (schema, c) = if path.contains("/device{") {
-                let (id, c) = device_path(path, &b.schemas)?;
-                (
-                    b.schemas
-                        .schema(&id)
-                        .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id })?,
-                    c,
-                )
-            } else {
-                (
-                    Arc::clone(b.data.schema()),
-                    parse_data_path(path, b.data.schema())?,
-                )
-            };
-            let n = schema
-                .node(&schema_path_of(&c))
-                .map_err(|_| path_error(path, "node missing from the schema"))?;
-            let (kind, presence) = match n.kind() {
-                nos_yang::schema::NodeKind::Container { presence } => {
-                    (NodeKind::Container, presence)
-                }
-                nos_yang::schema::NodeKind::List => (NodeKind::List, false),
-                nos_yang::schema::NodeKind::Leaf => (NodeKind::Leaf, false),
-                nos_yang::schema::NodeKind::LeavesList => (NodeKind::LeafList, false),
-                _ => (NodeKind::Other, false),
-            };
-            Ok(NodeDescription {
-                name: n.name().to_owned(),
-                namespace: n.namespace().to_owned(),
-                kind,
-                type_yang: n.leaf_type().map(|t| format_yang_type(&t)),
-                keys: n.keys().iter().map(|k| k.name().to_owned()).collect(),
-                children: n
-                    .children_data()
-                    .iter()
-                    .map(|x| {
-                        if x.module() == n.module() {
-                            x.name().to_owned()
-                        } else {
-                            format!("{}:{}", x.module(), x.name())
-                        }
+            match split_device_config_path(path)? {
+                Some(DeviceConfigTarget::Root { device }) => {
+                    let children = if let Some(dev_schema) = b.schemas.schema(&device) {
+                        dev_schema
+                            .roots()
+                            .into_iter()
+                            .map(|r| format!("{}:{}", r.module(), r.name()))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(NodeDescription {
+                        name: "config".to_owned(),
+                        namespace: "http://tail-f.com/ns/ncs".to_owned(),
+                        kind: NodeKind::Container,
+                        type_yang: None,
+                        keys: Vec::new(),
+                        children,
+                        presence: false,
+                        config: true,
                     })
-                    .collect(),
-                presence,
-                config: n.is_config(),
-            })
+                }
+                Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    let dev_schema = b
+                        .schemas
+                        .schema(&device)
+                        .ok_or_else(|| ServiceError::AbsentDeviceSchema { device })?;
+                    let n = resolve_schema_node(&dev_schema, &suffix)
+                        .ok_or_else(|| path_error(path, "node missing from the schema"))?;
+                    Ok(describe_schema_node(n))
+                }
+                None => {
+                    let n = resolve_schema_node(b.data.schema(), path)
+                        .ok_or_else(|| path_error(path, "node missing from the schema"))?;
+                    Ok(describe_schema_node(n))
+                }
+            }
+        })
+    }
+    fn schema_prefixes<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> FutureCallback<'a, Result<BTreeMap<String, String>, ServiceError>> {
+        Box::pin(async move {
+            let b = self
+                .state
+                .lock()
+                .map_err(|_| path_error(path, "sandbox unavailable"))?;
+            let mut prefixes = schema_prefix_map(b.data.schema());
+            if let Ok(Some(
+                DeviceConfigTarget::Root { device } | DeviceConfigTarget::SubPath { device, .. },
+            )) = split_device_config_path(path)
+                && let Some(dev_schema) = b.schemas.schema(&device)
+            {
+                prefixes.extend(schema_prefix_map(&dev_schema));
+            }
+            Ok(prefixes)
         })
     }
     fn apply_template<'a>(
@@ -2247,6 +2588,9 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .state
                 .lock()
                 .map_err(|_| path_error(&p.name, "sandbox unavailable"))?;
+            if b.read_only {
+                return Err(path_error(&p.name, "read-only transaction"));
+            }
             let t = {
                 let templates = b
                     .templates
@@ -3052,6 +3396,177 @@ mod tests {
             assert!(
                 !text.contains("service point"),
                 "message must not say service point: {text}"
+            );
+        });
+    }
+
+    #[test]
+    fn sandbox_inventory_prefixes_choice_and_read_only() {
+        let ncs_yang = r#"
+            module tailf-ncs {
+                yang-version 1.1;
+                namespace "http://tail-f.com/ns/ncs";
+                prefix ncs;
+                container devices {
+                    list device {
+                        key name;
+                        leaf name { type string; }
+                        leaf address { type string; }
+                        leaf port { type uint16; }
+                        container device-type {
+                            choice protocol {
+                                case netconf {
+                                    container netconf {
+                                        presence "netconf";
+                                        leaf ned-id { type string; }
+                                    }
+                                }
+                                case cli {
+                                    container cli {
+                                        presence "cli";
+                                        leaf ned-id { type string; }
+                                    }
+                                }
+                            }
+                        }
+                        container config { }
+                    }
+                }
+            }
+        "#;
+        let dev_yang = r#"
+            module dev-demo {
+                yang-version 1.1;
+                namespace "urn:dev-demo";
+                prefix dd;
+                container sys {
+                    leaf hostname { type string; }
+                }
+            }
+        "#;
+        let server_schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(ncs_yang, FormatSource::Yang)
+                .expect("ncs module")
+                .compile()
+                .expect("compile server schema"),
+        );
+        let dev_schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(dev_yang, FormatSource::Yang)
+                .expect("dev module")
+                .compile()
+                .expect("compile dev schema"),
+        );
+        let server_data = tree_test(
+            &server_schema,
+            r#"<devices xmlns="http://tail-f.com/ns/ncs">
+                <device>
+                    <name>r1</name>
+                    <address>127.0.0.1</address>
+                    <port>830</port>
+                    <device-type>
+                        <netconf>
+                            <ned-id>ned-a-nc-1.0:ned-a-nc-1.0</ned-id>
+                        </netconf>
+                    </device-type>
+                </device>
+            </devices>"#,
+        );
+        let dev_config = tree_test(
+            &dev_schema,
+            r#"<sys xmlns="urn:dev-demo"><hostname>r1-init</hostname></sys>"#,
+        );
+        let mut configs = DevicesState::new();
+        configs.insert("r1".to_owned(), dev_config);
+        let provider: Arc<dyn SchemasProvider> = Arc::new(SchemasTest(Arc::clone(&dev_schema)));
+
+        let ro = super::create_read_only_sandbox(server_data, configs, provider);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|e| panic!("runtime: {e}"));
+
+        runtime.block_on(async {
+            // Prefix-qualified inventory reads
+            assert_eq!(
+                ro.read("/ncs:devices/device{r1}/address")
+                    .await
+                    .expect("read address")
+                    .as_deref(),
+                Some("127.0.0.1")
+            );
+            assert_eq!(
+                ro.read("/ncs:devices/device{r1}/device-type/netconf/ned-id")
+                    .await
+                    .expect("read netconf ned-id")
+                    .as_deref(),
+                Some("ned-a-nc-1.0:ned-a-nc-1.0")
+            );
+            // Unselected choice case returns None without error
+            assert_eq!(
+                ro.read("/ncs:devices/device{r1}/device-type/cli/ned-id")
+                    .await
+                    .expect("read unselected cli ned-id"),
+                None
+            );
+            // Device list keys
+            let keys = ro
+                .list_keys("/ncs:devices/device", None, 10)
+                .await
+                .expect("list device keys");
+            assert_eq!(keys.keys, vec![vec!["r1".to_owned()]]);
+            // Device config read through /ncs:devices/device{r1}/config/...
+            assert_eq!(
+                ro.read("/ncs:devices/device{r1}/config/dd:sys/hostname")
+                    .await
+                    .expect("read device config hostname")
+                    .as_deref(),
+                Some("r1-init")
+            );
+            // Schema of config returns device root schema nodes
+            let cfg_desc = ro
+                .schema("/ncs:devices/device{r1}/config")
+                .await
+                .expect("config schema");
+            assert!(
+                cfg_desc.children.iter().any(|c| c == "dev-demo:sys"),
+                "expected dev-demo:sys in {:?}",
+                cfg_desc.children
+            );
+            // Choice and case schemas are resolvable
+            let choice_desc = ro
+                .schema("/tailf-ncs:devices/device/device-type/protocol")
+                .await
+                .expect("choice schema");
+            assert_eq!(choice_desc.kind, super::NodeKind::Other);
+            assert_eq!(choice_desc.type_yang.as_deref(), Some("choice"));
+            assert!(choice_desc.children.iter().any(|c| c == "netconf"));
+            assert!(choice_desc.children.iter().any(|c| c == "cli"));
+            // Prefixes include both server and device prefixes under config
+            let prefixes = ro
+                .schema_prefixes("/ncs:devices/device{r1}/config")
+                .await
+                .expect("schema prefixes");
+            assert_eq!(prefixes.get("ncs").map(String::as_str), Some("tailf-ncs"));
+            assert_eq!(prefixes.get("dd").map(String::as_str), Some("dev-demo"));
+            // Read-only sandbox rejects mutations
+            assert!(
+                ro.write("/ncs:devices/device{r1}/config/dd:sys/hostname", "x")
+                    .await
+                    .is_err()
+            );
+            assert!(ro.create("/ncs:devices/device{r2}").await.is_err());
+            assert!(ro.delete("/ncs:devices/device{r1}/address").await.is_err());
+            assert!(
+                ro.apply_template(&super::TemplateParameters {
+                    name: "any".to_owned(),
+                    variables: Vec::new(),
+                    context_path: None,
+                    flags: 0,
+                })
+                .await
+                .is_err()
             );
         });
     }

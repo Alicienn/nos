@@ -80,7 +80,7 @@
 //! # Ok(()) }
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -786,6 +786,19 @@ impl Supervisor {
     }
 }
 
+/// Factory creating a read-only [`nos_services::servicepoint::ServiceTransactionAccess`] snapshot
+/// (server tree + projected `/tailf-ncs:devices` inventory + synced device configs) for MAAPI read
+/// transactions, action callbacks, and validation callbacks.
+pub trait ReadTransactionProvider: Send + Sync {
+    /// Opens a read-only transaction snapshot.
+    fn open_read_transaction(
+        &self,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>, CompatError>,
+    >;
+}
+
 /// The bridge: launches, monitors, restarts and stops the Python VMs, and talks to them over gRPC.
 ///
 /// Abandoning the `PythonBridge` (`Drop`) stops all VMs of its process group: no
@@ -816,6 +829,7 @@ struct Internal {
     counters: Mutex<BridgeCounters>,
     next: AtomicU64,
     directory: PathBuf,
+    read_provider: Mutex<Option<Arc<dyn ReadTransactionProvider>>>,
 }
 
 struct VmInternal {
@@ -829,6 +843,7 @@ struct VmInternal {
     outputs: Mutex<Option<mpsc::Sender<Result<proto::MessageServeur, Status>>>>,
     waiting: Mutex<BTreeMap<u64, oneshot::Sender<proto::ReponseRappel>>>,
     access: Mutex<BTreeMap<u64, Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>>>,
+    maapi_transactions: Mutex<BTreeSet<u64>>,
     deadlines: Mutex<BTreeMap<u64, tokio::time::Instant>>,
     semaphore: Semaphore,
     version_denied: Mutex<Option<u32>>,
@@ -1028,8 +1043,16 @@ impl PythonBridge {
                 counters: Mutex::new(BridgeCounters::default()),
                 next: AtomicU64::new(1),
                 directory: folder,
+                read_provider: Mutex::new(None),
             }),
         })
+    }
+
+    /// Attaches a read-only transaction provider used for MAAPI read sessions (`OpenTransaction`
+    /// with `MODE_LECTURE`) and as default transaction access for actions and validations when
+    /// none is explicitly passed.
+    pub fn set_read_provider(&self, provider: Arc<dyn ReadTransactionProvider>) {
+        *lock(&self.inner.read_provider) = Some(provider);
     }
 
     /// The bridge settings. Function written.
@@ -1121,6 +1144,7 @@ impl PythonBridge {
             outputs: Mutex::new(None),
             waiting: Mutex::new(BTreeMap::new()),
             access: Mutex::new(BTreeMap::new()),
+            maapi_transactions: Mutex::new(BTreeSet::new()),
             deadlines: Mutex::new(BTreeMap::new()),
             semaphore: Semaphore::new(self.inner.config.max_simultaneous_callbacks as usize),
             version_denied: Mutex::new(None),
@@ -1357,7 +1381,25 @@ impl PythonBridge {
             .map(|t| sanitize_line(&t, 128))
             .or_else(new_traceparent)
             .unwrap_or_default();
-        let tx = if let Some(acc) = req.access {
+        let resolved_access = match req.access {
+            Some(acc) => Some(acc),
+            None => {
+                let provider = lock(&self.inner.read_provider).clone();
+                match provider {
+                    Some(p) => Some(
+                        tokio::time::timeout_at(deadline, p.open_read_transaction())
+                            .await
+                            .map_err(|_| CompatError::TimeoutExceeded {
+                                vm: vm_name.clone(),
+                                call: "action".into(),
+                                timeout_ms: millis(timeout) as u64,
+                            })??,
+                    ),
+                    None => None,
+                }
+            }
+        };
+        let tx = if let Some(acc) = resolved_access {
             let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
             lock(&vm.access).insert(id, acc);
             lock(&vm.deadlines).insert(id, deadline);
@@ -1535,7 +1577,25 @@ impl PythonBridge {
             .map(|t| sanitize_line(&t, 128))
             .or_else(new_traceparent)
             .unwrap_or_default();
-        let tx = if let Some(acc) = req.access {
+        let resolved_access = match req.access {
+            Some(acc) => Some(acc),
+            None => {
+                let provider = lock(&self.inner.read_provider).clone();
+                match provider {
+                    Some(p) => Some(
+                        tokio::time::timeout_at(deadline, p.open_read_transaction())
+                            .await
+                            .map_err(|_| CompatError::TimeoutExceeded {
+                                vm: vm_name.clone(),
+                                call: "request".into(),
+                                timeout_ms: millis(timeout) as u64,
+                            })??,
+                    ),
+                    None => None,
+                }
+            }
+        };
+        let tx = if let Some(acc) = resolved_access {
             let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
             lock(&vm.access).insert(id, acc);
             lock(&vm.deadlines).insert(id, deadline);
@@ -2808,6 +2868,45 @@ impl proto::server_server::Server for GrpcBridge {
             }
             return Err(Status::failed_precondition("unknown transaction"));
         }
+        let read_provider = if matches!(
+            d.target,
+            Some(proto::ouvrir_transaction_demande::Target::Base(_))
+        ) && d.mode == proto::ModeTransaction::ModeLecture as i32
+        {
+            lock(&self.inner.read_provider).clone()
+        } else {
+            None
+        };
+        if let Some(provider) = read_provider {
+            let timeout = self.inner.config.request_timeout;
+            match tokio::time::timeout(timeout, provider.open_read_transaction()).await {
+                Ok(Ok(acc)) => {
+                    let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
+                    lock(&self.vm.access).insert(id, acc);
+                    lock(&self.vm.maapi_transactions).insert(id);
+                    return Ok(Response::new(proto::OuvrirTransactionReponse {
+                        transaction: id,
+                        error: None,
+                    }));
+                }
+                Ok(Err(e)) => {
+                    return Ok(Response::new(proto::OuvrirTransactionReponse {
+                        transaction: 0,
+                        error: err(proto::CodeErreur::Internal, "ErreurServeur", &e.to_string()),
+                    }));
+                }
+                Err(_) => {
+                    return Ok(Response::new(proto::OuvrirTransactionReponse {
+                        transaction: 0,
+                        error: err(
+                            proto::CodeErreur::Timeout,
+                            "DelaiDepasse",
+                            "open transaction exceeded its time limit",
+                        ),
+                    }));
+                }
+            }
+        }
         Ok(Response::new(proto::OuvrirTransactionReponse {
             transaction: 0,
             error: err(
@@ -2824,6 +2923,11 @@ impl proto::server_server::Server for GrpcBridge {
         auth(&r, &self.vm)?;
         let d = r.into_inner();
         identity(&self.vm, d.context.as_ref())?;
+        if let Some(c) = d.context.as_ref()
+            && lock(&self.vm.maapi_transactions).remove(&c.transaction)
+        {
+            lock(&self.vm.access).remove(&c.transaction);
+        }
         Ok(Response::new(proto::FermerTransactionReponse {
             error: None,
         }))
@@ -3044,10 +3148,17 @@ impl proto::server_server::Server for GrpcBridge {
         let a = access(&self.vm, c)?;
         let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
         match tokio::time::timeout(timeout, a.schema(&d.path)).await {
-            Ok(Ok(n)) => Ok(Response::new(proto::SchemaReponse {
-                node: Some(node_proto(n)),
-                error: None,
-            })),
+            Ok(Ok(n)) => {
+                let prefixes = tokio::time::timeout(timeout, a.schema_prefixes(&d.path))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                Ok(Response::new(proto::SchemaReponse {
+                    node: Some(node_proto(n, prefixes)),
+                    error: None,
+                }))
+            }
             Ok(Err(e)) => Ok(Response::new(proto::SchemaReponse {
                 node: None,
                 error: Some(service_error(e)),
@@ -3187,7 +3298,10 @@ fn field(s: &str, max: usize) -> Result<(), RpcError> {
         Ok(())
     }
 }
-fn node_proto(n: nos_services::servicepoint::NodeDescription) -> proto::NodeDescription {
+fn node_proto(
+    n: nos_services::servicepoint::NodeDescription,
+    prefixes: BTreeMap<String, String>,
+) -> proto::NodeDescription {
     use nos_services::servicepoint::NodeKind as G;
     let raw_type = n.type_yang.unwrap_or_default();
     let mut enums = Vec::new();
@@ -3219,6 +3333,10 @@ fn node_proto(n: nos_services::servicepoint::NodeDescription) -> proto::NodeDesc
     } else {
         raw_type
     };
+    let prefixes = prefixes
+        .into_iter()
+        .map(|(name, value)| proto::Propriete { name, value })
+        .collect();
     proto::NodeDescription {
         name: n.name,
         namespace: n.namespace,
@@ -3236,6 +3354,7 @@ fn node_proto(n: nos_services::servicepoint::NodeDescription) -> proto::NodeDesc
         config: n.config,
         enums,
         bits,
+        prefixes,
     }
 }
 
@@ -4099,6 +4218,7 @@ mod tests {
             outputs: Mutex::new(None),
             waiting: Mutex::new(BTreeMap::new()),
             access: Mutex::new(BTreeMap::new()),
+            maapi_transactions: Mutex::new(BTreeSet::new()),
             deadlines: Mutex::new(BTreeMap::new()),
             semaphore: Semaphore::new(8),
             version_denied: Mutex::new(None),
@@ -4122,6 +4242,7 @@ mod tests {
             counters: Mutex::new(BridgeCounters::default()),
             next: AtomicU64::new(0),
             directory: std::env::temp_dir(),
+            read_provider: Mutex::new(None),
         });
         let bridge = PythonBridge {
             inner: inner.clone(),

@@ -4940,6 +4940,7 @@ pub struct Server {
 struct SchemaServices {
     by_device: Mutex<BTreeMap<String, Arc<YangContext>>>,
     by_package: Mutex<BTreeMap<String, Arc<YangContext>>>,
+    package_yang_paths: Mutex<BTreeMap<String, Vec<PathBuf>>>,
     profiles: Mutex<HashMap<String, String>>,
     ned_ids: Mutex<HashMap<String, String>>,
 }
@@ -5001,6 +5002,7 @@ impl Server {
             .loader_j6
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(loader);
+        self.refresh_service_schemas_with_ned_identities();
     }
 
     /// Registers an external (Python VM) nano-service state callback on the server.
@@ -6746,22 +6748,64 @@ impl Server {
 
     async fn merge_inventory_data(&self, data: &mut DataTree) -> Result<(), NorthError> {
         let schema = Arc::clone(data.schema());
+        if schema.node("/tailf-ncs:devices/device").is_err() {
+            return Ok(());
+        }
         let devices = self.list_devices().await?;
-        if schema.node("/tailf-ncs:devices/device").is_ok()
-            && let Ok(inventory) = nos_compat::ncs_models::project_inventory(
-                &schema,
-                &devices
-                    .into_iter()
-                    .map(|device| nos_compat::ncs_models::InventoryLine {
-                        name: device.id.as_str().to_owned(),
-                        address: device.host,
-                        port: device.port,
-                        profile: device.profile,
-                    })
-                    .collect::<Vec<_>>(),
-            )
+        let loaded_namespaces: BTreeSet<String> = schema
+            .modules_ref()
+            .iter()
+            .map(|module| module.namespace.clone())
+            .collect();
+        let mut lines = Vec::with_capacity(devices.len());
+        let mut ned_ids = BTreeMap::<String, String>::new();
+        for device in devices {
+            if let Ok(Some(ned_id)) = Inventory::on(&self.store).ned_id(&device.id)
+                && let Some((namespace, _)) = ned_id.rsplit_once(':')
+                && loaded_namespaces.contains(namespace)
+            {
+                ned_ids.insert(device.id.as_str().to_owned(), ned_id);
+            }
+            lines.push(nos_compat::ncs_models::InventoryLine {
+                name: device.id.as_str().to_owned(),
+                address: device.host,
+                port: device.port,
+                profile: device.profile,
+            });
+        }
+        if let Ok(inventory) =
+            nos_compat::ncs_models::project_inventory_with_ned_ids(&schema, &lines, &ned_ids)
         {
             merge_tree_contents(data, &inventory).map_err(|e| NorthError::Data(Box::new(e)))?;
+            let has_authgroup = schema.node("/tailf-ncs:devices/device/authgroup").is_ok();
+            let has_admin_state = schema
+                .node("/tailf-ncs:devices/device/state/admin-state")
+                .is_ok();
+            let has_ned_warning = schema
+                .node("/tailf-ncs:devices/device/state/ned-warning")
+                .is_ok();
+            for line in &lines {
+                let base = format!("/tailf-ncs:devices/device[name='{}']", line.name);
+                if has_authgroup
+                    && let Ok(path) = nos_data::path::DataPath::parse(&format!("{base}/authgroup"))
+                {
+                    let _ = data.define_text(&path, "default");
+                }
+                if has_admin_state
+                    && let Ok(path) =
+                        nos_data::path::DataPath::parse(&format!("{base}/state/admin-state"))
+                {
+                    let _ = data.define_text(&path, "unlocked");
+                }
+                if has_ned_warning
+                    && let Ok(id) = DeviceId::new(&line.name)
+                    && let Some(warning) = self.ned_warning_text(&id)
+                    && let Ok(path) =
+                        nos_data::path::DataPath::parse(&format!("{base}/state/ned-warning"))
+                {
+                    let _ = data.define_text(&path, &warning);
+                }
+            }
         }
         Ok(())
     }
@@ -6969,13 +7013,7 @@ impl Server {
             match merged.as_mut() {
                 None => merged = Some(data),
                 Some(all) => {
-                    for root in data.roots() {
-                        let root_path = root.path();
-                        if let Some(sub_tree) = data.sub_tree(&root_path) {
-                            all.graft(&root_path, sub_tree)
-                                .map_err(|e| NorthError::Data(Box::new(e)))?;
-                        }
-                    }
+                    merge_tree_contents(all, &data).map_err(|e| NorthError::Data(Box::new(e)))?;
                 }
             }
         }
@@ -7083,6 +7121,33 @@ impl Server {
                 )?;
             }
         }
+        // Preload synced inventory device configs into `working_configs` so Python callbacks can
+        // read `root.ncs__devices.device[name].config...` on the first pass; only touched devices
+        // are promoted into `base_configs` and `freshness.copies`.
+        let mut preloaded_base: BTreeMap<String, (DataTree, Option<CommitNumber>)> =
+            BTreeMap::new();
+        if let Ok(entries) = Inventory::on(&self.store).list_entries() {
+            for entry in entries {
+                let name = entry.id.as_str().to_owned();
+                if working_configs.contains_key(&name) {
+                    continue;
+                }
+                let Ok((record, profile)) = self.device_and_profile(&entry.id) else {
+                    continue;
+                };
+                let Ok(schema_device) = self.obtain_or_rebuild_schema(&record, profile) else {
+                    continue;
+                };
+                if let Ok(Some(config)) = self.store.read_config(&entry.id, &schema_device) {
+                    let working = candidate_map
+                        .get(&name)
+                        .map(|tree| (*tree).clone())
+                        .unwrap_or_else(|| config.tree.clone());
+                    preloaded_base.insert(name.clone(), (config.tree, Some(config.version)));
+                    working_configs.insert(name, working);
+                }
+            }
+        }
         for operation in operations {
             let instance = operation.instance();
             let memory_key = format!("{MEMORY_ANNEX_PREFIX}{}", instance.text());
@@ -7138,6 +7203,13 @@ impl Server {
                 .collect::<Vec<_>>();
             let mut loaded = false;
             for name in missing {
+                if let Some((base_tree, version)) = preloaded_base.remove(&name) {
+                    if let Some(version) = version {
+                        freshness.copies.insert(name.clone(), version);
+                    }
+                    base_configs.insert(name, base_tree);
+                    continue;
+                }
                 loaded |= matches!(
                     self.load_service_device_with_base(
                         &name,
@@ -8621,11 +8693,80 @@ fn load_services(
     load_services_with_nano(configuration, registry, &nano_callbacks, schemas)
 }
 
+fn compile_package_schema_with_neds(
+    source_ncs: Option<&NcsModelSource>,
+    yang_files: &[PathBuf],
+    ned_identities: &[nos_compat::meta_package::NedIdentity],
+) -> Result<Arc<YangContext>, String> {
+    let build_base = |extra: &[String]| -> Result<YangContext, String> {
+        let mut builder = ContextBuilder::new();
+        if let Some(source) = source_ncs {
+            builder = source
+                .clone()
+                .add_to_builder(builder)
+                .map_err(|e| e.to_string())?;
+        }
+        let mut search_dirs: Vec<PathBuf> = Vec::new();
+        for file in yang_files {
+            if let Some(parent) = file.parent()
+                && !search_dirs.iter().any(|dir| dir == parent)
+            {
+                search_dirs.push(parent.to_path_buf());
+                builder = builder.search_path(parent);
+            }
+            let content = read_service_file(file, true)?;
+            let format = match file
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("yang") => nos_yang::context::FormatSource::Yang,
+                Some("yin") => nos_yang::context::FormatSource::Yin,
+                _ => return Err(format!("invalid YANG extension : {}", file.display())),
+            };
+            let current = std::mem::replace(&mut builder, ContextBuilder::new());
+            builder = current
+                .add_module_text(&content, format)
+                .map_err(|e| e.to_string())?;
+        }
+        for module in extra {
+            let current = std::mem::replace(&mut builder, ContextBuilder::new());
+            builder = current
+                .add_module_text(module, nos_yang::context::FormatSource::Yang)
+                .map_err(|e| e.to_string())?;
+        }
+        builder.compile().map_err(|e| e.to_string())
+    };
+    let mut compiled = build_base(&[])?;
+    if !ned_identities.is_empty() {
+        let synthesized =
+            crate::server_schema::synthesize_ned_identity_modules(&compiled, ned_identities);
+        if !synthesized.is_empty() {
+            let texts: Vec<String> = synthesized.into_iter().map(|(_, text)| text).collect();
+            if let Ok(with_neds) = build_base(&texts) {
+                compiled = with_neds;
+            }
+        }
+    }
+    Ok(Arc::new(compiled))
+}
+
 fn load_services_with_nano(
     configuration: &Configuration,
     registry: &Arc<ServicePointRegistry>,
     nano_callbacks: &Arc<nos_services::nano::NanoCallbackRegistry>,
     schemas: &Arc<SchemaServices>,
+) -> Result<Vec<PackageState>> {
+    load_services_with_nano_and_neds(configuration, registry, nano_callbacks, schemas, &[])
+}
+
+fn load_services_with_nano_and_neds(
+    configuration: &Configuration,
+    registry: &Arc<ServicePointRegistry>,
+    nano_callbacks: &Arc<nos_services::nano::NanoCallbackRegistry>,
+    schemas: &Arc<SchemaServices>,
+    ned_identities: &[nos_compat::meta_package::NedIdentity],
 ) -> Result<Vec<PackageState>> {
     let mut states = Vec::new();
     let mut processed_substitute = false;
@@ -8731,7 +8872,28 @@ fn load_services_with_nano(
                     let mut schema_package = None;
                     if failure.is_none() && !package.yang_models().is_empty() {
                         match builder.compile() {
-                            Ok(schema) => schema_package = Some(Arc::new(schema)),
+                            Ok(schema) => {
+                                if !ned_identities.is_empty() {
+                                    let synthesized =
+                                        crate::server_schema::synthesize_ned_identity_modules(
+                                            &schema,
+                                            ned_identities,
+                                        );
+                                    if !synthesized.is_empty()
+                                        && let Ok(rebuilt) = compile_package_schema_with_neds(
+                                            source_ncs.as_ref().ok().and_then(|o| o.as_ref()),
+                                            package.yang_models(),
+                                            ned_identities,
+                                        )
+                                    {
+                                        schema_package = Some(rebuilt);
+                                    } else {
+                                        schema_package = Some(Arc::new(schema));
+                                    }
+                                } else {
+                                    schema_package = Some(Arc::new(schema));
+                                }
+                            }
                             Err(error) => failure = Some(error.to_string()),
                         }
                     }
@@ -8857,6 +9019,11 @@ fn load_services_with_nano(
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
                             .insert(name.clone(), schema);
+                        schemas
+                            .package_yang_paths
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(name.clone(), package.yang_models().to_vec());
                     }
                     states.push(PackageState { name, error: None });
                 }
@@ -9933,6 +10100,7 @@ impl nos_north::commands::PackagesEngine for Server {
 
             // Step 4: publish the callbacks of the new VMs.
             register_callbacks(&new_vms)?;
+            self.refresh_service_schemas_with_ned_identities();
             Ok(nos_north::commands::PackagesReport {
                 results: report
                     .results
@@ -11675,13 +11843,285 @@ pub fn now() -> Timestamp {
     Timestamp(millis)
 }
 
+struct CachedReadSchema {
+    packages: Vec<crate::server_schema::PackageYang>,
+    ned_identities: Vec<nos_compat::meta_package::NedIdentity>,
+    schema: Arc<YangContext>,
+}
+
+struct ServerReadProvider {
+    store: Arc<Store>,
+    schemas_services: Arc<SchemaServices>,
+    loader: Arc<nos_compat::loader::Loader>,
+    cached_schema: Mutex<Option<CachedReadSchema>>,
+}
+
+impl ServerReadProvider {
+    fn build_snapshot(
+        &self,
+    ) -> Result<
+        Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>,
+        nos_compat::errors::CompatError,
+    > {
+        let (packages, ned_identities, ned_schemas) = if let Some(set) = self.loader.set() {
+            let packages: Vec<crate::server_schema::PackageYang> = set
+                .packages
+                .iter()
+                .filter(|loaded| loaded.state.status == nos_compat::loader::PackageStatus::Active)
+                .filter(|loaded| {
+                    !loaded.meta.as_ref().is_some_and(|meta| {
+                        meta.components.iter().any(|component| {
+                            matches!(
+                                component.kind,
+                                nos_compat::meta_package::ComponentKind::Ned(_)
+                            )
+                        })
+                    })
+                })
+                .filter_map(|loaded| {
+                    loaded
+                        .package
+                        .as_ref()
+                        .map(|package| crate::server_schema::PackageYang {
+                            package: loaded.state.name.clone(),
+                            files: package.yang_models().to_vec(),
+                        })
+                })
+                .collect();
+            let ned_identities: Vec<nos_compat::meta_package::NedIdentity> =
+                set.ned_schemas.keys().cloned().collect();
+            (packages, ned_identities, set.ned_schemas.clone())
+        } else {
+            (Vec::new(), Vec::new(), BTreeMap::new())
+        };
+
+        let schema = {
+            let mut guard = self
+                .cached_schema
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(cached) = guard.as_ref()
+                && cached.packages == packages
+                && cached.ned_identities == ned_identities
+            {
+                Arc::clone(&cached.schema)
+            } else {
+                let source_ncs = NcsModelSource::from_environment()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(NcsModelSource::embedded);
+                let served = crate::server_schema::build_with_ned_identities(
+                    Some(&source_ncs),
+                    &packages,
+                    &ned_identities,
+                )
+                .map_err(|e| nos_compat::errors::CompatError::BridgeProtocol {
+                    vm: "maapi".to_owned(),
+                    reason: format!("server schema build failed: {e}"),
+                })?;
+                let compiled = Arc::new(served.schema);
+                *guard = Some(CachedReadSchema {
+                    packages,
+                    ned_identities,
+                    schema: Arc::clone(&compiled),
+                });
+                compiled
+            }
+        };
+
+        let mut tree = DataTree::new(Arc::clone(&schema));
+        if let Ok(Some(bytes)) = self.store.read_annex(SERVER_CONFIG_ANNEX_KEY)
+            && let Ok(text) = String::from_utf8(bytes)
+            && !text.trim().is_empty()
+        {
+            let envelope =
+                format!("<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{text}</data>");
+            if let Ok(cfg) = nos_data::codec_xml::decoder_xml(
+                &schema,
+                envelope.as_bytes(),
+                &nos_data::codec_xml::DecodingOptions::default(),
+            ) {
+                let _ = merge_tree_contents(&mut tree, &cfg);
+            }
+        }
+        if let Ok(keys) = self.store.annex_keys(DATA_ANNEX_PREFIX) {
+            for key in keys {
+                if let Ok(Some(bytes)) = self.store.read_annex(&key)
+                    && let Ok(text) = String::from_utf8(bytes)
+                    && !text.trim().is_empty()
+                {
+                    let envelope = format!(
+                        "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{text}</data>"
+                    );
+                    if let Ok(svc) = nos_data::codec_xml::decoder_xml(
+                        &schema,
+                        envelope.as_bytes(),
+                        &nos_data::codec_xml::DecodingOptions::default(),
+                    ) {
+                        let _ = merge_tree_contents(&mut tree, &svc);
+                    }
+                }
+            }
+        }
+
+        let inventory = Inventory::on(&self.store);
+        let entries = inventory.list_entries().unwrap_or_default();
+        let loaded_namespaces: BTreeSet<String> = schema
+            .modules_ref()
+            .iter()
+            .map(|module| module.namespace.clone())
+            .collect();
+        let mut lines = Vec::with_capacity(entries.len());
+        let mut ned_ids = BTreeMap::<String, String>::new();
+        let mut configs = DevicesState::new();
+        for device in entries {
+            let device_name = device.id.as_str().to_owned();
+            let raw_ned_id = inventory.ned_id(&device.id).ok().flatten();
+            if let Some(ned_id) = &raw_ned_id
+                && let Some((namespace, _)) = ned_id.rsplit_once(':')
+                && loaded_namespaces.contains(namespace)
+            {
+                ned_ids.insert(device_name.clone(), ned_id.clone());
+            }
+            let device_schema = self.schemas_services.schema(&device_name).or_else(|| {
+                let ned_id = raw_ned_id.as_deref()?;
+                let (ns, name) = ned_id.rsplit_once(':')?;
+                ned_schemas
+                    .get(&nos_compat::meta_package::NedIdentity::new(ns, name))
+                    .cloned()
+            });
+            if let Some(dev_schema) = device_schema
+                && let Ok(Some(stored)) = self.store.read_config(&device.id, &dev_schema)
+            {
+                configs.insert(device_name.clone(), stored.tree);
+            }
+            lines.push(nos_compat::ncs_models::InventoryLine {
+                name: device_name,
+                address: device.host,
+                port: device.port,
+                profile: device.profile,
+            });
+        }
+        if schema.node("/tailf-ncs:devices/device").is_ok()
+            && let Ok(projected) =
+                nos_compat::ncs_models::project_inventory_with_ned_ids(&schema, &lines, &ned_ids)
+        {
+            let _ = merge_tree_contents(&mut tree, &projected);
+            let has_authgroup = schema.node("/tailf-ncs:devices/device/authgroup").is_ok();
+            let has_admin_state = schema
+                .node("/tailf-ncs:devices/device/state/admin-state")
+                .is_ok();
+            for line in &lines {
+                let base = format!("/tailf-ncs:devices/device[name='{}']", line.name);
+                if has_authgroup
+                    && let Ok(path) = nos_data::path::DataPath::parse(&format!("{base}/authgroup"))
+                {
+                    let _ = tree.define_text(&path, "default");
+                }
+                if has_admin_state
+                    && let Ok(path) =
+                        nos_data::path::DataPath::parse(&format!("{base}/state/admin-state"))
+                {
+                    let _ = tree.define_text(&path, "unlocked");
+                }
+            }
+        }
+
+        Ok(nos_services::servicepoint::create_read_only_sandbox(
+            tree,
+            configs,
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        ))
+    }
+}
+
+impl nos_compat::python_bridge::ReadTransactionProvider for ServerReadProvider {
+    fn open_read_transaction(
+        &self,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<
+            Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>,
+            nos_compat::errors::CompatError,
+        >,
+    > {
+        Box::pin(async move { self.build_snapshot() })
+    }
+}
+
 impl Server {
+    /// Recompiles already-loaded package service schemas so they include all currently loaded
+    /// NED identities (required when `load_package_services` ran before `attach_j6`).
+    fn refresh_service_schemas_with_ned_identities(&self) {
+        let ned_identities = self.ned_identities();
+        if ned_identities.is_empty() {
+            return;
+        }
+        let source_ncs = NcsModelSource::from_environment().ok().flatten();
+        let entries: Vec<(String, Vec<PathBuf>)> = self
+            .schemas_services
+            .package_yang_paths
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (pkg, files) in entries {
+            if files.is_empty() {
+                continue;
+            }
+            if let Ok(rebuilt) =
+                compile_package_schema_with_neds(source_ncs.as_ref(), &files, &ned_identities)
+            {
+                self.schemas_services
+                    .by_package
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(pkg, rebuilt);
+            }
+        }
+    }
+
+    /// Opens a read-only [`nos_services::servicepoint::ServiceTransactionAccess`] snapshot of the
+    /// server tree, projected `/tailf-ncs:devices` inventory (with `ned-id`), and synced device
+    /// configurations. Useful for action/validation callbacks and MAAPI read sessions.
+    pub fn read_transaction_access(
+        &self,
+    ) -> Result<Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>, NorthError> {
+        let loader = self
+            .loader_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| {
+                Arc::new(nos_compat::loader::Loader::new(
+                    nos_compat::loader::ConfigLoader::default(),
+                ))
+            });
+        let provider = ServerReadProvider {
+            store: Arc::clone(&self.store),
+            schemas_services: Arc::clone(&self.schemas_services),
+            loader,
+            cached_schema: Mutex::new(None),
+        };
+        provider.build_snapshot().map_err(|e| NorthError::Usage {
+            message: e.to_string(),
+        })
+    }
+
     /// Attaches the J6 loader and its Python supervisor to this server.
     pub fn attach_j6(
         &self,
         loader: Arc<nos_compat::loader::Loader>,
         bridge: Arc<nos_compat::python_bridge::PythonBridge>,
     ) {
+        let provider = Arc::new(ServerReadProvider {
+            store: Arc::clone(&self.store),
+            schemas_services: Arc::clone(&self.schemas_services),
+            loader: Arc::clone(&loader),
+            cached_schema: Mutex::new(None),
+        });
+        bridge.set_read_provider(provider);
         *self
             .loader_j6
             .lock()
@@ -11690,6 +12130,7 @@ impl Server {
             .bridge_j6
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(bridge);
+        self.refresh_service_schemas_with_ned_identities();
     }
 
     /// Registers the service points and schemas of the packages of `folder` (templates and YANG), as
@@ -11700,11 +12141,13 @@ impl Server {
             packages: Some(folder.to_path_buf()),
             ..Configuration::default()
         };
-        let states = load_services_with_nano(
+        let ned_identities = self.ned_identities();
+        let states = load_services_with_nano_and_neds(
             &configuration,
             &self.services_registry,
             &self.nano_callbacks,
             &self.schemas_services,
+            &ned_identities,
         )?;
         for state in &states {
             if let Some(error) = &state.error {

@@ -548,6 +548,8 @@ message NodeDescription {
   bool config = 8;
   repeated EnumItem enums = 9;
   repeated BitItem bits = 10;
+  // YANG module prefix -> module name mappings visible in this node's schema (e.g. "ncs" -> "tailf-ncs").
+  repeated Propriete prefixes = 11;
 }
 
 message SchemaDemande {
