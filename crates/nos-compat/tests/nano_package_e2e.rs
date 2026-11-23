@@ -257,10 +257,9 @@ impl DiskWorkDir {
     fn new(tag: &str) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(1);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-        let dir = base.join(format!("npe-{tag}-{}-{n}", std::process::id()));
+        // Short base: the Python VM Unix socket lives here and its path is length-limited
+        // (cargo-mutants copies the tree under a long temporary path).
+        let dir = std::env::temp_dir().join(format!("npe-{tag}-{}-{n}", std::process::id()));
         ok(fs::create_dir_all(&dir), "create test dir");
         Self(dir)
     }
