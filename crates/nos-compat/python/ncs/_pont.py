@@ -222,3 +222,10 @@ def reset():
         _token = None
         _process_trace = None
         set_traceparent(None)
+        try:
+            from ncs import maagic
+            with maagic._SCHEMA_CACHE_LOCK:
+                maagic._SCHEMA_CACHE.clear()
+                maagic._SCHEMA_CACHE_GENERATION = None
+        except Exception:
+            pass
