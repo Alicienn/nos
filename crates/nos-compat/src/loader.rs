@@ -264,7 +264,7 @@ impl Package {
         }
     }
 
-    /// Package name: the name of the **folder** (`NSO-PKG-STRUCTURE-02`), not the `name` of the descriptor.
+    /// Package name from `package-meta-data.xml`; the folder name may differ.
     ///
     /// ```
     /// use std::path::PathBuf;
@@ -384,14 +384,11 @@ impl Package {
                 folder: folder.to_path_buf(),
             });
         }
-        let name = folder
+        let folder_name = folder
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_owned();
-        if !valid_package_name(&name) {
-            return Err(CompatError::InvalidPackageName { name });
-        }
 
         let root = fs::canonicalize(folder).map_err(|e| io_error(folder, e))?;
         let descriptor = folder.join(DESCRIPTOR_FILE);
@@ -448,6 +445,24 @@ impl Package {
             )
         })?;
         let meta = parse_descriptor(text, &descriptor)?;
+        let name = meta
+            .name
+            .clone()
+            .ok_or_else(|| CompatError::InvalidDescriptor {
+                file: descriptor.clone(),
+                line: None,
+                column: None,
+                reason: "package name is missing".to_owned(),
+            })?;
+        if name.is_empty() || name.len() > 128 {
+            return Err(CompatError::InvalidPackageName { name });
+        }
+        if !valid_package_name(&name) {
+            tracing::warn!(package = %name, "package name contains characters outside the NSO alphabet");
+        }
+        if folder_name != name {
+            tracing::warn!(folder = %folder_name, package = %name, "package folder name differs from metadata name");
+        }
         let yang_models = list_files(&yang_dir, false)?;
         let templates = list_files(&templates_dir, true)?
             .into_iter()
@@ -564,6 +579,22 @@ pub fn load_folder_tolerant(folder: &Path) -> Result<LoadingResult, CompatError>
                         package,
                         required: String::new(),
                     });
+                }
+            }
+            Err(CompatError::DuplicatePackage { name }) => {
+                let mut duplicate_indices = packages
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, package)| (package.name == name).then_some(index));
+                let _first = duplicate_indices.next();
+                if let Some(index) = duplicate_indices.next() {
+                    let duplicate = packages.remove(index);
+                    discarded.push((
+                        path_name(duplicate.folder()),
+                        CompatError::DuplicatePackage { name },
+                    ));
+                } else {
+                    return Err(CompatError::DuplicatePackage { name });
                 }
             }
             Err(CompatError::DependencyCycle { packages: cycle }) => {
@@ -701,6 +732,7 @@ pub fn template_content(template: &PackageTemplate) -> Result<String, CompatErro
 }
 
 struct MetaDescriptor {
+    name: Option<String>,
     version: Option<String>,
     dependencies: Vec<String>,
     components: Vec<PackageComponent>,
@@ -728,14 +760,8 @@ fn descriptor_error(
 }
 
 fn valid_package_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        && !name
-            .as_bytes()
-            .windows(2)
-            .any(|w| (w[0] == b'_' || w[0] == b'-') && w[1].is_ascii_digit())
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn path_name(path: &Path) -> String {
@@ -897,6 +923,7 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
     let mut root_name = None;
     let mut in_name = false;
     let mut version = None;
+    let mut name = None;
     let mut dependencies = Vec::new();
     let mut components: Vec<PackageComponent> = Vec::new();
     let mut current_text = String::new();
@@ -923,9 +950,9 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
         match event {
             Event::Start(e) | Event::Empty(e) => {
                 let local = e.local_name();
-                let name = local.as_ref().to_owned();
+                let element_name = local.as_ref().to_owned();
                 if stack.is_empty() {
-                    if root_name.is_some() || name != "ncs-package" {
+                    if root_name.is_some() || element_name != "ncs-package" {
                         return Err(descriptor_error(
                             file,
                             Some(1),
@@ -933,10 +960,10 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
                             "expected root : ncs-package",
                         ));
                     }
-                    root_name = Some(name.clone());
+                    root_name = Some(element_name.clone());
                 }
                 let mut path = stack.clone();
-                path.push(name.clone());
+                path.push(element_name.clone());
                 if path == ["ncs-package", "name"] {
                     in_name = true;
                     text_target = Some(path.clone());
@@ -965,11 +992,12 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
                         &path,
                         &current_text,
                         &mut version,
+                        &mut name,
                         &mut dependencies,
                         &mut components,
                     );
                 } else {
-                    stack.push(name);
+                    stack.push(element_name);
                 }
             }
             Event::Text(e) => {
@@ -1002,6 +1030,7 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
                         &path,
                         &current_text,
                         &mut version,
+                        &mut name,
                         &mut dependencies,
                         &mut components,
                     );
@@ -1047,6 +1076,7 @@ fn parse_descriptor(text: &str, file: &Path) -> Result<MetaDescriptor, CompatErr
     }
     components.retain(|c| !c.name.is_empty());
     Ok(MetaDescriptor {
+        name,
         version,
         dependencies,
         components,
@@ -1057,6 +1087,7 @@ fn terminate_text(
     path: &[String],
     content: &str,
     version: &mut Option<String>,
+    name: &mut Option<String>,
     dependencies: &mut Vec<String>,
     components: &mut [PackageComponent],
 ) {
@@ -1067,6 +1098,7 @@ fn terminate_text(
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["ncs-package", "name"] => *name = Some(value.to_owned()),
         ["ncs-package", "package-version"] => *version = Some(value.to_owned()),
         ["ncs-package", "required-package", "name"] if !dependencies.iter().any(|v| v == value) => {
             dependencies.push(value.to_owned())
@@ -1153,11 +1185,13 @@ fn find_cycle(
 // types of a component). Neither replaces the other.
 // =================================================================================================
 
-/// Maximum size of a package file read by the loader (YANG, template,
-/// metadata): 8 MiB. The loader always reads through `take(PACKAGE_FILE_SIZE_MAX + 1)`: if it gets one
+/// Maximum size of a non-YANG package file read by the loader (template,
+/// metadata): 8 MiB. YANG has its own configurable limit. Reads use `take(limit + 1)`: if one
 /// byte more than the limit, it returns `LimitExceeded` (never an unbounded read,
 /// even if the file grows between the check and the read).
 pub const PACKAGE_FILE_SIZE_MAX: u64 = 8 * 1024 * 1024;
+/// Default maximum size of a YANG source file (256 MiB).
+pub const YANG_FILE_SIZE_MAX: u64 = 256 * 1024 * 1024;
 
 /// Limits applied when opening an archive (`.tar`, `.tar.gz`, `.tgz`). An
 /// archive is external data: no path, size or announced count is
@@ -1213,6 +1247,8 @@ pub struct ConfigLoader {
     /// State directory: archives are extracted there (never
     /// next to the archive), under `<state>/packages/<name-d-archive>/`. Default `nos-state`.
     pub state_directory: PathBuf,
+    /// Maximum size of one source YANG file, in MiB (default 256, maximum 256).
+    pub yang_file_max_mib: u64,
     /// Limits for opening archives.
     pub archive_limits: ArchiveLimits,
     /// Folder of compatible `ncs` models (`NcsModelSource::from_folder`); `None`:
@@ -1227,6 +1263,7 @@ impl Default for ConfigLoader {
         ConfigLoader {
             emulated_ncs_version: "6.1.21".to_owned(),
             state_directory: PathBuf::from("nos-etat"),
+            yang_file_max_mib: 256,
             archive_limits: ArchiveLimits::default(),
             ncs_models: None,
         }
@@ -1905,29 +1942,40 @@ fn io_compat(path: &Path, e: std::io::Error) -> CompatError {
 }
 
 fn read_package_file(path: &Path) -> Result<Vec<u8>, CompatError> {
+    let limit = if path
+        .components()
+        .any(|component| component.as_os_str() == "yang")
+        && path
+            .components()
+            .any(|component| component.as_os_str() == "src")
+    {
+        YANG_FILE_SIZE_MAX
+    } else {
+        PACKAGE_FILE_SIZE_MAX
+    };
     let metadata = fs::metadata(path).map_err(|e| io_compat(path, e))?;
     if !metadata.is_file() {
         return Err(CompatError::NonOrdinaryFile {
             file: path.to_path_buf(),
         });
     }
-    if metadata.len() > PACKAGE_FILE_SIZE_MAX {
+    if metadata.len() > limit {
         return Err(CompatError::LimitExceeded {
             file: path.to_path_buf(),
             limit: "taille-fichier".to_owned(),
-            maximum: PACKAGE_FILE_SIZE_MAX,
+            maximum: limit,
         });
     }
     let file = fs::File::open(path).map_err(|e| io_compat(path, e))?;
     let mut bytes = Vec::new();
-    std::io::Read::take(file, PACKAGE_FILE_SIZE_MAX.saturating_add(1))
+    std::io::Read::take(file, limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| io_compat(path, e))?;
-    if bytes.len() as u64 > PACKAGE_FILE_SIZE_MAX {
+    if bytes.len() as u64 > limit {
         return Err(CompatError::LimitExceeded {
             file: path.to_path_buf(),
             limit: "taille-fichier".to_owned(),
-            maximum: PACKAGE_FILE_SIZE_MAX,
+            maximum: limit,
         });
     }
     Ok(bytes)
@@ -1966,7 +2014,7 @@ fn load_error(path: &Path, error: CompatError) -> LoadedPackage {
     }
 }
 
-fn verify_package_bounds(dir: &Path) -> Result<(), CompatError> {
+fn verify_package_bounds(dir: &Path, yang_limit: u64) -> Result<(), CompatError> {
     for rel in ["package-meta-data.xml", "src/yang", "templates", "python"] {
         let p = dir.join(rel);
         let md = match fs::symlink_metadata(&p) {
@@ -1990,11 +2038,11 @@ fn verify_package_bounds(dir: &Path) -> Result<(), CompatError> {
                 file: p.to_path_buf(),
             });
         }
-        if m.len() > PACKAGE_FILE_SIZE_MAX {
+        if m.len() > yang_limit {
             return Err(CompatError::LimitExceeded {
                 file: p.to_path_buf(),
                 limit: "taille-fichier".to_owned(),
-                maximum: PACKAGE_FILE_SIZE_MAX,
+                maximum: yang_limit,
             });
         }
         Ok(())
@@ -2955,6 +3003,9 @@ impl Loader {
                 });
             }
             let mut warnings = Vec::new();
+            if source.file_name().and_then(|value| value.to_str()) != Some(m.name.as_str()) {
+                warnings.push("package folder name differs from metadata name".to_owned());
+            }
             if m.mode_templates == crate::meta_package::TemplateLoadingMode::Strict
                 && !metas.values().any(|loaded_meta| {
                     loaded_meta.components.iter().any(|component| {
@@ -3000,7 +3051,10 @@ impl Loader {
                 e = Some(CompatError::YangSourceAbsent { package: n.clone() });
             }
             let package = if e.is_none() {
-                match verify_package_bounds(&source).and_then(|_| Package::do_load(&source)) {
+                let yang_limit = self.config.yang_file_max_mib.saturating_mul(1024 * 1024);
+                match verify_package_bounds(&source, yang_limit)
+                    .and_then(|_| Package::do_load(&source))
+                {
                     Ok(p) => Some(p),
                     Err(err) => {
                         e = Some(err);

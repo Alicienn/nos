@@ -280,6 +280,92 @@ async fn build_bench(label: &str) -> NorthBench {
     }
 }
 
+#[tokio::test]
+async fn server_starts_with_metadata_named_ned_and_isolates_an_invalid_package() {
+    let dir = test_work_dir("pilot-package-name");
+    let profiles = dir.join("profiles");
+    ok(std::fs::create_dir_all(&profiles), "create profiles dir");
+    ok(
+        std::fs::write(
+            profiles.join("registre.yaml"),
+            "version_format: 1\nprofiles: {}\n",
+        ),
+        "write profile registry",
+    );
+    let packages = dir.join("packages");
+    write_ned_package(
+        &packages,
+        "ned_t",
+        "x-nc-1.0",
+        "http://tail-f.com/ns/ned-id/x-nc-1.0",
+        YANG_V1,
+    );
+    let metadata = packages.join("ned_t/package-meta-data.xml");
+    let text = std::fs::read_to_string(&metadata).expect("metadata is readable");
+    std::fs::write(
+        &metadata,
+        text.replace("<name>ned_t</name>", "<name>ned_t-nc-1.0</name>"),
+    )
+    .expect("metadata name updated");
+    let broken = packages.join("ned-bad");
+    ok(
+        std::fs::create_dir_all(broken.join("src/yang")),
+        "create broken package",
+    );
+    std::fs::write(
+        broken.join("package-meta-data.xml"),
+        format!(
+            "<ncs-package xmlns=\"http://tail-f.com/ns/ncs-packages\"><name>ned-bad</name><package-version>1.0</package-version><component><name>driver</name><ned><netconf><ned-id xmlns:n=\"{NS_V2}\">n:x-nc-2.0</ned-id></netconf></ned></component></ncs-package>"
+        ),
+    )
+    .expect("broken package metadata written");
+    std::fs::write(
+        broken.join("src/yang/broken.yang"),
+        "module broken { broken",
+    )
+    .expect("invalid YANG written");
+
+    let configuration = Configuration {
+        data: dir.join("data"),
+        cache_schemas: dir.join("cache-schemas"),
+        profiles,
+        ..Configuration::default()
+    };
+    let server = Arc::new(ok(Server::open(&configuration), "server starts"));
+    let loader = Arc::new(Loader::new(ConfigLoader {
+        state_directory: dir.join("loader-state"),
+        ..ConfigLoader::default()
+    }));
+    let identity = nos_compat::meta_package::NedIdentity::new(
+        "http://tail-f.com/ns/ned-id/x-nc-1.0",
+        "x-nc-1.0",
+    );
+    loader.associate_ned_id(identity.clone(), "netconf-standard");
+    loader.associate_ned_id(
+        nos_compat::meta_package::NedIdentity::new(
+            "http://tail-f.com/ns/ned-id/x-nc-2.0",
+            "x-nc-2.0",
+        ),
+        "netconf-standard",
+    );
+    let set = ok(
+        loader.do_load(std::slice::from_ref(&packages)).await,
+        "package load keeps the server available",
+    );
+    assert!(set.ned_schemas.contains_key(&identity));
+    assert!(set.packages.iter().any(|package| {
+        package.state.name == "ned_t-nc-1.0"
+            && package.state.status == nos_compat::loader::PackageStatus::Active
+    }));
+    assert!(set.packages.iter().any(|package| {
+        package.state.name == "ned-bad"
+            && package.state.status == nos_compat::loader::PackageStatus::Error
+            && package.state.error.is_some()
+    }));
+    server.attach_loader_j6(loader);
+    assert!(server.ned_identities().contains(&identity));
+}
+
 fn restconf_identity() -> Identity {
     Identity::new_value(
         "alice",
