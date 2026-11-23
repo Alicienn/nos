@@ -13,11 +13,12 @@
 //! is placed under `device/config` for the nodes the served schema models there; a read of one
 //! `device[name=..]` only loads that device.
 
-use nos_compat::ncs_models::{InventoryLine, project_inventory};
+use nos_compat::ncs_models::{InventoryLine, project_inventory_with_ned_ids};
 use nos_data::path::DataPath;
 use nos_data::tree::DataTree;
 use nos_north::errors::NorthError;
 use nos_north::tls::NorthboundTarget;
+use nos_store::engine::DeviceId;
 
 use nos_north::commands::Engine as _;
 
@@ -63,19 +64,24 @@ impl ServerCore {
         {
             return Ok(());
         }
-        let lines: Vec<InventoryLine> = self
-            .server
-            .list_devices()
-            .await?
-            .into_iter()
-            .map(|device| InventoryLine {
+        let mut lines = Vec::<InventoryLine>::new();
+        let mut ned_ids = std::collections::BTreeMap::<String, String>::new();
+        for device in self.server.list_devices().await? {
+            let ned_id = nos_devices::inventory::Inventory::on(&self.server.store)
+                .ned_id(&device.id)
+                .map_err(|error| NorthError::Device(Box::new(error)))?;
+            if let Some(ned_id) = ned_id {
+                ned_ids.insert(device.id.as_str().to_owned(), ned_id);
+            }
+            lines.push(InventoryLine {
                 name: device.id.as_str().to_owned(),
                 address: device.host,
                 port: device.port,
                 profile: device.profile,
-            })
-            .collect();
-        let projected = match project_inventory(&self.schema_server, &lines) {
+            });
+        }
+        let projected = match project_inventory_with_ned_ids(&self.schema_server, &lines, &ned_ids)
+        {
             Ok(projected) => projected,
             Err(error) => {
                 tracing::warn!(%error, "the devices inventory could not be projected");
@@ -99,6 +105,17 @@ impl ServerCore {
                 && let Ok(path) = DataPath::parse(&format!("{base}/authgroup"))
             {
                 let _ = tree.define_text(&path, "default");
+            }
+            if let Ok(id) = DeviceId::new(&line.name)
+                && let Some(warning) = self.server.ned_warning_text(&id)
+            {
+                let path = format!("{base}/state/ned-warning");
+                if let Ok(path) = DataPath::parse(&path)
+                    && self.schema_server.node(&path.to_string()).is_ok()
+                {
+                    tree.define_text(&path, &warning)
+                        .map_err(|e| NorthError::Data(Box::new(e)))?;
+                }
             }
             if wanted.as_deref().is_some_and(|name| name != line.name) {
                 continue;

@@ -419,6 +419,12 @@ impl SessionCli {
             .list_devices()
             .await
             .unwrap_or_default();
+        let ned_ids = self
+            .listeners_context
+            .core
+            .list_ned_ids()
+            .await
+            .unwrap_or_default();
         let target = words
             .get(offset + 2)
             .and_then(|name| nos_store::engine::DeviceId::new(name).ok())
@@ -438,7 +444,13 @@ impl SessionCli {
                 &target,
             )
             .is_ok();
-        super::devices::completer_equipements(line, self.context.mode, &names, permitted_writing)
+        super::devices::completer_equipements_with_ned_ids(
+            line,
+            self.context.mode,
+            &names,
+            &ned_ids,
+            permitted_writing,
+        )
     }
 
     /// New session in operational mode, for a session already

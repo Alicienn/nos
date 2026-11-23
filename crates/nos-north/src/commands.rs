@@ -13,8 +13,9 @@
 //! ```text
 //! nos-server [globals] help | --help | -h
 //! nos-server [globals] devices                  (alias: device list)
-//! nos-server [globals] device <id> add --host <address> [--port <n>] --profile <name>
-//!                       --host-fingerprint <sha256> --var-user <VARIABLE> --var-password <VARIABLE>
+//! nos-server [globals] device <id> add --host <address> [--port <n>] [--profile <name>]
+//!                       [--ned-id <identity>] --host-fingerprint <sha256>
+//!                       --var-user <VARIABLE> --var-password <VARIABLE>
 //! nos-server [globals] device <id> remove
 //! nos-server [globals] device <id> load-models
 //! nos-server [globals] device <id> sync-from
@@ -62,6 +63,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+const NED_ID_DEFAULT_PROFILE: &str = "nos-ned-id-default";
 
 use nos_data::codec_xml::{DecodingOptions, EncodingOptions, decoder_edition_xml, encoder_xml};
 use nos_data::errors::DataError;
@@ -1194,6 +1197,25 @@ pub enum Command {
         /// Name of the environment variable holding the password.
         var_password: String,
     },
+    /// `device <id> add ... --ned-id <identity>`.
+    AddWithNedId {
+        /// Unique device name.
+        id: DeviceId,
+        /// IP address or host name.
+        host: String,
+        /// Port ; `None` : 830.
+        port: Option<u16>,
+        /// Name of the `nos-connect` profile.
+        profile: String,
+        /// Expected SSH host key fingerprint.
+        fingerprint_host: String,
+        /// Name of the environment variable holding the user.
+        var_user: String,
+        /// Name of the environment variable holding the password.
+        var_password: String,
+        /// NETCONF driver identity.
+        ned_id: String,
+    },
     /// `device <id> remove`.
     Remove {
         /// Device.
@@ -1304,6 +1326,22 @@ impl std::fmt::Debug for Command {
                 .field("var_utilisateur", &"***")
                 .field("var_mot_de_passe", &"***")
                 .finish(),
+            Command::AddWithNedId {
+                id,
+                host,
+                port,
+                profile,
+                fingerprint_host,
+                ..
+            } => f
+                .debug_struct("AjouterAvecNedId")
+                .field("id", id)
+                .field("hote", host)
+                .field("port", port)
+                .field("profil", profile)
+                .field("empreinte_hote", fingerprint_host)
+                .field("ned_id", &"identity")
+                .finish(),
             Command::Remove { id } => f.debug_struct("Retirer").field("id", id).finish(),
             Command::LoadModels { id } => f.debug_struct("ChargerModeles").field("id", id).finish(),
             Command::SyncFrom { id } => f.debug_struct("SyncFrom").field("id", id).finish(),
@@ -1409,6 +1447,30 @@ pub trait Engine {
         device: Device,
         author: &str,
     ) -> impl Future<Output = Result<CommitNumber, NorthError>> + Send;
+
+    /// Adds a device and its NETCONF driver identity as one inventory operation.
+    fn add_device_with_ned_id(
+        &self,
+        _device: Device,
+        _ned_id: &str,
+        _author: &str,
+    ) -> impl Future<Output = Result<CommitNumber, NorthError>> + Send {
+        std::future::ready(Err(NorthError::Usage {
+            message: "this engine does not support NETCONF NED identities".to_owned(),
+        }))
+    }
+
+    /// Sets a NETCONF driver identity on an existing inventory record.
+    fn set_device_ned_id(
+        &self,
+        _id: &DeviceId,
+        _ned_id: &str,
+        _author: &str,
+    ) -> impl Future<Output = Result<Option<CommitNumber>, NorthError>> + Send {
+        std::future::ready(Err(NorthError::Usage {
+            message: "this engine does not support NETCONF NED identities".to_owned(),
+        }))
+    }
 
     /// Removes a device (`Inventory::remove`); returns the commit number.
     fn remove_device(
@@ -1703,6 +1765,7 @@ fn parse_cmd_add(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErro
     let mut fingerprint_host = None;
     let mut var_user = None;
     let mut var_password = None;
+    let mut ned_id = None;
     let mut i = 0;
     while i < sub_args.len() {
         match sub_args[i].as_str() {
@@ -1738,6 +1801,7 @@ fn parse_cmd_add(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErro
             "--var-password" => {
                 read_value_option(sub_args, &mut i, "--var-password", &mut var_password)?
             }
+            "--ned-id" => read_value_option(sub_args, &mut i, "--ned-id", &mut ned_id)?,
             opt if opt.starts_with("--") => {
                 return Err(NorthError::Usage {
                     message: format!(
@@ -1756,9 +1820,12 @@ fn parse_cmd_add(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErro
     let host = host.ok_or_else(|| NorthError::Usage {
         message: "l'option obligatoire --host est manquante pour la commande ajouter".to_owned(),
     })?;
-    let profile = profile.ok_or_else(|| NorthError::Usage {
-        message: "l'option obligatoire --profile est manquante pour la commande ajouter".to_owned(),
-    })?;
+    let profile = profile
+        .or_else(|| ned_id.as_ref().map(|_| NED_ID_DEFAULT_PROFILE.to_owned()))
+        .ok_or_else(|| NorthError::Usage {
+            message: "l'option obligatoire --profile est manquante pour la commande ajouter"
+                .to_owned(),
+        })?;
     let fingerprint_host = fingerprint_host.ok_or_else(|| NorthError::Usage {
         message: "l'option obligatoire --host-fingerprint est manquante pour la commande ajouter"
             .to_owned(),
@@ -1771,14 +1838,26 @@ fn parse_cmd_add(id: DeviceId, sub_args: &[String]) -> Result<Command, NorthErro
         message: "l'option obligatoire --var-password est manquante pour la commande ajouter"
             .to_owned(),
     })?;
-    Ok(Command::Add {
-        id,
-        host,
-        port,
-        profile,
-        fingerprint_host,
-        var_user,
-        var_password,
+    Ok(match ned_id {
+        Some(ned_id) => Command::AddWithNedId {
+            id,
+            host,
+            port,
+            profile,
+            fingerprint_host,
+            var_user,
+            var_password,
+            ned_id,
+        },
+        None => Command::Add {
+            id,
+            host,
+            port,
+            profile,
+            fingerprint_host,
+            var_user,
+            var_password,
+        },
     })
 }
 
@@ -2547,32 +2626,67 @@ async fn exec_add<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     errors: &mut E,
     cmd: Command,
 ) -> ExitCode {
-    let Command::Add {
-        id,
-        host,
-        port,
-        profile,
-        fingerprint_host,
-        var_user,
-        var_password,
-    } = cmd
-    else {
-        return ExitCode::Usage;
-    };
-    let device = Device {
-        id: id.clone(),
-        host,
-        port: port.unwrap_or(830),
-        profile,
-        identifiers: nos_devices::inventory::CredentialsSource::Environment {
-            user: var_user,
-            password: var_password,
-        },
-        fingerprint_host,
-        capabilities: Vec::new(),
+    let (id, device, ned_id) = match cmd {
+        Command::Add {
+            id,
+            host,
+            port,
+            profile,
+            fingerprint_host,
+            var_user,
+            var_password,
+        } => (
+            id.clone(),
+            Device {
+                id,
+                host,
+                port: port.unwrap_or(830),
+                profile,
+                identifiers: nos_devices::inventory::CredentialsSource::Environment {
+                    user: var_user,
+                    password: var_password,
+                },
+                fingerprint_host,
+                capabilities: Vec::new(),
+            },
+            None,
+        ),
+        Command::AddWithNedId {
+            id,
+            host,
+            port,
+            profile,
+            fingerprint_host,
+            var_user,
+            var_password,
+            ned_id,
+        } => (
+            id.clone(),
+            Device {
+                id,
+                host,
+                port: port.unwrap_or(830),
+                profile,
+                identifiers: nos_devices::inventory::CredentialsSource::Environment {
+                    user: var_user,
+                    password: var_password,
+                },
+                fingerprint_host,
+                capabilities: Vec::new(),
+            },
+            Some(ned_id),
+        ),
+        _ => return ExitCode::Usage,
     };
     let author = engine.author_by_default();
-    match engine.add_device(device, &author).await {
+    let outcome = if let Some(ned_id) = ned_id {
+        engine
+            .add_device_with_ned_id(device, &ned_id, &author)
+            .await
+    } else {
+        engine.add_device(device, &author).await
+    };
+    match outcome {
         Ok(commit) => {
             let _ = writeln!(output, "{id}: added (commit {commit})");
             ExitCode::Success
@@ -3188,7 +3302,9 @@ pub async fn execute<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
     match command {
         Command::Help => exec_help(output),
         Command::Devices => exec_devices(engine, output, errors).await,
-        cmd @ Command::Add { .. } => exec_add(engine, output, errors, cmd).await,
+        cmd @ (Command::Add { .. } | Command::AddWithNedId { .. }) => {
+            exec_add(engine, output, errors, cmd).await
+        }
         Command::Remove { id } => exec_remove(engine, output, errors, id).await,
         Command::LoadModels { id } => exec_load_models(engine, output, errors, id).await,
         Command::SyncFrom { id } => exec_sync_from(engine, output, errors, id).await,
@@ -3625,6 +3741,23 @@ pub enum CommandJ2 {
         /// `--author`.
         author: Option<String>,
     },
+    /// `device <id> modify [...] --ned-id <identity>`.
+    ModifyDeviceWithNedId {
+        /// Device.
+        id: DeviceId,
+        /// `--host`.
+        host: Option<String>,
+        /// `--port`.
+        port: Option<u16>,
+        /// `--profile`.
+        profile: Option<String>,
+        /// `--host-fingerprint`.
+        fingerprint_host: Option<String>,
+        /// NETCONF driver identity.
+        ned_id: String,
+        /// `--author`.
+        author: Option<String>,
+    },
     /// `device <id> identifiers --var-user <VAR> --var-password <VAR>`: reads the
     /// variables **at command time**, encrypts, saves. No secret as argument.
     DeviceCredentials {
@@ -3681,6 +3814,7 @@ impl std::fmt::Debug for CommandJ2 {
             CommandJ2::TransactionState { .. } => "TransactionEtat",
             CommandJ2::TransactionResume { .. } => "TransactionReprendre",
             CommandJ2::ModifyDevice { .. } => "EquipementModifier",
+            CommandJ2::ModifyDeviceWithNedId { .. } => "EquipementModifierAvecNedId",
             CommandJ2::DeviceCredentials { .. } => "EquipementIdentifiants",
             CommandJ2::ShowConfigJ2 { .. } => "ShowConfigJ2",
             CommandJ2::HistoryJ2 { .. } => "HistoriqueJ2",
@@ -3791,6 +3925,20 @@ pub trait TransactionsEngine: Engine {
         modification: nos_devices::inventory::DeviceModification,
         author: &str,
     ) -> impl Future<Output = Result<Option<CommitNumber>, NorthError>> + Send;
+
+    /// Modifies inventory fields and assigns the NED identity after validating it.
+    fn modify_device_with_ned_id(
+        &self,
+        id: &DeviceId,
+        modification: nos_devices::inventory::DeviceModification,
+        ned_id: &str,
+        author: &str,
+    ) -> impl Future<Output = Result<Option<CommitNumber>, NorthError>> + Send {
+        let _ = (id, modification, ned_id, author);
+        std::future::ready(Err(NorthError::Usage {
+            message: "this engine does not support NETCONF NED identities".to_owned(),
+        }))
+    }
 
     /// Reads `var_user` and `var_password` from the environment **at call time**, reads the
     /// master key (`MasterKey::from_environment`), encrypts, saves via
@@ -3961,8 +4109,8 @@ fn position_equal_outside_predicate(s: &str) -> Option<usize> {
 }
 
 fn parse_modify_j2(id: DeviceId, args: &[String]) -> Result<CommandJ2, NorthError> {
-    let (mut host, mut port, mut profile, mut fingerprint, mut author) =
-        (None, None, None, None, None);
+    let (mut host, mut port, mut profile, mut fingerprint, mut ned_id, mut author) =
+        (None, None, None, None, None, None);
     let mut i = 0;
     while i < args.len() {
         let opt = args[i].as_str();
@@ -3971,6 +4119,7 @@ fn parse_modify_j2(id: DeviceId, args: &[String]) -> Result<CommandJ2, NorthErro
             "--host" => singleton(&mut host, v, opt)?,
             "--profile" => singleton(&mut profile, v, opt)?,
             "--host-fingerprint" => singleton(&mut fingerprint, v, opt)?,
+            "--ned-id" => singleton(&mut ned_id, v, opt)?,
             "--author" => singleton(&mut author, v, opt)?,
             "--port" => {
                 if port.is_some() {
@@ -3987,16 +4136,32 @@ fn parse_modify_j2(id: DeviceId, args: &[String]) -> Result<CommandJ2, NorthErro
             _ => return Err(usage(format!("option inconnue « {} »", option_name(opt)))),
         }
     }
-    if host.is_none() && port.is_none() && profile.is_none() && fingerprint.is_none() {
+    if host.is_none()
+        && port.is_none()
+        && profile.is_none()
+        && fingerprint.is_none()
+        && ned_id.is_none()
+    {
         return Err(usage("equipement modifier attend au moins une option"));
     }
-    Ok(CommandJ2::ModifyDevice {
-        id,
-        host: host.map(str::to_owned),
-        port,
-        profile: profile.map(str::to_owned),
-        fingerprint_host: fingerprint.map(str::to_owned),
-        author: author.map(str::to_owned),
+    Ok(match ned_id {
+        Some(ned_id) => CommandJ2::ModifyDeviceWithNedId {
+            id,
+            host: host.map(str::to_owned),
+            port,
+            profile: profile.map(str::to_owned),
+            fingerprint_host: fingerprint.map(str::to_owned),
+            ned_id: ned_id.to_owned(),
+            author: author.map(str::to_owned),
+        },
+        None => CommandJ2::ModifyDevice {
+            id,
+            host: host.map(str::to_owned),
+            port,
+            profile: profile.map(str::to_owned),
+            fingerprint_host: fingerprint.map(str::to_owned),
+            author: author.map(str::to_owned),
+        },
     })
 }
 
@@ -4533,7 +4698,7 @@ pub fn parse_arguments_j2(args: &[String]) -> Result<CommandJ2, NorthError> {
     if args[0] == "device" && args.len() >= 3 {
         let id = id_arg(&args[1])?;
         match args[2].as_str() {
-            "modify" => return parse_modify_j2(id, &args[3..]),
+            "modify" | "set" => return parse_modify_j2(id, &args[3..]),
             "credentials" => return parse_credentials_j2(id, &args[3..]),
             "show-config" => return parse_show_j2(id, &args[3..]),
             _ => {}
@@ -4999,6 +5164,42 @@ pub async fn execute_j2<M: TransactionsEngine, S: Write + ?Sized, E: Write + ?Si
                 .modify_device(
                     &id,
                     modification,
+                    author.as_deref().unwrap_or(&author_default),
+                )
+                .await
+            {
+                Err(e) => failure(errors, e),
+                Ok(Some(n)) => {
+                    let _ = writeln!(output, "{id}: modified (commit {n})");
+                    ExitCode::Success
+                }
+                Ok(None) => {
+                    let _ = writeln!(output, "{id}: unchanged");
+                    ExitCode::Success
+                }
+            }
+        }
+        CommandJ2::ModifyDeviceWithNedId {
+            id,
+            host,
+            port,
+            profile,
+            fingerprint_host,
+            ned_id,
+            author,
+        } => {
+            let modification = nos_devices::inventory::DeviceModification {
+                host,
+                port,
+                profile,
+                fingerprint_host,
+                identifiers: None,
+            };
+            match engine
+                .modify_device_with_ned_id(
+                    &id,
+                    modification,
+                    &ned_id,
                     author.as_deref().unwrap_or(&author_default),
                 )
                 .await
@@ -6840,6 +7041,16 @@ pub trait PackagesEngine: UsersEngine {
     fn list_packages(&self)
     -> impl Future<Output = Result<Vec<PackageSummary>, NorthError>> + Send;
 
+    /// NED metadata shown with a package row. Separate from `PackageSummary` to preserve its
+    /// established public construction API.
+    fn packages_ned_metadata(
+        &self,
+    ) -> impl Future<
+        Output = Result<std::collections::BTreeMap<String, PackageNedMetadata>, NorthError>,
+    > + Send {
+        std::future::ready(Ok(std::collections::BTreeMap::new()))
+    }
+
     /// Reloads packages (`Loader::reload`); `force` overrides the refusal to remove a
     /// package that has instances. A refused reload (schema changed,
     /// removal with instances without `force`) is an error `NorthError::Packages`.
@@ -6850,6 +7061,15 @@ pub trait PackagesEngine: UsersEngine {
 
     /// The state of the Python VMs (`PythonBridge::vms_state`).
     fn vms_state(&self) -> impl Future<Output = Result<Vec<VmSummary>, NorthError>> + Send;
+}
+
+/// NED metadata of one service package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageNedMetadata {
+    /// `supported-ned-id` values and regexes.
+    pub supported_ned_ids: Vec<String>,
+    /// Effective `strict` or `relaxed` mode.
+    pub template_loading_mode: String,
 }
 
 /// `true` if, after the global options of J2, the first command is `packages`
@@ -7052,7 +7272,28 @@ pub async fn execute_packages<
             PackageCommand::ListPackages => {
                 let mut packages = engine.list_packages().await?;
                 packages.sort_by(|a, b| a.name.cmp(&b.name));
-                Ok(format_package_list(&packages))
+                let metadata = engine.packages_ned_metadata().await?;
+                let mut text = format_package_list(&packages);
+                for package in &packages {
+                    if let Some(metadata) = metadata.get(&package.name) {
+                        text.push_str(&format!(
+                            "  NED metadata for {}: supported-ned-id={} template-loading-mode={}\n",
+                            sanitize_text_j6(&package.name),
+                            if metadata.supported_ned_ids.is_empty() {
+                                "-".to_owned()
+                            } else {
+                                metadata
+                                    .supported_ned_ids
+                                    .iter()
+                                    .map(|value| sanitize_text_j6(value))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            },
+                            sanitize_text_j6(&metadata.template_loading_mode)
+                        ));
+                    }
+                }
+                Ok(text)
             }
             PackageCommand::ReloadPackages { force } => {
                 let report = engine.reload_packages(force).await?;
@@ -7405,6 +7646,45 @@ mod tests {
 
         let txt_unknown = error_text(&err, &[]);
         assert!(txt_unknown.contains("état inconnu"));
+    }
+
+    #[test]
+    fn add_with_ned_identity_uses_the_default_profile_when_omitted() {
+        let args = [
+            "device",
+            "r1",
+            "add",
+            "--host",
+            "router.example",
+            "--host-fingerprint",
+            "sha256-value",
+            "--var-user",
+            "USER",
+            "--var-password",
+            "PASSWORD",
+            "--ned-id",
+            "x-nc-1.0:x-nc-1.0",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let parsed = parse_arguments(&args).expect("add with a NED identity parses");
+        assert!(matches!(
+            parsed,
+            Command::AddWithNedId { profile, .. }
+                if profile == NED_ID_DEFAULT_PROFILE
+        ));
+    }
+
+    #[test]
+    fn set_alias_accepts_a_ned_identity() {
+        let args = ["device", "r1", "set", "--ned-id", "x-nc-1.0:x-nc-1.0"]
+            .map(str::to_owned)
+            .to_vec();
+        assert!(matches!(
+            parse_arguments_j2(&args).expect("set alias parses"),
+            CommandJ2::ModifyDeviceWithNedId { ned_id, .. }
+                if ned_id == "x-nc-1.0:x-nc-1.0"
+        ));
     }
 
     // exigence: NSO-CLI-COMMANDE-14

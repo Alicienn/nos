@@ -141,6 +141,18 @@ impl Template {
         Ok(templates)
     }
 
+    /// Reads a package using the `template-loading-mode` declared by its package metadata.
+    pub fn parse_package_with_loading_mode(
+        sources: &[(&str, &str)],
+        loading_mode: TemplateLoadingMode,
+    ) -> Result<Vec<Template>, TemplateError> {
+        let mut templates = Self::parse_package(sources)?;
+        for template in &mut templates {
+            template.loading_mode = loading_mode;
+        }
+        Ok(templates)
+    }
+
     fn extract_template_macros(
         name: &str,
         source: &str,
@@ -2331,6 +2343,19 @@ mod tests {
             normalize_ned_id_condition("x-nc-.*", &prefixes, true),
             "x-nc-.*"
         );
+    }
+
+    #[test]
+    fn package_template_loading_mode_is_applied_to_every_template() {
+        let sources = [(
+            "one",
+            r#"<config-template xmlns="http://tail-f.com/ns/config/1.0"/>"#,
+        )];
+        let templates =
+            Template::parse_package_with_loading_mode(&sources, TemplateLoadingMode::Relaxed)
+                .expect("package templates parse");
+        assert_eq!(templates.len(), 1);
+        assert_eq!(templates[0].loading_mode(), TemplateLoadingMode::Relaxed);
     }
 
     // exigence: BRIEF-TEST-1, NSO-TEMPLATE-MACRO-07

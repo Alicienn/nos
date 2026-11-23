@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nos_compat::errors::CompatError;
 use nos_compat::ncs_models::{
-    InventoryLine, NcsModelSource, PROVENANCE_HEADER, PathTarget, project_inventory, translate_path,
+    InventoryLine, NcsModelSource, PROVENANCE_HEADER, PathTarget, project_inventory,
+    project_inventory_with_ned_ids, translate_path,
 };
 use nos_data::errors::{ValidationKind, ValidationReport};
 use nos_data::path::{DataPath, Predicate, Step};
@@ -483,6 +484,35 @@ fn inventory_view_projection() {
         children.sort();
         assert_eq!(children, vec!["address", "device-type", "name", "port"]);
     }
+}
+
+#[test]
+fn inventory_projection_includes_a_netconf_ned_identity() {
+    let builder = succeeded(source().add_to_builder(ContextBuilder::new()), "NCS models");
+    let builder = succeeded(
+        builder.add_module_text(
+            r#"module x-nc-1.0 { yang-version 1.1; namespace "http://tail-f.com/ns/ned-id/x-nc-1.0"; prefix xnc; import tailf-ncs { prefix ncs; } identity x-nc-1.0 { base ncs:netconf-ned-id; } }"#,
+            FormatSource::Yang,
+        ),
+        "generated NED identity",
+    );
+    let ctx = Arc::new(succeeded(builder.compile(), "context with NED identity"));
+    let entry = line("r1", "192.0.2.1", 830);
+    let ned_ids = std::collections::BTreeMap::from([(
+        "r1".to_owned(),
+        "http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0".to_owned(),
+    )]);
+    let tree = succeeded(
+        project_inventory_with_ned_ids(&ctx, &[entry], &ned_ids),
+        "projection with NED identity",
+    );
+    assert_eq!(
+        text_of(
+            &tree,
+            "/tailf-ncs:devices/device[name='r1']/device-type/netconf/ned-id"
+        ),
+        Some("x-nc-1.0:x-nc-1.0".to_owned())
+    );
 }
 
 // exigence: BRIEF-TEST-1
