@@ -483,6 +483,12 @@ const LOWER_MAP: &str = r#"lower_nodes:
 "#;
 
 async fn top_bench() -> Bench {
+    let packages =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testbed/configs/lsa/packages-top");
+    top_bench_with_packages(&packages).await
+}
+
+async fn top_bench_with_packages(packages: &PathBuf) -> Bench {
     use nos_server::config::{CommitQueueJ8, LsaConfig, LsaRole};
     use nos_server::lsa_wiring::{LowerTargets, TopWiring, lsa_settings};
 
@@ -526,23 +532,37 @@ async fn top_bench() -> Bench {
         ..Configuration::default()
     };
     let server = Arc::new(Server::open(&configuration).unwrap_or_else(|e| panic!("server: {e}")));
-    let packages =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testbed/configs/lsa/packages-top");
     let loader = Arc::new(Loader::new(ConfigLoader {
         state_directory: folder.join("state"),
         ..ConfigLoader::default()
     }));
     loader
-        .do_load(std::slice::from_ref(&packages))
+        .do_load(std::slice::from_ref(packages))
         .await
         .unwrap_or_else(|e| panic!("load packages: {e}"));
     server.attach_loader_j6(loader);
     let states = server
-        .load_package_services(&packages)
+        .load_package_services(packages)
         .unwrap_or_else(|e| panic!("package services: {e}"));
     assert!(states.iter().all(|s| s.error.is_none()), "package services");
-    let served = server_schema::build(None, &server.package_yang_files())
+    let ncs_models = nos_compat::ncs_models::NcsModelSource::embedded();
+    let package_yang = server.package_yang_files();
+    if packages.ends_with("packages-top-dispatch") {
+        assert!(!states.is_empty(), "the NSO test package was not loaded");
+        assert!(
+            !package_yang.is_empty(),
+            "the NSO test package has no YANG files"
+        );
+    }
+    let served = server_schema::build(Some(&ncs_models), &package_yang)
         .unwrap_or_else(|e| panic!("served schema: {e}"));
+    if packages.ends_with("packages-top-dispatch") {
+        assert!(
+            served.schema.module_ref("example-cfs").is_some(),
+            "NSO fixture module was refused: {:?}",
+            served.refused
+        );
+    }
     let core = Arc::new(
         ServerCore::new(Arc::clone(&server), Arc::new(served.schema))
             .with_package_modules(served.package_modules),
@@ -616,7 +636,7 @@ async fn top_bench() -> Bench {
 fn vlan_cfs(name: &str, vlan_id: u32) -> String {
     format!(
         "<vlan-cfs xmlns=\"urn:example:cfs-vlan\"><name>{name}</name><vlan-id>{vlan_id}</vlan-id>\
-         <endpoint><device>sim-a1</device><port>p1</port></endpoint></vlan-cfs>"
+         <rfs-node>nos-low-1</rfs-node><endpoint><device>ce1</device><port>p2</port></endpoint></vlan-cfs>"
     )
 }
 
@@ -625,10 +645,30 @@ fn vlan_cfs(name: &str, vlan_id: u32) -> String {
 async fn snw_top_node_dispatches_a_service_to_its_lower_node() {
     let bench = top_bench().await;
     assert_ok(&bench.edit(&vlan_cfs("c1", 300)).await);
+    let before_dry_run = bench.running();
+    let identity = identity(7, Listener::Netconf);
+    let plan = bench
+        .core
+        .prepare_candidate_plan(&identity)
+        .await
+        .unwrap_or_else(|e| panic!("candidate plan: {e:?}"));
+    let mut options = NorthCommitOptions::new_items("service dry-run");
+    options.without_effect = true;
+    let dry_run = bench
+        .core
+        .apply_plan(&identity, &plan, &options)
+        .await
+        .unwrap_or_else(|e| panic!("dry-run: {e:?}"));
+    assert!(dry_run.plan_text.unwrap_or_default().contains("300"));
+    assert_eq!(
+        bench.running(),
+        before_dry_run,
+        "dry-run must not change lower config"
+    );
     assert_ok(&bench.rpc("<commit/>").await);
     let lower = bench.running();
     assert!(
-        lower.contains("vlan-rfs") && lower.contains("300") && lower.contains("sim-a1"),
+        lower.contains("vlan-rfs") && lower.contains("300") && !lower.contains("ce1"),
         "the lower node received the resource-facing service: {lower}"
     );
 
@@ -652,6 +692,70 @@ async fn snw_top_node_dispatches_a_service_to_its_lower_node() {
     assert!(
         !lower.contains("vlan-rfs"),
         "the delete removes the output: {lower}"
+    );
+}
+
+// exigence: NSO-HA-LSA-03
+#[tokio::test]
+async fn snw_nso_augmented_dispatch_map_uses_leafrefs_without_leaf_name_heuristics() {
+    let packages = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testbed/configs/lsa/packages-top-dispatch");
+    let bench = top_bench_with_packages(&packages).await;
+    let mapping = "<ncs:services xmlns:ncs=\"http://tail-f.com/ns/ncs\" xmlns:cfs=\"urn:example:cfs-dispatch-test\"><cfs:dispatch-map><cfs:router>edge1</cfs:router><cfs:rfs-node>nos-low-1</cfs:rfs-node><cfs:lower>nos-low-1</cfs:lower></cfs:dispatch-map></ncs:services>";
+    assert_ok(&bench.edit(mapping).await);
+    assert_ok(&bench.rpc("<commit/>").await);
+
+    let cfs = "<ncs:services xmlns:ncs=\"http://tail-f.com/ns/ncs\" xmlns:cfs=\"urn:example:cfs-dispatch-test\"><cfs:vlan-cfs><cfs:name>leaf-rfs-node</cfs:name><cfs:pe>edge1</cfs:pe><cfs:vlan-id>410</cfs:vlan-id><cfs:endpoint><cfs:device>ce-unknown</cfs:device><cfs:port>p2</cfs:port></cfs:endpoint></cfs:vlan-cfs></ncs:services>";
+    assert_ok(&bench.edit(cfs).await);
+    let identity = identity(7, Listener::Netconf);
+    let plan = bench
+        .core
+        .prepare_candidate_plan(&identity)
+        .await
+        .unwrap_or_else(|e| panic!("NSO-shaped candidate plan: {e:?}"));
+    let mut options = NorthCommitOptions::new_items("NSO dispatch dry-run");
+    options.without_effect = true;
+    let preview = bench
+        .core
+        .apply_plan(&identity, &plan, &options)
+        .await
+        .unwrap_or_else(|e| panic!("NSO-shaped dry-run: {e:?}"));
+    let plan_text = preview.plan_text.unwrap_or_default();
+    assert!(plan_text.contains("410"), "dry-run plan: {plan_text}");
+    assert!(!bench.running().contains("410"), "dry-run is read-only");
+    let first_commit = bench.rpc("<commit/>").await;
+    assert!(
+        first_commit.contains("<ok/>"),
+        "NSO rfs-node CFS commit failed: {first_commit}"
+    );
+    let lower = bench.running();
+    assert!(
+        lower.contains("410") && !lower.contains("ce-unknown"),
+        "{lower}"
+    );
+
+    let alternative = "<ncs:services xmlns:ncs=\"http://tail-f.com/ns/ncs\" xmlns:cfs=\"urn:example:cfs-dispatch-test\"><cfs:vlan-cfs-lower><cfs:name>leaf-lower</cfs:name><cfs:pe>edge1</cfs:pe><cfs:vlan-id>411</cfs:vlan-id></cfs:vlan-cfs-lower></ncs:services>";
+    assert_ok(&bench.edit(alternative).await);
+    let alternative_plan = bench
+        .core
+        .prepare_candidate_plan(&identity)
+        .await
+        .unwrap_or_else(|e| panic!("alternate NSO-shaped candidate plan: {e:?}"));
+    let mut alternative_options = NorthCommitOptions::new_items("alternate NSO dispatch dry-run");
+    alternative_options.without_effect = true;
+    let alternative_preview = bench
+        .core
+        .apply_plan(&identity, &alternative_plan, &alternative_options)
+        .await
+        .unwrap_or_else(|e| panic!("alternate NSO-shaped dry-run: {e:?}"));
+    let alternative_text = alternative_preview.plan_text.unwrap_or_default();
+    assert!(
+        alternative_text.contains("411"),
+        "alternate dry-run: {alternative_text}"
+    );
+    assert!(
+        !bench.running().contains("411"),
+        "alternate dry-run is read-only"
     );
 }
 

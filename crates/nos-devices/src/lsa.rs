@@ -232,6 +232,13 @@ impl LowerNodeMap {
     /// Returns [`LsaError::NoLowerNode`] if no lower node matches `device`, or
     /// [`LsaError::AmbiguousPlacement`] if two or more lower nodes match `device`.
     pub fn lower_node_for(&self, device: &DeviceId) -> Result<&LowerNodeEntry, LsaError> {
+        if let Some(node) = self
+            .nodes
+            .iter()
+            .find(|entry| &entry.inventory_device == device)
+        {
+            return Ok(node);
+        }
         let mut matching = self
             .nodes
             .iter()
@@ -743,6 +750,13 @@ mod tests {
         let map = LowerNodeMap::from_yaml(yaml).unwrap();
         let node = &map.nodes()[0];
         assert_eq!(node.inventory_device.as_str(), "inv-1");
+        assert_eq!(
+            map.lower_node_for(&DeviceId::new("inv-1").unwrap())
+                .unwrap()
+                .id
+                .as_str(),
+            "l-1"
+        );
         assert_eq!(node.cluster, "c 1");
         assert_eq!(node.service_models, vec!["example-*".to_owned()]);
         assert_eq!(
