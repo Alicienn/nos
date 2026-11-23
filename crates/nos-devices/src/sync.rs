@@ -122,7 +122,7 @@ use std::time::Duration;
 use nos_connect::netconf_client::{Connector, DeviceSession, Filter};
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
 use nos_connect::schemas::CacheSchemas;
-use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+use nos_data::codec_xml::{DecodingOptions, Unknowns, decode_xml_detailed};
 use nos_data::defaults::{DefaultMode, explicit_form};
 use nos_data::diff::{DiffSummary, diff};
 use nos_data::tree::{DataTree, IdDatastore};
@@ -261,8 +261,9 @@ pub fn is_filter_echo(reply: &[u8]) -> bool {
 }
 
 /// Reads the device's config: `get-config` of the datastore `running` with the
-/// filter of [`build_filter`], then `decoder_xml` in `Config` scope with `Unknowns::Reject` (see the
-/// module rules). `attribute_default` is `true` only if `settings.defaults_mode` is `ReportAllBrands`, and the
+/// filter of [`build_filter`], then decodes in `Config` scope while ignoring unknown elements.
+/// A single warning lists a bounded sample of ignored element paths, without their values.
+/// `attribute_default` is `true` only if `settings.defaults_mode` is `ReportAllBrands`, and the
 /// marked nodes are then removed (`explicit_form`). The result contains no
 /// mark. An `get-config` without data returns an empty tree.
 ///
@@ -307,8 +308,13 @@ pub async fn read_device_config<S: DeviceSession>(
         options.attribute_default = true;
     }
 
-    let mut tree = match decoder_xml(schema, &bytes, &options) {
-        Ok(tree) => tree,
+    options.unknown_fields = if settings.strict_read_schema {
+        Unknowns::Reject
+    } else {
+        Unknowns::Ignore
+    };
+    let (mut tree, ignored_fields) = match decode_xml_detailed(schema, &bytes, &options) {
+        Ok(decoded) => decoded,
         // A node with nothing to return for a filter may answer by repeating the filter: an empty
         // element of each selected root, without its keys when the root is a list. That is "no
         // entry", not data: the decoder refuses it only because the keys are missing.
@@ -320,6 +326,28 @@ pub async fn read_device_config<S: DeviceSession>(
             });
         }
     };
+
+    let ignored_paths = ignored_fields
+        .iter()
+        .filter(|field| !field.is_attribute)
+        .map(|field| {
+            let parent = field.parent.to_string();
+            if parent == "/" {
+                format!("/{{{}}}{}", field.space, field.name)
+            } else {
+                format!("{}/{{{}}}{}", parent, field.space, field.name)
+            }
+        })
+        .collect::<Vec<_>>();
+    if !ignored_paths.is_empty() {
+        let sample = ignored_paths.iter().take(5).cloned().collect::<Vec<_>>();
+        tracing::warn!(
+            device = %device,
+            ignored_nodes = ignored_paths.len(),
+            paths = ?sample,
+            "device configuration contains nodes unknown to the loaded schema; ignored"
+        );
+    }
 
     if matches!(settings.defaults_mode, DefaultMode::ReportAllBrands) {
         tree = explicit_form(&tree);
@@ -727,6 +755,7 @@ mod tests {
                 "<racine1 xmlns=\"urn:test:1\"/>".to_owned(),
                 "<racine2 xmlns=\"urn:test:2\"/>".to_owned(),
             ],
+            strict_read_schema: false,
         };
 
         let filter = build_filter(&id, &settings).unwrap();
@@ -742,6 +771,7 @@ mod tests {
 
         let empty_settings = EffectiveSettings {
             read_filters: Vec::new(),
+            strict_read_schema: false,
             ..settings
         };
         assert!(build_filter(&id, &empty_settings).is_err());
@@ -859,6 +889,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Explicit,
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
         };
 
         let mut session = SessionMock::new(Ok(b"<conf><nom>invalid</conf>".to_vec()));
@@ -915,6 +946,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Explicit,
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
         };
 
         let mut session =
@@ -975,6 +1007,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::ReportAllBrands,
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
         };
 
         let mut session = SessionMock::new(Ok(b"<conf xmlns=\"urn:m\" xmlns:wd=\"urn:ietf:params:xml:ns:netconf:default:1.0\"><nom wd:default=\"true\">default-value</nom></conf>".to_vec()));
@@ -1003,6 +1036,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Explicit,
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
         };
 
         let mut session = SessionMock::new(Ok(b"   \n  \t ".to_vec()));
@@ -1077,6 +1111,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Explicit,
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
         };
         let mut reglages2 = reglages1.clone();
         reglages2.validate = true;
@@ -1174,6 +1209,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Explicit,
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
         };
 
         let mut session = SessionMock {
@@ -1237,6 +1273,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Explicit,
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
         };
 
         let mut session =
@@ -1335,6 +1372,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Explicit,
             read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
         };
 
         // First sync: both configuration and capabilities change.

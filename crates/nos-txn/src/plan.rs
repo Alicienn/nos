@@ -892,6 +892,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Reduce,
             read_filters: Vec::new(),
+            strict_read_schema: false,
         };
         let stored = ConfigStored {
             fingerprint_schema: schema.fingerprint(),
@@ -1033,6 +1034,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Reduce,
             read_filters: Vec::new(),
+            strict_read_schema: false,
         };
         let stored = ConfigStored {
             fingerprint_schema: schema.fingerprint(),
@@ -1083,6 +1085,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Reduce,
             read_filters: Vec::new(),
+            strict_read_schema: false,
         };
         let id = DeviceId::new("schema").expect("valid identifier");
         let base_stored = ConfigStored {
@@ -1150,6 +1153,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Reduce,
             read_filters: Vec::new(),
+            strict_read_schema: false,
         };
         let stored = ConfigStored {
             fingerprint_schema: schema.fingerprint(),

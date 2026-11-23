@@ -81,6 +81,7 @@ fn prepare(
         default_operation: DefaultOperation::Merge,
         defaults_mode: DefaultMode::Reduce,
         read_filters: Vec::new(),
+        strict_read_schema: false,
     };
     let id = DeviceId::new("bench").ok()?;
     Some((id, stored, desired, settings))

@@ -828,6 +828,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Reduce,
             read_filters: vec!["<params xmlns=\"urn:test:ecarts\"/>".to_owned()],
+            strict_read_schema: false,
         }
     }
 

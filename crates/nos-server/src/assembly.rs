@@ -11192,6 +11192,7 @@ fn adapter_effective_settings(profile: &DeviceProfile) -> nos_connect::profile::
             .defaults_mode
             .unwrap_or(nos_data::defaults::DefaultMode::Explicit),
         read_filters: profile.read_filters.clone(),
+        strict_read_schema: profile.strict_read_schema,
     }
 }
 

@@ -339,6 +339,7 @@ mod tests {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Explicit,
             read_filters: Vec::new(),
+            strict_read_schema: false,
         }
     }
 

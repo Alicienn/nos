@@ -264,6 +264,9 @@ pub struct DeviceProfile {
     pub defaults_mode: Option<DefaultMode>,
     /// Configuration roots to read, each one a complete XML subtree filter.
     pub read_filters: Vec<String>,
+    /// Reject elements returned by the device that are absent from the selected schema.
+    /// Disabled by default so a device newer than its NETCONF NED remains readable.
+    pub strict_read_schema: bool,
     /// Transport timeouts.
     pub timeouts: TransportTimeouts,
     /// J5 extensions (transport, write strategy, quirks, OpenConfig, kit). For a
@@ -296,6 +299,8 @@ pub struct EffectiveSettings {
     pub defaults_mode: DefaultMode,
     /// Read filters (copy of those of the profile).
     pub read_filters: Vec<String>,
+    /// Reject elements returned by the device that are absent from the selected schema.
+    pub strict_read_schema: bool,
 }
 
 /// Transport of a device (J5): tagged union by `type`. The order of the list
@@ -1602,6 +1607,7 @@ impl DeviceProfile {
             default_operation,
             defaults_mode,
             read_filters,
+            strict_read_schema: raw.strict_read_schema.unwrap_or(false),
             timeouts: TransportTimeouts {
                 connection: Duration::from_secs(u64::from(connection)),
                 response: Duration::from_secs(u64::from(response)),
@@ -1836,6 +1842,7 @@ impl DeviceProfile {
                     .or_else(|| capabilities.with_defaults.as_ref().map(|c| c.base))
                     .unwrap_or(DefaultMode::Explicit),
                 read_filters: self.read_filters.clone(),
+                strict_read_schema: self.strict_read_schema,
             });
         }
         if matches!(
@@ -1866,6 +1873,7 @@ impl DeviceProfile {
                 .or_else(|| capabilities.with_defaults.as_ref().map(|c| c.base))
                 .unwrap_or(DefaultMode::Explicit),
             read_filters: self.read_filters.clone(),
+            strict_read_schema: self.strict_read_schema,
         })
     }
 
@@ -1898,6 +1906,7 @@ impl DeviceProfile {
             default_operation: self.default_operation,
             defaults_mode: self.defaults_mode.unwrap_or(DefaultMode::Explicit),
             read_filters: self.read_filters.clone(),
+            strict_read_schema: self.strict_read_schema,
         })
     }
 
@@ -2072,6 +2081,7 @@ struct YamlProfile {
     defaults_mode: Option<String>,
     #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     read_filters: Option<Vec<String>>,
+    strict_read_schema: Option<bool>,
     timeouts: Option<YamlTimeouts>,
     transport: Option<TransportYaml>,
     transports: Option<Vec<TransportYaml>>,
@@ -3126,6 +3136,26 @@ mod tests {
             .effective_settings(&capabilities)
             .expect("compatible settings");
         assert_eq!(settings.defaults_mode, DefaultMode::Reduce);
+    }
+
+    #[test]
+    fn strict_read_schema_defaults_to_false_and_can_be_enabled() {
+        let capabilities =
+            Capabilities::from_uris(&[CAP_CANDIDATE.to_owned()]).expect("valid capabilities");
+        let default_profile = DeviceProfile::from_yaml(&yaml("")).expect("valid profile");
+        let default_settings = default_profile
+            .effective_settings(&capabilities)
+            .expect("compatible settings");
+        assert!(!default_settings.strict_read_schema);
+
+        let strict_profile = DeviceProfile::from_yaml(
+            &yaml("").replace("read_filters:", "strict_read_schema: true\nread_filters:"),
+        )
+        .expect("valid strict profile");
+        let strict_settings = strict_profile
+            .effective_settings(&capabilities)
+            .expect("compatible settings");
+        assert!(strict_settings.strict_read_schema);
     }
 
     // exigence: BRIEF-PROD-3
