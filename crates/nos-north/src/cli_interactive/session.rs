@@ -170,21 +170,47 @@ fn command_reserved_configuration(lower: &str) -> bool {
         || lower.starts_with("commit and-quit")
 }
 
+fn normalize_crlf_bytes(bytes: Vec<u8>, last_was_cr: &mut bool) -> Vec<u8> {
+    let mut prev_cr = *last_was_cr;
+    let mut extra = 0usize;
+    for &b in &bytes {
+        if b == b'\n' && !prev_cr {
+            extra += 1;
+        }
+        prev_cr = b == b'\r';
+    }
+    if extra == 0 {
+        *last_was_cr = prev_cr;
+        return bytes;
+    }
+    let mut out = Vec::with_capacity(bytes.len().saturating_add(extra));
+    let mut prev_cr = *last_was_cr;
+    for b in bytes {
+        if b == b'\n' && !prev_cr {
+            out.push(b'\r');
+        }
+        out.push(b);
+        prev_cr = b == b'\r';
+    }
+    *last_was_cr = prev_cr;
+    out
+}
+
 fn rendered_cli(tree: &nos_data::tree::DataTree, device: Option<&DeviceId>) -> String {
     fn render(view: nos_data::tree::NodeView<'_>, depth: usize, output: &mut Vec<String>) {
         let mut name = view.name().to_owned();
-        if view.schema().kind() == NodeKind::List {
-            let path_text = view.path().to_string();
-            if let Some(start) = path_text.rfind("='")
-                && let Some(end) = path_text[start + 2..].find('\'')
-            {
+        if view.schema().kind() == NodeKind::List
+            && let nos_data::path::Predicate::Keys(keys) = view.step().predicate
+        {
+            for (_, value) in keys {
                 name.push(' ');
-                name.push_str(&path_text[start + 2..start + 2 + end]);
+                name.push_str(&curly_word(&value));
             }
         }
         let mut line = format!("{}{}", " ".repeat(depth), name);
         if view.schema().kind() != NodeKind::List
             && let Some(value) = view.value()
+            && *value != nos_data::value::DataValue::Empty
         {
             line.push(' ');
             line.push_str(&value.canonical_form());
@@ -220,14 +246,47 @@ fn rendered_cli(tree: &nos_data::tree::DataTree, device: Option<&DeviceId>) -> S
             lines.push("!".to_owned());
         }
     }
-    lines.join("\n")
+    lines.join("\r\n")
 }
 
 fn rendered_cli_changes(candidate: &str, running: &str) -> String {
-    let running = running.lines().collect::<std::collections::HashSet<_>>();
+    // Intern each (parent_id, line) pair from `running` in O(N) so identical child lines
+    // under different list entries are never falsely treated as unchanged.
+    let mut running_nodes = std::collections::HashMap::<(usize, &str), usize>::new();
+    let mut next_id = 1usize;
+    let mut running_parents = Vec::<(usize, usize)>::new();
+    for line in running.lines() {
+        if line.starts_with("devices device ") {
+            continue;
+        }
+        let indentation = line.len() - line.trim_start_matches(' ').len();
+        if line.trim() == "!" {
+            while running_parents
+                .last()
+                .is_some_and(|(parent_indent, _)| *parent_indent >= indentation)
+            {
+                running_parents.pop();
+            }
+            continue;
+        }
+        while running_parents
+            .last()
+            .is_some_and(|(parent_indent, _)| *parent_indent >= indentation)
+        {
+            running_parents.pop();
+        }
+        let parent_id = running_parents.last().map_or(0, |(_, id)| *id);
+        let node_id = *running_nodes.entry((parent_id, line)).or_insert_with(|| {
+            let id = next_id;
+            next_id += 1;
+            id
+        });
+        running_parents.push((indentation, node_id));
+    }
+
     let lines = candidate.lines().collect::<Vec<_>>();
     let mut retained = vec![false; lines.len()];
-    let mut parents = Vec::<(usize, usize)>::new();
+    let mut parents = Vec::<(usize, Option<usize>, usize)>::new();
     let mut header = None;
     for (index, line) in lines.iter().enumerate() {
         if line.starts_with("devices device ") {
@@ -238,11 +297,11 @@ fn rendered_cli_changes(candidate: &str, running: &str) -> String {
         if line.trim() == "!" {
             while parents
                 .last()
-                .is_some_and(|(parent_indent, _)| *parent_indent > indentation)
+                .is_some_and(|(parent_indent, _, _)| *parent_indent > indentation)
             {
                 parents.pop();
             }
-            if let Some((parent_indent, parent)) = parents.last().copied()
+            if let Some((parent_indent, _, parent)) = parents.last().copied()
                 && parent_indent == indentation
             {
                 retained[index] = retained[parent];
@@ -252,17 +311,25 @@ fn rendered_cli_changes(candidate: &str, running: &str) -> String {
         }
         while parents
             .last()
-            .is_some_and(|(parent_indent, _)| *parent_indent >= indentation)
+            .is_some_and(|(parent_indent, _, _)| *parent_indent >= indentation)
         {
             parents.pop();
         }
-        if !running.contains(line) {
+        let parent_running_id = match parents.last() {
+            None => Some(0),
+            Some((_, running_id, _)) => *running_id,
+        };
+        let running_id = parent_running_id.and_then(|pid| running_nodes.get(&(pid, *line)).copied());
+        if running_id.is_none() {
             retained[index] = true;
-            for (_, parent) in &parents {
+            for (_, _, parent) in parents.iter().rev() {
+                if retained[*parent] {
+                    break;
+                }
                 retained[*parent] = true;
             }
         }
-        parents.push((indentation, index));
+        parents.push((indentation, running_id, index));
     }
     if retained.iter().any(|line| *line)
         && let Some(header) = header
@@ -274,7 +341,7 @@ fn rendered_cli_changes(candidate: &str, running: &str) -> String {
         .enumerate()
         .filter_map(|(index, line)| retained[index].then_some(line))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\r\n")
 }
 
 fn curly_word(value: &str) -> String {
@@ -295,12 +362,11 @@ fn rendered_curly(tree: &nos_data::tree::DataTree) -> String {
         if matches!(kind, NodeKind::Container { .. } | NodeKind::List) {
             let mut header = format!("{indent}{}", view.name());
             if kind == NodeKind::List
-                && let Some(nos_data::path::Predicate::Keys(keys)) =
-                    view.path().steps().last().map(|s| &s.predicate)
+                && let nos_data::path::Predicate::Keys(keys) = view.step().predicate
             {
                 for (_, value) in keys {
                     header.push(' ');
-                    header.push_str(&curly_word(value));
+                    header.push_str(&curly_word(&value));
                 }
             }
             header.push_str(" {");
@@ -361,7 +427,34 @@ fn rendered_curly(tree: &nos_data::tree::DataTree) -> String {
     for root in tree.roots() {
         render(root, 0, &mut lines);
     }
-    lines.join("\n")
+    lines.join("\r\n")
+}
+
+/// Computes `(cursor_row, cursor_col, end_row, pending_wrap)` for a line of `total_chars`
+/// displayed starting at column 0 on a terminal of `width` columns (`0` = no wrapping).
+fn line_geometry(
+    width: usize,
+    total_chars: usize,
+    cursor_chars: usize,
+) -> (usize, usize, usize, bool) {
+    if width == 0 {
+        return (0, cursor_chars, 0, false);
+    }
+    let end_row = if total_chars == 0 {
+        0
+    } else {
+        (total_chars - 1) / width
+    };
+    let at_end = cursor_chars >= total_chars;
+    let pending_wrap = at_end && total_chars > 0 && total_chars % width == 0;
+    let (cursor_row, cursor_col) = if pending_wrap {
+        (end_row, width - 1)
+    } else if at_end {
+        (total_chars / width, total_chars % width)
+    } else {
+        (cursor_chars / width, cursor_chars % width)
+    };
+    (cursor_row, cursor_col, end_row, pending_wrap)
 }
 
 fn brace_depth(text: &str) -> i64 {
@@ -444,9 +537,30 @@ pub struct SessionCli {
     paste_buffer: Option<String>,
     block_input: Option<String>,
     terminal_load: Option<(bool, String)>,
+    rendered_cursor_row: usize,
+    rendered_cursor_col: usize,
+    rendered_end_row: usize,
+    rendered_pending_wrap: bool,
+    rendered_active: bool,
+    last_output_cr: bool,
 }
 
 impl SessionCli {
+    async fn complete_line(&self, line: &str) -> Vec<super::analysis::Proposal> {
+        if let Some(props) = self.package_proposals(line).await {
+            return props;
+        }
+        if let Some(props) = self.equipment_proposals(line).await {
+            return props;
+        }
+        let schema = self.listeners_context.core.schema_server();
+        let schema_device = match targeted_device(line, &self.context) {
+            Ok(Some(id)) => self.listeners_context.core.schema_device(&id).await.ok(),
+            _ => None,
+        };
+        complete_now(line, &self.context, &schema, schema_device.as_deref())
+    }
+
     async fn package_proposals(&self, line: &str) -> Option<Vec<super::analysis::Proposal>> {
         let help = line.trim_end().ends_with('?');
         let trailing_space = line.ends_with(char::is_whitespace);
@@ -464,34 +578,22 @@ impl SessionCli {
             return None;
         }
         let show = offset;
-        if words.len() == show + 1 {
+        if words.len() <= show + 1 {
             return None;
         }
-        if words.len() == show + 2
-            && trailing_space
-            && words[show + 1].eq_ignore_ascii_case("packages")
-        {
+        if words.len() == show + 2 && !trailing_space {
+            // Let the generic `show` completer handle partial 2nd words (including `packages`).
+            return None;
+        }
+        if !words[show + 1].eq_ignore_ascii_case("packages") {
+            return None;
+        }
+        if words.len() == show + 2 && trailing_space {
             return Some(vec![super::analysis::Proposal {
                 text: "package".to_owned(),
                 help: Some("Package details".to_owned()),
                 kind: super::analysis::ProposalKind::Command,
             }]);
-        }
-        if words.len() == show + 2 && !trailing_space {
-            return Some(
-                ["packages".to_owned()]
-                    .into_iter()
-                    .filter(|word| word.starts_with(words[show + 1]))
-                    .map(|text| super::analysis::Proposal {
-                        text,
-                        help: Some("Loaded packages".to_owned()),
-                        kind: super::analysis::ProposalKind::Command,
-                    })
-                    .collect(),
-            );
-        }
-        if !words[show + 1].eq_ignore_ascii_case("packages") {
-            return None;
         }
         if words.len() == show + 3 && !trailing_space && !help {
             return Some(
@@ -540,7 +642,7 @@ impl SessionCli {
         let offset = usize::from(removal);
         if !words
             .iter()
-            .take(3)
+            .take(7)
             .any(|word| word.eq_ignore_ascii_case("devices"))
         {
             return None;
@@ -624,6 +726,12 @@ impl SessionCli {
             paste_buffer: None,
             block_input: None,
             terminal_load: None,
+            rendered_cursor_row: 0,
+            rendered_cursor_col: 0,
+            rendered_end_row: 0,
+            rendered_pending_wrap: false,
+            rendered_active: false,
+            last_output_cr: false,
         }
     }
 
@@ -665,11 +773,14 @@ impl SessionCli {
     /// # }
     /// ```
     pub fn opening_bytes(&mut self) -> Vec<u8> {
-        if self.opened {
-            return self.prompt().as_bytes().to_vec();
-        }
-        self.opened = true;
-        format!("NOS CLI\r\n{}", self.prompt()).into_bytes()
+        let bytes = if self.opened {
+            self.prompt().into_bytes()
+        } else {
+            self.opened = true;
+            format!("NOS CLI\r\n{}", self.prompt()).into_bytes()
+        };
+        self.set_rendered_prompt();
+        normalize_crlf_bytes(bytes, &mut self.last_output_cr)
     }
 
     /// Processes received bytes: line editing, then complete commands. Returns the
@@ -727,7 +838,39 @@ impl SessionCli {
                         i += 1;
                         continue;
                     }
+                    let esc_second = self.sequence_terminal[1];
                     self.sequence_terminal.clear();
+                    if !self.paste_in_progress {
+                        match esc_second {
+                            0x7f | 0x08 => {
+                                if self.delete_previous_word() {
+                                    line_to_redraw = true;
+                                }
+                                i += 1;
+                                continue;
+                            }
+                            b'b' | b'B' => {
+                                let target = self.previous_word(self.cursor);
+                                self.set_cursor_position(target, &mut out, line_to_redraw);
+                                i += 1;
+                                continue;
+                            }
+                            b'f' | b'F' => {
+                                let target = self.next_word(self.cursor);
+                                self.set_cursor_position(target, &mut out, line_to_redraw);
+                                i += 1;
+                                continue;
+                            }
+                            b'd' | b'D' => {
+                                if self.delete_next_word() {
+                                    line_to_redraw = true;
+                                }
+                                i += 1;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                     // A lone ESC does not consume the next byte: it is handled normally.
                 }
                 if !self.sequence_terminal.is_empty() {
@@ -738,22 +881,33 @@ impl SessionCli {
                         let prefix = self.sequence_terminal[1];
                         if prefix == b'O' {
                             if self.sequence_terminal.len() == 3 {
-                                let navigation = matches!(self.sequence_terminal[2], b'A' | b'B');
                                 match self.sequence_terminal[2] {
-                                    b'A' => self.recall_history(true),
-                                    b'B' => self.recall_history(false),
+                                    b'A' => {
+                                        if self.recall_history(true) {
+                                            line_to_redraw = true;
+                                        }
+                                    }
+                                    b'B' => {
+                                        if self.recall_history(false) {
+                                            line_to_redraw = true;
+                                        }
+                                    }
                                     b'C' => {
-                                        self.cursor = self.next_character(self.cursor);
-                                        out.extend_from_slice(b"\x1b[C");
+                                        let target = self.next_character(self.cursor);
+                                        self.set_cursor_position(target, &mut out, line_to_redraw);
                                     }
                                     b'D' => {
-                                        self.cursor = self.previous_character(self.cursor);
-                                        out.extend_from_slice(b"\x1b[D");
+                                        let target = self.previous_character(self.cursor);
+                                        self.set_cursor_position(target, &mut out, line_to_redraw);
+                                    }
+                                    b'H' => {
+                                        self.set_cursor_position(0, &mut out, line_to_redraw);
+                                    }
+                                    b'F' => {
+                                        let end = self.line.len();
+                                        self.set_cursor_position(end, &mut out, line_to_redraw);
                                     }
                                     _ => {}
-                                }
-                                if navigation {
-                                    out.extend_from_slice(self.line.as_bytes());
                                 }
                                 self.sequence_terminal.clear();
                             }
@@ -762,10 +916,6 @@ impl SessionCli {
                         if prefix == b'[' {
                             let last = *self.sequence_terminal.last().unwrap_or(&0);
                             if (0x40..=0x7e).contains(&last) {
-                                let navigation = matches!(
-                                    self.sequence_terminal.as_slice(),
-                                    b"\x1b[A" | b"\x1b[B"
-                                );
                                 if self.sequence_terminal == b"\x1b[200~" {
                                     self.paste_in_progress = true;
                                     self.paste_start = Some(std::time::Instant::now());
@@ -785,6 +935,7 @@ impl SessionCli {
                                             self.line.clear();
                                             self.cursor = 0;
                                         }
+                                        self.reset_rendered_state();
                                         let block_style = payload.contains('{')
                                             || payload.contains('}')
                                             || payload.lines().any(|line| {
@@ -814,24 +965,72 @@ impl SessionCli {
                                         }
                                         if !self.is_closed {
                                             out.extend_from_slice(self.prompt().as_bytes());
+                                            self.set_rendered_prompt();
                                         }
                                     }
-                                }
-                                match self.sequence_terminal.as_slice() {
-                                    b"\x1b[D" => {
-                                        self.cursor = self.previous_character(self.cursor);
-                                        out.extend_from_slice(b"\x1b[D");
+                                } else {
+                                    match self.sequence_terminal.as_slice() {
+                                        b"\x1b[D" => {
+                                            let target = self.previous_character(self.cursor);
+                                            self.set_cursor_position(
+                                                target,
+                                                &mut out,
+                                                line_to_redraw,
+                                            );
+                                        }
+                                        b"\x1b[C" => {
+                                            let target = self.next_character(self.cursor);
+                                            self.set_cursor_position(
+                                                target,
+                                                &mut out,
+                                                line_to_redraw,
+                                            );
+                                        }
+                                        b"\x1b[A" => {
+                                            if self.recall_history(true) {
+                                                line_to_redraw = true;
+                                            }
+                                        }
+                                        b"\x1b[B" => {
+                                            if self.recall_history(false) {
+                                                line_to_redraw = true;
+                                            }
+                                        }
+                                        b"\x1b[H" | b"\x1b[1~" | b"\x1b[7~" => {
+                                            self.set_cursor_position(0, &mut out, line_to_redraw);
+                                        }
+                                        b"\x1b[F" | b"\x1b[4~" | b"\x1b[8~" => {
+                                            let end = self.line.len();
+                                            self.set_cursor_position(end, &mut out, line_to_redraw);
+                                        }
+                                        b"\x1b[3~" => {
+                                            if self.delete_char_under_cursor() {
+                                                line_to_redraw = true;
+                                            }
+                                        }
+                                        b"\x1b[1;5D" | b"\x1b[5D" | b"\x1b[1;3D" => {
+                                            let target = self.previous_word(self.cursor);
+                                            self.set_cursor_position(
+                                                target,
+                                                &mut out,
+                                                line_to_redraw,
+                                            );
+                                        }
+                                        b"\x1b[1;5C" | b"\x1b[5C" | b"\x1b[1;3C" => {
+                                            let target = self.next_word(self.cursor);
+                                            self.set_cursor_position(
+                                                target,
+                                                &mut out,
+                                                line_to_redraw,
+                                            );
+                                        }
+                                        b"\x1b[127;5u" | b"\x1b[127;3u" | b"\x1b[8;5~" => {
+                                            if self.delete_previous_word() {
+                                                line_to_redraw = true;
+                                            }
+                                        }
+                                        _ => {}
                                     }
-                                    b"\x1b[C" => {
-                                        self.cursor = self.next_character(self.cursor);
-                                        out.extend_from_slice(b"\x1b[C");
-                                    }
-                                    b"\x1b[A" => self.recall_history(true),
-                                    b"\x1b[B" => self.recall_history(false),
-                                    _ => {}
-                                }
-                                if navigation {
-                                    out.extend_from_slice(self.line.as_bytes());
                                 }
                                 self.sequence_terminal.clear();
                             } else if self.sequence_terminal.len() >= ESCAPE_MAX {
@@ -883,6 +1082,7 @@ impl SessionCli {
                             self.utf8_in_progress.clear();
                             self.line.clear();
                             self.cursor = 0;
+                            self.reset_rendered_state();
                             out.extend_from_slice(b"\r\nError: line too long (limit reached)\r\n");
                             continue;
                         }
@@ -905,6 +1105,7 @@ impl SessionCli {
                     if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
                         i += 1;
                     }
+                    self.finish_line_for_output(&mut out);
                     out.extend_from_slice(b"\r\n");
                     if let Some(incremental) = incremental
                         && !self.paste_in_progress
@@ -912,7 +1113,9 @@ impl SessionCli {
                     {
                         let pending = std::mem::take(&mut out);
                         if !pending.is_empty() {
-                            let _ = incremental.send(pending);
+                            let normalized =
+                                normalize_crlf_bytes(pending, &mut self.last_output_cr);
+                            let _ = incremental.send(normalized);
                         }
                     }
                     let line = std::mem::take(&mut self.line);
@@ -933,6 +1136,7 @@ impl SessionCli {
                         content.push_str(&line);
                         if !self.paste_in_progress {
                             out.extend_from_slice(b"nos(config-load)# ");
+                            self.set_rendered_prompt();
                         }
                         i += 1;
                         continue;
@@ -950,6 +1154,7 @@ impl SessionCli {
                         self.is_closed |= close;
                         if !self.is_closed {
                             out.extend_from_slice(self.prompt().as_bytes());
+                            self.set_rendered_prompt();
                         }
                         i += 1;
                         continue;
@@ -1036,13 +1241,16 @@ impl SessionCli {
                         if self.block_input.is_some() {
                             if !self.paste_in_progress {
                                 out.extend_from_slice(b"> ");
+                                self.set_rendered_prompt();
                             }
                         } else {
                             out.extend_from_slice(self.prompt().as_bytes());
+                            self.set_rendered_prompt();
                         }
                     }
                 }
                 0x03 => {
+                    self.finish_line_for_output(&mut out);
                     self.line.clear();
                     self.cursor = 0;
                     self.index_history = None;
@@ -1053,56 +1261,86 @@ impl SessionCli {
                     self.paste_buffer = None;
                     self.block_input = None;
                     self.terminal_load = None;
+                    line_to_redraw = false;
                     out.extend_from_slice(b"\r\n");
                 }
                 0x04 if self.line.is_empty() => {
+                    self.finish_line_for_output(&mut out);
                     if let Some((replace, content)) = self.terminal_load.take() {
                         let (response, _) = self.apply_block(&content, replace).await;
                         out.extend_from_slice(response.as_bytes());
                         out.extend_from_slice(self.prompt().as_bytes());
+                        self.set_rendered_prompt();
                     } else {
                         out.extend_from_slice(self.close().await.as_bytes());
                         self.is_closed = true;
                     }
                 }
+                0x04 => {
+                    if self.delete_char_under_cursor() {
+                        line_to_redraw = true;
+                    }
+                }
                 0x1a => {
+                    self.finish_line_for_output(&mut out);
                     self.context.mode = ModeCli::Operational;
                     self.context.position = None;
                     self.previous_positions.clear();
                     // History changes with the mode: the position in the old one no longer makes sense.
                     self.index_history = None;
+                    line_to_redraw = false;
                     out.extend_from_slice(b"\r\n");
                 }
                 0x10 => {
-                    self.recall_history(true);
-                    out.extend_from_slice(self.line.as_bytes());
+                    if self.recall_history(true) {
+                        line_to_redraw = true;
+                    }
                 }
                 0x0e => {
-                    self.recall_history(false);
-                    out.extend_from_slice(self.line.as_bytes());
+                    if self.recall_history(false) {
+                        line_to_redraw = true;
+                    }
                 }
-                0x01 => self.cursor = 0,
-                0x05 => self.cursor = self.line.len(),
+                0x01 => self.set_cursor_position(0, &mut out, line_to_redraw),
+                0x02 => {
+                    let target = self.previous_character(self.cursor);
+                    self.set_cursor_position(target, &mut out, line_to_redraw);
+                }
+                0x05 => {
+                    let end = self.line.len();
+                    self.set_cursor_position(end, &mut out, line_to_redraw);
+                }
+                0x06 => {
+                    let target = self.next_character(self.cursor);
+                    self.set_cursor_position(target, &mut out, line_to_redraw);
+                }
+                0x0b => {
+                    if self.cursor < self.line.len() {
+                        self.line.truncate(self.cursor);
+                        self.index_history = None;
+                        line_to_redraw = true;
+                    }
+                }
+                0x0c => {
+                    out.extend_from_slice(b"\x1b[2J\x1b[H");
+                    self.reset_rendered_state();
+                    self.redraw(&mut out);
+                    line_to_redraw = false;
+                }
                 0x15 => {
-                    self.line.clear();
-                    self.cursor = 0;
                     self.index_history = None;
-                }
-                0x17 => {
-                    let word_end = self.cursor;
-                    while self.cursor > 0 && self.line[..self.cursor].ends_with(char::is_whitespace)
-                    {
-                        self.cursor = self.previous_character(self.cursor);
+                    if self.cursor > 0 {
+                        self.line.drain(..self.cursor);
+                        self.cursor = 0;
+                        line_to_redraw = true;
                     }
-                    while self.cursor > 0
-                        && !self.line[..self.cursor].ends_with(char::is_whitespace)
-                    {
-                        self.cursor = self.previous_character(self.cursor);
-                    }
-                    self.line.replace_range(self.cursor..word_end, "");
-                    line_to_redraw = true;
                 }
-                0x08 | 0x7f => {
+                0x17 | 0x08 => {
+                    if self.delete_previous_word() {
+                        line_to_redraw = true;
+                    }
+                }
+                0x7f => {
                     if self.cursor > 0 {
                         let p = self.previous_character(self.cursor);
                         self.line.replace_range(p..self.cursor, "");
@@ -1112,16 +1350,7 @@ impl SessionCli {
                 }
                 b'\t' => {
                     let line = &self.line[..self.cursor];
-                    let props = match self.package_proposals(line).await {
-                        Some(props) => props,
-                        None => match self.equipment_proposals(line).await {
-                            Some(props) => props,
-                            None => {
-                                let schema = self.listeners_context.core.schema_server();
-                                complete_now(line, &self.context, &schema, None)
-                            }
-                        },
-                    };
+                    let props = self.complete_line(line).await;
                     let word_start = self.line[..self.cursor]
                         .rfind(char::is_whitespace)
                         .map_or(0, |i| i + 1);
@@ -1141,6 +1370,10 @@ impl SessionCli {
                             let suffix = common[path_prefix.len()..].to_owned();
                             self.insert(&suffix);
                         } else {
+                            if line_to_redraw && !self.paste_in_progress {
+                                self.redraw(&mut out);
+                            }
+                            self.finish_line_for_output(&mut out);
                             out.extend_from_slice(b"\r\n");
                             for word in &words {
                                 out.extend_from_slice(word.as_bytes());
@@ -1153,17 +1386,12 @@ impl SessionCli {
                 }
                 b'?' => {
                     let line = &self.line[..self.cursor];
-                    let proposals = match self.package_proposals(line).await {
-                        Some(props) => props,
-                        None => match self.equipment_proposals(line).await {
-                            Some(props) => props,
-                            None => {
-                                let schema = self.listeners_context.core.schema_server();
-                                complete_now(line, &self.context, &schema, None)
-                            }
-                        },
-                    };
+                    let proposals = self.complete_line(line).await;
                     if !proposals.is_empty() {
+                        if line_to_redraw && !self.paste_in_progress {
+                            self.redraw(&mut out);
+                        }
+                        self.finish_line_for_output(&mut out);
                         out.extend_from_slice(b"\r\n");
                         for proposal in proposals {
                             out.extend_from_slice(proposal.text.as_bytes());
@@ -1184,9 +1412,11 @@ impl SessionCli {
                 }
                 b if b.is_ascii_graphic() || b == b' ' => {
                     if self.line.len() >= max {
+                        self.finish_line_for_output(&mut out);
                         out.extend_from_slice(b"\r\nError: line too long (limit reached)\r\n");
                         self.line.clear();
                         self.cursor = 0;
+                        line_to_redraw = false;
                     } else {
                         let c = char::from(b);
                         self.insert(&c.to_string());
@@ -1201,9 +1431,118 @@ impl SessionCli {
             self.redraw(&mut out);
         }
         SessionOutput {
-            bytes: out,
+            bytes: normalize_crlf_bytes(out, &mut self.last_output_cr),
             close: self.is_closed,
         }
+    }
+
+    fn active_prompt(&self) -> String {
+        if self.terminal_load.is_some() {
+            "nos(config-load)# ".to_owned()
+        } else if self.block_input.is_some() {
+            "> ".to_owned()
+        } else {
+            self.prompt()
+        }
+    }
+
+    fn is_secret_line(&self) -> bool {
+        self.line_contains_secret(&self.line) || devices::line_sensitive(&self.line)
+    }
+
+    fn reset_rendered_state(&mut self) {
+        self.rendered_cursor_row = 0;
+        self.rendered_cursor_col = 0;
+        self.rendered_end_row = 0;
+        self.rendered_pending_wrap = false;
+        self.rendered_active = false;
+    }
+
+    fn set_rendered_prompt(&mut self) {
+        let prompt_len = self.active_prompt().chars().count();
+        let width = usize::from(self.terminal.columns);
+        let (row, col, end_row, pending_wrap) = line_geometry(width, prompt_len, prompt_len);
+        self.rendered_cursor_row = row;
+        self.rendered_cursor_col = col;
+        self.rendered_end_row = end_row;
+        self.rendered_pending_wrap = pending_wrap;
+        self.rendered_active = true;
+    }
+
+    fn recompute_rendered_geometry(&mut self) {
+        if !self.rendered_active {
+            return;
+        }
+        let prompt_len = self.active_prompt().chars().count();
+        let (total_chars, cursor_chars) = if self.is_secret_line() {
+            (prompt_len, prompt_len)
+        } else {
+            (
+                prompt_len.saturating_add(self.line.chars().count()),
+                prompt_len.saturating_add(self.line[..self.cursor].chars().count()),
+            )
+        };
+        let width = usize::from(self.terminal.columns);
+        let (row, col, end_row, pending_wrap) = line_geometry(width, total_chars, cursor_chars);
+        self.rendered_cursor_row = row;
+        self.rendered_cursor_col = col;
+        self.rendered_end_row = end_row;
+        self.rendered_pending_wrap = pending_wrap;
+    }
+
+    fn finish_line_for_output(&mut self, out: &mut Vec<u8>) {
+        if self.rendered_active && self.rendered_cursor_row < self.rendered_end_row {
+            let down = self.rendered_end_row - self.rendered_cursor_row;
+            out.extend_from_slice(format!("\x1b[{down}B").as_bytes());
+        }
+        self.reset_rendered_state();
+    }
+
+    fn set_cursor_position(&mut self, target: usize, out: &mut Vec<u8>, pending_redraw: bool) {
+        if target == self.cursor {
+            return;
+        }
+        self.cursor = target;
+        if pending_redraw || self.paste_in_progress || self.is_secret_line() {
+            return;
+        }
+        let prompt_len = self.active_prompt().chars().count();
+        let total_chars = prompt_len.saturating_add(self.line.chars().count());
+        let target_chars = prompt_len.saturating_add(self.line[..self.cursor].chars().count());
+        let width = usize::from(self.terminal.columns);
+        let (new_row, new_col, new_end_row, _) = line_geometry(width, total_chars, target_chars);
+        let old_row = self.rendered_cursor_row;
+        let old_col = self.rendered_cursor_col;
+        if !self.rendered_pending_wrap && old_row == new_row {
+            if new_col + 1 == old_col {
+                out.extend_from_slice(b"\x1b[D");
+            } else if new_col == old_col + 1 {
+                out.extend_from_slice(b"\x1b[C");
+            } else if new_col < old_col {
+                let delta = old_col - new_col;
+                out.extend_from_slice(format!("\x1b[{delta}D").as_bytes());
+            } else if new_col > old_col {
+                let delta = new_col - old_col;
+                out.extend_from_slice(format!("\x1b[{delta}C").as_bytes());
+            }
+        } else {
+            out.push(b'\r');
+            if new_row < old_row {
+                let up = old_row - new_row;
+                out.extend_from_slice(format!("\x1b[{up}A").as_bytes());
+            } else if new_row > old_row {
+                let down = new_row - old_row;
+                out.extend_from_slice(format!("\x1b[{down}B").as_bytes());
+            }
+            if new_col > 0 {
+                out.extend_from_slice(format!("\x1b[{new_col}C").as_bytes());
+            }
+        }
+        self.rendered_cursor_row = new_row;
+        self.rendered_cursor_col = new_col;
+        self.rendered_end_row = new_end_row;
+        self.rendered_pending_wrap = false;
+        self.rendered_active = true;
     }
 
     fn previous_character(&self, pos: usize) -> usize {
@@ -1213,20 +1552,115 @@ impl SessionCli {
             .map_or(0, |(i, _)| i)
     }
 
-    fn redraw(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(b"\r\x1b[K");
-        if self.block_input.is_some() {
-            out.extend_from_slice(b"> ");
-        } else {
-            out.extend_from_slice(self.prompt().as_bytes());
+    fn previous_word(&self, mut pos: usize) -> usize {
+        while pos > 0 && self.line[..pos].ends_with(char::is_whitespace) {
+            pos = self.previous_character(pos);
         }
-        if !self.line_contains_secret(&self.line) && !devices::line_sensitive(&self.line) {
-            out.extend_from_slice(self.line.as_bytes());
-            let after_cursor = self.line[self.cursor..].chars().count();
-            if after_cursor > 0 {
-                out.extend_from_slice(format!("\x1b[{after_cursor}D").as_bytes());
+        while pos > 0 && !self.line[..pos].ends_with(char::is_whitespace) {
+            pos = self.previous_character(pos);
+        }
+        pos
+    }
+
+    fn next_word(&self, mut pos: usize) -> usize {
+        while pos < self.line.len() && self.line[pos..].starts_with(char::is_whitespace) {
+            pos = self.next_character(pos);
+        }
+        while pos < self.line.len() && !self.line[pos..].starts_with(char::is_whitespace) {
+            pos = self.next_character(pos);
+        }
+        pos
+    }
+
+    fn delete_previous_word(&mut self) -> bool {
+        let word_end = self.cursor;
+        let word_start = self.previous_word(word_end);
+        if word_start == word_end {
+            return false;
+        }
+        self.line.replace_range(word_start..word_end, "");
+        self.cursor = word_start;
+        true
+    }
+
+    fn delete_next_word(&mut self) -> bool {
+        let word_start = self.cursor;
+        let word_end = self.next_word(word_start);
+        if word_end == word_start {
+            return false;
+        }
+        self.line.replace_range(word_start..word_end, "");
+        true
+    }
+
+    fn delete_char_under_cursor(&mut self) -> bool {
+        if self.cursor >= self.line.len() {
+            return false;
+        }
+        let next = self.next_character(self.cursor);
+        self.line.replace_range(self.cursor..next, "");
+        true
+    }
+
+    fn redraw(&mut self, out: &mut Vec<u8>) {
+        // Return to column 0 of the first screen row occupied by the current logical line.
+        out.push(b'\r');
+        if self.rendered_active && self.rendered_cursor_row > 0 {
+            let up = self.rendered_cursor_row;
+            out.extend_from_slice(format!("\x1b[{up}A").as_bytes());
+        }
+        let prompt = self.active_prompt();
+        let secret = self.is_secret_line();
+        let prompt_len = prompt.chars().count();
+        let (total_chars, cursor_chars) = if secret {
+            (prompt_len, prompt_len)
+        } else {
+            (
+                prompt_len.saturating_add(self.line.chars().count()),
+                prompt_len.saturating_add(self.line[..self.cursor].chars().count()),
+            )
+        };
+        let width = usize::from(self.terminal.columns);
+        let (end_row, _, _, end_pending_wrap) = line_geometry(width, total_chars, total_chars);
+        // When the new line ends on an exact multiple of the terminal width (`xenl` pending wrap),
+        // emitting ESC[J *after* writing would erase the last character under the cursor; clear first.
+        if end_pending_wrap {
+            out.extend_from_slice(b"\x1b[J");
+            out.extend_from_slice(prompt.as_bytes());
+            if !secret {
+                out.extend_from_slice(self.line.as_bytes());
+            }
+        } else {
+            out.extend_from_slice(prompt.as_bytes());
+            if !secret {
+                out.extend_from_slice(self.line.as_bytes());
+            }
+            out.extend_from_slice(b"\x1b[J");
+        }
+        let (target_row, target_col, _, target_pending_wrap) =
+            line_geometry(width, total_chars, cursor_chars);
+        if cursor_chars < total_chars {
+            if width == 0 || (end_row == target_row && !end_pending_wrap) {
+                let after_cursor = total_chars - cursor_chars;
+                if after_cursor > 0 {
+                    out.extend_from_slice(format!("\x1b[{after_cursor}D").as_bytes());
+                }
+            } else {
+                out.push(b'\r');
+                if end_row > target_row {
+                    let up = end_row - target_row;
+                    out.extend_from_slice(format!("\x1b[{up}A").as_bytes());
+                }
+                if target_col > 0 {
+                    out.extend_from_slice(format!("\x1b[{target_col}C").as_bytes());
+                }
             }
         }
+        self.rendered_cursor_row = target_row;
+        self.rendered_cursor_col = target_col;
+        self.rendered_end_row = end_row;
+        self.rendered_pending_wrap = target_pending_wrap;
+        self.rendered_active = true;
     }
 
     fn next_character(&self, pos: usize) -> usize {
@@ -1239,37 +1673,41 @@ impl SessionCli {
         self.line.insert_str(self.cursor, text);
         self.cursor += text.len();
     }
-    fn recall_history(&mut self, previous: bool) {
+    fn recall_history(&mut self, previous: bool) -> bool {
         let history_log = if self.context.mode == ModeCli::Operational {
             &self.history_operational
         } else {
             &self.history_configuration
         };
         if history_log.is_empty() {
-            return;
+            return false;
         }
         // A position beyond the current history (mode change) is forgotten, never read.
         let current = self.index_history.filter(|n| *n <= history_log.len());
         let index = match (current, previous) {
             (None, true) => history_log.len() - 1,
-            (None, false) => return,
-            (Some(0), true) => return,
+            (None, false) => return false,
+            (Some(0), true) => return false,
             (Some(n), true) => n - 1,
             (Some(n), false) if n >= history_log.len() - 1 => {
                 self.index_history = Some(history_log.len());
+                if self.line.is_empty() && self.cursor == 0 {
+                    return false;
+                }
                 self.line.clear();
                 self.cursor = 0;
-                return;
+                return true;
             }
             (Some(n), false) => n + 1,
         };
         let Some(line) = history_log.get(index) else {
             self.index_history = None;
-            return;
+            return false;
         };
         self.line = line.clone();
         self.index_history = Some(index);
         self.cursor = self.line.len();
+        true
     }
 
     fn line_contains_secret(&self, line: &str) -> bool {
@@ -1518,31 +1956,44 @@ impl SessionCli {
     fn block_statement_schema_node<'a>(
         schema: &'a nos_yang::context::YangContext,
         path: &[String],
-    ) -> Option<nos_yang::schema::NodeSchema<'a>> {
-        let mut current = schema
+    ) -> (Option<nos_yang::schema::NodeSchema<'a>>, Option<usize>) {
+        let Some(mut current) = schema
             .roots()
             .into_iter()
-            .find(|node| node.name() == path.first().map(String::as_str).unwrap_or(""))?;
+            .find(|node| node.name() == path.first().map(String::as_str).unwrap_or(""))
+        else {
+            return (None, None);
+        };
         let mut index = 1;
         while index < path.len() {
-            let next = current
-                .children_data()
-                .into_iter()
-                .find(|node| node.name() == path[index])?;
-            current = next;
-            index += 1;
-            if current.kind() == NodeKind::List && index < path.len() {
-                let key = current
-                    .children_data()
-                    .into_iter()
-                    .find(|node| node.is_key());
-                index += 1;
-                if index == path.len() {
-                    return key;
+            if current.kind() == NodeKind::List {
+                for key in current.keys() {
+                    if index >= path.len() {
+                        break;
+                    }
+                    if key.canonize(&path[index]).is_err() {
+                        return (Some(key), Some(index));
+                    }
+                    index += 1;
+                    if index == path.len() {
+                        return (Some(key), Some(index - 1));
+                    }
+                }
+                if index >= path.len() {
+                    break;
                 }
             }
+            let Some(next) = current
+                .children_data()
+                .into_iter()
+                .find(|node| node.name() == path[index])
+            else {
+                return (None, None);
+            };
+            current = next;
+            index += 1;
         }
-        Some(current)
+        (Some(current), None)
     }
 
     async fn apply_block(&mut self, text: &str, replace: bool) -> (String, bool) {
@@ -1767,12 +2218,20 @@ impl SessionCli {
                         let schema = schema_device
                             .clone()
                             .unwrap_or_else(|| self.listeners_context.core.schema_server());
-                        let node = Self::block_statement_schema_node(&schema, &statement.path);
-                        let offending_value = statement
-                            .value
-                            .as_deref()
-                            .or_else(|| statement.path.last().map(String::as_str))
-                            .unwrap_or("");
+                        let (node, key_pos) =
+                            Self::block_statement_schema_node(&schema, &statement.path);
+                        let offending_value = if error.message == "invalid list key" {
+                            key_pos
+                                .and_then(|pos| statement.path.get(pos).map(String::as_str))
+                                .or_else(|| statement.path.last().map(String::as_str))
+                                .unwrap_or("")
+                        } else {
+                            statement
+                                .value
+                                .as_deref()
+                                .or_else(|| statement.path.last().map(String::as_str))
+                                .unwrap_or("")
+                        };
                         let node_name = node.map_or_else(
                             || statement.path.last().cloned().unwrap_or_default(),
                             |node| node.name().to_owned(),
@@ -1789,13 +2248,21 @@ impl SessionCli {
                             })
                             .unwrap_or_else(|| "YANG type".to_owned());
                         let mut source = if error.message == "invalid list key" {
-                            let mut words = statement.path
-                                [..statement.path.len().saturating_sub(1)]
+                            let bad_index = key_pos
+                                .unwrap_or_else(|| statement.path.len().saturating_sub(1));
+                            statement
+                                .path
                                 .iter()
-                                .map(|word| curly_word(word))
-                                .collect::<Vec<_>>();
-                            words.push(format!("\"{}\"", offending_value));
-                            words.join(" ")
+                                .enumerate()
+                                .map(|(idx, word)| {
+                                    if idx == bad_index {
+                                        format!("\"{word}\"")
+                                    } else {
+                                        curly_word(word)
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ")
                         } else {
                             statement
                                 .path
@@ -2291,7 +2758,7 @@ impl SessionCli {
             || lower.starts_with("show running-config")
             || lower.starts_with("show full-configuration")
             || lower.starts_with("show configuration running")
-            || lower == "show configuration commit changes"
+            || lower.starts_with("show configuration commit changes")
         {
             return self.display(line).await;
         }
@@ -2922,11 +3389,7 @@ impl SessionCli {
         }
         match core.list_inventory(&self.info.identity).await {
             Ok(rows) => devices::render_list(&rows),
-            Err(e) => format!(
-                "Error: {}
-",
-                rendered_error(&e)
-            ),
+            Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
         }
     }
 
@@ -3059,12 +3522,7 @@ impl SessionCli {
     async fn commit_list(&self, count: Result<usize, String>) -> String {
         let count = match count {
             Ok(count) => count,
-            Err(usage) => {
-                return format!(
-                    "{usage}
-"
-                );
-            }
+            Err(usage) => return format!("{usage}\r\n"),
         };
         match self
             .listeners_context
@@ -3073,11 +3531,7 @@ impl SessionCli {
             .await
         {
             Ok(log) => commit_list::render(&log),
-            Err(e) => format!(
-                "Error: {}
-",
-                rendered_error(&e)
-            ),
+            Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
         }
     }
 
@@ -3086,12 +3540,7 @@ impl SessionCli {
     /// into the candidate; `commit` then applies it.
     async fn rollback_configuration(&self, steps: u64) -> (String, bool) {
         let Ok(count) = usize::try_from(steps) else {
-            return (
-                "Error: invalid commit number
-"
-                .to_owned(),
-                false,
-            );
+            return ("Error: invalid commit number\r\n".to_owned(), false);
         };
         let core = &self.listeners_context.core;
         let log = match core
@@ -3099,22 +3548,11 @@ impl SessionCli {
             .await
         {
             Ok(log) => log,
-            Err(e) => {
-                return (
-                    format!(
-                        "Error: {}
-",
-                        rendered_error(&e)
-                    ),
-                    false,
-                );
-            }
+            Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
         let Some(commit) = log.get(count) else {
             return (
-                "Error: not enough commits in the history
-"
-                .to_owned(),
+                "Error: not enough commits in the history\r\n".to_owned(),
                 false,
             );
         };
@@ -3124,21 +3562,11 @@ impl SessionCli {
                 self.candidate_modified
                     .store(true, std::sync::atomic::Ordering::Release);
                 (
-                    format!(
-                        "Rollback to commit {target} prepared; commit to apply it.
-"
-                    ),
+                    format!("Rollback to commit {target} prepared; commit to apply it.\r\n"),
                     false,
                 )
             }
-            Err(e) => (
-                format!(
-                    "Error: {}
-",
-                    rendered_error(&e)
-                ),
-                false,
-            ),
+            Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
         }
     }
 
@@ -3299,40 +3727,45 @@ impl SessionCli {
             Ok(None) => return ("% No entries found.\r\n".to_owned(), false),
             Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
-        let scoped_tree =
-            if let Some(path) = scope.map(|target| target.path()) {
-                if path.is_root() {
-                    tree
-                } else if path.steps().last().is_some_and(|step| {
-                    step.predicate == nos_data::path::Predicate::Keys(Vec::new())
-                }) {
-                    let steps = path.steps();
-                    let entries = steps
-                        .last()
-                        .map(|wanted| {
-                            tree.browse()
-                                .filter_map(|(candidate, _)| {
-                                    let candidate_steps = candidate.steps();
-                                    (candidate_steps.len() == steps.len()
-                                        && candidate_steps[..steps.len() - 1]
-                                            == steps[..steps.len() - 1]
-                                        && candidate_steps.last().is_some_and(|last| {
-                                            last.module == wanted.module && last.name == wanted.name
-                                        }))
-                                    .then_some(candidate)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    tree.extract(&entries)
-                } else if tree.obtain(path).is_some() {
-                    tree.extract(std::slice::from_ref(path))
-                } else {
-                    nos_data::tree::DataTree::new(tree.schema().clone())
-                }
-            } else {
+        let scoped_tree = if let Some(path) = scope.map(|target| target.path()) {
+            if path.is_root() {
                 tree
-            };
+            } else if tree.obtain(path).is_some() {
+                tree.extract(std::slice::from_ref(path))
+            } else if let Some(nos_data::path::Predicate::Keys(wanted_keys)) =
+                path.steps().last().map(|step| &step.predicate)
+            {
+                let steps = path.steps();
+                let entries = steps
+                    .last()
+                    .map(|wanted| {
+                        tree.browse()
+                            .filter_map(|(candidate, _)| {
+                                let candidate_steps = candidate.steps();
+                                (candidate_steps.len() == steps.len()
+                                    && candidate_steps[..steps.len() - 1]
+                                        == steps[..steps.len() - 1]
+                                    && candidate_steps.last().is_some_and(|last| {
+                                        last.module == wanted.module
+                                            && last.name == wanted.name
+                                            && matches!(
+                                                &last.predicate,
+                                                nos_data::path::Predicate::Keys(actual_keys)
+                                                    if actual_keys.starts_with(wanted_keys)
+                                            )
+                                    }))
+                                .then_some(candidate)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                tree.extract(&entries)
+            } else {
+                nos_data::tree::DataTree::new(tree.schema().clone())
+            }
+        } else {
+            tree
+        };
         if scoped_tree.roots().is_empty() {
             return ("% No entries found.\r\n".to_owned(), false);
         }
@@ -3433,7 +3866,7 @@ impl SessionCli {
                 };
                 if !rendered.is_empty() {
                     if !text.is_empty() {
-                        text.push('\n');
+                        text.push_str("\r\n");
                     }
                     text.push_str(&rendered);
                 }
@@ -3446,14 +3879,14 @@ impl SessionCli {
                         .lines()
                         .filter(|line| line.contains(pattern))
                         .collect::<Vec<_>>()
-                        .join("\n")
+                        .join("\r\n")
                 }
                 OutputFilter::Exclude(pattern) => {
                     text = text
                         .lines()
                         .filter(|line| !line.contains(pattern))
                         .collect::<Vec<_>>()
-                        .join("\n")
+                        .join("\r\n")
                 }
                 OutputFilter::Tally => text = text.lines().count().to_string(),
                 _ => {}
@@ -3501,6 +3934,7 @@ impl SessionBytes for SessionCli {
     /// Stores the new terminal size. Function written.
     fn resize(&mut self, terminal: &TerminalParameters) {
         self.terminal = terminal.clone();
+        self.recompute_rendered_geometry();
     }
 
     /// See [`SessionCli::receive_bytes`].

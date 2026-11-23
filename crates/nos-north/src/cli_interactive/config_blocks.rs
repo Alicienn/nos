@@ -377,9 +377,27 @@ pub fn parse(input: &str) -> Result<Vec<Statement>, BlockError> {
 /// Indentation opens a block, and `!` closes the current list block.
 fn expand_indented(input: &str) -> Option<String> {
     let lines = input.lines().collect::<Vec<_>>();
-    let style_c = lines
-        .iter()
-        .any(|line| line.trim() == "!" || line.trim().starts_with("devices device "));
+    let has_braces = input.contains('{') || input.contains('}');
+    let distinct_indents = !has_braces && {
+        let mut first_indent: Option<usize> = None;
+        lines.iter().any(|line| {
+            if line.trim().is_empty() {
+                return false;
+            }
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            match first_indent {
+                None => {
+                    first_indent = Some(indent);
+                    false
+                }
+                Some(first) => indent != first,
+            }
+        })
+    };
+    let style_c = distinct_indents
+        || lines
+            .iter()
+            .any(|line| line.trim() == "!" || line.trim().starts_with("devices device "));
     if !style_c {
         return None;
     }

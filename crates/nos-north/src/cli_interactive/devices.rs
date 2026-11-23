@@ -142,11 +142,41 @@ pub fn completer_equipements_with_ned_ids(
             })
             .collect::<Vec<_>>()
     };
-    // `show devices <list>`, also after `do` in configuration mode. The word `devices` itself is
-    // completed by the generic completer (it is one of the `show` choices).
+    // `show devices <list>`, `show [configuration|running-config|full-configuration|candidate] devices ...`,
+    // also after `do` in configuration mode. The word `devices` itself is completed by the generic
+    // completer (it is one of the `show` choices).
     let show_at = usize::from(is(0, "do") && mode == ModeCli::Configuration);
     if is(show_at, "show") {
-        if !is(show_at + 1, "devices") || (tokens.len() == show_at + 2 && !ends_with_space) {
+        let mut cursor = show_at + 1;
+        let mut had_source = false;
+        while let Some(word) = tokens.get(cursor) {
+            if [
+                "configuration",
+                "running-config",
+                "full-configuration",
+                "candidate",
+                "running",
+            ]
+            .iter()
+            .any(|source| word.eq_ignore_ascii_case(source))
+            {
+                had_source = true;
+                cursor += 1;
+            } else {
+                break;
+            }
+        }
+        if tokens
+            .get(cursor)
+            .is_some_and(|w| w.eq_ignore_ascii_case("commit"))
+            && tokens
+                .get(cursor + 1)
+                .is_some_and(|w| w.eq_ignore_ascii_case("changes"))
+        {
+            had_source = true;
+            cursor += 2;
+        }
+        if !is(cursor, "devices") || (tokens.len() == cursor + 1 && !ends_with_space) {
             return None;
         }
         let path_prefix = if ends_with_space {
@@ -154,8 +184,11 @@ pub fn completer_equipements_with_ned_ids(
         } else {
             tokens.last().copied().unwrap_or("")
         };
-        let typed = tokens.len() - show_at - 2 - usize::from(!ends_with_space);
+        let typed = tokens.len() - cursor - 1 - usize::from(!ends_with_space);
         if typed == 0 {
+            if had_source {
+                return Some(simple(&["device"], path_prefix));
+            }
             let show_words = if !path_prefix.is_empty()
                 && "device".starts_with(path_prefix.to_ascii_lowercase().as_str())
             {
@@ -165,7 +198,7 @@ pub fn completer_equipements_with_ned_ids(
             };
             return Some(simple(show_words, path_prefix));
         }
-        if typed == 1 && is(show_at + 2, "device") {
+        if typed == 1 && is(cursor + 1, "device") {
             let prefix = if ends_with_space {
                 ""
             } else {
@@ -183,6 +216,14 @@ pub fn completer_equipements_with_ned_ids(
                     })
                     .collect(),
             );
+        }
+        if is(cursor + 1, "device") && tokens.len() >= cursor + 3 {
+            if typed == 2 {
+                return Some(simple(&["config"], path_prefix));
+            }
+            if is(cursor + 3, "config") {
+                return None;
+            }
         }
         return Some(Vec::new());
     }
@@ -245,6 +286,9 @@ pub fn completer_equipements_with_ned_ids(
         } else {
             sequence.first().copied().unwrap_or("")
         };
+        if start == 1 {
+            return Some(complete(&["config"], path_prefix, ProposalKind::Command));
+        }
         let mut proposals = Vec::new();
         if mode == ModeCli::Configuration {
             if permitted_writing {
@@ -266,43 +310,68 @@ pub fn completer_equipements_with_ned_ids(
     if sequence[0].eq_ignore_ascii_case("config") {
         return None;
     }
+    if start == 1 {
+        return Some(Vec::new());
+    }
     if sequence[0].eq_ignore_ascii_case("check-sync")
         || sequence[0].eq_ignore_ascii_case("compare-config")
     {
-        let path_prefix = sequence.get(1).copied().unwrap_or("");
-        return Some(if sequence.len() <= 2 {
-            complete(&["deep"], path_prefix, ProposalKind::Command)
+        return Some(if sequence.len() == 1 && termine_espace {
+            complete(&["deep"], "", ProposalKind::Command)
+        } else if sequence.len() == 2 && !termine_espace {
+            complete(&["deep"], sequence[1], ProposalKind::Command)
         } else {
             Vec::new()
         });
     }
     if sequence[0].eq_ignore_ascii_case("ssh") {
-        let path_prefix = sequence.get(1).copied().unwrap_or("");
-        return Some(if permitted_writing {
-            complete(&["fetch-host-keys"], path_prefix, ProposalKind::Command)
+        if !permitted_writing {
+            return Some(Vec::new());
+        }
+        return Some(if sequence.len() == 1 && termine_espace {
+            complete(&["fetch-host-keys"], "", ProposalKind::Command)
+        } else if sequence.len() == 2 && !termine_espace {
+            complete(&["fetch-host-keys"], sequence[1], ProposalKind::Command)
         } else {
             Vec::new()
         });
     }
     if sequence[0].eq_ignore_ascii_case("device-type") {
         let path = &sequence[1..];
-        let expected = ["netconf", "ned-id"];
-        let typed = path.len().min(expected.len());
-        if path
-            .iter()
-            .take(typed)
-            .enumerate()
-            .all(|(i, word)| expected[i].starts_with(word.to_ascii_lowercase().as_str()))
-        {
-            if path.len() < expected.len() {
-                return Some(complete(&[expected[path.len()]], "", ProposalKind::Node));
-            }
-            let prefix = if termine_espace {
-                ""
+        let hint = |word: &str, prefix: &str| {
+            if word.starts_with(prefix.to_ascii_lowercase().as_str()) {
+                vec![Proposal {
+                    text: word.to_owned(),
+                    help: None,
+                    kind: ProposalKind::Node,
+                }]
             } else {
-                path.get(expected.len()).copied().unwrap_or("")
-            };
-            return Some(
+                Vec::new()
+            }
+        };
+        return Some(match (path.len(), termine_espace) {
+            (0, true) => hint("netconf", ""),
+            (1, false) => hint("netconf", path[0]),
+            (1, true) if path[0].eq_ignore_ascii_case("netconf") => hint("ned-id", ""),
+            (2, false) if path[0].eq_ignore_ascii_case("netconf") => hint("ned-id", path[1]),
+            (2, true)
+                if path[0].eq_ignore_ascii_case("netconf")
+                    && path[1].eq_ignore_ascii_case("ned-id") =>
+            {
+                ned_ids
+                    .iter()
+                    .map(|text| Proposal {
+                        text: text.clone(),
+                        help: Some("Loaded NETCONF NED identity".to_owned()),
+                        kind: ProposalKind::DataValue,
+                    })
+                    .collect()
+            }
+            (3, false)
+                if path[0].eq_ignore_ascii_case("netconf")
+                    && path[1].eq_ignore_ascii_case("ned-id") =>
+            {
+                let prefix = path[2];
                 ned_ids
                     .iter()
                     .filter(|identity| identity.starts_with(prefix))
@@ -311,14 +380,44 @@ pub fn completer_equipements_with_ned_ids(
                         help: Some("Loaded NETCONF NED identity".to_owned()),
                         kind: ProposalKind::DataValue,
                     })
-                    .collect(),
-            );
-        }
-        return Some(Vec::new());
+                    .collect()
+            }
+            _ => Vec::new(),
+        });
     }
-    let reste_actions = sequence.len() == 1 && !termine_espace;
-    if reste_actions {
-        return Some(Vec::new());
+    let placeholder = |text: &str, help: &str| {
+        vec![Proposal {
+            text: text.to_owned(),
+            help: Some(help.to_owned()),
+            kind: ProposalKind::DataValue,
+        }]
+    };
+    if sequence[0].eq_ignore_ascii_case("address") && sequence.len() == 1 && termine_espace {
+        return Some(placeholder("<address>", "Device hostname or IP address"));
+    }
+    if sequence[0].eq_ignore_ascii_case("port") && sequence.len() == 1 && termine_espace {
+        return Some(placeholder("<1-65535>", "NETCONF SSH port"));
+    }
+    if sequence[0].eq_ignore_ascii_case("profile") && sequence.len() == 1 && termine_espace {
+        return Some(placeholder("<profile>", "Device profile name"));
+    }
+    if sequence[0].eq_ignore_ascii_case("credentials") {
+        if sequence.len() == 1 && termine_espace {
+            return Some(placeholder(
+                "<USER_VARIABLE>",
+                "Environment variable holding the username",
+            ));
+        }
+        if sequence.len() == 2 && termine_espace {
+            return Some(placeholder(
+                "<PASSWORD_VARIABLE>",
+                "Environment variable holding the password",
+            ));
+        }
+    }
+    if sequence[0].eq_ignore_ascii_case("generate-profile") && sequence.len() == 1 && termine_espace
+    {
+        return Some(placeholder("<profile-name>", "Profile name to generate"));
     }
     Some(Vec::new())
 }
