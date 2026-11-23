@@ -96,6 +96,31 @@ fn ncs_context(source: &NcsModelSource) -> Arc<YangContext> {
     Arc::new(succeeded(b.compile(), "compilation of the ncs models"))
 }
 
+#[test]
+fn ncs_model_exposes_device_and_bulk_ned_migration_actions() {
+    let context = ncs_context(&source());
+    for path in [
+        "/tailf-ncs:devices/device/migrate",
+        "/tailf-ncs:devices/migrate",
+    ] {
+        let action = context
+            .node(path)
+            .unwrap_or_else(|error| panic!("expected migration action {path}: {error}"));
+        assert_eq!(action.kind(), nos_yang::schema::NodeKind::Action, "{path}");
+        let input = action
+            .children()
+            .into_iter()
+            .find(|node| node.kind() == nos_yang::schema::NodeKind::Entry)
+            .unwrap_or_else(|| panic!("expected input for {path}"));
+        assert!(
+            input
+                .children()
+                .iter()
+                .any(|node| node.name() == "new-ned-id")
+        );
+    }
+}
+
 fn line(name: &str, address: &str, port: u16) -> InventoryLine {
     InventoryLine {
         name: name.to_owned(),

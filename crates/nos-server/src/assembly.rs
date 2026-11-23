@@ -887,6 +887,193 @@ fn action_result_compares(
     })
 }
 
+fn operation_values(
+    entry: &nos_data::codec_json::OperationTree,
+    name: &str,
+) -> Vec<nos_data::value::DataValue> {
+    use nos_data::codec_json::NodeOperation;
+
+    fn walk(
+        entry: &nos_data::codec_json::OperationTree,
+        nodes: &[NodeOperation],
+        name: &str,
+        values: &mut Vec<nos_data::value::DataValue>,
+    ) {
+        for operation in nodes {
+            match operation {
+                NodeOperation::Leaf { node, value } | NodeOperation::ListLeaf { node, value } => {
+                    if entry
+                        .schema
+                        .node_by_id(*node)
+                        .is_some_and(|schema| schema.name() == name)
+                    {
+                        values.push(value.clone());
+                    }
+                }
+                NodeOperation::Container { children, .. }
+                | NodeOperation::List { children, .. } => {
+                    walk(entry, children, name, values);
+                }
+            }
+        }
+    }
+
+    let mut values = Vec::new();
+    walk(entry, &entry.nodes, name, &mut values);
+    values
+}
+
+fn migration_paths_overlap(
+    left: &nos_data::path::DataPath,
+    right: &nos_data::path::DataPath,
+) -> bool {
+    let left_steps = left.steps();
+    let right_steps = right.steps();
+    left_steps.starts_with(right_steps) || right_steps.starts_with(left_steps)
+}
+
+fn action_result_migrate(
+    entry: &nos_data::codec_json::OperationTree,
+    report: &nos_devices::migration::MigrationReport,
+) -> Result<Option<nos_data::codec_json::OperationTree>, NorthError> {
+    use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
+    use nos_data::value::DataValue;
+    use nos_yang::schema::NodeKind;
+
+    let path = nos_data::path::DataPath::from_steps(
+        entry
+            .operation
+            .steps()
+            .iter()
+            .map(|step| {
+                nos_data::path::Step::new_value(
+                    step.module.as_deref(),
+                    &step.name,
+                    nos_data::path::Predicate::NoneValue,
+                )
+            })
+            .collect(),
+    );
+    let action = entry
+        .schema
+        .node(&path.to_string())
+        .map_err(|_| unconnected_operation_error("migrate action output schema is unavailable"))?;
+    let output = action
+        .children()
+        .into_iter()
+        .find(|node| node.kind() == NodeKind::Output)
+        .ok_or_else(|| unconnected_operation_error("migrate action has no output schema"))?;
+    let child = |name: &str, kind: NodeKind| {
+        output
+            .children()
+            .into_iter()
+            .find(|node| node.name() == name && node.kind() == kind)
+    };
+    let mut nodes = Vec::new();
+    if let Some(results) = child("migrate-result", NodeKind::List) {
+        let fields = results.children();
+        let device = fields.iter().find(|node| node.name() == "device");
+        let succeeded = fields.iter().find(|node| node.name() == "result");
+        let info = fields.iter().find(|node| node.name() == "info");
+        if let (Some(device), Some(succeeded)) = (device, succeeded) {
+            for result in &report.migrate_result {
+                let mut children = vec![NodeOperation::Leaf {
+                    node: succeeded.id(),
+                    value: DataValue::Boolean(result.result),
+                }];
+                if let Some(info) = info {
+                    children.push(NodeOperation::Leaf {
+                        node: info.id(),
+                        value: DataValue::Chain(result.info.clone()),
+                    });
+                }
+                nodes.push(NodeOperation::List {
+                    node: results.id(),
+                    keys: vec![(device.id(), DataValue::Chain(result.device.clone()))],
+                    children,
+                });
+            }
+        }
+    }
+    if let Some(list) = child("modified-path", NodeKind::List) {
+        let fields = list.children();
+        let path_node = fields.iter().find(|node| node.name() == "path");
+        let info_node = fields.iter().find(|node| node.name() == "info");
+        let compatible_node = fields
+            .iter()
+            .find(|node| node.name() == "backward-compatible");
+        let affected_list = fields.iter().find(|node| node.name() == "affected-service");
+        let affected_id = affected_list
+            .and_then(|list| list.children().into_iter().find(|node| node.name() == "id"));
+        if let (Some(path_node), Some(info_node), Some(compatible_node)) =
+            (path_node, info_node, compatible_node)
+        {
+            for modified in &report.modified_paths {
+                let mut children = vec![
+                    NodeOperation::Leaf {
+                        node: info_node.id(),
+                        value: DataValue::Chain(modified.info.clone()),
+                    },
+                    NodeOperation::Leaf {
+                        node: compatible_node.id(),
+                        value: DataValue::Boolean(modified.backward_compatible),
+                    },
+                ];
+                if let (Some(affected_list), Some(affected_id)) = (affected_list, affected_id) {
+                    for service in &report.affected_services {
+                        children.push(NodeOperation::List {
+                            node: affected_list.id(),
+                            keys: vec![(affected_id.id(), DataValue::Chain(service.clone()))],
+                            children: Vec::new(),
+                        });
+                    }
+                }
+                nodes.push(NodeOperation::List {
+                    node: list.id(),
+                    keys: vec![(path_node.id(), DataValue::Chain(modified.path.to_string()))],
+                    children,
+                });
+            }
+        }
+    }
+    if let Some(services) = child("affected-services", NodeKind::LeavesList) {
+        nodes.extend(
+            report
+                .affected_services
+                .iter()
+                .map(|service| NodeOperation::ListLeaf {
+                    node: services.id(),
+                    value: DataValue::Chain(service.clone()),
+                }),
+        );
+    }
+    if let Some(services) = child("affected-services-with-changes", NodeKind::LeavesList) {
+        nodes.extend(
+            report
+                .affected_services
+                .iter()
+                .map(|service| NodeOperation::ListLeaf {
+                    node: services.id(),
+                    value: DataValue::Chain(service.clone()),
+                }),
+        );
+    }
+    if let Some(info) = child("info", NodeKind::Leaf)
+        && let Some(value) = &report.info
+    {
+        nodes.push(NodeOperation::Leaf {
+            node: info.id(),
+            value: DataValue::Chain(value.clone()),
+        });
+    }
+    Ok(Some(OperationTree {
+        schema: Arc::clone(&entry.schema),
+        operation: entry.operation.clone(),
+        direction: OperationDirection::Output,
+        nodes,
+    }))
+}
+
 impl nos_north::tls::Core for ServerCore {
     fn packages_state(
         &self,
@@ -2498,6 +2685,101 @@ impl nos_north::tls::Core for ServerCore {
                             .ok_or_else(|| unconnected_operation_error("compare-config : the YANG output contains no recognized text leaf"))
                             .map(Some)
                     }
+                }
+                "migrate" => {
+                    let new_ned_id = operation_values(&entry, "new-ned-id")
+                        .first()
+                        .map(nos_data::value::DataValue::canonical_form)
+                        .ok_or_else(|| unconnected_operation_error("new-ned-id is required"))?;
+                    let has_flag = |flag: &str| {
+                        operation_values(&entry, flag)
+                            .iter()
+                            .any(|value| matches!(value, nos_data::value::DataValue::Empty))
+                    };
+                    self.keep_cluster_write()?;
+                    let ids = if let Some(id) = id {
+                        vec![id]
+                    } else {
+                        let old_ned_id_input = operation_values(&entry, "old-ned-id")
+                            .first()
+                            .map(nos_data::value::DataValue::canonical_form)
+                            .ok_or_else(|| {
+                                unconnected_operation_error(
+                                    "old-ned-id is required for bulk migration",
+                                )
+                            })?;
+                        let old_ned_id = self.server.canonical_ned_id(&old_ned_id_input)?;
+                        let selected = operation_values(&entry, "device")
+                            .into_iter()
+                            .filter_map(|value| DeviceId::new(&value.canonical_form()).ok())
+                            .collect::<Vec<_>>();
+                        if selected.is_empty() {
+                            Inventory::on(&self.server.store)
+                                .list_entries()
+                                .map_err(|error| NorthError::Device(Box::new(error)))?
+                                .into_iter()
+                                .filter_map(|record| {
+                                    let current = Inventory::on(&self.server.store)
+                                        .ned_id(&record.id)
+                                        .ok()
+                                        .flatten()?;
+                                    (current == old_ned_id).then_some(record.id)
+                                })
+                                .collect()
+                        } else {
+                            for selected_id in &selected {
+                                let current = Inventory::on(&self.server.store)
+                                    .ned_id(selected_id)
+                                    .map_err(|error| NorthError::Device(Box::new(error)))?;
+                                if current.as_deref() != Some(old_ned_id.as_str()) {
+                                    return Err(unconnected_operation_error(
+                                        "old-ned-id does not match a selected device",
+                                    ));
+                                }
+                            }
+                            selected
+                        }
+                    };
+                    let mut report = nos_devices::migration::MigrationReport {
+                        modified_paths: Vec::new(),
+                        affected_services: Vec::new(),
+                        info: None,
+                        dry_run: has_flag("dry-run"),
+                        migrate_result: Vec::new(),
+                    };
+                    for id in ids {
+                        let result = self
+                            .server
+                            .migrate_device(
+                                &id,
+                                &new_ned_id,
+                                has_flag("dry-run"),
+                                has_flag("no-networking"),
+                                has_flag("verbose"),
+                                &identity.name,
+                            )
+                            .await?;
+                        report.modified_paths.extend(result.modified_paths);
+                        report.affected_services.extend(result.affected_services);
+                        report
+                            .migrate_result
+                            .push(nos_devices::migration::MigrationDeviceResult {
+                                device: id.to_string(),
+                                result: true,
+                                info: result.info.unwrap_or_else(|| {
+                                    if has_flag("dry-run") {
+                                        "dry-run".to_owned()
+                                    } else {
+                                        "migrated".to_owned()
+                                    }
+                                }),
+                            });
+                    }
+                    report.affected_services.sort();
+                    report.affected_services.dedup();
+                    report.info = (!has_flag("dry-run"))
+                        .then(|| "affected services should be re-deployed".to_owned());
+                    action_result_migrate(&entry, &report)
                 }
                 "sync-to" => Err(unconnected_operation_error("sync-to : no J1-J3 command")),
                 _ => Err(unconnected_operation_error("RPC/action not connected")),
@@ -4388,6 +4670,24 @@ impl ServerCore {
             DeviceRequest::LoadModels(id) => execute_text(&engine, &id, "load-models").await,
             DeviceRequest::CheckSync(id) => execute_text(&engine, &id, "check-sync").await,
             DeviceRequest::CompareConfig(id) => execute_text(&engine, &id, "compare-config").await,
+            DeviceRequest::Migrate {
+                device,
+                new_ned_id,
+                dry_run,
+                no_networking,
+                verbose,
+            } => self
+                .server
+                .migrate_device(
+                    &device,
+                    &new_ned_id,
+                    dry_run,
+                    no_networking,
+                    verbose,
+                    &author,
+                )
+                .await
+                .map(|report| simple(render_migration_report(&device, &report))),
         }
     }
 }
@@ -4425,8 +4725,42 @@ fn lower_action_of(
         DeviceRequest::Declare(_)
         | DeviceRequest::Remove(_)
         | DeviceRequest::LoadModels(_)
-        | DeviceRequest::RecoverHostKeys(_) => None,
+        | DeviceRequest::RecoverHostKeys(_)
+        | DeviceRequest::Migrate { .. } => None,
     }
+}
+
+fn render_migration_report(
+    device: &DeviceId,
+    report: &nos_devices::migration::MigrationReport,
+) -> String {
+    let mut text = String::new();
+    for modified in &report.modified_paths {
+        let _ = writeln!(text, "modified-path {{");
+        let _ = writeln!(text, "  path {}", modified.path);
+        let _ = writeln!(text, "  info {}", modified.info);
+        let _ = writeln!(
+            text,
+            "  backward-compatible {}",
+            modified.backward_compatible
+        );
+        let _ = writeln!(text, "}}");
+    }
+    if !report.affected_services.is_empty() {
+        let _ = writeln!(
+            text,
+            "affected-services [ {} ]",
+            report.affected_services.join(" ")
+        );
+    }
+    if let Some(info) = &report.info {
+        let _ = writeln!(text, "info {info}");
+    } else if report.dry_run {
+        let _ = writeln!(text, "info dry-run: no changes committed");
+    } else {
+        let _ = writeln!(text, "{device}: migrated");
+    }
+    text
 }
 
 /// Runs the offline command `device <id> <action>` on the running server and returns its text
@@ -5027,6 +5361,190 @@ impl Server {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(loader);
         self.refresh_service_schemas_with_ned_identities();
+    }
+
+    /// Analyzes or performs a NED migration. Network reads are bounded and closed on every path.
+    pub async fn migrate_device(
+        &self,
+        id: &DeviceId,
+        raw_ned_id: &str,
+        dry_run: bool,
+        no_networking: bool,
+        verbose: bool,
+        author: &str,
+    ) -> Result<nos_devices::migration::MigrationReport, NorthError> {
+        let new_ned_id = self.canonical_ned_id(raw_ned_id)?;
+        let inventory = Inventory::on(&self.store);
+        inventory
+            .obtain(id)
+            .map_err(|error| NorthError::Device(Box::new(error)))?
+            .ok_or_else(|| {
+                NorthError::Device(Box::new(DeviceError::UnknownDevice { id: id.clone() }))
+            })?;
+        let old_ned_id = inventory
+            .ned_id(id)
+            .map_err(|error| NorthError::Device(Box::new(error)))?
+            .ok_or_else(|| unconnected_operation_error("device has no current NED identity"))?;
+        let schema_for_id = |text: &str| {
+            let (namespace, name) = text.rsplit_once(':')?;
+            let identity = nos_compat::meta_package::NedIdentity::new(namespace, name);
+            self.loader_j6
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(|loader| loader.ned_schema(&identity))
+        };
+        let old_schema = schema_for_id(&old_ned_id)
+            .ok_or_else(|| unconnected_operation_error("current NED schema is not loaded"))?;
+        let target_schema = schema_for_id(&new_ned_id)
+            .ok_or_else(|| unconnected_operation_error("target NED schema is not loaded"))?;
+        let stored =
+            self.store
+                .read_config(id, &old_schema)
+                .map_err(|error| NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::OperationFailed,
+                    path: None,
+                    message: format!("cannot read the local device configuration: {error}"),
+                    app_tag: None,
+                    info: Vec::new(),
+                })?;
+        let conversion = match stored.as_ref() {
+            Some(copy) => Some(
+                nos_devices::migration::convert_local_config(&copy.tree, &target_schema).map_err(
+                    |_| unconnected_operation_error("target NED schema validation failed"),
+                )?,
+            ),
+            None => None,
+        };
+        let mut affected = BTreeSet::new();
+        let memory = load_memory_store(&self.store)
+            .map_err(|_| unconnected_operation_error("service impact data is unavailable"))?;
+        if let Some(conversion) = &conversion {
+            for instance in memory.instances() {
+                let devices = memory.device_instances(&instance).map_err(|_| {
+                    unconnected_operation_error("service impact data is unavailable")
+                })?;
+                if !devices.contains(&id.to_string()) {
+                    continue;
+                }
+                let modifications = memory.modifications(&instance).map_err(|_| {
+                    unconnected_operation_error("service impact data is unavailable")
+                })?;
+                if modifications.iter().any(|modification| {
+                    modification.device == id.as_str()
+                        && conversion.modified_paths.iter().any(|changed| {
+                            migration_paths_overlap(&modification.path, &changed.path)
+                        })
+                }) {
+                    let service = instance.text();
+                    affected.insert(if verbose {
+                        service.to_owned()
+                    } else {
+                        service
+                            .split_once('[')
+                            .map_or(service, |(path, _)| path)
+                            .to_owned()
+                    });
+                }
+            }
+        }
+        let (migrated_config, capabilities_update) = if no_networking {
+            (conversion.as_ref().map(|value| value.config.clone()), None)
+        } else {
+            let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+            if adapter_settings(profile).is_some()
+                || !matches!(
+                    profile.transport_principal(),
+                    nos_connect::profile::ProfileTransport::Netconf(_)
+                )
+            {
+                return Err(unconnected_operation_error(
+                    "NED migration requires a NETCONF device",
+                ));
+            }
+            let target = ssh_target_keyed(&eq)?;
+            let connector = NetconfConnector::per_profile(profile.clone());
+            let mut session =
+                tokio::time::timeout(Duration::from_secs(20), connector.open(&target, None))
+                    .await
+                    .map_err(|_| unconnected_operation_error("timed out connecting to the device"))?
+                    .map_err(|error| {
+                        NorthError::Device(Box::new(DeviceError::from_connection(
+                            id.clone(),
+                            error,
+                        )))
+                    })?;
+            let capabilities = session.capabilities().all_of_them.clone();
+            let settings_result = match session.settings().cloned() {
+                Some(settings) => Ok(settings),
+                None => profile
+                    .effective_settings(session.capabilities())
+                    .map_err(|error| {
+                        NorthError::Device(Box::new(DeviceError::from_connection(
+                            id.clone(),
+                            error,
+                        )))
+                    }),
+            };
+            let mut settings = match settings_result {
+                Ok(settings) => settings,
+                Err(error) => {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), session.close()).await;
+                    return Err(error);
+                }
+            };
+            settings.read_filters = Self::ned_config_read_filters(&target_schema, &capabilities);
+            session.update_settings(settings.clone());
+            let read = match tokio::time::timeout(
+                Duration::from_secs(20),
+                nos_devices::sync::read_device_config(id, &mut session, &settings, &target_schema),
+            )
+            .await
+            {
+                Ok(Ok(config)) => Ok(config),
+                Ok(Err(error)) => Err(NorthError::Device(Box::new(error))),
+                Err(_) => Err(unconnected_operation_error(
+                    "timed out reading the device configuration",
+                )),
+            };
+            match tokio::time::timeout(Duration::from_secs(5), session.close()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(device = %id, error = %error, "failed to close migration NETCONF session")
+                }
+                Err(_) => {
+                    tracing::warn!(device = %id, "timed out closing migration NETCONF session")
+                }
+            }
+            (Some(read?), Some(capabilities))
+        };
+        let mut report = nos_devices::migration::MigrationReport {
+            modified_paths: conversion
+                .as_ref()
+                .map(|value| value.modified_paths.clone())
+                .unwrap_or_default(),
+            affected_services: affected.into_iter().collect(),
+            info: None,
+            dry_run,
+            migrate_result: Vec::new(),
+        };
+        if dry_run {
+            return Ok(report);
+        }
+        inventory
+            .migrate_ned_id(
+                id,
+                &new_ned_id,
+                migrated_config,
+                capabilities_update.as_deref(),
+                author,
+                now(),
+            )
+            .map_err(|error| NorthError::Device(Box::new(error)))?;
+        self.refresh_device_ned_cache(id, Some(&new_ned_id));
+        report.info = Some("affected services should be re-deployed".to_owned());
+        Ok(report)
     }
 
     /// Registers an external (Python VM) nano-service state callback on the server.
