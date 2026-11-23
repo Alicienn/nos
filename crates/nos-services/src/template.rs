@@ -11,7 +11,7 @@ use crate::errors::{PositionTemplate, TemplateError};
 pub mod analysis;
 pub mod evaluation;
 
-/// Callback type of a template (`cbtype` attribute of the root). Only `Create` is evaluated in J3.
+/// Callback type of a template (`cbtype` attribute of the root).
 ///
 /// ```
 /// use nos_services::template::CallbackType;
@@ -22,10 +22,42 @@ pub mod evaluation;
 pub enum CallbackType {
     /// `create` (default).
     Create,
-    /// `pre-modification` (outside J3).
+    /// `pre-modification`.
     PreModification,
-    /// `post-modification` (outside J3).
+    /// `post-modification`.
     PostModification,
+}
+
+/// Template loading mode (`template-loading-mode` attribute of the root).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TemplateLoadingMode {
+    /// `strict` (default): unknown namespaces fail before any effect.
+    #[default]
+    Strict,
+    /// `relaxed`: unknown namespaces are ignored at evaluation.
+    Relaxed,
+}
+
+/// Service operation exposed as `$OPERATION` in `pre-modification` / `post-modification` templates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TemplateOperation {
+    /// `create`.
+    Create,
+    /// `update`.
+    Update,
+    /// `delete`.
+    Delete,
+}
+
+impl TemplateOperation {
+    /// Textual value exposed in `$OPERATION`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TemplateOperation::Create => "create",
+            TemplateOperation::Update => "update",
+            TemplateOperation::Delete => "delete",
+        }
+    }
 }
 
 /// Operation of an element (`tags` attribute) and of an effect.
@@ -329,6 +361,9 @@ pub struct Template {
     name: String,
     servicepoint: Option<String>,
     callback_type: CallbackType,
+    componenttype: Option<String>,
+    state: Option<String>,
+    loading_mode: TemplateLoadingMode,
     macros: Vec<String>,
     root: NodeTemplate,
     dependencies: Vec<String>,
@@ -350,6 +385,21 @@ impl Template {
     /// `cbtype` attribute of the root (`Create` by default). Function written.
     pub fn callback_type(&self) -> CallbackType {
         self.callback_type
+    }
+
+    /// `componenttype` attribute of the root (nano services).
+    pub fn componenttype(&self) -> Option<&str> {
+        self.componenttype.as_deref()
+    }
+
+    /// `state` attribute of the root (nano services).
+    pub fn state(&self) -> Option<&str> {
+        self.state.as_deref()
+    }
+
+    /// `template-loading-mode` attribute of the root (`Strict` by default).
+    pub fn loading_mode(&self) -> TemplateLoadingMode {
+        self.loading_mode
     }
 
     /// Names of the defined macros, in definition order. Function written.

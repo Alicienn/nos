@@ -7,7 +7,8 @@ use quick_xml::{Reader, events::Event};
 
 use super::{
     CallbackType, DefinitionMacro, ExpressionTemplate, InsertionTemplate, InstructionTemplate,
-    NedIdKind, NodeTemplate, OperationTemplate, Template, TemplateAttributes, ValueSegment,
+    NedIdKind, NodeTemplate, OperationTemplate, Template, TemplateAttributes, TemplateLoadingMode,
+    ValueSegment,
 };
 use crate::errors::{PositionTemplate, TemplateError, TemplateLimit};
 
@@ -104,6 +105,74 @@ impl Template {
         source: &str,
         library: &[Template],
     ) -> Result<Template, TemplateError> {
+        let external_defs: Vec<DefinitionMacro> = library
+            .iter()
+            .flat_map(|t| t.definitions_macros())
+            .collect();
+        Self::parse_with_defs(name, source, &external_defs)
+    }
+    /// Reads all templates of a package in two passes so macros defined at the head of any
+    /// template are visible to every other template of the same package, regardless of file order.
+    pub fn parse_package(sources: &[(&str, &str)]) -> Result<Vec<Template>, TemplateError> {
+        let mut per_template_defs: Vec<Vec<DefinitionMacro>> = Vec::with_capacity(sources.len());
+        let mut seen_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for &(name, source) in sources {
+            let own_defs = Self::extract_template_macros(name, source)?;
+            for def in &own_defs {
+                if !seen_names.insert(def.name.clone()) {
+                    return Err(TemplateError::MacroAlreadyDefined {
+                        position: def.position.clone(),
+                        name: def.name.clone(),
+                    });
+                }
+            }
+            per_template_defs.push(own_defs);
+        }
+        let mut templates = Vec::with_capacity(sources.len());
+        for (idx, &(name, source)) in sources.iter().enumerate() {
+            let mut external_defs = Vec::new();
+            for (other_idx, defs) in per_template_defs.iter().enumerate() {
+                if other_idx != idx {
+                    external_defs.extend(defs.iter().cloned());
+                }
+            }
+            templates.push(Self::parse_with_defs(name, source, &external_defs)?);
+        }
+        Ok(templates)
+    }
+
+    fn extract_template_macros(
+        name: &str,
+        source: &str,
+    ) -> Result<Vec<DefinitionMacro>, TemplateError> {
+        let src = source.strip_prefix('\u{feff}').unwrap_or(source);
+        if src.len() > MAX_SIZE {
+            return Err(TemplateError::LimitExceeded {
+                position: pos(name, src, 0),
+                limit: TemplateLimit::Size,
+            });
+        }
+        let _positions = PositionScope::new(src);
+        if let Some(at) = macro_open(src) {
+            return Err(TemplateError::InstructionNotClosed {
+                position: pos(name, src, at),
+                instruction: "macro".into(),
+            });
+        }
+        validate_xml(name, src)?;
+        let toks = tokenize(name, src, 0)?;
+        let root = extract_root_element(name, src, toks)?;
+        let mut defs = Vec::new();
+        let mut macro_names = Vec::new();
+        let _ = extract_macros(root.children, name, src, &mut defs, &mut macro_names)?;
+        Ok(defs)
+    }
+
+    fn parse_with_defs(
+        name: &str,
+        source: &str,
+        external_defs: &[DefinitionMacro],
+    ) -> Result<Template, TemplateError> {
         let src = source.strip_prefix('\u{feff}').unwrap_or(source);
         let base = 0;
         if src.len() > MAX_SIZE {
@@ -121,73 +190,12 @@ impl Template {
         }
         validate_xml(name, src)?;
         let toks = tokenize(name, src, base)?;
-        let mut root = None;
-        let mut root_count = 0usize;
-        let mut second_root_pos = 0usize;
-        let mut stack: Vec<Raw> = Vec::new();
-        for t in toks {
-            match t {
-                Tok::Node(mut r) if r.ns.is_empty() => {
-                    r.ns = stack.last().map(|x| x.ns.clone()).unwrap_or_default();
-                    if let Some(x) = stack.last_mut() {
-                        x.children.push(Tok::Node(r));
-                    } else {
-                        if root_count == 1 {
-                            second_root_pos = r.pos;
-                        }
-                        root_count += 1;
-                        if root.is_none() {
-                            root = Some(r);
-                        }
-                    }
-                }
-                Tok::Text(s, p) => {
-                    if let Some(x) = stack.last_mut() {
-                        x.children.push(Tok::Text(s, p));
-                    } else if !s.trim().is_empty() {
-                        return Err(xmlerr(name, src, p, "text outside the root"));
-                    }
-                }
-                Tok::Pi(s, p) => {
-                    if let Some(x) = stack.last_mut() {
-                        x.children.push(Tok::Pi(s, p));
-                    }
-                }
-                Tok::Cdata(s, p) => {
-                    if let Some(x) = stack.last_mut() {
-                        x.children.push(Tok::Cdata(s, p));
-                    }
-                }
-                Tok::Node(r) => {
-                    if let Some(x) = stack.last_mut() {
-                        x.children.push(Tok::Node(r));
-                    } else {
-                        if root_count == 1 {
-                            second_root_pos = r.pos;
-                        }
-                        root_count += 1;
-                        if root.is_none() {
-                            root = Some(r);
-                        }
-                    }
-                }
-            }
-        }
-        let Some(root) = root else {
-            return Err(TemplateError::InvalidRoot {
-                position: pos(name, src, 0),
-            });
-        };
-        if root_count > 1 {
-            return Err(xmlerr(name, src, second_root_pos, "several root elements"));
-        }
-        if root.name.split(':').next_back() != Some("config-template") || root.ns != NS_CONFIG {
-            return Err(TemplateError::InvalidRoot {
-                position: pos(name, src, root.pos),
-            });
-        }
+        let root = extract_root_element(name, src, toks)?;
         let mut servicepoint = None;
         let mut callback = CallbackType::Create;
+        let mut componenttype = None;
+        let mut state: Option<String> = None;
+        let mut loading_mode = TemplateLoadingMode::Strict;
         let mut prefixes: BTreeMap<String, (String, usize)> = BTreeMap::new();
         for (a, v) in &root.attrs {
             if a == "servicepoint" {
@@ -202,18 +210,38 @@ impl Template {
                     "post-modification" => CallbackType::PostModification,
                     _ => return Err(attrerr(name, src, root.pos, a, v)),
                 };
+            } else if a == "componenttype" {
+                if v.is_empty() {
+                    return Err(attrerr(name, src, root.pos, a, v));
+                }
+                componenttype = Some(v.clone());
+            } else if a == "state" {
+                if v.is_empty() {
+                    return Err(attrerr(name, src, root.pos, a, v));
+                }
+                state = Some(v.clone());
+            } else if a == "template-loading-mode" {
+                loading_mode = match v.as_str() {
+                    "strict" => TemplateLoadingMode::Strict,
+                    "relaxed" => TemplateLoadingMode::Relaxed,
+                    _ => return Err(attrerr(name, src, root.pos, a, v)),
+                };
             } else if a.starts_with("xmlns:") {
                 prefix(&mut prefixes, a, v, root.pos, name, src)?;
             } else if a != "xmlns" {
                 return Err(attrerr(name, src, root.pos, a, v));
             }
         }
-        let mut defs: Vec<DefinitionMacro> = library
-            .iter()
-            .flat_map(|t| t.definitions_macros())
-            .collect();
+        if let Some(ref st) = state
+            && componenttype.is_none()
+        {
+            return Err(attrerr(name, src, root.pos, "state", st));
+        }
+        let mut defs: Vec<DefinitionMacro> = external_defs.to_vec();
+        let external_count = defs.len();
         let mut macro_names = Vec::new();
         let body = extract_macros(root.children, name, src, &mut defs, &mut macro_names)?;
+        let own_defs = defs[external_count..].to_vec();
         let mut dependency_list = Vec::new();
         let mut expansion_nodes = 0;
         let expanded = expand_toks(body, &defs, name, src, 0, false, &mut expansion_nodes)?;
@@ -229,13 +257,85 @@ impl Template {
             name: name.to_owned(),
             servicepoint,
             callback_type: callback,
+            componenttype,
+            state,
+            loading_mode,
             macros: macro_names,
             root,
             dependencies: dependency_list,
             prefixes: prefixes.into_iter().map(|(p, (u, _))| (p, u)).collect(),
-            definitions_macros: defs,
+            definitions_macros: own_defs,
         })
     }
+}
+
+fn extract_root_element(name: &str, src: &str, toks: Vec<Tok>) -> Result<Raw, TemplateError> {
+    let mut root = None;
+    let mut root_count = 0usize;
+    let mut second_root_pos = 0usize;
+    let mut stack: Vec<Raw> = Vec::new();
+    for t in toks {
+        match t {
+            Tok::Node(mut r) if r.ns.is_empty() => {
+                r.ns = stack.last().map(|x| x.ns.clone()).unwrap_or_default();
+                if let Some(x) = stack.last_mut() {
+                    x.children.push(Tok::Node(r));
+                } else {
+                    if root_count == 1 {
+                        second_root_pos = r.pos;
+                    }
+                    root_count += 1;
+                    if root.is_none() {
+                        root = Some(r);
+                    }
+                }
+            }
+            Tok::Text(s, p) => {
+                if let Some(x) = stack.last_mut() {
+                    x.children.push(Tok::Text(s, p));
+                } else if !s.trim().is_empty() {
+                    return Err(xmlerr(name, src, p, "text outside the root"));
+                }
+            }
+            Tok::Pi(s, p) => {
+                if let Some(x) = stack.last_mut() {
+                    x.children.push(Tok::Pi(s, p));
+                }
+            }
+            Tok::Cdata(s, p) => {
+                if let Some(x) = stack.last_mut() {
+                    x.children.push(Tok::Cdata(s, p));
+                }
+            }
+            Tok::Node(r) => {
+                if let Some(x) = stack.last_mut() {
+                    x.children.push(Tok::Node(r));
+                } else {
+                    if root_count == 1 {
+                        second_root_pos = r.pos;
+                    }
+                    root_count += 1;
+                    if root.is_none() {
+                        root = Some(r);
+                    }
+                }
+            }
+        }
+    }
+    let Some(root) = root else {
+        return Err(TemplateError::InvalidRoot {
+            position: pos(name, src, 0),
+        });
+    };
+    if root_count > 1 {
+        return Err(xmlerr(name, src, second_root_pos, "several root elements"));
+    }
+    if root.name.split(':').next_back() != Some("config-template") || root.ns != NS_CONFIG {
+        return Err(TemplateError::InvalidRoot {
+            position: pos(name, src, root.pos),
+        });
+    }
+    Ok(root)
 }
 
 fn pos(file: &str, s: &str, byte: usize) -> PositionTemplate {
@@ -897,42 +997,78 @@ fn expand_toks(
                     let (key, val) = values.into_iter().next().unwrap_or_default();
                     return Err(attrerr(n, s, at, &key, &val));
                 }
-                let definition_offset = offset_line_column(s, d.position.line, d.position.column);
-                let body_offset = s
-                    .get(definition_offset..)
-                    .and_then(|tail| tail.find("?>"))
-                    .map(|end| definition_offset + end + 2)
-                    .unwrap_or(definition_offset);
-                if let Err(TemplateError::XmlInvalid { position, reason }) =
-                    validate_xml(n, &d.body)
-                {
-                    let local_offset = offset_line_column(&d.body, position.line, position.column);
-                    return Err(TemplateError::InMacro {
-                        call: pos(n, s, at),
-                        source: Box::new(xmlerr(n, s, body_offset + local_offset, &reason)),
-                    });
-                }
-                let mut made = tokenize(n, &text, 0).map_err(|e| TemplateError::InMacro {
-                    call: pos(n, s, at),
-                    source: Box::new(e),
-                })?;
-                shift_tokens(&mut made, body_offset);
-                if let Err(source) = validate_fragment_values(&made, n, s) {
-                    return Err(TemplateError::InMacro {
-                        call: pos(n, s, at),
-                        source: Box::new(source),
-                    });
-                }
-                match expand_toks(made, defs, n, s, depth + 1, true, produced_nodes) {
-                    Ok(mut x) => {
-                        rebase_element_positions(&mut x, at);
-                        out.append(&mut x)
-                    }
-                    Err(e) => {
+                let same_file = d.position.file == n;
+                if same_file {
+                    let definition_offset =
+                        offset_line_column(s, d.position.line, d.position.column);
+                    let body_offset = s
+                        .get(definition_offset..)
+                        .and_then(|tail| tail.find("?>"))
+                        .map(|end| definition_offset + end + 2)
+                        .unwrap_or(definition_offset);
+                    if let Err(TemplateError::XmlInvalid { position, reason }) =
+                        validate_xml(n, &d.body)
+                    {
+                        let local_offset =
+                            offset_line_column(&d.body, position.line, position.column);
                         return Err(TemplateError::InMacro {
                             call: pos(n, s, at),
-                            source: Box::new(e),
+                            source: Box::new(xmlerr(n, s, body_offset + local_offset, &reason)),
                         });
+                    }
+                    let mut made = tokenize(n, &text, 0).map_err(|e| TemplateError::InMacro {
+                        call: pos(n, s, at),
+                        source: Box::new(e),
+                    })?;
+                    shift_tokens(&mut made, body_offset);
+                    if let Err(source) = validate_fragment_values(&made, n, s) {
+                        return Err(TemplateError::InMacro {
+                            call: pos(n, s, at),
+                            source: Box::new(source),
+                        });
+                    }
+                    match expand_toks(made, defs, n, s, depth + 1, true, produced_nodes) {
+                        Ok(mut x) => {
+                            rebase_element_positions(&mut x, at);
+                            out.append(&mut x)
+                        }
+                        Err(e) => {
+                            return Err(TemplateError::InMacro {
+                                call: pos(n, s, at),
+                                source: Box::new(e),
+                            });
+                        }
+                    }
+                } else {
+                    if let Err(source) = validate_xml(&d.position.file, &d.body) {
+                        return Err(TemplateError::InMacro {
+                            call: pos(n, s, at),
+                            source: Box::new(source),
+                        });
+                    }
+                    let made = tokenize(&d.position.file, &text, 0).map_err(|e| {
+                        TemplateError::InMacro {
+                            call: pos(n, s, at),
+                            source: Box::new(e),
+                        }
+                    })?;
+                    if let Err(source) = validate_fragment_values(&made, &d.position.file, &text) {
+                        return Err(TemplateError::InMacro {
+                            call: pos(n, s, at),
+                            source: Box::new(source),
+                        });
+                    }
+                    match expand_toks(made, defs, n, s, depth + 1, true, produced_nodes) {
+                        Ok(mut x) => {
+                            rebase_element_positions(&mut x, at);
+                            out.append(&mut x)
+                        }
+                        Err(e) => {
+                            return Err(TemplateError::InMacro {
+                                call: pos(n, s, at),
+                                source: Box::new(e),
+                            });
+                        }
                     }
                 }
                 continue;
@@ -1518,17 +1654,20 @@ fn parse_instruction_block(
                 }
             }
         }
-        "if" => InstructionTemplate::If {
-            branches: vec![(
-                vec![ValueSegment::Expression {
-                    text: parse_expr_at(args, argbase, n, s, dependency_list)?.text,
-                    position: parse_expr_at(args, argbase, n, s, dependency_list)?.position,
-                }],
-                Vec::new(),
-            )],
-            otherwise: None,
-            position: p,
-        },
+        "if" => {
+            let expr = parse_expr_at(args, argbase, n, s, dependency_list)?;
+            InstructionTemplate::If {
+                branches: vec![(
+                    vec![ValueSegment::Expression {
+                        text: expr.text,
+                        position: expr.position,
+                    }],
+                    Vec::new(),
+                )],
+                otherwise: None,
+                position: p,
+            }
+        }
         "for" => {
             let clauses = split_for(args);
             if clauses.len() != 3 || clauses[1].trim().is_empty() {
@@ -2156,7 +2295,10 @@ fn parse_assignment(
         return Err(exprerr(n, s, base, a, "assignment without ="));
     };
     let name = name.trim();
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    let mut chars = name.chars();
+    let valid_name = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !valid_name {
         return Err(exprerr(n, s, base, a, "invalid variable name"));
     }
     Ok(Some(super::TemplateAssignment {
