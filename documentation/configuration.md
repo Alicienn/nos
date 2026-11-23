@@ -115,10 +115,15 @@ In this binary the exporter listens only on the loopback (`127.0.0.1`). A remote
 | `emulated_ncs_version` | Version announced to packages, for example `"6.1.21"` | required |
 | `ned_id_profiles` | Mapping between a NED identifier and a device profile | empty |
 | `python.command` | Python interpreter | `python3` |
+| `python.library_path` | Folder containing `ncs/` (`ncs/__init__.py` required) | automatic search |
 | `python.timeouts_s` | `connection` (10), `new_session` (30), `request` (120), `action` (240), `stopping` (1) | in brackets |
 | `python.memory_limit_mib` | Maximum memory of a Python VM | `1024` |
 | `python.simultaneous_callbacks` | Number of callbacks handled at the same time | `8` |
 | `python.relaunch` | `initial_s` (1), `cap_s` (60), `failures_before_failed` (5) | in brackets |
+
+For Python packages, the library search checks `python.library_path`, `NOS_PYTHON_LIB`,
+`<executable directory>/../share/nos/python`, `/opt/nos/python`, then the development source tree.
+Invalid paths are skipped; startup reports all tried paths if no library is found.
 
 See [Services and packages](services-and-packages.md).
 

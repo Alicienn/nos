@@ -754,6 +754,15 @@ async fn start_compat_j6(
         .do_load(&compat.package_paths)
         .await
         .map_err(|e| anyhow::anyhow!("loading J6 packages : {e}"))?;
+    for package in loader.state() {
+        if package.status == nos_compat::loader::PackageStatus::Error {
+            tracing::warn!(
+                package = %package.name,
+                error = %package.error.as_ref().map(ToString::to_string).unwrap_or_else(|| "unknown package error".to_owned()),
+                "package discarded at startup"
+            );
+        }
+    }
     let site = std::process::Command::new(&compat.command)
         .args([
             "-c",
@@ -786,12 +795,22 @@ async fn start_compat_j6(
             configuration.program_python = executable.to_string_lossy().into_owned();
         }
     }
-    let project_library =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../nos-compat/python");
-    if let Ok(path) = std::fs::canonicalize(project_library)
-        && path.is_dir()
-    {
-        configuration.python_bridge_paths.push(path);
+    if !loader.definitions_vm().is_empty() {
+        let executable_directory = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf));
+        let source_library =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../nos-compat/python");
+        let library = resolve_python_library(
+            compat.python_library_path.as_deref(),
+            std::env::var_os("NOS_PYTHON_LIB")
+                .map(std::path::PathBuf::from)
+                .as_deref(),
+            executable_directory.as_deref(),
+            std::path::Path::new("/opt/nos/python"),
+            &source_library,
+        )?;
+        configuration.python_bridge_paths.push(library);
     }
     if site.status.success()
         && let Ok(output) = String::from_utf8(site.stdout)
@@ -850,6 +869,37 @@ async fn start_compat_j6(
     server.attach_j6(loader, std::sync::Arc::clone(&bridge));
     tracing::info!("J6 packages loaded and Python VMs started");
     Ok(bridge)
+}
+
+fn resolve_python_library(
+    explicit: Option<&std::path::Path>,
+    environment: Option<&std::path::Path>,
+    executable_directory: Option<&std::path::Path>,
+    opt_library: &std::path::Path,
+    source_library: &std::path::Path,
+) -> anyhow::Result<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    candidates.extend(explicit.map(std::path::Path::to_path_buf));
+    candidates.extend(environment.map(std::path::Path::to_path_buf));
+    if let Some(directory) = executable_directory {
+        candidates.push(directory.join("../share/nos/python"));
+    }
+    candidates.push(opt_library.to_path_buf());
+    candidates.push(source_library.to_path_buf());
+    for candidate in &candidates {
+        if candidate.join("ncs/__init__.py").is_file() {
+            return std::fs::canonicalize(candidate)
+                .with_context(|| format!("resolving Python library path {}", candidate.display()));
+        }
+    }
+    anyhow::bail!(
+        "Python packages are present but no valid ncs library was found; tried: {}",
+        candidates
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
@@ -1118,6 +1168,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    fn python_fixture(root: &std::path::Path) {
+        std::fs::create_dir_all(root.join("ncs")).expect("create ncs folder");
+        std::fs::write(root.join("ncs/__init__.py"), "").expect("write package marker");
+    }
+
     fn args(elements: &[&str]) -> Vec<String> {
         elements
             .iter()
@@ -1157,6 +1212,102 @@ mod tests {
             "r1",
             "sync-from"
         ])));
+    }
+
+    #[test]
+    fn python_library_resolution_obeys_precedence_and_validates_marker() {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "nos-python-path-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).expect("create fixture root");
+        let explicit = root.join("explicit");
+        let environment = root.join("environment");
+        let executable = root.join("bin");
+        let share = executable.join("../share/nos/python");
+        let opt = root.join("opt/nos/python");
+        let source = root.join("source");
+
+        python_fixture(&source);
+        python_fixture(&opt);
+        python_fixture(&share);
+        python_fixture(&environment);
+        python_fixture(&explicit);
+        assert_eq!(
+            resolve_python_library(
+                Some(&explicit),
+                Some(&environment),
+                Some(&executable),
+                &opt,
+                &source,
+            )
+            .expect("explicit library wins"),
+            std::fs::canonicalize(&explicit).expect("canonical explicit path")
+        );
+
+        std::fs::remove_dir_all(&explicit).expect("remove explicit marker");
+        assert_eq!(
+            resolve_python_library(
+                Some(&explicit),
+                Some(&environment),
+                Some(&executable),
+                &opt,
+                &source,
+            )
+            .expect("environment library wins"),
+            std::fs::canonicalize(&environment).expect("canonical environment path")
+        );
+
+        std::fs::remove_dir_all(&environment).expect("remove environment marker");
+        assert_eq!(
+            resolve_python_library(None, None, Some(&executable), &opt, &source)
+                .expect("executable relative library wins"),
+            std::fs::canonicalize(&share).expect("canonical share path")
+        );
+
+        std::fs::remove_dir_all(&share).expect("remove share marker");
+        assert_eq!(
+            resolve_python_library(None, None, Some(&executable), &opt, &source)
+                .expect("opt library wins"),
+            std::fs::canonicalize(&opt).expect("canonical opt path")
+        );
+
+        std::fs::remove_dir_all(&opt).expect("remove opt marker");
+        assert_eq!(
+            resolve_python_library(None, None, Some(&executable), &opt, &source)
+                .expect("source library is the final fallback"),
+            std::fs::canonicalize(&source).expect("canonical source path")
+        );
+        std::fs::remove_dir_all(root).expect("remove fixture root");
+    }
+
+    #[test]
+    fn python_library_resolution_lists_all_candidates_on_failure() {
+        let explicit = PathBuf::from("/missing/explicit-python");
+        let environment = PathBuf::from("/missing/environment-python");
+        let executable = PathBuf::from("/missing/bin");
+        let opt = PathBuf::from("/missing/opt-python");
+        let source = PathBuf::from("/missing/source-python");
+        let error = resolve_python_library(
+            Some(&explicit),
+            Some(&environment),
+            Some(&executable),
+            &opt,
+            &source,
+        )
+        .expect_err("all missing markers are rejected");
+        let message = error.to_string();
+        for path in [
+            explicit,
+            environment,
+            executable.join("../share/nos/python"),
+            opt,
+            source,
+        ] {
+            assert!(message.contains(&path.display().to_string()), "{message}");
+        }
     }
 
     #[test]
