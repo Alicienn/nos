@@ -3935,20 +3935,24 @@ impl ServerCore {
     }
 }
 
-/// Devices that a top service instance targets: the values of its `device` leaves and leaf-lists
-/// (one name per physical device, as the placement map knows them). Names that are not valid
-/// device identifiers are left out; the placement then reports the missing device.
-fn lsa_service_targets(data: &DataTree) -> Vec<DeviceId> {
+/// Inputs used to run the established LSA dispatcher. Final service targets always come from the
+/// computed FASTMAP plan; these inputs only let legacy CFS templates filter mapped physical devices
+/// and let NSO-style templates select lower nodes through `rfs-node` data.
+fn lsa_dispatch_inputs(data: &DataTree, top: &crate::lsa_wiring::TopWiring) -> Vec<DeviceId> {
+    let map = top.map();
     let mut seen = BTreeSet::new();
     let mut targets = Vec::new();
     for (_, view) in data.browse() {
-        if view.name() != "device" {
+        if !matches!(view.name(), "device" | "rfs-node") {
             continue;
         }
         let Some(value) = view.value() else {
             continue;
         };
         if let Ok(id) = DeviceId::new(&value.canonical_form())
+            && (map.lower_node_for(&id).is_ok()
+                || (view.name() == "rfs-node"
+                    && map.nodes().iter().any(|node| node.inventory_device == id)))
             && seen.insert(id.clone())
         {
             targets.push(id);
@@ -6302,7 +6306,12 @@ impl Server {
                     instance: instance.clone(),
                 },
             });
-            prepared.push((instance, kind, lsa_service_targets(&data)));
+            let dispatch_inputs = self
+                .lsa_top()
+                .as_ref()
+                .map(|top| lsa_dispatch_inputs(&data, top))
+                .unwrap_or_default();
+            prepared.push((instance, kind, dispatch_inputs));
             // One tree for the whole cycle: the instance data of every request is grafted into the
             // first one (same schema, checked by the graft itself).
             match merged.as_mut() {
@@ -6348,7 +6357,25 @@ impl Server {
             .map_err(|e| NorthError::Data(Box::new(e)))?;
             merge_tree_contents(&mut data, &config).map_err(|e| NorthError::Data(Box::new(e)))?;
         }
+        if let Some(top) = self.lsa_top() {
+            // NSO dispatch maps are ordinary server configuration below /ncs:services. They are
+            // merged after the requested instance XML, so include their rfs-node values once they
+            // are available to the service cycle.
+            let configured = lsa_dispatch_inputs(&data, &top);
+            for (_, _, targets) in &mut prepared {
+                let mut seen = targets.iter().cloned().collect::<BTreeSet<_>>();
+                for target in &configured {
+                    if seen.insert(target.clone()) {
+                        targets.push(target.clone());
+                    }
+                }
+            }
+        }
         let devices = self.list_devices().await?;
+        let inventory_devices = devices
+            .iter()
+            .map(|device| device.id.as_str().to_owned())
+            .collect::<BTreeSet<_>>();
         if schema.node("/tailf-ncs:devices/device").is_ok()
             && let Ok(inventory) = nos_compat::ncs_models::project_inventory(
                 &schema,
@@ -6497,6 +6524,25 @@ impl Server {
         let plan = plan.ok_or_else(|| NorthError::Usage {
             message: "the service cycle produced no plan".to_owned(),
         })?;
+        if let Some(top) = &lsa_top {
+            for name in plan.touched_devices() {
+                let id = DeviceId::new(&name).map_err(|_| NorthError::Usage {
+                    message: format!("service output targets invalid equipment '{name}'"),
+                })?;
+                if !inventory_devices.contains(&name) && top.lower_node_of(&id).is_none() {
+                    let service = plan
+                        .operations()
+                        .first()
+                        .map(|operation| operation.instance().text().to_owned())
+                        .unwrap_or_else(|| "unknown service".to_owned());
+                    return Err(NorthError::Usage {
+                        message: format!(
+                            "service '{service}' writes equipment '{name}', which is neither in the top-node inventory nor a mapped lower node"
+                        ),
+                    });
+                }
+            }
+        }
         Ok((plan, None, schema, freshness, guard))
     }
 
@@ -10497,10 +10543,12 @@ mod tests {
 
     // requirement: NSO-DEVICE-SYNCFROM-01
     #[test]
-    fn lsa_wiring_service_targets_of_an_empty_instance_are_empty() {
+    fn lsa_wiring_dispatch_inputs_of_an_empty_instance_are_empty() {
         let schema = ContextBuilder::new().compile().expect("empty schema");
         let tree = DataTree::new(Arc::new(schema));
-        assert!(lsa_service_targets(&tree).is_empty());
+        let (top, path) = lsa_test_top("dispatch-inputs");
+        assert_eq!(lsa_dispatch_inputs(&tree, &top), Vec::<DeviceId>::new());
+        let _ = std::fs::remove_file(path);
     }
 
     // requirement: NSO-TXN-COMMITQUEUE-06

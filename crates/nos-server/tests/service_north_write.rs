@@ -616,7 +616,7 @@ async fn top_bench() -> Bench {
 fn vlan_cfs(name: &str, vlan_id: u32) -> String {
     format!(
         "<vlan-cfs xmlns=\"urn:example:cfs-vlan\"><name>{name}</name><vlan-id>{vlan_id}</vlan-id>\
-         <endpoint><device>sim-a1</device><port>p1</port></endpoint></vlan-cfs>"
+         <rfs-node>nos-low-1</rfs-node><endpoint><device>ce1</device><port>p2</port></endpoint></vlan-cfs>"
     )
 }
 
@@ -625,10 +625,30 @@ fn vlan_cfs(name: &str, vlan_id: u32) -> String {
 async fn snw_top_node_dispatches_a_service_to_its_lower_node() {
     let bench = top_bench().await;
     assert_ok(&bench.edit(&vlan_cfs("c1", 300)).await);
+    let before_dry_run = bench.running();
+    let identity = identity(7, Listener::Netconf);
+    let plan = bench
+        .core
+        .prepare_candidate_plan(&identity)
+        .await
+        .unwrap_or_else(|e| panic!("candidate plan: {e:?}"));
+    let mut options = NorthCommitOptions::new_items("service dry-run");
+    options.without_effect = true;
+    let dry_run = bench
+        .core
+        .apply_plan(&identity, &plan, &options)
+        .await
+        .unwrap_or_else(|e| panic!("dry-run: {e:?}"));
+    assert!(dry_run.plan_text.unwrap_or_default().contains("300"));
+    assert_eq!(
+        bench.running(),
+        before_dry_run,
+        "dry-run must not change lower config"
+    );
     assert_ok(&bench.rpc("<commit/>").await);
     let lower = bench.running();
     assert!(
-        lower.contains("vlan-rfs") && lower.contains("300") && lower.contains("sim-a1"),
+        lower.contains("vlan-rfs") && lower.contains("300") && !lower.contains("ce1"),
         "the lower node received the resource-facing service: {lower}"
     );
 
