@@ -67,7 +67,7 @@ fn position_suffix(line: &Option<u32>, column: &Option<u32>) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CompatError {
     /// The YANG context does not contain the `ncs` models (module `tailf-ncs` absent).
-    #[error("ncs models missing from the YANG context (module tailf-ncs; see NOS_MODELES_NCS)")]
+    #[error("ncs models missing from the YANG context (module tailf-ncs)")]
     ModelsAbsent,
 
     /// The `ncs` models directory, or one of its
