@@ -2290,6 +2290,10 @@ pub trait DeviceSession: Send {
     /// Profile settings computed at opening from the `<hello>`.
     fn settings(&self) -> Option<&EffectiveSettings>;
 
+    /// Replaces the settings used by subsequent operations on this session.
+    /// Implementations that do not retain mutable settings may ignore the override.
+    fn update_settings(&mut self, _settings: EffectiveSettings) {}
+
     /// Warnings of the last successful operation. Default: none.
     fn last_warnings(&self) -> &[RpcError] {
         &[]
@@ -2428,6 +2432,10 @@ impl DeviceSession for ClientNetconf {
 
     fn settings(&self) -> Option<&EffectiveSettings> {
         ClientNetconf::settings(self)
+    }
+
+    fn update_settings(&mut self, settings: EffectiveSettings) {
+        self.settings = Some(settings);
     }
 
     fn last_warnings(&self) -> &[RpcError] {

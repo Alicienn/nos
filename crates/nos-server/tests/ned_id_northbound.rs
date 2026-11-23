@@ -48,6 +48,15 @@ const YANG_V2: &str = r#"module x-router {
 }
 "#;
 
+const YANG_DUPLICATE_ID: &str = r#"module x-duplicate {
+  yang-version 1.1;
+  namespace "urn:example:x-duplicate";
+  prefix xd;
+  import tailf-ncs { prefix ncs; }
+  identity x-nc-1.0 { base ncs:netconf-ned-id; }
+}
+"#;
+
 fn ok<T, E: std::fmt::Debug>(result: Result<T, E>, context: &str) -> T {
     match result {
         Ok(value) => value,
@@ -181,6 +190,15 @@ async fn build_bench(label: &str) -> NorthBench {
     let packages = dir.join("packages");
     write_ned_package(&packages, "ned-v1", "x-nc-1.0", NS_V1, YANG_V1);
     write_ned_package(&packages, "ned-v2", "x-nc-2.0", NS_V2, YANG_V2);
+    if label == "ambiguous" {
+        write_ned_package(
+            &packages,
+            "ned-duplicate",
+            "x-nc-1.0",
+            "urn:example:ned-id:duplicate",
+            YANG_DUPLICATE_ID,
+        );
+    }
 
     let config = Configuration {
         data: dir.join("data"),
@@ -199,8 +217,8 @@ async fn build_bench(label: &str) -> NorthBench {
     );
     assert_eq!(
         loaded.ned_schemas.len(),
-        2,
-        "expected 2 loaded NED schemas, states: {:?}",
+        if label == "ambiguous" { 3 } else { 2 },
+        "unexpected loaded NED schema count, states: {:?}",
         loaded
             .packages
             .iter()
@@ -298,6 +316,13 @@ async fn server_starts_with_metadata_named_ned_and_isolates_an_invalid_package()
         "http://tail-f.com/ns/ned-id/x-nc-1.0",
         YANG_V1,
     );
+    write_ned_package(
+        &packages,
+        "ned-lsa",
+        "lsa-netconf",
+        "http://tail-f.com/ns/ncs-ned",
+        YANG_V1,
+    );
     let metadata = packages.join("ned_t/package-meta-data.xml");
     let text = std::fs::read_to_string(&metadata).expect("metadata is readable");
     std::fs::write(
@@ -362,6 +387,21 @@ async fn server_starts_with_metadata_named_ned_and_isolates_an_invalid_package()
     }));
     server.attach_loader_j6(loader);
     assert!(server.ned_identities().contains(&identity));
+    let source = NcsModelSource::embedded();
+    let served = server_schema::build_with_ned_identities(
+        Some(&source),
+        &server.package_yang_files(),
+        &server.ned_identities(),
+    )
+    .expect("server schema includes loaded identities");
+    let core = ServerCore::new(Arc::clone(&server), Arc::new(served.schema));
+    let known = core.list_ned_ids().await.expect("known ned-ids");
+    assert!(
+        known
+            .iter()
+            .any(|identity| identity == "tailf-ncs-ned:lsa-netconf"),
+        "the identity prefix must come from its defining module namespace: {known:?}"
+    );
 }
 
 fn restconf_identity() -> Identity {
@@ -576,6 +616,23 @@ async fn netconf_reads_and_writes_ned_id_running_and_candidate_with_validation()
         Some("http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0")
     );
     assert_eq!(store.last_commit().expect("last commit"), after_v2);
+
+    let short_edit = r#"<edit-config><target><running/></target><config>
+            <devices xmlns="http://tail-f.com/ns/ncs"><device><name>r2</name>
+              <device-type><netconf><ned-id>x-nc-2.0</ned-id></netconf></device-type>
+            </device></devices>
+          </config></edit-config>"#;
+    let short_reply = send_netconf(&bench, short_edit).await;
+    assert!(
+        short_reply.contains("<ok"),
+        "short ned-id edit: {short_reply}"
+    );
+    assert_eq!(
+        inv.ned_id(&DeviceId::new("r2").expect("r2"))
+            .expect("r2 ned-id")
+            .as_deref(),
+        Some("http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0")
+    );
 }
 
 #[tokio::test]
@@ -728,6 +785,58 @@ async fn restconf_put_patch_get_ned_id_json_and_xml_with_validation() {
         Some("http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0")
     );
 
+    let short_json = RestconfRequest {
+        method: HttpMethod::Put,
+        uri: uri_r2.to_owned(),
+        in_headers: vec![
+            (
+                "Content-Type".to_owned(),
+                "application/yang-data+json".to_owned(),
+            ),
+            ("Accept".to_owned(), "application/yang-data+json".to_owned()),
+        ],
+        body: br#"{"tailf-ncs:ned-id":"x-nc-1.0"}"#.to_vec(),
+        identity: restconf_identity(),
+    };
+    let short_json_resp = restconf_data::process(&bench.context, &short_json).await;
+    assert_eq!(
+        short_json_resp.status,
+        204,
+        "short JSON ned-id: {}",
+        String::from_utf8_lossy(&short_json_resp.body)
+    );
+    assert_eq!(
+        inv.ned_id(&r2).expect("short JSON r2").as_deref(),
+        Some("http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0")
+    );
+
+    let short_xml = RestconfRequest {
+        method: HttpMethod::Put,
+        uri: uri_r2.to_owned(),
+        in_headers: vec![
+            (
+                "Content-Type".to_owned(),
+                "application/yang-data+xml".to_owned(),
+            ),
+            ("Accept".to_owned(), "application/yang-data+xml".to_owned()),
+        ],
+        body: r#"<ned-id xmlns="http://tail-f.com/ns/ncs">x-nc-2.0</ned-id>"#
+            .as_bytes()
+            .to_vec(),
+        identity: restconf_identity(),
+    };
+    let short_xml_resp = restconf_data::process(&bench.context, &short_xml).await;
+    assert_eq!(
+        short_xml_resp.status,
+        204,
+        "short XML ned-id: {}",
+        String::from_utf8_lossy(&short_xml_resp.body)
+    );
+    assert_eq!(
+        inv.ned_id(&r2).expect("short XML r2").as_deref(),
+        Some("http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0")
+    );
+
     let patch_xml = RestconfRequest {
         method: HttpMethod::Patch,
         uri: uri_r1.to_owned(),
@@ -851,6 +960,19 @@ async fn jsonrpc_set_value_and_get_value_ned_id_with_validation() {
         set_resp.contains("\"result\""),
         "set_value failed: {set_resp}"
     );
+    let (_, _, set_short) = send_jsonrpc(
+        &bench,
+        &state,
+        Some(&cookie),
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":15,"method":"set_value","params":{{"th":{th},"path":"/ncs:devices/device{{r2}}/device-type/netconf/ned-id","value":"x-nc-2.0"}}}}"#
+        ),
+    )
+    .await;
+    assert!(
+        set_short.contains("\"result\""),
+        "short set_value: {set_short}"
+    );
 
     let (_, _, get_in_tx) = send_jsonrpc(
         &bench,
@@ -890,10 +1012,22 @@ async fn jsonrpc_set_value_and_get_value_ned_id_with_validation() {
         inv.ned_id(&r1).expect("read r1").as_deref(),
         Some("http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0")
     );
+    assert_eq!(
+        inv.ned_id(&DeviceId::new("r2").expect("r2"))
+            .expect("r2 short ned-id")
+            .as_deref(),
+        Some("http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0")
+    );
     let after_commit = store.last_commit().expect("last commit");
     assert_eq!(
         after_commit.map(|c| c.0),
         Some(before.map_or(1, |c| c.0 + 1))
+    );
+    assert_eq!(
+        inv.ned_id(&DeviceId::new("r2").expect("r2"))
+            .expect("short JSON-RPC r2")
+            .as_deref(),
+        Some("http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0")
     );
 
     // 3. New transaction reads committed ned-id via get_value, then updates to x-nc-2.0.
@@ -1012,5 +1146,37 @@ async fn jsonrpc_set_value_and_get_value_ned_id_with_validation() {
     assert_eq!(
         inv.ned_id(&r1).expect("read r1 v2").as_deref(),
         Some("http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0")
+    );
+}
+
+#[tokio::test]
+async fn ambiguous_short_ned_id_is_rejected() {
+    let bench = build_bench("ambiguous").await;
+    let request = RestconfRequest {
+        method: HttpMethod::Put,
+        uri: "/restconf/data/tailf-ncs:devices/device=r1/device-type/netconf/ned-id".to_owned(),
+        in_headers: vec![
+            (
+                "Content-Type".to_owned(),
+                "application/yang-data+json".to_owned(),
+            ),
+            ("Accept".to_owned(), "application/yang-data+json".to_owned()),
+        ],
+        body: br#"{"tailf-ncs:ned-id":"x-nc-1.0"}"#.to_vec(),
+        identity: restconf_identity(),
+    };
+    let response = restconf_data::process(&bench.context, &request).await;
+    let body = String::from_utf8(response.body).expect("UTF-8 ambiguity response");
+    assert_eq!(response.status, 400, "ambiguous short ned-id: {body}");
+    assert!(
+        body.contains("x-nc-1.0"),
+        "ambiguity response should identify the rejected local name: {body}"
+    );
+    assert_eq!(
+        Inventory::on(&bench.server.shared_store())
+            .ned_id(&DeviceId::new("r1").expect("r1"))
+            .expect("read unchanged ned-id"),
+        None,
+        "ambiguous input must not change inventory"
     );
 }

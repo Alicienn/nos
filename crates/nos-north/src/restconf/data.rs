@@ -451,6 +451,32 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
             );
         }
     }
+    let mut normalized_request;
+    let request = if matches!(
+        request.method,
+        HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
+    ) && request.body.windows(6).any(|window| window == b"ned-id")
+    {
+        let known = context.core.list_ned_ids().await.unwrap_or_default();
+        let schema = context.core.schema_server();
+        normalized_request = request.clone();
+        let format = request
+            .in_header("Content-Type")
+            .filter(|value| value.starts_with("application/yang-data+json"))
+            .map(|_| BodyFormat::Json)
+            .or_else(|| {
+                request
+                    .in_header("Content-Type")
+                    .filter(|value| value.starts_with("application/yang-data+xml"))
+                    .map(|_| BodyFormat::Xml)
+            });
+        if let Some(format) = format {
+            normalized_request.body = qualify_local_ned_id(&request.body, format, &known, &schema);
+        }
+        &normalized_request
+    } else {
+        request
+    };
     let mut rep = match request.method {
         HttpMethod::Get | HttpMethod::Head => read(context, request).await,
         HttpMethod::Options => options(request),
@@ -2548,6 +2574,101 @@ fn extract_raw_ned_id_from_body(body: &[u8], format: BodyFormat) -> Option<Strin
             let end_tag = text[after_open..].find('<')? + after_open;
             let raw = text[after_open..end_tag].trim();
             (!raw.is_empty()).then(|| raw.to_owned())
+        }
+    }
+}
+
+fn qualify_local_ned_id(
+    body: &[u8],
+    format: BodyFormat,
+    known: &[String],
+    schema: &YangContext,
+) -> Vec<u8> {
+    let qualify = |raw: &str| -> Option<String> {
+        if raw.contains(':') {
+            return None;
+        }
+        let mut matches = known.iter().filter(|identity| {
+            identity
+                .rsplit_once(':')
+                .is_some_and(|(_, name)| name == raw)
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then(|| first.clone())
+    };
+    match format {
+        BodyFormat::Json => {
+            let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(body) else {
+                return body.to_vec();
+            };
+            fn visit(value: &mut serde_json::Value, qualify: &impl Fn(&str) -> Option<String>) {
+                match value {
+                    serde_json::Value::Object(object) => {
+                        for (name, child) in object {
+                            if (name == "ned-id" || name.ends_with(":ned-id"))
+                                && let Some(raw) = child.as_str()
+                                && let Some(identity) = qualify(raw)
+                            {
+                                *child = serde_json::Value::String(identity);
+                            } else {
+                                visit(child, qualify);
+                            }
+                        }
+                    }
+                    serde_json::Value::Array(items) => {
+                        for item in items {
+                            visit(item, qualify);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            visit(&mut value, &qualify);
+            serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec())
+        }
+        BodyFormat::Xml => {
+            let Ok(mut text) = std::str::from_utf8(body).map(str::to_owned) else {
+                return body.to_vec();
+            };
+            let Some(start) = text.find("<ned-id").or_else(|| text.find(":ned-id")) else {
+                return body.to_vec();
+            };
+            let Some(open_end) = text[start..].find('>').map(|offset| start + offset) else {
+                return body.to_vec();
+            };
+            let Some(close) = text[open_end + 1..]
+                .find('<')
+                .map(|offset| open_end + 1 + offset)
+            else {
+                return body.to_vec();
+            };
+            let raw = text[open_end + 1..close].trim();
+            let Some(identity) = qualify(raw) else {
+                return body.to_vec();
+            };
+            let Some((prefix, _)) = identity.split_once(':') else {
+                return body.to_vec();
+            };
+            let Some(module) = schema
+                .modules_ref()
+                .iter()
+                .find(|module| module.name == prefix)
+            else {
+                return body.to_vec();
+            };
+            let namespace = module
+                .namespace
+                .replace('&', "&amp;")
+                .replace('"', "&quot;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            let declaration = format!(" xmlns:{prefix}=\"{namespace}\"");
+            text.insert_str(open_end, &declaration);
+            text.replace_range(
+                open_end + declaration.len() + 1..close + declaration.len(),
+                &identity,
+            );
+            text.into_bytes()
         }
     }
 }

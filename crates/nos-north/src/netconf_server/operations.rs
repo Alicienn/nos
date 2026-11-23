@@ -1641,6 +1641,55 @@ fn extract_xml_ned_id(device: &NodeXml) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+fn qualify_local_ned_id_xml(
+    payload: &str,
+    raw: &str,
+    known: &[String],
+    schema: &nos_yang::context::YangContext,
+) -> String {
+    if raw.contains(':') {
+        return payload.to_owned();
+    }
+    let mut matches = known.iter().filter(|identity| {
+        identity
+            .rsplit_once(':')
+            .is_some_and(|(_, name)| name == raw)
+    });
+    let Some(identity) = matches.next().filter(|_| matches.next().is_none()) else {
+        return payload.to_owned();
+    };
+    let Some((prefix, _)) = identity.split_once(':') else {
+        return payload.to_owned();
+    };
+    let Some(module) = schema
+        .modules_ref()
+        .iter()
+        .find(|module| module.name == prefix)
+    else {
+        return payload.to_owned();
+    };
+    let Some(start) = payload.find("<ned-id") else {
+        return payload.to_owned();
+    };
+    let Some(open_end) = payload[start..].find('>').map(|offset| start + offset) else {
+        return payload.to_owned();
+    };
+    let Some(close) = payload[open_end + 1..]
+        .find('<')
+        .map(|offset| open_end + 1 + offset)
+    else {
+        return payload.to_owned();
+    };
+    let declaration = format!(" xmlns:{prefix}=\"{}\"", escape(&module.namespace));
+    let mut qualified = payload.to_owned();
+    qualified.insert_str(open_end, &declaration);
+    qualified.replace_range(
+        open_end + declaration.len() + 1..close + declaration.len(),
+        identity,
+    );
+    qualified
+}
+
 fn has_operation(n: &NodeXml) -> bool {
     n.attrs
         .iter()
@@ -2442,12 +2491,17 @@ impl OperationsNetconf {
                                     &server_target,
                                 )
                                 .map_err(|_| access_denial())?;
-                                let payload = wrap_devices_inventory_edit(
+                                let mut payload = wrap_devices_inventory_edit(
                                     devices_node.as_ref(),
                                     &attributs_config,
                                     device,
                                 )?;
                                 let schema = core.schema_server();
+                                if let Some(raw) = extract_xml_ned_id(device) {
+                                    let known = core.list_ned_ids().await.unwrap_or_default();
+                                    payload =
+                                        qualify_local_ned_id_xml(&payload, &raw, &known, &schema);
+                                }
                                 let normalized = normalize_config_defaults(
                                     &payload,
                                     &schema,

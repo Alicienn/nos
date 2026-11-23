@@ -909,6 +909,23 @@ impl SubtreeFilter {
         }
         materialize(data, &partial_since(pairs))
     }
+
+    /// Rejects any selected top-level element absent from a datastore, as strict NETCONF agents do.
+    pub fn validate_known_roots(&self, data: &NodeXml) -> Result<(), RpcError> {
+        for requested in &self.nodes {
+            let known = data.children.iter().any(|candidate| {
+                candidate.name == requested.name
+                    && candidate.namespace_names == requested.namespace_names
+            });
+            if !known {
+                return Err(protocol_error(
+                    TagError::UnknownElement,
+                    &format!("unknown element: {}", requested.name),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Known NETCONF datastore of the simulator.

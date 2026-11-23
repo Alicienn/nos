@@ -1799,6 +1799,26 @@ async fn execute(
                     .find(|m| m.path_prefix == prefix)
             {
                 json!(format!("{}:{ident_name}", module.name))
+            } else if r.method == RpcMethod::SetValue
+                && is_device_ned_id_path(&path)
+                && let Some(raw) = value.as_str()
+                && !raw.contains(':')
+            {
+                let known = c.core.list_ned_ids().await.unwrap_or_default();
+                let matches = known
+                    .iter()
+                    .filter(|identity| {
+                        identity
+                            .rsplit_once(':')
+                            .is_some_and(|(_, name)| name == raw)
+                    })
+                    .collect::<Vec<_>>();
+                matches
+                    .as_slice()
+                    .first()
+                    .filter(|_| matches.len() == 1)
+                    .map(|identity| json!(identity))
+                    .unwrap_or_else(|| value.clone())
             } else {
                 value.clone()
             };

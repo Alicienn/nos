@@ -233,6 +233,45 @@ fn write_ned_package(
         std::fs::write(pkg.join("src/yang/x-router.yang"), yang_text),
         "write ned yang",
     );
+    ok(
+        std::fs::write(
+            pkg.join("src/yang/x-state.yang"),
+            r#"module x-state {
+  yang-version 1.1;
+  namespace "urn:example:x-state";
+  prefix xs;
+  container state { config false; leaf status { type string; } }
+}
+"#,
+        ),
+        "write state-only ned yang",
+    );
+    ok(
+        std::fs::write(
+            pkg.join("src/yang/x-extra.yang"),
+            r#"module x-extra {
+  yang-version 1.1;
+  namespace "urn:example:x-extra";
+  prefix xe;
+  container extra { leaf value { type string; } }
+}
+"#,
+        ),
+        "write unannounced ned yang",
+    );
+    ok(
+        std::fs::write(
+            pkg.join("src/yang/x-types.yang"),
+            r#"module x-types {
+  yang-version 1.1;
+  namespace "urn:example:x-types";
+  prefix xt;
+  typedef marker { type string; }
+}
+"#,
+        ),
+        "write data-free ned yang",
+    );
 }
 
 fn write_service_package(packages_dir: &Path) {
@@ -292,6 +331,7 @@ async fn start_router_simulator(
     let (user, password) = test_credentials();
     let mut cfg = ConfigSimulator::new_j2(name, Authentication::Password { user, password });
     cfg.capabilities_additional.push(capability.to_owned());
+    cfg.reject_unknown_get_config_filter = true;
     if !confirmed_commit {
         cfg.with_confirmed_commit = false;
         cfg.confirmed_commit_version = ConfirmedCommitVersion::NoneEntry;
@@ -447,6 +487,7 @@ async fn multi_ned_service_end_to_end_dry_run_commit_sync_from_and_check_sync() 
             "devices device r1 address 127.0.0.1".to_owned(),
             format!("devices device r1 port {port_v1}"),
             "devices device r1 device-type netconf ned-id x-nc-1.0:x-nc-1.0".to_owned(),
+            "devices device r1 device-type netconf ned-id x-nc-1.0".to_owned(),
             "devices device r1 credentials CARGO_PKG_NAME CARGO_MANIFEST_DIR".to_owned(),
             "devices device r2 address 127.0.0.1".to_owned(),
             format!("devices device r2 port {port_v2}"),
@@ -466,6 +507,25 @@ async fn multi_ned_service_end_to_end_dry_run_commit_sync_from_and_check_sync() 
         cli_out.contains("r1: in sync") && cli_out.contains("r2: in sync"),
         "initial check-sync: {cli_out}"
     );
+    for exchange in sim_v1.log().into_iter().chain(sim_v2.log()) {
+        if exchange.direction == Direction::Received && exchange.xml.contains("<get-config") {
+            assert!(
+                exchange.xml.contains("<router") || exchange.xml.contains("<system"),
+                "configuration root missing: {}",
+                exchange.xml
+            );
+            assert!(
+                !exchange.xml.contains("<state"),
+                "config-false root requested: {}",
+                exchange.xml
+            );
+            assert!(
+                !exchange.xml.contains("<extra"),
+                "unannounced module requested: {}",
+                exchange.xml
+            );
+        }
+    }
 
     // Stage service creation targeting BOTH r1 and r2 in candidate via NETCONF edit-config.
     let ops = OperationsNetconf::new_items(Arc::clone(&context));

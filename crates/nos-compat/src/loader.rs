@@ -2316,6 +2316,32 @@ fn compile_ned_schema(
     identity: &crate::meta_package::NedIdentity,
     package: &Package,
 ) -> Result<std::sync::Arc<nos_yang::context::YangContext>, CompatError> {
+    let existing = ned_schema_builder(ncs, package)?.compile()?;
+    if let Some(module) = existing
+        .modules_ref()
+        .iter()
+        .find(|module| module.namespace == identity.namespace)
+        && existing.identity(&module.name, &identity.name).is_some()
+    {
+        return Ok(std::sync::Arc::new(existing));
+    }
+    let mut builder = ned_schema_builder(ncs, package)?;
+    let namespace = identity
+        .namespace
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let name = &identity.name;
+    let identity_module = format!(
+        "module nos-ned-identity {{ yang-version 1.1; namespace \"{namespace}\"; prefix nedid; import tailf-ncs-ned {{ prefix ned; }} identity {name} {{ base ned:netconf-ned-id; }} }}"
+    );
+    builder = builder.add_module_text(&identity_module, nos_yang::context::FormatSource::Yang)?;
+    Ok(std::sync::Arc::new(builder.compile()?))
+}
+
+fn ned_schema_builder(
+    ncs: &Option<PathBuf>,
+    package: &Package,
+) -> Result<nos_yang::context::ContextBuilder, CompatError> {
     let mut builder = nos_yang::context::ContextBuilder::new();
     let source = if let Some(folder) = ncs {
         Some(crate::ncs_models::NcsModelSource::from_folder(folder)?)
@@ -2338,16 +2364,7 @@ fn compile_ned_schema(
     for model in package.yang_models() {
         builder = builder.add_file(model)?;
     }
-    let namespace = identity
-        .namespace
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    let name = &identity.name;
-    let identity_module = format!(
-        "module nos-ned-identity {{ yang-version 1.1; namespace \"{namespace}\"; prefix nedid; import tailf-ncs-ned {{ prefix ned; }} identity {name} {{ base ned:netconf-ned-id; }} }}"
-    );
-    builder = builder.add_module_text(&identity_module, nos_yang::context::FormatSource::Yang)?;
-    Ok(std::sync::Arc::new(builder.compile()?))
+    Ok(builder)
 }
 
 fn yang_context_builder(

@@ -560,6 +560,8 @@ pub struct ConfigSimulator {
     pub max_message_size: usize,
     /// YANG modules served by `<get-schema>` and the YANG library.
     pub modules: Vec<ModuleYang>,
+    /// Refuses subtree filter roots absent from the selected datastore with `unknown-element`.
+    pub reject_unknown_get_config_filter: bool,
     /// **J2 (WP203)**: announces and handles `:confirmed-commit:1.1`
     /// (`<confirmed/>`, `<confirm-timeout>`, `<persist>`, `<persist-id>`, `<cancel-commit>`). Default `false`
     /// (J0/J1 unchanged); `ConfigSimulator::new_j2` sets it to `true`.
@@ -611,6 +613,7 @@ impl ConfigSimulator {
             hello_timeout: Duration::from_secs(30),
             max_message_size: 64 * 1024 * 1024,
             modules: Vec::new(),
+            reject_unknown_get_config_filter: false,
             with_confirmed_commit: false,
             confirmed_commit_version: ConfirmedCommitVersion::NoneEntry,
             with_validate: false,
@@ -702,6 +705,7 @@ pub struct NetconfProcessor {
     with_validate: bool,
     ignore_timer: bool,
     manual_clock: bool,
+    reject_unknown_get_config_filter: bool,
     clock: Mutex<Duration>,
     start: Instant,
     /// Base version negotiated for each session (RFC 6242 §4.1): it decides the
@@ -755,6 +759,7 @@ impl NetconfProcessor {
             with_validate: config.with_validate,
             ignore_timer: config.ignore_timer,
             manual_clock: config.manual_clock,
+            reject_unknown_get_config_filter: config.reject_unknown_get_config_filter,
             clock: Mutex::new(Duration::ZERO),
             start: Instant::now(),
             versions_sessions: Mutex::new(HashMap::new()),
@@ -1017,6 +1022,14 @@ impl NetconfProcessor {
             Ok(f) => f,
             Err(e) => return Output::error(e),
         };
+        if self.reject_unknown_get_config_filter
+            && let Some(filter) = &filter
+        {
+            let data = lock(&self.store).snapshot(ds);
+            if let Err(error) = filter.validate_known_roots(&data) {
+                return Output::error(error);
+            }
+        }
         match lock(&self.store).read(ds, filter.as_ref()) {
             Ok(data) => Output::content(data),
             Err(e) => Output::error(e),
