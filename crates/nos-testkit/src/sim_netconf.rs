@@ -562,6 +562,8 @@ pub struct ConfigSimulator {
     pub modules: Vec<ModuleYang>,
     /// Refuses subtree filter roots absent from the selected datastore with `unknown-element`.
     pub reject_unknown_get_config_filter: bool,
+    /// Roots that receive `unknown-namespace` when selected by a strict `get-config` filter.
+    pub get_config_unknown_namespace_roots: Vec<(String, String)>,
     /// **J2 (WP203)**: announces and handles `:confirmed-commit:1.1`
     /// (`<confirmed/>`, `<confirm-timeout>`, `<persist>`, `<persist-id>`, `<cancel-commit>`). Default `false`
     /// (J0/J1 unchanged); `ConfigSimulator::new_j2` sets it to `true`.
@@ -614,6 +616,7 @@ impl ConfigSimulator {
             max_message_size: 64 * 1024 * 1024,
             modules: Vec::new(),
             reject_unknown_get_config_filter: false,
+            get_config_unknown_namespace_roots: Vec::new(),
             with_confirmed_commit: false,
             confirmed_commit_version: ConfirmedCommitVersion::NoneEntry,
             with_validate: false,
@@ -706,6 +709,7 @@ pub struct NetconfProcessor {
     ignore_timer: bool,
     manual_clock: bool,
     reject_unknown_get_config_filter: bool,
+    get_config_unknown_namespace_roots: Vec<(String, String)>,
     clock: Mutex<Duration>,
     start: Instant,
     /// Base version negotiated for each session (RFC 6242 §4.1): it decides the
@@ -760,6 +764,7 @@ impl NetconfProcessor {
             ignore_timer: config.ignore_timer,
             manual_clock: config.manual_clock,
             reject_unknown_get_config_filter: config.reject_unknown_get_config_filter,
+            get_config_unknown_namespace_roots: config.get_config_unknown_namespace_roots.clone(),
             clock: Mutex::new(Duration::ZERO),
             start: Instant::now(),
             versions_sessions: Mutex::new(HashMap::new()),
@@ -1026,7 +1031,10 @@ impl NetconfProcessor {
             && let Some(filter) = &filter
         {
             let data = lock(&self.store).snapshot(ds);
-            if let Err(error) = filter.validate_known_roots(&data) {
+            if let Err(error) = filter.validate_known_roots_with_namespace_errors(
+                &data,
+                &self.get_config_unknown_namespace_roots,
+            ) {
                 return Output::error(error);
             }
         }
@@ -3061,6 +3069,53 @@ mod tests {
             t("<get-config><source><running/></source><filter type=\"xpath\"/></get-config>"),
             [TagError::OperationNotSupported]
         );
+    }
+
+    #[test]
+    fn strict_sros_get_config_roots_return_the_observed_error_tags() {
+        let mut config = config();
+        config.reject_unknown_get_config_filter = true;
+        config
+            .get_config_unknown_namespace_roots
+            .push(("interfaces".to_owned(), "urn:ietf:if".to_owned()));
+        config.config_initial = Some(Arc::new(
+            NodeXml::parse("<data><configure xmlns=\"urn:vendor:conf\"/></data>")
+                .expect("valid initial running config"),
+        ));
+        let processor = processor(&config);
+        let request = |root: &str, namespace: &str| {
+            format!(
+                "<get-config><source><running/></source><filter type=\"subtree\"><{root} xmlns=\"{namespace}\"/></filter></get-config>"
+            )
+        };
+
+        let configured = rpc(&processor, 1, &request("configure", "urn:vendor:conf"));
+        assert!(
+            tags(&configured).is_empty(),
+            "configure reply: {configured:?}"
+        );
+        assert!(
+            configured
+                .serialize()
+                .contains("<configure xmlns=\"urn:vendor:conf\"/>")
+        );
+        assert_eq!(
+            tags(&rpc(&processor, 1, &request("interfaces", "urn:ietf:if"))),
+            [TagError::UnknownNamespace]
+        );
+        for (root, namespace) in [
+            ("interfaces-state", "urn:ietf:if"),
+            ("netconf-state", "urn:ietf:monitoring"),
+            ("modules-state", "urn:ietf:library"),
+            ("state", "urn:vendor:state"),
+            ("openconfig-root", "urn:openconfig:system"),
+        ] {
+            assert_eq!(
+                tags(&rpc(&processor, 1, &request(root, namespace))),
+                [TagError::UnknownElement],
+                "root {root}"
+            );
+        }
     }
 
     // exigence: RFC6241-7.2-MUST-1

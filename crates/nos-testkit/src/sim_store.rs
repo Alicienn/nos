@@ -912,7 +912,26 @@ impl SubtreeFilter {
 
     /// Rejects any selected top-level element absent from a datastore, as strict NETCONF agents do.
     pub fn validate_known_roots(&self, data: &NodeXml) -> Result<(), RpcError> {
+        self.validate_known_roots_with_namespace_errors(data, &[])
+    }
+
+    /// Refuses configured roots with `unknown-namespace`, then refuses every other root that is
+    /// absent from the datastore with `unknown-element`.
+    pub fn validate_known_roots_with_namespace_errors(
+        &self,
+        data: &NodeXml,
+        unknown_namespaces: &[(String, String)],
+    ) -> Result<(), RpcError> {
         for requested in &self.nodes {
+            if unknown_namespaces.iter().any(|(name, namespace)| {
+                requested.name == *name
+                    && requested.namespace_names.as_deref() == Some(namespace.as_str())
+            }) {
+                return Err(protocol_error(
+                    TagError::UnknownNamespace,
+                    &format!("unknown namespace for element: {}", requested.name),
+                ));
+            }
             let known = data.children.iter().any(|candidate| {
                 candidate.name == requested.name
                     && candidate.namespace_names == requested.namespace_names
