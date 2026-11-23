@@ -83,7 +83,7 @@ jobs:
       - name: Outils (versions fixes)
         run: |
           echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
-          cargo +nightly-2026-10-01 install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.12.0
+          cargo +nightly-2026-10-01 install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
       - name: Compilation des cibles
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"

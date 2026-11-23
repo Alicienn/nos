@@ -1557,7 +1557,8 @@ module ex-cli {
 
     #[tokio::test]
     async fn mode_end_with_invalid_changes() {
-        // exigence: NSO-CLI-MODE-04 Contract choice: `end` with unvalidated
+        // exigence: NSO-CLI-MODE-04
+        // Contract choice: `end` with unvalidated
         // changes asks for confirmation or leaves the (shared) working copy
         // as it is. In both cases: the changes are kept as long as the user
         // does not confirm the abandon, and `running` does not change.

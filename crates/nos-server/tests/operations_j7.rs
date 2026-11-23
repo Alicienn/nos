@@ -378,7 +378,7 @@ async fn j7cfg_audit_section_sets_value_recording_and_page_size() {
         .unwrap_or_else(|e| panic!("audit chain: {e:?}"));
 }
 
-// exigence: NSO-OPS-ALARM-01
+// exigence: NSO-OPS-ALARME-01
 #[tokio::test]
 async fn j7cfg_alarms_section_bounds_the_history_of_an_alarm() {
     let folder = temp_folder("alarms");
@@ -444,7 +444,7 @@ async fn j7cfg_alarms_section_bounds_the_history_of_an_alarm() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-// exigence: NSO-OPS-GIT-01
+// exigence: BRIEF-SIG-3
 #[tokio::test]
 async fn j7cfg_git_section_exports_the_configuration_of_the_device() {
     let bench = bench("git", &ConfigurationJ7::default()).await;
@@ -497,7 +497,7 @@ async fn j7cfg_git_section_exports_the_configuration_of_the_device() {
         .unwrap_or_else(|e| panic!("stop git export: {e}"));
 }
 
-// exigence: NSO-OPS-GIT-01
+// exigence: BRIEF-SIG-3
 #[tokio::test]
 async fn j7cfg_git_section_exports_service_instances_and_drops_a_deleted_one() {
     let bench = bench("git-services", &ConfigurationJ7::default()).await;
@@ -578,7 +578,7 @@ rules:
       operations: [create]
 ";
 
-// exigence: NSO-SEC-RULES-01
+// exigence: BRIEF-PRUD-2
 #[tokio::test]
 async fn j7cfg_rules_section_blocks_a_plan_before_any_message() {
     let folder = temp_folder("rules-file");
@@ -635,7 +635,7 @@ rules:
       operations: [create]
 ";
 
-// exigence: NSO-SEC-RULES-03
+// exigence: BRIEF-PRUD-2
 #[tokio::test]
 async fn j7cfg_rules_exemption_right_comes_from_the_nacm_groups_of_the_committing_user() {
     let folder = temp_folder("rules-exempt");
@@ -677,7 +677,7 @@ async fn j7cfg_rules_exemption_right_comes_from_the_nacm_groups_of_the_committin
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-// exigence: NSO-SEC-RULES-02
+// exigence: BRIEF-PRUD-2
 #[test]
 fn j7cfg_rules_section_refuses_a_bad_rule_file_without_echoing_values() {
     let folder = temp_folder("rules-bad");

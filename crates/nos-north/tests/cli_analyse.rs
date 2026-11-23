@@ -1168,7 +1168,8 @@ module eq {
 
     #[test]
     fn interval_command_with_multiple_targets() {
-        // exigence: NSO-CLI-INTERVALLE-05 A write on a range is
+        // exigence: NSO-CLI-INTERVALLE-05
+        // A write on a range is
         // a parsed command (`Ok`); the contract has no type for
         // the list of targets (see the report). The same write
         // on a single instance is indeed a `Define`.
