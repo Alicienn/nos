@@ -9,4 +9,5 @@ pub mod identifiers;
 pub mod inventory;
 pub mod lsa;
 pub mod lsa_sync;
+pub mod migration;
 pub mod sync;

@@ -219,6 +219,7 @@ impl NacmEquipements {
             DeviceRequest::LoadModels(_) => "load-models",
             DeviceRequest::CheckSync(_) => "check-sync",
             DeviceRequest::CompareConfig(_) => "compare-config",
+            DeviceRequest::Migrate { .. } => "migrate",
         };
         vec![
             "devices".to_owned(),

@@ -430,6 +430,7 @@ impl DeviceCore {
                 text: format!("{i} : écart\n- ex top name ANCIEN\n+ ex top name ROUTEUR-SIM\n"),
                 succeeded: false,
             }),
+            DeviceRequest::Migrate { device, .. } => ok(format!("{device}: migrated\n")),
         }
     }
 }

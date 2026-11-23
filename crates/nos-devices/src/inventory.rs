@@ -89,6 +89,8 @@ use nos_connect::netconf_transport::{
     Authentication, HostVerification, NETCONF_DEFAULT_PORT, Secret, SshTarget,
 };
 use nos_connect::profile::{DeviceProfile, EffectiveSettings};
+use nos_data::diff::diff;
+use nos_data::tree::DataTree;
 use nos_store::engine::{CommitNumber, DeviceChange, DeviceId, Store, Timestamp};
 
 use crate::errors::DeviceError;
@@ -1003,6 +1005,90 @@ impl<'m> Inventory<'m> {
                 source,
             })?;
         Ok(Some(commit))
+    }
+
+    /// Atomically replaces a device's NED identity and optional converted configuration copy.
+    ///
+    /// The old record/config pair is removed and the new record/config pair is added within one
+    /// store transaction. A storage or validation failure leaves both the old identity and copy
+    /// intact.
+    pub fn migrate_ned_id(
+        &self,
+        id: &DeviceId,
+        ned_id: &str,
+        config: Option<DataTree>,
+        capabilities: Option<&[String]>,
+        author: &str,
+        timestamp: Timestamp,
+    ) -> Result<CommitNumber, DeviceError> {
+        if !valid_ned_id(ned_id) {
+            return Err(DeviceError::InvalidModification {
+                device: id.clone(),
+                field: "ned-id".to_owned(),
+                reason: "invalid identity".to_owned(),
+            });
+        }
+        let record = self
+            .store
+            .read_record(id)
+            .map_err(|source| DeviceError::Storage {
+                device: id.clone(),
+                source,
+            })?
+            .ok_or_else(|| DeviceError::UnknownDevice { id: id.clone() })?;
+        let (mut device, _) = decode_record_with_ned_id(id, &record)?;
+        if let Some(capabilities) = capabilities {
+            device.capabilities = capabilities.to_vec();
+        }
+        let new_record = encode_record_with_ned_id(&device, Some(ned_id));
+        let mut tx = self
+            .store
+            .writing()
+            .map_err(|source| DeviceError::Storage {
+                device: id.clone(),
+                source,
+            })?;
+        tx.add(DeviceChange::Record {
+            device: id.clone(),
+            record: None,
+        })
+        .map_err(|source| DeviceError::Storage {
+            device: id.clone(),
+            source,
+        })?;
+        tx.add(DeviceChange::Record {
+            device: id.clone(),
+            record: Some(new_record),
+        })
+        .map_err(|source| DeviceError::Storage {
+            device: id.clone(),
+            source,
+        })?;
+        if let Some(config) = config {
+            let empty = DataTree::new(config.schema().clone());
+            let difference = diff(&empty, &config).map_err(|source| DeviceError::Data {
+                device: id.clone(),
+                source,
+            })?;
+            tx.add(DeviceChange::Config {
+                device: id.clone(),
+                base: None,
+                difference,
+            })
+            .map_err(|source| DeviceError::Storage {
+                device: id.clone(),
+                source,
+            })?;
+        }
+        tx.validate(
+            author.to_owned(),
+            format!("migrate NED identity of {id}"),
+            timestamp,
+        )
+        .map_err(|source| DeviceError::Storage {
+            device: id.clone(),
+            source,
+        })
     }
 
     /// Sets or clears NED identities for one or more devices in a single atomic inventory commit.

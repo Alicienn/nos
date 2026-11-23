@@ -26,6 +26,19 @@ pub enum DeviceLine {
     Removal(DeviceId),
     /// An immediate action (host keys, sync-from, check-sync, compare-config).
     Action(DeviceRequest),
+    /// Immediate migration of the selected devices, or every declared device when empty.
+    BulkMigrate {
+        /// Selected device identifiers; empty means all declared devices.
+        devices: Vec<DeviceId>,
+        /// Loaded destination NETCONF NED identity.
+        new_ned_id: String,
+        /// Analyze without committing.
+        dry_run: bool,
+        /// Convert only the local copy.
+        no_networking: bool,
+        /// Show full service instance names.
+        verbose: bool,
+    },
     /// The deep form (`check-sync deep`, `compare-config deep`) of a check action: the devices below
     /// a lower node are read again.
     ActionDeep(DeviceRequest),
@@ -302,7 +315,13 @@ pub fn completer_equipements_with_ned_ids(
         }
         let mut actions = vec!["check-sync", "compare-config"];
         if permitted_writing {
-            actions.extend(["ssh", "sync-from", "load-models", "generate-profile"]);
+            actions.extend([
+                "ssh",
+                "sync-from",
+                "load-models",
+                "generate-profile",
+                "migrate",
+            ]);
         }
         proposals.extend(complete(&actions, path_prefix, ProposalKind::Command));
         return Some(proposals);
@@ -563,6 +582,13 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
         Some((first, remains)) if first.eq_ignore_ascii_case("no") => (true, remains.to_vec()),
         _ => (false, m),
     };
+    if !removal
+        && m.len() >= 2
+        && m[0].eq_ignore_ascii_case("devices")
+        && m[1].eq_ignore_ascii_case("migrate")
+    {
+        return Some(parse_bulk_migrate(&m[2..]));
+    }
     if !removal && m.first().is_some_and(|w| w.eq_ignore_ascii_case("devices")) && m.len() < 3 {
         return Some(Err(match m.get(1) {
             None => "incomplete command: expected `device` (type ? for help)".to_owned(),
@@ -593,10 +619,58 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
     };
     let kind = match word.as_str() {
         "address" | "port" | "profile" | "credentials" | "device-type" | "ssh" | "sync-from"
-        | "load-models" | "check-sync" | "compare-config" | "generate-profile" => word.as_str(),
+        | "load-models" | "check-sync" | "compare-config" | "generate-profile" | "migrate" => {
+            word.as_str()
+        }
         _ => return None,
     };
     Some(parse_family(m[2], kind, &sequence[1..]))
+}
+
+fn parse_bulk_migrate(args: &[&str]) -> Result<DeviceLine, String> {
+    let usage = "usage : devices migrate device [<d1> <d2> ...] new-ned-id <id> [dry-run] [no-networking] [verbose]";
+    if args
+        .first()
+        .is_none_or(|word| !word.eq_ignore_ascii_case("device"))
+    {
+        return Err(usage.to_owned());
+    }
+    let Some(target_at) = args
+        .iter()
+        .position(|word| word.eq_ignore_ascii_case("new-ned-id"))
+    else {
+        return Err(usage.to_owned());
+    };
+    if target_at < 1 || target_at + 1 >= args.len() {
+        return Err(usage.to_owned());
+    }
+    let devices = args[1..target_at]
+        .iter()
+        .map(|name| DeviceId::new(name).map_err(|_| format!("invalid device identifier '{name}'")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let new_ned_id = args[target_at + 1];
+    if new_ned_id.is_empty()
+        || new_ned_id.len() > 1024
+        || new_ned_id.chars().any(char::is_control)
+        || args[target_at + 2..]
+            .iter()
+            .any(|word| !["dry-run", "no-networking", "verbose"].contains(word))
+    {
+        return Err(usage.to_owned());
+    }
+    let options = &args[target_at + 2..];
+    for option in ["dry-run", "no-networking", "verbose"] {
+        if options.iter().filter(|word| **word == option).count() > 1 {
+            return Err(format!("duplicate migrate option '{option}'"));
+        }
+    }
+    Ok(DeviceLine::BulkMigrate {
+        devices,
+        new_ned_id: new_ned_id.to_owned(),
+        dry_run: options.contains(&"dry-run"),
+        no_networking: options.contains(&"no-networking"),
+        verbose: options.contains(&"verbose"),
+    })
 }
 
 fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, String> {
@@ -688,6 +762,44 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
         "load-models" => Ok(DeviceLine::Action(DeviceRequest::LoadModels(ident))),
         "sync-from" => Ok(DeviceLine::Action(DeviceRequest::SyncFrom(ident))),
         "check-sync" => Ok(DeviceLine::Action(DeviceRequest::CheckSync(ident))),
+        "migrate" => {
+            if args.len() < 2 || args[0] != "new-ned-id" {
+                return Err(usage(
+                    "devices device <name> migrate new-ned-id <id> [dry-run] [no-networking] [verbose]",
+                ));
+            }
+            let new_ned_id = args[1];
+            if new_ned_id.is_empty()
+                || new_ned_id.len() > 1024
+                || new_ned_id.chars().any(char::is_control)
+            {
+                return Err("invalid new NED identity".to_owned());
+            }
+            let (mut dry_run, mut no_networking, mut verbose) = (false, false, false);
+            for option in &args[2..] {
+                let selected = match *option {
+                    "dry-run" => &mut dry_run,
+                    "no-networking" => &mut no_networking,
+                    "verbose" => &mut verbose,
+                    _ => {
+                        return Err(usage(
+                            "devices device <name> migrate new-ned-id <id> [dry-run] [no-networking] [verbose]",
+                        ));
+                    }
+                };
+                if *selected {
+                    return Err(format!("duplicate migrate option '{option}'"));
+                }
+                *selected = true;
+            }
+            Ok(DeviceLine::Action(DeviceRequest::Migrate {
+                device: ident,
+                new_ned_id: new_ned_id.to_owned(),
+                dry_run,
+                no_networking,
+                verbose,
+            }))
+        }
         _ => Ok(DeviceLine::Action(DeviceRequest::CompareConfig(
             ident,
         ))),
@@ -1016,6 +1128,7 @@ mod tests {
             "sync-from",
             "load-models",
             "generate-profile",
+            "migrate",
         ] {
             assert!(configuration.iter().any(|w| w == word), "{word}");
         }
@@ -1087,6 +1200,46 @@ mod tests {
             DeviceRequest::LoadModels(r1).action(),
             crate::tls::AccessAction::Write
         );
+    }
+
+    #[test]
+    fn migrate_parses_target_and_all_supported_flags() {
+        assert!(matches!(
+            parse("devices device r1 migrate new-ned-id x-nc-2.0 dry-run no-networking verbose"),
+            Some(Ok(DeviceLine::Action(DeviceRequest::Migrate {
+                ref device,
+                ref new_ned_id,
+                dry_run: true,
+                no_networking: true,
+                verbose: true,
+            }))) if device.as_str() == "r1" && new_ned_id == "x-nc-2.0"
+        ));
+        for line in [
+            "devices device r1 migrate",
+            "devices device r1 migrate new-ned-id",
+            "devices device r1 migrate new-ned-id x-nc-2.0 unsupported",
+            "devices device r1 migrate new-ned-id x-nc-2.0 dry-run dry-run",
+        ] {
+            assert!(matches!(parse(line), Some(Err(_))), "{line}");
+        }
+    }
+
+    #[test]
+    fn bulk_migrate_parses_selected_and_implicit_all_devices() {
+        assert_eq!(
+            parse("devices migrate device r1 r2 new-ned-id x-nc-2.0 dry-run verbose"),
+            Some(Ok(DeviceLine::BulkMigrate {
+                devices: vec![DeviceId::new("r1").unwrap(), DeviceId::new("r2").unwrap()],
+                new_ned_id: "x-nc-2.0".to_owned(),
+                dry_run: true,
+                no_networking: false,
+                verbose: true,
+            }))
+        );
+        assert!(matches!(
+            parse("devices migrate device new-ned-id x-nc-2.0 no-networking"),
+            Some(Ok(DeviceLine::BulkMigrate { devices, no_networking: true, .. })) if devices.is_empty()
+        ));
     }
 
     #[test]

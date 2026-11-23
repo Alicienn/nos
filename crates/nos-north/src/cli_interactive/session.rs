@@ -3385,6 +3385,40 @@ impl SessionCli {
             Ok(DeviceLine::Action(request)) => match self.request_device(request, false).await {
                 Ok(text) | Err(text) => text,
             },
+            Ok(DeviceLine::BulkMigrate {
+                devices,
+                new_ned_id,
+                dry_run,
+                no_networking,
+                verbose,
+            }) => {
+                let device_ids = if devices.is_empty() {
+                    match self.listeners_context.core.list_devices().await {
+                        Ok(ids) => ids,
+                        Err(error) => return format!("Error: {}\r\n", rendered_error(&error)),
+                    }
+                } else {
+                    devices
+                };
+                let mut output = String::new();
+                for device in device_ids {
+                    let request = crate::tls::DeviceRequest::Migrate {
+                        device,
+                        new_ned_id: new_ned_id.clone(),
+                        dry_run,
+                        no_networking,
+                        verbose,
+                    };
+                    match self.request_device(request, false).await {
+                        Ok(text) => output.push_str(&text),
+                        Err(text) => {
+                            output.push_str(&text);
+                            return output;
+                        }
+                    }
+                }
+                output
+            }
             Ok(DeviceLine::ActionDeep(request)) => match self.request_device(request, true).await {
                 Ok(text) | Err(text) => text,
             },

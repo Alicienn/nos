@@ -748,6 +748,32 @@ async fn multi_ned_service_end_to_end_dry_run_commit_sync_from_and_check_sync() 
     assert!(drift_r1_post.in_phase(), "r1 out of sync after sync-from");
     assert!(drift_r2_post.in_phase(), "r2 out of sync after sync-from");
 
+    // Migrate the stored v1 copy against the already loaded v2 package without contacting the
+    // simulator. A dry-run reports the removed v1 root and leaves the inventory identity alone.
+    let dry_run = server
+        .migrate_device(&r1_id, "x-nc-2.0", true, true, false, "alice")
+        .await
+        .expect("migration dry-run");
+    assert!(dry_run.dry_run);
+    assert!(
+        dry_run
+            .modified_paths
+            .iter()
+            .any(|modified| modified.path.to_string().contains("router"))
+    );
+    assert!(
+        !dry_run.affected_services.is_empty(),
+        "the service writing the changed v1 subtree must be reported"
+    );
+    let migrated = server
+        .migrate_device(&r1_id, "x-nc-2.0", false, true, false, "alice")
+        .await
+        .expect("offline migration");
+    assert_eq!(
+        migrated.info.as_deref(),
+        Some("affected services should be re-deployed")
+    );
+
     sim_v1.stop().await;
     sim_v2.stop().await;
 }
