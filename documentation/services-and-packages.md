@@ -70,7 +70,14 @@ compat:
   state_directory: /var/lib/nos/compat
   emulated_ncs_version: "6.1.21"
   ned_id_profiles: {}
+  python:
+    library_path: /opt/nos/python
 ```
+
+`compat.python.library_path` is optional. It names the directory containing `ncs/`; NOS checks for
+`ncs/__init__.py`. If it is absent or invalid, NOS tries `NOS_PYTHON_LIB`, then
+`<executable directory>/../share/nos/python`, `/opt/nos/python`, and finally the source tree used
+for development. This lookup is required only when a loaded package has a Python application.
 
 - `packages list` shows the loaded packages and their state.
 - `packages reload` (or the `SIGHUP` signal) reads the folders again.
