@@ -888,6 +888,102 @@ async fn sync_unreadable_response() {
     }
 }
 
+// exigence: NSO-DEVICE-SYNCFROM-03
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_ignores_unknown_device_nodes_at_every_depth() {
+    let bench = Bench::new(config_a()).await;
+    let settings = bench.settings();
+    let reply = format!(
+        "<conf xmlns=\"{NS}\"><nom>router-new</nom><future-leaf>secret-value</future-leaf><future-container><nested-leaf>hidden</nested-leaf></future-container><interface><nom>eth9</nom><mtu>9000</mtu><future-under-list>private</future-under-list></interface><future-entry><nom>lost</nom></future-entry></conf>"
+    );
+    let mut test_double = TestDouble::new_value(&bench, Ok(reply.into_bytes()));
+
+    let report = sync_on_session(
+        &mut test_double,
+        &bench.device(),
+        Some(&settings),
+        &bench.schema,
+        &bench.store,
+        "alice",
+        bench.timestamp(),
+    )
+    .await;
+
+    let report = ok(report, "sync with newer device fields");
+    assert!(
+        report.size > 0,
+        "known data remains in the synchronized tree"
+    );
+    let config = ok(
+        bench.store.read_config(&bench.id(), &bench.schema),
+        "stored config",
+    );
+    let config = present(config, "stored config");
+    assert_eq!(
+        config
+            .tree
+            .obtain(&path("/nos-wp121t:conf/nom"))
+            .and_then(|node| node.value())
+            .map(|value| value.canonical_form()),
+        Some("router-new".to_owned())
+    );
+    assert_eq!(
+        config
+            .tree
+            .obtain(&path("/nos-wp121t:conf/interface[nom='eth9']/mtu"))
+            .and_then(|node| node.value())
+            .map(|value| value.canonical_form()),
+        Some("9000".to_owned())
+    );
+    let encoded = nos_data::codec_xml::encoder_xml(&config.tree, &Default::default());
+    for discarded in [
+        "future-leaf",
+        "future-container",
+        "nested-leaf",
+        "future-under-list",
+        "future-entry",
+        "secret-value",
+        "private",
+    ] {
+        assert!(
+            !encoded.contains(discarded),
+            "discarded device data leaked: {discarded}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_still_rejects_invalid_values_on_known_nodes() {
+    let bench = Bench::new(config_a()).await;
+    ok(bench.syncing("alice").await, "initial synchronization");
+    let prior = bench.state();
+    let settings = bench.settings();
+    let reply = format!(
+        "<conf xmlns=\"{NS}\"><nom>router-new</nom><interface><nom>eth9</nom><mtu>not-a-number</mtu></interface></conf>"
+    );
+    let mut test_double = TestDouble::new_value(&bench, Ok(reply.into_bytes()));
+
+    let outcome = sync_on_session(
+        &mut test_double,
+        &bench.device(),
+        Some(&settings),
+        &bench.schema,
+        &bench.store,
+        "alice",
+        bench.timestamp(),
+    )
+    .await;
+
+    assert!(
+        matches!(outcome, Err(DeviceError::Data { .. })),
+        "known invalid value must fail: {outcome:?}"
+    );
+    assert!(
+        bench.state() == prior,
+        "invalid known data does not change the stored copy"
+    );
+}
+
 // exigence: NSO-DEVICE-SYNCFROM-01
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_obsolete_base() {
@@ -1050,7 +1146,8 @@ async fn sync_outage_during_read() {
 // exigence: NSO-DEVICE-SYNCFROM-03
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_node_out_of_schema() {
-    let bench = Bench::new(config_a()).await;
+    let mut bench = Bench::new(config_a()).await;
+    bench.profile.strict_read_schema = true;
     ok(bench.syncing("alice").await, "initial synchronization");
     let prior = bench.state();
 
@@ -1281,7 +1378,7 @@ async fn sync_closed_session() {
             return;
         }
     };
-    let bench = Bench::with(config_a(), ids.user, ids.password).await;
+    let mut bench = Bench::with(config_a(), ids.user, ids.password).await;
 
     // success: the session is closed after the commit
     let report = ok(
@@ -1306,6 +1403,7 @@ async fn sync_closed_session() {
     assert!(present(bench.copy(), "copy") == expected(&bench.schema, &bench.sim));
 
     // error: the session is also closed
+    bench.profile.strict_read_schema = true;
     bench.sim.replace_config(
         Datastore::Running,
         data(vec![conf("router", &[]).with_child(element("unknown"))]),

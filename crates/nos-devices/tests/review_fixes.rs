@@ -108,6 +108,7 @@ fn settings() -> EffectiveSettings {
         default_operation: nos_data::merge::DefaultOperation::Merge,
         defaults_mode: nos_data::defaults::DefaultMode::Explicit,
         read_filters: vec!["<conf xmlns=\"urn:t\"/>".to_owned()],
+        strict_read_schema: false,
     }
 }
 

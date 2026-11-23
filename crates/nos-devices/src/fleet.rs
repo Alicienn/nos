@@ -2282,6 +2282,7 @@ mod tests {
                 default_operation: nos_data::merge::DefaultOperation::Merge,
                 defaults_mode: nos_data::defaults::DefaultMode::Explicit,
                 read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+                strict_read_schema: false,
             };
             Self { schema, settings }
         }

@@ -293,6 +293,7 @@ impl ContextSource for ValidContext {
             default_operation: DefaultOperation::Merge,
             defaults_mode: DefaultMode::Explicit,
             read_filters: vec!["<conf xmlns=\"urn:test:flotte\"/>".to_owned()],
+            strict_read_schema: false,
         })
     }
     fn schema(&self, _dev: &Device) -> Result<Arc<YangContext>, DeviceError> {

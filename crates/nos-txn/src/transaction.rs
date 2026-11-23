@@ -3341,6 +3341,7 @@ mod tests {
                 default_operation: nos_data::merge::DefaultOperation::Merge,
                 defaults_mode: nos_data::defaults::DefaultMode::Explicit,
                 read_filters: vec![],
+                strict_read_schema: false,
             })
         }
     }
@@ -4260,6 +4261,7 @@ mod tests {
                     default_operation: nos_data::merge::DefaultOperation::Merge,
                     defaults_mode: nos_data::defaults::DefaultMode::Reduce,
                     read_filters: Vec::new(),
+                    strict_read_schema: false,
                 })
             }
         }
