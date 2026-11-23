@@ -461,7 +461,10 @@ impl Link {
         // Safety: `module` belongs to the live context. Implemented modules have compiled data;
         // import-only modules retain parsed YANG and are printed in source form. The returned
         // bytes remain owned by the output until it is freed.
-        let format = if unsafe { (*module).implemented != 0 } {
+        // The parsed tree is kept by the context (LY_CTX_SET_PRIV_PARSED): print the source form
+        // (imports, typedefs and groupings as written) whenever it is there, the compiled form
+        // otherwise.
+        let format = if unsafe { (*module).parsed.is_null() && (*module).implemented != 0 } {
             ffi::LYS_OUTFORMAT::LYS_OUT_YANG_COMPILED
         } else {
             ffi::LYS_OUTFORMAT::LYS_OUT_YANG

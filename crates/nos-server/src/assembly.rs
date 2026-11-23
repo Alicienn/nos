@@ -11450,16 +11450,13 @@ mod tests {
             }
         }"#;
         let schema = Arc::new(
-            ContextBuilder::new()
-                .add_module_text(
-                    nos_compat::ncs_models::EMBEDDED_YANG_MODELS[0].1,
-                    nos_yang::context::FormatSource::Yang,
-                )
+            Ok::<_, nos_yang::errors::YangError>(ContextBuilder::new())
                 .and_then(|builder| {
-                    builder.add_module_text(
-                        nos_compat::ncs_models::EMBEDDED_YANG_MODELS[1].1,
-                        nos_yang::context::FormatSource::Yang,
-                    )
+                    nos_compat::ncs_models::EMBEDDED_YANG_MODELS
+                        .iter()
+                        .try_fold(builder, |builder, (_, model)| {
+                            builder.add_module_text(model, nos_yang::context::FormatSource::Yang)
+                        })
                 })
                 .and_then(|builder| {
                     builder.add_module_text(package, nos_yang::context::FormatSource::Yang)
