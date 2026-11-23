@@ -33,6 +33,10 @@ pub trait SchemasProvider: Send + Sync {
     fn schema(&self, device: &str) -> Option<Arc<YangContext>>;
     /// Profile (M6) of the device, or `None` if it is unknown. No `ned-id` in J3.
     fn profile(&self, device: &str) -> Option<String>;
+    /// Canonical `namespace:name` NED identity, if the device is associated with a loaded NED.
+    fn ned_id(&self, _device: &str) -> Option<String> {
+        None
+    }
     /// All known devices, sorted.
     fn devices(&self) -> Vec<String>;
 }
@@ -689,19 +693,40 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             }
             NodeTemplate::Instruction(i) => match i {
                 InstructionTemplate::IfNedId {
-                    branches, position, ..
+                    branches,
+                    otherwise,
+                    position,
                 } => {
-                    let device_name = branches
-                        .first()
-                        .map(|(kind, _, _)| match kind {
-                            super::NedIdKind::Credentials => "if-ned-id",
-                            super::NedIdKind::Pattern => "if-ned-id-match",
-                        })
-                        .unwrap_or("if-ned-id");
-                    Err(TemplateError::InstructionNotSupported {
-                        position: position.clone(),
-                        name: device_name.into(),
-                    })
+                    if !self
+                        .context
+                        .schemas
+                        .devices()
+                        .iter()
+                        .any(|device| self.context.schemas.ned_id(device).is_some())
+                    {
+                        let name = branches
+                            .first()
+                            .map(|(kind, _, _)| match kind {
+                                super::NedIdKind::Credentials => "if-ned-id",
+                                super::NedIdKind::Pattern => "if-ned-id-match",
+                            })
+                            .unwrap_or("if-ned-id");
+                        return Err(TemplateError::InstructionNotSupported {
+                            position: position.clone(),
+                            name: name.to_owned(),
+                        });
+                    }
+                    for (_, _, body) in branches {
+                        for child in body {
+                            self.static_checks_scope(child, scope)?;
+                        }
+                    }
+                    if let Some(body) = otherwise {
+                        for child in body {
+                            self.static_checks_scope(child, scope)?;
+                        }
+                    }
+                    Ok(())
                 }
                 InstructionTemplate::If {
                     branches,
@@ -1544,11 +1569,32 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 };
                 self.copy_node(source, &self.target.clone(), &device, &schema, position)
             }
-            InstructionTemplate::IfNedId { position, .. } => {
-                Err(TemplateError::InstructionNotSupported {
-                    position: position.clone(),
-                    name: "if-ned-id".into(),
-                })
+            InstructionTemplate::IfNedId {
+                branches,
+                otherwise,
+                ..
+            } => {
+                let ned_id = self
+                    .device
+                    .as_deref()
+                    .and_then(|device| self.context.schemas.ned_id(device));
+                for (kind, condition, body) in branches {
+                    let matches = ned_id.as_deref().is_some_and(|id| match kind {
+                        super::NedIdKind::Credentials => condition
+                            .split_whitespace()
+                            .any(|candidate| candidate == id),
+                        super::NedIdKind::Pattern => {
+                            regex::Regex::new(condition).is_ok_and(|pattern| pattern.is_match(id))
+                        }
+                    });
+                    if matches {
+                        return self.evaluate_sequence(body, scope, depth + 1);
+                    }
+                }
+                if let Some(body) = otherwise {
+                    self.evaluate_sequence(body, scope, depth + 1)?;
+                }
+                Ok(())
             }
         }
     }

@@ -621,6 +621,30 @@ fn pi_parts(s: &str) -> (&str, &str) {
     let n = t.find(char::is_whitespace).unwrap_or(t.len());
     (&t[..n], t[n..].trim())
 }
+
+fn normalize_ned_id_condition(
+    condition: &str,
+    prefixes: &BTreeMap<String, (String, usize)>,
+    is_pattern: bool,
+) -> String {
+    if is_pattern {
+        return condition.to_owned();
+    }
+    condition
+        .split_whitespace()
+        .map(|candidate| {
+            let Some((prefix, name)) = candidate.split_once(':') else {
+                return candidate.to_owned();
+            };
+            prefixes.get(prefix).map_or_else(
+                || candidate.to_owned(),
+                |(namespace, _)| format!("{namespace}:{name}"),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn extract_macros(
     mut ts: Vec<Tok>,
     n: &str,
@@ -1476,7 +1500,7 @@ fn parse_instruction_block(
                 } else {
                     NedIdKind::Credentials
                 },
-                args.into(),
+                normalize_ned_id_condition(args, prefixes, kind.ends_with("match")),
                 Vec::new(),
             )],
             otherwise: None,
@@ -1655,11 +1679,13 @@ fn parse_instruction_block(
                 if let Some(Tok::Pi(raw, ep)) = ts.get(j) {
                     let (kind, args) = pi_parts(raw);
                     if matches!(kind, "elif-ned-id" | "elif-ned-id-match") {
-                        let kind = if kind.ends_with("match") {
+                        let is_pattern = kind.ends_with("match");
+                        let kind = if is_pattern {
                             NedIdKind::Pattern
                         } else {
                             NedIdKind::Credentials
                         };
+                        let condition = normalize_ned_id_condition(args, prefixes, is_pattern);
                         j += 1;
                         let (branch_body, q) = parse_sequence(
                             ts,
@@ -1673,7 +1699,7 @@ fn parse_instruction_block(
                                 opening: Some(*at),
                             },
                         )?;
-                        branches.push((kind, args.to_owned(), branch_body));
+                        branches.push((kind, condition, branch_body));
                         j = q;
                         continue;
                     }
@@ -2083,6 +2109,22 @@ fn parse_assignment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ned_identity_qnames_are_resolved_to_their_xml_namespace() {
+        let prefixes = BTreeMap::from([(
+            "id".to_owned(),
+            ("http://tail-f.com/ns/ned-id/x-nc-1.0".to_owned(), 0),
+        )]);
+        assert_eq!(
+            normalize_ned_id_condition("id:x-nc-1.0 other:y", &prefixes, false),
+            "http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0 other:y"
+        );
+        assert_eq!(
+            normalize_ned_id_condition("x-nc-.*", &prefixes, true),
+            "x-nc-.*"
+        );
+    }
 
     // exigence: BRIEF-TEST-1, NSO-TEMPLATE-MACRO-07
     #[test]

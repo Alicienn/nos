@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 quick-xml.workspace = true
+regex.workspace = true
 nos-yang = { path = "../nos-yang" }
 nos-data = { path = "../nos-data" }
 nos-store = { path = "../nos-store" }

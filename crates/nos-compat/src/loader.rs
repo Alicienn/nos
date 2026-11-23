@@ -1391,6 +1391,9 @@ pub struct PackageSet {
     /// Compiled YANG context: compatible `ncs` models, then `src/yang/` of each active package.
     /// `None`: no active package.
     pub yang_context: Option<std::sync::Arc<nos_yang::context::YangContext>>,
+    /// Device schemas compiled independently for each NETCONF NED identity.
+    pub ned_schemas:
+        BTreeMap<crate::meta_package::NedIdentity, std::sync::Arc<nos_yang::context::YangContext>>,
     /// NSO version emulated with which the set was validated.
     pub emulated_ncs_version: String,
 }
@@ -1848,6 +1851,14 @@ impl Loader {
             .clone()
     }
 
+    /// Returns the compiled device schema for a loaded NETCONF NED identity.
+    pub fn ned_schema(
+        &self,
+        identity: &crate::meta_package::NedIdentity,
+    ) -> Option<std::sync::Arc<nos_yang::context::YangContext>> {
+        self.set()?.ned_schemas.get(identity).cloned()
+    }
+
     /// The state of each package, sorted by name (`packages list_entries`). Empty before the first `do_load`.
     ///
     /// ```no_run
@@ -2207,6 +2218,45 @@ fn compile_context(
         }
     }
     Ok(Some(std::sync::Arc::new(c.compile()?)))
+}
+
+fn compile_ned_schema(
+    ncs: &Option<PathBuf>,
+    identity: &crate::meta_package::NedIdentity,
+    package: &Package,
+) -> Result<std::sync::Arc<nos_yang::context::YangContext>, CompatError> {
+    let mut builder = nos_yang::context::ContextBuilder::new();
+    let source = if let Some(folder) = ncs {
+        Some(crate::ncs_models::NcsModelSource::from_folder(folder)?)
+    } else {
+        crate::ncs_models::NcsModelSource::from_environment()?
+    };
+    let custom_ned_module = source
+        .as_ref()
+        .and_then(|source| source.folder())
+        .map(Path::to_path_buf);
+    if let Some(source) = source {
+        builder = source.add_to_builder(builder)?;
+    }
+    if custom_ned_module.is_some_and(|folder| !folder.join("tailf-ncs-ned.yang").is_file()) {
+        builder = builder.add_module_text(
+            crate::ncs_models::EMBEDDED_YANG_MODELS[1].1,
+            nos_yang::context::FormatSource::Yang,
+        )?;
+    }
+    for model in package.yang_models() {
+        builder = builder.add_file(model)?;
+    }
+    let namespace = identity
+        .namespace
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let name = &identity.name;
+    let identity_module = format!(
+        "module nos-ned-identity {{ yang-version 1.1; namespace \"{namespace}\"; prefix nedid; import tailf-ncs-ned {{ prefix ned; }} identity {name} {{ base ned:netconf-ned-id; }} }}"
+    );
+    builder = builder.add_module_text(&identity_module, nos_yang::context::FormatSource::Yang)?;
+    Ok(std::sync::Arc::new(builder.compile()?))
 }
 
 fn validate_archive_path(path: &Path, depth: u32) -> Option<PathBuf> {
@@ -2851,7 +2901,16 @@ impl Loader {
             }
             let mut warnings = Vec::new();
             if m.mode_templates == crate::meta_package::TemplateLoadingMode::Strict
-                && !m.ned_id_supported.is_empty()
+                && !metas.values().any(|loaded_meta| {
+                    loaded_meta.components.iter().any(|component| {
+                        matches!(
+                            &component.kind,
+                            crate::meta_package::ComponentKind::Ned(ned)
+                                if ned.kind == crate::meta_package::NedKind::Netconf
+                                    && ned.ned_id.as_ref().is_some_and(|id| m.supported_ned_id(id))
+                        )
+                    })
+                })
                 && !m.ned_id_supported.iter().any(|id| {
                     self.ned_to_profile
                         .read()
@@ -2910,7 +2969,11 @@ impl Loader {
                 components,
                 vm: if m.components.iter().any(|c| matches!(&c.kind,crate::meta_package::ComponentKind::Application(a) if a.language==crate::meta_package::ApplicationLanguage::Python)) && source.join("python").is_dir() { Some(m.python.as_ref().map_or_else(||m.name.clone(),|p|p.vm_name.clone())) } else { None },
             };
-            if let Some(p) = &package {
+            if let Some(p) = &package
+                && !m.components.iter().any(|component| {
+                    matches!(component.kind, crate::meta_package::ComponentKind::Ned(_))
+                })
+            {
                 active_items.push((n.clone(), m.clone(), p.clone()));
             }
             loads.push(LoadedPackage {
@@ -2921,9 +2984,66 @@ impl Loader {
         }
         loads.sort_by_key(|a| a.state.status == PackageStatus::Error);
         let context = compile_context(&self.config.ncs_models, &active_items)?;
+        let mut ned_schemas = BTreeMap::new();
+        for loaded in &mut loads {
+            let Some(meta) = loaded.meta.as_ref() else {
+                continue;
+            };
+            let Some(package) = loaded.package.as_ref() else {
+                continue;
+            };
+            let mut package_error = None;
+            for component in &meta.components {
+                let crate::meta_package::ComponentKind::Ned(ned) = &component.kind else {
+                    continue;
+                };
+                if ned.kind != crate::meta_package::NedKind::Netconf {
+                    let has_supported_component = loaded.state.components.iter().any(|state| {
+                        !matches!(state.kind, crate::meta_package::ComponentKind::Ned(_))
+                            && state.status == ComponentStatus::Active
+                    });
+                    if !has_supported_component {
+                        package_error = Some(CompatError::UnsupportedComponent {
+                            package: loaded.state.name.clone(),
+                            component: component.name.clone(),
+                            kind: component.kind.label().to_owned(),
+                        });
+                    }
+                    break;
+                }
+                let Some(identity) = &ned.ned_id else {
+                    package_error = Some(CompatError::NedWithoutProfile {
+                        package: loaded.state.name.clone(),
+                        ned_id: String::new(),
+                    });
+                    break;
+                };
+                match compile_ned_schema(&self.config.ncs_models, identity, package) {
+                    Ok(schema) => {
+                        ned_schemas.insert(identity.clone(), schema);
+                    }
+                    Err(error) => {
+                        package_error = Some(error);
+                        break;
+                    }
+                }
+            }
+            if let Some(error) = package_error {
+                loaded.state.status = PackageStatus::Error;
+                loaded.state.error = Some(error.clone());
+                if let Some(component) = loaded.state.components.iter_mut().find(|component| {
+                    matches!(component.kind, crate::meta_package::ComponentKind::Ned(_))
+                }) {
+                    component.status = ComponentStatus::NotSupported;
+                    component.error = Some(error);
+                }
+            }
+        }
+        loads.sort_by_key(|package| package.state.status == PackageStatus::Error);
         Ok(std::sync::Arc::new(PackageSet {
             packages: loads,
             yang_context: context,
+            ned_schemas,
             emulated_ncs_version: self.config.emulated_ncs_version.clone(),
         }))
     }
@@ -3263,6 +3383,7 @@ mod tests {
                 },
             ],
             yang_context: None,
+            ned_schemas: BTreeMap::new(),
             emulated_ncs_version: "6.1.21".to_owned(),
         };
         let new = PackageSet {
@@ -3284,6 +3405,7 @@ mod tests {
                 },
             ],
             yang_context: None,
+            ned_schemas: BTreeMap::new(),
             emulated_ncs_version: "6.1.21".to_owned(),
         };
         let prior = BTreeMap::from([
