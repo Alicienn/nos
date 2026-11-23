@@ -118,6 +118,47 @@ impl ServerCore {
             .and_then(|node| node.service_point())
     }
 
+    /// Returns `true` if `root` targets a service point (either a top-level service list/container
+    /// or `/tailf-ncs:services/<nano-service>` where every edited child is a nano servicepoint).
+    fn node_edition_is_service(&self, root: &nos_data::merge::NodeEdition) -> bool {
+        if self.root_service_point(&root.path).is_some() {
+            return true;
+        }
+        let Some(first) = root.path.steps().first() else {
+            return false;
+        };
+        if first.module.as_deref() != Some("tailf-ncs") || first.name != "services" {
+            return false;
+        }
+        if root.path.steps().len() >= 2 {
+            return self.nested_nano_service_point(&root.path).is_some();
+        }
+        !root.children.is_empty()
+            && root
+                .children
+                .iter()
+                .all(|child| self.nested_nano_service_point(&child.path).is_some())
+    }
+
+    fn nested_nano_service_point(&self, path: &nos_data::path::DataPath) -> Option<String> {
+        let steps = path.steps();
+        if steps.len() < 2 {
+            return None;
+        }
+        let first = &steps[0];
+        let second = &steps[1];
+        if first.module.as_deref() != Some("tailf-ncs") || first.name != "services" {
+            return None;
+        }
+        let child_mod = second.module.as_deref()?;
+        let sp = self
+            .schema_server
+            .node(&format!("/tailf-ncs:services/{child_mod}:{}", second.name))
+            .ok()
+            .and_then(|node| node.service_point())?;
+        self.server.is_nano_servicepoint(&sp).then_some(sp)
+    }
+
     /// Splits an edit of the server tree into `(service roots, other roots)`.
     pub(super) fn split_service_edition(
         &self,
@@ -130,7 +171,7 @@ impl ServerCore {
             .roots
             .iter()
             .cloned()
-            .partition(|root| self.root_service_point(&root.path).is_some());
+            .partition(|root| self.node_edition_is_service(root));
         let part = |roots: Vec<nos_data::merge::NodeEdition>| {
             (!roots.is_empty()).then(|| nos_data::merge::Edition {
                 schema: Arc::clone(&edition.schema),
@@ -248,21 +289,41 @@ impl ServerCore {
         let mut found = BTreeMap::new();
         for root in tree.roots() {
             let path = root.path();
-            let Some(point) = self.root_service_point(&path) else {
+            if let Some(point) = self.root_service_point(&path) {
+                let xml = nos_data::codec_xml::encoder_xml(
+                    &tree.extract(std::slice::from_ref(&path)),
+                    &nos_data::codec_xml::EncodingOptions::default(),
+                );
+                found.insert(
+                    IdInstance::from_path(&path).text().to_owned(),
+                    Instance {
+                        point,
+                        key: instance_key(&path),
+                        xml,
+                    },
+                );
                 continue;
-            };
-            let xml = nos_data::codec_xml::encoder_xml(
-                &tree.extract(std::slice::from_ref(&path)),
-                &nos_data::codec_xml::EncodingOptions::default(),
-            );
-            found.insert(
-                IdInstance::from_path(&path).text().to_owned(),
-                Instance {
-                    point,
-                    key: instance_key(&path),
-                    xml,
-                },
-            );
+            }
+            if root.schema().module() == "tailf-ncs" && root.name() == "services" {
+                for child in root.children() {
+                    let child_path = child.path();
+                    let Some(point) = self.nested_nano_service_point(&child_path) else {
+                        continue;
+                    };
+                    let xml = nos_data::codec_xml::encoder_xml(
+                        &tree.extract(std::slice::from_ref(&child_path)),
+                        &nos_data::codec_xml::EncodingOptions::default(),
+                    );
+                    found.insert(
+                        IdInstance::from_path(&child_path).text().to_owned(),
+                        Instance {
+                            point,
+                            key: instance_key(&child_path),
+                            xml,
+                        },
+                    );
+                }
+            }
         }
         found
     }
@@ -408,25 +469,65 @@ impl ServerCore {
                 text.push('\n');
             }
         }
-        let device = self
+        let all_nano = !requests.is_empty()
+            && requests
+                .iter()
+                .all(|req| self.server.is_nano_servicepoint(service_request_point(req)));
+        let maybe_device = self
             .server
             .list_devices()
             .await?
             .into_iter()
             .map(|device| device.id)
-            .min_by(|a, b| a.as_str().cmp(b.as_str()))
-            .ok_or_else(|| operation_failed("no device declared to plan the service".to_owned()))?;
-        let schema = self.server.models(&device).await?;
-        let plan = self
-            .server
-            .compute_plan(
-                &device,
-                ModificationTarget::Edition(nos_data::merge::Edition {
-                    schema,
-                    roots: Vec::new(),
-                }),
-            )
-            .await?;
+            .min_by(|a, b| a.as_str().cmp(b.as_str()));
+        let (plan, devices) = match maybe_device {
+            Some(device) => {
+                let schema = self.server.models(&device).await?;
+                let plan = self
+                    .server
+                    .compute_plan(
+                        &device,
+                        ModificationTarget::Edition(nos_data::merge::Edition {
+                            schema,
+                            roots: Vec::new(),
+                        }),
+                    )
+                    .await?;
+                (plan, vec![device])
+            }
+            None if all_nano => {
+                let empty_tree = DataTree::new(Arc::clone(&self.schema_server));
+                let empty_diff = nos_data::diff::diff(&empty_tree, &empty_tree)
+                    .map_err(|e| NorthError::Data(Box::new(e)))?;
+                let device = DeviceId::new("nano-local").map_err(|e| NorthError::Usage {
+                    message: e.to_string(),
+                })?;
+                let plan = Plan {
+                    id: nos_txn::tracked::IdTransaction::new(),
+                    device,
+                    version_base: CommitNumber(0),
+                    target: nos_data::tree::IdDatastore::Running,
+                    difference: empty_diff,
+                    desired: empty_tree,
+                    revision_sent: nos_data::merge::Edition {
+                        schema: Arc::clone(&self.schema_server),
+                        roots: Vec::new(),
+                    },
+                    load: Vec::new(),
+                    steps: Vec::new(),
+                    fingerprint: PlanFingerprint::from_bytes([0u8; 32]),
+                    default_operation: nos_data::merge::DefaultOperation::Merge,
+                    fingerprint_schema: self.schema_server.fingerprint(),
+                    defaults_mode: nos_data::defaults::DefaultMode::Explicit,
+                };
+                (plan, Vec::new())
+            }
+            None => {
+                return Err(operation_failed(
+                    "no device declared to plan the service".to_owned(),
+                ));
+            }
+        };
         let fingerprint = plan.fingerprint;
         self.service_plans
             .lock()
@@ -443,7 +544,7 @@ impl ServerCore {
         Ok(NorthPlan {
             plan,
             fingerprint,
-            devices: vec![device],
+            devices,
             empty,
         })
     }

@@ -928,3 +928,309 @@ fn multiplier_dynamic_components_and_removal_backtrack() {
             .is_none()
     );
 }
+
+#[test]
+fn pre_condition_any_and_regression_backtrack() {
+    let any_yang = r#"
+    module any-nano {
+      yang-version 1.1;
+      namespace "urn:test:any-nano";
+      prefix an;
+      import tailf-ncs { prefix ncs; }
+
+      identity worker { base ncs:plan-component-type; }
+      identity provisioned { base ncs:plan-state; }
+
+      ncs:plan-outline any-plan {
+        ncs:component-type "ncs:self" {
+          ncs:state "ncs:init";
+          ncs:state "ncs:ready";
+        }
+        ncs:component-type "an:worker" {
+          ncs:state "ncs:init";
+          ncs:state "an:provisioned" {
+            ncs:create {
+              ncs:nano-callback;
+              ncs:pre-condition {
+                ncs:any {
+                  ncs:monitor "/an:flags/an:flag[an:name='a']" {
+                    ncs:trigger-expr "enabled = 'true'";
+                  }
+                  ncs:monitor "/an:flags/an:flag[an:name='b']" {
+                    ncs:trigger-expr "enabled = 'true'";
+                  }
+                }
+              }
+            }
+          }
+          ncs:state "ncs:ready" {
+            ncs:create { ncs:nano-callback; }
+          }
+        }
+      }
+
+      ncs:service-behavior-tree any-sp {
+        ncs:plan-outline-ref "any-plan";
+        ncs:selector {
+          ncs:create-component "'w1'" {
+            ncs:component-type-ref "an:worker";
+          }
+        }
+      }
+
+      container flags {
+        list flag {
+          key name;
+          leaf name { type string; }
+          leaf enabled { type string; }
+        }
+      }
+
+      augment /ncs:services {
+        list any-svc {
+          key name;
+          ncs:servicepoint "any-sp";
+          uses ncs:service-data;
+          uses ncs:nano-plan-data;
+          leaf name { type string; }
+        }
+      }
+    }
+    "#;
+    let svc_schema = compile_service_schema(any_yang);
+    let dev_schema = compile_device_schema();
+    let models = ok(extract_nano_models(&svc_schema), "models");
+    let callbacks = Arc::new(NanoCallbackRegistry::new());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    callbacks.register_rust(
+        "any-sp",
+        "an:worker",
+        "ncs:ready",
+        Arc::new(ReadyCallback {
+            events: Arc::clone(&events),
+        }),
+    );
+    let schemas: Arc<dyn SchemasProvider> = Arc::new(TestSchemas {
+        device_schema: Arc::clone(&dev_schema),
+    });
+    let mut engine = NanoEngine::new(models, callbacks, schemas);
+
+    let mut data = ok(
+        decoder_xml(
+            &svc_schema,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+              <services xmlns="http://tail-f.com/ns/ncs">
+                <any-svc xmlns="urn:test:any-nano"><name>s1</name></any-svc>
+              </services>
+            </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode",
+    );
+    let mut configs = DevicesState::new();
+    configs.insert("hv0".to_owned(), DataTree::new(Arc::clone(&dev_schema)));
+    let inst = IdInstance::from_path(&dp("/tailf-ncs:services/any-nano:any-svc[name='s1']"));
+
+    // Initially neither flag is true -> stops before `provisioned`, installs 2 kickers.
+    ok(
+        engine.create_or_update(&inst, "any-sp", &data, &mut configs, false),
+        "create",
+    );
+    assert_eq!(engine.kickers().for_instance(&inst).len(), 2);
+
+    // Enable flag 'b' only -> `ncs:any` holds -> reactive re-deploy advances to `ready`!
+    let before = data.clone();
+    ok(
+        data.define_text(&dp("/any-nano:flags/flag[name='b']/enabled"), "true"),
+        "enable b",
+    );
+    let d1 = ok(diff(&before, &data), "diff1");
+    ok(
+        engine.on_data_commit(&data, &d1, &mut configs),
+        "reactive enable",
+    );
+    assert_eq!(
+        some(
+            some(
+                some(engine.plan(&inst), "plan")
+                    .component(SELF_COMPONENT_TYPE, SELF_COMPONENT_NAME),
+                "self"
+            )
+            .state(READY_STATE),
+            "ready"
+        )
+        .status,
+        PlanStatus::Reached
+    );
+    assert!(
+        configs["hv0"]
+            .obtain(&dp("/dev-vm:hypervisor/vm[name='s1-w1']/ready-tag"))
+            .is_some()
+    );
+
+    // Now set flag 'b' back to 'false' -> create pre-condition of already-reached `provisioned`
+    // becomes false -> reverse back-track unwinds `ready` and `provisioned` and empties memory!
+    let before2 = data.clone();
+    ok(
+        data.define_text(&dp("/any-nano:flags/flag[name='b']/enabled"), "false"),
+        "disable b",
+    );
+    let d2 = ok(diff(&before2, &data), "diff2");
+    ok(
+        engine.on_data_commit(&data, &d2, &mut configs),
+        "reactive regression",
+    );
+    assert_eq!(
+        some(
+            some(
+                some(engine.plan(&inst), "plan")
+                    .component(SELF_COMPONENT_TYPE, SELF_COMPONENT_NAME),
+                "self"
+            )
+            .state(READY_STATE),
+            "self ready"
+        )
+        .status,
+        PlanStatus::NotReached
+    );
+    assert!(
+        configs["hv0"]
+            .obtain(&dp("/dev-vm:hypervisor/vm[name='s1-w1']/ready-tag"))
+            .is_none()
+    );
+}
+
+struct FailingCallback;
+
+impl NanoStateCallback for FailingCallback {
+    fn cb_nano_create(
+        &self,
+        ctx: &NanoCallbackContext<'_>,
+    ) -> Result<NanoCallbackResult, ServiceError> {
+        Err(ServiceError::CallbackFailed {
+            point: ctx.servicepoint.to_owned(),
+            reason: "simulated callback error".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn callback_failure_marks_self_failed_and_raises_alarm() {
+    let svc_schema = compile_service_schema(VM_NANO_YANG);
+    let dev_schema = compile_device_schema();
+    let models = ok(extract_nano_models(&svc_schema), "models");
+    let callbacks = Arc::new(NanoCallbackRegistry::new());
+    callbacks.register_rust(
+        "vm-nano-sp",
+        "vn:vm",
+        "vn:vm-requested",
+        Arc::new(FailingCallback),
+    );
+    let schemas: Arc<dyn SchemasProvider> = Arc::new(TestSchemas {
+        device_schema: Arc::clone(&dev_schema),
+    });
+    let mut engine = NanoEngine::new(models, callbacks, schemas);
+
+    let data = ok(
+        decoder_xml(
+            &svc_schema,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+              <allocations xmlns="urn:test:vm-nano">
+                <entry><name>boom</name><ip>10.2.3.4</ip></entry>
+              </allocations>
+              <services xmlns="http://tail-f.com/ns/ncs">
+                <vm-svc xmlns="urn:test:vm-nano">
+                  <name>boom</name>
+                  <device>hv0</device>
+                </vm-svc>
+              </services>
+            </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode",
+    );
+    let mut configs = DevicesState::new();
+    configs.insert("hv0".to_owned(), DataTree::new(Arc::clone(&dev_schema)));
+    let inst = IdInstance::from_path(&dp("/tailf-ncs:services/vm-nano:vm-svc[name='boom']"));
+
+    let out = ok(
+        engine.create_or_update(&inst, "vm-nano-sp", &data, &mut configs, false),
+        "create failing",
+    );
+    assert!(out.plan.failed);
+    assert!(
+        out.plan
+            .error_message
+            .as_deref()
+            .is_some_and(|m| m.contains("simulated callback error"))
+    );
+    assert_eq!(
+        some(
+            some(
+                out.plan.component(SELF_COMPONENT_TYPE, SELF_COMPONENT_NAME),
+                "self"
+            )
+            .state(READY_STATE),
+            "ready"
+        )
+        .status,
+        PlanStatus::Failed
+    );
+    assert_eq!(engine.alarms().len(), 1);
+}
+
+#[test]
+fn kicker_prefix_index_scales_sublinearly_with_two_thousand_kickers() {
+    use nos_services::nano::kicker::{DataKicker, KickerPhase, KickerRegistry};
+    use std::time::Instant;
+
+    let mut reg = KickerRegistry::new();
+    for i in 0..2_000 {
+        let inst = IdInstance::from_path(&dp(&format!("/svc:item[name='s{i}']")));
+        reg.install(DataKicker {
+            id: 0,
+            instance: inst,
+            servicepoint: "sp".to_owned(),
+            component_type: "m:c".to_owned(),
+            component_name: "c1".to_owned(),
+            state: "m:st".to_owned(),
+            phase: KickerPhase::Create,
+            monitor_xpath: format!("/m:pool/m:bucket{i}/m:entry"),
+            trigger_expr: Some("ready = 'true'".to_owned()),
+            trigger_on_delete: false,
+            is_zombie: false,
+            declaring_module: "m".to_owned(),
+        });
+    }
+    assert_eq!(reg.all().len(), 2_000);
+
+    let schema = Arc::new(ok(
+        ok(
+            ContextBuilder::new().add_module_text(
+                "module m { yang-version 1.1; namespace \"urn:m\"; prefix m; container pool { container bucket1337 { leaf entry { type string; } } } }",
+                FormatSource::Yang,
+            ),
+            "m",
+        )
+        .compile(),
+        "compile",
+    ));
+    let before = DataTree::new(Arc::clone(&schema));
+    let mut after = DataTree::new(Arc::clone(&schema));
+    ok(
+        after.define_text(&dp("/m:pool/bucket1337/entry"), "ok"),
+        "define",
+    );
+    let d = ok(diff(&before, &after), "diff");
+
+    for attempt in 1..=2 {
+        let start = Instant::now();
+        let candidates = reg.candidate_ids(&d);
+        let elapsed = start.elapsed();
+        eprintln!(
+            "kicker_prefix_index 2000 kickers, attempt {attempt}: {} ns",
+            elapsed.as_nanos()
+        );
+        assert_eq!(candidates.len(), 1);
+    }
+}

@@ -233,14 +233,11 @@ impl KickerRegistry {
         let mut indexed = BTreeSet::new();
         let mut use_wildcard = wildcard || paths.is_empty();
         for path in paths {
-            let target = match path.parent() {
-                Some(parent) if !parent.is_root() => parent.clone(),
-                _ => {
-                    use_wildcard = true;
-                    path
-                }
-            };
-            indexed.insert(target);
+            if path.is_root() {
+                use_wildcard = true;
+            } else {
+                indexed.insert(path);
+            }
         }
         if use_wildcard {
             self.wildcard_kickers.insert(id);
@@ -310,11 +307,43 @@ impl KickerRegistry {
     /// Finds candidate kickers whose monitored path intersects `difference` (sub-linear prefix lookup).
     pub fn candidate_ids(&self, difference: &Difference) -> BTreeSet<u64> {
         let mut candidates = self.wildcard_kickers.clone();
-        for path in difference.touched_paths() {
-            let local = normalize_local_path(&path);
-            add_index_matches(&self.path_index, &local, &mut candidates);
+        for change in difference.changes() {
+            match &change.kind {
+                ChangeKind::Created { content, .. } => {
+                    self.collect_ancestors(&normalize_local_path(&change.path), &mut candidates);
+                    self.collect_subtree_exact(content.view(), &mut candidates);
+                }
+                ChangeKind::Deleted { old, .. } => {
+                    let local = normalize_local_path(&change.path);
+                    add_index_matches(&self.path_index, &local, &mut candidates);
+                    self.collect_subtree_exact(old.view(), &mut candidates);
+                }
+                ChangeKind::ModifiedValue { .. } | ChangeKind::Moved { .. } => {
+                    let local = normalize_local_path(&change.path);
+                    add_index_matches(&self.path_index, &local, &mut candidates);
+                }
+            }
         }
         candidates
+    }
+
+    fn collect_ancestors(&self, path: &DataPath, out: &mut BTreeSet<u64>) {
+        for depth in 1..=path.depth() {
+            let prefix = DataPath::from_steps(path.steps()[..depth].to_vec());
+            if let Some(ids) = self.path_index.get(&prefix) {
+                out.extend(ids.iter().copied());
+            }
+        }
+    }
+
+    fn collect_subtree_exact(&self, view: nos_data::tree::NodeView<'_>, out: &mut BTreeSet<u64>) {
+        let local = normalize_local_path(&view.path());
+        if let Some(ids) = self.path_index.get(&local) {
+            out.extend(ids.iter().copied());
+        }
+        for child in view.children() {
+            self.collect_subtree_exact(child, out);
+        }
     }
 
     /// Returns a kicker by id.

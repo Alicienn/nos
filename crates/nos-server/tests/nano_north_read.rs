@@ -1,0 +1,431 @@
+//! Integration tests for Point 7: reading nano-service operational plans, zombies, and
+//! `side-effect-queue` via interactive CLI (`show services <svc> <key> plan`, `show side-effect-queue`),
+//! NETCONF `<get>`, and RESTCONF (`Core::read_state`), plus per-state `dry-run` preview.
+
+use std::fmt::Display;
+use std::fs;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use nos_compat::ncs_models::NcsModelSource;
+use nos_data::codec_json::{JsonEncodingOptions, encoder_json};
+use nos_data::codec_xml::{DecodingOptions, EncodingOptions, decoder_xml, encoder_xml};
+use nos_data::diff::diff;
+use nos_data::path::DataPath;
+use nos_north::cli_interactive::session::SessionCli;
+use nos_north::errors::NorthError;
+use nos_north::netconf_server::session::TerminalParameters;
+use nos_north::tls::{
+    Authenticator, Core, Identity, InfoSession, Listener, ListenerLimits, ListenersContext, Method,
+    NorthboundTarget,
+};
+use nos_server::assembly::{Server, ServerCore};
+use nos_server::config::Configuration;
+use nos_server::server_schema::{self, PackageYang};
+use nos_services::memory::{DevicesState, IdInstance};
+use nos_services::nano::side_effect::{PostActionExecutor, SideEffectItem};
+use nos_store::engine::Timestamp;
+
+static NEXT_DIR: AtomicUsize = AtomicUsize::new(1);
+
+const PACKAGE_META: &str = r#"<ncs-package xmlns="http://tail-f.com/ns/ncs-packages">
+  <name>vm-nano</name>
+  <package-version>1.0</package-version>
+  <ncs-min-version>6.0</ncs-min-version>
+</ncs-package>
+"#;
+
+const PACKAGE_YANG: &str = r#"
+module vm-nano {
+  yang-version 1.1;
+  namespace "urn:test:server-vm-nano";
+  prefix vn;
+  import tailf-ncs { prefix ncs; }
+
+  identity vm { base ncs:plan-component-type; }
+  identity vm-requested { base ncs:plan-state; }
+
+  ncs:plan-outline vm-plan {
+    ncs:component-type "ncs:self" {
+      ncs:state "ncs:init";
+      ncs:state "ncs:ready";
+    }
+    ncs:component-type "vn:vm" {
+      ncs:state "ncs:init";
+      ncs:state "vn:vm-requested" {
+        ncs:create {
+          ncs:nano-callback;
+          ncs:pre-condition {
+            ncs:monitor "/vn:allocations/vn:entry[vn:name=$SERVICE/name]" {
+              ncs:trigger-expr "ip != ''";
+            }
+          }
+          ncs:post-action-node "/vn:provisioner" {
+            ncs:action-name "boot-vm";
+            ncs:sync;
+          }
+        }
+      }
+      ncs:state "ncs:ready";
+    }
+  }
+
+  ncs:service-behavior-tree vm-nano-sp {
+    ncs:plan-outline-ref "vm-plan";
+    ncs:selector {
+      ncs:create-component "'vm1'" {
+        ncs:component-type-ref "vn:vm";
+      }
+    }
+  }
+
+  container allocations {
+    list entry {
+      key name;
+      leaf name { type string; }
+      leaf ip { type string; }
+    }
+  }
+
+  container provisioner {
+    action boot-vm;
+  }
+
+  augment /ncs:services {
+    list vm-svc {
+      key name;
+      ncs:servicepoint "vm-nano-sp";
+      uses ncs:service-data;
+      uses ncs:nano-plan-data;
+      leaf name { type string; }
+      leaf flavor { type string; }
+    }
+  }
+}
+"#;
+
+const TEMPLATE_XML: &str = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0"
+                 servicepoint="vm-nano-sp"
+                 componenttype="vn:vm"
+                 state="vn:vm-requested"/>
+"#;
+
+fn ok<T, E: Display>(r: Result<T, E>, ctx: &str) -> T {
+    r.unwrap_or_else(|e| panic!("{ctx}: {e}"))
+}
+
+fn some<T>(o: Option<T>, ctx: &str) -> T {
+    o.unwrap_or_else(|| panic!("expected Some for {ctx}"))
+}
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(tag: &str) -> Self {
+        let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let dir = base.join(format!("srv-nano-{tag}-{}-{n}", std::process::id()));
+        ok(fs::create_dir_all(&dir), "create test dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct NoAuth;
+
+impl Authenticator for NoAuth {
+    fn verify_password(
+        &self,
+        _: &str,
+        _: &str,
+        _: IpAddr,
+        _: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "unused".to_owned(),
+        })
+    }
+
+    fn verify_public_key(
+        &self,
+        _: &str,
+        _: &str,
+        _: IpAddr,
+        _: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "unused".to_owned(),
+        })
+    }
+
+    fn identity_from_certificate(
+        &self,
+        _: &[u8],
+        _: IpAddr,
+        _: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "unused".to_owned(),
+        })
+    }
+}
+
+struct AlwaysOkExecutor;
+
+impl PostActionExecutor for AlwaysOkExecutor {
+    fn execute(&self, _item: &SideEffectItem) -> Result<Option<String>, String> {
+        Ok(Some("booted".to_owned()))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_netconf_restconf_read_nano_plan_and_side_effect_queue() {
+    let dir = TestDir::new("read");
+    let data_dir = dir.path().join("data");
+    let profiles_dir = dir.path().join("profiles");
+    let packages_dir = dir.path().join("packages");
+    let pkg_dir = packages_dir.join("vm-nano");
+    let yang_file = pkg_dir.join("src/yang/vm-nano.yang");
+    let tmpl_file = pkg_dir.join("templates/vm-requested.xml");
+
+    ok(fs::create_dir_all(&data_dir), "mkdir data");
+    ok(fs::create_dir_all(&profiles_dir), "mkdir profiles");
+    ok(fs::create_dir_all(pkg_dir.join("src/yang")), "mkdir yang");
+    ok(fs::create_dir_all(pkg_dir.join("templates")), "mkdir tmpl");
+
+    ok(
+        fs::write(pkg_dir.join("package-meta-data.xml"), PACKAGE_META),
+        "write meta",
+    );
+    ok(fs::write(&yang_file, PACKAGE_YANG), "write yang");
+    ok(fs::write(&tmpl_file, TEMPLATE_XML), "write template");
+
+    let cfg = Configuration {
+        data: data_dir,
+        cache_schemas: dir.path().join("schemas"),
+        profiles: profiles_dir,
+        packages: Some(packages_dir),
+        ..Configuration::default()
+    };
+    let server = Arc::new(ok(Server::open(&cfg), "open server"));
+    assert!(server.is_nano_servicepoint("vm-nano-sp"));
+
+    let served = ok(
+        server_schema::build(
+            Some(&NcsModelSource::embedded()),
+            &[PackageYang {
+                package: "vm-nano".to_owned(),
+                files: vec![yang_file.clone()],
+            }],
+        ),
+        "build server schema",
+    );
+    let schema_server = Arc::new(served.schema);
+    let core = Arc::new(
+        ServerCore::new(Arc::clone(&server), Arc::clone(&schema_server))
+            .with_package_modules(served.package_modules),
+    );
+
+    // Create a nano-service instance via the server's nano engine, then trigger reactive re-deploy + post-action.
+    let mut svc_data = ok(
+        decoder_xml(
+            &schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+              <services xmlns="http://tail-f.com/ns/ncs">
+                <vm-svc xmlns="urn:test:server-vm-nano">
+                  <name>alpha</name>
+                </vm-svc>
+              </services>
+            </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode service data",
+    );
+    let inst = IdInstance::from_path(&ok(
+        DataPath::parse("/tailf-ncs:services/vm-nano:vm-svc[name='alpha']"),
+        "inst path",
+    ));
+    let mut configs = DevicesState::new();
+
+    // Create -> waits on allocation.
+    let _ = some(
+        server.with_nano_engine(|engine| {
+            ok(
+                engine.create_or_update(&inst, "vm-nano-sp", &svc_data, &mut configs, false),
+                "initial create",
+            )
+        }),
+        "nano engine",
+    );
+
+    // Write allocation -> dry-run first (no post-action enqueued).
+    let before_alloc = svc_data.clone();
+    ok(
+        svc_data.define_text(
+            &ok(
+                DataPath::parse("/vm-nano:allocations/entry[name='alpha']/ip"),
+                "alloc path",
+            ),
+            "10.1.2.3",
+        ),
+        "set alloc ip",
+    );
+    let dry_text = some(
+        server.with_nano_engine(|engine| {
+            let dry = ok(
+                engine.create_or_update(&inst, "vm-nano-sp", &svc_data, &mut configs, true),
+                "dry-run",
+            );
+            assert!(dry.enqueued_side_effects.is_empty());
+            dry.render_dry_run()
+        }),
+        "nano engine dry-run",
+    );
+    assert!(dry_text.contains("skipped (dry-run)"), "{dry_text}");
+
+    // Reactive re-deploy -> queues `boot-vm` (`sync`).
+    let alloc_diff = ok(diff(&before_alloc, &svc_data), "diff");
+    some(
+        server.with_nano_engine(|engine| {
+            ok(
+                engine.on_data_commit(&svc_data, &alloc_diff, &mut configs),
+                "reactive commit",
+            );
+        }),
+        "nano engine reactive",
+    );
+
+    // Show side-effect-queue via Server helper AND via Core::read_state (RESTCONF/NETCONF)!
+    assert!(server.show_side_effect_queue().contains("boot-vm"));
+
+    // Execute side-effect -> reactive re-deploy -> `ready`!
+    some(
+        server.with_nano_engine(|engine| {
+            ok(
+                engine.process_side_effects(&AlwaysOkExecutor, &svc_data, &mut configs),
+                "side effects",
+            );
+        }),
+        "nano engine side effects",
+    );
+
+    // Verify Server CLI helper `show_nano_plan`.
+    let plan_cli = some(server.show_nano_plan(&inst, "vm-svc", "alpha"), "plan cli");
+    assert!(plan_cli.contains("tailf-ncs:ready"), "{plan_cli}");
+    assert!(plan_cli.contains("create-reached"), "{plan_cli}");
+
+    // Verify `Core::read_state` (the exact operational tree served to NETCONF `<get>` and RESTCONF `GET`)!
+    let identity = Identity {
+        name: "admin".to_owned(),
+        address: IpAddr::from([127, 0, 0, 1]),
+        listener: Listener::Restconf,
+        method: Method::Password,
+        session: None,
+    };
+    let state_tree = some(
+        ok(
+            core.read_state(&identity, &NorthboundTarget::Server(DataPath::root()))
+                .await,
+            "read_state",
+        ),
+        "state tree",
+    );
+    let xml = encoder_xml(&state_tree, &EncodingOptions::default());
+    assert!(xml.contains("<plan>"), "NETCONF/XML missing <plan>: {xml}");
+    assert!(
+        xml.contains("<post-action-status>create-reached</post-action-status>"),
+        "NETCONF/XML missing post-action-status: {xml}"
+    );
+    assert!(
+        xml.contains("<side-effect-queue"),
+        "NETCONF/XML missing side-effect-queue: {xml}"
+    );
+    let json = encoder_json(
+        &state_tree,
+        &JsonEncodingOptions {
+            scope: nos_data::validation::Scope::All,
+            ..JsonEncodingOptions::default()
+        },
+    );
+    assert!(
+        json.contains("\"plan\""),
+        "RESTCONF/JSON missing plan: {json}"
+    );
+    assert!(
+        json.contains("\"boot-vm\""),
+        "RESTCONF/JSON missing side-effect-queue boot-vm: {json}"
+    );
+
+    // Verify interactive CLI `show services vm-svc alpha plan` and `show side-effect-queue`!
+    let listeners_ctx = Arc::new(ListenersContext::new(
+        Arc::clone(&core) as Arc<dyn Core>,
+        Arc::new(NoAuth),
+        ListenerLimits::default(),
+    ));
+    let info = InfoSession {
+        id: 1,
+        identity,
+        opened_at: Timestamp(1_700_000_000_000),
+        rpc_received: 0,
+        rpc_in_error: 0,
+    };
+    let mut cli = SessionCli::new_value(listeners_ctx, info, TerminalParameters::by_default());
+    let _ = cli.opening_bytes();
+    let plan_bytes = cli
+        .receive_bytes(b"show services vm-svc alpha plan\r")
+        .await;
+    let plan_out = String::from_utf8_lossy(&plan_bytes.bytes).into_owned();
+    assert!(
+        plan_out.contains("reached") && plan_out.contains("create-reached"),
+        "CLI `show services vm-svc alpha plan` output:\n{plan_out}"
+    );
+    let queue_bytes = cli.receive_bytes(b"show side-effect-queue\r").await;
+    let queue_out = String::from_utf8_lossy(&queue_bytes.bytes).into_owned();
+    assert!(
+        queue_out.contains("boot-vm") && queue_out.contains("completed"),
+        "CLI `show side-effect-queue` output:\n{queue_out}"
+    );
+
+    // Interactive CLI `configure` -> `services vm-svc beta flavor small` -> `commit dry-run` shows
+    // per-state nano output without mutating engine state or enqueuing side effects.
+    let _ = cli.receive_bytes(b"configure\r").await;
+    let set_bytes = cli
+        .receive_bytes(b"services vm-svc beta flavor small\r")
+        .await;
+    let set_out = String::from_utf8_lossy(&set_bytes.bytes).into_owned();
+    assert!(
+        !set_out.contains("Error:")
+            && !set_out.contains("syntax error")
+            && !set_out.contains("unknown"),
+        "CLI `services vm-svc beta flavor small` failed:\n{set_out}"
+    );
+    let dry_cli_bytes = cli.receive_bytes(b"commit dry-run\r").await;
+    let dry_cli_out = String::from_utf8_lossy(&dry_cli_bytes.bytes).into_owned();
+    assert!(
+        dry_cli_out.contains("vm1") && dry_cli_out.contains("tailf-ncs:init"),
+        "CLI `commit dry-run` missing per-state nano output:\n{dry_cli_out}"
+    );
+    // Dry-run must NOT have persisted `beta` in the nano engine.
+    let beta_inst = IdInstance::from_path(&ok(
+        DataPath::parse("/tailf-ncs:services/vm-nano:vm-svc[name='beta']"),
+        "beta path",
+    ));
+    let beta_exists = some(
+        server.with_nano_engine(|engine| engine.plan(&beta_inst).is_some()),
+        "nano engine",
+    );
+    assert!(!beta_exists, "commit dry-run must not persist beta plan");
+}
