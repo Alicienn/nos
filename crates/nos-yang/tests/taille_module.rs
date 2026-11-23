@@ -33,20 +33,13 @@ fn tm_module_twenty_mib_accepted() {
 
 // exigence: NSO-DEVICE-SCHEMAS-04
 #[test]
-fn tm_module_beyond_64_mib_refused() {
+fn tm_module_over_64_mib_is_accepted() {
     let text = module_size(MAX_MODULE + 1);
     let outcome = ContextBuilder::new()
         .add_module_text(&text, FormatSource::Yang)
         .and_then(ContextBuilder::compile);
-    match outcome {
-        Err(YangError::Syntax { message, .. }) => {
-            assert!(
-                message.contains("67108864"),
-                "message without limit expected: {message}"
-            );
-        }
-        other => panic!("Syntax with the 67108864-byte limit expected, got {other:?}"),
-    }
+    let context = outcome.expect("a valid 65 MiB YANG module must compile under the 256 MiB limit");
+    assert_eq!(context.node("/m:a").expect("leaf exists").name(), "a");
 }
 
 // exigence: NSO-DEVICE-SCHEMAS-04

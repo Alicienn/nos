@@ -304,6 +304,9 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     verify_configuration_j4(&path)?;
     let mut j4 = config::load_j4(&path)?;
+    if let Some(compat) = &j4.compat {
+        j4.base.yang_file_max_mib = compat.yang_file_max_mib;
+    }
     if let Some(path) = data {
         j4.base.data = path;
     }
@@ -486,7 +489,13 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let mut sources_yang = std::collections::HashMap::new();
     if let Some(source_ncs) = &source_ncs {
         if let Some(folder) = source_ncs.folder() {
-            schema_sources_collect(folder, &mut sources_yang)?;
+            if let Err(error) = schema_sources_collect(
+                folder,
+                &mut sources_yang,
+                j4.base.yang_file_max_mib.saturating_mul(1024 * 1024),
+            ) {
+                tracing::warn!(path = %folder.display(), error = %error, "NCS YANG source collection skipped");
+            }
         } else {
             for (name, text) in nos_compat::ncs_models::EMBEDDED_YANG_MODELS {
                 sources_yang.insert((name.to_owned(), None), text.to_owned());
@@ -495,8 +504,14 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     if let Some(compat) = j4.compat.as_ref() {
         for path in &compat.package_paths {
-            if path.is_dir() {
-                schema_sources_collect(path, &mut sources_yang)?;
+            if path.is_dir()
+                && let Err(error) = schema_sources_collect(
+                    path,
+                    &mut sources_yang,
+                    j4.base.yang_file_max_mib.saturating_mul(1024 * 1024),
+                )
+            {
+                tracing::warn!(package = %path.display(), error = %error, "package YANG source collection skipped");
             }
         }
     }
@@ -658,11 +673,15 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
 fn schema_sources_collect(
     folder: &std::path::Path,
     sources: &mut std::collections::HashMap<(String, Option<String>), String>,
+    file_max_bytes: u64,
 ) -> anyhow::Result<()> {
+    use std::io::Read as _;
+
     fn walk(
         folder: &std::path::Path,
         depth: usize,
         sources: &mut std::collections::HashMap<(String, Option<String>), String>,
+        file_max_bytes: u64,
     ) -> anyhow::Result<()> {
         let entries = match std::fs::read_dir(folder) {
             Ok(entries) => entries,
@@ -678,7 +697,7 @@ fn schema_sources_collect(
         for path in paths {
             if path.is_dir() {
                 if depth < 6 {
-                    walk(&path, depth + 1, sources)?;
+                    walk(&path, depth + 1, sources, file_max_bytes)?;
                 }
                 continue;
             }
@@ -694,16 +713,63 @@ fn schema_sources_collect(
             };
             let metadata = std::fs::metadata(&path)
                 .with_context(|| format!("reading YANG file {}", path.display()))?;
-            if metadata.len() > 16 * 1024 * 1024 {
-                anyhow::bail!("the YANG file {} exceeds 16 MiB", path.display());
+            if metadata.len() > file_max_bytes {
+                anyhow::bail!(
+                    "the YANG file {} exceeds {file_max_bytes} bytes",
+                    path.display()
+                );
             }
-            let text = std::fs::read_to_string(&path)
+            let file = std::fs::File::open(&path)
+                .with_context(|| format!("opening YANG file {}", path.display()))?;
+            let mut bytes = Vec::new();
+            std::io::Read::take(file, file_max_bytes.saturating_add(1))
+                .read_to_end(&mut bytes)
                 .with_context(|| format!("reading YANG file {}", path.display()))?;
+            if bytes.len() as u64 > file_max_bytes {
+                anyhow::bail!(
+                    "the YANG file {} exceeds {file_max_bytes} bytes",
+                    path.display()
+                );
+            }
+            let text = String::from_utf8(bytes)
+                .with_context(|| format!("YANG file {} is not UTF-8", path.display()))?;
             sources.entry(key).or_insert(text);
         }
         Ok(())
     }
-    walk(folder, 0, sources)
+    let mut yang_folders = Vec::new();
+    if folder.join("package-meta-data.xml").is_file() {
+        let yang = folder.join("src/yang");
+        if yang.is_dir() {
+            yang_folders.push(yang);
+        }
+    } else {
+        let entries = std::fs::read_dir(folder)
+            .with_context(|| format!("reading package folder {}", folder.display()))?;
+        let mut package_folders = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.is_dir() && path.join("package-meta-data.xml").is_file() {
+                package_folders.push(path.join("src/yang"));
+            }
+        }
+        if package_folders.is_empty() {
+            // A standalone model directory (for example the configured NCS model replacement).
+            yang_folders.push(folder.to_path_buf());
+        } else {
+            yang_folders.extend(package_folders.into_iter().filter(|path| path.is_dir()));
+        }
+    }
+    for yang_folder in yang_folders {
+        let mut package_sources = std::collections::HashMap::new();
+        match walk(&yang_folder, 0, &mut package_sources, file_max_bytes) {
+            Ok(()) => sources.extend(package_sources),
+            Err(error) => {
+                tracing::warn!(package = %yang_folder.display(), error = %error, "YANG source collection skipped for package");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_pem_j8(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
@@ -744,6 +810,7 @@ async fn start_compat_j6(
     let loader = std::sync::Arc::new(Loader::new(ConfigLoader {
         emulated_ncs_version: compat.emulated_ncs_version.clone(),
         state_directory: compat.state_directory.clone(),
+        yang_file_max_mib: compat.yang_file_max_mib,
         ..ConfigLoader::default()
     }));
     for (identity, profile) in &compat.ned_id_profiles {
@@ -1327,8 +1394,10 @@ mod tests {
     fn schema_sources_reads_package_yang_files() {
         let root = std::env::temp_dir().join(format!("nos-schema-sources-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let yang = root.join("example-package").join("src").join("yang");
+        let package = root.join("example-package");
+        let yang = package.join("src").join("yang");
         std::fs::create_dir_all(&yang).expect("temporary folder created");
+        std::fs::write(package.join("package-meta-data.xml"), "metadata").expect("write metadata");
         std::fs::write(yang.join("example-svc.yang"), "module example-svc {}").expect("write");
         std::fs::write(
             yang.join("example-types@2025-01-01.yang"),
@@ -1336,8 +1405,13 @@ mod tests {
         )
         .expect("write");
         std::fs::write(yang.join("notes.txt"), "not YANG").expect("write");
+        let compiled = package.join("src/ncsc-out/modules/yang");
+        std::fs::create_dir_all(&compiled).expect("compiled output folder created");
+        std::fs::write(compiled.join("ignored.yang"), "this is not YANG").expect("write");
+        std::fs::create_dir_all(package.join("load-dir")).expect("load-dir created");
+        std::fs::write(package.join("load-dir/ignored.fxs"), "fake binary").expect("write");
         let mut sources = std::collections::HashMap::new();
-        schema_sources_collect(&root, &mut sources).expect("reading");
+        schema_sources_collect(&root, &mut sources, 256 * 1024 * 1024).expect("reading");
         assert_eq!(sources.len(), 2);
         assert_eq!(
             sources
@@ -1346,7 +1420,10 @@ mod tests {
             Some("module example-svc {}")
         );
         assert!(sources.contains_key(&("example-types".to_owned(), Some("2025-01-01".to_owned()))));
-        assert!(schema_sources_collect(&root.join("absent"), &mut sources).is_err());
+        assert!(!sources.contains_key(&("ignored".to_owned(), None)));
+        assert!(
+            schema_sources_collect(&root.join("absent"), &mut sources, 256 * 1024 * 1024).is_err()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

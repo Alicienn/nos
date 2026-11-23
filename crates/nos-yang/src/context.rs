@@ -61,6 +61,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -70,8 +71,8 @@ use crate::errors::YangError;
 use crate::library::ModuleSet;
 use crate::schema::{CanonicalValue, LeafType, NodeSchema, Schema, is_identifier};
 
-/// Maximum size of a module text: 64 MiB (WP101 contract §2 amended 16/11/2026: nokia-conf of SR OS 25 exceeds 16 MiB).
-pub(crate) const MODULE_SIZE_MAX: usize = 64 * 1024 * 1024;
+/// Maximum size of a module text: 256 MiB (configurable at the package loader).
+pub(crate) const MODULE_SIZE_MAX: usize = 256 * 1024 * 1024;
 /// Maximum length of a module, feature or deviation name.
 pub(crate) const NAME_MAX_LENGTH: usize = 255;
 
@@ -564,7 +565,16 @@ fn read_module_file(path: &Path) -> Result<(String, FormatSource), YangError> {
             "the file exceeds the maximum size of {MODULE_SIZE_MAX} bytes"
         )));
     }
-    let bytes = std::fs::read(path).map_err(io)?;
+    let file = std::fs::File::open(path).map_err(io)?;
+    let mut bytes = Vec::new();
+    file.take(MODULE_SIZE_MAX as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() > MODULE_SIZE_MAX {
+        return Err(syntax(format!(
+            "the file exceeds the maximum size of {MODULE_SIZE_MAX} bytes"
+        )));
+    }
     let text =
         String::from_utf8(bytes).map_err(|_| syntax("the file content is not UTF-8".to_owned()))?;
     Ok((text, format))
@@ -600,7 +610,7 @@ impl ContextBuilder {
     ///
     /// The name and revision come from the text. An empty text, or one that is not YANG/YIN, returns
     /// `Syntax` (never a panic), with `line` according to the module rule; a YIN text with
-    /// `<!DOCTYPE` returns `Syntax`. Maximum text size: 16 MiB (`16 * 1024 * 1024` bytes);
+    /// `<!DOCTYPE` returns `Syntax`. Maximum text size: 256 MiB (`256 * 1024 * 1024` bytes);
     /// beyond that, `Syntax`. The text is refused if it
     /// contains a character forbidden in XML 1.0 (including NUL): `Syntax`.
     ///
@@ -2155,7 +2165,7 @@ mod tests {
     #[test]
     fn exact_maximum_text_size() {
         let at_most = " ".repeat(MODULE_SIZE_MAX);
-        assert_eq!(MODULE_SIZE_MAX, 64 * 1024 * 1024); // WP101 §2 contract amended (WP830)
+        assert_eq!(MODULE_SIZE_MAX, 256 * 1024 * 1024);
         assert!(verify_module_text(&at_most).is_ok());
         let too_much = " ".repeat(MODULE_SIZE_MAX + 1);
         assert!(matches!(
