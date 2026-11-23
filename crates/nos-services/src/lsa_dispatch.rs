@@ -7,7 +7,7 @@
 //! the existing `nos-services` template engine under `/devices/device[name=LOWER_NODE]/config`
 //! against each lower node's imported YANG service models.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -261,6 +261,26 @@ impl LsaDispatcher {
         entry: &CycleEntry<'_>,
         targets_by_instance: &BTreeMap<IdInstance, Vec<DeviceId>>,
     ) -> Result<PlanService, LsaDispatchError> {
+        let schemas: Arc<dyn SchemasProvider> = Arc::new(ConfigSchemas::new(entry.configs));
+        self.plan_cycle_with_schemas(registry, schemas, entry, targets_by_instance)
+    }
+
+    /// Plans a full FASTMAP service cycle (`Create`, `Modify`, `Delete`) for top instances
+    /// targeting lower nodes, giving callbacks and templates the caller's [`SchemasProvider`]
+    /// (such as server-wide device schemas, profiles and NED IDs) with `entry.configs` as
+    /// fallback, and sharing the template catalog and properties source of `registry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LsaDispatchError::Placement`] or [`LsaDispatchError::Service`] (a template
+    /// failure is reported as [`LsaDispatchError::Template`]).
+    pub fn plan_cycle_with_schemas(
+        &self,
+        registry: &ServicePointRegistry,
+        schemas: Arc<dyn SchemasProvider>,
+        entry: &CycleEntry<'_>,
+        targets_by_instance: &BTreeMap<IdInstance, Vec<DeviceId>>,
+    ) -> Result<PlanService, LsaDispatchError> {
         for operation in entry.operations {
             if let OperationService::Create { instance, .. }
             | OperationService::Modify { instance, .. } = operation
@@ -274,7 +294,7 @@ impl LsaDispatcher {
             }
         }
         let targets = Arc::new(targets_by_instance.clone());
-        let dispatching = ServicePointRegistry::new();
+        let dispatching = ServicePointRegistry::with_shared_state_from(registry);
         for point in registry.points() {
             let implementation = match registry.obtain(&point)? {
                 Implementation::OnlyTemplate(template) => {
@@ -289,8 +309,11 @@ impl LsaDispatcher {
             };
             dispatching.record(&point, implementation)?;
         }
-        let schemas: Arc<dyn SchemasProvider> = Arc::new(ConfigSchemas::new(entry.configs));
-        let cycle = CycleServices::new(Arc::new(dispatching), schemas);
+        let combined: Arc<dyn SchemasProvider> = Arc::new(CombinedSchemas {
+            primary: schemas,
+            fallback: ConfigSchemas::new(entry.configs),
+        });
+        let cycle = CycleServices::new(Arc::new(dispatching), combined);
         cycle.compute(entry).map_err(|error| match error {
             ServiceError::Template(template) => LsaDispatchError::Template(*template),
             other => LsaDispatchError::Service(other),
@@ -515,6 +538,38 @@ impl SchemasProvider for ConfigSchemas {
 
     fn devices(&self) -> Vec<String> {
         self.schemas.keys().cloned().collect()
+    }
+}
+
+/// Primary schemas provider backed by `ConfigSchemas` for any lower node present only in `configs`.
+struct CombinedSchemas {
+    primary: Arc<dyn SchemasProvider>,
+    fallback: ConfigSchemas,
+}
+
+impl SchemasProvider for CombinedSchemas {
+    fn schema(&self, device: &str) -> Option<Arc<YangContext>> {
+        self.primary
+            .schema(device)
+            .or_else(|| self.fallback.schema(device))
+    }
+
+    fn profile(&self, device: &str) -> Option<String> {
+        self.primary
+            .profile(device)
+            .or_else(|| self.fallback.profile(device))
+    }
+
+    fn ned_id(&self, device: &str) -> Option<String> {
+        self.primary
+            .ned_id(device)
+            .or_else(|| self.fallback.ned_id(device))
+    }
+
+    fn devices(&self) -> Vec<String> {
+        let mut all: BTreeSet<String> = self.primary.devices().into_iter().collect();
+        all.extend(self.fallback.devices());
+        all.into_iter().collect()
     }
 }
 

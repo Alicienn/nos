@@ -22,15 +22,14 @@
 //! Any write from the callback goes through [`ServiceTransactionAccess`]: it is a **write buffer** for the
 //! call, discarded on error or timeout, which becomes the service memory on success.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use crate::errors::ServiceError;
-use crate::errors::{PositionTemplate, TemplateError};
+use crate::errors::{PositionTemplate, ServiceError, TemplateError, UNKNOWN_TEMPLATE_KNOWN_MAX};
 use crate::template::OperationTemplate;
 use crate::template::evaluation::DeviceEffect;
 use crate::template::evaluation::{Effects, SchemasProvider, TemplateContext};
@@ -105,6 +104,174 @@ impl fmt::Debug for Implementation {
     }
 }
 
+/// Escapes `\` and `:` in a package prefix for NSO `<package>:<path>` template names.
+fn escape_package_prefix(package: &str) -> String {
+    package.replace('\\', "\\\\").replace(':', "\\:")
+}
+
+/// Splits an NSO `<package>:<path>` template name at the first unescaped `:`.
+fn split_package_qualified(requested: &str) -> Option<(String, &str)> {
+    let mut package = String::new();
+    let mut escaped = false;
+    for (index, ch) in requested.char_indices() {
+        if escaped {
+            package.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == ':' {
+            return Some((package, &requested[index + 1..]));
+        }
+        package.push(ch);
+    }
+    None
+}
+
+/// Catalog of templates available to `Template.apply` inside callbacks.
+///
+/// Follows NSO naming rules (`NSO-TEMPLATE-STRUCTURE-05`):
+/// - A template registered for a package is addressable by its relative path without `.xml`
+///   when only one package defines that path, and always addressable as `<package>:<path>`.
+/// - When multiple packages define the same relative path, the unqualified name is ambiguous
+///   and callers must use `<package>:<path>`.
+#[derive(Default, Clone)]
+pub(crate) struct TemplateCatalog {
+    /// Templates registered without a package owner (`record_template`, `record_named_template`).
+    standalone: BTreeMap<String, Arc<Template>>,
+    /// Templates registered with a package owner: `(package_name, relative_name) -> template`.
+    by_package: BTreeMap<(String, String), Arc<Template>>,
+    /// Secondary index from relative template name to the set of packages defining it.
+    by_relative: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl TemplateCatalog {
+    pub(crate) fn insert_standalone(&mut self, template: Arc<Template>) {
+        self.standalone.insert(template.name().to_owned(), template);
+    }
+
+    pub(crate) fn insert_package(&mut self, package: &str, template: Arc<Template>) {
+        let relative = template.name().to_owned();
+        self.by_package
+            .insert((package.to_owned(), relative.clone()), template);
+        self.by_relative
+            .entry(relative)
+            .or_default()
+            .insert(package.to_owned());
+    }
+
+    pub(crate) fn remove_package(&mut self, package: &str) {
+        let mut emptied = Vec::new();
+        self.by_package.retain(|(pkg, rel), _| {
+            if pkg == package {
+                if let Some(pkgs) = self.by_relative.get_mut(rel) {
+                    pkgs.remove(package);
+                    if pkgs.is_empty() {
+                        emptied.push(rel.clone());
+                    }
+                }
+                false
+            } else {
+                true
+            }
+        });
+        for rel in emptied {
+            self.by_relative.remove(&rel);
+        }
+    }
+
+    pub(crate) fn resolve(&self, requested: &str) -> Option<Arc<Template>> {
+        if let Some((package, relative)) = split_package_qualified(requested) {
+            if let Some(found) = self.by_package.get(&(package, relative.to_owned())) {
+                return Some(Arc::clone(found));
+            }
+            return self.standalone.get(requested).cloned();
+        }
+        if let Some(packages) = self.by_relative.get(requested) {
+            if packages.len() == 1
+                && let Some(package) = packages.iter().next()
+            {
+                return self
+                    .by_package
+                    .get(&(package.clone(), requested.to_owned()))
+                    .cloned();
+            }
+            return None;
+        }
+        self.standalone.get(requested).cloned()
+    }
+
+    pub(crate) fn canonical_map(&self) -> BTreeMap<String, Arc<Template>> {
+        let mut out = BTreeMap::new();
+        for (relative, packages) in &self.by_relative {
+            if packages.len() == 1
+                && let Some(package) = packages.iter().next()
+                && let Some(template) = self.by_package.get(&(package.clone(), relative.clone()))
+            {
+                out.insert(relative.clone(), Arc::clone(template));
+            } else {
+                for package in packages {
+                    if let Some(template) =
+                        self.by_package.get(&(package.clone(), relative.clone()))
+                    {
+                        let qualified = format!("{}:{relative}", escape_package_prefix(package));
+                        out.insert(qualified, Arc::clone(template));
+                    }
+                }
+            }
+        }
+        for (name, template) in &self.standalone {
+            out.entry(name.clone())
+                .or_insert_with(|| Arc::clone(template));
+        }
+        out
+    }
+
+    pub(crate) fn known_names_for(&self, requested: &str) -> Vec<String> {
+        if let Some((package, _)) = split_package_qualified(requested) {
+            let prefix = escape_package_prefix(&package);
+            let mut scoped = Vec::new();
+            for ((pkg, rel), _) in self.by_package.range((package.clone(), String::new())..) {
+                if pkg != &package {
+                    break;
+                }
+                scoped.push(format!("{prefix}:{rel}"));
+                if scoped.len() > UNKNOWN_TEMPLATE_KNOWN_MAX {
+                    return Vec::new();
+                }
+            }
+            if !scoped.is_empty() {
+                return scoped;
+            }
+        }
+        let mut names = BTreeSet::new();
+        for (relative, packages) in &self.by_relative {
+            if packages.len() == 1 {
+                names.insert(relative.clone());
+            } else {
+                for package in packages {
+                    names.insert(format!("{}:{relative}", escape_package_prefix(package)));
+                }
+            }
+            if names.len() > UNKNOWN_TEMPLATE_KNOWN_MAX {
+                return Vec::new();
+            }
+        }
+        for name in self.standalone.keys() {
+            if !self.by_relative.contains_key(name) {
+                names.insert(name.clone());
+                if names.len() > UNKNOWN_TEMPLATE_KNOWN_MAX {
+                    return Vec::new();
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+}
+
 /// Registry of service points, shared (`Arc`) between threads: all accesses take `&self`.
 ///
 /// ```
@@ -118,7 +285,7 @@ pub struct ServicePointRegistry {
     /// J6: external callbacks, per point (the same points are also in `points`, in the form
     /// of an adapter).
     external_items: RwLock<BTreeMap<String, Arc<dyn ExternalServiceCallback>>>,
-    templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+    templates: Arc<RwLock<TemplateCatalog>>,
     /// Where the adapters read the properties kept with the instances after a restart.
     properties_source: SharedPropertiesSource,
 }
@@ -342,8 +509,93 @@ impl ServicePointRegistry {
         self.templates
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(template.name().to_owned(), template);
+            .insert_standalone(template);
         Ok(point)
+    }
+
+    /// Registers a service-point template belonging to `package`: registers the service point
+    /// (same validation as [`Self::record_template`]) and indexes the template under `package`
+    /// so `Template.apply` resolves both its relative path (when unambiguous) and `<package>:<name>`.
+    pub fn record_template_for_package(
+        &self,
+        package: &str,
+        template: Template,
+    ) -> Result<String, ServiceError> {
+        let Some(point) = template.servicepoint().filter(|point| !point.is_empty()) else {
+            let position = match template.root() {
+                crate::template::NodeTemplate::Element { position, .. } => position.clone(),
+                _ => PositionTemplate::new_value(template.name(), 1, 1),
+            };
+            return Err(ServiceError::Template(Box::new(
+                TemplateError::InvalidRoot { position },
+            )));
+        };
+        let point = point.to_owned();
+        if template.callback_type() != CallbackType::Create {
+            let position = match template.root() {
+                crate::template::NodeTemplate::Element { position, .. } => position.clone(),
+                _ => PositionTemplate::new_value(template.name(), 1, 1),
+            };
+            return Err(ServiceError::Template(Box::new(
+                TemplateError::InstructionNotSupported {
+                    position,
+                    name: "cbtype".to_owned(),
+                },
+            )));
+        }
+        let template = Arc::new(template);
+        self.record(&point, Implementation::OnlyTemplate(Arc::clone(&template)))?;
+        self.templates
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert_package(package, template);
+        Ok(point)
+    }
+
+    /// Registers a named template (with or without `servicepoint` attribute) so callbacks can
+    /// apply it via `Template.apply`.
+    pub fn record_named_template(&self, template: Arc<Template>) {
+        self.templates
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert_standalone(template);
+    }
+
+    /// Registers a named template belonging to `package` so callbacks can apply it by its
+    /// relative path (when unambiguous across packages) or as `<package>:<name>`.
+    pub fn record_package_template(&self, package: &str, template: Arc<Template>) {
+        self.templates
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert_package(package, template);
+    }
+
+    /// Removes all templates previously registered for `package`.
+    pub fn remove_package_templates(&self, package: &str) {
+        self.templates
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_package(package);
+    }
+
+    /// Canonical names of templates registered in the catalog.
+    pub fn known_template_names(&self) -> Vec<String> {
+        self.templates
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .canonical_map()
+            .into_keys()
+            .collect()
+    }
+
+    /// Builds an empty registry sharing the template catalog and properties source of `other`.
+    pub(crate) fn with_shared_state_from(other: &Self) -> Self {
+        Self {
+            points: RwLock::new(BTreeMap::new()),
+            external_items: RwLock::new(BTreeMap::new()),
+            templates: Arc::clone(&other.templates),
+            properties_source: Arc::clone(&other.properties_source),
+        }
     }
 }
 
@@ -991,7 +1243,7 @@ pub trait ExternalServiceCallback: Send + Sync {
 pub struct ExternalCallbackAdapter {
     point: String,
     callback: Arc<dyn ExternalServiceCallback>,
-    templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+    templates: Arc<RwLock<TemplateCatalog>>,
     /// Properties of the instances that were really applied (see `instance_committed`). They live
     /// in memory only: a restart of the process forgets them (the instance is then seen as new).
     properties: Mutex<BTreeMap<String, Properties>>,
@@ -1008,7 +1260,7 @@ impl ExternalCallbackAdapter {
         ExternalCallbackAdapter {
             point: point.to_owned(),
             callback,
-            templates: Arc::new(RwLock::new(BTreeMap::new())),
+            templates: Arc::new(RwLock::new(TemplateCatalog::default())),
             properties: Mutex::new(BTreeMap::new()),
             pending_properties: Mutex::new(BTreeMap::new()),
             source: SharedPropertiesSource::default(),
@@ -1018,7 +1270,7 @@ impl ExternalCallbackAdapter {
     fn with_templates(
         point: &str,
         callback: Arc<dyn ExternalServiceCallback>,
-        templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+        templates: Arc<RwLock<TemplateCatalog>>,
         source: SharedPropertiesSource,
     ) -> Self {
         Self {
@@ -1196,15 +1448,12 @@ struct SandboxWrites {
     configs: crate::memory::DevicesState,
     schemas: Arc<dyn SchemasProvider>,
     limits: crate::template::evaluation::TemplateLimits,
-    templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+    templates: Arc<RwLock<TemplateCatalog>>,
     effects: Vec<DeviceEffect>,
 }
 
 impl SandboxWrites {
-    fn new(
-        ctx: &TemplateContext<'_>,
-        templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
-    ) -> Self {
+    fn new(ctx: &TemplateContext<'_>, templates: Arc<RwLock<TemplateCatalog>>) -> Self {
         Self {
             data: ctx.data().clone(),
             instance: ctx.instance().clone(),
@@ -1241,7 +1490,7 @@ impl SandboxDrain {
 /// Creates a write-buffered [`ServiceTransactionAccess`] backed by a copy of `context`.
 pub(crate) fn create_sandbox(
     context: &TemplateContext<'_>,
-    templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+    templates: Arc<RwLock<TemplateCatalog>>,
 ) -> (Arc<dyn ServiceTransactionAccess>, SandboxDrain) {
     let state = Arc::new(Mutex::new(SandboxWrites::new(context, templates)));
     let access: Arc<dyn ServiceTransactionAccess> = Arc::new(SandboxAccess {
@@ -2010,15 +2259,10 @@ impl ServiceTransactionAccess for SandboxAccess {
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 templates
-                    .get(&p.name)
-                    .or_else(|| {
-                        p.name
-                            .split_once(':')
-                            .and_then(|(_, short)| templates.get(short))
-                    })
-                    .cloned()
-                    .ok_or_else(|| ServiceError::UnknownServicePoint {
-                        point: p.name.clone(),
+                    .resolve(&p.name)
+                    .ok_or_else(|| ServiceError::UnknownTemplate {
+                        name: p.name.clone(),
+                        known: templates.known_names_for(&p.name),
                     })?
             };
             // The context node of `Template.apply`: the service node unless the client names another.
@@ -2393,7 +2637,10 @@ mod tests {
             Arc::clone(&provider),
         )
         .with_configs(&configs);
-        let sandbox = SandboxWrites::new(&context, Arc::new(RwLock::new(BTreeMap::new())));
+        let sandbox = SandboxWrites::new(
+            &context,
+            Arc::new(RwLock::new(super::TemplateCatalog::default())),
+        );
         let access = SandboxAccess {
             state: Arc::new(Mutex::new(sandbox)),
         };
