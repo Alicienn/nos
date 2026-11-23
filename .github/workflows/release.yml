@@ -35,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Dépendances système
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
         run: rustup toolchain install
       - name: Outil de SBOM (version fixe)

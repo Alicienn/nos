@@ -28,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Dépendances système
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: actions/cache@v4.2.3
@@ -73,7 +73,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Dépendances système
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev
       - name: Chaîne Rust datée (cette tâche seulement)
         run: rustup toolchain install nightly-2026-10-01 --profile minimal
       - uses: actions/cache@v4.2.3
@@ -83,7 +83,7 @@ jobs:
       - name: Outils (versions fixes)
         run: |
           echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
-          cargo +nightly-2026-10-01 install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
+          cargo +nightly-2026-10-01 install --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
       - name: Compilation des cibles
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
