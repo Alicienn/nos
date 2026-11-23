@@ -59,6 +59,31 @@ const LOWER_MODULE: &str = r#"module example-rfs-vlan {
 }
 "#;
 
+const LOWER_STATE_MODULE: &str = r#"module example-rfs-state {
+  yang-version 1.1;
+  namespace "urn:example:rfs-state";
+  prefix state;
+  revision 2026-11-17;
+  container state {
+    config false;
+    leaf default-value { type string; default "state-default"; }
+    leaf deviated-default { type string; }
+  }
+}
+"#;
+
+const LOWER_STATE_DEVIATION: &str = r#"module example-rfs-state-deviation {
+  yang-version 1.1;
+  namespace "urn:example:rfs-state-deviation";
+  prefix deviation;
+  import example-rfs-state { prefix state; }
+  revision 2026-11-17;
+  deviation "/state:state/state:deviated-default" {
+    deviate add { default "added-state-default"; }
+  }
+}
+"#;
+
 const LOWER_MAP: &str = r#"lower_nodes:
   - name: nos-low-1
     cluster: cluster-a
@@ -388,12 +413,26 @@ impl Bench {
         sim.capabilities_additional.extend([
             "urn:nos:params:xml:ns:yang:nos-lsa?module=nos-lsa&revision=2026-11-16".to_owned(),
             "urn:example:rfs-vlan?module=example-rfs-vlan&revision=2026-11-17".to_owned(),
+            "urn:example:rfs-state?module=example-rfs-state&revision=2026-11-17".to_owned(),
+            "urn:example:rfs-state-deviation?module=example-rfs-state-deviation&revision=2026-11-17".to_owned(),
         ]);
         sim.modules.push(ModuleYang {
             name: "example-rfs-vlan".to_owned(),
             revision: "2026-11-17".to_owned(),
             namespace_names: "urn:example:rfs-vlan".to_owned(),
             text: LOWER_MODULE.to_owned(),
+        });
+        sim.modules.push(ModuleYang {
+            name: "example-rfs-state".to_owned(),
+            revision: "2026-11-17".to_owned(),
+            namespace_names: "urn:example:rfs-state".to_owned(),
+            text: LOWER_STATE_MODULE.to_owned(),
+        });
+        sim.modules.push(ModuleYang {
+            name: "example-rfs-state-deviation".to_owned(),
+            revision: "2026-11-17".to_owned(),
+            namespace_names: "urn:example:rfs-state-deviation".to_owned(),
+            text: LOWER_STATE_DEVIATION.to_owned(),
         });
         sim.config_initial = Some(Arc::new(
             NodeXml::parse(&format!("<data xmlns=\"{BASE_NS}\"/>"))
@@ -682,6 +721,37 @@ fn cfs_xml(name: &str, vlan_id: u16, template_name: &str) -> String {
            </cpv:py-vlan-cfs>\
          </ncs:services>"
     )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lsa_top_service_commit_ignores_defaults_under_config_false_roots() {
+    let mut bench = Bench::start("config-false-defaults").await;
+    let edit_reply = bench
+        .edit(&cfs_xml("state-defaults", 315, "mon-template"))
+        .await;
+    assert!(edit_reply.contains("<ok/>"), "edit failed: {edit_reply}");
+
+    let commit_reply = bench.rpc("<commit/>").await;
+    assert!(
+        commit_reply.contains("<ok/>"),
+        "commit with state defaults failed: {commit_reply}"
+    );
+    assert!(
+        bench.running().contains("rfs-state-defaults"),
+        "service did not write its RFS payload: {}",
+        bench.running()
+    );
+
+    let config = bench
+        .cli
+        .receive_bytes(b"show running-config devices device nos-low-1 config\r")
+        .await;
+    let config = String::from_utf8_lossy(&config.bytes);
+    assert!(
+        !config.contains("direct-default") && !config.contains("deviated-default"),
+        "config contains an implicit config-false node: {config}"
+    );
+    bench.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
