@@ -275,7 +275,9 @@ impl PlanService {
 
     /// Merges an out-of-band candidate edit into this service plan so both reach the same
     /// transaction. The candidate is a complete target based on `base`; its diff is applied to
-    /// the service result, preserving FASTMAP changes that do not overlap the candidate edit.
+    /// the service result (using `Deletion::Remove` so deletions already reflected in a
+    /// candidate-seeded service result do not fail), preserving FASTMAP changes that do not
+    /// overlap the candidate edit while letting direct edits win on overlapping nodes.
     pub fn merge_device_candidate(
         &mut self,
         device: String,
@@ -288,10 +290,10 @@ impl PlanService {
             .targets
             .get(&device)
             .cloned()
-            .unwrap_or_else(|| base.clone());
+            .unwrap_or_else(|| candidate.clone());
         apply_edition(
             &mut combined,
-            &candidate_difference.in_revision(Deletion::Delete),
+            &candidate_difference.in_revision(Deletion::Remove),
             DefaultOperation::Merge,
         )
         .map_err(|error| ServiceError::Data(Box::new(error)))?;

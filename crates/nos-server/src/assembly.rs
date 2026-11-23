@@ -487,29 +487,18 @@ impl ServerCore {
         Ok(())
     }
 
-    /// Checks the server candidate base and returns the serialized snapshot to attach to a commit.
-    async fn server_config_candidate_write(&self) -> Result<Option<Vec<u8>>, NorthError> {
-        let state = self
-            .server_candidate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let Some(state) = state else {
-            let rollback = self.rollback_annex_writes()?;
-            return Ok(rollback
-                .into_iter()
-                .find(|(key, _)| key == SERVER_CONFIG_ANNEX_KEY)
-                .map(|(_, bytes)| bytes.unwrap_or_default()));
-        };
-        let current = self
-            .server
-            .store
-            .commit_number_annex(SERVER_CONFIG_ANNEX_KEY)
-            .map_err(|e| NorthError::Storage(Box::new(e)))?;
-        if current != state.base {
-            return Err(candidate_expired_error());
+    /// Validates a server configuration tree (with projected inventory and optional service data)
+    /// and returns its serialized XML snapshot.
+    pub(super) async fn validate_server_config_tree(
+        &self,
+        tree: &DataTree,
+        service_tree: Option<&DataTree>,
+    ) -> Result<Vec<u8>, NorthError> {
+        let mut validation_tree = tree.clone();
+        if let Some(services) = service_tree {
+            merge_tree_contents(&mut validation_tree, services)
+                .map_err(|e| NorthError::Data(Box::new(e)))?;
         }
-        let mut validation_tree = state.tree.clone();
         if self
             .schema_server
             .node("/tailf-ncs:devices/tailf-ncs:device")
@@ -555,13 +544,47 @@ impl ServerCore {
             app_tag: None,
             info: Vec::new(),
         })?;
-        Ok(Some(
-            nos_data::codec_xml::encoder_xml(
-                &state.tree,
-                &nos_data::codec_xml::EncodingOptions::default(),
-            )
-            .into_bytes(),
-        ))
+        Ok(nos_data::codec_xml::encoder_xml(
+            tree,
+            &nos_data::codec_xml::EncodingOptions::default(),
+        )
+        .into_bytes())
+    }
+
+    /// Checks the server candidate base and returns the serialized snapshot to attach to a commit.
+    async fn server_config_candidate_write(&self) -> Result<Option<Vec<u8>>, NorthError> {
+        self.server_config_candidate_write_with_services(None).await
+    }
+
+    /// Checks the server candidate base and validates it together with optional service data.
+    pub(super) async fn server_config_candidate_write_with_services(
+        &self,
+        service_tree: Option<&DataTree>,
+    ) -> Result<Option<Vec<u8>>, NorthError> {
+        let state = self
+            .server_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(state) = state else {
+            let rollback = self.rollback_annex_writes()?;
+            return Ok(rollback
+                .into_iter()
+                .find(|(key, _)| key == SERVER_CONFIG_ANNEX_KEY)
+                .map(|(_, bytes)| bytes.unwrap_or_default()));
+        };
+        let current = self
+            .server
+            .store
+            .commit_number_annex(SERVER_CONFIG_ANNEX_KEY)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        if current != state.base {
+            return Err(candidate_expired_error());
+        }
+        let bytes = self
+            .validate_server_config_tree(&state.tree, service_tree)
+            .await?;
+        Ok(Some(bytes))
     }
 
     /// A no-device northbound plan used to carry a server-only annex commit through the common API.
@@ -708,18 +731,6 @@ fn unconnected_operation_error(name: &'static str) -> NorthError {
         label: nos_north::errors::ErrorLabel::OperationNotSupported,
         path: None,
         message: format!("operation {name} has no assembled equivalent in J1-J3"),
-        app_tag: None,
-        info: Vec::new(),
-    }
-}
-
-fn mixed_service_edit_error() -> NorthError {
-    NorthError::Protocol {
-        error_type: nos_north::errors::ErrorType::Application,
-        label: nos_north::errors::ErrorLabel::OperationFailed,
-        path: None,
-        message: "one change cannot mix service data and device data : validate them separately"
-            .to_owned(),
         app_tag: None,
         info: Vec::new(),
     }
@@ -1122,28 +1133,85 @@ impl nos_north::tls::Core for ServerCore {
         Box::pin(async move {
             let outcome = async {
                 self.keep_cluster_write()?;
-                if modifications.len() > 1 {
-                    return self.plan_multi_device(modifications).await;
+                if modifications.is_empty() {
+                    return Err(NorthError::Usage {
+                        message: "missing modification".to_owned(),
+                    });
                 }
-                let modification =
-                    modifications
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| NorthError::Usage {
-                            message: "missing modification".to_owned(),
-                        })?;
-                if modification.device.is_none()
-                    && let ModificationTarget::Edition(edition) = &modification.target
-                {
-                    let (service, other) = self.split_service_edition(edition);
-                    if let Some(service) = service {
-                        if other.is_some() {
-                            return Err(mixed_service_edit_error());
+                let (server_mods, device_mods): (Vec<_>, Vec<_>) =
+                    modifications.into_iter().partition(|m| m.device.is_none());
+                if server_mods.is_empty() {
+                    if device_mods.len() > 1 {
+                        return self.plan_multi_device(device_mods).await;
+                    }
+                    let modification =
+                        device_mods
+                            .into_iter()
+                            .next()
+                            .ok_or_else(|| NorthError::Usage {
+                                message: "missing modification".to_owned(),
+                            })?;
+                    let id = modification.device.ok_or_else(|| NorthError::Usage {
+                        message: "missing device".to_owned(),
+                    })?;
+                    let plan = self.server.compute_plan(&id, modification.target).await?;
+                    let fingerprint = plan.fingerprint;
+                    let empty = plan.is_empty();
+                    return Ok(nos_north::tls::NorthPlan {
+                        plan,
+                        fingerprint,
+                        devices: vec![id],
+                        empty,
+                    });
+                }
+                let has_ncs_services = self.schema_server.node("/tailf-ncs:services").is_ok();
+                let mut combined_roots = Vec::new();
+                for modification in server_mods {
+                    match modification.target {
+                        ModificationTarget::Edition(edition) => {
+                            combined_roots.extend(edition.roots);
                         }
-                        return self.plan_service_edition(&service).await;
+                        ModificationTarget::Wanted(tree) => {
+                            if !has_ncs_services {
+                                if !device_mods.is_empty() {
+                                    return Err(NorthError::Usage {
+                                        message: "an edit of the server tree cannot be combined with device edits in one plan"
+                                            .to_owned(),
+                                    });
+                                }
+                                return Err(NorthError::Protocol {
+                                    error_type: nos_north::errors::ErrorType::Application,
+                                    label: nos_north::errors::ErrorLabel::OperationNotSupported,
+                                    path: None,
+                                    message: "an edit of the server tree outside the services has no device to apply to; address /devices/device=<name>/config"
+                                        .to_owned(),
+                                    app_tag: None,
+                                    info: Vec::new(),
+                                });
+                            }
+                            let running = self.read_server_tree().await?;
+                            let difference = nos_data::diff::diff(&running, &tree)
+                                .map_err(|e| NorthError::Data(Box::new(e)))?;
+                            combined_roots.extend(
+                                difference
+                                    .in_revision(nos_data::merge::Deletion::Delete)
+                                    .roots,
+                            );
+                        }
                     }
                 }
-                let Some(id) = modification.device else {
+                let combined_edition = nos_data::merge::Edition {
+                    schema: Arc::clone(&self.schema_server),
+                    roots: combined_roots,
+                };
+                let (service_ed, server_cfg_ed) = self.split_service_edition(&combined_edition);
+                if service_ed.is_none() && !has_ncs_services {
+                    if !device_mods.is_empty() {
+                        return Err(NorthError::Usage {
+                            message: "an edit of the server tree cannot be combined with device edits in one plan"
+                                .to_owned(),
+                        });
+                    }
                     return Err(NorthError::Protocol {
                         error_type: nos_north::errors::ErrorType::Application,
                         label: nos_north::errors::ErrorLabel::OperationNotSupported,
@@ -1153,16 +1221,13 @@ impl nos_north::tls::Core for ServerCore {
                         app_tag: None,
                         info: Vec::new(),
                     });
-                };
-                let plan = self.server.compute_plan(&id, modification.target).await?;
-                let fingerprint = plan.fingerprint;
-                let empty = plan.is_empty();
-                Ok(nos_north::tls::NorthPlan {
-                    plan,
-                    fingerprint,
-                    devices: vec![id],
-                    empty,
-                })
+                }
+                self.plan_direct_mixed_edition(
+                    service_ed.as_ref(),
+                    server_cfg_ed.as_ref(),
+                    device_mods,
+                )
+                .await
             }
             .await;
             observe_listener_call(&identity, &outcome, start, None);
@@ -1795,7 +1860,24 @@ impl nos_north::tls::Core for ServerCore {
                         break;
                     }
                 }
-                error.map_or(Ok(()), Err)
+                let server_candidate = self
+                    .server_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let service_candidate = self
+                    .service_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let server_check = if let Some(state) = server_candidate {
+                    self.validate_server_config_tree(&state.tree, service_candidate.as_ref())
+                        .await
+                        .map(|_| ())
+                } else {
+                    Ok(())
+                };
+                server_check.and_then(|()| error.map_or(Ok(()), Err))
             } else {
                 let tree = self.read_server_tree().await?;
                 nos_data::validation::validate(
@@ -3054,16 +3136,57 @@ impl ServerCore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let server_config = self
+            .server_config_candidate_write_with_services(service_wanted.as_ref())
+            .await?;
         if let Some(wanted) = service_wanted {
-            // The candidate holds service data: plan the service, queue its plan.
-            if !candidates.is_empty() {
-                return Err(mixed_service_edit_error());
+            // The candidate holds service data: plan the service together with any device and
+            // server configuration candidate edits, and queue the combined plan.
+            if let Some((id, _)) = candidates
+                .iter()
+                .find(|(id, _)| top.lower_node_of(id).is_none())
+            {
+                return Err(lsa_denial(
+                    nos_north::errors::ErrorLabel::OperationFailed,
+                    &format!("device {id} is not a lower node of the placement map"),
+                ));
             }
+            let candidate_targets: Vec<(DeviceId, DataTree)> = candidates
+                .iter()
+                .map(|(id, state)| (id.clone(), state.tree.clone()))
+                .collect();
             let id = self
-                .lsa_top_service_queued(top, identity, &request, &wanted)
+                .lsa_top_service_queued(
+                    top,
+                    identity,
+                    &request,
+                    &wanted,
+                    server_config.as_deref(),
+                    &candidate_targets,
+                )
                 .await?;
             // The candidate is consumed by the deposit, as by a direct commit.
             self.clear_service_candidate();
+            if !candidates.is_empty() {
+                let mut stored = self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for (id, _) in &candidates {
+                    stored.remove(id);
+                }
+            }
+            if server_config.is_some() {
+                *self
+                    .server_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+                *self
+                    .server
+                    .server_candidate_data
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+            }
             self.invalidate_candidate_plans();
             return Ok(id);
         }
@@ -3226,13 +3349,19 @@ impl ServerCore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let server_config = self
+            .server_config_candidate_write_with_services(service_wanted.as_ref())
+            .await?;
         let payload = if let Some(wanted) = &service_wanted {
-            // The candidate holds service data: the service is planned now, the plan of its devices
-            // is queued, and its memory is written with the item.
-            if !candidates.is_empty() {
-                return Err(mixed_service_edit_error());
-            }
-            self.lsa_service_targets(wanted).await?
+            // The candidate holds service data: the service is planned now together with any
+            // direct device and server configuration edits, and all resulting targets/annexes
+            // are queued as one item.
+            let candidate_targets: Vec<(DeviceId, DataTree)> = candidates
+                .iter()
+                .map(|(id, state)| (id.clone(), state.tree.clone()))
+                .collect();
+            self.lsa_service_targets(wanted, server_config.as_deref(), &candidate_targets)
+                .await?
         } else {
             if candidates.is_empty() {
                 return Err(lsa_denial(
@@ -3240,12 +3369,16 @@ impl ServerCore {
                     "candidate holds no device configuration",
                 ));
             }
+            let mut annexes = Vec::new();
+            if let Some(bytes) = &server_config {
+                annexes.push((SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes.clone())));
+            }
             LowerPayload {
                 targets: candidates
                     .iter()
                     .map(|(id, state)| (id.clone(), state.tree.clone()))
                     .collect(),
-                annexes: Vec::new(),
+                annexes,
             }
         };
         // No freshness check against running: the item is planned again when it is executed, and an
@@ -3285,6 +3418,17 @@ impl ServerCore {
         }
         if service_wanted.is_some() {
             self.clear_service_candidate();
+        }
+        if server_config.is_some() {
+            *self
+                .server_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            *self
+                .server
+                .server_candidate_data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
         }
         self.invalidate_candidate_plans();
         if let Some(label) = label
@@ -4554,88 +4698,56 @@ impl Server {
             .map_err(|e| NorthError::Service(Box::new(e)))
     }
 
-    fn compute_nano_service_batch(
+    async fn compute_nano_service_batch(
         &self,
         requests: &[nos_north::commands::ServiceRequest],
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
     ) -> Result<nos_north::commands::ServiceProject, NorthError> {
-        let mut text = String::new();
-        let mut configs = DevicesState::new();
-        for request in requests {
-            let point = service_request_point(request);
-            let schema = self.request_schema(request)?;
-            let (instance, data, is_delete) = self.nano_request_instance(request, &schema)?;
-            let rendered = self
-                .with_nano_engine(|engine| {
-                    let outcome = if is_delete {
-                        engine.delete(&instance, &data, &mut configs, true)
-                    } else {
-                        engine.create_or_update(&instance, point, &data, &mut configs, true)
-                    }?;
-                    Ok::<String, nos_services::errors::ServiceError>(outcome.render_dry_run())
-                })
-                .ok_or_else(|| NorthError::Usage {
-                    message: format!("nano-service engine unavailable for {point}"),
-                })?
-                .map_err(|e| NorthError::Service(Box::new(e)))?;
-            text.push_str(&rendered);
-        }
+        let (text, empty, _) = self
+            .preview_mixed_commit(requests, server_config_override, server_schema, &[])
+            .await?;
         Ok(nos_north::commands::ServiceProject {
             text,
             fingerprint: None,
-            empty: requests.is_empty(),
+            empty,
             memory_modified: !requests.is_empty(),
         })
     }
 
-    fn apply_nano_service_batch(
-        &self,
-        requests: &[nos_north::commands::ServiceRequest],
-    ) -> Result<nos_north::commands::ServiceReport, NorthError> {
-        let mut configs = DevicesState::new();
-        for request in requests {
-            let point = service_request_point(request);
-            let schema = self.request_schema(request)?;
-            let (instance, data, is_delete) = self.nano_request_instance(request, &schema)?;
-            let _ = self
-                .with_nano_engine(|engine| {
-                    if is_delete {
-                        engine.delete(&instance, &data, &mut configs, false)
-                    } else {
-                        engine.create_or_update(&instance, point, &data, &mut configs, false)
-                    }
-                })
-                .ok_or_else(|| NorthError::Usage {
-                    message: format!("nano-service engine unavailable for {point}"),
-                })?
-                .map_err(|e| NorthError::Service(Box::new(e)))?;
-        }
-        Ok(nos_north::commands::ServiceReport {
-            version: None,
-            devices: Vec::new(),
-        })
-    }
-
-    fn nano_request_instance(
+    async fn nano_request_instance(
         &self,
         request: &nos_north::commands::ServiceRequest,
         schema: &Arc<YangContext>,
-    ) -> Result<(IdInstance, DataTree, bool), NorthError> {
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
+    ) -> Result<(IdInstance, DataTree, bool, Option<String>), NorthError> {
         match request {
             nos_north::commands::ServiceRequest::Create { data_xml, .. }
             | nos_north::commands::ServiceRequest::Modify { data_xml, .. } => {
-                let data = self
+                let mut data = self
                     .load_service_data(data_xml, schema)
                     .map_err(|e| NorthError::Service(Box::new(e)))?;
                 let path = nano_instance_path(&data).ok_or_else(|| NorthError::Usage {
                     message: "the XML contains no nano-service instance".to_owned(),
                 })?;
-                Ok((IdInstance::from_path(&path), data, false))
+                let instance_xml = nos_data::codec_xml::encoder_xml(
+                    &data.extract(std::slice::from_ref(&path)),
+                    &nos_data::codec_xml::EncodingOptions::default(),
+                );
+                self.merge_server_and_inventory_data(
+                    &mut data,
+                    server_config_override,
+                    server_schema,
+                )
+                .await?;
+                Ok((IdInstance::from_path(&path), data, false, Some(instance_xml)))
             }
             nos_north::commands::ServiceRequest::Delete { point, key }
             | nos_north::commands::ServiceRequest::Redeploy { point, key } => {
                 let is_delete =
                     matches!(request, nos_north::commands::ServiceRequest::Delete { .. });
-                let data = DataTree::new(Arc::clone(schema));
+                let mut data = DataTree::new(Arc::clone(schema));
                 let instance = self
                     .with_nano_engine(|engine| {
                         engine.active_instances().into_iter().find(|id| {
@@ -4648,7 +4760,36 @@ impl Server {
                     .ok_or_else(|| NorthError::Usage {
                         message: format!("unknown nano-service instance '{key}' for {point}"),
                     })?;
-                Ok((instance, data, is_delete))
+                if !is_delete {
+                    let data_key = format!("{DATA_ANNEX_PREFIX}{}", instance.text());
+                    if let Some(bytes) = self
+                        .store
+                        .read_annex(&data_key)
+                        .map_err(|e| NorthError::Storage(Box::new(e)))?
+                        && let Ok(xml) = String::from_utf8(bytes)
+                    {
+                        data = self
+                            .load_service_data(&xml, schema)
+                            .map_err(|e| NorthError::Service(Box::new(e)))?;
+                    }
+                }
+                self.merge_server_and_inventory_data(
+                    &mut data,
+                    server_config_override,
+                    server_schema,
+                )
+                .await?;
+                let instance_xml = if is_delete {
+                    None
+                } else {
+                    instance.path().ok().map(|p| {
+                        nos_data::codec_xml::encoder_xml(
+                            &data.extract(std::slice::from_ref(&p)),
+                            &nos_data::codec_xml::EncodingOptions::default(),
+                        )
+                    })
+                };
+                Ok((instance, data, is_delete, instance_xml))
             }
         }
     }
@@ -6114,13 +6255,114 @@ impl Server {
         .map_err(|e| nos_services::errors::ServiceError::Data(Box::new(e)))
     }
 
-    /// Adds the kept copy of a device to the configurations of a service cycle, with its version for
-    /// the freshness check. `Ok(true)` when the device has a stored configuration; a device that has
-    /// none is added with an empty configuration (`Ok(false)`).
-    fn load_service_device(
+    /// Merges the active server configuration (candidate override, server candidate, or committed
+    /// annex) and the projected `/tailf-ncs:devices` inventory into `data`.
+    async fn merge_server_and_inventory_data(
+        &self,
+        data: &mut DataTree,
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
+    ) -> Result<(), NorthError> {
+        let schema = Arc::clone(data.schema());
+        let server_data = match server_config_override {
+            Some(bytes) => Some(bytes.to_vec()),
+            None => {
+                let candidate_server_data = self
+                    .server_candidate_data
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                match candidate_server_data {
+                    Some(bytes) => Some(bytes),
+                    None => self
+                        .store
+                        .read_annex(SERVER_CONFIG_ANNEX_KEY)
+                        .map_err(|e| NorthError::Storage(Box::new(e)))?,
+                }
+            }
+        };
+        if let Some(bytes) = server_data {
+            let text = String::from_utf8(bytes).map_err(|e| NorthError::Usage {
+                message: format!("invalid stored server configuration: {e}"),
+            })?;
+            if !text.trim().is_empty() {
+                let envelope = format!(
+                    "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{text}</data>"
+                );
+                match nos_data::codec_xml::decoder_xml(
+                    &schema,
+                    envelope.as_bytes(),
+                    &nos_data::codec_xml::DecodingOptions::default(),
+                ) {
+                    Ok(config) => {
+                        merge_tree_contents(data, &config)
+                            .map_err(|e| NorthError::Data(Box::new(e)))?;
+                    }
+                    Err(error) => {
+                        if let Some(full_schema) = server_schema {
+                            let full_tree = nos_data::codec_xml::decoder_xml(
+                                full_schema,
+                                envelope.as_bytes(),
+                                &nos_data::codec_xml::DecodingOptions::default(),
+                            )
+                            .map_err(|e| NorthError::Data(Box::new(e)))?;
+                            for (path, node) in full_tree.browse() {
+                                let Some(value) = node.value() else {
+                                    continue;
+                                };
+                                let schema_path = nos_data::path::DataPath::from_steps(
+                                    path.steps()
+                                        .iter()
+                                        .map(|step| {
+                                            nos_data::path::Step::new_value(
+                                                step.module.as_deref(),
+                                                &step.name,
+                                                nos_data::path::Predicate::NoneValue,
+                                            )
+                                        })
+                                        .collect(),
+                                );
+                                if schema.node(&schema_path.to_string()).is_ok() {
+                                    data.define_text(&path, &value.canonical_form())
+                                        .map_err(|e| NorthError::Data(Box::new(e)))?;
+                                }
+                            }
+                        } else {
+                            return Err(NorthError::Data(Box::new(error)));
+                        }
+                    }
+                }
+            }
+        }
+        let devices = self.list_devices().await?;
+        if schema.node("/tailf-ncs:devices/device").is_ok()
+            && let Ok(inventory) = nos_compat::ncs_models::project_inventory(
+                &schema,
+                &devices
+                    .into_iter()
+                    .map(|device| nos_compat::ncs_models::InventoryLine {
+                        name: device.id.as_str().to_owned(),
+                        address: device.host,
+                        port: device.port,
+                        profile: device.profile,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        {
+            merge_tree_contents(data, &inventory).map_err(|e| NorthError::Data(Box::new(e)))?;
+        }
+        Ok(())
+    }
+
+    /// Loads a device's running copy into `base_configs` (recording its commit version in
+    /// `freshness.copies`) and seeds `working_configs` with the candidate tree when present,
+    /// otherwise with the running copy.
+    fn load_service_device_with_base(
         &self,
         name: &str,
-        configs: &mut DevicesState,
+        candidate_map: &BTreeMap<String, &DataTree>,
+        base_configs: &mut DevicesState,
+        working_configs: &mut DevicesState,
         freshness: &mut ServiceFreshness,
     ) -> Result<bool, NorthError> {
         let id = DeviceId::new(name).map_err(|e| NorthError::Usage {
@@ -6134,14 +6376,19 @@ impl Server {
             .store
             .read_config(&id, &schema_device)
             .map_err(|e| NorthError::Storage(Box::new(e)))?;
-        if let Some(config) = stored {
+        let (has_stored, base_tree) = if let Some(config) = stored {
             freshness.copies.insert(name.to_owned(), config.version);
-            configs.insert(name.to_owned(), config.tree);
-            Ok(true)
+            (true, config.tree)
         } else {
-            configs.insert(name.to_owned(), DataTree::new(schema_device));
-            Ok(false)
-        }
+            (false, DataTree::new(schema_device))
+        };
+        let working = candidate_map
+            .get(name)
+            .map(|tree| (*tree).clone())
+            .unwrap_or_else(|| base_tree.clone());
+        base_configs.insert(name.to_owned(), base_tree);
+        working_configs.insert(name.to_owned(), working);
+        Ok(has_stored || candidate_map.contains_key(name))
     }
 
     /// The schema in which a service request is read: the one of its service point.
@@ -6160,25 +6407,22 @@ impl Server {
         })
     }
 
-    /// Plans several service requests as one cycle: one data view, one lock set, one plan and, when
-    /// applied, one transaction. The requests must all be read in the same schema (the data of one
-    /// cycle lives in a single tree); `group_service_requests` splits a mixed set first.
-    async fn compute_service_batch_plan(
+    /// Prepares the data tree, operations, and LSA target list for one same-schema classic batch.
+    async fn prepare_classic_group_inputs(
         &self,
         requests: &[nos_north::commands::ServiceRequest],
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
     ) -> Result<
         (
-            nos_services::cycle::PlanService,
-            Option<nos_txn::transaction::PlanTransaction>,
-            Arc<YangContext>,
-            ServiceFreshness,
-            ServiceLockGuard,
+            DataTree,
+            Vec<OperationService>,
+            Vec<(IdInstance, ServiceOperationKind, Vec<DeviceId>)>,
         ),
         NorthError,
     > {
         let mut merged: Option<DataTree> = None;
         let mut operations = Vec::with_capacity(requests.len());
-        // Per instance: its kind and the devices its data names (for the placement on lower nodes).
         let mut prepared: Vec<(IdInstance, ServiceOperationKind, Vec<DeviceId>)> = Vec::new();
         for request in requests {
             let (point, data_xml, key, kind) = match request {
@@ -6303,8 +6547,6 @@ impl Server {
                 },
             });
             prepared.push((instance, kind, lsa_service_targets(&data)));
-            // One tree for the whole cycle: the instance data of every request is grafted into the
-            // first one (same schema, checked by the graft itself).
             match merged.as_mut() {
                 None => merged = Some(data),
                 Some(all) => {
@@ -6321,76 +6563,35 @@ impl Server {
         let mut data = merged.ok_or_else(|| NorthError::Usage {
             message: "no service request to schedule".to_owned(),
         })?;
-        let schema = Arc::clone(data.schema());
-        let candidate_server_data = self
-            .server_candidate_data
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let server_data = match candidate_server_data {
-            Some(bytes) => Some(bytes),
-            None => self
-                .store
-                .read_annex(SERVER_CONFIG_ANNEX_KEY)
-                .map_err(|e| NorthError::Storage(Box::new(e)))?,
-        };
-        if let Some(bytes) = server_data {
-            let text = String::from_utf8(bytes).map_err(|e| NorthError::Usage {
-                message: format!("invalid stored server configuration: {e}"),
-            })?;
-            let envelope =
-                format!("<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{text}</data>");
-            let config = nos_data::codec_xml::decoder_xml(
-                &schema,
-                envelope.as_bytes(),
-                &nos_data::codec_xml::DecodingOptions::default(),
-            )
-            .map_err(|e| NorthError::Data(Box::new(e)))?;
-            merge_tree_contents(&mut data, &config).map_err(|e| NorthError::Data(Box::new(e)))?;
-        }
-        let devices = self.list_devices().await?;
-        if schema.node("/tailf-ncs:devices/device").is_ok()
-            && let Ok(inventory) = nos_compat::ncs_models::project_inventory(
-                &schema,
-                &devices
-                    .into_iter()
-                    .map(|device| nos_compat::ncs_models::InventoryLine {
-                        name: device.id.as_str().to_owned(),
-                        address: device.host,
-                        port: device.port,
-                        profile: device.profile,
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        {
-            merge_tree_contents(&mut data, &inventory)
-                .map_err(|e| NorthError::Data(Box::new(e)))?;
-        }
-        // The instance identifiers come from the validated XML. The locks of all the instances are
-        // taken together, before any read of memory or of the side versions/configurations.
+        self.merge_server_and_inventory_data(&mut data, server_config_override, server_schema)
+            .await?;
+        Ok((data, operations, prepared))
+    }
+
+    /// Computes one classic service group on `working_configs`, loading missing devices from the
+    /// store into both `base_configs` and `working_configs` (seeded with `candidate_map`).
+    #[allow(clippy::too_many_arguments)]
+    async fn compute_classic_group_on_configs(
+        &self,
+        data: &DataTree,
+        operations: &[OperationService],
+        prepared: &[(IdInstance, ServiceOperationKind, Vec<DeviceId>)],
+        candidate_map: &BTreeMap<String, &DataTree>,
+        base_configs: &mut DevicesState,
+        working_configs: &mut DevicesState,
+        memory: &ServiceMemory,
+        freshness: &mut ServiceFreshness,
+    ) -> Result<nos_services::cycle::PlanService, NorthError> {
         let cycle = CycleServices::new(
             Arc::clone(&self.services_registry),
             Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
         );
-        let keys = cycle
-            .lock_keys(&data, &operations)
-            .map_err(|e| NorthError::Service(Box::new(e)))?;
-        let guard = self
-            .lock_instances(&keys)
-            .await
-            .map_err(|e| NorthError::Service(Box::new(e)))?;
-        let memory = self
-            .memory_service()
-            .map_err(|e| NorthError::Service(Box::new(e)))?;
-        let mut configs = DevicesState::new();
         let mut device_names = BTreeSet::new();
-        // On a top node the devices of the service are placed on lower nodes; the lower nodes that
-        // receive the service need their kept configuration in the cycle, like any touched device.
         let lsa_top = self.lsa_top();
         let mut lsa_targets = BTreeMap::new();
         for (instance, kind, targets) in prepared {
             if !matches!(kind, ServiceOperationKind::Create) {
-                if !memory.instances().contains(&instance) {
+                if !memory.instances().contains(instance) {
                     return Err(NorthError::Service(Box::new(
                         nos_services::errors::ServiceError::InstanceUnknown {
                             instance: instance.clone(),
@@ -6399,14 +6600,14 @@ impl Server {
                 }
                 device_names.extend(
                     memory
-                        .device_instances(&instance)
+                        .device_instances(instance)
                         .map_err(|e| NorthError::Service(Box::new(e)))?,
                 );
             }
             if let Some(top) = &lsa_top
                 && !matches!(kind, ServiceOperationKind::Delete)
             {
-                let placements = top.place(&targets).map_err(|e| NorthError::Usage {
+                let placements = top.place(targets).map_err(|e| NorthError::Usage {
                     message: describe_failure(&e),
                 })?;
                 device_names.extend(
@@ -6415,16 +6616,23 @@ impl Server {
                         .map(|placement| placement.lower_node.as_str().to_owned()),
                 );
             }
-            lsa_targets.insert(instance, targets);
+            lsa_targets.insert(instance.clone(), targets.clone());
         }
         if let Some(top) = &lsa_top {
             self.refresh_lower_copies(top, &device_names).await?;
         }
-        let mut freshness = ServiceFreshness::default();
         for name in device_names {
-            self.load_service_device(&name, &mut configs, &mut freshness)?;
+            if !base_configs.contains_key(&name) {
+                self.load_service_device_with_base(
+                    &name,
+                    candidate_map,
+                    base_configs,
+                    working_configs,
+                    freshness,
+                )?;
+            }
         }
-        for operation in &operations {
+        for operation in operations {
             let instance = operation.instance();
             let memory_key = format!("{MEMORY_ANNEX_PREFIX}{}", instance.text());
             freshness.annexes.insert(
@@ -6441,22 +6649,15 @@ impl Server {
                     .map_err(|e| NorthError::Storage(Box::new(e)))?,
             );
         }
-        // A create does not say which devices its template will write, so the first pass may run on
-        // an empty configuration for a device that already holds some: the plan would then delete
-        // whatever is on it. The devices the plan touched are therefore loaded from their kept copy
-        // (the last synchronized state) and the cycle runs again, until it touches nothing new. A
-        // service then only adds what it brings, and removes only what its memory says it created.
         let mut plan = None;
         for _ in 0..8 {
             let entry = CycleEntry {
-                data: &data,
-                configs: &configs,
-                memory: &memory,
-                operations: &operations,
+                data,
+                configs: working_configs,
+                memory,
+                operations,
             };
             let computed = if let Some(top) = &lsa_top {
-                // Top node: every template is evaluated once per lower node (placement of the
-                // devices of the service), and the FASTMAP memory, undo and inverse are the usual ones.
                 top.dispatcher()
                     .plan_cycle(&self.services_registry, &entry, &lsa_targets)
                     .map_err(|e| NorthError::Usage {
@@ -6464,8 +6665,6 @@ impl Server {
                     })?
             } else {
                 cycle.compute(&entry).map_err(|e| match e {
-                    // A device the template names has no schema because it was never synchronized:
-                    // say so, instead of the opaque error the northbound layer would make of it.
                     nos_services::errors::ServiceError::AbsentDeviceSchema { device } => {
                         let message = format!(
                             "device '{device}' has never been synchronized: run sync-from first"
@@ -6479,13 +6678,18 @@ impl Server {
             let missing = computed
                 .touched_devices()
                 .into_iter()
-                .filter(|name| !configs.contains_key(name))
+                .filter(|name| !base_configs.contains_key(name))
                 .collect::<Vec<_>>();
             let mut loaded = false;
             for name in missing {
-                // A device without kept copy stays as it is: the cycle then reports it as before.
                 loaded |= matches!(
-                    self.load_service_device(&name, &mut configs, &mut freshness),
+                    self.load_service_device_with_base(
+                        &name,
+                        candidate_map,
+                        base_configs,
+                        working_configs,
+                        freshness,
+                    ),
                     Ok(true)
                 );
             }
@@ -6494,10 +6698,105 @@ impl Server {
                 break;
             }
         }
-        let plan = plan.ok_or_else(|| NorthError::Usage {
+        plan.ok_or_else(|| NorthError::Usage {
             message: "the service cycle produced no plan".to_owned(),
-        })?;
+        })
+    }
+
+    /// Plans several classic service requests of the same schema as one cycle, optionally seeing
+    /// candidate server configuration and candidate device configurations.
+    async fn compute_service_batch_plan_with_context(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
+        candidate_targets: &[(DeviceId, DataTree)],
+    ) -> Result<
+        (
+            nos_services::cycle::PlanService,
+            Option<nos_txn::transaction::PlanTransaction>,
+            Arc<YangContext>,
+            ServiceFreshness,
+            ServiceLockGuard,
+        ),
+        NorthError,
+    > {
+        let (data, operations, prepared) = self
+            .prepare_classic_group_inputs(requests, server_config_override, server_schema)
+            .await?;
+        let schema = Arc::clone(data.schema());
+        let cycle = CycleServices::new(
+            Arc::clone(&self.services_registry),
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        );
+        let keys = cycle
+            .lock_keys(&data, &operations)
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let guard = self
+            .lock_instances(&keys)
+            .await
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let memory = self
+            .memory_service()
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+        let candidate_map: BTreeMap<String, &DataTree> = candidate_targets
+            .iter()
+            .map(|(id, tree)| (id.as_str().to_owned(), tree))
+            .collect();
+        let mut base_configs = DevicesState::new();
+        let mut working_configs = DevicesState::new();
+        let mut freshness = ServiceFreshness::default();
+        for (device, _) in candidate_targets {
+            self.load_service_device_with_base(
+                device.as_str(),
+                &candidate_map,
+                &mut base_configs,
+                &mut working_configs,
+                &mut freshness,
+            )?;
+        }
+        let mut plan = self
+            .compute_classic_group_on_configs(
+                &data,
+                &operations,
+                &prepared,
+                &candidate_map,
+                &mut base_configs,
+                &mut working_configs,
+                &memory,
+                &mut freshness,
+            )
+            .await?;
+        for (device, candidate) in candidate_targets {
+            let name = device.as_str();
+            let base = base_configs
+                .get(name)
+                .ok_or_else(|| NorthError::Usage {
+                    message: format!("missing base config for candidate device {name}"),
+                })?;
+            plan.merge_device_candidate(name.to_owned(), base, candidate)
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+        }
         Ok((plan, None, schema, freshness, guard))
+    }
+
+    /// Plans several service requests as one cycle: one data view, one lock set, one plan and, when
+    /// applied, one transaction.
+    async fn compute_service_batch_plan(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+    ) -> Result<
+        (
+            nos_services::cycle::PlanService,
+            Option<nos_txn::transaction::PlanTransaction>,
+            Arc<YangContext>,
+            ServiceFreshness,
+            ServiceLockGuard,
+        ),
+        NorthError,
+    > {
+        self.compute_service_batch_plan_with_context(requests, None, None, &[])
+            .await
     }
 
     /// The two-stage queue changes the lower nodes without writing their kept copy in the top store.
@@ -6559,6 +6858,663 @@ impl Server {
         Ok(())
     }
 
+    /// Splits mixed service requests into `(classic schema groups, nano requests)`, preserving order.
+    fn partition_service_requests(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+    ) -> Result<
+        (
+            Vec<Vec<nos_north::commands::ServiceRequest>>,
+            Vec<nos_north::commands::ServiceRequest>,
+        ),
+        NorthError,
+    > {
+        let mut classic_groups: Vec<(
+            nos_yang::context::SchemaFingerprint,
+            Vec<nos_north::commands::ServiceRequest>,
+        )> = Vec::new();
+        let mut nano_requests = Vec::new();
+        for request in requests {
+            if self.is_nano_servicepoint(service_request_point(request)) {
+                nano_requests.push(request.clone());
+                continue;
+            }
+            let fingerprint = self.request_schema(request)?.fingerprint();
+            match classic_groups
+                .iter_mut()
+                .find(|(known, _)| *known == fingerprint)
+            {
+                Some((_, members)) => members.push(request.clone()),
+                None => classic_groups.push((fingerprint, vec![request.clone()])),
+            }
+        }
+        Ok((
+            classic_groups
+                .into_iter()
+                .map(|(_, members)| members)
+                .collect(),
+            nano_requests,
+        ))
+    }
+
+    /// Merges `source` annexes into `dest`, keeping the latest write/removal per key and sorting.
+    fn merge_service_annexes(dest: &mut AnnexesService, source: &AnnexesService) {
+        for annex in &source.writes {
+            dest.removals.retain(|key| key != &annex.key);
+            dest.writes.retain(|old| old.key != annex.key);
+            dest.writes.push(annex.clone());
+        }
+        for key in &source.removals {
+            dest.writes.retain(|old| old.key != *key);
+            if !dest.removals.contains(key) {
+                dest.removals.push(key.clone());
+            }
+        }
+        dest.writes.sort_by(|a, b| a.key.cmp(&b.key));
+        dest.removals.sort();
+    }
+
+    /// Preloads all inventory devices that have a profile/schema into `base_configs` and
+    /// `working_configs` (seeded with `candidate_map`), so nano-service templates and callbacks
+    /// see the full candidate device state.
+    async fn preload_devices_for_nano(
+        &self,
+        candidate_map: &BTreeMap<String, &DataTree>,
+        base_configs: &mut DevicesState,
+        working_configs: &mut DevicesState,
+        freshness: &mut ServiceFreshness,
+    ) -> Result<(), NorthError> {
+        for device in self.list_devices().await? {
+            let name = device.id.as_str();
+            if base_configs.contains_key(name) {
+                continue;
+            }
+            let _ = self.load_service_device_with_base(
+                name,
+                candidate_map,
+                base_configs,
+                working_configs,
+                freshness,
+            );
+        }
+        Ok(())
+    }
+
+    /// Re-applies direct candidate device diffs on top of `working_configs` (so direct edits win on
+    /// overlapping nodes while services retain them as pre-existing in FASTMAP memory) and computes
+    /// the final net differences and target trees relative to `base_configs`.
+    fn finalize_mixed_device_targets(
+        &self,
+        candidate_targets: &[(DeviceId, DataTree)],
+        base_configs: &DevicesState,
+        working_configs: &mut DevicesState,
+    ) -> Result<(BTreeMap<String, nos_data::diff::Difference>, DevicesState), NorthError> {
+        for (device, candidate) in candidate_targets {
+            let name = device.as_str();
+            let base = base_configs.get(name).ok_or_else(|| NorthError::Usage {
+                message: format!("missing base config for candidate device {name}"),
+            })?;
+            let direct_diff =
+                nos_data::diff::diff(base, candidate).map_err(|e| NorthError::Data(Box::new(e)))?;
+            let mut combined = working_configs
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| candidate.clone());
+            nos_data::merge::apply_edition(
+                &mut combined,
+                &direct_diff.in_revision(nos_data::merge::Deletion::Remove),
+                nos_data::merge::DefaultOperation::Merge,
+            )
+            .map_err(|e| NorthError::Data(Box::new(e)))?;
+            working_configs.insert(name.to_owned(), combined);
+        }
+        let mut final_differences = BTreeMap::new();
+        let mut final_targets = DevicesState::new();
+        for (name, after) in working_configs.iter() {
+            let empty_tree;
+            let base = if let Some(base) = base_configs.get(name) {
+                base
+            } else {
+                empty_tree = DataTree::new(Arc::clone(after.schema()));
+                &empty_tree
+            };
+            let difference =
+                nos_data::diff::diff(base, after).map_err(|e| NorthError::Data(Box::new(e)))?;
+            if !difference.is_empty() {
+                final_differences.insert(name.clone(), difference);
+                final_targets.insert(name.clone(), after.clone());
+            }
+        }
+        Ok((final_differences, final_targets))
+    }
+
+    /// Computes a dry-run preview of a mixed commit (classic services, nano-services, server
+    /// configuration, and direct device edits) without mutating any store, device, or engine state.
+    pub(super) async fn preview_mixed_commit(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
+        candidate_targets: &[(DeviceId, DataTree)],
+    ) -> Result<(String, bool, Vec<DeviceId>), NorthError> {
+        let (classic_groups, nano_requests) = self.partition_service_requests(requests)?;
+        let candidate_map: BTreeMap<String, &DataTree> = candidate_targets
+            .iter()
+            .map(|(id, tree)| (id.as_str().to_owned(), tree))
+            .collect();
+        let mut base_configs = DevicesState::new();
+        let mut working_configs = DevicesState::new();
+        let mut freshness = ServiceFreshness::default();
+        for (device, _) in candidate_targets {
+            self.load_service_device_with_base(
+                device.as_str(),
+                &candidate_map,
+                &mut base_configs,
+                &mut working_configs,
+                &mut freshness,
+            )?;
+        }
+
+        let mut classic_memory_modified = false;
+        if !classic_groups.is_empty() {
+            let mut running_memory = self
+                .memory_service()
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+            for group in &classic_groups {
+                let (data, operations, prepared) = self
+                    .prepare_classic_group_inputs(group, server_config_override, server_schema)
+                    .await?;
+                let plan = self
+                    .compute_classic_group_on_configs(
+                        &data,
+                        &operations,
+                        &prepared,
+                        &candidate_map,
+                        &mut base_configs,
+                        &mut working_configs,
+                        &running_memory,
+                        &mut freshness,
+                    )
+                    .await?;
+                classic_memory_modified |= plan.memory_modified();
+                running_memory = plan.memory_after().clone();
+                for (name, tree) in plan.targets() {
+                    working_configs.insert(name.clone(), tree.clone());
+                }
+            }
+        }
+
+        let mut nano_text = String::new();
+        if !nano_requests.is_empty() {
+            self.preload_devices_for_nano(
+                &candidate_map,
+                &mut base_configs,
+                &mut working_configs,
+                &mut freshness,
+            )
+            .await?;
+            for request in &nano_requests {
+                let point = service_request_point(request);
+                let schema = self.request_schema(request)?;
+                let (instance, data, is_delete, _) = self
+                    .nano_request_instance(request, &schema, server_config_override, server_schema)
+                    .await?;
+                let outcome = self
+                    .with_nano_engine(|engine| {
+                        if is_delete {
+                            engine.delete(&instance, &data, &mut working_configs, true)
+                        } else {
+                            engine.create_or_update(
+                                &instance,
+                                point,
+                                &data,
+                                &mut working_configs,
+                                true,
+                            )
+                        }
+                    })
+                    .ok_or_else(|| NorthError::Usage {
+                        message: format!("nano-service engine unavailable for {point}"),
+                    })?
+                    .map_err(|e| NorthError::Service(Box::new(e)))?;
+                nano_text.push_str(&outcome.render_dry_run());
+                for (name, tree) in outcome.targets {
+                    working_configs.insert(name, tree);
+                }
+            }
+        }
+
+        let (final_differences, final_targets) = self.finalize_mixed_device_targets(
+            candidate_targets,
+            &base_configs,
+            &mut working_configs,
+        )?;
+        for target in final_targets.values() {
+            nos_data::validation::validate_complete(
+                target,
+                &nos_data::validation::OptionsValidationComplete::default(),
+            )
+            .map_err(|report| NorthError::Protocol {
+                error_type: nos_north::errors::ErrorType::Application,
+                label: nos_north::errors::ErrorLabel::OperationFailed,
+                path: None,
+                message: format!(
+                    "device configuration validation refused: {} error(s)",
+                    report.errors.len()
+                ),
+                app_tag: None,
+                info: Vec::new(),
+            })?;
+        }
+
+        let touched_devices = final_targets
+            .keys()
+            .map(|name| {
+                DeviceId::new(name).map_err(|e| NorthError::Usage {
+                    message: e.to_string(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let preview_plan = nos_services::cycle::PlanService::from_parts(
+            Vec::new(),
+            final_differences,
+            final_targets,
+            ServiceMemory::new_value(),
+            classic_memory_modified,
+            Vec::new(),
+            BTreeMap::new(),
+        );
+        let mut text = String::new();
+        if !nano_text.is_empty() {
+            text.push_str(&nano_text);
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+        if !preview_plan.is_empty() || (nano_text.is_empty() && server_config_override.is_none()) {
+            let diff_text = make_preview(
+                &preview_plan,
+                None,
+                nos_services::preview::PreviewFormat::Diff,
+                &PreviewOptions {
+                    with_meta_data: false,
+                },
+            )
+            .map_err(|e| NorthError::Service(Box::new(e)))?;
+            let diff_text = preview_mask::mask_service_text(
+                diff_text,
+                &preview_plan,
+                None,
+                &SchemasFromServer { server: self },
+            );
+            text.push_str(&diff_text);
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+        if server_config_override.is_some() {
+            text.push_str("server configuration will change\n");
+        }
+        let empty = preview_plan.is_empty()
+            && !classic_memory_modified
+            && nano_requests.is_empty()
+            && server_config_override.is_none();
+        Ok((text, empty, touched_devices))
+    }
+
+    /// Applies a mixed commit (classic services, nano-services, server configuration, and direct
+    /// device edits) in a single atomic `nos-txn` transaction. Any failure leaves devices, store,
+    /// classic service memory, and nano-service engine completely untouched.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn apply_mixed_commit(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+        fingerprint: Option<PlanFingerprint>,
+        message: &str,
+        author: &str,
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
+        extra_annexes: &AnnexesService,
+        candidate_targets: &[(DeviceId, DataTree)],
+    ) -> Result<nos_north::commands::ServiceReport, NorthError> {
+        let (classic_groups, nano_requests) = self.partition_service_requests(requests)?;
+        let candidate_map: BTreeMap<String, &DataTree> = candidate_targets
+            .iter()
+            .map(|(id, tree)| (id.as_str().to_owned(), tree))
+            .collect();
+
+        // Prepare classic group inputs and lock all classic instances in sorted order before
+        // reading service memory or device copies.
+        let cycle = CycleServices::new(
+            Arc::clone(&self.services_registry),
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        );
+        let mut prepared_classic = Vec::with_capacity(classic_groups.len());
+        let mut all_lock_keys = BTreeSet::new();
+        for group in &classic_groups {
+            let (data, operations, prepared) = self
+                .prepare_classic_group_inputs(group, server_config_override, server_schema)
+                .await?;
+            let keys = cycle
+                .lock_keys(&data, &operations)
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+            all_lock_keys.extend(keys);
+            prepared_classic.push((data, operations, prepared));
+        }
+        let _guard = if !all_lock_keys.is_empty() {
+            let keys: Vec<String> = all_lock_keys.into_iter().collect();
+            Some(
+                self.lock_instances(&keys)
+                    .await
+                    .map_err(|e| NorthError::Service(Box::new(e)))?,
+            )
+        } else {
+            None
+        };
+
+        let mut base_configs = DevicesState::new();
+        let mut working_configs = DevicesState::new();
+        let mut freshness = ServiceFreshness::default();
+        for (device, _) in candidate_targets {
+            self.load_service_device_with_base(
+                device.as_str(),
+                &candidate_map,
+                &mut base_configs,
+                &mut working_configs,
+                &mut freshness,
+            )?;
+        }
+
+        let mut combined_annexes = AnnexesService::default();
+        let mut classic_plans = Vec::with_capacity(prepared_classic.len());
+        let mut final_classic_memory = None;
+        if !prepared_classic.is_empty() {
+            let mut running_memory = self
+                .memory_service()
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+            for (data, operations, prepared) in &prepared_classic {
+                let plan = self
+                    .compute_classic_group_on_configs(
+                        data,
+                        operations,
+                        prepared,
+                        &candidate_map,
+                        &mut base_configs,
+                        &mut working_configs,
+                        &running_memory,
+                        &mut freshness,
+                    )
+                    .await?;
+                let group_annexes = nos_services::memory::plan_annexes(&plan)
+                    .map_err(|e| NorthError::Service(Box::new(e)))?;
+                Self::merge_service_annexes(&mut combined_annexes, &group_annexes);
+                running_memory = plan.memory_after().clone();
+                for (name, tree) in plan.targets() {
+                    working_configs.insert(name.clone(), tree.clone());
+                }
+                classic_plans.push(plan);
+            }
+            final_classic_memory = Some(running_memory);
+        }
+
+        // Snapshot nano engine before mutating so any failure below restores it atomically.
+        let mut nano_snapshot = if !nano_requests.is_empty() {
+            self.preload_devices_for_nano(
+                &candidate_map,
+                &mut base_configs,
+                &mut working_configs,
+                &mut freshness,
+            )
+            .await?;
+            self.with_nano_engine(|engine| engine.snapshot())
+        } else {
+            None
+        };
+        let restore_nano = |snapshot: &mut Option<nos_services::nano::NanoEngineSnapshot>| {
+            if let Some(snap) = snapshot.take() {
+                let _ = self.with_nano_engine(|engine| engine.restore(snap));
+            }
+        };
+
+        if !nano_requests.is_empty() {
+            for request in &nano_requests {
+                let point = service_request_point(request);
+                let schema = match self.request_schema(request) {
+                    Ok(schema) => schema,
+                    Err(error) => {
+                        restore_nano(&mut nano_snapshot);
+                        return Err(error);
+                    }
+                };
+                let (instance, data, is_delete, instance_xml) = match self
+                    .nano_request_instance(request, &schema, server_config_override, server_schema)
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(error) => {
+                        restore_nano(&mut nano_snapshot);
+                        return Err(error);
+                    }
+                };
+                let data_key = format!("{DATA_ANNEX_PREFIX}{}", instance.text());
+                match self.store.commit_number_annex(&data_key) {
+                    Ok(ver) => {
+                        freshness.annexes.insert(data_key.clone(), ver);
+                    }
+                    Err(error) => {
+                        restore_nano(&mut nano_snapshot);
+                        return Err(NorthError::Storage(Box::new(error)));
+                    }
+                }
+                let eval_result = self
+                    .with_nano_engine(|engine| {
+                        if is_delete {
+                            engine.delete(&instance, &data, &mut working_configs, false)
+                        } else {
+                            engine.create_or_update(
+                                &instance,
+                                point,
+                                &data,
+                                &mut working_configs,
+                                false,
+                            )
+                        }
+                    })
+                    .ok_or_else(|| NorthError::Usage {
+                        message: format!("nano-service engine unavailable for {point}"),
+                    });
+                match eval_result {
+                    Ok(Ok(_outcome)) => {
+                        let nano_annex = if is_delete {
+                            AnnexesService {
+                                writes: Vec::new(),
+                                removals: vec![data_key],
+                            }
+                        } else if let Some(xml) = instance_xml {
+                            AnnexesService {
+                                writes: vec![nos_services::memory::MemoryAnnex {
+                                    key: data_key,
+                                    bytes: xml.into_bytes(),
+                                }],
+                                removals: Vec::new(),
+                            }
+                        } else {
+                            AnnexesService::default()
+                        };
+                        Self::merge_service_annexes(&mut combined_annexes, &nano_annex);
+                    }
+                    Ok(Err(error)) => {
+                        restore_nano(&mut nano_snapshot);
+                        return Err(NorthError::Service(Box::new(error)));
+                    }
+                    Err(error) => {
+                        restore_nano(&mut nano_snapshot);
+                        return Err(error);
+                    }
+                }
+            }
+        }
+
+        let (_, final_targets) = match self.finalize_mixed_device_targets(
+            candidate_targets,
+            &base_configs,
+            &mut working_configs,
+        ) {
+            Ok(res) => res,
+            Err(error) => {
+                restore_nano(&mut nano_snapshot);
+                return Err(error);
+            }
+        };
+
+        if let Some(bytes) = server_config_override {
+            match self.store.commit_number_annex(SERVER_CONFIG_ANNEX_KEY) {
+                Ok(ver) => {
+                    freshness
+                        .annexes
+                        .insert(SERVER_CONFIG_ANNEX_KEY.to_owned(), ver);
+                }
+                Err(error) => {
+                    restore_nano(&mut nano_snapshot);
+                    return Err(NorthError::Storage(Box::new(error)));
+                }
+            }
+            Self::merge_service_annexes(
+                &mut combined_annexes,
+                &AnnexesService {
+                    writes: vec![nos_services::memory::MemoryAnnex {
+                        key: SERVER_CONFIG_ANNEX_KEY.to_owned(),
+                        bytes: bytes.to_vec(),
+                    }],
+                    removals: Vec::new(),
+                },
+            );
+        }
+        Self::merge_service_annexes(&mut combined_annexes, extra_annexes);
+
+        if final_targets.is_empty() && combined_annexes.is_empty() {
+            if let Some(memory) = final_classic_memory {
+                *self
+                    .memory_services
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(memory);
+            }
+            for plan in &classic_plans {
+                for operation in plan.operations() {
+                    match operation {
+                        OperationService::Create { instance, point }
+                        | OperationService::Modify { instance, point } => {
+                            self.services_registry
+                                .notify_committed(Some(point), instance, false);
+                        }
+                        OperationService::Delete { instance } => {
+                            self.services_registry
+                                .notify_committed(None, instance, true);
+                        }
+                    }
+                }
+            }
+            return Ok(nos_north::commands::ServiceReport {
+                version: None,
+                devices: Vec::new(),
+            });
+        }
+
+        let mut transaction = Transaction::new_value();
+        for (name, target) in &final_targets {
+            let device = match DeviceId::new(name) {
+                Ok(id) => id,
+                Err(error) => {
+                    restore_nano(&mut nano_snapshot);
+                    return Err(NorthError::Service(Box::new(
+                        nos_services::errors::ServiceError::InvalidDevice {
+                            device: name.clone(),
+                            reason: error.to_string(),
+                        },
+                    )));
+                }
+            };
+            if let Err(error) =
+                transaction.modify(device, ModificationTarget::Wanted(target.clone()))
+            {
+                restore_nano(&mut nano_snapshot);
+                return Err(NorthError::Service(Box::new(
+                    nos_services::errors::ServiceError::Transaction(Box::new(error)),
+                )));
+            }
+        }
+        for annex in &combined_annexes.writes {
+            transaction.write_annex(&annex.key, annex.bytes.clone());
+        }
+        for key in &combined_annexes.removals {
+            transaction.remove_annex(key);
+        }
+
+        let mut options = OptionsTransaction {
+            fingerprint_expected: fingerprint,
+            ..OptionsTransaction::new_items(author, message)
+        };
+        let report_result = if final_targets.is_empty() {
+            self.write_annex_only(transaction.id(), &options, &combined_annexes, &freshness)
+                .await
+        } else {
+            match self.schedule(&transaction, &options, &combined_annexes) {
+                Ok(plan_tx) => {
+                    if options.fingerprint_expected.is_none() {
+                        options.fingerprint_expected = Some(plan_tx.fingerprint);
+                    }
+                    self.apply(&transaction, &plan_tx, &options, &combined_annexes, &freshness)
+                        .await
+                }
+                Err(error) => Err(nos_services::errors::ServiceError::Transaction(Box::new(
+                    error,
+                ))),
+            }
+        };
+
+        let report = match report_result {
+            Ok(report) => report,
+            Err(error) => {
+                restore_nano(&mut nano_snapshot);
+                *self
+                    .memory_services
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+                return Err(NorthError::Service(Box::new(error)));
+            }
+        };
+
+        if let Some(memory) = final_classic_memory {
+            *self
+                .memory_services
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(memory);
+        }
+        for plan in &classic_plans {
+            for operation in plan.operations() {
+                match operation {
+                    OperationService::Create { instance, point }
+                    | OperationService::Modify { instance, point } => {
+                        self.services_registry
+                            .notify_committed(Some(point), instance, false);
+                    }
+                    OperationService::Delete { instance } => {
+                        self.services_registry
+                            .notify_committed(None, instance, true);
+                    }
+                }
+            }
+        }
+        let version = match &report.outcome {
+            nos_txn::transaction::TransactionResult::WasApplied { version } => Some(*version),
+            _ => None,
+        };
+        Ok(nos_north::commands::ServiceReport {
+            version,
+            devices: report.devices,
+        })
+    }
+
     async fn apply_plan_service(
         &self,
         request: &nos_north::commands::ServiceRequest,
@@ -6570,9 +7526,8 @@ impl Server {
             .await
     }
 
-    /// Plans and applies several service requests of the same schema as one cycle, so as one
-    /// transaction: either every instance is written (devices, FASTMAP memory, instance data) or
-    /// none is.
+    /// Plans and applies several service requests as one atomic transaction: either every instance
+    /// is written (devices, FASTMAP memory, instance data) or none is.
     async fn apply_plan_service_batch(
         &self,
         requests: &[nos_north::commands::ServiceRequest],
@@ -6580,104 +7535,17 @@ impl Server {
         message: &str,
         author: &str,
     ) -> Result<nos_north::commands::ServiceReport, NorthError> {
-        self.apply_plan_service_batch_with_annexes(
+        self.apply_mixed_commit(
             requests,
             fingerprint,
             message,
             author,
+            None,
+            None,
             &AnnexesService::default(),
             &[],
         )
         .await
-    }
-
-    async fn apply_plan_service_batch_with_annexes(
-        &self,
-        requests: &[nos_north::commands::ServiceRequest],
-        fingerprint: Option<PlanFingerprint>,
-        message: &str,
-        author: &str,
-        extra_annexes: &AnnexesService,
-        candidate_targets: &[(DeviceId, DataTree)],
-    ) -> Result<nos_north::commands::ServiceReport, NorthError> {
-        if !requests.is_empty()
-            && requests
-                .iter()
-                .all(|req| self.is_nano_servicepoint(service_request_point(req)))
-        {
-            if !extra_annexes.is_empty() || !candidate_targets.is_empty() {
-                return Err(NorthError::Protocol {
-                    error_type: nos_north::errors::ErrorType::Application,
-                    label: nos_north::errors::ErrorLabel::OperationNotSupported,
-                    path: None,
-                    message: "a nano-service commit cannot be combined with server configuration or direct device candidate edits in the same transaction: commit them separately".to_owned(),
-                    app_tag: None,
-                    info: Vec::new(),
-                });
-            }
-            return self.apply_nano_service_batch(requests);
-        }
-        let (mut plan_service, _, _, freshness, _guard) =
-            self.compute_service_batch_plan(requests).await?;
-        for (device, candidate) in candidate_targets {
-            let schema = self.models(device).await?;
-            let base = self
-                .store
-                .read_config(device, &schema)
-                .map_err(|e| NorthError::Storage(Box::new(e)))?
-                .map(|stored| stored.tree)
-                .unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
-            plan_service
-                .merge_device_candidate(device.as_str().to_owned(), &base, candidate)
-                .map_err(|e| NorthError::Service(Box::new(e)))?;
-        }
-        if plan_service.is_empty() && !plan_service.memory_modified() && extra_annexes.is_empty() {
-            return Ok(nos_north::commands::ServiceReport {
-                version: None,
-                devices: Vec::new(),
-            });
-        }
-        let options = OptionsTransaction {
-            fingerprint_expected: fingerprint,
-            ..OptionsTransaction::new_items(author, message)
-        };
-        let cycle = CycleServices::new(
-            Arc::clone(&self.services_registry),
-            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
-        );
-        let outcome = match cycle
-            .apply_with_annexes(
-                &plan_service,
-                self,
-                options,
-                self,
-                &freshness,
-                extra_annexes,
-            )
-            .await
-        {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                *self
-                    .memory_services
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = None;
-                return Err(NorthError::Service(Box::new(error)));
-            }
-        };
-        *self
-            .memory_services
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(plan_service.memory_after().clone());
-        let report = outcome.report;
-        let version = match report.as_ref().map(|report| &report.outcome) {
-            Some(nos_txn::transaction::TransactionResult::WasApplied { version }) => Some(*version),
-            _ => None,
-        };
-        Ok(nos_north::commands::ServiceReport {
-            version,
-            devices: report.map(|report| report.devices).unwrap_or_default(),
-        })
     }
 
     async fn verify_internal_service_sync(
@@ -7828,7 +8696,7 @@ impl Server {
                 .iter()
                 .all(|req| self.is_nano_servicepoint(service_request_point(req)))
         {
-            return self.compute_nano_service_batch(requests);
+            return self.compute_nano_service_batch(requests, None, None).await;
         }
         let (plan, transaction, _schema, _fraicheur, _guard) =
             self.compute_service_batch_plan(requests).await?;
