@@ -1147,16 +1147,21 @@ def test_import_ncs_exposes_submodules(tmp_path):
 
 # exigence: BRIEF-JUR-4
 def test_nano_service_action_validation_unsupported(fake_server, launch_vm):
-    # Actions are supported since the Python conformance pass; nano-services and CDB subscribers
-    # still are not: their classes refuse to be built, with the usual clear message.
+    # Actions, NanoService, and PlanComponent are supported; CDB subscribers still raise
+    # NotImplementedError with the clear unsupported suffix.
     assert isinstance(ncs.dp.Action(), ncs.dp.Action)
-    for appel, name in ((lambda: ncs.application.NanoService(), "NanoService"),
-                       (lambda: ncs.application.PlanComponent(), "PlanComponent"),
-                       (lambda: ncs.cdb.Subscriber(), "Subscriber")):
-        with pytest.raises(NotImplementedError) as error:
-            appel()
-        assert name in str(error.value)
-        assert str(error.value).endswith(SUFFIX)
+    assert isinstance(ncs.application.NanoService(), ncs.application.NanoService)
+    pc = ncs.application.PlanComponent("/sv:svc{s1}", "vm1", "vn:vm")
+    pc.append_state("ncs:init")
+    pc.set_reached("ncs:init")
+    assert pc.get_status("ncs:init") == "reached"
+    pc.set_failed("ncs:ready")
+    assert pc.get_status("ncs:ready") == "failed"
+
+    with pytest.raises(NotImplementedError) as error:
+        ncs.cdb.Subscriber()
+    assert "Subscriber" in str(error.value)
+    assert str(error.value).endswith(SUFFIX)
 
     vm = launch_vm({"essai": """
         import ncs.dp
@@ -1189,13 +1194,13 @@ def test_nano_service_action_validation_unsupported(fake_server, launch_vm):
     vm.ready()
     refus = {e["nom"]: e for e in vm.wait("refus", 3)}
     assert sorted(refus) == ["register_action", "register_nano_service", "register_validation"]
-    # A nano-service registration is accepted (the call itself is refused later, clearly), an action
-    # registration is accepted, and a validation class that is not a ValidationPoint is refused.
+    # Nano-service and action registrations succeed; a non-ValidationPoint class is refused.
     assert refus["register_nano_service"]["classe"] is None, refus
     assert refus["register_action"]["classe"] is None, refus
     assert refus["register_validation"]["classe"] == "TypeError", refus
     assert "ValidationPoint" in refus["register_validation"]["message"], refus
     assert fake_server.fields("ComponentState")[0]["status"] == "COMPONENT_STATUS_STARTS"
+    assert len(fake_server.fields("RecordNanoService")) == 1
 
 
 # exigence: NSO-PYAPI-VM-05

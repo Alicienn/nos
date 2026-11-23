@@ -199,6 +199,20 @@ message EnregistrerValidationReponse {
   ErreurPont error = 15;
 }
 
+message EnregistrerNanoDemande {
+  Context context = 1;
+  string point = 2;
+  string componenttype = 3;
+  string state = 4;
+  string class_name = 5;
+  bool has_create = 6;
+  bool has_delete = 7;
+}
+
+message EnregistrerNanoReponse {
+  ErreurPont error = 15;
+}
+
 enum ComponentStatus {
   COMPONENT_STATUS_UNKNOWN = 0;
   COMPONENT_STATUS_STARTS = 1;
@@ -310,6 +324,20 @@ message DemandeValidation {
   uint32 timeout_ms = 5;
 }
 
+// cb_nano_create / cb_nano_delete(tctx, root, service, plan, component, state, proplist, component_proplist).
+message DemandeNano {
+  Context context = 1;
+  string point = 2;
+  string componenttype = 3;
+  string component = 4;
+  string state = 5;
+  string service_path = 6;
+  bool is_delete = 7;
+  repeated Propriete properties = 8;
+  repeated Propriete component_properties = 9;
+  uint32 timeout_ms = 10;
+}
+
 // Message from the server to the VM. id_demande is unique per VM and per launch.
 message MessageServeur {
   uint64 id_demande = 1;
@@ -320,6 +348,7 @@ message MessageServeur {
     DemandeAction action = 5;
     DemandeAbortAction abort_action = 6;
     DemandeValidation validation = 7;
+    DemandeNano nano = 8;
   }
 }
 
@@ -330,6 +359,8 @@ message SuccesRappel {
   repeated ActionParam outputs = 2;
   // Return code for cb_validate (0 = CONFD_OK).
   int32 validation_code = 3;
+  // Component properties updated by cb_nano_create / cb_nano_delete.
+  repeated Propriete component_properties = 4;
 }
 
 // Reply of the VM. id_demande must be that of a request in progress; a reply to a request
@@ -623,6 +654,7 @@ service Server {
   rpc RecordPoint(EnregistrerPointDemande) returns (EnregistrerPointReponse);
   rpc RecordAction(EnregistrerActionDemande) returns (EnregistrerActionReponse);
   rpc RecordValidation(EnregistrerValidationDemande) returns (EnregistrerValidationReponse);
+  rpc RecordNanoService(EnregistrerNanoDemande) returns (EnregistrerNanoReponse);
   rpc ComponentState(EtatComposantDemande) returns (EtatComposantReponse);
 
   rpc OpenSession(OuvrirSessionDemande) returns (OuvrirSessionReponse);

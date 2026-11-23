@@ -284,6 +284,8 @@ class Main(Application):
 
     assert_eq!(bridge.actions_recorded().len(), 3);
     assert_eq!(bridge.validations_recorded().len(), 1);
+    assert_eq!(bridge.nano_services_recorded().len(), 1);
+    assert_eq!(bridge.nano_services_recorded()[0].point, "nano-s");
 
     let r6 = bridge
         .invoke_action(ActionRequest {

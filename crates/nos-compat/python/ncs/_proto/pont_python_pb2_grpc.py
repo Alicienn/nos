@@ -63,6 +63,11 @@ class ServerStub:
                 request_serializer=pont__python__pb2.EnregistrerValidationDemande.SerializeToString,
                 response_deserializer=pont__python__pb2.EnregistrerValidationReponse.FromString,
                 _registered_method=True)
+        self.RecordNanoService = channel.unary_unary(
+                '/nos.pont.v1.Server/RecordNanoService',
+                request_serializer=pont__python__pb2.EnregistrerNanoDemande.SerializeToString,
+                response_deserializer=pont__python__pb2.EnregistrerNanoReponse.FromString,
+                _registered_method=True)
         self.ComponentState = channel.unary_unary(
                 '/nos.pont.v1.Server/ComponentState',
                 request_serializer=pont__python__pb2.EtatComposantDemande.SerializeToString,
@@ -185,6 +190,12 @@ class ServerServicer:
         raise NotImplementedError('Method not implemented!')
 
     def RecordValidation(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RecordNanoService(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -319,6 +330,11 @@ def add_ServerServicer_to_server(servicer, server):
                     servicer.RecordValidation,
                     request_deserializer=pont__python__pb2.EnregistrerValidationDemande.FromString,
                     response_serializer=pont__python__pb2.EnregistrerValidationReponse.SerializeToString,
+            ),
+            'RecordNanoService': grpc.unary_unary_rpc_method_handler(
+                    servicer.RecordNanoService,
+                    request_deserializer=pont__python__pb2.EnregistrerNanoDemande.FromString,
+                    response_serializer=pont__python__pb2.EnregistrerNanoReponse.SerializeToString,
             ),
             'ComponentState': grpc.unary_unary_rpc_method_handler(
                     servicer.ComponentState,
@@ -545,6 +561,33 @@ class Server:
             '/nos.pont.v1.Server/RecordValidation',
             pont__python__pb2.EnregistrerValidationDemande.SerializeToString,
             pont__python__pb2.EnregistrerValidationReponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RecordNanoService(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/nos.pont.v1.Server/RecordNanoService',
+            pont__python__pb2.EnregistrerNanoDemande.SerializeToString,
+            pont__python__pb2.EnregistrerNanoReponse.FromString,
             options,
             channel_credentials,
             insecure,
