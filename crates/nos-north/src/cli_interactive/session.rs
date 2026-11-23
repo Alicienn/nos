@@ -108,6 +108,53 @@ fn common_prefix(words: &[&str]) -> String {
     prefix
 }
 
+fn sanitize_package_output(text: &str) -> String {
+    text.chars()
+        .take(200)
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+fn sanitize_package_detail(text: &str) -> String {
+    text.lines()
+        .map(sanitize_package_output)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn package_show_command(line: &str, mode: ModeCli) -> Option<Option<&str>> {
+    let words = line.split_whitespace().collect::<Vec<_>>();
+    let words = if mode == ModeCli::Configuration
+        && words
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("do"))
+    {
+        &words[1..]
+    } else {
+        &words[..]
+    };
+    if words.len() == 2
+        && words[0].eq_ignore_ascii_case("show")
+        && words[1].eq_ignore_ascii_case("packages")
+    {
+        return Some(None);
+    }
+    if words.len() == 4
+        && words[0].eq_ignore_ascii_case("show")
+        && words[1].eq_ignore_ascii_case("packages")
+        && words[2].eq_ignore_ascii_case("package")
+    {
+        return Some(Some(words[3]));
+    }
+    None
+}
+
 fn command_reserved_configuration(lower: &str) -> bool {
     lower == "abort"
         || lower == "revert"
@@ -400,6 +447,91 @@ pub struct SessionCli {
 }
 
 impl SessionCli {
+    async fn package_proposals(&self, line: &str) -> Option<Vec<super::analysis::Proposal>> {
+        let help = line.trim_end().ends_with('?');
+        let trailing_space = line.ends_with(char::is_whitespace);
+        let line = line.trim_end_matches('?').trim_end();
+        let words = line.split_whitespace().collect::<Vec<_>>();
+        let offset = usize::from(
+            words
+                .first()
+                .is_some_and(|word| word.eq_ignore_ascii_case("do")),
+        );
+        if !words
+            .get(offset)
+            .is_some_and(|word| word.eq_ignore_ascii_case("show"))
+        {
+            return None;
+        }
+        let show = offset;
+        if words.len() == show + 1 {
+            return None;
+        }
+        if words.len() == show + 2
+            && trailing_space
+            && words[show + 1].eq_ignore_ascii_case("packages")
+        {
+            return Some(vec![super::analysis::Proposal {
+                text: "package".to_owned(),
+                help: Some("Package details".to_owned()),
+                kind: super::analysis::ProposalKind::Command,
+            }]);
+        }
+        if words.len() == show + 2 && !trailing_space {
+            return Some(
+                ["packages".to_owned()]
+                    .into_iter()
+                    .filter(|word| word.starts_with(words[show + 1]))
+                    .map(|text| super::analysis::Proposal {
+                        text,
+                        help: Some("Loaded packages".to_owned()),
+                        kind: super::analysis::ProposalKind::Command,
+                    })
+                    .collect(),
+            );
+        }
+        if !words[show + 1].eq_ignore_ascii_case("packages") {
+            return None;
+        }
+        if words.len() == show + 3 && !trailing_space && !help {
+            return Some(
+                ["package".to_owned()]
+                    .into_iter()
+                    .filter(|word| word.starts_with(words[show + 2]))
+                    .map(|text| super::analysis::Proposal {
+                        text,
+                        help: Some("Package details".to_owned()),
+                        kind: super::analysis::ProposalKind::Command,
+                    })
+                    .collect(),
+            );
+        }
+        if words
+            .get(show + 2)
+            .is_some_and(|word| word.eq_ignore_ascii_case("package"))
+        {
+            let packages = self.listeners_context.core.packages_state().await.ok()?;
+            let prefix = if help || trailing_space {
+                ""
+            } else {
+                words.last().copied().unwrap_or("")
+            };
+            return Some(
+                packages
+                    .into_iter()
+                    .map(|package| package.name)
+                    .filter(|name| name.starts_with(prefix))
+                    .map(|text| super::analysis::Proposal {
+                        text,
+                        help: Some("Loaded package".to_owned()),
+                        kind: super::analysis::ProposalKind::DataValue,
+                    })
+                    .collect(),
+            );
+        }
+        None
+    }
+
     async fn equipment_proposals(&self, line: &str) -> Option<Vec<super::analysis::Proposal>> {
         let words = line.split_whitespace().collect::<Vec<_>>();
         let removal = words
@@ -551,6 +683,14 @@ impl SessionCli {
     /// # }
     /// ```
     pub async fn receive_bytes(&mut self, bytes: &[u8]) -> SessionOutput {
+        self.receive_bytes_inner(bytes, None).await
+    }
+
+    async fn receive_bytes_inner(
+        &mut self,
+        bytes: &[u8],
+        incremental: Option<&tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    ) -> SessionOutput {
         if self.is_closed {
             return SessionOutput {
                 bytes: Vec::new(),
@@ -766,6 +906,15 @@ impl SessionCli {
                         i += 1;
                     }
                     out.extend_from_slice(b"\r\n");
+                    if let Some(incremental) = incremental
+                        && !self.paste_in_progress
+                        && self.terminal_load.is_none()
+                    {
+                        let pending = std::mem::take(&mut out);
+                        if !pending.is_empty() {
+                            let _ = incremental.send(pending);
+                        }
+                    }
                     let line = std::mem::take(&mut self.line);
                     self.cursor = 0;
                     self.index_history = None;
@@ -963,12 +1112,15 @@ impl SessionCli {
                 }
                 b'\t' => {
                     let line = &self.line[..self.cursor];
-                    let props = match self.equipment_proposals(line).await {
+                    let props = match self.package_proposals(line).await {
                         Some(props) => props,
-                        None => {
-                            let schema = self.listeners_context.core.schema_server();
-                            complete_now(line, &self.context, &schema, None)
-                        }
+                        None => match self.equipment_proposals(line).await {
+                            Some(props) => props,
+                            None => {
+                                let schema = self.listeners_context.core.schema_server();
+                                complete_now(line, &self.context, &schema, None)
+                            }
+                        },
                     };
                     let word_start = self.line[..self.cursor]
                         .rfind(char::is_whitespace)
@@ -1001,12 +1153,15 @@ impl SessionCli {
                 }
                 b'?' => {
                     let line = &self.line[..self.cursor];
-                    let proposals = match self.equipment_proposals(line).await {
+                    let proposals = match self.package_proposals(line).await {
                         Some(props) => props,
-                        None => {
-                            let schema = self.listeners_context.core.schema_server();
-                            complete_now(line, &self.context, &schema, None)
-                        }
+                        None => match self.equipment_proposals(line).await {
+                            Some(props) => props,
+                            None => {
+                                let schema = self.listeners_context.core.schema_server();
+                                complete_now(line, &self.context, &schema, None)
+                            }
+                        },
                     };
                     if !proposals.is_empty() {
                         out.extend_from_slice(b"\r\n");
@@ -1866,6 +2021,9 @@ impl SessionCli {
             return (String::new(), false);
         }
         let lower = line.to_ascii_lowercase();
+        if let Some(package) = package_show_command(line, self.context.mode) {
+            return (self.show_packages(package).await, false);
+        }
         if self.context.mode == ModeCli::Configuration
             && matches!(
                 lower.as_str(),
@@ -2265,6 +2423,51 @@ impl SessionCli {
             Ok(_) => ("Command not supported.\r\n".to_owned(), false),
             Err(e) => (format!("Error: {}\r\n", e.message), false),
         }
+    }
+
+    async fn show_packages(&self, package: Option<&str>) -> String {
+        if let Some(name) = package {
+            return match self.listeners_context.core.package_detail(name).await {
+                Ok(Some(detail)) => format!(
+                    "{}\r\n",
+                    sanitize_package_detail(&detail).replace('\n', "\r\n")
+                ),
+                Ok(None) => format!("% No package named {}.\r\n", sanitize_package_output(name)),
+                Err(error) => format!("Error: {}\r\n", rendered_error(&error)),
+            };
+        }
+        let mut packages = match self.listeners_context.core.packages_state().await {
+            Ok(packages) => packages,
+            Err(error) => return format!("Error: {}\r\n", rendered_error(&error)),
+        };
+        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        if packages.is_empty() {
+            return "% No entries found.\r\n".to_owned();
+        }
+        let mut output = String::from("NAME  VERSION  OPER-STATUS  COMPONENTS\r\n");
+        for package in packages {
+            let components = package
+                .components
+                .iter()
+                .map(|component| component.name.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            output.push_str(&format!(
+                "{}  {}  {}  {}\r\n",
+                sanitize_package_output(&package.name),
+                sanitize_package_output(&package.version),
+                if package.active { "up" } else { "error" },
+                if components.is_empty() {
+                    "-"
+                } else {
+                    &components
+                },
+            ));
+            if let Some(error) = package.error {
+                output.push_str(&format!("  {}\r\n", sanitize_package_output(&error)));
+            }
+        }
+        output
     }
 
     async fn is_leaf_list(&self, target: &crate::tls::NorthboundTarget) -> bool {
@@ -3306,6 +3509,14 @@ impl SessionBytes for SessionCli {
         bytes: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = SessionOutput> + Send + 'a>> {
         Box::pin(self.receive_bytes(bytes))
+    }
+
+    fn receive_incremental<'a>(
+        &'a mut self,
+        bytes: &'a [u8],
+        output: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    ) -> Pin<Box<dyn Future<Output = SessionOutput> + Send + 'a>> {
+        Box::pin(async move { self.receive_bytes_inner(bytes, Some(&output)).await })
     }
 }
 

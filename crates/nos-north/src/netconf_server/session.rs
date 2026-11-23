@@ -1038,6 +1038,17 @@ pub trait SessionBytes: Send {
         &'a mut self,
         bytes: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = SessionOutput> + Send + 'a>>;
+
+    /// Processes terminal bytes while allowing a session to emit output before the command ends.
+    /// Implementations that do not have incremental output keep the regular receive behavior.
+    fn receive_incremental<'a>(
+        &'a mut self,
+        bytes: &'a [u8],
+        output: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    ) -> Pin<Box<dyn Future<Output = SessionOutput> + Send + 'a>> {
+        let _ = output;
+        self.receive(bytes)
+    }
 }
 
 /// Creates a [`SessionBytes`] per opened CLI session.
@@ -1543,6 +1554,7 @@ impl russh::server::Server for InternalServer {
             identity: None,
             session: None,
             session_cli: None,
+            cli_input: None,
             channel: None,
             handle_ssh: None,
             hello_buffer: Vec::new(),
@@ -1584,6 +1596,7 @@ struct SessionSshNetconf {
     identity: Option<Identity>,
     session: Option<crate::tls::OpenSession>,
     session_cli: Option<Box<dyn SessionBytes>>,
+    cli_input: Option<tokio::sync::mpsc::Sender<CliInput>>,
     channel: Option<ChannelId>,
     handle_ssh: Option<russh::server::Handle>,
     hello_buffer: Vec<u8>,
@@ -1601,6 +1614,87 @@ struct SessionSshNetconf {
     close_after_output: bool,
     version: Option<VersionBase>,
     closed: bool,
+}
+
+enum CliInput {
+    Bytes(Vec<u8>),
+    Resize(TerminalParameters),
+}
+
+async fn process_cli_worker(
+    mut cli: Box<dyn SessionBytes>,
+    mut input: tokio::sync::mpsc::Receiver<CliInput>,
+    handle: russh::server::Handle,
+    channel: ChannelId,
+    max_response_size: usize,
+    activity: Option<tokio::sync::watch::Sender<()>>,
+) {
+    while let Some(message) = input.recv().await {
+        let bytes = match message {
+            CliInput::Bytes(bytes) => bytes,
+            CliInput::Resize(terminal) => {
+                cli.resize(&terminal);
+                continue;
+            }
+        };
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let receiving = cli.receive_incremental(&bytes, sender);
+        tokio::pin!(receiving);
+        let mut receiver_open = true;
+        let output = loop {
+            tokio::select! {
+                output = receiver.recv(), if receiver_open => {
+                    let Some(output) = output else {
+                        receiver_open = false;
+                        continue;
+                    };
+                    if output.len() > max_response_size {
+                        let _ = handle.close(channel).await;
+                        return;
+                    }
+                    if !output.is_empty() {
+                        if handle.data(channel, output).await.is_err() {
+                            return;
+                        }
+                        if let Some(activity) = &activity {
+                            activity.send_replace(());
+                        }
+                    }
+                }
+                output = &mut receiving => break output,
+            }
+        };
+        while let Ok(partial) = receiver.try_recv() {
+            if partial.len() > max_response_size {
+                let _ = handle.close(channel).await;
+                return;
+            }
+            if !partial.is_empty() {
+                if handle.data(channel, partial).await.is_err() {
+                    return;
+                }
+                if let Some(activity) = &activity {
+                    activity.send_replace(());
+                }
+            }
+        }
+        if output.bytes.len() > max_response_size {
+            let _ = handle.close(channel).await;
+            return;
+        }
+        if !output.bytes.is_empty() {
+            if handle.data(channel, output.bytes).await.is_err() {
+                return;
+            }
+            if let Some(activity) = &activity {
+                activity.send_replace(());
+            }
+        }
+        if output.close {
+            let _ = handle.close(channel).await;
+            return;
+        }
+    }
 }
 
 impl SessionSshNetconf {
@@ -1684,6 +1778,7 @@ impl SessionSshNetconf {
         }
         self.closed = true;
         self.activity.take();
+        self.cli_input.take();
         let cleanup_already_started = self.closing.swap(true, Ordering::AcqRel);
         if let Some(opened) = self.session.take()
             && !cleanup_already_started
@@ -1816,33 +1911,35 @@ impl SessionSshNetconf {
         channel: ChannelId,
         session: &mut SessionSsh,
     ) -> Result<(), russh::Error> {
+        if self.cli_input.is_none() {
+            let Some(cli) = self.session_cli.take() else {
+                return Ok(());
+            };
+            let Some(handle) = self.handle_ssh.clone() else {
+                return Ok(());
+            };
+            let (input, receiver) = tokio::sync::mpsc::channel(1);
+            self.cli_input = Some(input);
+            tokio::spawn(process_cli_worker(
+                cli,
+                receiver,
+                handle,
+                channel,
+                self.limits.max_response_size,
+                self.activity.clone(),
+            ));
+        }
         while !self.cli_waiting.is_empty() && !session.has_pending_data(channel) {
             let Some(bytes) = self.cli_waiting.pop_front() else {
                 break;
             };
             self.cli_waiting_bytes = self.cli_waiting_bytes.saturating_sub(bytes.len());
-            let Some(cli) = self.session_cli.as_mut() else {
-                return Ok(());
-            };
-            let processing_guard = self.processing_in_progress.clone().lock_owned().await;
-            let output = cli.receive(&bytes).await;
-            if output.bytes.len() > self.limits.max_response_size {
-                session.close(channel)?;
-                self.close_session().await;
+            if let Some(sender) = self.cli_input.as_ref()
+                && sender.send(CliInput::Bytes(bytes)).await.is_err()
+            {
+                self.cli_input = None;
                 return Ok(());
             }
-            if !output.bytes.is_empty() {
-                session.data(channel, output.bytes)?;
-                if let Some(activity) = &self.activity {
-                    activity.send_replace(());
-                }
-            }
-            if output.close {
-                self.close_after_output = true;
-                self.close_if_drained(channel, session).await?;
-                return Ok(());
-            }
-            drop(processing_guard);
         }
         Ok(())
     }
@@ -2329,6 +2426,8 @@ impl russh::server::Handler for SessionSshNetconf {
         self.terminal.lines = u16::try_from(rows).unwrap_or(u16::MAX);
         if let Some(cli) = self.session_cli.as_mut() {
             cli.resize(&self.terminal);
+        } else if let Some(sender) = self.cli_input.as_ref() {
+            let _ = sender.try_send(CliInput::Resize(self.terminal.clone()));
         }
         session.channel_success(channel)?;
         Ok(())
@@ -2371,7 +2470,7 @@ impl russh::server::Handler for SessionSshNetconf {
         if let Some(activity) = &self.activity {
             activity.send_replace(());
         }
-        if self.session_cli.is_some() {
+        if self.cli_factory.is_some() {
             if data
                 .len()
                 .checked_add(self.cli_waiting_bytes)
@@ -2494,7 +2593,7 @@ impl russh::server::Handler for SessionSshNetconf {
             if self.closed {
                 return Ok(());
             }
-            if self.session_cli.is_some() {
+            if self.cli_factory.is_some() {
                 self.process_cli_pending(channel, session).await?;
             } else if !self.rpc_pending.is_empty() {
                 self.process_rpc_pending(channel, session).await?;

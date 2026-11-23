@@ -888,6 +888,220 @@ fn action_result_compares(
 }
 
 impl nos_north::tls::Core for ServerCore {
+    fn packages_state(
+        &self,
+    ) -> nos_north::tls::FutureCore<'_, Vec<nos_north::commands::PackageSummary>> {
+        Box::pin(async move {
+            let loader = self
+                .server
+                .loader_j6
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .ok_or_else(|| NorthError::Packages {
+                    reason: "server not started".to_owned(),
+                })?;
+            let service_schemas = self
+                .server
+                .schemas_services
+                .by_package
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            Ok(loader
+                .state()
+                .into_iter()
+                .map(|package| {
+                    let mut components = package
+                        .components
+                        .into_iter()
+                        .map(|component| nos_north::commands::ComponentSummary {
+                            name: component.name,
+                            kind: component.kind.label().to_owned(),
+                            class_name: component.class_name,
+                            status: component.status.text().to_owned(),
+                        })
+                        .collect::<Vec<_>>();
+                    if let Some(schema) = service_schemas.get(&package.name) {
+                        components.extend(schema.service_points().into_iter().map(|(point, _)| {
+                            nos_north::commands::ComponentSummary {
+                                name: point.clone(),
+                                kind: if self.server.is_nano_servicepoint(&point) {
+                                    "nano"
+                                } else {
+                                    "service"
+                                }
+                                .to_owned(),
+                                class_name: None,
+                                status: "active".to_owned(),
+                            }
+                        }));
+                    }
+                    nos_north::commands::PackageSummary {
+                        name: package.name,
+                        version: package.version,
+                        active: package.status == nos_compat::loader::PackageStatus::Active,
+                        error: package.error.map(|error| error.to_string()),
+                        warnings: package.warnings,
+                        components,
+                    }
+                })
+                .collect())
+        })
+    }
+
+    fn package_detail(&self, name: &str) -> nos_north::tls::FutureCore<'_, Option<String>> {
+        let name = name.to_owned();
+        Box::pin(async move {
+            let loader = self
+                .server
+                .loader_j6
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let Some(set) = loader.and_then(|loader| loader.set()) else {
+                return Ok(None);
+            };
+            let Some(package) = set
+                .packages
+                .iter()
+                .find(|package| package.state.name == name)
+            else {
+                return Ok(None);
+            };
+            let mut lines = vec![
+                format!("Package: {}", package.state.name),
+                format!("Version: {}", package.state.version),
+                format!(
+                    "Oper-status: {}",
+                    if package.state.status == nos_compat::loader::PackageStatus::Active {
+                        "up"
+                    } else {
+                        "error"
+                    }
+                ),
+            ];
+            for component in &package.state.components {
+                let ned_id = match &component.kind {
+                    nos_compat::meta_package::ComponentKind::Ned(ned) => {
+                        ned.ned_id.as_ref().map(ToString::to_string)
+                    }
+                    _ => None,
+                };
+                let component_type = match &component.kind {
+                    nos_compat::meta_package::ComponentKind::Ned(_) => "ned",
+                    nos_compat::meta_package::ComponentKind::Application(application)
+                        if application.language
+                            == nos_compat::meta_package::ApplicationLanguage::Python =>
+                    {
+                        "python"
+                    }
+                    _ => component.kind.label(),
+                };
+                let suffix = component
+                    .class_name
+                    .as_ref()
+                    .map(|class| format!(" class {class}"))
+                    .unwrap_or_default();
+                let ned = ned_id.map(|id| format!(" ned-id {id}")).unwrap_or_default();
+                lines.push(format!(
+                    "Component: {} ({}){}{}",
+                    component.name, component_type, suffix, ned
+                ));
+                if let Some(error) = &component.error {
+                    lines.push(format!("  Error: {error}"));
+                }
+            }
+            if let Some(schema) = self
+                .server
+                .schemas_services
+                .by_package
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&name)
+                .cloned()
+            {
+                for (point, _) in schema.service_points() {
+                    lines.push(format!(
+                        "Component: {point} ({})",
+                        if self.server.is_nano_servicepoint(&point) {
+                            "nano"
+                        } else {
+                            "service"
+                        }
+                    ));
+                }
+            }
+            if let Some(meta) = &package.meta {
+                let supported = meta
+                    .ned_id_supported
+                    .iter()
+                    .map(ToString::to_string)
+                    .chain(
+                        meta.ned_id_expressions
+                            .iter()
+                            .map(|expression| format!("/{expression}/")),
+                    )
+                    .collect::<Vec<_>>();
+                lines.push(format!(
+                    "Supported NED IDs: {}",
+                    if supported.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        supported.join(", ")
+                    }
+                ));
+                lines.push(format!(
+                    "Template loading mode: {}",
+                    match meta.mode_templates {
+                        nos_compat::meta_package::TemplateLoadingMode::Strict => "strict",
+                        nos_compat::meta_package::TemplateLoadingMode::Releases => "relaxed",
+                    }
+                ));
+            }
+            if let Some(content) = &package.package {
+                for template in content.templates() {
+                    lines.push(format!("Template: {}", template.name()));
+                }
+            }
+            let vm_state = package.state.vm.as_deref().and_then(|name| {
+                self.server
+                    .bridge_j6
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .and_then(|bridge| {
+                        bridge
+                            .vms_state()
+                            .into_iter()
+                            .find(|vm| vm.id.name() == name)
+                    })
+                    .map(|vm| {
+                        (
+                            vm.status.text().to_owned(),
+                            vm.last_error
+                                .map(|error| format!("{} ({})", error.class_name, error.message)),
+                        )
+                    })
+            });
+            lines.push(format!(
+                "Python VM: {}",
+                match (package.state.vm.as_deref(), vm_state.as_ref()) {
+                    (Some(name), Some((status, _))) => format!("{name} ({status})"),
+                    (Some(name), None) => format!("{name} (not running)"),
+                    (None, _) => "-".to_owned(),
+                }
+            ));
+            if let Some((_, Some(error))) = vm_state {
+                lines.push(format!("Python VM error: {error}"));
+            }
+            if let Some(error) = &package.state.error {
+                lines.push(format!("Error: {error}"));
+            }
+            Ok(Some(lines.join("\n")))
+        })
+    }
+
     fn package_module_capabilities(&self) -> Vec<String> {
         self.package_modules
             .iter()
