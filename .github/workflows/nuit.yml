@@ -27,6 +27,9 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
       - name: Dépendances système
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
@@ -72,6 +75,9 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
       - name: Dépendances système
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev
       - name: Chaîne Rust datée (cette tâche seulement)
@@ -83,7 +89,7 @@ jobs:
       - name: Outils (versions fixes)
         run: |
           echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
-          cargo +nightly-2026-10-01 install --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
+          cargo install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
       - name: Compilation des cibles
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
@@ -113,6 +119,9 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
         run: rustup toolchain install
       - name: Construction de nos-bench
@@ -137,6 +146,9 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
         run: rustup toolchain install
       - name: Outils (versions fixes)
@@ -153,6 +165,9 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
         run: rustup toolchain install
       - name: Outils (versions fixes)

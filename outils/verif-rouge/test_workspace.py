@@ -146,7 +146,7 @@ def test_test_tools():
     fuzz = read("fuzz/Cargo.toml")
     assert fuzz["package"]["metadata"]["cargo-fuzz"] is True
     assert "workspace" in fuzz
-    assert len(fuzz["bin"]) == 11
+    assert len(fuzz["bin"]) == 13
     for b in fuzz["bin"]:
         assert (REPO / "fuzz" / b["path"]).is_file()
 
