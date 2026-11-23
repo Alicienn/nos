@@ -1,11 +1,8 @@
 //! Acceptance tests (WP311T): compatible `ncs` models, inventory view and path translation of
 //! `nos_compat::ncs_models` (contract WP301, § 3).
 //!
-//! No `ncs` model is in the repository (`BRIEF-JUR-3`): the operator-supplied models come from the folder
-//! given by `NOS_MODELES_NCS`. The tests that need them start with
-//! `NcsModelSource::from_environment()`; if the variable is absent, they exit early with a message
-//! (never an exclusion attribute). The test files built here are only shells
-//! with the provenance header, written in a temporary folder deleted at the end.
+//! Embedded compatibility models are the default under test. Replacement-folder validation is
+//! tested separately with temporary project-authored model shells.
 //!
 //! The test service model (`example-vpn`) is a string from this file: no `.yang` is versioned.
 //!
@@ -67,16 +64,9 @@ fn succeeded<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
     }
 }
 
-/// Source of the real `ncs` models: `None` (with a message) if `NOS_MODELES_NCS` is absent.
-fn source() -> Option<NcsModelSource> {
-    match NcsModelSource::from_environment() {
-        Ok(Some(s)) => Some(s),
-        Ok(None) => {
-            eprintln!("skipped: NOS_MODELES_NCS not set");
-            None
-        }
-        Err(e) => panic!("NOS_MODELES_NCS refused: {e:?}"),
-    }
+/// Embedded project-authored models, independent of the host environment.
+fn source() -> NcsModelSource {
+    NcsModelSource::embedded()
 }
 
 fn cur_path(text: &str) -> DataPath {
@@ -226,9 +216,7 @@ fn file_without_header(r: Result<NcsModelSource, CompatError>) -> PathBuf {
 // exigence: NSO-SERVICE-MODELE-04, BRIEF-JUR-2
 #[test]
 fn ncs_models_autonomous_loading() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = succeeded(
         succeeded(source.add_to_builder(ContextBuilder::new()), "adding").compile(),
         "standalone compilation",
@@ -259,12 +247,37 @@ fn ncs_models_autonomous_loading() {
     assert_eq!(common.as_ref().map(|m| m.implemented), Some(true));
 }
 
+// exigence: BRIEF-TEST-1
+#[test]
+fn environment_source_compiles_default_or_selected_replacement() {
+    let replacement = std::env::var_os("NOS_MODELES_NCS").filter(|value| !value.is_empty());
+    let source = match succeeded(
+        NcsModelSource::from_environment(),
+        "selecting NSO compatibility models",
+    ) {
+        Some(source) => source,
+        None => panic!("embedded models are always available by default"),
+    };
+    match replacement {
+        Some(_) => assert!(source.folder().is_some()),
+        None => assert!(source.folder().is_none()),
+    }
+    let context = succeeded(
+        succeeded(
+            source.add_to_builder(ContextBuilder::new()),
+            "adding selected models",
+        )
+        .compile(),
+        "compiling selected models",
+    );
+    assert!(context.module("tailf-common").is_some());
+    assert!(context.module("tailf-ncs").is_some());
+}
+
 // exigence: NSO-SERVICE-MODELE-03, NSO-SERVICE-MODELE-04
 #[test]
 fn service_yang_import_ncs() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = vpn_context(&source);
     let vpn = succeeded(ctx.node("/ex-vpn:vpn"), "vpn node");
     assert_eq!(vpn.service_point().as_deref(), Some("ex-vpn-sp"));
@@ -280,12 +293,144 @@ fn service_yang_import_ncs() {
     assert!(ctx.module("ex-vpn").is_some_and(|m| m.implemented));
 }
 
+// exigence: NSO-SERVICE-MODELE-04, BRIEF-TEST-1
+#[test]
+fn embedded_models_compile_common_package_annotations_and_service_augment() {
+    let embedded = NcsModelSource::embedded();
+    let package = r#"
+module ex-compat-sample {
+  yang-version 1.1;
+  namespace "urn:nos:test:compat-sample";
+  prefix sample;
+  import tailf-common { prefix tailf; }
+  import tailf-ncs { prefix ncs; }
+  augment "/ncs:services" {
+    list x {
+      key name;
+      tailf:info "Example service";
+      tailf:cli-compact-syntax;
+      tailf:cli-sequence-commands;
+      tailf:cli-incomplete-command;
+      tailf:cli-suppress-mode;
+      tailf:cli-flatten-container;
+      tailf:cli-hide-in-submode;
+      tailf:cli-allow-join-with-key;
+      tailf:cli-show-no;
+      tailf:cli-full-command;
+      tailf:cli-diff-dependency "/ncs:devices/ncs:device";
+      tailf:cli-boolean-no;
+      tailf:cli-remove-before-change;
+      tailf:cli-break-sequence-commands;
+      tailf:cli-optional-in-sequence;
+      tailf:cli-prefix-key;
+      tailf:cli-suppress-list-no;
+      tailf:cli-delete-when-empty;
+      tailf:cli-range-list-syntax;
+      tailf:cli-multi-value;
+      tailf:cli-multi-word-key;
+      tailf:cli-run-template "show $(name)";
+      tailf:cli-preformatted;
+      tailf:cli-trim-default;
+      tailf:callpoint "sample-callpoint";
+      tailf:actionpoint "sample-actionpoint";
+      tailf:action "sample-action";
+      tailf:validate "sample-validator";
+      tailf:link "sample-link";
+      tailf:alt-name "sample-alternate";
+      tailf:display-when "../enabled = 'true'";
+      tailf:display-groups "operators";
+      tailf:sort-order "ascending";
+      tailf:non-strict-leafref;
+      tailf:key-default "default";
+      tailf:code-name "sample";
+      tailf:cdb-oper;
+      tailf:export "sample-export";
+      tailf:annotation-module "sample-annotation";
+      tailf:id "sample-id";
+      tailf:id-value "sample-value";
+      tailf:java-class-name "Sample";
+      tailf:unique-selector "child";
+      tailf:unique-leaf "name";
+      tailf:snmp-mib-module-name "SAMPLE-MIB";
+      tailf:snmp-name "sampleObject";
+      tailf:snmp-oid ".1.3.6.1.4.1.99999";
+      tailf:snmp-index "1";
+      leaf name {
+        type string;
+        tailf:info-html "Service name";
+        tailf:hidden "full";
+        tailf:cli-drop-node-name;
+        tailf:cli-expose-key-name;
+      }
+      leaf address { type tailf:ip-address-and-prefix-length; }
+      leaf fingerprint { type tailf:sha-256-digest-string; tailf:suppress-echo; }
+      uses ncs:service-data;
+      ncs:servicepoint "sample-service";
+    }
+  }
+}
+"#;
+    let builder = succeeded(
+        embedded.add_to_builder(ContextBuilder::new()),
+        "adding embedded models",
+    );
+    let ctx = succeeded(
+        succeeded(
+            builder.add_module_text(package, FormatSource::Yang),
+            "adding service package sample",
+        )
+        .compile(),
+        "compiling service package sample",
+    );
+    let points = ctx.service_points();
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].0, "sample-service");
+    assert_eq!(
+        points[0].1.service_point().as_deref(),
+        Some("sample-service")
+    );
+    assert_eq!(
+        points[0].1.schema_path(),
+        "/tailf-ncs:services/ex-compat-sample:x"
+    );
+}
+
+// exigence: BRIEF-TEST-1
+#[test]
+fn replacement_folder_is_used_instead_of_embedded_models() {
+    let folder = TempFolder::new("replacement");
+    let common = format!(
+        "{PROVENANCE_HEADER}\nmodule tailf-common {{ namespace \"urn:nos:test:replacement-common\"; prefix tailf; }}\n"
+    );
+    folder.write("tailf-common.yang", common.as_bytes());
+    let ncs = format!(
+        "{PROVENANCE_HEADER}\nmodule tailf-ncs {{ namespace \"urn:nos:test:replacement-ncs\"; prefix ncs; import tailf-common {{ prefix tailf; }} extension servicepoint {{ argument name; }} container services {{}} }}\n"
+    );
+    folder.write("tailf-ncs.yang", ncs.as_bytes());
+    let replacement = succeeded(
+        NcsModelSource::from_folder(folder.path()),
+        "validating replacement models",
+    );
+    let context = succeeded(
+        succeeded(
+            replacement.add_to_builder(ContextBuilder::new()),
+            "adding replacement models",
+        )
+        .compile(),
+        "compiling replacement models",
+    );
+    assert_eq!(
+        context
+            .module("tailf-common")
+            .map(|module| module.namespace),
+        Some("urn:nos:test:replacement-common".to_owned())
+    );
+}
+
 // exigence: NSO-SERVICE-MODELE-06
 #[test]
 fn service_leafref_to_devices() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = vpn_context(&source);
     let leaf = succeeded(ctx.node("/ex-vpn:vpn/equipement"), "leaf equipement");
     let Some(leaf_type) = leaf.leaf_type() else {
@@ -310,9 +455,7 @@ fn service_leafref_to_devices() {
 // exigence: NSO-SERVICE-MODELE-06, BRIEF-PROD-7
 #[test]
 fn inventory_view_projection() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = ncs_context(&source);
     let a = succeeded(project_inventory(&ctx, &three_lines()), "projection");
     for (name, address, port) in [
@@ -345,9 +488,7 @@ fn inventory_view_projection() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn inventory_view_sorted_by_name() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = ncs_context(&source);
     let lines = vec![
         line("r3", "192.0.2.3", 830),
@@ -367,9 +508,7 @@ fn inventory_view_sorted_by_name() {
 // exigence: NSO-SERVICE-MODELE-06
 #[test]
 fn inventory_view_valid_leafref() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = vpn_context(&source);
     let mut a = succeeded(project_inventory(&ctx, &three_lines()), "projection");
     succeeded(
@@ -386,9 +525,7 @@ fn inventory_view_valid_leafref() {
 // exigence: NSO-SERVICE-MODELE-06
 #[test]
 fn inventory_view_invalid_leafref() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = vpn_context(&source);
     let mut a = succeeded(project_inventory(&ctx, &three_lines()), "projection");
     succeeded(
@@ -412,9 +549,7 @@ fn inventory_view_invalid_leafref() {
 // exigence: NSO-SERVICE-MODELE-06
 #[test]
 fn inventory_view_leafref_without_device() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = vpn_context(&source);
     let mut a = succeeded(project_inventory(&ctx, &[]), "empty view");
     succeeded(
@@ -433,9 +568,7 @@ fn inventory_view_leafref_without_device() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn inventory_view_empty_list() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = ncs_context(&source);
     let a = succeeded(project_inventory(&ctx, &[]), "empty list");
     assert!(a.is_empty());
@@ -445,9 +578,7 @@ fn inventory_view_empty_list() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn inventory_view_invalid_lines() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = ncs_context(&source);
 
     let (device, reason) = inventory_error(project_inventory(&ctx, &[line("", "192.0.2.1", 830)]));
@@ -471,9 +602,7 @@ fn inventory_view_invalid_lines() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn inventory_view_first_failure_in_order() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = ncs_context(&source);
     // Port 0 of "a" (line 1) comes before the empty name on line 2.
     let lines = [line("a", "192.0.2.1", 0), line("", "192.0.2.2", 830)];
@@ -488,9 +617,7 @@ fn inventory_view_first_failure_in_order() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn inventory_view_names_and_port_limits() {
-    let Some(source) = source() else {
-        return;
-    };
+    let source = source();
     let ctx = ncs_context(&source);
     let lines = vec![
         line("o'brien", "192.0.2.1", 65535),
@@ -542,9 +669,6 @@ fn inventory_view_absent_models() {
 // exigence: NSO-TEMPLATE-STRUCTURE-12
 #[test]
 fn translation_path_config_native() {
-    let Some(_source) = source() else {
-        return;
-    };
     let c =
         cur_path("/ncs:devices/ncs:device[name='r1']/ncs:config/interfaces/interface[name='eth0']");
     assert_eq!(
@@ -559,9 +683,6 @@ fn translation_path_config_native() {
 // exigence: NSO-TEMPLATE-STRUCTURE-12
 #[test]
 fn translation_path_outside_config() {
-    let Some(_source) = source() else {
-        return;
-    };
     let c = cur_path("/ncs:devices/ncs:device[name='r1']/ncs:address");
     assert_eq!(translate_path(&c), Ok(PathTarget::Internal(c.clone())));
 }
@@ -569,9 +690,6 @@ fn translation_path_outside_config() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn translation_path_outside_devices() {
-    let Some(_source) = source() else {
-        return;
-    };
     let c = cur_path("/ex-vpn:vpn[name='v1']/mtu");
     assert_eq!(translate_path(&c), Ok(PathTarget::Internal(c.clone())));
 }
@@ -693,11 +811,10 @@ fn translation_path_config_without_valid_name() {
 // exigence: BRIEF-JUR-2, BRIEF-JUR-3
 #[test]
 fn provenance_header_mandatory() {
-    let Some(source) = source() else {
-        return;
-    };
-    // The folder of the operator-supplied models passes the same check.
-    assert_eq!(NcsModelSource::from_folder(source.folder()), Ok(source));
+    let common = include_str!("../yang/ncs/ncs-common-compat.yang");
+    let ncs = include_str!("../yang/ncs/ncs-core-compat.yang");
+    assert_eq!(common.lines().next(), Some(PROVENANCE_HEADER));
+    assert_eq!(ncs.lines().next(), Some(PROVENANCE_HEADER));
 
     let d = TempFolder::new("no-header");
     d.write("tailf-common.yang", &without_header("tailf-common"));
@@ -736,7 +853,10 @@ fn provenance_comparison_tolerant() {
     d.write("tailf-common.yang", &bom);
     d.write("tailf-ncs.yang", &typo("tailf-ncs"));
     let r = NcsModelSource::from_folder(d.path());
-    assert_eq!(r.as_ref().map(|s| s.folder()), Ok(d.path()));
+    assert_eq!(
+        r.as_ref().ok().and_then(NcsModelSource::folder),
+        Some(d.path())
+    );
     // A line that merely starts like the header is not the header.
     let mut long = PROVENANCE_HEADER.as_bytes().to_vec();
     long.extend_from_slice(b" and something else\nmodule x {}\n");
@@ -748,9 +868,6 @@ fn provenance_comparison_tolerant() {
 // exigence: BRIEF-TEST-1
 #[test]
 fn folder_models_incomplete() {
-    let Some(_source) = source() else {
-        return;
-    };
     let d = TempFolder::new("incomplete");
     d.write("tailf-ncs.yang", &typo("tailf-ncs"));
     let file = missing_file(NcsModelSource::from_folder(d.path()));
@@ -789,5 +906,8 @@ fn folder_models_checked_in_order() {
     d.write("tailf-common.yang", &typo("tailf-common"));
     d.write("tailf-ncs.yang", &typo("tailf-ncs"));
     let r = NcsModelSource::from_folder(d.path());
-    assert_eq!(r.as_ref().map(|s| s.folder()), Ok(d.path()));
+    assert_eq!(
+        r.as_ref().ok().and_then(NcsModelSource::folder),
+        Some(d.path())
+    );
 }

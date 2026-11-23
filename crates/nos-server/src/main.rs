@@ -485,7 +485,13 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let source_ncs = nos_compat::ncs_models::NcsModelSource::from_environment()?;
     let mut sources_yang = std::collections::HashMap::new();
     if let Some(source_ncs) = &source_ncs {
-        schema_sources_collect(source_ncs.folder(), &mut sources_yang)?;
+        if let Some(folder) = source_ncs.folder() {
+            schema_sources_collect(folder, &mut sources_yang)?;
+        } else {
+            for (name, text) in nos_compat::ncs_models::EMBEDDED_YANG_MODELS {
+                sources_yang.insert((name.to_owned(), None), text.to_owned());
+            }
+        }
     }
     if let Some(compat) = j4.compat.as_ref() {
         for path in &compat.package_paths {
