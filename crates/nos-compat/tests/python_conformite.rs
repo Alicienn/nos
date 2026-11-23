@@ -244,7 +244,7 @@ class AbortAction(Action):
 
     @Action.action
     def cb_action(self, uinfo, name, kp, input, output, trans):
-        self._ev.wait(10.0)
+        self._ev.wait(60.0)
 
     def cb_abort(self, uinfo):
         Path({abort:?}).write_text(uinfo.username, encoding="utf-8")
@@ -341,10 +341,13 @@ class Main(Application):
             inputs: Vec::new(),
             access: None,
             traceparent: None,
-            timeout: Some(Duration::from_millis(150)),
+            timeout: Some(Duration::from_secs(1)),
         })
         .await;
-    assert!(matches!(timed, Err(CompatError::TimeoutExceeded { .. })));
+    assert!(
+        matches!(timed, Err(CompatError::TimeoutExceeded { .. })),
+        "expected action timeout and cb_abort, got {timed:?}"
+    );
     assert_eq!(
         fs::read_to_string(&abort_marker).ok().as_deref(),
         Some("aborted-user")
