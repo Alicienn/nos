@@ -740,6 +740,147 @@ mod tests {
     use nos_data::tree::IdDatastore;
     use nos_yang::context::{ContextBuilder, FormatSource};
 
+    #[derive(Clone, Default)]
+    struct EventCapture(std::sync::Arc<std::sync::Mutex<Vec<CapturedEvent>>>);
+
+    #[derive(Debug)]
+    struct CapturedEvent {
+        level: tracing::Level,
+        message: String,
+        fields: std::collections::BTreeMap<String, String>,
+    }
+
+    struct FieldVisitor<'a>(&'a mut std::collections::BTreeMap<String, String>);
+
+    impl tracing::field::Visit for FieldVisitor<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().to_owned(), format!("{value:?}"));
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().to_owned(), value.to_owned());
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for EventCapture {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = std::collections::BTreeMap::new();
+            event.record(&mut FieldVisitor(&mut fields));
+            let message = fields.remove("message").unwrap_or_default();
+            if let Ok(mut events) = self.0.lock() {
+                events.push(CapturedEvent {
+                    level: *event.metadata().level(),
+                    message,
+                    fields,
+                });
+            }
+        }
+    }
+
+    fn capture_events() -> (EventCapture, tracing::subscriber::DefaultGuard) {
+        use tracing_subscriber::layer::SubscriberExt;
+        let capture = EventCapture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        (capture, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn ignored_warning_events(capture: &EventCapture) -> Vec<CapturedEvent> {
+        capture
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                event.message
+                    == "device configuration contains nodes unknown to the loaded schema; ignored"
+            })
+            .map(|event| CapturedEvent {
+                level: event.level,
+                message: event.message.clone(),
+                fields: event.fields.clone(),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn read_device_config_reports_only_ignored_unknown_elements() {
+        let id = DeviceId::new("r1").unwrap();
+        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container conf { leaf nom { type string; } } }"#;
+        let context = ContextBuilder::new()
+            .add_module_text(yang, FormatSource::Yang)
+            .unwrap();
+        let schema = Arc::new(context.compile().unwrap());
+        let settings = EffectiveSettings {
+            target: IdDatastore::Running,
+            acquire_lock: false,
+            validate: false,
+            deletion: Deletion::Delete,
+            default_operation: DefaultOperation::Merge,
+            defaults_mode: DefaultMode::Explicit,
+            read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
+        };
+        let (capture, _guard) = capture_events();
+
+        let mut session = SessionMock::new(Ok(
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><conf xmlns="urn:m"><nom>present</nom></conf></data>"#.to_vec(),
+        ));
+        read_device_config(&id, &mut session, &settings, &schema)
+            .await
+            .unwrap();
+        assert!(ignored_warning_events(&capture).is_empty());
+
+        let mut session = SessionMock::new(Ok(
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><conf xmlns="urn:m"><nom>present</nom></conf><root-extra xmlns="urn:extra">secret-root</root-extra></data>"#.to_vec(),
+        ));
+        read_device_config(&id, &mut session, &settings, &schema)
+            .await
+            .unwrap();
+
+        let mut session = SessionMock::new(Ok(
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><conf xmlns="urn:m" xmlns:extra="urn:extra" extra:flag="secret-attribute"><nom>present</nom><parent-extra xmlns="urn:extra">secret-parent</parent-extra></conf></data>"#.to_vec(),
+        ));
+        read_device_config(&id, &mut session, &settings, &schema)
+            .await
+            .unwrap();
+
+        let warnings = ignored_warning_events(&capture);
+        assert_eq!(
+            warnings.len(),
+            2,
+            "one warning for each response with unknown elements"
+        );
+        assert!(
+            warnings
+                .iter()
+                .all(|event| event.level == tracing::Level::WARN)
+        );
+        assert_eq!(
+            warnings[0].fields.get("ignored_nodes").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            warnings[0].fields.get("paths").map(String::as_str),
+            Some("[\"/{urn:extra}root-extra\"]")
+        );
+        assert_eq!(
+            warnings[1].fields.get("ignored_nodes").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            warnings[1].fields.get("paths").map(String::as_str),
+            Some("[\"/m:conf/{urn:extra}parent-extra\"]")
+        );
+        let rendered = format!("{warnings:?}");
+        assert!(!rendered.contains("secret-root"));
+        assert!(!rendered.contains("secret-parent"));
+        assert!(!rendered.contains("secret-attribute"));
+    }
+
     // exigence: NSO-DEVICE-SYNCFROM-01
     #[test]
     fn filter_subtree_multiple_roots() {
