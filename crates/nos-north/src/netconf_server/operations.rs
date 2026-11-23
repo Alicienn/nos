@@ -745,6 +745,24 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
 /// assert!(xml.contains("rpc-error"));
 /// ```
 pub fn error_response(attributes: &[(String, String)], error: &NorthError) -> String {
+    if let NorthError::Transaction(txn) = error
+        && let nos_txn::errors::TxnError::DeviceValidationDenied { device, report } = txn.as_ref()
+        && let Some(first) = report.errors.first()
+    {
+        let mapped = NorthError::Protocol {
+            error_type: ErrorType::Application,
+            label: ErrorLabel::OperationFailed,
+            path: Some(format!(
+                "/ncs:devices/ncs:device[ncs:name='{}']/ncs:config{}",
+                device.as_str(),
+                first.path
+            )),
+            message: error.to_string(),
+            app_tag: None,
+            info: Vec::new(),
+        };
+        return error_response(attributes, &mapped);
+    }
     if let NorthError::Data(e) = error {
         let mapped = NorthError::Protocol {
             error_type: ErrorType::Application,
