@@ -3010,7 +3010,39 @@ impl SessionCli {
         // Read from the root and select the requested path locally. A show target may end at
         // an unkeyed list, which is a valid query in the CLI but not a concrete datastore path.
         let read_target = &root;
-        let reading_state = lower.contains(" etat") || lower.ends_with(" etat");
+        let schema_server = self.listeners_context.core.schema_server();
+        let scope_is_state = scope
+            .and_then(|target| match target {
+                crate::tls::NorthboundTarget::Server(path) if !path.is_root() => {
+                    let schema_path = path.steps().iter().enumerate().fold(
+                        String::new(),
+                        |mut acc, (idx, step)| {
+                            acc.push('/');
+                            if let Some(m) = step.module.as_deref()
+                                && (idx == 0 || path.steps()[idx - 1].module.as_deref() != Some(m))
+                            {
+                                acc.push_str(m);
+                                acc.push(':');
+                            }
+                            acc.push_str(&step.name);
+                            acc
+                        },
+                    );
+                    schema_server
+                        .node(&schema_path)
+                        .ok()
+                        .map(|n| !n.is_config())
+                }
+                _ => None,
+            })
+            .unwrap_or(false);
+        let reading_state = scope_is_state
+            || lower.contains(" etat")
+            || lower.ends_with(" etat")
+            || lower.contains(" plan")
+            || lower.ends_with(" plan")
+            || lower.contains("side-effect-queue")
+            || lower.contains("zombies");
         let tree = match if reading_state {
             self.listeners_context
                 .core
@@ -3080,7 +3112,17 @@ impl SessionCli {
                 },
             )
         } else if lower.contains("display json") {
-            encoder_json(&scoped_tree, &JsonEncodingOptions::default())
+            encoder_json(
+                &scoped_tree,
+                &JsonEncodingOptions {
+                    scope: if reading_state {
+                        nos_data::validation::Scope::All
+                    } else {
+                        nos_data::validation::Scope::Config
+                    },
+                    ..JsonEncodingOptions::default()
+                },
+            )
         } else {
             let mut lines = rendered_cli(&scoped_tree, device);
             if (lower == "show configuration" && self.context.mode == ModeCli::Configuration)

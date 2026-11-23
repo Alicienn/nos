@@ -1026,6 +1026,7 @@ impl nos_north::tls::Core for ServerCore {
                             tree.define_text(&path, &value)
                                 .map_err(|e| NorthError::Data(Box::new(e)))?;
                         }
+                        self.server.write_nano_operational_state(&mut tree)?;
                         Ok(Some(tree))
                     }
                     .await
@@ -4232,6 +4233,8 @@ pub struct Server {
     transactions: Mutex<HashMap<nos_txn::tracked::IdTransaction, Transaction>>,
     return_prepared: Mutex<Option<PrepareReturn>>,
     services_registry: Arc<ServicePointRegistry>,
+    nano_callbacks: Arc<nos_services::nano::NanoCallbackRegistry>,
+    nano_engine: Mutex<Option<nos_services::nano::NanoEngine>>,
     packages: Vec<PackageState>,
     schemas_services: Arc<SchemaServices>,
     memory_services: Mutex<Option<ServiceMemory>>,
@@ -4311,6 +4314,182 @@ impl Server {
             .loader_j6
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(loader);
+    }
+
+    /// Registers an external (Python VM) nano-service state callback on the server.
+    pub fn record_external_nano_callback(
+        &self,
+        point: &str,
+        componenttype: &str,
+        state: &str,
+        callback: Arc<dyn nos_services::nano::ExternalNanoCallback>,
+    ) {
+        self.nano_callbacks
+            .register_external(point, componenttype, state, callback);
+    }
+
+    /// Returns `true` if `point` is served by a nano-service behavior tree.
+    pub fn is_nano_servicepoint(&self, point: &str) -> bool {
+        self.nano_engine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|engine| engine.models().is_nano_servicepoint(point))
+    }
+
+    /// Runs a closure with exclusive mutable access to the server's nano-service engine (if any
+    /// nano-service packages are loaded).
+    pub fn with_nano_engine<R>(
+        &self,
+        f: impl FnOnce(&mut nos_services::nano::NanoEngine) -> R,
+    ) -> Option<R> {
+        let mut guard = self
+            .nano_engine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.as_mut().map(f)
+    }
+
+    /// Returns the CLI-formatted operational plan for a nano-service instance (`show services <svc> <key> plan`).
+    pub fn show_nano_plan(
+        &self,
+        instance: &IdInstance,
+        service_label: &str,
+        key: &str,
+    ) -> Option<String> {
+        let guard = self
+            .nano_engine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let engine = guard.as_ref()?;
+        let plan = engine.plan(instance)?;
+        Some(plan.render_cli(service_label, key))
+    }
+
+    /// Returns the CLI-formatted `side-effect-queue` (`show side-effect-queue`).
+    pub fn show_side_effect_queue(&self) -> String {
+        let guard = self
+            .nano_engine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(engine) => engine.side_effect_queue().render_cli(),
+            None => "% No entries found.\n".to_owned(),
+        }
+    }
+
+    /// Writes operational data for all active nano-service plans, `/tailf-ncs:zombies`, and
+    /// `/tailf-ncs:side-effect-queue` into `tree` (used by `read_state` for CLI, RESTCONF, NETCONF).
+    pub fn write_nano_operational_state(&self, tree: &mut DataTree) -> Result<(), NorthError> {
+        let guard = self
+            .nano_engine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(engine) = guard.as_ref() else {
+            return Ok(());
+        };
+        engine
+            .write_operational_state(tree)
+            .map_err(|e| NorthError::Service(Box::new(e)))
+    }
+
+    fn compute_nano_service_batch(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+    ) -> Result<nos_north::commands::ServiceProject, NorthError> {
+        let mut text = String::new();
+        let mut configs = DevicesState::new();
+        for request in requests {
+            let point = service_request_point(request);
+            let schema = self.request_schema(request)?;
+            let (instance, data, is_delete) = self.nano_request_instance(request, &schema)?;
+            let rendered = self
+                .with_nano_engine(|engine| {
+                    let outcome = if is_delete {
+                        engine.delete(&instance, &data, &mut configs, true)
+                    } else {
+                        engine.create_or_update(&instance, point, &data, &mut configs, true)
+                    }?;
+                    Ok::<String, nos_services::errors::ServiceError>(outcome.render_dry_run())
+                })
+                .ok_or_else(|| NorthError::Usage {
+                    message: format!("nano-service engine unavailable for {point}"),
+                })?
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+            text.push_str(&rendered);
+        }
+        Ok(nos_north::commands::ServiceProject {
+            text,
+            fingerprint: None,
+            empty: requests.is_empty(),
+            memory_modified: !requests.is_empty(),
+        })
+    }
+
+    fn apply_nano_service_batch(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+    ) -> Result<nos_north::commands::ServiceReport, NorthError> {
+        let mut configs = DevicesState::new();
+        for request in requests {
+            let point = service_request_point(request);
+            let schema = self.request_schema(request)?;
+            let (instance, data, is_delete) = self.nano_request_instance(request, &schema)?;
+            let _ = self
+                .with_nano_engine(|engine| {
+                    if is_delete {
+                        engine.delete(&instance, &data, &mut configs, false)
+                    } else {
+                        engine.create_or_update(&instance, point, &data, &mut configs, false)
+                    }
+                })
+                .ok_or_else(|| NorthError::Usage {
+                    message: format!("nano-service engine unavailable for {point}"),
+                })?
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+        }
+        Ok(nos_north::commands::ServiceReport {
+            version: None,
+            devices: Vec::new(),
+        })
+    }
+
+    fn nano_request_instance(
+        &self,
+        request: &nos_north::commands::ServiceRequest,
+        schema: &Arc<YangContext>,
+    ) -> Result<(IdInstance, DataTree, bool), NorthError> {
+        match request {
+            nos_north::commands::ServiceRequest::Create { data_xml, .. }
+            | nos_north::commands::ServiceRequest::Modify { data_xml, .. } => {
+                let data = self
+                    .load_service_data(data_xml, schema)
+                    .map_err(|e| NorthError::Service(Box::new(e)))?;
+                let path = nano_instance_path(&data).ok_or_else(|| NorthError::Usage {
+                    message: "the XML contains no nano-service instance".to_owned(),
+                })?;
+                Ok((IdInstance::from_path(&path), data, false))
+            }
+            nos_north::commands::ServiceRequest::Delete { point, key }
+            | nos_north::commands::ServiceRequest::Redeploy { point, key } => {
+                let is_delete =
+                    matches!(request, nos_north::commands::ServiceRequest::Delete { .. });
+                let data = DataTree::new(Arc::clone(schema));
+                let instance = self
+                    .with_nano_engine(|engine| {
+                        engine.active_instances().into_iter().find(|id| {
+                            id.path()
+                                .ok()
+                                .is_some_and(|p| instance_key_matches(&p, key))
+                        })
+                    })
+                    .flatten()
+                    .ok_or_else(|| NorthError::Usage {
+                        message: format!("unknown nano-service instance '{key}' for {point}"),
+                    })?;
+                Ok((instance, data, is_delete))
+            }
+        }
     }
 
     /// Registers an external callback provided by the J6 Python bridge in the service registry.
@@ -4421,11 +4600,18 @@ impl Server {
             service_profiles.insert(device.id.to_string(), device.profile);
         }
         drop(service_profiles);
+        let nano_callbacks = Arc::new(nos_services::nano::NanoCallbackRegistry::new());
         let packages = if configuration.packages.is_some() || configuration.substitute.is_some() {
-            load_services(configuration, &services_registry, &schemas_services)?
+            load_services_with_nano(
+                configuration,
+                &services_registry,
+                &nano_callbacks,
+                &schemas_services,
+            )?
         } else {
             Vec::new()
         };
+        let nano_engine = build_nano_engine(&schemas_services, &nano_callbacks);
         let adapters = configuration
             .adapters
             .as_ref()
@@ -4457,6 +4643,8 @@ impl Server {
             transactions: Mutex::new(HashMap::new()),
             return_prepared: Mutex::new(None),
             services_registry,
+            nano_callbacks,
+            nano_engine: Mutex::new(nano_engine),
             packages,
             schemas_services,
             memory_services: Mutex::new(None),
@@ -6177,6 +6365,23 @@ impl Server {
         extra_annexes: &AnnexesService,
         candidate_targets: &[(DeviceId, DataTree)],
     ) -> Result<nos_north::commands::ServiceReport, NorthError> {
+        if !requests.is_empty()
+            && requests
+                .iter()
+                .all(|req| self.is_nano_servicepoint(service_request_point(req)))
+        {
+            if !extra_annexes.is_empty() || !candidate_targets.is_empty() {
+                return Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::OperationNotSupported,
+                    path: None,
+                    message: "a nano-service commit cannot be combined with server configuration or direct device candidate edits in the same transaction: commit them separately".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                });
+            }
+            return self.apply_nano_service_batch(requests);
+        }
         let (mut plan_service, _, _, freshness, _guard) =
             self.compute_service_batch_plan(requests).await?;
         for (device, candidate) in candidate_targets {
@@ -6753,9 +6958,48 @@ struct SubstituteRule {
     variables: HashMap<String, String>,
 }
 
+fn build_nano_engine(
+    schemas: &Arc<SchemaServices>,
+    nano_callbacks: &Arc<nos_services::nano::NanoCallbackRegistry>,
+) -> Option<nos_services::nano::NanoEngine> {
+    let mut merged = nos_services::nano::NanoModelRegistry::default();
+    let by_pkg = schemas
+        .by_package
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for schema in by_pkg.values() {
+        if let Ok(extracted) = nos_services::nano::extract_nano_models(schema) {
+            merged.outlines.extend(extracted.outlines);
+            merged.behavior_trees.extend(extracted.behavior_trees);
+            merged.module_prefixes.extend(extracted.module_prefixes);
+        }
+    }
+    drop(by_pkg);
+    if merged.behavior_trees.is_empty() {
+        return None;
+    }
+    let provider: Arc<dyn FournisseurSchemasService> =
+        Arc::clone(schemas) as Arc<dyn FournisseurSchemasService>;
+    Some(nos_services::nano::NanoEngine::new(
+        merged,
+        Arc::clone(nano_callbacks),
+        provider,
+    ))
+}
+
 fn load_services(
     configuration: &Configuration,
     registry: &Arc<ServicePointRegistry>,
+    schemas: &Arc<SchemaServices>,
+) -> Result<Vec<PackageState>> {
+    let nano_callbacks = Arc::new(nos_services::nano::NanoCallbackRegistry::new());
+    load_services_with_nano(configuration, registry, &nano_callbacks, schemas)
+}
+
+fn load_services_with_nano(
+    configuration: &Configuration,
+    registry: &Arc<ServicePointRegistry>,
+    nano_callbacks: &Arc<nos_services::nano::NanoCallbackRegistry>,
     schemas: &Arc<SchemaServices>,
 ) -> Result<Vec<PackageState>> {
     let mut states = Vec::new();
@@ -6880,6 +7124,9 @@ fn load_services(
                     }
                     let temporary = ServicePointRegistry::new();
                     for template in &templates {
+                        if template.componenttype().is_some() {
+                            continue;
+                        }
                         if template.servicepoint().is_some()
                             && let Err(error) = temporary.record_template(template.clone())
                         {
@@ -6906,7 +7153,17 @@ fn load_services(
                         let template_name = template.name().to_owned();
                         valid_templates
                             .insert((name.clone(), template_name), Arc::clone(&template));
+                        if template.componenttype().is_some() {
+                            if let Err(error) =
+                                nano_callbacks.register_template(Arc::clone(&template))
+                            {
+                                failure = Some(error.to_string());
+                                break;
+                            }
+                            continue;
+                        }
                         if template.servicepoint().is_none() {
+                            nano_callbacks.register_named_template(Arc::clone(&template));
                             continue;
                         }
                         if let Err(error) = registry.record_template((*template).clone()) {
@@ -7203,6 +7460,13 @@ impl Server {
         format: nos_services::preview::PreviewFormat,
         meta_data: bool,
     ) -> Result<nos_north::commands::ServiceProject, NorthError> {
+        if !requests.is_empty()
+            && requests
+                .iter()
+                .all(|req| self.is_nano_servicepoint(service_request_point(req)))
+        {
+            return self.compute_nano_service_batch(requests);
+        }
         let (plan, transaction, _schema, _fraicheur, _guard) =
             self.compute_service_batch_plan(requests).await?;
         let text = make_preview(
@@ -7346,6 +7610,23 @@ impl ServicesEngine for Server {
 
 struct SchemasFromServer<'a> {
     server: &'a Server,
+}
+
+fn service_request_point(request: &nos_north::commands::ServiceRequest) -> &str {
+    match request {
+        nos_north::commands::ServiceRequest::Create { point, .. }
+        | nos_north::commands::ServiceRequest::Modify { point, .. }
+        | nos_north::commands::ServiceRequest::Delete { point, .. }
+        | nos_north::commands::ServiceRequest::Redeploy { point, .. } => point.as_str(),
+    }
+}
+
+fn nano_instance_path(data: &DataTree) -> Option<nos_data::path::DataPath> {
+    let root = data.roots().into_iter().next()?;
+    if root.schema().module() == "tailf-ncs" && root.name() == "services" {
+        return root.children().into_iter().next().map(|child| child.path());
+    }
+    Some(root.path())
 }
 
 fn instance_key(path: &nos_data::path::DataPath) -> Option<String> {
@@ -7650,6 +7931,18 @@ impl nos_north::commands::PackagesEngine for Server {
                             .map_err(|error| NorthError::Packages {
                                 reason: error.to_string(),
                             })?;
+                    }
+                }
+                for nano in bridge.nano_services_recorded() {
+                    if vms.contains(nano.vm.name()) {
+                        let callback =
+                            bridge.nano_callback_for(&nano.point, &nano.componenttype, &nano.state);
+                        self.record_external_nano_callback(
+                            &nano.point,
+                            &nano.componenttype,
+                            &nano.state,
+                            callback,
+                        );
                     }
                 }
                 Ok(())

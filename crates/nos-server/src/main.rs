@@ -863,6 +863,15 @@ async fn start_compat_j6(
         let callback = bridge.callback_for(&point.point);
         server.record_external_callback(&point.point, callback)?;
     }
+    for nano in bridge.nano_services_recorded() {
+        let callback = bridge.nano_callback_for(&nano.point, &nano.componenttype, &nano.state);
+        server.record_external_nano_callback(
+            &nano.point,
+            &nano.componenttype,
+            &nano.state,
+            callback,
+        );
+    }
     for state in loader.state() {
         observability::observe_package_state(&state.name, state.status.text());
     }

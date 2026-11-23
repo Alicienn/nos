@@ -1222,6 +1222,34 @@ struct SandboxAccess {
     state: Arc<Mutex<SandboxWrites>>,
 }
 
+/// Handle returned by [`create_sandbox`] allowing the nano-service engine to reuse the exact
+/// same write-buffered [`ServiceTransactionAccess`] as regular external service callbacks.
+pub(crate) struct SandboxDrain {
+    state: Arc<Mutex<SandboxWrites>>,
+}
+
+impl SandboxDrain {
+    /// Extracts all device effects recorded in the write buffer.
+    pub(crate) fn take_effects(&self) -> Vec<DeviceEffect> {
+        self.state
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.effects))
+            .unwrap_or_default()
+    }
+}
+
+/// Creates a write-buffered [`ServiceTransactionAccess`] backed by a copy of `context`.
+pub(crate) fn create_sandbox(
+    context: &TemplateContext<'_>,
+    templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+) -> (Arc<dyn ServiceTransactionAccess>, SandboxDrain) {
+    let state = Arc::new(Mutex::new(SandboxWrites::new(context, templates)));
+    let access: Arc<dyn ServiceTransactionAccess> = Arc::new(SandboxAccess {
+        state: Arc::clone(&state),
+    });
+    (access, SandboxDrain { state })
+}
+
 fn path_error(text: &str, reason: &str) -> ServiceError {
     ServiceError::Data(Box::new(DataError::SyntaxPath {
         text: text.to_owned(),
