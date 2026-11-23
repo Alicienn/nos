@@ -383,6 +383,20 @@ impl TemplateError {
     }
 }
 
+/// Maximum number of known template names included in an [`ServiceError::UnknownTemplate`] message.
+pub const UNKNOWN_TEMPLATE_KNOWN_MAX: usize = 10;
+
+fn format_unknown_template(name: &str, known: &[String]) -> String {
+    if known.is_empty() || known.len() > UNKNOWN_TEMPLATE_KNOWN_MAX {
+        format!("unknown template '{name}'")
+    } else {
+        format!(
+            "unknown template '{name}' (known templates: {})",
+            known.join(", ")
+        )
+    }
+}
+
 /// Error of a function of `nos-services` outside template reading.
 ///
 /// Errors of neighbouring modules are in a `Box` (lint `result_large_err`) and filed
@@ -400,6 +414,14 @@ pub enum ServiceError {
     /// Error reading or evaluating a template.
     #[error("template : {0}")]
     Template(Box<TemplateError>),
+    /// Template name absent from the template catalog (or ambiguous across packages).
+    #[error("{}", format_unknown_template(.name, .known))]
+    UnknownTemplate {
+        /// Requested template name.
+        name: String,
+        /// Known template names available to the callback (populated when short).
+        known: Vec<String>,
+    },
     /// Service point absent from the registry (or empty name).
     #[error("unknown service point '{point}'")]
     UnknownServicePoint {
@@ -504,6 +526,7 @@ impl ServiceError {
     pub fn error_code(&self) -> &'static str {
         match self {
             ServiceError::Template(_) => "Template",
+            ServiceError::UnknownTemplate { .. } => "TemplateInconnu",
             ServiceError::UnknownServicePoint { .. } => "PointServiceInconnu",
             ServiceError::ServicePointAlreadyRecorded { .. } => "PointServiceDejaEnregistre",
             ServiceError::InstanceUnknown { .. } => "InstanceInconnue",

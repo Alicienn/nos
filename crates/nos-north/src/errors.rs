@@ -769,7 +769,7 @@ pub fn exit_code_device(error: &DeviceError) -> ExitCode {
 /// | `UnknownServicePoint`, `InstanceUnknown`, `InstanceAlreadyExisting` | 9 |
 /// | `OperationsConflict`, `ServicePointAlreadyRecorded`, `UnavailableFormat`, `InvalidDevice` | 2 |
 /// | `MemoryStorage`, `CorruptedMemory` | 6 |
-/// | `Template`, `Data`, `CallbackFailed`, `LimitExceeded` | 7 |
+/// | `Template`, `UnknownTemplate`, `Data`, `CallbackFailed`, `LimitExceeded` | 7 |
 /// | `AbsentDeviceSchema` | 8 |
 /// | `ServiceConflict` | 5 (recompute the plan) |
 /// | `Transaction(e)` | [`exit_code_transaction`] |
@@ -795,6 +795,7 @@ pub fn exit_code_service(error: &ServiceError) -> ExitCode {
             ExitCode::Storage
         }
         ServiceError::Template(_)
+        | ServiceError::UnknownTemplate { .. }
         | ServiceError::Data(_)
         | ServiceError::CallbackFailed { .. }
         | ServiceError::LimitExceeded { .. } => ExitCode::ValidationDenied,

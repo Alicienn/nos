@@ -6890,7 +6890,12 @@ impl Server {
             };
             let computed = if let Some(top) = &lsa_top {
                 top.dispatcher()
-                    .plan_cycle(&self.services_registry, &entry, &lsa_targets)
+                    .plan_cycle_with_schemas(
+                        &self.services_registry,
+                        Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+                        &entry,
+                        &lsa_targets,
+                    )
                     .map_err(|e| NorthError::Usage {
                         message: describe_failure(&e),
                     })?
@@ -8353,6 +8358,7 @@ fn build_nano_engine(
     ))
 }
 
+#[cfg(test)]
 fn load_services(
     configuration: &Configuration,
     registry: &Arc<ServicePointRegistry>,
@@ -8564,19 +8570,27 @@ fn load_services_with_nano(
                                 failure = Some(error.to_string());
                                 break;
                             }
+                            nano_callbacks.register_package_template(&name, Arc::clone(&template));
+                            registry.record_package_template(&name, Arc::clone(&template));
                             continue;
                         }
                         if template.servicepoint().is_none() {
-                            nano_callbacks.register_named_template(Arc::clone(&template));
+                            nano_callbacks.register_package_template(&name, Arc::clone(&template));
+                            registry.record_package_template(&name, Arc::clone(&template));
                             continue;
                         }
-                        if let Err(error) = registry.record_template((*template).clone()) {
+                        if let Err(error) =
+                            registry.record_template_for_package(&name, (*template).clone())
+                        {
                             let reason = error.to_string();
                             failure = Some(reason);
                             break;
                         }
+                        nano_callbacks.register_package_template(&name, Arc::clone(&template));
                     }
                     if let Some(reason) = failure {
+                        registry.remove_package_templates(&name);
+                        nano_callbacks.remove_package_templates(&name);
                         signal_package(&name, &reason);
                         states.push(PackageState {
                             name,
@@ -11334,9 +11348,10 @@ impl Server {
             packages: Some(folder.to_path_buf()),
             ..Configuration::default()
         };
-        let states = load_services(
+        let states = load_services_with_nano(
             &configuration,
             &self.services_registry,
+            &self.nano_callbacks,
             &self.schemas_services,
         )?;
         for state in &states {

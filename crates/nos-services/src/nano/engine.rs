@@ -29,7 +29,8 @@ use crate::nano::plan::{
 };
 use crate::nano::side_effect::{PostActionExecutor, SideEffectOutcome, SideEffectQueue};
 use crate::servicepoint::{
-    ExternalCallbackError, FutureCallback, Properties, ServiceTransactionAccess, create_sandbox,
+    ExternalCallbackError, FutureCallback, Properties, ServiceTransactionAccess, TemplateCatalog,
+    create_sandbox,
 };
 use crate::template::Template;
 use crate::template::evaluation::{
@@ -175,7 +176,7 @@ pub struct NanoCallbackRegistry {
     /// Keyed by `(servicepoint, component_type, state)`.
     entries: RwLock<BTreeMap<(String, String, String), NanoStateImpl>>,
     /// Named templates available to `Template.apply` inside external Python callbacks.
-    templates: Arc<RwLock<BTreeMap<String, Arc<Template>>>>,
+    templates: Arc<RwLock<TemplateCatalog>>,
 }
 
 impl NanoCallbackRegistry {
@@ -189,7 +190,24 @@ impl NanoCallbackRegistry {
         self.templates
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(template.name().to_owned(), template);
+            .insert_standalone(template);
+    }
+
+    /// Registers a named template belonging to `package` so external callbacks can apply it by
+    /// relative path or as `<package>:<name>`.
+    pub fn register_package_template(&self, package: &str, template: Arc<Template>) {
+        self.templates
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert_package(package, template);
+    }
+
+    /// Removes all named templates previously registered for `package`.
+    pub fn remove_package_templates(&self, package: &str) {
+        self.templates
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_package(package);
     }
 
     /// Registers a nano-service template using its `servicepoint`, `componenttype`, and `state`
@@ -309,6 +327,16 @@ impl NanoCallbackRegistry {
 
     /// Shared named template map for external callback sandboxes.
     pub fn templates(&self) -> Arc<RwLock<BTreeMap<String, Arc<Template>>>> {
+        let canonical = self
+            .templates
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .canonical_map();
+        Arc::new(RwLock::new(canonical))
+    }
+
+    /// Shared template catalog for external callback sandboxes.
+    pub(crate) fn template_catalog(&self) -> Arc<RwLock<TemplateCatalog>> {
         Arc::clone(&self.templates)
     }
 }
@@ -2441,7 +2469,8 @@ impl NanoEngine {
                     TemplateContext::new(data, service_path, Arc::clone(&self.schemas))
                         .with_configs(configs)
                         .with_limits(self.limits);
-                let (access, drain) = create_sandbox(&template_ctx, self.callbacks.templates());
+                let (access, drain) =
+                    create_sandbox(&template_ctx, self.callbacks.template_catalog());
                 let ext_ctx = ExternalNanoContext {
                     point: servicepoint.to_owned(),
                     component_type: component_type.to_owned(),
