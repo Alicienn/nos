@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Test-only NSO-shaped CFS package, authored by the project. -->
+<ncs-package xmlns="http://tail-f.com/ns/ncs-packages">
+  <name>example-cfs-dispatch-test</name>
+  <package-version>1.0</package-version>
+  <description>NSO-shaped dispatch test fixture.</description>
+  <ncs-min-version>6.1</ncs-min-version>
+</ncs-package>

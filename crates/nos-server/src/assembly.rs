@@ -3935,24 +3935,18 @@ impl ServerCore {
     }
 }
 
-/// Inputs used to run the established LSA dispatcher. Final service targets always come from the
-/// computed FASTMAP plan; these inputs only let legacy CFS templates filter mapped physical devices
-/// and let NSO-style templates select lower nodes through `rfs-node` data.
+/// Physical targets explicitly named by service data and matched by the placement map. Schema leaf
+/// names are irrelevant: NSO packages are free to call these leaves anything.
 fn lsa_dispatch_inputs(data: &DataTree, top: &crate::lsa_wiring::TopWiring) -> Vec<DeviceId> {
     let map = top.map();
     let mut seen = BTreeSet::new();
     let mut targets = Vec::new();
     for (_, view) in data.browse() {
-        if !matches!(view.name(), "device" | "rfs-node") {
-            continue;
-        }
         let Some(value) = view.value() else {
             continue;
         };
         if let Ok(id) = DeviceId::new(&value.canonical_form())
-            && (map.lower_node_for(&id).is_ok()
-                || (view.name() == "rfs-node"
-                    && map.nodes().iter().any(|node| node.inventory_device == id)))
+            && map.lower_node_for(&id).is_ok()
             && seen.insert(id.clone())
         {
             targets.push(id);
@@ -6359,8 +6353,8 @@ impl Server {
         }
         if let Some(top) = self.lsa_top() {
             // NSO dispatch maps are ordinary server configuration below /ncs:services. They are
-            // merged after the requested instance XML, so include their rfs-node values once they
-            // are available to the service cycle.
+            // merged after the requested instance XML, so include map-resolvable values without
+            // relying on package-specific leaf names.
             let configured = lsa_dispatch_inputs(&data, &top);
             for (_, _, targets) in &mut prepared {
                 let mut seen = targets.iter().cloned().collect::<BTreeSet<_>>();
@@ -6411,8 +6405,8 @@ impl Server {
             .map_err(|e| NorthError::Service(Box::new(e)))?;
         let mut configs = DevicesState::new();
         let mut device_names = BTreeSet::new();
-        // On a top node the devices of the service are placed on lower nodes; the lower nodes that
-        // receive the service need their kept configuration in the cycle, like any touched device.
+        // Every declared lower node is a possible target: templates and Python callbacks decide
+        // where to write. The resulting FASTMAP plan identifies the actual destinations.
         let lsa_top = self.lsa_top();
         let mut lsa_targets = BTreeMap::new();
         for (instance, kind, targets) in prepared {
@@ -6445,6 +6439,11 @@ impl Server {
             lsa_targets.insert(instance, targets);
         }
         if let Some(top) = &lsa_top {
+            for node in top.map().nodes() {
+                if inventory_devices.contains(node.inventory_device.as_str()) {
+                    device_names.insert(node.inventory_device.as_str().to_owned());
+                }
+            }
             self.refresh_lower_copies(top, &device_names).await?;
         }
         let mut freshness = ServiceFreshness::default();
@@ -10543,7 +10542,7 @@ mod tests {
 
     // requirement: NSO-DEVICE-SYNCFROM-01
     #[test]
-    fn lsa_wiring_dispatch_inputs_of_an_empty_instance_are_empty() {
+    fn lsa_wiring_service_targets_of_an_empty_instance_are_empty() {
         let schema = ContextBuilder::new().compile().expect("empty schema");
         let tree = DataTree::new(Arc::new(schema));
         let (top, path) = lsa_test_top("dispatch-inputs");

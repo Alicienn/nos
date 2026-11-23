@@ -1,0 +1,15 @@
+<config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="vlan-cfs-lower-p1">
+  <?if {deref(pe)/../lower = $LOWER_NODE}?>
+    <devices xmlns="http://tail-f.com/ns/ncs">
+      <device>
+        <name>{$LOWER_NODE}</name>
+        <config>
+          <vlan-rfs xmlns="urn:example:rfs-vlan">
+            <name>{$LOWER_INSTANCE_KEY}</name>
+            <vlan-id>{vlan-id}</vlan-id>
+          </vlan-rfs>
+        </config>
+      </device>
+    </devices>
+  <?end?>
+</config-template>

@@ -1,0 +1,35 @@
+module example-cfs {
+  yang-version 1.1;
+  namespace "urn:example:cfs-dispatch-test";
+  prefix cfs;
+  import tailf-ncs { prefix ncs; }
+  description "Project-authored service model for field-name-independent LSA tests.";
+
+  augment "/ncs:services" {
+    list dispatch-map {
+      key router;
+      leaf router { type string; }
+      leaf rfs-node { type leafref { path "/ncs:devices/ncs:device/ncs:name"; } }
+      leaf lower { type leafref { path "/ncs:devices/ncs:device/ncs:name"; } }
+    }
+    list vlan-cfs {
+      key name;
+      ncs:servicepoint vlan-cfs-p1;
+      leaf name { type string; }
+      leaf pe { type leafref { path "../../dispatch-map/router"; } }
+      leaf vlan-id { type uint32; }
+      list endpoint {
+        key device;
+        leaf device { type string; }
+        leaf port { type string; }
+      }
+    }
+    list vlan-cfs-lower {
+      key name;
+      ncs:servicepoint vlan-cfs-lower-p1;
+      leaf name { type string; }
+      leaf pe { type leafref { path "../../dispatch-map/router"; } }
+      leaf vlan-id { type uint32; }
+    }
+  }
+}
