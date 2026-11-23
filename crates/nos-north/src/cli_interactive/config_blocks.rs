@@ -376,9 +376,11 @@ pub fn parse(input: &str) -> Result<Vec<Statement>, BlockError> {
 /// Converts the indented style-C output into the brace syntax used by the regular parser.
 /// Indentation opens a block, and `!` closes the current list block.
 fn expand_indented(input: &str) -> Option<String> {
+    if input.contains('{') || input.contains('}') {
+        return None;
+    }
     let lines = input.lines().collect::<Vec<_>>();
-    let has_braces = input.contains('{') || input.contains('}');
-    let distinct_indents = !has_braces && {
+    let distinct_indents = {
         let mut first_indent: Option<usize> = None;
         lines.iter().any(|line| {
             if line.trim().is_empty() {
@@ -431,17 +433,35 @@ fn expand_indented(input: &str) -> Option<String> {
             blocks.pop();
             output.push_str("}\n");
         }
-        output.push_str(statement);
         let next = meaningful.get(position + 1).copied();
         let opens = next.is_some_and(|next| {
             let next_indent = next.len() - next.trim_start_matches(' ').len();
             next.trim() == "!" && next_indent == indentation || next_indent > indentation
         });
         if opens {
+            output.push_str(statement);
             output.push_str(" {\n");
             blocks.push(indentation);
         } else {
-            output.push('\n');
+            if let Some((leaf, rest)) = statement.split_once(char::is_whitespace) {
+                let value = rest.trim();
+                if value.chars().any(char::is_whitespace)
+                    && !value.starts_with('[')
+                    && !value.starts_with('"')
+                    && !value.contains('"')
+                {
+                    output.push_str(leaf);
+                    output.push_str(" \"");
+                    output.push_str(value);
+                    output.push_str("\"\n");
+                } else {
+                    output.push_str(statement);
+                    output.push('\n');
+                }
+            } else {
+                output.push_str(statement);
+                output.push('\n');
+            }
         }
     }
     while blocks.pop().is_some() {

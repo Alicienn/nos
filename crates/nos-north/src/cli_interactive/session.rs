@@ -548,11 +548,13 @@ pub struct SessionCli {
 
 impl SessionCli {
     async fn complete_line(&self, line: &str) -> Vec<super::analysis::Proposal> {
-        if let Some(props) = self.package_proposals(line).await {
-            return props;
-        }
-        if let Some(props) = self.equipment_proposals(line).await {
-            return props;
+        if !super::analysis::has_unquoted_pipe(line) {
+            if let Some(props) = self.package_proposals(line).await {
+                return props;
+            }
+            if let Some(props) = self.equipment_proposals(line).await {
+                return props;
+            }
         }
         let schema = self.listeners_context.core.schema_server();
         let schema_device = match targeted_device(line, &self.context) {
@@ -613,6 +615,11 @@ impl SessionCli {
             .get(show + 2)
             .is_some_and(|word| word.eq_ignore_ascii_case("package"))
         {
+            let expecting_name = (words.len() == show + 3 && (trailing_space || help))
+                || (words.len() == show + 4 && !trailing_space && !help);
+            if !expecting_name {
+                return Some(Vec::new());
+            }
             let packages = self.listeners_context.core.packages_state().await.ok()?;
             let prefix = if help || trailing_space {
                 ""
@@ -1026,7 +1033,8 @@ impl SessionCli {
                                                 line_to_redraw,
                                             );
                                         }
-                                        b"\x1b[127;5u" | b"\x1b[127;3u" | b"\x1b[8;5~"
+                                        b"\x1b[127;5u" | b"\x1b[127;3u" | b"\x1b[8;5u"
+                                        | b"\x1b[8;3u" | b"\x1b[8;5~"
                                             if self.delete_previous_word() =>
                                         {
                                             line_to_redraw = true;
@@ -2078,19 +2086,19 @@ impl SessionCli {
         let mut edition: Option<Edition> = None;
         let mut target_device = None;
         for statement in statements {
-            if statement.path.as_slice() == ["configure"] && statement.value.is_none() {
+            if statement.value.is_none()
+                && (statement.path.as_slice() == ["configure"]
+                    || (statement.path.len() == 4
+                        && statement.path[0] == "devices"
+                        && statement.path[1] == "device"
+                        && statement.path[3] == "config"))
+            {
                 continue;
             }
             let mut path = statement
                 .path
                 .iter()
-                .map(|word| {
-                    if word.chars().any(char::is_whitespace) {
-                        format!("\"{word}\"")
-                    } else {
-                        word.clone()
-                    }
-                })
+                .map(|word| curly_word(word))
                 .collect::<Vec<_>>()
                 .join(" ");
             if statement
@@ -2217,11 +2225,27 @@ impl SessionCli {
                         error.message.as_str(),
                         "invalid value for the YANG type" | "invalid list key"
                     ) {
-                        let schema = schema_device
-                            .clone()
+                        let has_device_prefix = statement.path.len() >= 4
+                            && statement.path[0] == "devices"
+                            && statement.path[1] == "device"
+                            && statement.path[3] == "config";
+                        let (schema, lookup_slice, key_offset) = if has_device_prefix {
+                            let resolved = match DeviceId::new(&statement.path[2]) {
+                                Ok(id) => self.listeners_context.core.schema_device(&id).await.ok(),
+                                Err(_) => None,
+                            }
+                            .or_else(|| schema_device.clone())
                             .unwrap_or_else(|| self.listeners_context.core.schema_server());
+                            (resolved, &statement.path[4..], 4usize)
+                        } else {
+                            let resolved = schema_device
+                                .clone()
+                                .unwrap_or_else(|| self.listeners_context.core.schema_server());
+                            (resolved, statement.path.as_slice(), 0usize)
+                        };
                         let (node, key_pos) =
-                            Self::block_statement_schema_node(&schema, &statement.path);
+                            Self::block_statement_schema_node(&schema, lookup_slice);
+                        let key_pos = key_pos.map(|pos| pos.saturating_add(key_offset));
                         let offending_value = if error.message == "invalid list key" {
                             key_pos
                                 .and_then(|pos| statement.path.get(pos).map(String::as_str))
@@ -5386,6 +5410,7 @@ module ex-cli {
 
             send(&mut s, b"configure\r").await;
             let long_desc = "L".repeat(250);
+            let long_spaced_desc = format!("uplink to core {}", "Z".repeat(250));
             send(&mut s, b"ex top interface xe 1/1/c1/1 mtu 9000\r").await;
             send(
                 &mut s,
@@ -5393,6 +5418,12 @@ module ex-cli {
             )
             .await;
             send(&mut s, b"ex top interface ge 1/1/c1/1 mtu 9000\r").await;
+            send(
+                &mut s,
+                format!("ex top interface ge 1/1/c1/1 description \"{long_spaced_desc}\"\r")
+                    .as_bytes(),
+            )
+            .await;
             send(&mut s, b"ex top route ipv4 10.0.0.0/24 100 metric 42\r").await;
             send(&mut s, b"ex top route ipv6 2001:db8::/32 200 metric 10\r").await;
 
@@ -5461,8 +5492,10 @@ module ex-cli {
             assert_no_bare_lf(&changes_raw, "show configuration commit changes");
             let changes = String::from_utf8_lossy(&changes_raw);
             assert!(
-                changes.contains("ex\r\n top\r\n  interface ge 1/1/c1/1\r\n   mtu 9000\r\n  !\r\n"),
-                "new 2-key entry with identical child leaf must appear with 1-space indent and !: {changes:?}"
+                changes.contains(&format!(
+                    "ex\r\n top\r\n  interface ge 1/1/c1/1\r\n   mtu 9000\r\n   description {long_spaced_desc}\r\n  !\r\n"
+                )),
+                "new 2-key entry with identical child leaf and long value must appear intact with 1-space indent and !: {changes:?}"
             );
             assert!(
                 changes.contains("  route ipv4 10.0.0.0/24 100\r\n   metric 42\r\n  !\r\n"),
@@ -5473,7 +5506,7 @@ module ex-cli {
                 "unchanged 2-key entry must be omitted from commit changes: {changes:?}"
             );
 
-            // 4. Error paths on 2-key and 3-key lists
+            // 4. Error paths on 2-key and 3-key lists (server and device-prefixed)
             let bad_key = send(
                 &mut s,
                 b"ex { top { route ipv4 10.0.0.0/24 not-a-u16 { metric 1 } } }\r",
@@ -5483,6 +5516,18 @@ module ex-cli {
                 bad_key.contains("invalid value 'not-a-u16' for nh-id (uint16)")
                     && bad_key.contains("route ipv4 10.0.0.0/24 \"not-a-u16\""),
                 "3-key error must identify the 3rd key and show all keys: {bad_key:?}"
+            );
+            let bad_dev_key = send(
+                &mut s,
+                b"devices device sros1 config { ex { top { route ipv4 10.0.0.0/24 bad-nh { metric 1 } } } }\r",
+            )
+            .await;
+            assert!(
+                bad_dev_key.contains("invalid value 'bad-nh' for nh-id (uint16)")
+                    && bad_dev_key.contains(
+                        "devices device sros1 config ex top route ipv4 10.0.0.0/24 \"bad-nh\""
+                    ),
+                "device-prefixed 3-key error must identify the 3rd key and show all keys: {bad_dev_key:?}"
             );
             let bad_child = send(
                 &mut s,
@@ -5562,12 +5607,38 @@ module ex-cli {
                 "tab curly: {out:?}"
             );
 
-            // Operational: `show packages` + `logout session`
+            // Operational: `show packages` + pipe completion + no duplicate after package name + `logout session`
             send(&mut s, &[0x15]).await;
             let out = send(&mut s, b"show pa\tp\tal\t").await;
             assert!(
                 out.contains("show packages package alpha "),
                 "show packages chain: {out:?}"
+            );
+            let after_pkg = send(&mut s, b"?").await;
+            assert!(
+                !after_pkg.contains("\r\nalpha"),
+                "after full package name, must not re-propose alpha: {after_pkg:?}"
+            );
+            let pkg_pipe = send(&mut s, b"| inc\t").await;
+            assert!(
+                pkg_pipe.contains("| include "),
+                "pipe completion after show packages: {pkg_pipe:?}"
+            );
+            send(&mut s, &[0x15]).await;
+            let dev_pipe = send(&mut s, b"show devices list | exc\t").await;
+            assert!(
+                dev_pipe.contains("| exclude "),
+                "pipe completion after show devices list: {dev_pipe:?}"
+            );
+            send(&mut s, &[0x15]).await;
+            let dev_cfg_pipe = send(
+                &mut s,
+                b"show configuration devices device sros1 config | dis\tcu\t",
+            )
+            .await;
+            assert!(
+                dev_cfg_pipe.contains("| display curly-braces "),
+                "pipe completion after show configuration devices device: {dev_cfg_pipe:?}"
             );
             send(&mut s, &[0x15]).await;
             let out = send(&mut s, b"log\ts\t").await;
@@ -5880,6 +5951,84 @@ module ex-cli {
                 "Enter from row 0 of 2-row wrapped line must move down 1 row first: {enter:?}"
             );
             assert_no_bare_lf(&enter, "enter-from-wrapped-row-0");
+        }
+
+        #[tokio::test]
+        async fn short_line_editing_shortcuts_stay_in_place() {
+            let width = 80u16;
+            let (mut s, _) = session_with_size(width, 24);
+            let mut screen = ScreenSim::new(usize::from(width));
+            let _ = s.opening_bytes();
+            screen.feed(b"nos# ");
+
+            let typed = s.receive_bytes(b"one two three four five six").await.bytes;
+            assert!(!typed.contains(&b'\n'));
+            screen.feed(&typed);
+            assert_eq!(screen.non_empty_row_count(), 1);
+            assert_eq!(screen.non_empty_text(), "nos# one two three four five six");
+
+            // Word deletions on short line: 0x08, 0x17, ESC 0x7f, ESC[8;5u
+            for (seq, expected) in [
+                (&[0x08][..], "one two three four five "),
+                (&[0x17][..], "one two three four "),
+                (&b"\x1b\x7f"[..], "one two three "),
+                (&b"\x1b[8;5u"[..], "one two "),
+            ] {
+                let bytes = s.receive_bytes(seq).await.bytes;
+                assert!(!bytes.contains(&b'\n'), "no LF on {seq:?}: {bytes:?}");
+                screen.feed(&bytes);
+                assert_eq!(s.line, expected);
+                assert_eq!(screen.non_empty_row_count(), 1);
+                assert_eq!(
+                    screen.non_empty_text(),
+                    format!("nos# {}", expected.trim_end())
+                );
+            }
+
+            // Backspace (0x7f), Alt-B, Delete (ESC[3~), Alt-F, Home, End, Ctrl-U, Ctrl-K, Ctrl-L
+            let bs = s.receive_bytes(&[0x7f]).await.bytes;
+            screen.feed(&bs);
+            assert_eq!(s.line, "one two");
+
+            let ab = s.receive_bytes(b"\x1bb").await.bytes;
+            screen.feed(&ab);
+            let del = s.receive_bytes(b"\x1b[3~").await.bytes;
+            screen.feed(&del);
+            assert_eq!(s.line, "one wo");
+
+            let af = s.receive_bytes(b"\x1bf").await.bytes;
+            screen.feed(&af);
+            assert_eq!(s.cursor, s.line.len());
+
+            let home = s.receive_bytes(&[0x01]).await.bytes;
+            screen.feed(&home);
+            assert_eq!(s.cursor, 0);
+            let end = s.receive_bytes(&[0x05]).await.bytes;
+            screen.feed(&end);
+            assert_eq!(s.cursor, s.line.len());
+
+            // Left x2 -> Ctrl-K cuts "wo", then Ctrl-U cuts "one "
+            let lefts = s.receive_bytes(b"\x1b[D\x1b[D").await.bytes;
+            screen.feed(&lefts);
+            let ck = s.receive_bytes(&[0x0b]).await.bytes;
+            assert!(!ck.contains(&b'\n'));
+            screen.feed(&ck);
+            assert_eq!(s.line, "one ");
+
+            let cu = s.receive_bytes(&[0x15]).await.bytes;
+            assert!(!cu.contains(&b'\n'));
+            screen.feed(&cu);
+            assert_eq!(s.line, "");
+            assert_eq!(screen.non_empty_text(), "nos#");
+
+            let retype = s.receive_bytes(b"show cli").await.bytes;
+            screen.feed(&retype);
+            let cl = s.receive_bytes(&[0x0c]).await.bytes;
+            assert!(cl.starts_with(b"\x1b[2J\x1b[H"));
+            assert!(!cl.contains(&b'\n'));
+            screen.feed(&cl);
+            assert_eq!(screen.non_empty_row_count(), 1);
+            assert_eq!(screen.non_empty_text(), "nos# show cli");
         }
 
         #[test]

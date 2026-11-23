@@ -2189,6 +2189,9 @@ fn first_unquoted_pipe(s: &str) -> Option<usize> {
     }
     None
 }
+pub(crate) fn has_unquoted_pipe(s: &str) -> bool {
+    last_pipe_unquoted(s).is_some()
+}
 fn last_pipe_unquoted(s: &str) -> Option<usize> {
     let (mut quote, mut escaped, mut found) = (0u8, false, None);
     for (i, byte) in s.bytes().enumerate() {
