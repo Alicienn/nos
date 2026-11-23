@@ -128,6 +128,9 @@ use serde::Deserialize;
 use crate::errors::ConnectionError;
 use crate::gnmi::{GnmiCapabilities, GnmiEncoding, GnmiOrigin, GnmiPath};
 use crate::netconf_client::Capabilities;
+
+/// Reserved profile name used when a NETCONF driver identity supplies the device schema.
+pub const NED_ID_DEFAULT_PROFILE: &str = "nos-ned-id-default";
 use crate::netconf_transport::TransportTimeouts;
 use crate::openconfig::CurrentFunction;
 
@@ -1811,6 +1814,30 @@ impl DeviceProfile {
         &self,
         capabilities: &Capabilities,
     ) -> Result<EffectiveSettings, ConnectionError> {
+        if self.name == NED_ID_DEFAULT_PROFILE {
+            let target = if capabilities.candidate {
+                IdDatastore::Candidate
+            } else if capabilities.writable_running {
+                IdDatastore::Running
+            } else {
+                return Err(ConnectionError::IncompatibleProfile {
+                    profile: self.name.clone(),
+                    reason: "neither :candidate nor :writable-running is available".to_owned(),
+                });
+            };
+            return Ok(EffectiveSettings {
+                target,
+                acquire_lock: true,
+                validate: capabilities.validate,
+                deletion: self.deletion,
+                default_operation: self.default_operation,
+                defaults_mode: self
+                    .defaults_mode
+                    .or_else(|| capabilities.with_defaults.as_ref().map(|c| c.base))
+                    .unwrap_or(DefaultMode::Explicit),
+                read_filters: self.read_filters.clone(),
+            });
+        }
         if matches!(
             self.effective_write_strategy()?,
             WriteStrategy::CandidateCommit {
@@ -3038,6 +3065,32 @@ mod tests {
         assert_eq!(defaults.base, DefaultMode::Reduce);
         assert!(defaults.also.contains(&DefaultMode::Explicit));
         assert!(defaults.also.contains(&DefaultMode::ReportAll));
+    }
+
+    #[test]
+    fn ned_identity_default_profile_selects_supported_datastore() {
+        let profile = DeviceProfile::from_yaml(
+            "name: nos-ned-id-default\nbrand: generic\nmodel: NETCONF NED\nfamily: netconf\nsupport_level: communautaire\nrecognition: [\"urn:ietf:params:netconf:base:1.0\"]\nmodules: { source: get-schema, departure: [ietf-netconf] }\ntarget_datastore: candidate\nread_filters: ['<config/>']\n",
+        )
+        .expect("default NED profile parses");
+        let candidate = Capabilities::from_uris(&[
+            crate::netconf_client::CAP_CANDIDATE.to_owned(),
+            crate::netconf_client::CAP_VALIDATE.to_owned(),
+        ])
+        .expect("candidate capabilities parse");
+        let settings = profile
+            .effective_settings(&candidate)
+            .expect("candidate profile settings");
+        assert_eq!(settings.target, IdDatastore::Candidate);
+        assert!(settings.validate);
+        let running =
+            Capabilities::from_uris(&[crate::netconf_client::CAP_WRITABLE_RUNNING.to_owned()])
+                .expect("running capability parses");
+        let settings = profile
+            .effective_settings(&running)
+            .expect("running profile settings");
+        assert_eq!(settings.target, IdDatastore::Running);
+        assert!(!settings.validate);
     }
 
     // exigence: BRIEF-PROD-3

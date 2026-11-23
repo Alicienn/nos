@@ -50,6 +50,8 @@ pub enum DeviceField {
     Profile(String),
     /// `identifiers <variable user> <variable word de password>`.
     Credentials(String, String),
+    /// `device-type netconf ned-id <identity>`.
+    NedId(String),
 }
 
 /// True if `name` is a profile name: `[a-z0-9][a-z0-9-]*`, 63 characters at most.
@@ -76,12 +78,47 @@ fn words(line: &str) -> Vec<&str> {
     line.split_whitespace().collect()
 }
 
+const NED_ID_PROFILE_MARKER: &str = "\u{1f}NEDID:";
+
+fn split_ned_id_profile(value: &str) -> Option<(&str, &str)> {
+    let value = value.strip_prefix(NED_ID_PROFILE_MARKER)?;
+    value.split_once("\u{1f}PROFILE:")
+}
+
+fn with_ned_id(previous: Option<String>, ned_id: String) -> String {
+    let profile = match previous.as_deref().and_then(split_ned_id_profile) {
+        Some((_, profile)) => profile.to_owned(),
+        None => previous.unwrap_or_default(),
+    };
+    format!("{NED_ID_PROFILE_MARKER}{ned_id}\u{1f}PROFILE:{profile}")
+}
+
+fn with_profile(previous: Option<String>, profile: String) -> String {
+    match previous.as_deref().and_then(split_ned_id_profile) {
+        Some((ned_id, _)) => {
+            format!("{NED_ID_PROFILE_MARKER}{ned_id}\u{1f}PROFILE:{profile}")
+        }
+        None => profile,
+    }
+}
+
 /// Proposes the devices, fields and actions of the `devices device` family.
 /// `None` means the line must be handled by the usual completer.
 pub fn completer_equipements(
     line_before_cursor: &str,
     mode: ModeCli,
     names: &[DeviceId],
+    permitted_writing: bool,
+) -> Option<Vec<Proposal>> {
+    completer_equipements_with_ned_ids(line_before_cursor, mode, names, &[], permitted_writing)
+}
+
+/// Proposes device commands and the loaded NETCONF NED identities.
+pub fn completer_equipements_with_ned_ids(
+    line_before_cursor: &str,
+    mode: ModeCli,
+    names: &[DeviceId],
+    ned_ids: &[String],
     permitted_writing: bool,
 ) -> Option<Vec<Proposal>> {
     let tokens = words(line_before_cursor);
@@ -118,11 +155,36 @@ pub fn completer_equipements(
             tokens.last().copied().unwrap_or("")
         };
         let typed = tokens.len() - show_at - 2 - usize::from(!ends_with_space);
-        return Some(if typed == 0 {
-            simple(&["list"], path_prefix)
-        } else {
-            Vec::new()
-        });
+        if typed == 0 {
+            let show_words = if !path_prefix.is_empty()
+                && "device".starts_with(path_prefix.to_ascii_lowercase().as_str())
+            {
+                &["list", "device"][..]
+            } else {
+                &["list"][..]
+            };
+            return Some(simple(show_words, path_prefix));
+        }
+        if typed == 1 && is(show_at + 2, "device") {
+            let prefix = if ends_with_space {
+                ""
+            } else {
+                tokens.last().copied().unwrap_or("")
+            };
+            return Some(
+                names
+                    .iter()
+                    .map(ToString::to_string)
+                    .filter(|name| name.starts_with(prefix))
+                    .map(|text| Proposal {
+                        text,
+                        help: None,
+                        kind: ProposalKind::Node,
+                    })
+                    .collect(),
+            );
+        }
+        return Some(Vec::new());
     }
     let start = usize::from(is(0, "no"));
     if !is(start, "devices") {
@@ -187,7 +249,7 @@ pub fn completer_equipements(
         if mode == ModeCli::Configuration {
             if permitted_writing {
                 proposals.extend(complete(
-                    &["address", "port", "profile", "credentials"],
+                    &["address", "port", "profile", "credentials", "device-type"],
                     path_prefix,
                     ProposalKind::Node,
                 ));
@@ -221,6 +283,38 @@ pub fn completer_equipements(
         } else {
             Vec::new()
         });
+    }
+    if sequence[0].eq_ignore_ascii_case("device-type") {
+        let path = &sequence[1..];
+        let expected = ["netconf", "ned-id"];
+        let typed = path.len().min(expected.len());
+        if path
+            .iter()
+            .take(typed)
+            .enumerate()
+            .all(|(i, word)| expected[i].starts_with(word.to_ascii_lowercase().as_str()))
+        {
+            if path.len() < expected.len() {
+                return Some(complete(&[expected[path.len()]], "", ProposalKind::Node));
+            }
+            let prefix = if termine_espace {
+                ""
+            } else {
+                path.get(expected.len()).copied().unwrap_or("")
+            };
+            return Some(
+                ned_ids
+                    .iter()
+                    .filter(|identity| identity.starts_with(prefix))
+                    .map(|text| Proposal {
+                        text: text.clone(),
+                        help: Some("Loaded NETCONF NED identity".to_owned()),
+                        kind: ProposalKind::DataValue,
+                    })
+                    .collect(),
+            );
+        }
+        return Some(Vec::new());
     }
     let reste_actions = sequence.len() == 1 && !termine_espace;
     if reste_actions {
@@ -271,6 +365,21 @@ pub fn is_list_line(line: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Parses the direct device summary command, including `do` in configuration mode.
+pub fn parse_show_device(line: &str) -> Option<&str> {
+    let tokens = words(line);
+    let offset = usize::from(
+        tokens
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("do")),
+    );
+    (tokens.len() == offset + 4
+        && tokens[offset].eq_ignore_ascii_case("show")
+        && tokens[offset + 1].eq_ignore_ascii_case("devices")
+        && tokens[offset + 2].eq_ignore_ascii_case("device"))
+    .then(|| tokens[offset + 3])
 }
 
 /// The table of `show devices list`: name, address, port, profile and sync state, one
@@ -384,8 +493,8 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
         ));
     };
     let kind = match word.as_str() {
-        "address" | "port" | "profile" | "credentials" | "ssh" | "sync-from" | "load-models"
-        | "check-sync" | "compare-config" | "generate-profile" => word.as_str(),
+        "address" | "port" | "profile" | "credentials" | "device-type" | "ssh" | "sync-from"
+        | "load-models" | "check-sync" | "compare-config" | "generate-profile" => word.as_str(),
         _ => return None,
     };
     Some(parse_family(m[2], kind, &sequence[1..]))
@@ -430,6 +539,20 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
             ),
             _ => Err(usage(
                 "devices device <name> credentials <USER_VARIABLE> <PASSWORD_VARIABLE>",
+            )),
+        },
+        "device-type" => match args {
+            [netconf, ned_id, value]
+                if netconf.eq_ignore_ascii_case("netconf")
+                    && ned_id.eq_ignore_ascii_case("ned-id")
+                    && !value.is_empty()
+                    && value.len() <= 512
+                    && !value.chars().any(char::is_control) =>
+            {
+                field(DeviceField::NedId((*value).to_owned()))
+            }
+            _ => Err(usage(
+                "devices device <name> device-type netconf ned-id <prefix:identity>",
             )),
         },
         "ssh" => match args {
@@ -530,8 +653,13 @@ impl Waiting {
             match field {
                 DeviceField::Address(a) => f.address = Some(a),
                 DeviceField::Port(p) => f.port = Some(p),
-                DeviceField::Profile(p) => f.profile = Some(p),
+                DeviceField::Profile(p) => {
+                    f.profile = Some(with_profile(f.profile.take(), p));
+                }
                 DeviceField::Credentials(u, m) => f.identifiers = Some((u, m)),
+                DeviceField::NedId(ned_id) => {
+                    f.profile = Some(with_ned_id(f.profile.take(), ned_id));
+                }
             }
         }
     }
@@ -575,7 +703,14 @@ impl Waiting {
                         parts.push(format!("port {p}"));
                     }
                     if let Some(p) = &f.profile {
-                        parts.push(format!("profile {p}"));
+                        if let Some((ned_id, profile)) = split_ned_id_profile(p) {
+                            parts.push(format!("device-type netconf ned-id {ned_id}"));
+                            if !profile.is_empty() {
+                                parts.push(format!("profile {profile}"));
+                            }
+                        } else {
+                            parts.push(format!("profile {p}"));
+                        }
                     }
                     if let Some((u, m)) = &f.identifiers {
                         parts.push(format!("credentials {u} {m}"));
@@ -591,6 +726,14 @@ impl Waiting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_device_summary_accepts_operational_and_do_forms() {
+        assert_eq!(parse_show_device("show devices device r1"), Some("r1"));
+        assert_eq!(parse_show_device("do show devices device r2"), Some("r2"));
+        assert_eq!(parse_show_device("show devices device r1 config"), None);
+        assert_eq!(parse_show_device("show devices"), None);
+    }
 
     #[test]
     fn equipment_completion_filters_names_and_hides_writes() {
@@ -621,6 +764,43 @@ mod tests {
     }
 
     #[test]
+    fn netconf_ned_identity_is_a_pending_device_field() {
+        let Some(Ok(DeviceLine::Field {
+            field: DeviceField::NedId(value),
+            ..
+        })) = parse("devices device r1 device-type netconf ned-id x-nc-1.0:x-nc-1.0")
+        else {
+            panic!("NETCONF NED identity should parse as a device field");
+        };
+        assert_eq!(value, "x-nc-1.0:x-nc-1.0");
+    }
+
+    #[test]
+    fn pending_ned_identity_survives_profile_edits_and_is_previewed() {
+        let id = DeviceId::new("r1").expect("device name");
+        let mut waiting = Waiting::default();
+        waiting.field(
+            id.clone(),
+            DeviceField::NedId("x-nc-1.0:x-nc-1.0".to_owned()),
+        );
+        waiting.field(id, DeviceField::Profile("explicit".to_owned()));
+        let requests = waiting.requests();
+        let [DeviceRequest::Declare(record)] = requests.as_slice() else {
+            panic!("pending fields should produce one declaration");
+        };
+        assert!(record.profile.as_deref().is_some_and(|value| {
+            split_ned_id_profile(value).is_some_and(|(ned_id, profile)| {
+                ned_id == "x-nc-1.0:x-nc-1.0" && profile == "explicit"
+            })
+        }));
+        assert!(
+            waiting
+                .preview()
+                .contains("device-type netconf ned-id x-nc-1.0:x-nc-1.0")
+        );
+    }
+
+    #[test]
     fn config_path_uses_the_regular_completer() {
         let Ok(id) = DeviceId::new("sros1") else {
             return;
@@ -633,6 +813,36 @@ mod tests {
                 true,
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn ned_id_completion_offers_loaded_identities_and_filters_prefixes() {
+        let ids = vec![
+            "x-nc-1.0:x-nc-1.0".to_owned(),
+            "x-nc-2.0:x-nc-2.0".to_owned(),
+        ];
+        let proposals = completer_equipements_with_ned_ids(
+            "devices device r1 device-type netconf ned-id x-nc-2",
+            ModeCli::Configuration,
+            &[],
+            &ids,
+            true,
+        )
+        .expect("completion applies to NED identity values");
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].text, "x-nc-2.0:x-nc-2.0");
+        let all = completer_equipements_with_ned_ids(
+            "devices device r1 device-type netconf ned-id ",
+            ModeCli::Configuration,
+            &[],
+            &ids,
+            true,
+        )
+        .expect("help lists loaded identities");
+        assert_eq!(
+            all.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+            ids.iter().map(String::as_str).collect::<Vec<_>>()
         );
     }
 
