@@ -4459,6 +4459,19 @@ fn profile_generation_error(message: String) -> NorthError {
     }
 }
 
+fn announced_module_namespaces(capabilities: &[String]) -> BTreeSet<(&str, &str)> {
+    capabilities
+        .iter()
+        .filter_map(|capability| {
+            let (namespace, query) = capability.split_once('?')?;
+            let module = query
+                .split('&')
+                .find_map(|parameter| parameter.strip_prefix("module="))?;
+            (!namespace.is_empty() && !module.is_empty()).then_some((module, namespace))
+        })
+        .collect()
+}
+
 impl Server {
     /// Reads the device (NETCONF capabilities and schema list, same session settings, host key
     /// check and secrets as `sync-from`) and writes `<profiles>/<name>/profil.yaml`, a proposal
@@ -6009,23 +6022,13 @@ impl Server {
     }
 
     fn ned_config_read_filters(schema: &YangContext, capabilities: &[String]) -> Vec<String> {
-        let announced: BTreeSet<_> = capabilities
-            .iter()
-            .filter_map(|capability| {
-                capability
-                    .split_once("?module=")?
-                    .1
-                    .split(['&', '?'])
-                    .next()
-            })
-            .filter(|name| !name.is_empty())
-            .collect();
+        let announced = announced_module_namespaces(capabilities);
         schema
             .roots()
             .into_iter()
             .filter(|root| {
                 root.is_config()
-                    && announced.contains(root.module())
+                    && announced.contains(&(root.module(), root.namespace()))
                     && !matches!(
                         root.module(),
                         "tailf-common" | "tailf-ncs" | "tailf-ncs-ned" | "nos-ned-identity"
@@ -6049,13 +6052,9 @@ impl Server {
         schema: &YangContext,
         capabilities: &[String],
     ) {
-        let announced: BTreeSet<_> = capabilities
-            .iter()
-            .filter_map(|capability| {
-                let tail = capability.split_once("?module=")?.1;
-                let name = tail.split(['&', '?']).next()?;
-                (!name.is_empty()).then_some(name.to_owned())
-            })
+        let announced: BTreeSet<_> = announced_module_namespaces(capabilities)
+            .into_iter()
+            .map(|(name, _)| name.to_owned())
             .collect();
         if announced.is_empty() {
             return;
@@ -12397,6 +12396,18 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn announced_modules_keep_their_namespace_when_matching_driver_roots() {
+        let capabilities = vec![
+            "urn:vendor:conf?module=vendor-conf&revision=2025-12-17".to_owned(),
+            "urn:wrong:namespace?revision=2025-12-17&module=vendor-state".to_owned(),
+        ];
+        let announced = announced_module_namespaces(&capabilities);
+        assert!(announced.contains(&("vendor-conf", "urn:vendor:conf")));
+        assert!(announced.contains(&("vendor-state", "urn:wrong:namespace")));
+        assert!(!announced.contains(&("vendor-state", "urn:vendor:state")));
+    }
 
     #[test]
     fn device_validation_error_lists_paths_reasons_service_and_truncation() {

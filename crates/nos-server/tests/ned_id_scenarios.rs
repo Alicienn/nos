@@ -39,6 +39,106 @@ static NEXT_SCENARIO: AtomicUsize = AtomicUsize::new(0);
 const BASE_NS: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
 const NED_NS_V1: &str = "http://tail-f.com/ns/ned-id/x-nc-1.0";
 const NED_NS_V2: &str = "http://tail-f.com/ns/ned-id/x-nc-2.0";
+const SROS_NED_NS: &str = "http://tail-f.com/ns/ned-id/sros-nc-1.0";
+
+const SROS_VENDOR_CONF_YANG: &str = r#"module vendor-conf {
+  yang-version 1.1;
+  namespace "urn:vendor:conf";
+  prefix vc;
+  revision 2023-04-14;
+  container configure {
+    leaf system-name { type string; }
+  }
+}
+"#;
+
+const SROS_VENDOR_STATE_YANG: &str = r#"module vendor-state {
+  yang-version 1.1;
+  namespace "urn:vendor:state";
+  prefix vs;
+  revision 2023-04-14;
+  container state {
+    config false;
+    leaf platform { type string; }
+  }
+}
+"#;
+
+const SROS_IETF_INTERFACES_YANG: &str = r#"module ietf-interfaces {
+  yang-version 1.1;
+  namespace "urn:ietf:params:xml:ns:yang:ietf-interfaces";
+  prefix if;
+  revision 2018-02-20;
+  container interfaces {
+    list interface {
+      key name;
+      leaf name { type string; }
+    }
+  }
+  container interfaces-state {
+    config false;
+    list interface {
+      key name;
+      leaf name { type string; }
+    }
+  }
+}
+"#;
+
+const SROS_MONITORING_YANG: &str = r#"module ietf-netconf-monitoring {
+  yang-version 1.1;
+  namespace "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
+  prefix ncm;
+  revision 2010-10-04;
+  container netconf-state {
+    config false;
+    container schemas {
+      list schema {
+        key identifier;
+        leaf identifier { type string; }
+        leaf version { type string; }
+        leaf format { type string; }
+      }
+    }
+  }
+}
+"#;
+
+const SROS_YANG_LIBRARY_YANG: &str = r#"module ietf-yang-library {
+  yang-version 1.1;
+  namespace "urn:ietf:params:xml:ns:yang:ietf-yang-library";
+  prefix yanglib;
+  revision 2016-06-21;
+  container modules-state {
+    config false;
+    leaf module-set-id { type string; }
+  }
+}
+"#;
+
+const SROS_INTERFACES_DEVIATIONS_YANG: &str = r#"module vendor-ietf-interfaces-deviations {
+  yang-version 1.1;
+  namespace "urn:vendor:interfaces-deviations";
+  prefix vd;
+  import ietf-interfaces { prefix if; }
+  revision 2023-04-14;
+  deviation "/if:interfaces" { deviate not-supported; }
+  deviation "/if:interfaces-state" { deviate not-supported; }
+}
+"#;
+
+const SROS_MONITORING_DEVIATIONS_YANG: &str = r#"module vendor-ietf-monitoring-deviations {
+  yang-version 1.1;
+  namespace "urn:vendor:monitoring-deviations";
+  prefix vd;
+  import ietf-netconf-monitoring { prefix ncm; }
+  revision 2023-04-14;
+  deviation "/ncm:netconf-state/ncm:schemas/ncm:schema/ncm:identifier" {
+    deviate add { must ". != ''"; }
+    deviate replace { type string { length "1..128"; } }
+  }
+}
+"#;
 
 const ROUTER_V1_YANG: &str = r#"module x-router {
   yang-version 1.1;
@@ -931,4 +1031,179 @@ async fn implicit_netconf_profile_adapts_confirmed_commit_to_device_capabilities
 
     sim_with_cc.stop().await;
     sim_without_cc.stop().await;
+}
+
+#[tokio::test]
+async fn sros_ned_sync_from_filters_config_roots_after_realistic_capability_hello() {
+    let work = TempWorkDir::new("sros-real-filter");
+    let profiles_dir = work.path().join("profiles");
+    std::fs::create_dir_all(&profiles_dir).expect("profiles dir");
+    std::fs::write(
+        profiles_dir.join("registre.yaml"),
+        "version_format: 1\nprofiles: {}\n",
+    )
+    .expect("write empty profile registry");
+
+    let ned_packages = work.path().join("ned-packages");
+    let package = ned_packages.join("sros-nc");
+    let yang_dir = package.join("src/yang");
+    std::fs::create_dir_all(&yang_dir).expect("NED YANG dir");
+    let metadata = format!(
+        r#"<ncs-package xmlns="http://tail-f.com/ns/ncs-packages">
+  <name>sros-nc</name>
+  <package-version>1.0</package-version>
+  <supported-ned-id xmlns:n="{SROS_NED_NS}">n:sros-nc-1.0</supported-ned-id>
+  <component><name>driver</name><ned><netconf>
+    <ned-id xmlns:n="{SROS_NED_NS}">n:sros-nc-1.0</ned-id>
+  </netconf><device><vendor>Nokia</vendor></device></ned></component>
+</ncs-package>"#
+    );
+    std::fs::write(package.join("package-meta-data.xml"), metadata).expect("NED metadata");
+    for (name, text) in [
+        ("vendor-conf.yang", SROS_VENDOR_CONF_YANG),
+        ("vendor-state.yang", SROS_VENDOR_STATE_YANG),
+        ("ietf-interfaces.yang", SROS_IETF_INTERFACES_YANG),
+        ("ietf-netconf-monitoring.yang", SROS_MONITORING_YANG),
+        ("ietf-yang-library.yang", SROS_YANG_LIBRARY_YANG),
+        (
+            "vendor-ietf-interfaces-deviations.yang",
+            SROS_INTERFACES_DEVIATIONS_YANG,
+        ),
+        (
+            "vendor-ietf-monitoring-deviations.yang",
+            SROS_MONITORING_DEVIATIONS_YANG,
+        ),
+    ] {
+        std::fs::write(yang_dir.join(name), text).expect("write YANG module");
+    }
+
+    let capabilities = [
+        "urn:ietf:params:netconf:capability:with-defaults:1.0?basic-mode=explicit&also-supported=report-all",
+        "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring",
+        "urn:ietf:params:netconf:capability:yang-library:1.0?revision=2016-06-21&module-set-id=Oxs6hBhxQyzk2",
+        "urn:ietf:params:xml:ns:yang:ietf-interfaces?module=ietf-interfaces&revision=2018-02-20&deviations=vendor-ietf-interfaces-deviations",
+        "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring?module=ietf-netconf-monitoring&revision=2010-10-04&deviations=vendor-ietf-netconf-monitoring-deviations",
+        "urn:ietf:params:xml:ns:yang:ietf-netconf-with-defaults?module=ietf-netconf-with-defaults&revision=2011-06-01",
+        "urn:ietf:params:xml:ns:yang:ietf-yang-library?module=ietf-yang-library&revision=2016-06-21",
+        "urn:vendor:conf?module=vendor-conf&revision=2025-12-17",
+        "urn:vendor:state?module=vendor-state&revision=2025-12-17",
+        "urn:vendor:interfaces-deviations?module=vendor-ietf-interfaces-deviations&revision=2025-12-17",
+        "urn:vendor:monitoring-deviations?module=vendor-ietf-monitoring-deviations&revision=2025-12-17",
+        "urn:openconfig:system?module=openconfig-system&revision=2025-12-17",
+    ];
+    let (user, password) = test_credentials();
+    let mut sim_config = ConfigSimulator::new_j2(
+        "sros-real-filter",
+        Authentication::Password { user, password },
+    );
+    sim_config
+        .capabilities_additional
+        .extend(capabilities.map(str::to_owned));
+    sim_config.reject_unknown_get_config_filter = true;
+    sim_config.get_config_unknown_namespace_roots.push((
+        "interfaces".to_owned(),
+        "urn:ietf:params:xml:ns:yang:ietf-interfaces".to_owned(),
+    ));
+    sim_config.config_initial = Some(Arc::new(ok(
+        NodeXml::parse(
+            r#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><configure xmlns="urn:vendor:conf"><system-name>edge-1</system-name></configure></data>"#,
+        ),
+        "SROS running config",
+    )));
+    let simulator = ok(Simulator::start(sim_config).await, "start SROS simulator");
+
+    let configuration = Configuration {
+        data: work.path().join("data"),
+        cache_schemas: work.path().join("cache-schemas"),
+        profiles: profiles_dir,
+        ..Configuration::default()
+    };
+    let server = Arc::new(Server::open(&configuration).expect("open server"));
+    let loader = Arc::new(Loader::new(ConfigLoader {
+        state_directory: work.path().join("loader-state"),
+        ..ConfigLoader::default()
+    }));
+    loader
+        .do_load(std::slice::from_ref(&ned_packages))
+        .await
+        .expect("load SROS NED package");
+    assert!(
+        loader
+            .state()
+            .iter()
+            .any(|state| state.name == "sros-nc" && state.error.is_none()),
+        "SROS package state: {:?}",
+        loader.state()
+    );
+    server.attach_loader_j6(loader);
+    assert!(
+        !server.ned_identities().is_empty(),
+        "SROS NED identities: {:?}",
+        server.ned_identities()
+    );
+    let served = server_schema::build_with_ned_identities(
+        Some(&NcsModelSource::embedded()),
+        &server.package_yang_files(),
+        &server.ned_identities(),
+    )
+    .expect("build server schema");
+    assert!(served.refused.is_empty(), "refused: {:?}", served.refused);
+    let core = Arc::new(
+        ServerCore::new(Arc::clone(&server), Arc::new(served.schema))
+            .with_package_modules(served.package_modules),
+    );
+    let context = Arc::new(ListenersContext::new(
+        core,
+        Arc::new(NoAuth),
+        ListenerLimits::default(),
+    ));
+
+    let port = simulator.address().port();
+    let cli = run_cli_lines(
+        &context,
+        &[
+            "configure".to_owned(),
+            "devices device sros1 address 127.0.0.1".to_owned(),
+            format!("devices device sros1 port {port}"),
+            "devices device sros1 device-type netconf ned-id sros-nc-1.0".to_owned(),
+            "devices device sros1 credentials CARGO_PKG_NAME CARGO_MANIFEST_DIR".to_owned(),
+            "commit".to_owned(),
+            "devices device sros1 ssh fetch-host-keys".to_owned(),
+            "devices device sros1 sync-from".to_owned(),
+        ],
+    )
+    .await;
+    assert!(cli.contains("sync-from"), "sync-from output: {cli}");
+
+    let get_config: Vec<_> = simulator
+        .log()
+        .into_iter()
+        .filter(|message| {
+            message.direction == Direction::Received && message.xml.contains("<get-config")
+        })
+        .collect();
+    assert_eq!(get_config.len(), 1, "one config read: {get_config:?}");
+    assert!(
+        get_config[0]
+            .xml
+            .contains("<configure xmlns=\"urn:vendor:conf\"/>")
+            || get_config[0]
+                .xml
+                .contains("<configure xmlns=\"urn:vendor:conf\"></configure>"),
+        "filter selects configure: {}",
+        get_config[0].xml
+    );
+    for forbidden in [
+        "<state xmlns=\"urn:vendor:state\"",
+        "<netconf-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\"",
+        "<modules-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-yang-library\"",
+        "<interfaces xmlns=\"urn:ietf:params:xml:ns:yang:ietf-interfaces\"",
+        "<interfaces-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-interfaces\"",
+    ] {
+        assert!(
+            !get_config[0].xml.contains(forbidden),
+            "filter must not contain {forbidden}: {}",
+            get_config[0].xml
+        );
+    }
 }

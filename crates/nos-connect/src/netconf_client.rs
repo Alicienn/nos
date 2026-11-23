@@ -981,6 +981,7 @@ impl ClientNetconf {
         if let Some(f) = filter {
             self.write_filter(&mut body, f, "get-config")?;
         }
+        log_read_filter(&self.device_name, "get-config", filter);
         body.extend_from_slice(b"</get-config>");
 
         let rpc_response = self.execute_rpc("get-config", &body).await?;
@@ -993,6 +994,7 @@ impl ClientNetconf {
         if let Some(f) = filter {
             self.write_filter(&mut body, f, "get")?;
         }
+        log_read_filter(&self.device_name, "get", filter);
         body.extend_from_slice(b"</get>");
 
         let rpc_response = self.execute_rpc("get", &body).await?;
@@ -1485,6 +1487,27 @@ impl ClientNetconf {
         let response = self.execute_rpc("rpc-brut", content).await?;
         extract_rpc_reply_body(&response, &self.device_name, "rpc-brut")
     }
+}
+
+fn log_read_filter(device: &str, operation: &str, filter: Option<&Filter>) {
+    let filter = match filter {
+        Some(Filter::Subtree(xml)) => format!(
+            "<filter type=\"subtree\">{}</filter>",
+            String::from_utf8_lossy(xml)
+        ),
+        Some(Filter::XPath(xpath)) => format!(
+            "<filter type=\"xpath\" select=\"{}\"/>",
+            escape_attribute(xpath)
+        ),
+        None => "<no filter>".to_owned(),
+    };
+    tracing::debug!(
+        target: "nos_devices::sync",
+        device,
+        operation,
+        filter = %filter,
+        "sending NETCONF read filter"
+    );
 }
 
 fn escape_text(s: &str) -> String {
