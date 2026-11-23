@@ -36,7 +36,11 @@ pub struct ServerSchema {
     pub package_modules: Vec<String>,
 }
 
-fn compile(ncs: Option<&NcsModelSource>, files: &[PathBuf]) -> anyhow::Result<YangContext> {
+fn compile(
+    ncs: Option<&NcsModelSource>,
+    files: &[PathBuf],
+    extra_modules: &[String],
+) -> anyhow::Result<YangContext> {
     let mut builder = ContextBuilder::new();
     if let Some(source) = ncs {
         builder = source.clone().add_to_builder(builder)?;
@@ -46,9 +50,28 @@ fn compile(ncs: Option<&NcsModelSource>, files: &[PathBuf]) -> anyhow::Result<Ya
             .add_file(file)
             .with_context(|| format!("module YANG {}", file.display()))?;
     }
+    for module in extra_modules {
+        builder = builder.add_module_text(module, FormatSource::Yang)?;
+    }
     Ok(builder
         .add_module_text(NOS_SERVER_MODULE, FormatSource::Yang)?
         .compile()?)
+}
+
+fn valid_yang_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn ned_identity_module_text(module_name: &str, namespace: &str, identity_name: &str) -> String {
+    let escaped_ns = namespace.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "module {module_name} {{ yang-version 1.1; namespace \"{escaped_ns}\"; prefix {module_name}; import tailf-ncs-ned {{ prefix ned; }} identity {identity_name} {{ base ned:netconf-ned-id; }} }}"
+    )
 }
 
 fn read_text(file: &Path) -> Option<String> {
@@ -74,7 +97,17 @@ pub fn build(
     ncs: Option<&NcsModelSource>,
     packages: &[PackageYang],
 ) -> anyhow::Result<ServerSchema> {
-    let mut schema = compile(ncs, &[])?;
+    build_with_ned_identities(ncs, packages, &[])
+}
+
+/// Builds the served schema, including synthesized identity-only YANG modules for the loaded
+/// NETCONF NED identities when `tailf-ncs-ned` is present in the schema.
+pub fn build_with_ned_identities(
+    ncs: Option<&NcsModelSource>,
+    packages: &[PackageYang],
+    ned_identities: &[nos_compat::meta_package::NedIdentity],
+) -> anyhow::Result<ServerSchema> {
+    let mut schema = compile(ncs, &[], &[])?;
     let base: HashSet<String> = schema
         .modules_ref()
         .iter()
@@ -99,13 +132,54 @@ pub fn build(
                 None => candidate.push(file.clone()),
             }
         }
-        match compile(ncs, &candidate) {
+        match compile(ncs, &candidate, &[]) {
             Ok(compiled) => {
                 schema = compiled;
                 accepted = candidate;
                 texts.extend(new_texts);
             }
             Err(error) => refused.push((package.package.clone(), format!("{error:#}"))),
+        }
+    }
+    let mut extra_modules = Vec::new();
+    if schema.module_ref("tailf-ncs-ned").is_some() {
+        let mut used_namespaces: HashSet<String> = schema
+            .modules_ref()
+            .iter()
+            .map(|module| module.namespace.clone())
+            .collect();
+        let mut used_names: HashSet<String> = schema
+            .modules_ref()
+            .iter()
+            .map(|module| module.name.clone())
+            .collect();
+        for (index, identity) in ned_identities.iter().enumerate() {
+            if !valid_yang_identifier(&identity.name)
+                || !used_namespaces.insert(identity.namespace.clone())
+            {
+                continue;
+            }
+            let module_name = if used_names.insert(identity.name.clone()) {
+                identity.name.clone()
+            } else {
+                let mut candidate_name = format!("{}-ned-{}", identity.name, index + 1);
+                while !used_names.insert(candidate_name.clone()) {
+                    candidate_name.push('x');
+                }
+                candidate_name
+            };
+            let text = ned_identity_module_text(&module_name, &identity.namespace, &identity.name);
+            let mut next = extra_modules.clone();
+            next.push(text);
+            match compile(ncs, &accepted, &next) {
+                Ok(compiled) => {
+                    schema = compiled;
+                    extra_modules = next;
+                }
+                Err(error) => {
+                    refused.push((identity.to_string(), format!("{error:#}")));
+                }
+            }
         }
     }
     let package_modules = schema
@@ -119,4 +193,81 @@ pub fn build(
         refused,
         package_modules,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    #[test]
+    fn build_with_ned_identities_loads_multiple_versions_and_projects_inventory() {
+        let ncs = NcsModelSource::embedded();
+        let ids = vec![
+            nos_compat::meta_package::NedIdentity::new(
+                "http://tail-f.com/ns/ned-id/x-nc-1.0",
+                "x-nc-1.0",
+            ),
+            nos_compat::meta_package::NedIdentity::new(
+                "http://tail-f.com/ns/ned-id/x-nc-2.0",
+                "x-nc-2.0",
+            ),
+        ];
+        let served = build_with_ned_identities(Some(&ncs), &[], &ids).expect("server schema built");
+        assert!(served.refused.is_empty(), "{:?}", served.refused);
+        assert!(served.schema.module_ref("x-nc-1.0").is_some());
+        assert!(served.schema.module_ref("x-nc-2.0").is_some());
+
+        let schema = Arc::new(served.schema);
+        let lines = vec![
+            nos_compat::ncs_models::InventoryLine {
+                name: "r1".to_owned(),
+                address: "127.0.0.1".to_owned(),
+                port: 830,
+                profile: "nos-ned-id-default".to_owned(),
+            },
+            nos_compat::ncs_models::InventoryLine {
+                name: "r2".to_owned(),
+                address: "127.0.0.1".to_owned(),
+                port: 831,
+                profile: "nos-ned-id-default".to_owned(),
+            },
+        ];
+        let ned_ids = BTreeMap::from([
+            (
+                "r1".to_owned(),
+                "http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0".to_owned(),
+            ),
+            (
+                "r2".to_owned(),
+                "http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0".to_owned(),
+            ),
+        ]);
+        let tree =
+            nos_compat::ncs_models::project_inventory_with_ned_ids(&schema, &lines, &ned_ids)
+                .expect("inventory projected with both ned-ids");
+        let p1 = nos_data::path::DataPath::parse(
+            "/tailf-ncs:devices/device[name='r1']/device-type/netconf/ned-id",
+        )
+        .expect("path r1");
+        let p2 = nos_data::path::DataPath::parse(
+            "/tailf-ncs:devices/device[name='r2']/device-type/netconf/ned-id",
+        )
+        .expect("path r2");
+        assert_eq!(
+            tree.obtain(&p1)
+                .and_then(|n| n.value())
+                .map(|v| v.canonical_form())
+                .as_deref(),
+            Some("x-nc-1.0:x-nc-1.0")
+        );
+        assert_eq!(
+            tree.obtain(&p2)
+                .and_then(|n| n.value())
+                .map(|v| v.canonical_form())
+                .as_deref(),
+            Some("x-nc-2.0:x-nc-2.0")
+        );
+    }
 }
