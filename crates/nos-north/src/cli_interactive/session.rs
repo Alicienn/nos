@@ -1903,6 +1903,27 @@ impl SessionCli {
         if devices::is_list_line(line) {
             return (self.show_devices_list().await, false);
         }
+        if let Some(id) = devices::parse_show_device(line) {
+            let id = match nos_store::engine::DeviceId::new(id) {
+                Ok(id) => id,
+                Err(_) => return ("Error: invalid device identifier\r\n".to_owned(), false),
+            };
+            let target = crate::tls::NorthboundTarget::Device {
+                id: id.clone(),
+                path: nos_data::path::DataPath::root(),
+            };
+            let core = &self.listeners_context.core;
+            if core
+                .authorize(&self.info.identity, crate::tls::AccessAction::Read, &target)
+                .is_err()
+            {
+                return ("Error: access denied\r\n".to_owned(), false);
+            }
+            return match core.device_details(&self.info.identity, &id).await {
+                Ok(text) => (text.replace("\r\n", "\n").replace('\n', "\r\n"), false),
+                Err(error) => (format!("Error: {}\r\n", rendered_error(&error)), false),
+            };
+        }
         if let Some(analysis) = devices::parse(line) {
             return (self.line_device(analysis).await, false);
         }
@@ -3774,6 +3795,18 @@ module ex-cli {
             send(&mut s, b"configure\r").await;
             let output = send(&mut s, b"do show devices list\r").await;
             assert!(output.contains("sim-a1"), "{output:?}");
+        }
+
+        #[tokio::test]
+        async fn show_device_displays_its_inventory_details() {
+            let (mut s, _) = session();
+
+            let output = send(&mut s, b"show devices device sim-a1\r").await;
+
+            for expected in ["device sim-a1", "172.31.252.11", "2830", "j10-sim"] {
+                assert!(output.contains(expected), "{expected} missing: {output:?}");
+            }
+            assert!(!output.contains("access denied"), "{output:?}");
         }
 
         #[tokio::test]

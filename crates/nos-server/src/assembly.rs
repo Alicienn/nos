@@ -638,7 +638,7 @@ impl nos_north::tls::Core for ServerCore {
             let identities = set
                 .ned_schemas
                 .keys()
-                .map(|identity| format!("{}:{}", identity.name, identity.name))
+                .map(|identity| format!("nedid:{}", identity.name))
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
@@ -684,6 +684,54 @@ impl nos_north::tls::Core for ServerCore {
                 .collect();
             rows.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
             Ok(rows)
+        })
+    }
+
+    fn device_details(
+        &self,
+        identity: &nos_north::tls::Identity,
+        id: &DeviceId,
+    ) -> nos_north::tls::FutureCore<'_, String> {
+        let id = id.clone();
+        let identity = identity.clone();
+        Box::pin(async move {
+            let row = self
+                .list_inventory(&identity)
+                .await?
+                .into_iter()
+                .find(|row| row.id == id)
+                .ok_or_else(|| NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::DataMissing,
+                    path: None,
+                    message: format!("unknown device {id}"),
+                    app_tag: None,
+                    info: Vec::new(),
+                })?;
+            let ned_id = Inventory::on(&self.server.store)
+                .ned_id(&id)
+                .map_err(|error| NorthError::Device(Box::new(error)))?;
+            let warning = self.server.ned_warning_text(&id);
+            let mut lines = vec![format!("device {id}")];
+            if let Some(address) = row.address {
+                lines.push(format!("  address: {address}"));
+            }
+            if let Some(port) = row.port {
+                lines.push(format!("  port: {port}"));
+            }
+            if let Some(profile) = row.profile {
+                lines.push(format!("  profile: {profile}"));
+            }
+            if let Some(ned_id) = ned_id {
+                lines.push(format!("  ned-id: {ned_id}"));
+            }
+            if let Some(warning) = warning {
+                lines.push(format!("  connection warning: {warning}"));
+            }
+            if let Some(sync) = row.sync {
+                lines.push(format!("  sync: {sync}"));
+            }
+            Ok(format!("{}\n", lines.join("\n")))
         })
     }
 
@@ -3742,6 +3790,9 @@ impl Server {
                 inventory.add(device, &profiles, author, now())
             }
             .map_err(error)?;
+            if let Some(ned_id) = ned_id.as_deref() {
+                self.set_service_ned_id(&id, Some(ned_id));
+            }
             return Ok(format!(
                 "{id}: added (commit {number_value}) ; next step : devices device {id} ssh fetch-host-keys\n"
             ));
@@ -3757,17 +3808,16 @@ impl Server {
             fingerprint_host: None,
             identifiers: record.identifiers.map(source),
         };
-        let changed = inventory
-            .modify(&id, modification, &profiles, author, now())
-            .map_err(error)?;
-        let ned_change = if let Some(ned_id) = ned_id.as_deref() {
-            inventory
-                .set_ned_id(&id, Some(ned_id), author, now())
-                .map_err(error)?
+        let changed = if let Some(ned_id) = ned_id.as_deref() {
+            inventory.modify_and_set_ned_id(&id, modification, ned_id, &profiles, author, now())
         } else {
-            None
-        };
-        match changed.or(ned_change) {
+            inventory.modify(&id, modification, &profiles, author, now())
+        }
+        .map_err(error)?;
+        if let Some(ned_id) = ned_id.as_deref() {
+            self.set_service_ned_id(&id, Some(ned_id));
+        }
+        match changed {
             Some(number_value) => Ok(format!("{id} : modified (commit {number_value})\n")),
             None => Ok(format!("{id} : unchanged\n")),
         }
@@ -3786,6 +3836,7 @@ impl Server {
                     .iter()
                     .map(|(identity, schema)| {
                         let canonical = identity.to_string();
+                        let display = format!("nedid:{}", identity.name);
                         let qualified = input.split_once(':').is_some_and(|(prefix, name)| {
                             name == identity.name
                                 && schema.modules_ref().iter().any(|module| {
@@ -3793,15 +3844,15 @@ impl Server {
                                         && module.path_prefix == prefix
                                 })
                         });
-                        (canonical, qualified)
+                        (canonical, display, qualified)
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        if let Some((canonical, _)) = known.iter().find(|(id, _)| id == input) {
+        if let Some((canonical, _, _)) = known.iter().find(|(id, _, _)| id == input) {
             return Ok(canonical.clone());
         }
-        if let Some((canonical, _)) = known.iter().find(|(_, qualified)| *qualified) {
+        if let Some((canonical, _, _)) = known.iter().find(|(_, _, qualified)| *qualified) {
             return Ok(canonical.clone());
         }
         let choices = if known.is_empty() {
@@ -3809,7 +3860,7 @@ impl Server {
         } else {
             known
                 .iter()
-                .map(|(id, _)| id.as_str())
+                .map(|(_, display, _)| display.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -4574,6 +4625,22 @@ impl Server {
             }
             Err(error) => {
                 tracing::error!(device = %id, error = %error, "cannot read the device when registering the service schema")
+            }
+        }
+    }
+
+    fn set_service_ned_id(&self, id: &DeviceId, ned_id: Option<&str>) {
+        let mut identities = self
+            .schemas_services
+            .ned_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match ned_id {
+            Some(value) => {
+                identities.insert(id.to_string(), value.to_owned());
+            }
+            None => {
+                identities.remove(id.as_str());
             }
         }
     }
@@ -6440,27 +6507,28 @@ fn load_services(
                         continue;
                     }
                     let mut failure = None;
-                    let template_loading_mode = if package
-                        .folder()
-                        .join("package-meta-data.xml")
-                        .is_file()
-                    {
+                    let package_meta = if package.folder().join("package-meta-data.xml").is_file() {
                         match nos_compat::meta_package::read_package_directory(package.folder()) {
-                            Ok(meta) => match meta.mode_templates {
-                                nos_compat::meta_package::TemplateLoadingMode::Strict => {
-                                    nos_services::template::TemplateLoadingMode::Strict
-                                }
-                                nos_compat::meta_package::TemplateLoadingMode::Releases => {
-                                    nos_services::template::TemplateLoadingMode::Relaxed
-                                }
-                            },
+                            Ok(meta) => Some(meta),
                             Err(error) => {
                                 tracing::warn!(package = %name, error = %error, "invalid package metadata; using strict template loading mode");
-                                nos_services::template::TemplateLoadingMode::Strict
+                                None
                             }
                         }
                     } else {
-                        nos_services::template::TemplateLoadingMode::Strict
+                        None
+                    };
+                    let template_loading_mode = match package_meta
+                        .as_ref()
+                        .map(|meta| meta.mode_templates)
+                        .unwrap_or(nos_compat::meta_package::TemplateLoadingMode::Strict)
+                    {
+                        nos_compat::meta_package::TemplateLoadingMode::Strict => {
+                            nos_services::template::TemplateLoadingMode::Strict
+                        }
+                        nos_compat::meta_package::TemplateLoadingMode::Releases => {
+                            nos_services::template::TemplateLoadingMode::Relaxed
+                        }
                     };
                     // One search directory per distinct folder: libyang refuses a directory added twice.
                     let mut search_dirs: Vec<PathBuf> = Vec::new();
@@ -6533,7 +6601,19 @@ fn load_services(
                                 &refs,
                                 template_loading_mode,
                             ) {
-                                Ok(parsed) => templates = parsed,
+                                Ok(parsed) => {
+                                    if template_loading_mode
+                                        == nos_services::template::TemplateLoadingMode::Strict
+                                        && let Err(error) = validate_template_ned_ids(
+                                            &parsed,
+                                            package_meta.as_ref(),
+                                        )
+                                    {
+                                        failure = Some(error);
+                                    } else {
+                                        templates = parsed;
+                                    }
+                                }
                                 Err(error) => failure = Some(error.to_string()),
                             }
                         }
@@ -6683,6 +6763,88 @@ fn load_services(
         }
     }
     Ok(states)
+}
+
+/// A strict service package must declare every NED identity condition that its templates use.
+/// Relaxed packages keep the template branches and let them select at evaluation time.
+fn validate_template_ned_ids(
+    templates: &[Template],
+    meta: Option<&nos_compat::meta_package::MetaPackage>,
+) -> Result<(), String> {
+    use nos_services::template::{InstructionTemplate, NedIdKind, NodeTemplate};
+
+    fn walk(
+        nodes: &[NodeTemplate],
+        meta: Option<&nos_compat::meta_package::MetaPackage>,
+    ) -> Result<(), String> {
+        for node in nodes {
+            match node {
+                NodeTemplate::Element { children, .. } => walk(children, meta)?,
+                NodeTemplate::Instruction(InstructionTemplate::IfNedId {
+                    branches,
+                    otherwise,
+                    ..
+                }) => {
+                    for (kind, condition, body) in branches {
+                        let supported = match kind {
+                            NedIdKind::Credentials => condition.split_whitespace().all(|value| {
+                                let Some((namespace, name)) = value.rsplit_once(':') else {
+                                    return false;
+                                };
+                                let identity =
+                                    nos_compat::meta_package::NedIdentity::new(namespace, name);
+                                meta.is_some_and(|package| package.supported_ned_id(&identity))
+                            }),
+                            NedIdKind::Pattern => meta.is_some_and(|package| {
+                                package
+                                    .ned_id_expressions
+                                    .iter()
+                                    .any(|value| value == condition)
+                            }),
+                        };
+                        if !supported {
+                            return Err(format!(
+                                "template uses undeclared NED condition '{condition}'; declare it with supported-ned-id or supported-ned-id-match"
+                            ));
+                        }
+                        walk(body, meta)?;
+                    }
+                    if let Some(body) = otherwise {
+                        walk(body, meta)?;
+                    }
+                }
+                NodeTemplate::Instruction(InstructionTemplate::If {
+                    branches,
+                    otherwise,
+                    ..
+                }) => {
+                    for (_, body) in branches {
+                        walk(body, meta)?;
+                    }
+                    if let Some(body) = otherwise {
+                        walk(body, meta)?;
+                    }
+                }
+                NodeTemplate::Instruction(InstructionTemplate::ForEach { body, .. })
+                | NodeTemplate::Instruction(InstructionTemplate::For { body, .. }) => {
+                    walk(body, meta)?;
+                }
+                NodeTemplate::Text { .. }
+                | NodeTemplate::Instruction(InstructionTemplate::Set { .. })
+                | NodeTemplate::Instruction(InstructionTemplate::TreeCopy { .. })
+                | NodeTemplate::Instruction(InstructionTemplate::ChangeRoot { .. })
+                | NodeTemplate::Instruction(InstructionTemplate::ChangeContext { .. })
+                | NodeTemplate::Instruction(InstructionTemplate::SaveContext { .. })
+                | NodeTemplate::Instruction(InstructionTemplate::SwitchContext { .. }) => {}
+            }
+        }
+        Ok(())
+    }
+
+    for template in templates {
+        walk(std::slice::from_ref(template.root()), meta)?;
+    }
+    Ok(())
 }
 
 struct CallbackFromSubstitute {
@@ -7634,13 +7796,16 @@ impl Engine for Server {
         raw_ned_id: &str,
         author: &str,
     ) -> impl std::future::Future<Output = Result<CommitNumber, NorthError>> + Send {
+        let id = device.id.clone();
         let outcome = self.canonical_ned_id(raw_ned_id).and_then(|ned_id| {
             self.check_adapter_profile(&device.id, &device.profile)
                 .map_err(NorthError::Device)?;
             let profiles = self.profile_names();
-            Inventory::on(&self.store)
+            let result = Inventory::on(&self.store)
                 .add_with_ned_id(device, &ned_id, &profiles, author, now())
-                .map_err(|error| NorthError::Device(Box::new(error)))
+                .map_err(|error| NorthError::Device(Box::new(error)))?;
+            self.set_service_ned_id(&id, Some(&ned_id));
+            Ok(result)
         });
         std::future::ready(outcome)
     }
@@ -7652,9 +7817,11 @@ impl Engine for Server {
         author: &str,
     ) -> impl std::future::Future<Output = Result<Option<CommitNumber>, NorthError>> + Send {
         let outcome = self.canonical_ned_id(raw_ned_id).and_then(|ned_id| {
-            Inventory::on(&self.store)
+            let changed = Inventory::on(&self.store)
                 .set_ned_id(id, Some(&ned_id), author, now())
-                .map_err(|error| NorthError::Device(Box::new(error)))
+                .map_err(|error| NorthError::Device(Box::new(error)))?;
+            self.set_service_ned_id(id, Some(&ned_id));
+            Ok(changed)
         });
         std::future::ready(outcome)
     }
@@ -7669,6 +7836,7 @@ impl Engine for Server {
             .map_err(|e| NorthError::Device(Box::new(e)));
         if outcome.is_ok() {
             self.lock_schemas().by_device.remove(id);
+            self.set_service_ned_id(id, None);
             let path = self.schema_device_path(id);
             if let Err(e) = std::fs::remove_file(&path)
                 && e.kind() != std::io::ErrorKind::NotFound
@@ -8156,13 +8324,11 @@ impl TransactionsEngine for Server {
         let outcome = self.canonical_ned_id(raw_ned_id).and_then(|ned_id| {
             let profiles = self.profile_names();
             let inventory = Inventory::on(&self.store);
-            let modified = inventory
-                .modify(id, modification, &profiles, author, now())
+            let result = inventory
+                .modify_and_set_ned_id(id, modification, &ned_id, &profiles, author, now())
                 .map_err(|error| NorthError::Device(Box::new(error)))?;
-            let identity = inventory
-                .set_ned_id(id, Some(&ned_id), author, now())
-                .map_err(|error| NorthError::Device(Box::new(error)))?;
-            Ok(identity.or(modified))
+            self.set_service_ned_id(id, Some(&ned_id));
+            Ok(result)
         });
         std::future::ready(outcome)
     }
@@ -9913,6 +10079,66 @@ mod tests {
             Ok(Implementation::OnlyTemplate(_))
         ));
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn strict_template_loading_checks_declared_ned_conditions() {
+        let root = folder_test("template-ned-metadata");
+        let packages = root.join("packages");
+        for (name, mode, supported) in [
+            ("ned-unsupported", "strict", ""),
+            (
+                "ned-supported",
+                "strict",
+                "<supported-ned-id>id:driver</supported-ned-id>",
+            ),
+            ("ned-relaxed", "relaxed", ""),
+        ] {
+            let folder = packages.join(name);
+            let templates = folder.join("templates");
+            std::fs::create_dir_all(&templates).expect("package templates created");
+            std::fs::write(
+                folder.join("package-meta-data.xml"),
+                format!(
+                    r#"<ncs-package xmlns="http://tail-f.com/ns/ncs-packages" xmlns:id="urn:test:ned"><name>{name}</name><package-version>1</package-version><template-loading-mode>{mode}</template-loading-mode>{supported}</ncs-package>"#
+                ),
+            )
+            .expect("package metadata written");
+            std::fs::write(
+                templates.join("ned.xml"),
+                format!(
+                    r#"<config-template xmlns="http://tail-f.com/ns/config/1.0" xmlns:id="urn:test:ned" servicepoint="{name}-service"><?if-ned-id id:driver?><configure/><?end?></config-template>"#
+                ),
+            )
+            .expect("service template written");
+        }
+        let states = load_services(
+            &Configuration {
+                packages: Some(packages),
+                ..Configuration::default()
+            },
+            &Arc::new(ServicePointRegistry::new()),
+            &Arc::new(SchemaServices::default()),
+        )
+        .expect("package loading completes with isolated errors");
+        assert!(states.iter().any(|state| {
+            state.name == "ned-unsupported"
+                && state
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("undeclared NED condition"))
+        }));
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "ned-supported" && state.error.is_none())
+        );
+        assert!(
+            states
+                .iter()
+                .any(|state| state.name == "ned-relaxed" && state.error.is_none())
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -155,11 +155,36 @@ pub fn completer_equipements_with_ned_ids(
             tokens.last().copied().unwrap_or("")
         };
         let typed = tokens.len() - show_at - 2 - usize::from(!ends_with_space);
-        return Some(if typed == 0 {
-            simple(&["list"], path_prefix)
-        } else {
-            Vec::new()
-        });
+        if typed == 0 {
+            let show_words = if !path_prefix.is_empty()
+                && "device".starts_with(path_prefix.to_ascii_lowercase().as_str())
+            {
+                &["list", "device"][..]
+            } else {
+                &["list"][..]
+            };
+            return Some(simple(show_words, path_prefix));
+        }
+        if typed == 1 && is(show_at + 2, "device") {
+            let prefix = if ends_with_space {
+                ""
+            } else {
+                tokens.last().copied().unwrap_or("")
+            };
+            return Some(
+                names
+                    .iter()
+                    .map(ToString::to_string)
+                    .filter(|name| name.starts_with(prefix))
+                    .map(|text| Proposal {
+                        text,
+                        help: None,
+                        kind: ProposalKind::Node,
+                    })
+                    .collect(),
+            );
+        }
+        return Some(Vec::new());
     }
     let start = usize::from(is(0, "no"));
     if !is(start, "devices") {
@@ -340,6 +365,21 @@ pub fn is_list_line(line: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Parses the direct device summary command, including `do` in configuration mode.
+pub fn parse_show_device(line: &str) -> Option<&str> {
+    let tokens = words(line);
+    let offset = usize::from(
+        tokens
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("do")),
+    );
+    (tokens.len() == offset + 4
+        && tokens[offset].eq_ignore_ascii_case("show")
+        && tokens[offset + 1].eq_ignore_ascii_case("devices")
+        && tokens[offset + 2].eq_ignore_ascii_case("device"))
+    .then(|| tokens[offset + 3])
 }
 
 /// The table of `show devices list`: name, address, port, profile and sync state, one
@@ -686,6 +726,14 @@ impl Waiting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_device_summary_accepts_operational_and_do_forms() {
+        assert_eq!(parse_show_device("show devices device r1"), Some("r1"));
+        assert_eq!(parse_show_device("do show devices device r2"), Some("r2"));
+        assert_eq!(parse_show_device("show devices device r1 config"), None);
+        assert_eq!(parse_show_device("show devices"), None);
+    }
 
     #[test]
     fn equipment_completion_filters_names_and_hides_writes() {

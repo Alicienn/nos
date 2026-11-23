@@ -1196,6 +1196,45 @@ impl<'m> Inventory<'m> {
         author: &str,
         timestamp: Timestamp,
     ) -> Result<Option<CommitNumber>, DeviceError> {
+        self.modify_with_ned_id(id, modification, known_profiles, author, timestamp, None)
+    }
+
+    /// Modifies inventory fields and the NED identity in one inventory commit.
+    pub fn modify_and_set_ned_id(
+        &self,
+        id: &DeviceId,
+        modification: DeviceModification,
+        ned_id: &str,
+        known_profiles: &[String],
+        author: &str,
+        timestamp: Timestamp,
+    ) -> Result<Option<CommitNumber>, DeviceError> {
+        if !valid_ned_id(ned_id) {
+            return Err(DeviceError::InvalidModification {
+                device: id.clone(),
+                field: "ned-id".to_owned(),
+                reason: "invalid identity".to_owned(),
+            });
+        }
+        self.modify_with_ned_id(
+            id,
+            modification,
+            known_profiles,
+            author,
+            timestamp,
+            Some(ned_id),
+        )
+    }
+
+    fn modify_with_ned_id(
+        &self,
+        id: &DeviceId,
+        modification: DeviceModification,
+        known_profiles: &[String],
+        author: &str,
+        timestamp: Timestamp,
+        ned_id_override: Option<&str>,
+    ) -> Result<Option<CommitNumber>, DeviceError> {
         let mut tx = self
             .store
             .writing()
@@ -1266,7 +1305,7 @@ impl<'m> Inventory<'m> {
                 known_items: known_profiles.to_vec(),
             });
         }
-        let new_value = encode_record_with_ned_id(&eq, ned_id.as_deref());
+        let new_value = encode_record_with_ned_id(&eq, ned_id_override.or(ned_id.as_deref()));
         if new_value == record {
             return Ok(None);
         }
@@ -1535,5 +1574,51 @@ mod tests {
             .set_ned_id(&id, None, "alice", Timestamp(3))
             .expect("clear NED identity");
         assert_eq!(inventory.ned_id(&id).expect("read cleared identity"), None);
+    }
+
+    #[test]
+    fn modifying_device_fields_and_ned_identity_uses_one_commit() {
+        let store = Store::in_memory().expect("store");
+        let inventory = Inventory::on(&store);
+        let device = Device::new(
+            "r1",
+            "10.0.0.1",
+            "profile",
+            CredentialsSource::Environment {
+                user: "USER".to_owned(),
+                password: "PASS".to_owned(),
+            },
+            "fp",
+        )
+        .expect("device");
+        let id = device.id.clone();
+        inventory
+            .add(device, &["profile".to_owned()], "alice", Timestamp(1))
+            .expect("add device");
+
+        let commit = inventory
+            .modify_and_set_ned_id(
+                &id,
+                DeviceModification {
+                    host: Some("10.0.0.2".to_owned()),
+                    ..DeviceModification::default()
+                },
+                "http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0",
+                &["profile".to_owned()],
+                "alice",
+                Timestamp(2),
+            )
+            .expect("atomic NED identity modification")
+            .expect("one inventory commit");
+
+        assert_eq!(store.last_commit().expect("last commit"), Some(commit));
+        assert_eq!(
+            inventory.obtain(&id).expect("read device").unwrap().host,
+            "10.0.0.2"
+        );
+        assert_eq!(
+            inventory.ned_id(&id).expect("read NED identity").as_deref(),
+            Some("http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0")
+        );
     }
 }
