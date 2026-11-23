@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
       - name: Place disque du runner
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
       - name: Dépendances système
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
@@ -82,7 +82,7 @@ jobs:
           persist-credentials: false
       # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
       - name: Place disque du runner
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
       - name: Dépendances système
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev
       - name: Chaîne Rust datée (cette tâche seulement)
@@ -126,7 +126,7 @@ jobs:
           persist-credentials: false
       # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
       - name: Place disque du runner
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
         run: rustup toolchain install
       - name: Construction de nos-bench
@@ -153,7 +153,7 @@ jobs:
           persist-credentials: false
       # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
       - name: Place disque du runner
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
         run: rustup toolchain install
       - name: Outils (versions fixes)
@@ -172,7 +172,7 @@ jobs:
           persist-credentials: false
       # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
       - name: Place disque du runner
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
       - name: Chaîne Rust du dépôt (rust-toolchain.toml)
         run: rustup toolchain install
       - name: Outils (versions fixes)
