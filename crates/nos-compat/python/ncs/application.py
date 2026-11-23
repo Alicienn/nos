@@ -31,6 +31,9 @@ _LOG_MIN = 1
 _MAX_COMPONENTS = 256
 _MAX_NAME = 512
 _VM_SERVICES = {}
+_VM_ACTIONS = {}
+_VM_VALIDATIONS = {}
+_VM_NANO_SERVICES = {}
 
 
 def _log(message, level, component):
@@ -64,7 +67,10 @@ class _JournalApplication:
     def exception(self, *args):
         import sys
         exc = sys.exc_info()[1]
-        self._write("error", (*args, " " + str(exc) if exc is not None else ""))
+        joined = "".join(str(arg) for arg in args)
+        if exc is not None and str(exc) and str(exc) not in joined:
+            joined = (joined + " " if joined else "") + str(exc)
+        self._write("error", (joined,))
 
 
 def _service_callback(kind):
@@ -116,7 +122,13 @@ def _start_vm():
         raise ValueError("Bonjour : trop de composants à démarrer")
 
     _VM_SERVICES.clear()
+    _VM_ACTIONS.clear()
+    _VM_VALIDATIONS.clear()
+    _VM_NANO_SERVICES.clear()
     services = _VM_SERVICES
+    actions = _VM_ACTIONS
+    validations = _VM_VALIDATIONS
+    nano_services = _VM_NANO_SERVICES
     active_items = []
     setup_error = None
     for description in hello.components:
@@ -167,39 +179,82 @@ def _start_vm():
     callbacks_in_progress = []
     close = _threading.Event()
     services_lock = _threading.RLock()
+    active_actions = {}
+    active_actions_lock = _threading.RLock()
 
-    def process(message):
-        request = message.create if message.WhichOneof("body") == "create" else message.modification
+    def _trigger_abort(req_id, point, uinfo):
+        entry = None
+        with active_actions_lock:
+            if req_id and req_id in active_actions:
+                entry = active_actions[req_id]
+            elif point:
+                for candidate in active_actions.values():
+                    if candidate["point"] == point:
+                        entry = candidate
+                        break
+        if entry is not None:
+            if not entry["aborted"].is_set():
+                entry["aborted"].set()
+                try:
+                    entry["action"].cb_abort(entry["uinfo"])
+                except BaseException:
+                    pass
+            return
+        with services_lock:
+            action = actions.get(point)
+        if action is not None:
+            try:
+                action.cb_abort(uinfo)
+            except BaseException:
+                pass
+
+    def process_service(message):
+        from ncs.dp import (
+            NCS_SERVICE_CREATE,
+            NCS_SERVICE_DELETE,
+            NCS_SERVICE_UPDATE,
+            TransCtx,
+        )
+        kind = message.WhichOneof("body")
+        request = message.create if kind == "create" else message.modification
+        service = None
         try:
             point = request.point
             with services_lock:
                 service = services.get(point)
+                nano_entry = _find_nano_service(nano_services, point)
             if service is None:
+                if nano_entry is not None:
+                    sp, comp, st = nano_entry
+                    raise _pont.unsupported("nano-service (%s, %s, %s)" % (sp, comp, st))
                 raise KeyError("no service registered for point %s" % point)
             context = request.context
             _pont.set_traceparent(context.traceparent or None)
+            tctx = TransCtx(th=context.transaction, vm=context.vm, traceparent=context.traceparent)
             transaction = Transaction(service._maapi_owner, th=context.transaction)
             service._current_trans = transaction
             service._current_maapi = transaction.maapi
             service._local.log = _log_mod.Log(_JournalApplication(service._servicepoint))
             root = get_root(transaction, shared=True)
             properties = [(p.name, p.value) for p in request.properties]
-            kind = message.WhichOneof("body")
             if kind == "create":
                 node = get_node(transaction, request.service_path, shared=True)
                 callback = getattr(service, "_ncs_create", None)
                 if callback is None:
                     raise NotImplementedError("cb_create missing for %s" % point)
-                result = callback(context, root, node, properties)
+                result = callback(tctx, root, node, properties)
             else:
                 is_pre = request.phase == _problem.PHASE_PRE_MODIFICATION
                 callback = getattr(service, "_ncs_pre" if is_pre else "_ncs_post", None)
                 if callback is None:
                     result = None
                 else:
-                    op = { _problem.OPERATION_CREATION: 0, _problem.OPERATION_MODIFICATION: 1,
-                           _problem.OPERATION_DELETION: 2}.get(request.operation, 0)
-                    result = callback(context, op, request.service_path, root, properties)
+                    op = {
+                        _problem.OPERATION_CREATION: NCS_SERVICE_CREATE,
+                        _problem.OPERATION_MODIFICATION: NCS_SERVICE_UPDATE,
+                        _problem.OPERATION_DELETION: NCS_SERVICE_DELETE,
+                    }.get(request.operation, NCS_SERVICE_CREATE)
+                    result = callback(tctx, op, request.service_path, root, properties)
             if result is not None:
                 properties = result
             success = _problem.SuccesRappel()
@@ -207,16 +262,97 @@ def _start_vm():
                 success.properties.add(name=str(name), value=str(value))
             reply = _problem.ReponseRappel(id_demande=message.id_demande, success=success)
         except BaseException as exc:
+            err_code = _problem.CODE_ERREUR_NOT_SUPPORTED if isinstance(exc, NotImplementedError) and str(exc).endswith(_pont.SUFFIX_UNSUPPORTED) else _problem.CODE_ERREUR_EXCEPTION
+            reply = _problem.ReponseRappel(id_demande=message.id_demande,
+                error=_problem.ErreurPont(code=err_code,
+                    class_name=exc.__class__.__module__ + "." + exc.__class__.__qualname__,
+                    message=str(exc), trace=_traceback.format_exc()))
+        finally:
+            _pont.set_traceparent(None)
+            if service is not None:
+                service._current_trans = None
+                service._current_maapi = None
+                service._local.log = None
+        outgoing.put(_problem.MessageVm(response=reply))
+
+    def process_action(message):
+        from ncs.dp import ActionParams, UserInfo
+        request = message.action
+        timer = None
+        req_id = message.id_demande
+        try:
+            point = request.point
+            with services_lock:
+                action = actions.get(point)
+            if action is None:
+                raise KeyError("no action registered for point %s" % point)
+            context = request.context
+            _pont.set_traceparent(context.traceparent or None)
+            uinfo = UserInfo(
+                username=request.username,
+                usid=request.usid,
+                context=request.user_context or "system",
+                actx_thandle=context.transaction,
+            )
+            aborted = _threading.Event()
+            with active_actions_lock:
+                active_actions[req_id] = {"action": action, "uinfo": uinfo, "aborted": aborted, "point": point}
+            if request.timeout_ms > 0:
+                def _on_timeout():
+                    _trigger_abort(req_id, point, uinfo)
+                timer = _threading.Timer(request.timeout_ms / 1000.0, _on_timeout)
+                timer.daemon = True
+                timer.start()
+            action.cb_init(uinfo)
+            inp = ActionParams.from_proto(request.inputs)
+            out = ActionParams(is_output=True)
+            trans = Transaction(action._maapi_owner, th=context.transaction) if context.transaction else None
+            action._dispatch_action(uinfo, request.name, request.keypath, inp, out, trans)
+            success = _problem.SuccesRappel(outputs=out._to_proto(_problem))
+            reply = _problem.ReponseRappel(id_demande=req_id, success=success)
+        except BaseException as exc:
+            reply = _problem.ReponseRappel(id_demande=req_id,
+                error=_problem.ErreurPont(code=_problem.CODE_ERREUR_EXCEPTION,
+                    class_name=exc.__class__.__module__ + "." + exc.__class__.__qualname__,
+                    message=str(exc), trace=_traceback.format_exc()))
+        finally:
+            if timer is not None:
+                timer.cancel()
+            with active_actions_lock:
+                active_actions.pop(req_id, None)
+            _pont.set_traceparent(None)
+        outgoing.put(_problem.MessageVm(response=reply))
+
+    def process_validation(message):
+        from ncs.dp import CONFD_OK, TransCtx, ValidationError
+        request = message.validation
+        try:
+            point = request.point
+            with services_lock:
+                validator = validations.get(point)
+            if validator is None:
+                raise KeyError("no validation registered for point %s" % point)
+            context = request.context
+            _pont.set_traceparent(context.traceparent or None)
+            tctx = TransCtx(th=context.transaction, vm=context.vm, traceparent=context.traceparent)
+            root = None
+            if context.transaction:
+                transaction = Transaction(validator._maapi_owner, th=context.transaction)
+                root = get_root(transaction)
+            status = validator._dispatch_validate(tctx, request.keypath, request.value, point, root=root)
+            if status != CONFD_OK:
+                raise ValidationError("validation returned status %s" % status)
+            reply = _problem.ReponseRappel(
+                id_demande=message.id_demande,
+                success=_problem.SuccesRappel(validation_code=CONFD_OK),
+            )
+        except BaseException as exc:
             reply = _problem.ReponseRappel(id_demande=message.id_demande,
                 error=_problem.ErreurPont(code=_problem.CODE_ERREUR_EXCEPTION,
                     class_name=exc.__class__.__module__ + "." + exc.__class__.__qualname__,
                     message=str(exc), trace=_traceback.format_exc()))
         finally:
             _pont.set_traceparent(None)
-            if 'service' in locals():
-                service._current_trans = None
-                service._current_maapi = None
-                service._local.log = None
         outgoing.put(_problem.MessageVm(response=reply))
 
     try:
@@ -228,7 +364,20 @@ def _start_vm():
                 close.set()
                 break
             if kind in ("create", "modification"):
-                callbacks_in_progress.append(pool.submit(process, message))
+                callbacks_in_progress.append(pool.submit(process_service, message))
+            elif kind == "action":
+                callbacks_in_progress.append(pool.submit(process_action, message))
+            elif kind == "abort_action":
+                from ncs.dp import UserInfo
+                ab = message.abort_action
+                uinfo = UserInfo(username=ab.username, usid=ab.usid, context=ab.user_context or "system")
+                _threading.Thread(
+                    target=_trigger_abort,
+                    args=(ab.target_id_demande, ab.point, uinfo),
+                    daemon=True,
+                ).start()
+            elif kind == "validation":
+                callbacks_in_progress.append(pool.submit(process_validation, message))
     except BaseException as exc:
         setup_error = exc
     finally:
@@ -238,6 +387,8 @@ def _start_vm():
         _futures.wait(callbacks_in_progress, timeout=max(0, min(hello.delai_arret_ms, 30000)) / 1000.0)
         pool.shutdown(wait=False, cancel_futures=True)
         _stop_services(services)
+        _stop_services(actions)
+        _stop_services(validations)
         _teardown_components(active_items, hello.delai_arret_ms)
         outgoing.put(stop_flow)
         parent_watch.set()
@@ -300,6 +451,9 @@ class Application(_threading.Thread):
         super().__init__(*args, **kwds)
         self.log = __import__("ncs.log", fromlist=["Log"]).Log(_JournalApplication(self.__class__.__name__))
         self._services = {}
+        self._actions = {}
+        self._validations = {}
+        self._nano_services = {}
         self._vm_component = self.__class__.__name__
 
     def setup(self):
@@ -346,59 +500,90 @@ class Application(_threading.Thread):
         self._services[servicepoint] = instance
         _VM_SERVICES[servicepoint] = instance
 
-    def debug(self, line):
-        """Logs a line at debug level (via `self.log`).
+    def debug(self, *args):
+        """Logs a line at debug level (via `self.log`)."""
+        self.log.debug(*args)
 
-        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.debug`."""
-        self.log.debug(line)
+    def info(self, *args):
+        """Logs a line at info level."""
+        self.log.info(*args)
 
-    def info(self, line):
-        """Logs a line at info level.
+    def warning(self, *args):
+        """Logs a line at warning level."""
+        self.log.warning(*args)
 
-        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.info`."""
-        self.log.info(line)
+    def error(self, *args):
+        """Logs a line at error level."""
+        self.log.error(*args)
 
-    def warning(self, line):
-        """Logs a line at warning level.
+    def critical(self, *args):
+        """Logs a line at critical level."""
+        self.log.critical(*args)
 
-        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.warning`."""
-        self.log.warning(line)
-
-    def error(self, line):
-        """Logs a line at error level.
-
-        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.error`."""
-        self.log.error(line)
-
-    def critical(self, line):
-        """Logs a line at critical level.
-
-        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.critical`."""
-        self.log.critical(line)
-
-    def exception(self, line):
-        """Logs a line with the current exception.
-
-        Status: J6 (WP615). Requirement: NSO-PYAPI-APPLICATION-11, NSO-PYAPI-LOG-01. See sheet `ncs.application`, method `Application.exception`."""
-        self.log.exception(line)
+    def exception(self, *args):
+        """Logs a line with the current exception."""
+        self.log.exception(*args)
 
     def register_nano_service(self, servicepoint, componenttype, state, nano_service_cls, init_args=None):
-        """Register a nano-service.
-
-        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-05. See sheet `ncs.application`, method `Application.register_nano_service`."""
-        raise _pont.unsupported("ncs.application.Application.register_nano_service")
+        """Accepts registration of a nano-service; invocation raises a clear unsupported error."""
+        if not isinstance(servicepoint, str) or not servicepoint or len(servicepoint) > 512:
+            raise ValueError("register_nano_service: invalid servicepoint")
+        if not isinstance(componenttype, str) or not componenttype:
+            raise ValueError("register_nano_service: invalid componenttype")
+        if not isinstance(state, str) or not state:
+            raise ValueError("register_nano_service: invalid state")
+        if not isinstance(nano_service_cls, type):
+            raise TypeError("register_nano_service: nano_service_cls must be a class")
+        key = (servicepoint, componenttype, state)
+        self._nano_services[key] = (nano_service_cls, init_args)
+        _VM_NANO_SERVICES[key] = (nano_service_cls, init_args)
+        try:
+            self.log.warning(
+                "nano-service registered (", servicepoint, ", ", componenttype, ", ", state,
+                ") but nano-services are not supported at runtime by NOS",
+            )
+        except BaseException:
+            pass
 
     def register_action(self, actionpoint, action_cls, init_args=None):
-        """Register an action.
-
-        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-06. See sheet `ncs.application`, method `Application.register_action`."""
-        raise _pont.unsupported("ncs.application.Application.register_action")
+        """Registers an `ncs.dp.Action` subclass for an action point."""
+        from ncs.dp import Action
+        if not isinstance(actionpoint, str) or not actionpoint or len(actionpoint) > 512:
+            raise ValueError("register_action: invalid actionpoint")
+        if not isinstance(action_cls, type) or not issubclass(action_cls, Action):
+            raise TypeError("register_action: action_cls must derive from ncs.dp.Action")
+        instance = action_cls(self, actionpoint, _JournalApplication(actionpoint), init_args)
+        instance._maapi_owner = __import__("ncs.maapi", fromlist=["Maapi"]).Maapi()
+        if init_args is not None:
+            instance.init(init_args)
+        instance.start()
+        from ncs._proto import pont_python_pb2 as _problem
+        client = _pont.client()
+        client.call("RecordAction", _problem.EnregistrerActionDemande(
+            context=client.context(), point=actionpoint,
+            class_name=action_cls.__module__ + "." + action_cls.__qualname__))
+        self._actions[actionpoint] = instance
+        _VM_ACTIONS[actionpoint] = instance
 
     def register_validation(self, validationpoint, validation_cls, init_args=None):
-        """Register a validation.
-
-        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-06. See sheet `ncs.application`, method `Application.register_validation`."""
-        raise _pont.unsupported("ncs.application.Application.register_validation")
+        """Registers an `ncs.dp.ValidationPoint` subclass for a validation point."""
+        from ncs.dp import ValidationPoint
+        if not isinstance(validationpoint, str) or not validationpoint or len(validationpoint) > 512:
+            raise ValueError("register_validation: invalid validationpoint")
+        if not isinstance(validation_cls, type) or not issubclass(validation_cls, ValidationPoint):
+            raise TypeError("register_validation: validation_cls must derive from ncs.dp.ValidationPoint")
+        instance = validation_cls(self, validationpoint, _JournalApplication(validationpoint), init_args)
+        instance._maapi_owner = __import__("ncs.maapi", fromlist=["Maapi"]).Maapi()
+        if init_args is not None:
+            instance.init(init_args)
+        instance.start()
+        from ncs._proto import pont_python_pb2 as _problem
+        client = _pont.client()
+        client.call("RecordValidation", _problem.EnregistrerValidationDemande(
+            context=client.context(), point=validationpoint,
+            class_name=validation_cls.__module__ + "." + validation_cls.__qualname__))
+        self._validations[validationpoint] = instance
+        _VM_VALIDATIONS[validationpoint] = instance
 
     def register_trans_cb(self, trans_cb_cls):
         """Register transaction callbacks.
@@ -681,6 +866,13 @@ def _invalidate_schema_generation(backend):
                      getattr(client, "_schema_generation", 0)) + 1
     maapi._schema_generation = generation
     client._schema_generation = generation
+
+
+def _find_nano_service(nano_services, servicepoint):
+    for key in nano_services:
+        if key[0] == servicepoint:
+            return key
+    return None
 
 
 def _callback(service, kind):

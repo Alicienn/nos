@@ -1491,26 +1491,101 @@ fn effects_from_template(
     Ok(())
 }
 
+fn schema_path_of(path: &DataPath) -> String {
+    let mut out = String::new();
+    let mut prev_mod = String::new();
+    for step in path.steps() {
+        out.push('/');
+        if let Some(module) = step.module.as_deref()
+            && module != prev_mod
+        {
+            out.push_str(module);
+            out.push(':');
+            prev_mod = module.to_owned();
+        }
+        out.push_str(&step.name);
+    }
+    if out.is_empty() { "/".to_owned() } else { out }
+}
+
+fn delete_tree_path(tree: &mut DataTree, target: &DataPath) -> Result<(), ServiceError> {
+    let last_unpredicated = target
+        .last_step()
+        .is_some_and(|s| matches!(s.predicate, nos_data::path::Predicate::NoneValue));
+    if last_unpredicated {
+        let entry_paths: Option<Vec<DataPath>> = tree
+            .schema()
+            .node(&schema_path_of(target))
+            .ok()
+            .filter(|node| {
+                matches!(
+                    node.kind(),
+                    nos_yang::schema::NodeKind::List | nos_yang::schema::NodeKind::LeavesList
+                )
+            })
+            .map(|node| {
+                let is_ll = node.kind() == nos_yang::schema::NodeKind::LeavesList;
+                let key_names: Vec<String> =
+                    node.keys().iter().map(|k| k.name().to_owned()).collect();
+                let batch = list_tree_keys(tree, target, None, KEY_BATCH_MAX);
+                let mut paths = Vec::with_capacity(batch.keys.len());
+                for key_vals in batch.keys {
+                    let entry_text = if is_ll {
+                        let [v] = key_vals.as_slice() else { continue };
+                        format!("{}[.={}]", target, predicate_literal(v))
+                    } else {
+                        let mut s = target.to_string();
+                        for (k, v) in key_names.iter().zip(&key_vals) {
+                            s.push_str(&format!("[{k}={}]", predicate_literal(v)));
+                        }
+                        s
+                    };
+                    if let Ok(entry_path) = parse_path(&entry_text) {
+                        paths.push(entry_path);
+                    }
+                }
+                paths
+            });
+        if let Some(paths) = entry_paths {
+            for entry_path in paths {
+                let _ = tree.delete(&entry_path);
+            }
+            return Ok(());
+        }
+    }
+    tree.delete(target)
+        .map(|_| ())
+        .map_err(|e| ServiceError::Data(Box::new(e)))
+}
+
+fn exists_tree_path(tree: &DataTree, target: &DataPath) -> bool {
+    if tree.obtain(target).is_some() {
+        return true;
+    }
+    let last_unpredicated = target
+        .last_step()
+        .is_some_and(|s| matches!(s.predicate, nos_data::path::Predicate::NoneValue));
+    if last_unpredicated
+        && let Ok(node) = tree.schema().node(&schema_path_of(target))
+        && matches!(
+            node.kind(),
+            nos_yang::schema::NodeKind::List | nos_yang::schema::NodeKind::LeavesList
+        )
+    {
+        return !list_tree_keys(tree, target, None, 1).keys.is_empty();
+    }
+    false
+}
+
 fn list_tree_keys(
     tree: &DataTree,
     path: &DataPath,
     since: Option<&[String]>,
     batch_size: u32,
 ) -> KeyBatch {
-    let Ok(schema_list) = tree.schema().node(&path.to_string()) else {
+    let Ok(schema_list) = tree.schema().node(&schema_path_of(path)) else {
         return KeyBatch::default();
     };
-    if schema_list.kind() != nos_yang::schema::NodeKind::List {
-        return KeyBatch::default();
-    }
-    let key_names: Vec<String> = schema_list
-        .keys()
-        .iter()
-        .map(|key| key.name().to_owned())
-        .collect();
-    if key_names.is_empty() {
-        return KeyBatch::default();
-    }
     let parent = path.parent();
     let entries = match parent.filter(|p| !p.is_root()) {
         Some(parent) => tree
@@ -1519,23 +1594,43 @@ fn list_tree_keys(
             .unwrap_or_default(),
         None => tree.roots(),
     };
-    let mut keys: Vec<Vec<String>> = entries
-        .into_iter()
-        .filter(|view| view.schema().id() == schema_list.id())
-        .filter_map(|entry| {
-            let children = entry.children();
-            let mut values = Vec::with_capacity(key_names.len());
-            for name in &key_names {
-                let value = children
-                    .iter()
-                    .find(|child| child.name() == name)
-                    .and_then(|child| child.value().map(DataValue::canonical_form))?;
-                values.push(value);
-            }
-            Some(values)
-        })
-        .filter(|keys| since.is_none_or(|previous_entry| keys.as_slice() > previous_entry))
-        .collect();
+    let mut keys: Vec<Vec<String>> = if schema_list.kind() == nos_yang::schema::NodeKind::LeavesList
+    {
+        entries
+            .into_iter()
+            .filter(|view| view.schema().id() == schema_list.id())
+            .filter_map(|entry| entry.value().map(|v| vec![v.canonical_form()]))
+            .filter(|keys| since.is_none_or(|previous_entry| keys.as_slice() > previous_entry))
+            .collect()
+    } else if schema_list.kind() == nos_yang::schema::NodeKind::List {
+        let key_names: Vec<String> = schema_list
+            .keys()
+            .iter()
+            .map(|key| key.name().to_owned())
+            .collect();
+        if key_names.is_empty() {
+            return KeyBatch::default();
+        }
+        entries
+            .into_iter()
+            .filter(|view| view.schema().id() == schema_list.id())
+            .filter_map(|entry| {
+                let children = entry.children();
+                let mut values = Vec::with_capacity(key_names.len());
+                for name in &key_names {
+                    let value = children
+                        .iter()
+                        .find(|child| child.name() == name)
+                        .and_then(|child| child.value().map(DataValue::canonical_form))?;
+                    values.push(value);
+                }
+                Some(values)
+            })
+            .filter(|keys| since.is_none_or(|previous_entry| keys.as_slice() > previous_entry))
+            .collect()
+    } else {
+        return KeyBatch::default();
+    };
     let limit = batch_size.min(KEY_BATCH_MAX) as usize;
     if keys.len() > limit {
         keys.truncate(limit);
@@ -1545,6 +1640,55 @@ fn list_tree_keys(
         KeyBatch {
             keys,
             resumption: None,
+        }
+    }
+}
+
+fn format_yang_type(leaf_type: &nos_yang::schema::LeafType<'_>) -> String {
+    use nos_yang::schema::TypeKind;
+    match leaf_type.kind() {
+        TypeKind::Int8 => "int8".to_owned(),
+        TypeKind::Int16 => "int16".to_owned(),
+        TypeKind::Int32 => "int32".to_owned(),
+        TypeKind::Int64 => "int64".to_owned(),
+        TypeKind::Uint8 => "uint8".to_owned(),
+        TypeKind::Uint16 => "uint16".to_owned(),
+        TypeKind::Uint32 => "uint32".to_owned(),
+        TypeKind::Uint64 => "uint64".to_owned(),
+        TypeKind::Decimal64 { .. } => "decimal64".to_owned(),
+        TypeKind::Chain => "string".to_owned(),
+        TypeKind::Boolean => "boolean".to_owned(),
+        TypeKind::Binary => "binary".to_owned(),
+        TypeKind::Leafref => "leafref".to_owned(),
+        TypeKind::Identityref => "identityref".to_owned(),
+        TypeKind::Empty => "empty".to_owned(),
+        TypeKind::Union => "union".to_owned(),
+        TypeKind::InstanceIdentifier => "instance-identifier".to_owned(),
+        TypeKind::Enumeration => {
+            let enums = leaf_type.enumerations();
+            if enums.is_empty() {
+                "enumeration".to_owned()
+            } else {
+                let encoded = enums
+                    .into_iter()
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("enumeration:{encoded}")
+            }
+        }
+        TypeKind::Bits => {
+            let bits = leaf_type.bits();
+            if bits.is_empty() {
+                "bits".to_owned()
+            } else {
+                let encoded = bits
+                    .into_iter()
+                    .map(|(name, position)| format!("{name}={position}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("bits:{encoded}")
+            }
         }
     }
 }
@@ -1684,7 +1828,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                     .configs
                     .get_mut(&id)
                     .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                a.delete(&c).map_err(|e| ServiceError::Data(Box::new(e)))?;
+                delete_tree_path(a, &c)?;
                 b.effects.push(DeviceEffect {
                     device: id,
                     path: c,
@@ -1694,9 +1838,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 });
             } else {
                 let target = parse_data_path(path, b.data.schema())?;
-                b.data
-                    .delete(&target)
-                    .map_err(|e| ServiceError::Data(Box::new(e)))?;
+                delete_tree_path(&mut b.data, &target)?;
             }
             Ok(())
         })
@@ -1710,17 +1852,18 @@ impl ServiceTransactionAccess for SandboxAccess {
             if path.contains("/device{") {
                 let (id, c) = device_path(path, &b.schemas)?;
                 if let Some(config) = b.configs.get(&id) {
-                    return Ok(config.obtain(&c).is_some());
+                    return Ok(exists_tree_path(config, &c));
                 }
                 let schema = b
                     .schemas
                     .schema(&id)
                     .ok_or_else(|| ServiceError::AbsentDeviceSchema { device: id.clone() })?;
-                Ok(DataTree::new(schema).obtain(&c).is_some())
+                Ok(exists_tree_path(&DataTree::new(schema), &c))
             } else {
-                Ok(b.data
-                    .obtain(&parse_data_path(path, b.data.schema())?)
-                    .is_some())
+                Ok(exists_tree_path(
+                    &b.data,
+                    &parse_data_path(path, b.data.schema())?,
+                ))
             }
         })
     }
@@ -1757,6 +1900,25 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .state
                 .lock()
                 .map_err(|_| path_error(path, "sandbox unavailable"))?;
+            if path == "/" {
+                let children = b
+                    .data
+                    .schema()
+                    .roots()
+                    .into_iter()
+                    .map(|r| format!("{}:{}", r.module(), r.name()))
+                    .collect();
+                return Ok(NodeDescription {
+                    name: String::new(),
+                    namespace: String::new(),
+                    kind: NodeKind::Other,
+                    type_yang: None,
+                    keys: Vec::new(),
+                    children,
+                    presence: false,
+                    config: true,
+                });
+            }
             let (schema, c) = if path.contains("/device{") {
                 let (id, c) = device_path(path, &b.schemas)?;
                 (
@@ -1772,27 +1934,35 @@ impl ServiceTransactionAccess for SandboxAccess {
                 )
             };
             let n = schema
-                .node(&c.to_string())
+                .node(&schema_path_of(&c))
                 .map_err(|_| path_error(path, "node missing from the schema"))?;
-            let kind = match n.kind() {
-                nos_yang::schema::NodeKind::Container { .. } => NodeKind::Container,
-                nos_yang::schema::NodeKind::List => NodeKind::List,
-                nos_yang::schema::NodeKind::Leaf => NodeKind::Leaf,
-                nos_yang::schema::NodeKind::LeavesList => NodeKind::LeafList,
-                _ => NodeKind::Other,
+            let (kind, presence) = match n.kind() {
+                nos_yang::schema::NodeKind::Container { presence } => {
+                    (NodeKind::Container, presence)
+                }
+                nos_yang::schema::NodeKind::List => (NodeKind::List, false),
+                nos_yang::schema::NodeKind::Leaf => (NodeKind::Leaf, false),
+                nos_yang::schema::NodeKind::LeavesList => (NodeKind::LeafList, false),
+                _ => (NodeKind::Other, false),
             };
             Ok(NodeDescription {
                 name: n.name().to_owned(),
                 namespace: n.namespace().to_owned(),
                 kind,
-                type_yang: n.leaf_type().map(|t| format!("{:?}", t.kind())),
+                type_yang: n.leaf_type().map(|t| format_yang_type(&t)),
                 keys: n.keys().iter().map(|k| k.name().to_owned()).collect(),
                 children: n
                     .children_data()
                     .iter()
-                    .map(|x| x.name().to_owned())
+                    .map(|x| {
+                        if x.module() == n.module() {
+                            x.name().to_owned()
+                        } else {
+                            format!("{}:{}", x.module(), x.name())
+                        }
+                    })
                     .collect(),
-                presence: false,
+                presence,
                 config: n.is_config(),
             })
         })
@@ -1806,15 +1976,23 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .state
                 .lock()
                 .map_err(|_| path_error(&p.name, "sandbox unavailable"))?;
-            let t = b
-                .templates
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&p.name)
-                .cloned()
-                .ok_or_else(|| ServiceError::UnknownServicePoint {
-                    point: p.name.clone(),
-                })?;
+            let t = {
+                let templates = b
+                    .templates
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                templates
+                    .get(&p.name)
+                    .or_else(|| {
+                        p.name
+                            .split_once(':')
+                            .and_then(|(_, short)| templates.get(short))
+                    })
+                    .cloned()
+                    .ok_or_else(|| ServiceError::UnknownServicePoint {
+                        point: p.name.clone(),
+                    })?
+            };
             // The context node of `Template.apply`: the service node unless the client names another.
             let path = match &p.context_path {
                 Some(text) => {

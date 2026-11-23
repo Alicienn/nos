@@ -108,6 +108,21 @@ def set_traceparent(value):
         _trace.value = value
 
 
+def _infer_data_errno(message):
+    """Infers a ConfD/NSO error number from a bridge data error message."""
+    from ncs import error as _err
+    low = message.lower()
+    if any(tok in low for tok in ("n'existe pas", "absent", "not found", "noexists", "no such", "inconnu")):
+        return _err.ERR_NOEXISTS
+    if any(tok in low for tok in ("existe deja", "existe déjà", "already exists")):
+        return _err.ERR_ALREADY_EXISTS
+    if any(tok in low for tok in ("lecture", "read-only", "operationnelle", "opérationnelle", "not writable")):
+        return _err.ERR_NOT_WRITABLE
+    if any(tok in low for tok in ("invalide", "invalid", "type", "hors limites", "hors enumeration")):
+        return _err.ERR_BADTYPE
+    return _err.ERR_EXTERNAL
+
+
 def convert_error(error):
     """Converts a business error into an exception of the Python API."""
     if error is None:
@@ -116,6 +131,7 @@ def convert_error(error):
     if code == 0 and not getattr(error, "message", "") and not getattr(error, "class_name", ""):
         return None
     message = getattr(error, "message", "") or getattr(error, "class_name", "") or "bridge error"
+    from ncs import error as _err
     from ncs.maagic import Error
     if code == 2:
         from ncs.maapi import ConflictError
@@ -125,13 +141,13 @@ def convert_error(error):
     if code == 4:
         return unsupported(message)
     if code in (5, 0):
-        return Error("erreur interne du serveur : " + message, code=code)
+        return Error("erreur interne du serveur : " + message, code=code, confd_errno=_err.ERR_INTERNAL)
     if code == 6:
-        return Error(message, code=code)
+        return Error(message, code=code, confd_errno=_err.ERR_EXTERNAL)
     path = None
     if message.startswith("/") and " : " in message:
         path = message.split(" : ", 1)[0]
-    return Error(message, path=path, code=code)
+    return Error(message, path=path, code=code, confd_errno=_infer_data_errno(message))
 
 
 class ClientPont(object):
@@ -206,3 +222,10 @@ def reset():
         _token = None
         _process_trace = None
         set_traceparent(None)
+        try:
+            from ncs import maagic
+            with maagic._SCHEMA_CACHE_LOCK:
+                maagic._SCHEMA_CACHE.clear()
+                maagic._SCHEMA_CACHE_GENERATION = None
+        except Exception:
+            pass

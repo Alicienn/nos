@@ -34,7 +34,9 @@ use crate::memory::{
 };
 use crate::servicepoint::{Implementation, ServicePointRegistry};
 use crate::template::OperationTemplate;
-use crate::template::evaluation::{DeviceEffect, SchemasProvider, TemplateContext, TemplateLimits};
+use crate::template::evaluation::{
+    DeviceEffect, SchemasProvider, TemplateContext, TemplateDebugEvent, TemplateLimits,
+};
 
 /// Maximum operation limit accepted by a service cycle computation.
 pub const OPERATIONS_LIMIT: usize = 1_000_000;
@@ -169,6 +171,7 @@ pub struct PlanService {
     warnings: Vec<ServiceWarning>,
     data_instances: BTreeMap<IdInstance, String>,
     properties: BTreeMap<IdInstance, crate::servicepoint::Properties>,
+    template_traces: Vec<(String, Vec<TemplateDebugEvent>)>,
 }
 
 impl PlanService {
@@ -193,7 +196,40 @@ impl PlanService {
             warnings,
             data_instances,
             properties: BTreeMap::new(),
+            template_traces: Vec::new(),
         }
+    }
+
+    /// Attaches template debug traces collected during `compute` (`commit dry-run | debug template`).
+    pub fn with_template_traces(
+        mut self,
+        traces: Vec<(String, Vec<TemplateDebugEvent>)>,
+    ) -> PlanService {
+        self.template_traces = traces;
+        self
+    }
+
+    /// Raw template debug traces `(template_name, events)` collected when tracing is enabled.
+    pub fn template_traces(&self) -> &[(String, Vec<TemplateDebugEvent>)] {
+        &self.template_traces
+    }
+
+    /// Formats the template debug trace (`commit dry-run | debug template [name]`), optionally
+    /// filtered to a single template name.
+    pub fn format_template_debug_trace(&self, template_filter: Option<&str>) -> String {
+        let mut out = String::new();
+        for (name, events) in &self.template_traces {
+            if template_filter.is_some_and(|wanted| wanted != name.as_str()) {
+                continue;
+            }
+            out.push_str(&format!("template {name}:\n"));
+            for event in events {
+                out.push_str("  ");
+                out.push_str(&event.to_string());
+                out.push('\n');
+            }
+        }
+        out
     }
 
     /// Adds the properties callbacks set for instances of the plan (written as annexes).
@@ -431,6 +467,7 @@ pub struct CycleServices {
     _registry: Arc<ServicePointRegistry>,
     _schemas: Arc<dyn SchemasProvider>,
     limits: TemplateLimits,
+    trace: bool,
 }
 
 impl CycleServices {
@@ -443,6 +480,7 @@ impl CycleServices {
             _registry: registry,
             _schemas: schemas,
             limits: TemplateLimits::default(),
+            trace: false,
         }
     }
 
@@ -450,6 +488,12 @@ impl CycleServices {
     /// The default limits remain those of [`TemplateLimits::default`].
     pub fn with_limits(mut self, limits: TemplateLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Enables template evaluation debug tracing (`commit dry-run | debug template`).
+    pub fn with_trace(mut self, active: bool) -> Self {
+        self.trace = active;
         self
     }
 
@@ -625,6 +669,7 @@ impl CycleServices {
         let mut memory = entry.memory.clone();
         let mut data_instances = BTreeMap::new();
         let mut properties_set = BTreeMap::new();
+        let mut template_traces = Vec::new();
         let mut touched_devices = BTreeSet::new();
         let mut leaves_written = BTreeSet::new();
         for operation in &operations {
@@ -658,15 +703,24 @@ impl CycleServices {
                     let context =
                         TemplateContext::new(entry.data, path.clone(), Arc::clone(&self._schemas))
                             .with_configs(&configs)
-                            .with_limits(self.limits);
+                            .with_limits(self.limits)
+                            .with_trace(self.trace);
                     let effects = match implementation {
                         Implementation::OnlyTemplate(template) => {
-                            template.apply(&context).map_err(|error| match error {
-                                crate::errors::TemplateError::UnknownDevice { device, .. } => {
-                                    ServiceError::AbsentDeviceSchema { device }
-                                }
-                                other => ServiceError::Template(Box::new(other)),
-                            })?
+                            let applied =
+                                template.apply(&context).map_err(|error| match error {
+                                    crate::errors::TemplateError::UnknownDevice {
+                                        device, ..
+                                    } => ServiceError::AbsentDeviceSchema { device },
+                                    other => ServiceError::Template(Box::new(other)),
+                                })?;
+                            if self.trace {
+                                template_traces.push((
+                                    template.name().to_owned(),
+                                    applied.debug_trace().to_vec(),
+                                ));
+                            }
+                            applied
                         }
                         Implementation::Callback(callback) => callback.create(&context)?,
                     };
@@ -756,7 +810,8 @@ impl CycleServices {
             warnings,
             data_instances,
         )
-        .with_properties(properties_set))
+        .with_properties(properties_set)
+        .with_template_traces(template_traces))
     }
 
     /// Builds the `Transaction` of the plan: one `ModificationTarget::Wanted` per device of

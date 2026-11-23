@@ -4209,6 +4209,7 @@ struct SchemasState {
     /// time (milliseconds since the epoch) of the `sync-from` or `check-sync` that set it. Kept in
     /// memory only: it is shown by `show devices list` and starts empty after a restart.
     sync_status: HashMap<DeviceId, (&'static str, u64)>,
+    ned_warnings: HashMap<DeviceId, String>,
 }
 
 /// J1 engine opening the store and the configured paths.
@@ -4250,6 +4251,7 @@ struct SchemaServices {
     by_device: Mutex<BTreeMap<String, Arc<YangContext>>>,
     by_package: Mutex<BTreeMap<String, Arc<YangContext>>>,
     profiles: Mutex<HashMap<String, String>>,
+    ned_ids: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -4275,6 +4277,13 @@ impl FournisseurSchemasService for SchemaServices {
     }
     fn profile(&self, device: &str) -> Option<String> {
         self.profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(device)
+            .cloned()
+    }
+    fn ned_id(&self, device: &str) -> Option<String> {
+        self.ned_ids
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(device)
@@ -4851,6 +4860,19 @@ impl Server {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(id.to_string(), device.profile);
+                let mut ned_ids = self
+                    .schemas_services
+                    .ned_ids
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                match Inventory::on(&self.store).ned_id(id) {
+                    Ok(Some(ned_id)) => {
+                        ned_ids.insert(id.to_string(), ned_id);
+                    }
+                    Ok(None) | Err(_) => {
+                        ned_ids.remove(id.as_str());
+                    }
+                }
             }
             Ok(None) => {
                 tracing::error!(device = %id, "device missing when registering the service schema")
@@ -4888,6 +4910,11 @@ impl Server {
         eq: &Device,
         profile: &DeviceProfile,
     ) -> Result<Arc<YangContext>, Box<DeviceError>> {
+        if let Some(schema) = self.ned_schema_for_device(eq)? {
+            self.warn_ned_schema_mismatch(eq, &schema, &eq.capabilities);
+            self.publish_service_schema(&eq.id, &schema);
+            return Ok(self.record_schema(&eq.id, eq.capabilities.clone(), schema));
+        }
         if let Some(settings) = adapter_settings(profile) {
             // The models of an adapter device come from its package, not from a NETCONF hello.
             let adapter = self
@@ -5007,12 +5034,85 @@ impl Server {
         Ok(self.record_schema(&eq.id, eq.capabilities.clone(), ctx))
     }
 
+    fn ned_schema_for_device(
+        &self,
+        device: &Device,
+    ) -> Result<Option<Arc<YangContext>>, Box<DeviceError>> {
+        let text = Inventory::on(&self.store)
+            .ned_id(&device.id)
+            .map_err(Box::new)?;
+        let Some(text) = text else {
+            return Ok(None);
+        };
+        let Some((namespace, name)) = text.rsplit_once(':') else {
+            return Ok(None);
+        };
+        let identity = nos_compat::meta_package::NedIdentity::new(namespace, name);
+        let loader = self
+            .loader_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Ok(loader.and_then(|loader| loader.ned_schema(&identity)))
+    }
+
+    fn warn_ned_schema_mismatch(
+        &self,
+        device: &Device,
+        schema: &YangContext,
+        capabilities: &[String],
+    ) {
+        let announced: BTreeSet<_> = capabilities
+            .iter()
+            .filter_map(|capability| {
+                let tail = capability.split_once("?module=")?.1;
+                let name = tail.split(['&', '?']).next()?;
+                (!name.is_empty()).then_some(name.to_owned())
+            })
+            .collect();
+        if announced.is_empty() {
+            return;
+        }
+        let expected: BTreeSet<_> = schema
+            .modules()
+            .into_iter()
+            .filter(|module| module.implemented)
+            .filter(|module| {
+                !matches!(
+                    module.name.as_str(),
+                    "tailf-common" | "tailf-ncs" | "tailf-ncs-ned" | "nos-ned-identity"
+                )
+            })
+            .map(|module| module.name)
+            .collect();
+        if announced != expected {
+            let warning = format!(
+                "device module capabilities differ from NETCONF NED package (device: {}; package: {})",
+                announced.iter().cloned().collect::<Vec<_>>().join(", "),
+                expected.iter().cloned().collect::<Vec<_>>().join(", ")
+            );
+            tracing::warn!(device = %device.id, %warning, "NETCONF NED module mismatch");
+            self.lock_schemas()
+                .ned_warnings
+                .insert(device.id.clone(), warning);
+        } else {
+            self.lock_schemas().ned_warnings.remove(&device.id);
+        }
+    }
+
     async fn load_models_internal(
         &self,
         id: &DeviceId,
         author: &str,
     ) -> Result<Arc<YangContext>, NorthError> {
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if let Some(schema) = self
+            .ned_schema_for_device(&eq)
+            .map_err(NorthError::Device)?
+        {
+            self.publish_service_schema(&eq.id, &schema);
+            return Ok(self.record_schema(&eq.id, eq.capabilities.clone(), schema));
+        }
         if adapter_settings(profile).is_some() {
             return self
                 .obtain_or_rebuild_schema(&eq, profile)
@@ -5101,8 +5201,15 @@ impl Server {
         })?;
 
         let caps_session = session.capabilities().all_of_them.clone();
-        let schema_already_ready = if !eq.capabilities.is_empty() && eq.capabilities == caps_session
+        let schema_already_ready = if let Some(schema) = self
+            .ned_schema_for_device(&eq)
+            .map_err(NorthError::Device)?
         {
+            self.warn_ned_schema_mismatch(&eq, &schema, &caps_session);
+            let schema = self.record_schema(&eq.id, caps_session.clone(), schema);
+            self.publish_service_schema(&eq.id, &schema);
+            Some(schema)
+        } else if !eq.capabilities.is_empty() && eq.capabilities == caps_session {
             self.obtain_or_rebuild_schema(&eq, profile).ok()
         } else {
             None
@@ -5151,6 +5258,15 @@ impl Server {
         }
 
         let report = outcome.map_err(|e| NorthError::Device(Box::new(e)))?;
+        if self
+            .ned_schema_for_device(&eq)
+            .map_err(NorthError::Device)?
+            .is_some()
+        {
+            Inventory::on(&self.store)
+                .memorize_capabilities(&eq.id, &caps_session, author, now())
+                .map_err(|error| NorthError::Device(Box::new(error)))?;
+        }
         tracing::info!(
             device = %eq.id,
             version = ?report.version,
@@ -6729,6 +6845,7 @@ fn load_services(
                     }
                     let mut templates = Vec::new();
                     if failure.is_none() {
+                        let mut raw_templates: Vec<(String, String)> = Vec::new();
                         for entry in package.templates() {
                             let content = match read_service_file(entry.file(), true) {
                                 Ok(content) => content,
@@ -6740,12 +6857,16 @@ fn load_services(
                                     break;
                                 }
                             };
-                            match Template::parse(entry.name(), &content) {
-                                Ok(template) => templates.push(template),
-                                Err(error) => {
-                                    failure = Some(error.to_string());
-                                    break;
-                                }
+                            raw_templates.push((entry.name().to_owned(), content));
+                        }
+                        if failure.is_none() {
+                            let refs: Vec<(&str, &str)> = raw_templates
+                                .iter()
+                                .map(|(n, s)| (n.as_str(), s.as_str()))
+                                .collect();
+                            match Template::parse_package(&refs) {
+                                Ok(parsed) => templates = parsed,
+                                Err(error) => failure = Some(error.to_string()),
                             }
                         }
                     }
