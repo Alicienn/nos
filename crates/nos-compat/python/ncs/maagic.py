@@ -8,11 +8,13 @@ Contract of WP602; bodies written by WP614. Names marked `squelette` raise
 `NotImplementedError` with a message ending in `non pris en charge par NOS`.
 The classes `Error`, `BackendError`, `Empty` and `Enum` are already complete."""
 
+import base64
 import decimal
 import re
 import threading
 
 from ncs import _pont
+from ncs import error as _error
 from ncs.maapi import MOVE_AFTER, MOVE_BEFORE, MOVE_FIRST, MOVE_LAST
 
 __all__ = [
@@ -54,23 +56,17 @@ NODE_NAME_PY_FULL = 2
 NODE_NAME_PY_SHORT = 3
 
 
-class Error(Exception):
+class Error(_error.Error):
     """Data error: refused path or value, invalid type, forbidden operation.
 
     Attributes: `message` (text), `path` (path in question, or `None`), `code` (bridge code,
-    or `None`). Raised, for example, when a word is written into a whole leaf. Errors
-    from the "data" bridge code are converted to this class. Alias `MaagicError`.
+    or `None`), `confd_errno` (ConfD/NSO error number). Derives from `ncs.error.Error`.
+    Alias `MaagicError`.
 
     Status: J6 (WP602, complete). Exigence : NSO-PYAPI-MAAGIC-05. See entry `ncs.maagic`, class `MaagicError`."""
 
-    def __init__(self, message="", path=None, code=None):
-        Exception.__init__(self, message)
-        self.message = message
-        self.path = path
-        self.code = code
-
-    def __str__(self):
-        return self.message
+    def __init__(self, message="", path=None, code=None, confd_errno=0):
+        _error.Error.__init__(self, message, confd_errno=confd_errno, path=path, code=code)
 
 
 class BackendError(Error):
@@ -163,22 +159,90 @@ class Enum(object):
         return "Enum(%r, %r)" % (self.string, self.value)
 
 
+def _parse_bits_spec(cs_node):
+    """Returns an ordered dict `name -> position` from a schema node's `bits` metadata."""
+    positions = {}
+    if cs_node is None:
+        return positions
+    raw_bits = getattr(cs_node, "bits", ())
+    for i, item in enumerate(raw_bits):
+        if isinstance(item, str):
+            positions[item] = i
+        elif isinstance(item, tuple) and len(item) == 2:
+            positions[str(item[0])] = int(item[1])
+        elif hasattr(item, "name") and hasattr(item, "position"):
+            positions[str(item.name)] = int(item.position)
+    if not positions:
+        yang_type = getattr(cs_node, "type_yang", "")
+        if yang_type.startswith("bits:"):
+            for entry in yang_type[5:].split(","):
+                if "=" in entry:
+                    name, pos = entry.split("=", 1)
+                    try:
+                        positions[name] = int(pos)
+                    except ValueError:
+                        pass
+    return positions
+
+
+def _parse_enums_spec(cs_node):
+    """Returns `(name_to_val, val_to_name)` dicts from a schema node's `enums` metadata."""
+    name_to_val = {}
+    val_to_name = {}
+    if cs_node is None:
+        return name_to_val, val_to_name
+    raw_enums = getattr(cs_node, "enums", ())
+    for i, item in enumerate(raw_enums):
+        if isinstance(item, str):
+            name_to_val[item] = i
+            val_to_name[i] = item
+        elif isinstance(item, tuple) and len(item) == 2:
+            name, val = str(item[0]), int(item[1])
+            name_to_val[name] = val
+            val_to_name[val] = name
+        elif hasattr(item, "name") and hasattr(item, "value"):
+            name, val = str(item.name), int(item.value)
+            name_to_val[name] = val
+            val_to_name[val] = name
+    if not name_to_val:
+        yang_type = getattr(cs_node, "type_yang", "")
+        if yang_type.startswith("enumeration:"):
+            for entry in yang_type[12:].split(","):
+                if "=" in entry:
+                    name, val = entry.split("=", 1)
+                    try:
+                        iv = int(val)
+                        name_to_val[name] = iv
+                        val_to_name[iv] = name
+                    except ValueError:
+                        pass
+    return name_to_val, val_to_name
+
+
+def _base_yang_type(cs_node_or_type):
+    if isinstance(cs_node_or_type, str):
+        raw = cs_node_or_type
+    else:
+        raw = getattr(cs_node_or_type, "type_yang", "")
+    if ":" in raw:
+        return raw.split(":", 1)[0]
+    return raw
+
+
 class Bits(object):
     """YANG value `bits` with a position above 63; bit-by-bit manipulation.
-
-    The representation of `value` (text "a b c", bytes or integer) is to be fixed by WP614
-    based on observation (see the proposal of WP602, questions).
 
     Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-04. See entry `ncs.maagic`, class `Bits`."""
 
     def __init__(self, value, cs_node=None):
         if isinstance(value, Bits):
-            value = value._value
+            self._cs_node = cs_node if cs_node is not None else value._cs_node
+            self._positions = dict(value._positions)
+            self._value = value._value
+            return
         self._cs_node = cs_node
-        self._positions = {}
-        if cs_node is not None:
-            self._positions = {name: i for i, name in enumerate(getattr(cs_node, "bits", ()))}
-        if isinstance(value, int):
+        self._positions = _parse_bits_spec(cs_node)
+        if isinstance(value, int) and not isinstance(value, bool):
             self._value = value
         elif isinstance(value, (bytes, bytearray)):
             self._value = int.from_bytes(value, "big")
@@ -197,8 +261,30 @@ class Bits(object):
 
     def __str__(self):
         if self._positions:
-            return " ".join(name for name, pos in self._positions.items() if self.is_bit_set(pos))
+            return " ".join(
+                name
+                for name, pos in sorted(self._positions.items(), key=lambda kv: kv[1])
+                if self.is_bit_set(pos)
+            )
         return str(self._value)
+
+    def __repr__(self):
+        return "Bits(%r)" % str(self)
+
+    def __eq__(self, other):
+        if isinstance(other, Bits):
+            if self._positions and other._positions and self._positions == other._positions:
+                return self._value == other._value
+            return set(str(self).split()) == set(str(other).split())
+        if isinstance(other, str):
+            return set(str(self).split()) == set(other.split())
+        if isinstance(other, int) and not isinstance(other, bool):
+            return self._value == other
+        return NotImplemented
+
+    def __ne__(self, other):
+        eq = self.__eq__(other)
+        return NotImplemented if eq is NotImplemented else not eq
 
     def bytearray(self):
         """Returns the bytes of the value.
@@ -298,7 +384,9 @@ class Node(object):
             key = module + "__" + local if module else local
             if key in self._children:
                 cached = self._children[key]
-                if isinstance(cached, Leaf) and cached._cs_node.type_yang != "empty":
+                if isinstance(cached, Choice):
+                    return cached.get_value()
+                if isinstance(cached, Leaf) and _base_yang_type(cached._cs_node) != "empty":
                     return cached.get_value()
                 return cached
             node = self._make_child(cs_node, found_module)
@@ -306,7 +394,9 @@ class Node(object):
             node._path = _child_path(self, actual, found_module)
             node._schema_path = self._schema_path.rstrip("/") + "/" + actual
             self._children[key] = node
-            if isinstance(node, Leaf) and node._cs_node.type_yang != "empty":
+            if isinstance(node, Choice):
+                return node.get_value()
+            if isinstance(node, Leaf) and _base_yang_type(node._cs_node) != "empty":
                 return node.get_value()
             return node
         raise AttributeError("%s n'a pas d'attribut %r" % (self._path, name))
@@ -332,7 +422,7 @@ class Node(object):
             object.__setattr__(self, name, value)
             return
         child = self._lookup_child(name)
-        if not isinstance(child, Leaf):
+        if not isinstance(child, (Leaf, LeafList)):
             raise AttributeError("affectation interdite sur %s" % name)
         child.set_value(value)
 
@@ -348,22 +438,79 @@ class Node(object):
     def _lookup_child(self, name):
         module = None
         local = name
-        if "__" in name:
+        if ":" in name:
+            module, local = name.split(":", 1)
+        elif "__" in name:
             module, local = name.split("__", 1)
-        local = local.replace("_", "-")
-        requested = module + ":" + local if module else local
-        cs_node, actual, found_module = self._schema_child(requested)
-        key = module + "__" + local.replace("-", "_") if module else local.replace("-", "_")
-        if key not in self._children:
-            node = self._make_child(cs_node, found_module)
-            node._module = found_module
-            node._path = _child_path(self, actual, found_module)
-            node._schema_path = self._schema_path.rstrip("/") + "/" + actual
-            self._children[key] = node
-        return self._children[key]
+        candidates = [local]
+        dashed = local.replace("_", "-")
+        if dashed != local:
+            candidates = [dashed, local]
+        for candidate in candidates:
+            requested = module + ":" + candidate if module else candidate
+            try:
+                cs_node, actual, found_module = self._schema_child(requested)
+            except AttributeError:
+                continue
+            if module is not None and found_module != module:
+                continue
+            key = (module + "__" + local.replace("-", "_")) if module else local.replace("-", "_")
+            if key not in self._children:
+                node = self._make_child(cs_node, found_module)
+                node._module = found_module
+                node._path = _child_path(self, actual, found_module)
+                node._schema_path = self._schema_path.rstrip("/") + "/" + actual
+                self._children[key] = node
+            return self._children[key]
+        raise AttributeError("%s n'a pas d'attribut %r" % (self._path, name))
 
 
-class Root(Node):
+class _ContainerBase(Node):
+    """Mixin for container-like nodes (`Root`, `Container`, `PresenceContainer`, `ListElement`)
+    supporting YANG-name bracket access (`node['global-conf']['X'] = ...`)."""
+
+    def _resolve_bracket(self, name):
+        if not isinstance(name, str):
+            raise KeyError(name)
+        try:
+            return self._lookup_child(name)
+        except AttributeError:
+            raise KeyError(name) from None
+
+    def __getitem__(self, name):
+        child = self._resolve_bracket(name)
+        if isinstance(child, Choice):
+            return child.get_value()
+        if isinstance(child, Leaf) and _base_yang_type(child._cs_node) != "empty":
+            return child.get_value()
+        return child
+
+    def __setitem__(self, name, value):
+        child = self._resolve_bracket(name)
+        if not isinstance(child, (Leaf, LeafList)):
+            raise TypeError("cannot assign to non-leaf child %r" % (name,))
+        child.set_value(value)
+
+    def __delitem__(self, name):
+        child = self._resolve_bracket(name)
+        if not hasattr(child, "delete"):
+            raise KeyError(name)
+        child.delete()
+
+    def __contains__(self, name):
+        if not isinstance(name, str):
+            return False
+        try:
+            self._lookup_child(name)
+            return True
+        except AttributeError:
+            return False
+
+    def __iter__(self):
+        return iter(self._cs_node.children)
+
+
+class Root(_ContainerBase):
     """Root of the configuration tree: holds the head nodes of all modules.
 
     Attached to a transaction, it reads and writes; attached to a `Maapi`, it only allows
@@ -377,13 +524,24 @@ class Root(Node):
         Node.__init__(self, backend, response, None, True)
 
 
-class Container(Node):
+class Container(_ContainerBase):
     """Container without presence: reached by dotted notation; `delete()` empties its content.
+
+    Also provides `create()` and `exists()` for containers acting as choice cases.
 
     Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-07. See entry `ncs.maagic`, class `Container`."""
 
     def __init__(self, backend, cs_node, parent=None, children=None):
         Node.__init__(self, backend, cs_node, parent)
+
+    def create(self):
+        """Creates the container (used e.g. to select a container-based choice case)."""
+        self._maapi().create(self._th(), self._path)
+        return self
+
+    def exists(self):
+        """Tells whether the container exists in the transaction."""
+        return self._maapi().exists(self._th(), self._path)
 
     def delete(self):
         """Deletes the content of the container; the container itself is not touched.
@@ -392,7 +550,7 @@ class Container(Node):
         self._maapi().delete(self._th(), self._path)
 
 
-class PresenceContainer(Node):
+class PresenceContainer(_ContainerBase):
     """Presence container: `create()`, `exists()`, `bool()` and `delete()` or `del`.
 
     Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-07. See entry `ncs.maagic`, class `PresenceContainer`."""
@@ -405,6 +563,7 @@ class PresenceContainer(Node):
 
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-07. See entry `ncs.maagic`, method `PresenceContainer.create`."""
         self._maapi().create(self._th(), self._path)
+        return self
 
     def delete(self):
         """Deletes the presence container.
@@ -440,20 +599,21 @@ class Leaf(Node):
         """Returns the value as a Python type, or `None` if the leaf does not exist.
 
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-04. See entry `ncs.maagic`, method `NonEmptyLeaf.get_value`."""
-        if self._cs_node.type_yang == "empty":
+        if _base_yang_type(self._cs_node) == "empty":
             return self.exists()
         value = self._maapi().safe_get_elem(self._th(), self._path)
         if value is None:
             return None
-        return _convert_value(value, self._cs_node.type_yang)
+        return _convert_value(value, self._cs_node)
 
     def set_value(self, value):
-        """Writes the value (converted by `str`); `Error` if the type is invalid.
+        """Writes the value (converted to YANG text); `Error` if the type is invalid.
 
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-05. See entry `ncs.maagic`, method `NonEmptyLeaf.set_value`."""
-        text = str(value)
-        if isinstance(value, Enum):
-            text = value.string
+        if value is None:
+            self._maapi().safe_delete(self._th(), self._path)
+            return
+        text = _encode_leaf_value(value, self._cs_node, self._path)
         try:
             self._maapi().set_elem2(self._th(), text, self._path)
         except _pont.ErreurPont as exc:
@@ -464,6 +624,10 @@ class Leaf(Node):
 
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-04. See entry `ncs.maagic`, method `NonEmptyLeaf.exists`."""
         return self._maapi().exists(self._th(), self._path)
+
+    def __bool__(self):
+        """For `empty` leaves (and leaf nodes), evaluates whether the leaf exists."""
+        return self.exists()
 
     def delete(self):
         """Deletes the leaf.
@@ -504,17 +668,28 @@ class LeafList(Node):
     def __init__(self, backend, cs_node, parent=None):
         Node.__init__(self, backend, cs_node, parent)
 
+    def _decode_item(self, raw):
+        if _base_yang_type(self._cs_node):
+            return _convert_value(raw, self._cs_node)
+        return raw
+
+    def _encode_item(self, key):
+        return _encode_leaf_value(key, self._cs_node, self._path)
+
     def as_list(self):
         """Returns the values as a Python list.
 
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-04. See entry `ncs.maagic`, method `LeafList.as_list`."""
-        return [key[0] if len(key) == 1 else tuple(key) for key in _list_keys(self)]
+        return [
+            self._decode_item(key[0]) if len(key) == 1 else tuple(key)
+            for key in _list_keys(self)
+        ]
 
     def create(self, key):
         """Adds a value.
 
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-04. See entry `ncs.maagic`, method `LeafList.create`."""
-        self._maapi().create(self._th(), self._path + _format_key((key,)))
+        self._maapi().create(self._th(), self._path + _format_key((self._encode_item(key),)))
 
     def delete(self):
         """Deletes the whole leaf-list.
@@ -532,15 +707,25 @@ class LeafList(Node):
         """Removes a value.
 
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-06. See entry `ncs.maagic`, method `LeafList.remove`."""
-        self._maapi().delete(self._th(), self._path + _format_key((key,)))
+        self._maapi().delete(self._th(), self._path + _format_key((self._encode_item(key),)))
 
     def set_value(self, value):
         """Replaces all values with those of the given list.
 
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-05. See entry `ncs.maagic`, method `LeafList.set_value`."""
-        self.delete()
+        self._maapi().safe_delete(self._th(), self._path)
         for item in value:
             self.create(item)
+
+    def __iter__(self):
+        for key in _iter_list_keys(self):
+            yield self._decode_item(key[0]) if len(key) == 1 else tuple(key)
+
+    def __len__(self):
+        return len(_list_keys(self))
+
+    def __delitem__(self, key):
+        self.remove(key)
 
     def __contains__(self, value):
         return value in self.as_list()
@@ -572,11 +757,11 @@ class List(Node):
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-06. See entry `ncs.maagic`, method `List.delete`."""
         self._maapi().delete(self._th(), self._path)
 
-    def exists(self, keys):
+    def exists(self, *keys):
         """Tells whether the entry designated by `keys` exists.
 
         Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-10. See entry `ncs.maagic`, method `List.exists`."""
-        values = _normalize_keys((keys,), self._cs_node)
+        values = _normalize_keys(keys, self._cs_node)
         return self._maapi().exists(self._th(), self._path + _format_key(values))
 
     def filter(self, xpath_expr=None, secondary_index=None):
@@ -646,8 +831,8 @@ class List(Node):
         return element
 
 
-class ListElement(Node):
-    """A list entry: its leaves and containers are reached by dotted notation.
+class ListElement(_ContainerBase):
+    """A list entry: its leaves and containers are reached by dotted notation or brackets.
 
     Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-09. See entry `ncs.maagic`, class `ListElement`."""
 
@@ -682,10 +867,14 @@ class Choice(Node):
         for case_name in self._cs_node.children:
             case_node = _schema(self._schema_path + "/" + case_name, self._backend)
             for child_name in case_node.children:
-                local = child_name.split(":", 1)[-1].replace("-", "_")
+                local = child_name.split(":", 1)[-1]
                 module = child_name.split(":", 1)[0] if ":" in child_name else self._module
-                child = self._parent._lookup_child(module + "__" + local if module != self._parent._module else local)
-                if isinstance(child, Leaf) and child.exists():
+                lookup = (module + ":" + local) if module and module != self._parent._module else local
+                try:
+                    child = self._parent._lookup_child(lookup)
+                except AttributeError:
+                    continue
+                if self._maapi().exists(self._th(), child._path):
                     return case_node.name
         return None
 
@@ -713,7 +902,8 @@ class Case(Node):
 _SCHEMA_CACHE = {}
 _SCHEMA_CACHE_LOCK = threading.RLock()
 _SCHEMA_CACHE_GENERATION = None
-_SEGMENT = re.compile(r"^([^/{]+)(\{.*\})?$")
+_SEGMENT = re.compile(r"^([^/{\[]+)(\{.*\}|\[.*\])?$")
+_PREDICATE = re.compile(r"""\[([^=\]]+)=(?:'([^']*)'|"([^"]*)")\]""")
 
 
 def _generation(backend):
@@ -826,8 +1016,39 @@ def _iter_list_keys(node):
         summary = tuple(response.resumption.values)
 
 
-def _convert_value(value, yang_type):
+def _encode_leaf_value(value, cs_node, path=None):
+    """Converts a Python value into its canonical YANG text form for writing."""
+    yang_type = _base_yang_type(cs_node)
+    if isinstance(value, Enum):
+        if value.string:
+            return value.string
+        _, val_to_name = _parse_enums_spec(cs_node)
+        if value.value in val_to_name:
+            return val_to_name[value.value]
+        return str(value.value)
+    if isinstance(value, Bits):
+        return str(value)
+    if isinstance(value, (bytes, bytearray)):
+        return base64.b64encode(bytes(value)).decode("ascii")
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int) and yang_type == "enumeration":
+        _, val_to_name = _parse_enums_spec(cs_node)
+        if val_to_name:
+            if value not in val_to_name:
+                raise Error(
+                    "invalid enumeration value %r for %s" % (value, path or ""),
+                    path=path,
+                    confd_errno=_error.ERR_BADTYPE,
+                )
+            return val_to_name[value]
+    return str(value)
+
+
+def _convert_value(value, cs_node_or_type):
     text = str(value)
+    cs_node = None if isinstance(cs_node_or_type, str) else cs_node_or_type
+    yang_type = _base_yang_type(cs_node_or_type)
     if yang_type.startswith(("uint", "int")):
         return int(text)
     if yang_type == "boolean":
@@ -838,9 +1059,12 @@ def _convert_value(value, yang_type):
         except decimal.InvalidOperation:
             return float(text)
     if yang_type == "enumeration":
-        return Enum(text, 0)
+        name_to_val, _ = _parse_enums_spec(cs_node)
+        return Enum(text, name_to_val.get(text, 0))
     if yang_type == "bits":
-        return Bits(text)
+        return Bits(text, cs_node)
+    if yang_type == "binary":
+        return base64.b64decode(text)
     if yang_type == "empty":
         return Empty()
     return text
@@ -855,6 +1079,38 @@ def _output_name(node, name_type):
     return yang_name.replace("-", "_") if name_type == NODE_NAME_PY_SHORT else yang_name
 
 
+def _split_path_segments(path):
+    """Splits a keypath or XPath on `/` outside `{...}`, `[...]`, and quotes."""
+    segments = []
+    cur = []
+    depth = 0
+    quote = None
+    for ch in str(path):
+        if quote is not None:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            cur.append(ch)
+        elif ch in ("{", "["):
+            depth += 1
+            cur.append(ch)
+        elif ch in ("}", "]"):
+            depth = max(0, depth - 1)
+            cur.append(ch)
+        elif ch == "/" and depth == 0:
+            if cur:
+                segments.append("".join(cur))
+                cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        segments.append("".join(cur))
+    return segments
+
+
 def _navigate_segment(node, segment):
     match = _SEGMENT.match(segment)
     if not match:
@@ -866,9 +1122,23 @@ def _navigate_segment(node, segment):
     if key_text is not None:
         if not isinstance(child, List):
             raise Error("the node is not a list: " + name)
-        raw = key_text[1:-1]
-        values = re.findall(r'"([^"]*)"|([^ ]+)', raw)
-        keys = tuple(a or b for a, b in values)
+        if key_text.startswith("{"):
+            raw = key_text[1:-1]
+            values = re.findall(r'"([^"]*)"|([^ ]+)', raw)
+            keys = tuple(a or b for a, b in values)
+        else:
+            pairs = []
+            by_name = {}
+            for k, v_sq, v_dq in _PREDICATE.findall(key_text):
+                val = v_sq if v_sq != "" or ("'" + v_sq + "'") in key_text else v_dq
+                k_local = k.strip().split(":", 1)[-1]
+                pairs.append(val)
+                by_name[k_local] = val
+            schema_keys = list(getattr(child._cs_node, "keys", ()))
+            if schema_keys and all(sk in by_name for sk in schema_keys):
+                keys = tuple(by_name[sk] for sk in schema_keys)
+            else:
+                keys = tuple(pairs)
         return child[keys[0] if len(keys) == 1 else keys]
     return child
 
@@ -903,7 +1173,7 @@ def cd(node, path):
     if path.startswith("/"):
         return _walk(get_root(node._backend), path)
     current = node
-    for segment in filter(None, path.split("/")):
+    for segment in _split_path_segments(path):
         if segment == ".":
             continue
         if segment == "..":
@@ -916,7 +1186,7 @@ def cd(node, path):
 
 def _walk(root, path):
     current = root
-    for segment in filter(None, path.split("/")):
+    for segment in _split_path_segments(path):
         if segment == ".":
             continue
         if segment == "..":

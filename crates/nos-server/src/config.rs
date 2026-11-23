@@ -228,6 +228,8 @@ pub struct CompatJ6 {
     pub emulated_ncs_version: String,
     /// Associations of `space:name` to existing profiles.
     pub ned_id_profiles: std::collections::BTreeMap<String, String>,
+    /// Optional folder whose child `ncs/` contains the Python compatibility library.
+    pub python_library_path: Option<PathBuf>,
     /// Python program.
     pub command: String,
     /// Bridge timeouts in seconds.
@@ -591,6 +593,8 @@ struct CompatYaml {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PythonYaml {
+    #[serde(default)]
+    library_path: Option<PathBuf>,
     #[serde(default = "python_default_command")]
     command: String,
     #[serde(default)]
@@ -640,6 +644,7 @@ impl Default for YamlRelaunch {
 }
 fn python_default() -> PythonYaml {
     PythonYaml {
+        library_path: None,
         command: python_default_command(),
         timeouts_s: YamlTimeouts::default(),
         memory_limit_mib: default_memory(),
@@ -1085,6 +1090,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                 state_directory: c.state_directory,
                 emulated_ncs_version: c.emulated_ncs_version,
                 ned_id_profiles: c.ned_id_profiles,
+                python_library_path: c.python.library_path,
                 command: c.python.command,
                 timeouts_s: PythonTimeoutsJ6 {
                     connection: d.connection,
@@ -1991,6 +1997,15 @@ mod tests {
         assert_eq!(document.python.timeouts_s.request, 120);
         assert_eq!(document.python.memory_limit_mib, 1024);
         assert_eq!(document.python.relaunch.failures_before_failed, 5);
+        assert!(document.python.library_path.is_none());
+        let explicit: CompatYaml = yaml_serde::from_str(
+            "package_paths: [/tmp/paquets]\nstate_directory: /tmp/etat\nemulated_ncs_version: '6.1.21'\npython:\n  library_path: /opt/custom/python\n",
+        )
+        .expect("configured Python library path");
+        assert_eq!(
+            explicit.python.library_path,
+            Some(PathBuf::from("/opt/custom/python"))
+        );
         let invalid = yaml_serde::from_str::<CompatYaml>(
             "package_paths: [/tmp/paquets]\nstate_directory: /tmp/etat\nemulated_ncs_version: '6.1.21'\necoute_tcp: 4000\n",
         );

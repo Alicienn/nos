@@ -1111,6 +1111,9 @@ fn build_element(
     let mut insert = None;
     let mut value = None;
     let mut guard = None;
+    let mut foreach = None;
+    let mut when = None;
+    let mut conditional_if = None;
     for (key, val) in &r.attrs {
         if key == "xmlns" {
             continue;
@@ -1137,6 +1140,33 @@ fn build_element(
             "insert" => insert = Some(val.as_str()),
             "value" => value = Some(val.as_str()),
             "guard" => guard = Some(val.as_str()),
+            "foreach" => {
+                foreach = Some(parse_expr_at(
+                    val,
+                    attribute_value_pos(s, r.pos, key),
+                    n,
+                    s,
+                    dependency_list,
+                )?)
+            }
+            "when" => {
+                when = Some(parse_expr_at(
+                    val,
+                    attribute_value_pos(s, r.pos, key),
+                    n,
+                    s,
+                    dependency_list,
+                )?)
+            }
+            "if" => {
+                conditional_if = Some(parse_expr_at(
+                    val,
+                    attribute_value_pos(s, r.pos, key),
+                    n,
+                    s,
+                    dependency_list,
+                )?)
+            }
             _ => return Err(attrerr(n, s, r.pos, key, val)),
         }
     }
@@ -1232,13 +1262,48 @@ fn build_element(
             }]
         }
     };
-    Ok(NodeTemplate::Element {
+    let element = NodeTemplate::Element {
         name: r.name.split(':').next_back().unwrap_or(&r.name).into(),
         namespace: r.ns.clone(),
         attributes: a,
         children,
         position: p,
-    })
+    };
+    let mut node = element;
+    if let Some(expression) = conditional_if {
+        node = NodeTemplate::Instruction(InstructionTemplate::If {
+            branches: vec![(
+                vec![ValueSegment::Expression {
+                    text: expression.text,
+                    position: expression.position.clone(),
+                }],
+                vec![node],
+            )],
+            otherwise: None,
+            position: expression.position,
+        });
+    }
+    if let Some(expression) = when {
+        node = NodeTemplate::Instruction(InstructionTemplate::If {
+            branches: vec![(
+                vec![ValueSegment::Expression {
+                    text: expression.text,
+                    position: expression.position.clone(),
+                }],
+                vec![node],
+            )],
+            otherwise: None,
+            position: expression.position,
+        });
+    }
+    if let Some(expression) = foreach {
+        node = NodeTemplate::Instruction(InstructionTemplate::ForEach {
+            position: expression.position.clone(),
+            expression,
+            body: vec![node],
+        });
+    }
+    Ok(node)
 }
 fn parse_op(v: &str) -> Option<OperationTemplate> {
     Some(match v {

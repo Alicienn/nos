@@ -53,6 +53,16 @@ class ServerStub:
                 request_serializer=pont__python__pb2.EnregistrerPointDemande.SerializeToString,
                 response_deserializer=pont__python__pb2.EnregistrerPointReponse.FromString,
                 _registered_method=True)
+        self.RecordAction = channel.unary_unary(
+                '/nos.pont.v1.Server/RecordAction',
+                request_serializer=pont__python__pb2.EnregistrerActionDemande.SerializeToString,
+                response_deserializer=pont__python__pb2.EnregistrerActionReponse.FromString,
+                _registered_method=True)
+        self.RecordValidation = channel.unary_unary(
+                '/nos.pont.v1.Server/RecordValidation',
+                request_serializer=pont__python__pb2.EnregistrerValidationDemande.SerializeToString,
+                response_deserializer=pont__python__pb2.EnregistrerValidationReponse.FromString,
+                _registered_method=True)
         self.ComponentState = channel.unary_unary(
                 '/nos.pont.v1.Server/ComponentState',
                 request_serializer=pont__python__pb2.EtatComposantDemande.SerializeToString,
@@ -163,6 +173,18 @@ class ServerServicer:
         raise NotImplementedError('Method not implemented!')
 
     def RecordPoint(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RecordAction(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RecordValidation(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -287,6 +309,16 @@ def add_ServerServicer_to_server(servicer, server):
                     servicer.RecordPoint,
                     request_deserializer=pont__python__pb2.EnregistrerPointDemande.FromString,
                     response_serializer=pont__python__pb2.EnregistrerPointReponse.SerializeToString,
+            ),
+            'RecordAction': grpc.unary_unary_rpc_method_handler(
+                    servicer.RecordAction,
+                    request_deserializer=pont__python__pb2.EnregistrerActionDemande.FromString,
+                    response_serializer=pont__python__pb2.EnregistrerActionReponse.SerializeToString,
+            ),
+            'RecordValidation': grpc.unary_unary_rpc_method_handler(
+                    servicer.RecordValidation,
+                    request_deserializer=pont__python__pb2.EnregistrerValidationDemande.FromString,
+                    response_serializer=pont__python__pb2.EnregistrerValidationReponse.SerializeToString,
             ),
             'ComponentState': grpc.unary_unary_rpc_method_handler(
                     servicer.ComponentState,
@@ -459,6 +491,60 @@ class Server:
             '/nos.pont.v1.Server/RecordPoint',
             pont__python__pb2.EnregistrerPointDemande.SerializeToString,
             pont__python__pb2.EnregistrerPointReponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RecordAction(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/nos.pont.v1.Server/RecordAction',
+            pont__python__pb2.EnregistrerActionDemande.SerializeToString,
+            pont__python__pb2.EnregistrerActionReponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RecordValidation(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/nos.pont.v1.Server/RecordValidation',
+            pont__python__pb2.EnregistrerValidationDemande.SerializeToString,
+            pont__python__pb2.EnregistrerValidationReponse.FromString,
             options,
             channel_credentials,
             insecure,

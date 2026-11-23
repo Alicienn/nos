@@ -2199,6 +2199,54 @@ fn classify_component(
     }
 }
 
+fn validate_package_yang(
+    ncs: &Option<PathBuf>,
+    search_dirs: &[PathBuf],
+    package: &(String, crate::meta_package::MetaPackage, Package),
+) -> Result<(), CompatError> {
+    let mut builder = yang_context_builder(ncs)?;
+    for directory in search_dirs {
+        builder = builder.search_path(directory);
+    }
+    for file in package.2.yang_models() {
+        builder = builder.add_file(file)?;
+    }
+    builder.compile()?;
+    Ok(())
+}
+
+fn package_yang_search_dirs(
+    all_items: &[(String, crate::meta_package::MetaPackage, Package)],
+    package_indices: &std::collections::HashMap<&str, usize>,
+    package_index: usize,
+) -> Vec<PathBuf> {
+    let mut pending = vec![package_index];
+    let mut visited = std::collections::HashSet::new();
+    let mut directories = Vec::new();
+    let mut seen_directories = std::collections::HashSet::new();
+    while let Some(index) = pending.pop() {
+        if !visited.insert(index) {
+            continue;
+        }
+        let Some((_, metadata, package)) = all_items.get(index) else {
+            continue;
+        };
+        for file in package.yang_models() {
+            if let Some(directory) = file.parent()
+                && seen_directories.insert(directory.to_path_buf())
+            {
+                directories.push(directory.to_path_buf());
+            }
+        }
+        for dependency in &metadata.required_packages {
+            if let Some(&dependency_index) = package_indices.get(dependency.name.as_str()) {
+                pending.push(dependency_index);
+            }
+        }
+    }
+    directories
+}
+
 fn compile_context(
     ncs: &Option<PathBuf>,
     active_items: &[(String, crate::meta_package::MetaPackage, Package)],
@@ -2206,12 +2254,7 @@ fn compile_context(
     if active_items.is_empty() {
         return Ok(None);
     }
-    let mut c = nos_yang::context::ContextBuilder::new();
-    if let Some(d) = ncs {
-        c = crate::ncs_models::NcsModelSource::from_folder(d)?.add_to_builder(c)?;
-    } else if let Some(s) = crate::ncs_models::NcsModelSource::from_environment()? {
-        c = s.add_to_builder(c)?;
-    }
+    let mut c = yang_context_builder(ncs)?;
     for (_, _, p) in active_items {
         for y in p.yang_models() {
             c = c.add_file(y)?;
@@ -2257,6 +2300,18 @@ fn compile_ned_schema(
     );
     builder = builder.add_module_text(&identity_module, nos_yang::context::FormatSource::Yang)?;
     Ok(std::sync::Arc::new(builder.compile()?))
+}
+
+fn yang_context_builder(
+    ncs: &Option<PathBuf>,
+) -> Result<nos_yang::context::ContextBuilder, CompatError> {
+    let mut c = nos_yang::context::ContextBuilder::new();
+    if let Some(d) = ncs {
+        c = crate::ncs_models::NcsModelSource::from_folder(d)?.add_to_builder(c)?;
+    } else if let Some(s) = crate::ncs_models::NcsModelSource::from_environment()? {
+        c = s.add_to_builder(c)?;
+    }
+    Ok(c)
 }
 
 fn validate_archive_path(path: &Path, depth: u32) -> Option<PathBuf> {
@@ -2982,8 +3037,39 @@ impl Loader {
                 package,
             });
         }
+        let mut accepted = Vec::new();
+        let mut valid = vec![true; active_items.len()];
+        let package_indices: std::collections::HashMap<_, _> = active_items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.0.as_str(), index))
+            .collect();
+        for (index, item) in active_items.iter().enumerate() {
+            let search_dirs = package_yang_search_dirs(&active_items, &package_indices, index);
+            let validation = validate_package_yang(&self.config.ncs_models, &search_dirs, item);
+            match validation {
+                Ok(()) => {}
+                Err(error) => {
+                    if let Some(loaded) =
+                        loads.iter_mut().find(|loaded| loaded.state.name == item.0)
+                    {
+                        loaded.state.status = PackageStatus::Error;
+                        loaded.state.error = Some(error);
+                        loaded.package = None;
+                        loaded.state.vm = None;
+                    }
+                    valid[index] = false;
+                }
+            }
+        }
+        accepted.extend(
+            active_items
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, item)| valid[index].then_some(item)),
+        );
+        let context = compile_context(&self.config.ncs_models, &accepted)?;
         loads.sort_by_key(|a| a.state.status == PackageStatus::Error);
-        let context = compile_context(&self.config.ncs_models, &active_items)?;
         let mut ned_schemas = BTreeMap::new();
         for loaded in &mut loads {
             let Some(meta) = loaded.meta.as_ref() else {

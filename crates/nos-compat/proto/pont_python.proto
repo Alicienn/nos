@@ -179,6 +179,26 @@ message EnregistrerPointReponse {
   ErreurPont error = 15;
 }
 
+message EnregistrerActionDemande {
+  Context context = 1;
+  string point = 2;
+  string class_name = 3;
+}
+
+message EnregistrerActionReponse {
+  ErreurPont error = 15;
+}
+
+message EnregistrerValidationDemande {
+  Context context = 1;
+  string point = 2;
+  string class_name = 3;
+}
+
+message EnregistrerValidationReponse {
+  ErreurPont error = 15;
+}
+
 enum ComponentStatus {
   COMPONENT_STATUS_UNKNOWN = 0;
   COMPONENT_STATUS_STARTS = 1;
@@ -251,6 +271,45 @@ message DemandeArret {
   uint32 timeout_ms = 1;
 }
 
+// One input or output parameter of an action callback.
+message ActionParam {
+  string path = 1;
+  string value = 2;
+  repeated string values = 3;
+  bool is_leaf_list = 4;
+}
+
+// cb_action(uinfo, name, kp, input, output, trans).
+message DemandeAction {
+  Context context = 1;
+  string point = 2;
+  string name = 3;
+  string keypath = 4;
+  string username = 5;
+  uint64 usid = 6;
+  string user_context = 7;
+  repeated ActionParam inputs = 8;
+  uint32 timeout_ms = 9;
+}
+
+// Sent when an action exceeds its timeout: triggers cb_abort(uinfo).
+message DemandeAbortAction {
+  uint64 target_id_demande = 1;
+  string point = 2;
+  string username = 3;
+  uint64 usid = 4;
+  string user_context = 5;
+}
+
+// cb_validate(tctx, keypath, value, validationpoint).
+message DemandeValidation {
+  Context context = 1;
+  string point = 2;
+  string keypath = 3;
+  string value = 4;
+  uint32 timeout_ms = 5;
+}
+
 // Message from the server to the VM. id_demande is unique per VM and per launch.
 message MessageServeur {
   uint64 id_demande = 1;
@@ -258,12 +317,19 @@ message MessageServeur {
     DemandeCreate create = 2;
     DemandeModification modification = 3;
     DemandeArret stop = 4;
+    DemandeAction action = 5;
+    DemandeAbortAction abort_action = 6;
+    DemandeValidation validation = 7;
   }
 }
 
 message SuccesRappel {
   // Properties to keep (create); empty for pre/post modification.
   repeated Propriete properties = 1;
+  // Output parameters populated by cb_action.
+  repeated ActionParam outputs = 2;
+  // Return code for cb_validate (0 = CONFD_OK).
+  int32 validation_code = 3;
 }
 
 // Reply of the VM. id_demande must be that of a request in progress; a reply to a request
@@ -315,6 +381,7 @@ enum BaseDonnees {
   BASE_RUNNING = 1;
   BASE_CANDIDATE = 2;
   BASE_STARTUP = 3;
+  BASE_OPERATIONAL = 4;
 }
 
 enum ModeTransaction {
@@ -428,6 +495,16 @@ enum NodeKind {
   NODE_KIND_LEAF_LIST = 4;
 }
 
+message EnumItem {
+  string name = 1;
+  int32 value = 2;
+}
+
+message BitItem {
+  string name = 1;
+  uint32 position = 2;
+}
+
 message NodeDescription {
   string name = 1;
   string namespace = 2;
@@ -438,6 +515,8 @@ message NodeDescription {
   repeated string children = 6;
   bool presence = 7;
   bool config = 8;
+  repeated EnumItem enums = 9;
+  repeated BitItem bits = 10;
 }
 
 message SchemaDemande {
@@ -542,6 +621,8 @@ service Server {
   // OuvertureFlux.
   rpc Callbacks(stream MessageVm) returns (stream MessageServeur);
   rpc RecordPoint(EnregistrerPointDemande) returns (EnregistrerPointReponse);
+  rpc RecordAction(EnregistrerActionDemande) returns (EnregistrerActionReponse);
+  rpc RecordValidation(EnregistrerValidationDemande) returns (EnregistrerValidationReponse);
   rpc ComponentState(EtatComposantDemande) returns (EtatComposantReponse);
 
   rpc OpenSession(OuvrirSessionDemande) returns (OuvrirSessionReponse);

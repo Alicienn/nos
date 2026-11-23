@@ -567,6 +567,110 @@ pub struct RecordedPoint {
     pub post_modification: bool,
 }
 
+/// An action point registered by a VM (`RecordAction`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedAction {
+    /// Name of the action point.
+    pub point: String,
+    /// VM that serves it.
+    pub vm: IdVm,
+    /// Registered Python class.
+    pub class_name: String,
+}
+
+/// A validation point registered by a VM (`RecordValidation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedValidation {
+    /// Name of the validation point.
+    pub point: String,
+    /// VM that serves it.
+    pub vm: IdVm,
+    /// Registered Python class.
+    pub class_name: String,
+}
+
+/// One input or output parameter exchanged with a Python `Action` callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionParam {
+    /// Relative YANG path of the leaf or leaf-list inside `input` / `output`.
+    pub path: String,
+    /// Scalar leaf value (when `is_leaf_list` is `false`).
+    pub value: Option<String>,
+    /// Leaf-list values (when `is_leaf_list` is `true`).
+    pub values: Vec<String>,
+    /// `true` when this parameter represents a YANG leaf-list.
+    pub is_leaf_list: bool,
+}
+
+impl ActionParam {
+    /// Builds a scalar leaf action parameter.
+    pub fn leaf(path: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            value: Some(value.into()),
+            values: Vec::new(),
+            is_leaf_list: false,
+        }
+    }
+
+    /// Builds a leaf-list action parameter.
+    pub fn leaf_list(path: impl Into<String>, values: Vec<String>) -> Self {
+        Self {
+            path: path.into(),
+            value: None,
+            values,
+            is_leaf_list: true,
+        }
+    }
+}
+
+/// Request to invoke a registered Python `ncs.dp.Action`.
+pub struct ActionRequest {
+    /// Registered actionpoint name.
+    pub point: String,
+    /// YANG action name.
+    pub name: String,
+    /// Keypath of the parent node where the action is invoked.
+    pub keypath: String,
+    /// User name (`uinfo.username`).
+    pub username: String,
+    /// User session identifier (`uinfo.usid`).
+    pub usid: u64,
+    /// User session context (`uinfo.context`).
+    pub user_context: String,
+    /// Input parameters passed to `cb_action`.
+    pub inputs: Vec<ActionParam>,
+    /// Optional transaction access exposed as `trans` to `cb_action`.
+    pub access: Option<Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>>,
+    /// Optional W3C `traceparent`.
+    pub traceparent: Option<String>,
+    /// Optional per-call timeout (capped by `ConfigBridge::action_timeout`).
+    pub timeout: Option<Duration>,
+}
+
+/// Output produced by a Python `ncs.dp.Action` callback.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ActionResult {
+    /// Output parameters written on `output` by `cb_action`.
+    pub outputs: Vec<ActionParam>,
+}
+
+/// Request to invoke a registered Python `ncs.dp.ValidationPoint`.
+pub struct ValidationRequest {
+    /// Registered validationpoint name.
+    pub point: String,
+    /// Keypath of the node being validated.
+    pub keypath: String,
+    /// String value of the node being validated.
+    pub value: String,
+    /// Optional transaction access for `validate_with_trans`.
+    pub access: Option<Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>>,
+    /// Optional W3C `traceparent`.
+    pub traceparent: Option<String>,
+    /// Optional per-call timeout (capped by `ConfigBridge::request_timeout`).
+    pub timeout: Option<Duration>,
+}
+
 /// Bridge counters, for the metrics of WP618.
 ///
 /// ```
@@ -687,6 +791,8 @@ struct Internal {
     stopped: AtomicBool,
     vms: Mutex<BTreeMap<String, Arc<VmInternal>>>,
     points: Mutex<BTreeMap<String, RecordedPoint>>,
+    actions: Mutex<BTreeMap<String, RecordedAction>>,
+    validations: Mutex<BTreeMap<String, RecordedValidation>>,
     counters: Mutex<BridgeCounters>,
     next: AtomicU64,
     directory: PathBuf,
@@ -758,6 +864,8 @@ pub fn decode_vm_messages(data: &[u8]) -> Result<usize, String> {
         proto::ReponseRappel,
         proto::BonjourDemande,
         proto::EnregistrerPointDemande,
+        proto::EnregistrerActionDemande,
+        proto::EnregistrerValidationDemande,
         proto::EtatComposantDemande,
         proto::OuvrirSessionDemande,
         proto::OuvrirTransactionDemande,
@@ -893,6 +1001,8 @@ impl PythonBridge {
                 stopped: AtomicBool::new(false),
                 vms: Mutex::new(BTreeMap::new()),
                 points: Mutex::new(BTreeMap::new()),
+                actions: Mutex::new(BTreeMap::new()),
+                validations: Mutex::new(BTreeMap::new()),
                 counters: Mutex::new(BridgeCounters::default()),
                 next: AtomicU64::new(1),
                 directory: folder,
@@ -1072,7 +1182,8 @@ impl PythonBridge {
         Ok(())
     }
 
-    /// Stops all VMs then the bridge; subsequent calls return `BridgeStopped`.
+    /// Stops all VMs gracefully (sending `DemandeArret` so `Application.teardown()` runs within
+    /// `stop_timeout`), then stops the bridge; subsequent calls return `BridgeStopped`.
     ///
     /// ```no_run
     /// # async fn example(bridge: &nos_compat::python_bridge::PythonBridge) {
@@ -1084,10 +1195,28 @@ impl PythonBridge {
             return;
         }
         let vms: Vec<_> = lock(&self.inner.vms).values().cloned().collect();
-        for vm in vms {
+        let stop_timeout = self.inner.config.stop_timeout;
+        let deadline = tokio::time::Instant::now()
+            .checked_add(stop_timeout)
+            .unwrap_or_else(tokio::time::Instant::now);
+        for vm in &vms {
             vm.stopped_voluntarily.store(true, Ordering::SeqCst);
+            let output = { lock(&vm.outputs).clone() };
+            if let Some(tx) = output {
+                let _ = tx
+                    .send(Ok(proto::MessageServeur {
+                        id_demande: 0,
+                        body: Some(proto::message_serveur::Body::Stop(proto::DemandeArret {
+                            timeout_ms: millis(stop_timeout),
+                        })),
+                    }))
+                    .await;
+            }
+        }
+        for vm in vms {
             let _cycle = vm.cycle_process.lock().await;
-            stop_process(&self.inner, &vm, Duration::ZERO).await;
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            stop_process(&self.inner, &vm, remaining).await;
             lock(&vm.state).status = VmStatus::WasHalted;
         }
     }
@@ -1120,6 +1249,338 @@ impl PythonBridge {
     /// ```
     pub fn points_recorded(&self) -> Vec<RecordedPoint> {
         lock(&self.inner.points).values().cloned().collect()
+    }
+
+    /// Action points registered by the VMs, sorted by actionpoint name.
+    pub fn actions_recorded(&self) -> Vec<RecordedAction> {
+        lock(&self.inner.actions).values().cloned().collect()
+    }
+
+    /// Validation points registered by the VMs, sorted by validationpoint name.
+    pub fn validations_recorded(&self) -> Vec<RecordedValidation> {
+        lock(&self.inner.validations).values().cloned().collect()
+    }
+
+    /// Invokes a registered Python action point (`ncs.dp.Action.cb_action`).
+    ///
+    /// On timeout, sends `DemandeAbortAction` so `cb_abort(self, uinfo)` runs before returning
+    /// `CompatError::TimeoutExceeded`.
+    pub async fn invoke_action(&self, req: ActionRequest) -> Result<ActionResult, CompatError> {
+        if self.inner.stopped.load(Ordering::SeqCst) {
+            return Err(CompatError::BridgeStopped);
+        }
+        let recorded = lock(&self.inner.actions)
+            .get(&req.point)
+            .cloned()
+            .ok_or_else(|| CompatError::MissingCallback {
+                servicepoint: req.point.clone(),
+            })?;
+        let vm = lock(&self.inner.vms)
+            .get(recorded.vm.name())
+            .cloned()
+            .ok_or_else(|| CompatError::VmDead {
+                vm: recorded.vm.name().to_owned(),
+                code: None,
+                signal: None,
+            })?;
+        let timeout = req
+            .timeout
+            .unwrap_or(self.inner.config.action_timeout)
+            .min(self.inner.config.action_timeout)
+            .min(Duration::from_millis(u32::MAX as u64));
+        let start = tokio::time::Instant::now();
+        let deadline = start.checked_add(timeout).unwrap_or(start);
+        let vm_name = recorded.vm.name().to_owned();
+        let sender = wait_stream(&self.inner, &vm, &vm_name, deadline, timeout, "action").await?;
+        let permit = tokio::time::timeout_at(deadline, vm.semaphore.acquire())
+            .await
+            .map_err(|_| {
+                let mut counters = lock(&self.inner.counters);
+                counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+                CompatError::TimeoutExceeded {
+                    vm: vm_name.clone(),
+                    call: "action".into(),
+                    timeout_ms: millis(timeout) as u64,
+                }
+            })?
+            .map_err(|_| CompatError::VmDead {
+                vm: vm_name.clone(),
+                code: None,
+                signal: None,
+            })?;
+        let traceparent = req
+            .traceparent
+            .filter(|t| !t.is_empty())
+            .map(|t| sanitize_line(&t, 128))
+            .or_else(new_traceparent)
+            .unwrap_or_default();
+        let tx = if let Some(acc) = req.access {
+            let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
+            lock(&vm.access).insert(id, acc);
+            lock(&vm.deadlines).insert(id, deadline);
+            id
+        } else {
+            0
+        };
+        let req_id = self.inner.next.fetch_add(1, Ordering::Relaxed);
+        let (ot, or) = oneshot::channel();
+        lock(&vm.waiting).insert(req_id, ot);
+        let inputs = req
+            .inputs
+            .into_iter()
+            .map(|p| proto::ActionParam {
+                path: p.path,
+                value: p.value.unwrap_or_default(),
+                values: p.values,
+                is_leaf_list: p.is_leaf_list,
+            })
+            .collect();
+        let msg = proto::MessageServeur {
+            id_demande: req_id,
+            body: Some(proto::message_serveur::Body::Action(proto::DemandeAction {
+                context: Some(proto::Context {
+                    vm: vm_name.clone(),
+                    transaction: tx,
+                    traceparent,
+                }),
+                point: req.point.clone(),
+                name: req.name,
+                keypath: req.keypath,
+                username: req.username.clone(),
+                usid: req.usid,
+                user_context: req.user_context.clone(),
+                inputs,
+                timeout_ms: millis(timeout),
+            })),
+        };
+        let send_res = tokio::time::timeout_at(deadline, sender.send(Ok(msg))).await;
+        if !matches!(send_res, Ok(Ok(()))) {
+            if tx != 0 {
+                lock(&vm.access).remove(&tx);
+                lock(&vm.deadlines).remove(&tx);
+            }
+            lock(&vm.waiting).remove(&req_id);
+            drop(permit);
+            return Err(match send_res {
+                Err(_) => CompatError::TimeoutExceeded {
+                    vm: vm_name,
+                    call: "action".into(),
+                    timeout_ms: millis(timeout) as u64,
+                },
+                _ => CompatError::VmDead {
+                    vm: vm_name,
+                    code: None,
+                    signal: None,
+                },
+            });
+        }
+        let result = tokio::time::timeout_at(deadline, or).await;
+        if tx != 0 {
+            lock(&vm.access).remove(&tx);
+            lock(&vm.deadlines).remove(&tx);
+        }
+        drop(permit);
+        match result {
+            Err(_) => {
+                // Notify the VM so `cb_abort(uinfo)` runs before reporting timeout.
+                let abort_msg = proto::MessageServeur {
+                    id_demande: self.inner.next.fetch_add(1, Ordering::Relaxed),
+                    body: Some(proto::message_serveur::Body::AbortAction(
+                        proto::DemandeAbortAction {
+                            target_id_demande: req_id,
+                            point: req.point,
+                            username: req.username,
+                            usid: req.usid,
+                            user_context: req.user_context,
+                        },
+                    )),
+                };
+                let _ = sender.send(Ok(abort_msg)).await;
+                let grace = self
+                    .inner
+                    .config
+                    .stop_timeout
+                    .min(Duration::from_millis(250));
+                tokio::time::sleep(grace).await;
+                lock(&vm.waiting).remove(&req_id);
+                let mut counters = lock(&self.inner.counters);
+                counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+                Err(CompatError::TimeoutExceeded {
+                    vm: vm_name,
+                    call: "action".into(),
+                    timeout_ms: millis(timeout) as u64,
+                })
+            }
+            Ok(Err(_)) => Err(CompatError::VmDead {
+                vm: vm_name,
+                code: None,
+                signal: None,
+            }),
+            Ok(Ok(rep)) => match rep.outcome {
+                Some(proto::reponse_rappel::Outcome::Success(s)) => Ok(ActionResult {
+                    outputs: s
+                        .outputs
+                        .into_iter()
+                        .map(|p| ActionParam {
+                            path: p.path,
+                            value: (!p.is_leaf_list).then_some(p.value),
+                            values: p.values,
+                            is_leaf_list: p.is_leaf_list,
+                        })
+                        .collect(),
+                }),
+                Some(proto::reponse_rappel::Outcome::Error(e)) => {
+                    Err(CompatError::ExceptionPython {
+                        vm: vm_name,
+                        point: req.point,
+                        class_name: sanitize_line(&e.class_name, 256),
+                        message: sanitize_line(&e.message, 1024),
+                        trace: sanitize_trace(&e.trace, 8192),
+                    })
+                }
+                None => Err(CompatError::BridgeProtocol {
+                    vm: vm_name,
+                    reason: "action reply without outcome".into(),
+                }),
+            },
+        }
+    }
+
+    /// Invokes a registered Python validation point (`ncs.dp.ValidationPoint.cb_validate`).
+    pub async fn invoke_validation(&self, req: ValidationRequest) -> Result<(), CompatError> {
+        if self.inner.stopped.load(Ordering::SeqCst) {
+            return Err(CompatError::BridgeStopped);
+        }
+        let recorded = lock(&self.inner.validations)
+            .get(&req.point)
+            .cloned()
+            .ok_or_else(|| CompatError::MissingCallback {
+                servicepoint: req.point.clone(),
+            })?;
+        let vm = lock(&self.inner.vms)
+            .get(recorded.vm.name())
+            .cloned()
+            .ok_or_else(|| CompatError::VmDead {
+                vm: recorded.vm.name().to_owned(),
+                code: None,
+                signal: None,
+            })?;
+        let timeout = req
+            .timeout
+            .unwrap_or(self.inner.config.request_timeout)
+            .min(self.inner.config.request_timeout)
+            .min(Duration::from_millis(u32::MAX as u64));
+        let start = tokio::time::Instant::now();
+        let deadline = start.checked_add(timeout).unwrap_or(start);
+        let vm_name = recorded.vm.name().to_owned();
+        let sender = wait_stream(&self.inner, &vm, &vm_name, deadline, timeout, "request").await?;
+        let permit = tokio::time::timeout_at(deadline, vm.semaphore.acquire())
+            .await
+            .map_err(|_| CompatError::TimeoutExceeded {
+                vm: vm_name.clone(),
+                call: "request".into(),
+                timeout_ms: millis(timeout) as u64,
+            })?
+            .map_err(|_| CompatError::VmDead {
+                vm: vm_name.clone(),
+                code: None,
+                signal: None,
+            })?;
+        let traceparent = req
+            .traceparent
+            .filter(|t| !t.is_empty())
+            .map(|t| sanitize_line(&t, 128))
+            .or_else(new_traceparent)
+            .unwrap_or_default();
+        let tx = if let Some(acc) = req.access {
+            let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
+            lock(&vm.access).insert(id, acc);
+            lock(&vm.deadlines).insert(id, deadline);
+            id
+        } else {
+            0
+        };
+        let req_id = self.inner.next.fetch_add(1, Ordering::Relaxed);
+        let (ot, or) = oneshot::channel();
+        lock(&vm.waiting).insert(req_id, ot);
+        let msg = proto::MessageServeur {
+            id_demande: req_id,
+            body: Some(proto::message_serveur::Body::Validation(
+                proto::DemandeValidation {
+                    context: Some(proto::Context {
+                        vm: vm_name.clone(),
+                        transaction: tx,
+                        traceparent,
+                    }),
+                    point: req.point.clone(),
+                    keypath: req.keypath,
+                    value: req.value,
+                    timeout_ms: millis(timeout),
+                },
+            )),
+        };
+        let send_res = tokio::time::timeout_at(deadline, sender.send(Ok(msg))).await;
+        if !matches!(send_res, Ok(Ok(()))) {
+            if tx != 0 {
+                lock(&vm.access).remove(&tx);
+                lock(&vm.deadlines).remove(&tx);
+            }
+            lock(&vm.waiting).remove(&req_id);
+            drop(permit);
+            return Err(CompatError::VmDead {
+                vm: vm_name,
+                code: None,
+                signal: None,
+            });
+        }
+        let result = tokio::time::timeout_at(deadline, or).await;
+        if tx != 0 {
+            lock(&vm.access).remove(&tx);
+            lock(&vm.deadlines).remove(&tx);
+        }
+        drop(permit);
+        match result {
+            Err(_) => {
+                lock(&vm.waiting).remove(&req_id);
+                Err(CompatError::TimeoutExceeded {
+                    vm: vm_name,
+                    call: "request".into(),
+                    timeout_ms: millis(timeout) as u64,
+                })
+            }
+            Ok(Err(_)) => Err(CompatError::VmDead {
+                vm: vm_name,
+                code: None,
+                signal: None,
+            }),
+            Ok(Ok(rep)) => match rep.outcome {
+                Some(proto::reponse_rappel::Outcome::Success(s)) if s.validation_code == 0 => {
+                    Ok(())
+                }
+                Some(proto::reponse_rappel::Outcome::Success(s)) => {
+                    Err(CompatError::ExceptionPython {
+                        vm: vm_name,
+                        point: req.point,
+                        class_name: "ncs.dp.ValidationError".into(),
+                        message: format!("validation returned status {}", s.validation_code),
+                        trace: String::new(),
+                    })
+                }
+                Some(proto::reponse_rappel::Outcome::Error(e)) => {
+                    Err(CompatError::ExceptionPython {
+                        vm: vm_name,
+                        point: req.point,
+                        class_name: sanitize_line(&e.class_name, 256),
+                        message: sanitize_line(&e.message, 1024),
+                        trace: sanitize_trace(&e.trace, 8192),
+                    })
+                }
+                None => Err(CompatError::BridgeProtocol {
+                    vm: vm_name,
+                    reason: "validation reply without outcome".into(),
+                }),
+            },
+        }
     }
 
     /// The bridge counters (restarts, callbacks, timeouts).
@@ -2126,6 +2587,70 @@ impl proto::server_server::Server for GrpcBridge {
             error: None,
         }))
     }
+    async fn record_action(
+        &self,
+        r: Request<proto::EnregistrerActionDemande>,
+    ) -> Result<Response<proto::EnregistrerActionReponse>, Status> {
+        auth(&r, &self.vm)?;
+        let d = r.into_inner();
+        identity(&self.vm, d.context.as_ref())?;
+        if d.point.len() > 128 || d.class_name.len() > 256 {
+            return Err(Status::resource_exhausted("field too long"));
+        }
+        let name = self
+            .vm
+            .state
+            .lock()
+            .map(|e| e.id.clone())
+            .unwrap_or_else(|_| IdVm::new("?"));
+        let mut actions = lock(&self.inner.actions);
+        if actions.get(&d.point).is_some_and(|a| a.vm != name) {
+            return Err(Status::already_exists("action already registered"));
+        }
+        actions.insert(
+            d.point.clone(),
+            RecordedAction {
+                point: d.point,
+                vm: name,
+                class_name: sanitize_line(&d.class_name, 256),
+            },
+        );
+        Ok(Response::new(proto::EnregistrerActionReponse {
+            error: None,
+        }))
+    }
+    async fn record_validation(
+        &self,
+        r: Request<proto::EnregistrerValidationDemande>,
+    ) -> Result<Response<proto::EnregistrerValidationReponse>, Status> {
+        auth(&r, &self.vm)?;
+        let d = r.into_inner();
+        identity(&self.vm, d.context.as_ref())?;
+        if d.point.len() > 128 || d.class_name.len() > 256 {
+            return Err(Status::resource_exhausted("field too long"));
+        }
+        let name = self
+            .vm
+            .state
+            .lock()
+            .map(|e| e.id.clone())
+            .unwrap_or_else(|_| IdVm::new("?"));
+        let mut validations = lock(&self.inner.validations);
+        if validations.get(&d.point).is_some_and(|v| v.vm != name) {
+            return Err(Status::already_exists("validation already registered"));
+        }
+        validations.insert(
+            d.point.clone(),
+            RecordedValidation {
+                point: d.point,
+                vm: name,
+                class_name: sanitize_line(&d.class_name, 256),
+            },
+        );
+        Ok(Response::new(proto::EnregistrerValidationReponse {
+            error: None,
+        }))
+    }
     async fn component_state(
         &self,
         r: Request<proto::EtatComposantDemande>,
@@ -2582,6 +3107,36 @@ fn field(s: &str, max: usize) -> Result<(), RpcError> {
 }
 fn node_proto(n: nos_services::servicepoint::NodeDescription) -> proto::NodeDescription {
     use nos_services::servicepoint::NodeKind as G;
+    let raw_type = n.type_yang.unwrap_or_default();
+    let mut enums = Vec::new();
+    let mut bits = Vec::new();
+    let type_yang = if let Some(rest) = raw_type.strip_prefix("enumeration:") {
+        for entry in rest.split(',') {
+            if let Some((name, val)) = entry.split_once('=')
+                && let Ok(value) = val.parse::<i32>()
+            {
+                enums.push(proto::EnumItem {
+                    name: name.to_owned(),
+                    value,
+                });
+            }
+        }
+        "enumeration".to_owned()
+    } else if let Some(rest) = raw_type.strip_prefix("bits:") {
+        for entry in rest.split(',') {
+            if let Some((name, pos)) = entry.split_once('=')
+                && let Ok(position) = pos.parse::<u32>()
+            {
+                bits.push(proto::BitItem {
+                    name: name.to_owned(),
+                    position,
+                });
+            }
+        }
+        "bits".to_owned()
+    } else {
+        raw_type
+    };
     proto::NodeDescription {
         name: n.name,
         namespace: n.namespace,
@@ -2592,11 +3147,47 @@ fn node_proto(n: nos_services::servicepoint::NodeDescription) -> proto::NodeDesc
             G::Leaf => 3,
             G::LeafList => 4,
         },
-        type_yang: n.type_yang.unwrap_or_default(),
+        type_yang,
         keys: n.keys,
         children: n.children,
         presence: n.presence,
         config: n.config,
+        enums,
+        bits,
+    }
+}
+
+async fn wait_stream(
+    i: &Arc<Internal>,
+    vm: &Arc<VmInternal>,
+    vm_name: &str,
+    deadline: tokio::time::Instant,
+    timeout: Duration,
+    call: &str,
+) -> Result<mpsc::Sender<Result<proto::MessageServeur, Status>>, CompatError> {
+    loop {
+        let status = lock(&vm.state).status;
+        if matches!(status, VmStatus::InFailure | VmStatus::WasHalted) {
+            return Err(CompatError::VmDead {
+                vm: vm_name.to_owned(),
+                code: None,
+                signal: None,
+            });
+        }
+        if let Some(tx) = lock(&vm.outputs).clone() {
+            return Ok(tx);
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            let mut counters = lock(&i.counters);
+            counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+            return Err(CompatError::TimeoutExceeded {
+                vm: vm_name.to_owned(),
+                call: call.to_owned(),
+                timeout_ms: millis(timeout) as u64,
+            });
+        }
+        tokio::time::sleep(remaining.min(Duration::from_millis(10))).await;
     }
 }
 
@@ -2649,6 +3240,28 @@ impl nos_services::servicepoint::ExternalServiceCallback for BridgeCallback {
     > {
         Box::pin(async move { callback_create(&self.inner, &self.point, c).await })
     }
+    fn pre_modification(
+        &self,
+        c: nos_services::servicepoint::ChangeContext,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<(), nos_services::servicepoint::ExternalCallbackError>,
+    > {
+        Box::pin(async move {
+            callback_modification(&self.inner, &self.point, proto::Phase::PreModification, c).await
+        })
+    }
+    fn post_modification(
+        &self,
+        c: nos_services::servicepoint::ChangeContext,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<(), nos_services::servicepoint::ExternalCallbackError>,
+    > {
+        Box::pin(async move {
+            callback_modification(&self.inner, &self.point, proto::Phase::PostModification, c).await
+        })
+    }
     fn capabilities(&self) -> nos_services::servicepoint::CallbackCapabilities {
         lock(&self.inner.points)
             .get(&self.point)
@@ -2657,6 +3270,205 @@ impl nos_services::servicepoint::ExternalServiceCallback for BridgeCallback {
                 post_modification: p.post_modification,
             })
             .unwrap_or_default()
+    }
+}
+
+async fn callback_modification(
+    i: &Arc<Internal>,
+    point: &str,
+    phase: proto::Phase,
+    c: nos_services::servicepoint::ChangeContext,
+) -> Result<(), nos_services::servicepoint::ExternalCallbackError> {
+    let mut measure = CallbackMeasure::new(i.clone());
+    let timeout = c
+        .timeout
+        .unwrap_or(i.config.request_timeout)
+        .min(i.config.request_timeout)
+        .min(Duration::from_millis(u32::MAX as u64));
+    let start = tokio::time::Instant::now();
+    let deadline = start.checked_add(timeout).unwrap_or(start);
+    let p = lock(&i.points)
+        .get(point)
+        .cloned()
+        .ok_or(nos_services::servicepoint::ExternalCallbackError::Absent)?;
+    let vm = lock(&i.vms).get(p.vm.name()).cloned().ok_or_else(|| {
+        nos_services::servicepoint::ExternalCallbackError::VmDead {
+            vm: p.vm.name().into(),
+        }
+    })?;
+    loop {
+        let status = lock(&vm.state).status;
+        if matches!(status, VmStatus::InFailure | VmStatus::WasHalted) {
+            return Err(nos_services::servicepoint::ExternalCallbackError::VmDead {
+                vm: p.vm.name().into(),
+            });
+        }
+        if lock(&vm.outputs).is_some() {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            let mut counters = lock(&i.counters);
+            counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+            return Err(
+                nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                    timeout_ms: millis(timeout) as u64,
+                },
+            );
+        }
+        tokio::time::sleep(remaining.min(Duration::from_millis(10))).await;
+    }
+    let permit = tokio::time::timeout_at(deadline, vm.semaphore.acquire())
+        .await
+        .map_err(|_| {
+            let mut counters = lock(&i.counters);
+            counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+            nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                timeout_ms: millis(timeout) as u64,
+            }
+        })?
+        .map_err(
+            |_| nos_services::servicepoint::ExternalCallbackError::VmDead {
+                vm: p.vm.name().into(),
+            },
+        )?;
+    let sender = lock(&vm.outputs).clone().ok_or_else(|| {
+        nos_services::servicepoint::ExternalCallbackError::VmDead {
+            vm: p.vm.name().into(),
+        }
+    })?;
+    let traceparent = c
+        .traceparent
+        .filter(|trace| !trace.is_empty())
+        .map(|trace| sanitize_line(&trace, 128))
+        .or_else(new_traceparent)
+        .ok_or_else(
+            || nos_services::servicepoint::ExternalCallbackError::Protocol {
+                reason: "system randomness source unavailable for the trace".into(),
+            },
+        )?;
+    let tx = i.next.fetch_add(1, Ordering::Relaxed);
+    lock(&vm.access).insert(tx, c.access.clone());
+    lock(&vm.deadlines).insert(tx, deadline);
+    let id = i.next.fetch_add(1, Ordering::Relaxed);
+    let (ot, or) = oneshot::channel();
+    lock(&vm.waiting).insert(id, ot);
+    let operation = match c.operation {
+        nos_services::servicepoint::OperationModification::Creation => {
+            proto::Operation::Creation as i32
+        }
+        nos_services::servicepoint::OperationModification::Modification => {
+            proto::Operation::Modification as i32
+        }
+        nos_services::servicepoint::OperationModification::Deletion => {
+            proto::Operation::Deletion as i32
+        }
+    };
+    let props = c
+        .properties
+        .iter()
+        .map(|(name, value)| proto::Propriete {
+            name: name.clone(),
+            value: value.clone(),
+        })
+        .collect();
+    let msg = proto::MessageServeur {
+        id_demande: id,
+        body: Some(proto::message_serveur::Body::Modification(
+            proto::DemandeModification {
+                context: Some(proto::Context {
+                    vm: p.vm.name().into(),
+                    transaction: tx,
+                    traceparent,
+                }),
+                phase: phase as i32,
+                operation,
+                point: point.into(),
+                service_path: c.service_path,
+                properties: props,
+                timeout_ms: millis(timeout),
+            },
+        )),
+    };
+    let send = tokio::time::timeout_at(deadline, sender.send(Ok(msg))).await;
+    if !matches!(send, Ok(Ok(()))) {
+        lock(&vm.access).remove(&tx);
+        lock(&vm.deadlines).remove(&tx);
+        lock(&vm.waiting).remove(&id);
+        drop(permit);
+        return Err(match send {
+            Err(_) => {
+                let mut counters = lock(&i.counters);
+                counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+                drop(counters);
+                note_delay(&vm, millis(timeout));
+                kill_blocked_vm(&vm);
+                nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                    timeout_ms: millis(timeout) as u64,
+                }
+            }
+            _ => nos_services::servicepoint::ExternalCallbackError::VmDead {
+                vm: p.vm.name().into(),
+            },
+        });
+    }
+    let result = tokio::time::timeout_at(deadline, or).await;
+    lock(&vm.access).remove(&tx);
+    lock(&vm.deadlines).remove(&tx);
+    drop(permit);
+    match result {
+        Err(_) => {
+            let mut counters = lock(&i.counters);
+            counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+            drop(counters);
+            note_delay(&vm, millis(timeout));
+            kill_blocked_vm(&vm);
+            Err(
+                nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                    timeout_ms: millis(timeout) as u64,
+                },
+            )
+        }
+        Ok(Err(_)) => Err(nos_services::servicepoint::ExternalCallbackError::VmDead {
+            vm: p.vm.name().into(),
+        }),
+        Ok(Ok(rep)) => match rep.outcome {
+            Some(proto::reponse_rappel::Outcome::Success(_)) => {
+                measure.success = true;
+                Ok(())
+            }
+            Some(proto::reponse_rappel::Outcome::Error(e)) => {
+                match proto::CodeErreur::try_from(e.code).ok() {
+                    Some(proto::CodeErreur::Exception) => Err(
+                        nos_services::servicepoint::ExternalCallbackError::Exception {
+                            class_name: sanitize_line(&e.class_name, 256),
+                            message: sanitize_line(&e.message, 1024),
+                            trace: sanitize_trace(&e.trace, 8192),
+                        },
+                    ),
+                    Some(proto::CodeErreur::Internal) if e.class_name == "VmMorte" => {
+                        Err(nos_services::servicepoint::ExternalCallbackError::VmDead {
+                            vm: p.vm.name().into(),
+                        })
+                    }
+                    Some(proto::CodeErreur::Timeout) => Err(
+                        nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                            timeout_ms: millis(timeout) as u64,
+                        },
+                    ),
+                    _ => Err(
+                        nos_services::servicepoint::ExternalCallbackError::Protocol {
+                            reason: sanitize_line(&e.message, 1024),
+                        },
+                    ),
+                }
+            }
+            None => Err(
+                nos_services::servicepoint::ExternalCallbackError::Protocol {
+                    reason: "reply without result".into(),
+                },
+            ),
+        },
     }
 }
 async fn callback_create(
@@ -2921,6 +3733,8 @@ mod tests {
             stopped: AtomicBool::new(false),
             vms: Mutex::new(vms),
             points: Mutex::new(BTreeMap::new()),
+            actions: Mutex::new(BTreeMap::new()),
+            validations: Mutex::new(BTreeMap::new()),
             counters: Mutex::new(BridgeCounters::default()),
             next: AtomicU64::new(0),
             directory: std::env::temp_dir(),
