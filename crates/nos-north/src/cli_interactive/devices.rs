@@ -1125,4 +1125,196 @@ mod tests {
         a.removal(r1);
         assert!(matches!(a.requests()[0], DeviceRequest::Remove(_)));
     }
+
+    #[test]
+    fn completion_covers_show_configuration_devices_no_and_device_type_steps() {
+        let n = names();
+        let ids = vec!["sros-nc:sros-nc".to_owned(), "ios-nc:ios-nc".to_owned()];
+        let op = ModeCli::Operational;
+        let cf = ModeCli::Configuration;
+
+        // `show configuration devices ...` and `show configuration commit changes devices ...`
+        for prefix in [
+            "show configuration devices ",
+            "show running-config devices ",
+            "show configuration commit changes devices ",
+            "do show configuration devices ",
+        ] {
+            let mode = if prefix.starts_with("do ") { cf } else { op };
+            assert_eq!(
+                texts(completer_equipements(prefix, mode, &n, true)),
+                ["device"],
+                "{prefix}"
+            );
+        }
+        assert_eq!(
+            texts(completer_equipements(
+                "show configuration devices device pe-",
+                op,
+                &n,
+                true
+            )),
+            ["pe-nantes", "pe-paris"]
+        );
+        assert_eq!(
+            texts(completer_equipements(
+                "show configuration devices device pe-nantes ",
+                op,
+                &n,
+                true
+            )),
+            ["config"]
+        );
+        assert!(
+            completer_equipements(
+                "show configuration devices device pe-nantes config ",
+                op,
+                &n,
+                true
+            )
+            .is_none()
+        );
+        assert_eq!(
+            texts(completer_equipements(
+                "show devices device pe-nantes ",
+                op,
+                &n,
+                true
+            )),
+            ["config"]
+        );
+        assert!(
+            completer_equipements("show devices device pe-nantes config ", op, &n, true).is_none()
+        );
+
+        // `no devices device <id> ` only proposes `config`
+        assert_eq!(
+            texts(completer_equipements(
+                "no devices device pe-nantes ",
+                cf,
+                &n,
+                true
+            )),
+            ["config"]
+        );
+
+        // `device-type` step-by-step including partial words
+        assert_eq!(
+            texts(completer_equipements_with_ned_ids(
+                "devices device pe-nantes device-type ",
+                cf,
+                &n,
+                &ids,
+                true
+            )),
+            ["netconf"]
+        );
+        assert_eq!(
+            texts(completer_equipements_with_ned_ids(
+                "devices device pe-nantes device-type n",
+                cf,
+                &n,
+                &ids,
+                true
+            )),
+            ["netconf"]
+        );
+        assert_eq!(
+            texts(completer_equipements_with_ned_ids(
+                "devices device pe-nantes device-type netconf ",
+                cf,
+                &n,
+                &ids,
+                true
+            )),
+            ["ned-id"]
+        );
+        assert_eq!(
+            texts(completer_equipements_with_ned_ids(
+                "devices device pe-nantes device-type netconf n",
+                cf,
+                &n,
+                &ids,
+                true
+            )),
+            ["ned-id"]
+        );
+        assert!(
+            texts(completer_equipements_with_ned_ids(
+                "devices device pe-nantes device-type netconf ned-id sros-nc:sros-nc ",
+                cf,
+                &n,
+                &ids,
+                true
+            ))
+            .is_empty()
+        );
+
+        // No duplicate proposals after complete action arguments
+        assert_eq!(
+            texts(completer_equipements(
+                "devices device pe-nantes ssh ",
+                op,
+                &n,
+                true
+            )),
+            ["fetch-host-keys"]
+        );
+        assert!(
+            texts(completer_equipements(
+                "devices device pe-nantes ssh fetch-host-keys ",
+                op,
+                &n,
+                true
+            ))
+            .is_empty()
+        );
+        assert_eq!(
+            texts(completer_equipements(
+                "devices device pe-nantes check-sync ",
+                op,
+                &n,
+                true
+            )),
+            ["deep"]
+        );
+        assert!(
+            texts(completer_equipements(
+                "devices device pe-nantes check-sync deep ",
+                op,
+                &n,
+                true
+            ))
+            .is_empty()
+        );
+
+        // Field value hints
+        assert_eq!(
+            texts(completer_equipements(
+                "devices device pe-nantes address ",
+                cf,
+                &n,
+                true
+            )),
+            ["<address>"]
+        );
+        assert_eq!(
+            texts(completer_equipements(
+                "devices device pe-nantes credentials ",
+                cf,
+                &n,
+                true
+            )),
+            ["<USER_VARIABLE>"]
+        );
+        assert_eq!(
+            texts(completer_equipements(
+                "devices device pe-nantes credentials USER_ENV ",
+                cf,
+                &n,
+                true
+            )),
+            ["<PASSWORD_VARIABLE>"]
+        );
+    }
 }

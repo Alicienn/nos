@@ -319,7 +319,8 @@ fn rendered_cli_changes(candidate: &str, running: &str) -> String {
             None => Some(0),
             Some((_, running_id, _)) => *running_id,
         };
-        let running_id = parent_running_id.and_then(|pid| running_nodes.get(&(pid, *line)).copied());
+        let running_id =
+            parent_running_id.and_then(|pid| running_nodes.get(&(pid, *line)).copied());
         if running_id.is_none() {
             retained[index] = true;
             for (_, _, parent) in parents.iter().rev() {
@@ -446,7 +447,7 @@ fn line_geometry(
         (total_chars - 1) / width
     };
     let at_end = cursor_chars >= total_chars;
-    let pending_wrap = at_end && total_chars > 0 && total_chars % width == 0;
+    let pending_wrap = at_end && total_chars > 0 && total_chars.is_multiple_of(width);
     let (cursor_row, cursor_col) = if pending_wrap {
         (end_row, width - 1)
     } else if at_end {
@@ -969,7 +970,8 @@ impl SessionCli {
                                         }
                                     }
                                 } else {
-                                    match self.sequence_terminal.as_slice() {
+                                    let seq = std::mem::take(&mut self.sequence_terminal);
+                                    match seq.as_slice() {
                                         b"\x1b[D" => {
                                             let target = self.previous_character(self.cursor);
                                             self.set_cursor_position(
@@ -1024,10 +1026,10 @@ impl SessionCli {
                                                 line_to_redraw,
                                             );
                                         }
-                                        b"\x1b[127;5u" | b"\x1b[127;3u" | b"\x1b[8;5~" => {
-                                            if self.delete_previous_word() {
-                                                line_to_redraw = true;
-                                            }
+                                        b"\x1b[127;5u" | b"\x1b[127;3u" | b"\x1b[8;5~"
+                                            if self.delete_previous_word() =>
+                                        {
+                                            line_to_redraw = true;
                                         }
                                         _ => {}
                                     }
@@ -2248,8 +2250,8 @@ impl SessionCli {
                             })
                             .unwrap_or_else(|| "YANG type".to_owned());
                         let mut source = if error.message == "invalid list key" {
-                            let bad_index = key_pos
-                                .unwrap_or_else(|| statement.path.len().saturating_sub(1));
+                            let bad_index =
+                                key_pos.unwrap_or_else(|| statement.path.len().saturating_sub(1));
                             statement
                                 .path
                                 .iter()
@@ -4080,6 +4082,20 @@ module ex-cli {
     leaf-list tags { type string; }
     list item { key "id"; ordered-by user; leaf id { type string; } leaf mtu { type uint16; } }
     list slot { key "num"; leaf num { type uint32; } leaf mtu { type uint16; } }
+    list interface {
+      key "type interface-id";
+      leaf type { type string; }
+      leaf interface-id { type string; }
+      leaf mtu { type uint16; }
+      leaf description { type string; }
+    }
+    list route {
+      key "af prefix nh-id";
+      leaf af { type string; }
+      leaf prefix { type string; }
+      leaf nh-id { type uint16; }
+      leaf metric { type uint32; }
+    }
   } }
 }
 "#;
@@ -4130,6 +4146,10 @@ module ex-cli {
         struct SpyState {
             candidate: Option<DataTree>,
             running: Option<DataTree>,
+            distinct_running: bool,
+            dry_run_plan_text: Option<String>,
+            multiline_error: bool,
+            devices: Vec<DeviceId>,
             calls: Vec<&'static str>,
             modifications: Vec<NorthboundModification>,
             refuse: bool,
@@ -4247,7 +4267,24 @@ module ex-cli {
                 Box::pin(std::future::ready(Ok(schema())))
             }
             fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
-                Box::pin(std::future::ready(Ok(Vec::new())))
+                Box::pin(std::future::ready(Ok(self.g().devices.clone())))
+            }
+            fn packages_state(&self) -> FutureCore<'_, Vec<crate::commands::PackageSummary>> {
+                Box::pin(std::future::ready(Ok(vec![
+                    crate::commands::PackageSummary {
+                        name: "alpha".to_owned(),
+                        version: "1.0".to_owned(),
+                        active: true,
+                        error: None,
+                        warnings: Vec::new(),
+                        components: Vec::new(),
+                    },
+                ])))
+            }
+            fn package_detail(&self, name: &str) -> FutureCore<'_, Option<String>> {
+                let detail = (name == "alpha")
+                    .then(|| "Package: alpha\nVersion: 1.0\nStatus: active".to_owned());
+                Box::pin(std::future::ready(Ok(detail)))
             }
             fn list_inventory(
                 &self,
@@ -4270,16 +4307,31 @@ module ex-cli {
             fn read_config(
                 &self,
                 _: &Identity,
-                _: Datastore,
+                datastore: Datastore,
                 _: &NorthboundTarget,
                 _: ReadVersion,
             ) -> FutureCore<'_, Option<DataTree>> {
                 let mut e = self.g();
                 e.calls.push("lire_config");
                 if e.read_failure {
+                    if e.multiline_error {
+                        return Box::pin(std::future::ready(Err(NorthError::Protocol {
+                            error_type: crate::errors::ErrorType::Application,
+                            label: crate::errors::ErrorLabel::InvalidValue,
+                            path: Some("/ex-cli:ex/top/name".to_owned()),
+                            message: "first error line\nsecond error line".to_owned(),
+                            app_tag: None,
+                            info: Vec::new(),
+                        })));
+                    }
                     return Box::pin(std::future::ready(Err(Self::path_error())));
                 }
-                Box::pin(std::future::ready(Ok(e.candidate.clone())))
+                let tree = if e.distinct_running && datastore == Datastore::Running {
+                    e.running.clone()
+                } else {
+                    e.candidate.clone()
+                };
+                Box::pin(std::future::ready(Ok(tree)))
             }
             fn read_state(
                 &self,
@@ -4297,16 +4349,56 @@ module ex-cli {
                 error()
             }
             fn prepare_candidate_plan(&self, _: &Identity) -> FutureCore<'_, NorthPlan> {
-                self.g().calls.push("preparer_plan_candidate");
+                let mut e = self.g();
+                e.calls.push("preparer_plan_candidate");
+                if e.dry_run_plan_text.is_some() {
+                    let desired = e
+                        .candidate
+                        .clone()
+                        .unwrap_or_else(|| DataTree::new(schema()));
+                    let difference = nos_data::diff::diff(&desired, &desired).expect("diff");
+                    let device = DeviceId::new("sros1").expect("id");
+                    let plan = nos_txn::plan::Plan {
+                        id: nos_txn::tracked::IdTransaction::from_value(1),
+                        device: device.clone(),
+                        version_base: nos_store::engine::CommitNumber(1),
+                        target: nos_data::tree::IdDatastore::Running,
+                        revision_sent: difference.in_revision(nos_data::merge::Deletion::Delete),
+                        difference,
+                        desired: desired.clone(),
+                        load: Vec::new(),
+                        steps: Vec::new(),
+                        fingerprint: nos_txn::plan::PlanFingerprint::from_bytes([0; 32]),
+                        default_operation: DefaultOperation::Merge,
+                        fingerprint_schema: desired.fingerprint_schema(),
+                        defaults_mode: nos_data::defaults::DefaultMode::Explicit,
+                    };
+                    return Box::pin(std::future::ready(Ok(NorthPlan {
+                        fingerprint: plan.fingerprint,
+                        devices: vec![device],
+                        empty: false,
+                        plan,
+                    })));
+                }
                 Box::pin(std::future::ready(Err(Self::path_error())))
             }
             fn apply_plan(
                 &self,
                 _: &Identity,
-                _: &NorthPlan,
-                _: &NorthCommitOptions,
+                plan: &NorthPlan,
+                options: &NorthCommitOptions,
             ) -> FutureCore<'_, NorthboundCommitResult> {
-                self.g().calls.push("appliquer_plan");
+                let mut e = self.g();
+                e.calls.push("appliquer_plan");
+                if options.without_effect
+                    && let Some(text) = e.dry_run_plan_text.clone()
+                {
+                    return Box::pin(std::future::ready(Ok(NorthboundCommitResult {
+                        transaction: plan.plan.id,
+                        version: None,
+                        plan_text: Some(text),
+                    })));
+                }
                 error()
             }
             fn modify_candidate(
@@ -5016,6 +5108,819 @@ module ex-cli {
             let out = send(&mut s, b"revert devices device sim-r1 config ex top name\r").await;
             assert!(!out.contains("Error:"), "{out}");
             assert_eq!(c.g().modifications.len(), prior);
+        }
+
+        fn session_with_size(columns: u16, lines: u16) -> (SessionCli, Arc<SpyCore>) {
+            let core = SpyCore::new();
+            let context = Arc::new(ListenersContext::new(
+                core.clone(),
+                Arc::new(AuthSpy),
+                ListenerLimits::default(),
+            ));
+            let identity = Identity::new_value(
+                "alice",
+                Method::Password,
+                IpAddr::from([127, 0, 0, 1]),
+                Listener::Cli,
+            )
+            .with_session(1);
+            let info = InfoSession {
+                id: 1,
+                identity,
+                opened_at: Timestamp(0),
+                rpc_received: 0,
+                rpc_in_error: 0,
+            };
+            let terminal = TerminalParameters {
+                type_terminal: "xterm-256color".to_owned(),
+                columns,
+                lines,
+            };
+            (SessionCli::new_value(context, info, terminal), core)
+        }
+
+        fn assert_no_bare_lf(bytes: &[u8], context: &str) {
+            for (idx, &b) in bytes.iter().enumerate() {
+                if b == b'\n' {
+                    assert!(
+                        idx > 0 && bytes[idx - 1] == b'\r',
+                        "{context}: bare LF at byte {idx} in {:?}",
+                        String::from_utf8_lossy(bytes)
+                    );
+                }
+            }
+            assert!(
+                !bytes.windows(3).any(|w| w == b"\r\r\n"),
+                "{context}: doubled CR before LF in {:?}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+
+        /// Minimal VT100/xterm screen simulator (`am` + `xenl` pending wrap) for asserting
+        /// exact in-place rendering of editing and history navigation byte streams.
+        struct ScreenSim {
+            width: usize,
+            rows: Vec<Vec<char>>,
+            row: usize,
+            col: usize,
+            pending_wrap: bool,
+        }
+
+        impl ScreenSim {
+            fn new(width: usize) -> Self {
+                Self {
+                    width,
+                    rows: vec![vec![' '; width]],
+                    row: 0,
+                    col: 0,
+                    pending_wrap: false,
+                }
+            }
+
+            fn ensure_row(&mut self, r: usize) {
+                while self.rows.len() <= r {
+                    self.rows.push(vec![' '; self.width]);
+                }
+            }
+
+            fn feed(&mut self, bytes: &[u8]) {
+                let text = String::from_utf8_lossy(bytes);
+                let chars: Vec<char> = text.chars().collect();
+                let mut i = 0;
+                while i < chars.len() {
+                    match chars[i] {
+                        '\r' => {
+                            self.col = 0;
+                            self.pending_wrap = false;
+                            i += 1;
+                        }
+                        '\n' => {
+                            self.row += 1;
+                            self.pending_wrap = false;
+                            self.ensure_row(self.row);
+                            i += 1;
+                        }
+                        '\x1b' if chars.get(i + 1) == Some(&'[') => {
+                            i += 2;
+                            let mut param = String::new();
+                            while i < chars.len()
+                                && !(chars[i].is_ascii_alphabetic() || chars[i] == '~')
+                            {
+                                param.push(chars[i]);
+                                i += 1;
+                            }
+                            let cmd = chars.get(i).copied().unwrap_or('\0');
+                            i += 1;
+                            let n = param.parse::<usize>().unwrap_or(1).max(1);
+                            match cmd {
+                                'A' => {
+                                    self.row = self.row.saturating_sub(n);
+                                    self.pending_wrap = false;
+                                }
+                                'B' => {
+                                    self.row = self.row.saturating_add(n);
+                                    self.ensure_row(self.row);
+                                    self.pending_wrap = false;
+                                }
+                                'C' => {
+                                    self.col = (self.col + n).min(self.width.saturating_sub(1));
+                                    self.pending_wrap = false;
+                                }
+                                'D' => {
+                                    self.col = self.col.saturating_sub(n);
+                                    self.pending_wrap = false;
+                                }
+                                'K' => {
+                                    self.ensure_row(self.row);
+                                    for c in self.col..self.width {
+                                        self.rows[self.row][c] = ' ';
+                                    }
+                                    self.pending_wrap = false;
+                                }
+                                'J' => {
+                                    if param == "2" {
+                                        self.rows = vec![vec![' '; self.width]];
+                                    } else {
+                                        self.ensure_row(self.row);
+                                        for c in self.col..self.width {
+                                            self.rows[self.row][c] = ' ';
+                                        }
+                                        for r in (self.row + 1)..self.rows.len() {
+                                            for c in 0..self.width {
+                                                self.rows[r][c] = ' ';
+                                            }
+                                        }
+                                    }
+                                    self.pending_wrap = false;
+                                }
+                                'H' => {
+                                    self.row = 0;
+                                    self.col = 0;
+                                    self.pending_wrap = false;
+                                }
+                                _ => {}
+                            }
+                        }
+                        ch => {
+                            if self.pending_wrap {
+                                self.row += 1;
+                                self.col = 0;
+                                self.pending_wrap = false;
+                                self.ensure_row(self.row);
+                            }
+                            self.ensure_row(self.row);
+                            self.rows[self.row][self.col] = ch;
+                            if self.col + 1 >= self.width {
+                                self.pending_wrap = true;
+                            } else {
+                                self.col += 1;
+                            }
+                            i += 1;
+                        }
+                    }
+                }
+            }
+
+            fn non_empty_text(&self) -> String {
+                let mut out = String::new();
+                for r in &self.rows {
+                    let s: String = r.iter().collect();
+                    let trimmed = s.trim_end();
+                    if !trimmed.is_empty() {
+                        out.push_str(trimmed);
+                    }
+                }
+                out
+            }
+
+            fn non_empty_row_count(&self) -> usize {
+                self.rows
+                    .iter()
+                    .filter(|r| r.iter().any(|c| *c != ' '))
+                    .count()
+            }
+        }
+
+        #[test]
+        fn normalize_crlf_bytes_converts_bare_lf_without_doubling_crlf() {
+            let mut last_cr = false;
+            assert_eq!(
+                normalize_crlf_bytes(b"a\nb\r\nc\n".to_vec(), &mut last_cr),
+                b"a\r\nb\r\nc\r\n"
+            );
+            assert!(!last_cr);
+            // Split CR and LF across chunks must not double CR.
+            assert_eq!(normalize_crlf_bytes(b"x\r".to_vec(), &mut last_cr), b"x\r");
+            assert!(last_cr);
+            assert_eq!(normalize_crlf_bytes(b"\ny".to_vec(), &mut last_cr), b"\ny");
+            assert!(!last_cr);
+        }
+
+        #[tokio::test]
+        async fn no_isolated_lf_in_any_session_output() {
+            let (mut s, c) = session();
+            c.g().distinct_running = true;
+            c.g().dry_run_plan_text = Some("line one\nline two\r\nline three".to_owned());
+
+            let opening = s.opening_bytes();
+            assert_no_bare_lf(&opening, "opening");
+
+            for (label, input) in [
+                ("configure", &b"configure\r"[..]),
+                ("set-leaf", &b"ex top name R2\r"[..]),
+                ("show-config", &b"show configuration\r"[..]),
+                (
+                    "commit-changes",
+                    &b"show configuration commit changes\r"[..],
+                ),
+                (
+                    "display-curly",
+                    &b"show full-configuration | display curly-braces\r"[..],
+                ),
+                (
+                    "display-xml",
+                    &b"show full-configuration | display xml\r"[..],
+                ),
+                (
+                    "display-json",
+                    &b"show full-configuration | display json\r"[..],
+                ),
+                ("dry-run", &b"commit dry-run\r"[..]),
+                ("help", &b"show ?"[..]),
+                ("ctrl-u", &[0x15][..]),
+                ("tab-choices", &b"show c\t"[..]),
+                ("ctrl-u-2", &[0x15][..]),
+                ("packages", &b"do show packages\r"[..]),
+                ("package-detail", &b"do show packages package alpha\r"[..]),
+                ("devices-list", &b"do show devices list\r"[..]),
+                ("commit-list", &b"show commit list\r"[..]),
+                ("rollback-err", &b"rollback configuration 9\r"[..]),
+                ("load-start", &b"load merge terminal\r"[..]),
+                ("load-body", &b"ex {\ntop {\nname loaded\n}\n}\n"[..]),
+                ("load-eof", &[0x04][..]),
+            ] {
+                let out = s.receive_bytes(input).await;
+                assert_no_bare_lf(&out.bytes, label);
+            }
+
+            // Multi-line error from Core must also have no bare LF.
+            c.g().read_failure = true;
+            c.g().multiline_error = true;
+            let err_out = s.receive_bytes(b"show full-configuration\r").await;
+            assert_no_bare_lf(&err_out.bytes, "multiline-error");
+            let err_text = String::from_utf8_lossy(&err_out.bytes);
+            assert!(
+                err_text.contains("first error line\r\nsecond error line"),
+                "multiline error normalized: {err_text:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn multi_key_lists_render_all_keys_in_yang_order_and_round_trip() {
+            let (mut s, c) = session_with_size(120, 0);
+            c.g().distinct_running = true;
+            // Start with empty running and empty candidate.
+            c.g().running = Some(DataTree::new(schema()));
+            c.g().candidate = Some(DataTree::new(schema()));
+            let _ = s.opening_bytes();
+
+            send(&mut s, b"configure\r").await;
+            let long_desc = "L".repeat(250);
+            send(&mut s, b"ex top interface xe 1/1/c1/1 mtu 9000\r").await;
+            send(
+                &mut s,
+                format!("ex top interface xe 1/1/c1/1 description {long_desc}\r").as_bytes(),
+            )
+            .await;
+            send(&mut s, b"ex top interface ge 1/1/c1/1 mtu 9000\r").await;
+            send(&mut s, b"ex top route ipv4 10.0.0.0/24 100 metric 42\r").await;
+            send(&mut s, b"ex top route ipv6 2001:db8::/32 200 metric 10\r").await;
+
+            // 1. Style-C rendering (`show full-configuration`)
+            let full_raw = s.receive_bytes(b"show full-configuration\r").await.bytes;
+            assert_no_bare_lf(&full_raw, "show full-configuration");
+            let full = String::from_utf8_lossy(&full_raw);
+            assert!(
+                full.contains("  interface xe 1/1/c1/1\r\n"),
+                "2-key list must show both keys in YANG order: {full:?}"
+            );
+            assert!(
+                full.contains("  interface ge 1/1/c1/1\r\n"),
+                "second 2-key entry missing: {full:?}"
+            );
+            assert!(
+                full.contains("  route ipv4 10.0.0.0/24 100\r\n"),
+                "3-key list must show all 3 keys in YANG order: {full:?}"
+            );
+            assert!(
+                full.contains(&format!("   description {long_desc}\r\n")),
+                "long value must not be truncated: {full:?}"
+            );
+
+            // 2. `display curly-braces`
+            let curly_raw = s
+                .receive_bytes(b"show full-configuration | display curly-braces\r")
+                .await
+                .bytes;
+            assert_no_bare_lf(&curly_raw, "display curly-braces");
+            let curly = String::from_utf8_lossy(&curly_raw);
+            assert!(curly.contains("interface xe 1/1/c1/1 {\r\n"), "{curly:?}");
+            assert!(
+                curly.contains("route ipv4 10.0.0.0/24 100 {\r\n"),
+                "{curly:?}"
+            );
+
+            // 3. `show configuration commit changes` (indentation, `!`, ancestor-aware diff, long value)
+            // First put `interface xe 1/1/c1/1` into running so only `ge` + `route` are new;
+            // `ge` has the SAME `mtu 9000` line as `xe`, which must NOT be dropped!
+            let mut partial_running = DataTree::new(schema());
+            partial_running
+                .define_text(
+                    &nos_data::path::DataPath::parse(
+                        "/ex-cli:ex/top/interface[type='xe'][interface-id='1/1/c1/1']/mtu",
+                    )
+                    .unwrap(),
+                    "9000",
+                )
+                .unwrap();
+            partial_running
+                .define_text(
+                    &nos_data::path::DataPath::parse(
+                        "/ex-cli:ex/top/interface[type='xe'][interface-id='1/1/c1/1']/description",
+                    )
+                    .unwrap(),
+                    &long_desc,
+                )
+                .unwrap();
+            c.g().running = Some(partial_running);
+
+            let changes_raw = s
+                .receive_bytes(b"show configuration commit changes\r")
+                .await
+                .bytes;
+            assert_no_bare_lf(&changes_raw, "show configuration commit changes");
+            let changes = String::from_utf8_lossy(&changes_raw);
+            assert!(
+                changes.contains("ex\r\n top\r\n  interface ge 1/1/c1/1\r\n   mtu 9000\r\n  !\r\n"),
+                "new 2-key entry with identical child leaf must appear with 1-space indent and !: {changes:?}"
+            );
+            assert!(
+                changes.contains("  route ipv4 10.0.0.0/24 100\r\n   metric 42\r\n  !\r\n"),
+                "new 3-key entry must appear with 1-space indent and !: {changes:?}"
+            );
+            assert!(
+                !changes.contains("interface xe 1/1/c1/1"),
+                "unchanged 2-key entry must be omitted from commit changes: {changes:?}"
+            );
+
+            // 4. Error paths on 2-key and 3-key lists
+            let bad_key = send(
+                &mut s,
+                b"ex { top { route ipv4 10.0.0.0/24 not-a-u16 { metric 1 } } }\r",
+            )
+            .await;
+            assert!(
+                bad_key.contains("invalid value 'not-a-u16' for nh-id (uint16)")
+                    && bad_key.contains("route ipv4 10.0.0.0/24 \"not-a-u16\""),
+                "3-key error must identify the 3rd key and show all keys: {bad_key:?}"
+            );
+            let bad_child = send(
+                &mut s,
+                b"ex { top { interface xe 1/1/c1/1 { unknown-leaf 1 } } }\r",
+            )
+            .await;
+            assert!(
+                bad_child.contains("under ex top interface xe 1/1/c1/1"),
+                "unknown element error must preserve all list keys: {bad_child:?}"
+            );
+
+            // 5. Round-trip: paste rendered style-C AND rendered curly-braces into fresh sessions
+            let expected_tree = c.g().candidate.clone().expect("candidate");
+            let style_c_rendered = rendered_cli(&expected_tree, None);
+            let curly_rendered = rendered_curly(&expected_tree);
+
+            for (label, payload) in [("style-C", style_c_rendered), ("curly", curly_rendered)] {
+                let (mut s2, c2) = session_with_size(120, 0);
+                c2.g().running = Some(DataTree::new(schema()));
+                c2.g().candidate = Some(DataTree::new(schema()));
+                let _ = s2.opening_bytes();
+                send(&mut s2, b"configure\r").await;
+                let pasted = format!("\x1b[200~{payload}\x1b[201~");
+                let out = send(&mut s2, pasted.as_bytes()).await;
+                assert!(
+                    !out.contains("Error:"),
+                    "{label} round-trip failed: {out:?}"
+                );
+                let obtained = c2.g().candidate.clone().expect("round-trip candidate");
+                let difference = nos_data::diff::diff(&expected_tree, &obtained).expect("diff");
+                assert!(
+                    difference.is_empty(),
+                    "{label} round-trip produced differences: {:?}",
+                    difference.changes().len()
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn session_tab_and_help_complete_commands_step_by_step() {
+            let (mut s, c) = session();
+            c.g().devices = vec![DeviceId::new("sros1").expect("id")];
+            let _ = s.opening_bytes();
+
+            // Operational: `show configuration commit changes` step by step
+            let out = send(&mut s, b"show conf\t").await;
+            assert!(out.contains("show configuration "), "tab conf: {out:?}");
+            let help = send(&mut s, b"?").await;
+            for expected in ["commit", "devices", "ex", "running"] {
+                assert!(
+                    help.contains(expected),
+                    "show configuration ? missing {expected}: {help:?}"
+                );
+            }
+            let out = send(&mut s, b"c\t").await;
+            assert!(
+                out.contains("show configuration commit "),
+                "tab commit: {out:?}"
+            );
+            let help = send(&mut s, b"?").await;
+            assert!(
+                help.contains("changes") && help.contains("list"),
+                "show configuration commit ? missing changes/list: {help:?}"
+            );
+            let out = send(&mut s, b"ch\t").await;
+            assert!(
+                out.contains("show configuration commit changes "),
+                "tab changes: {out:?}"
+            );
+            let out = send(&mut s, b"| d\t").await;
+            assert!(out.contains("| d"), "ambiguous pipe d: {out:?}");
+            let out = send(&mut s, b"is\t").await;
+            assert!(out.contains("| display "), "tab display: {out:?}");
+            let out = send(&mut s, b"cu\t").await;
+            assert!(
+                out.contains("| display curly-braces "),
+                "tab curly: {out:?}"
+            );
+
+            // Operational: `show packages` + `logout session`
+            send(&mut s, &[0x15]).await;
+            let out = send(&mut s, b"show pa\tp\tal\t").await;
+            assert!(
+                out.contains("show packages package alpha "),
+                "show packages chain: {out:?}"
+            );
+            send(&mut s, &[0x15]).await;
+            let out = send(&mut s, b"log\ts\t").await;
+            assert!(out.contains("logout session "), "logout session: {out:?}");
+
+            // Configuration: `load merge|replace terminal`, `commit ...`, `rollback configuration`, `do ...`
+            send(&mut s, &[0x15]).await;
+            send(&mut s, b"configure\r").await;
+            let help = send(&mut s, b"load ?").await;
+            assert!(
+                help.contains("merge") && help.contains("replace"),
+                "load ?: {help:?}"
+            );
+            let out = send(&mut s, b"m\tt\t").await;
+            assert!(
+                out.contains("load merge terminal "),
+                "load merge terminal: {out:?}"
+            );
+            send(&mut s, &[0x15]).await;
+            let out = send(&mut s, b"load r\tt\t").await;
+            assert!(
+                out.contains("load replace terminal "),
+                "load replace terminal: {out:?}"
+            );
+            send(&mut s, &[0x15]).await;
+            let out = send(&mut s, b"commit dr\tla\t").await;
+            assert!(
+                out.contains("commit dry-run label "),
+                "commit multi-option: {out:?}"
+            );
+            send(&mut s, &[0x15]).await;
+            let out = send(&mut s, b"rollback c\t").await;
+            assert!(
+                out.contains("rollback configuration "),
+                "rollback configuration: {out:?}"
+            );
+            send(&mut s, &[0x15]).await;
+            let out = send(&mut s, b"do show configuration c\tch\t").await;
+            assert!(
+                out.contains("do show configuration commit changes "),
+                "do show configuration commit changes: {out:?}"
+            );
+
+            // Device submode completion uses device schema
+            send(&mut s, &[0x15]).await;
+            send(&mut s, b"devices device sros1 config\r").await;
+            let out = send(&mut s, b"ex to\t").await;
+            assert!(
+                out.contains("ex top "),
+                "device submode completion: {out:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn history_navigation_replaces_line_in_place_for_short_and_wrapped_lines() {
+            // Narrow 25-column terminal so long commands wrap across multiple screen rows.
+            let width = 25u16;
+            let (mut s, _) = session_with_size(width, 24);
+            let mut screen = ScreenSim::new(usize::from(width));
+            screen.feed(&s.opening_bytes());
+
+            // Enter configuration mode and run two commands: one long (wraps), one short.
+            let r = s.receive_bytes(b"configure\r").await.bytes;
+            assert_no_bare_lf(&r, "configure");
+            let long_cmd = "commit dry-run devices device sros1";
+            let _ = s.receive_bytes(format!("{long_cmd}\r").as_bytes()).await;
+            let _ = s.receive_bytes(b"commit\r").await;
+
+            // Reset virtual screen to fresh `nos(config)# ` prompt line to inspect navigation bytes.
+            screen = ScreenSim::new(usize::from(width));
+            screen.feed(s.prompt().as_bytes());
+
+            // 1. Up arrow -> recalls short `commit`
+            let up1 = s.receive_bytes(b"\x1b[A").await.bytes;
+            assert!(!up1.contains(&b'\n'), "history must not emit LF: {up1:?}");
+            assert!(
+                up1.contains(&b'\r'),
+                "history must CR to line start: {up1:?}"
+            );
+            assert!(
+                up1.windows(3).any(|w| w == b"\x1b[J"),
+                "history must clear tail: {up1:?}"
+            );
+            screen.feed(&up1);
+            assert_eq!(screen.non_empty_text(), "nos(config)# commit");
+
+            // 2. Up arrow again -> recalls long wrapped command (49 chars = 2 wrapped rows + partial)
+            let up2 = s.receive_bytes(b"\x1b[A").await.bytes;
+            assert!(
+                !up2.contains(&b'\n'),
+                "wrapped history must not emit LF: {up2:?}"
+            );
+            screen.feed(&up2);
+            assert_eq!(screen.non_empty_text(), format!("nos(config)# {long_cmd}"));
+            assert!(
+                screen.non_empty_row_count() >= 2,
+                "long command must wrap across multiple rows"
+            );
+
+            // 3. Move left into the wrapped line, then press Down -> recalls shorter `commit`,
+            //    clearing all wrapped rows cleanly in place.
+            let lefts = s.receive_bytes(b"\x1b[D\x1b[D\x1b[D\x1b[D").await.bytes;
+            assert!(!lefts.contains(&b'\n'));
+            screen.feed(&lefts);
+
+            let down1 = s.receive_bytes(b"\x1b[B").await.bytes;
+            assert!(!down1.contains(&b'\n'), "down must not emit LF: {down1:?}");
+            assert!(
+                down1
+                    .windows(2)
+                    .any(|w| w == b"\x1b[" && down1.contains(&b'A')),
+                "down from wrapped row must move cursor up: {down1:?}"
+            );
+            screen.feed(&down1);
+            assert_eq!(screen.non_empty_text(), "nos(config)# commit");
+            assert_eq!(
+                screen.non_empty_row_count(),
+                1,
+                "shorter recalled line must clear old wrapped rows"
+            );
+
+            // 4. Down arrow again -> returns to empty line (`nos(config)# `)
+            let down2 = s.receive_bytes(b"\x1b[B").await.bytes;
+            assert!(!down2.contains(&b'\n'));
+            screen.feed(&down2);
+            assert_eq!(screen.non_empty_text(), "nos(config)#");
+
+            // 5. Ctrl-P / Ctrl-N behave identically
+            let cp1 = s.receive_bytes(&[0x10]).await.bytes;
+            assert!(!cp1.contains(&b'\n'));
+            screen.feed(&cp1);
+            assert_eq!(screen.non_empty_text(), "nos(config)# commit");
+
+            let cp2 = s.receive_bytes(&[0x10]).await.bytes;
+            assert!(!cp2.contains(&b'\n'));
+            screen.feed(&cp2);
+            assert_eq!(screen.non_empty_text(), format!("nos(config)# {long_cmd}"));
+
+            let cn1 = s.receive_bytes(&[0x0e]).await.bytes;
+            assert!(!cn1.contains(&b'\n'));
+            screen.feed(&cn1);
+            assert_eq!(screen.non_empty_text(), "nos(config)# commit");
+
+            let cn2 = s.receive_bytes(&[0x0e]).await.bytes;
+            assert!(!cn2.contains(&b'\n'));
+            screen.feed(&cn2);
+            assert_eq!(screen.non_empty_text(), "nos(config)#");
+        }
+
+        #[tokio::test]
+        async fn line_editing_shortcuts_and_wrapped_in_place_redraw() {
+            // 25-column terminal: prompt `nos# ` (5 chars) + long line wraps over 3 screen rows.
+            let width = 25u16;
+            let (mut s, _) = session_with_size(width, 24);
+            let mut screen = ScreenSim::new(usize::from(width));
+            let opening = s.opening_bytes();
+            assert_no_bare_lf(&opening, "opening");
+            // Place fresh prompt at row 0 of screen sim
+            screen.feed(b"nos# ");
+
+            // Type a long wrapped line (58 chars + 5 prompt = 63 chars -> 3 rows on 25-col screen).
+            let initial = b"show configuration devices device sros1 config interfaces";
+            let typed = s.receive_bytes(initial).await.bytes;
+            assert!(!typed.contains(&b'\n'), "typing must not emit LF");
+            screen.feed(&typed);
+            assert_eq!(
+                screen.non_empty_text(),
+                "nos# show configuration devices device sros1 config interfaces"
+            );
+            assert_eq!(screen.non_empty_row_count(), 3);
+
+            // Ctrl+Backspace (0x08 from Windows Terminal + OpenSSH): deletes `interfaces` IN PLACE!
+            let b08 = s.receive_bytes(&[0x08]).await.bytes;
+            assert!(!b08.contains(&b'\n'), "0x08 must not emit LF: {b08:?}");
+            assert!(
+                b08.windows(4).any(|w| w == b"\x1b[2A"),
+                "0x08 on row 2 must move up 2 rows: {b08:?}"
+            );
+            screen.feed(&b08);
+            assert_eq!(
+                screen.non_empty_text(),
+                "nos# show configuration devices device sros1 config"
+            );
+
+            // Ctrl-W (0x17): deletes `config` IN PLACE!
+            let b17 = s.receive_bytes(&[0x17]).await.bytes;
+            assert!(!b17.contains(&b'\n'));
+            screen.feed(&b17);
+            assert_eq!(
+                screen.non_empty_text(),
+                "nos# show configuration devices device sros1"
+            );
+
+            // Alt+Backspace (ESC 0x7f): deletes `sros1` IN PLACE!
+            let esc_del = s.receive_bytes(b"\x1b\x7f").await.bytes;
+            assert!(!esc_del.contains(&b'\n'));
+            screen.feed(&esc_del);
+            assert_eq!(
+                screen.non_empty_text(),
+                "nos# show configuration devices device"
+            );
+
+            // CSI u Ctrl+Backspace (ESC[127;5u): deletes `device` IN PLACE!
+            let csi_u = s.receive_bytes(b"\x1b[127;5u").await.bytes;
+            assert!(!csi_u.contains(&b'\n'));
+            screen.feed(&csi_u);
+            assert_eq!(screen.non_empty_text(), "nos# show configuration devices");
+
+            // Backspace (0x7f): first deletes the trailing space, second deletes `s` IN PLACE!
+            let del_space = s.receive_bytes(&[0x7f]).await.bytes;
+            assert!(!del_space.contains(&b'\n'));
+            screen.feed(&del_space);
+            assert_eq!(s.line, "show configuration devices");
+            let del1 = s.receive_bytes(&[0x7f]).await.bytes;
+            assert!(!del1.contains(&b'\n'));
+            screen.feed(&del1);
+            assert_eq!(screen.non_empty_text(), "nos# show configuration device");
+            assert_eq!(s.line, "show configuration device");
+
+            // Alt-B (ESC b) moves to start of `device`; Delete (ESC[3~) deletes `d` under cursor!
+            let alt_b = s.receive_bytes(b"\x1bb").await.bytes;
+            assert!(!alt_b.contains(&b'\n'));
+            screen.feed(&alt_b);
+            let suppr = s.receive_bytes(b"\x1b[3~").await.bytes;
+            assert!(!suppr.contains(&b'\n'));
+            screen.feed(&suppr);
+            assert_eq!(s.line, "show configuration evice");
+            assert_eq!(screen.non_empty_text(), "nos# show configuration evice");
+
+            // Alt-F (ESC f) moves to end of `evice`; Ctrl-A moves to start; Ctrl-E moves to end.
+            let alt_f = s.receive_bytes(b"\x1bf").await.bytes;
+            assert!(!alt_f.contains(&b'\n'));
+            screen.feed(&alt_f);
+            assert_eq!(s.cursor, s.line.len());
+
+            let home = s.receive_bytes(&[0x01]).await.bytes;
+            assert!(!home.contains(&b'\n'));
+            screen.feed(&home);
+            assert_eq!(s.cursor, 0);
+            assert_eq!((screen.row, screen.col), (0, 5));
+
+            let end = s.receive_bytes(&[0x05]).await.bytes;
+            assert!(!end.contains(&b'\n'));
+            screen.feed(&end);
+            assert_eq!(s.cursor, s.line.len());
+
+            // Ctrl-B / Ctrl-F / Home (ESC[H) / End (ESC[F)
+            let home_csi = s.receive_bytes(b"\x1b[H").await.bytes;
+            screen.feed(&home_csi);
+            assert_eq!(s.cursor, 0);
+            // Move forward one word (`show`) via Alt-F, then Ctrl-U deletes `show` keeping the rest!
+            let af = s.receive_bytes(b"\x1bf").await.bytes;
+            screen.feed(&af);
+            let cu = s.receive_bytes(&[0x15]).await.bytes;
+            assert!(!cu.contains(&b'\n'));
+            screen.feed(&cu);
+            assert_eq!(s.line, " configuration evice");
+            assert_eq!(s.cursor, 0);
+            assert_eq!(screen.non_empty_text(), "nos#  configuration evice");
+
+            // Move right past ` configuration`, then Ctrl-K deletes ` evice` (cursor -> end)!
+            let af2 = s.receive_bytes(b"\x1bf").await.bytes;
+            screen.feed(&af2);
+            let ck = s.receive_bytes(&[0x0b]).await.bytes;
+            assert!(!ck.contains(&b'\n'));
+            screen.feed(&ck);
+            assert_eq!(s.line, " configuration");
+            assert_eq!(screen.non_empty_text(), "nos#  configuration");
+
+            // Ctrl-L clears screen (ESC[2J ESC[H) and redraws prompt + line
+            let cl = s.receive_bytes(&[0x0c]).await.bytes;
+            assert!(
+                cl.starts_with(b"\x1b[2J\x1b[H"),
+                "Ctrl-L must clear screen and home cursor: {cl:?}"
+            );
+            assert!(!cl.contains(&b'\n'));
+            screen.feed(&cl);
+            assert_eq!(screen.non_empty_text(), "nos#  configuration");
+
+            // Exact terminal width multiple (`xenl`): prompt(5) + 20 chars = 25 == width!
+            // Must NOT erase the 20th character!
+            let _ = s.receive_bytes(&[0x05, 0x15]).await;
+            screen = ScreenSim::new(usize::from(width));
+            screen.feed(b"nos# ");
+            let exact = s.receive_bytes(b"12345678901234567890").await.bytes;
+            assert!(!exact.contains(&b'\n'));
+            screen.feed(&exact);
+            assert_eq!(screen.non_empty_text(), "nos# 12345678901234567890");
+
+            // Window resize (`window-change`) from 25 -> 15 cols, then edit in place
+            s.resize(&TerminalParameters {
+                type_terminal: "xterm-256color".to_owned(),
+                columns: 15,
+                lines: 24,
+            });
+            let resized_bs = s.receive_bytes(&[0x7f]).await.bytes;
+            assert!(!resized_bs.contains(&b'\n'));
+            assert!(
+                resized_bs.windows(4).any(|w| w == b"\x1b[1A"),
+                "after resize to 15 cols, 25-char line is on row 1 so redraw moves up 1: {resized_bs:?}"
+            );
+            assert_eq!(s.line, "1234567890123456789");
+
+            // Enter from row 0 of a wrapped line moves cursor down before CRLF so output
+            // does not overwrite wrapped rows.
+            let _ = s.receive_bytes(&[0x01]).await;
+            let enter = s.receive_bytes(b"\r").await.bytes;
+            assert!(
+                enter.starts_with(b"\x1b[1B\r\n"),
+                "Enter from row 0 of 2-row wrapped line must move down 1 row first: {enter:?}"
+            );
+            assert_no_bare_lf(&enter, "enter-from-wrapped-row-0");
+        }
+
+        #[test]
+        fn render_and_diff_large_multi_key_tree_is_linear() {
+            let mut running = DataTree::new(schema());
+            let mut candidate = DataTree::new(schema());
+            for i in 0..2_500u32 {
+                let p = format!("/ex-cli:ex/top/interface[type='xe'][interface-id='1/1/c{i}']/mtu");
+                let dp = nos_data::path::DataPath::parse(&p).unwrap();
+                running.define_text(&dp, "1500").unwrap();
+                candidate.define_text(&dp, "1500").unwrap();
+            }
+            for i in 2_500..5_000u32 {
+                let p = format!("/ex-cli:ex/top/interface[type='ge'][interface-id='1/1/c{i}']/mtu");
+                let dp = nos_data::path::DataPath::parse(&p).unwrap();
+                candidate.define_text(&dp, "1500").unwrap();
+            }
+            for run in 1..=2 {
+                let start = std::time::Instant::now();
+                let r_text = rendered_cli(&running, None);
+                let c_text = rendered_cli(&candidate, None);
+                let diff_text = rendered_cli_changes(&c_text, &r_text);
+                let mut last_cr = false;
+                let normalized = normalize_crlf_bytes(diff_text.into_bytes(), &mut last_cr);
+                let elapsed = start.elapsed();
+                assert_no_bare_lf(&normalized, "large-diff");
+                assert!(
+                    String::from_utf8_lossy(&normalized).contains("interface ge 1/1/c4999"),
+                    "last new entry present"
+                );
+                assert!(
+                    !String::from_utf8_lossy(&normalized).contains("interface xe 1/1/c0"),
+                    "unchanged entry excluded"
+                );
+                eprintln!(
+                    "large_multi_key_5000_run_{run}: {:.3} ms ({} bytes)",
+                    elapsed.as_secs_f64() * 1_000.0,
+                    normalized.len()
+                );
+                assert!(elapsed < std::time::Duration::from_secs(5));
+            }
         }
     }
 }

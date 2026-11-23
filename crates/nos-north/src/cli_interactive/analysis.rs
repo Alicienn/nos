@@ -1062,7 +1062,10 @@ pub fn complete_now(
         Err(_) => return vec![],
     };
     if !pipe.is_empty() || body.trim_end().ends_with('|') {
-        return complete_pipe(line_before_cursor, line_before_cursor.len().saturating_sub(1));
+        return complete_pipe(
+            line_before_cursor,
+            line_before_cursor.len().saturating_sub(1),
+        );
     }
     let path_prefix = if help_question || text.ends_with(char::is_whitespace) {
         String::new()
@@ -1088,28 +1091,9 @@ pub fn complete_now(
             ]
         } else {
             &[
-                "abort",
-                "commit",
-                "copy",
-                "delete",
-                "devices",
-                "do",
-                "end",
-                "exit",
-                "help",
-                "insert",
-                "load",
-                "logout",
-                "move",
-                "no",
-                "rename",
-                "revert",
-                "rollback",
-                "show",
-                "top",
-                "up",
-                "validate",
-                "who",
+                "abort", "commit", "copy", "delete", "devices", "do", "end", "exit", "help",
+                "insert", "load", "logout", "move", "no", "rename", "revert", "rollback", "show",
+                "top", "up", "validate", "who",
             ]
         };
         let mut props = prop_words(
@@ -1252,7 +1236,8 @@ pub fn complete_now(
     {
         return vec![];
     }
-    let mode_show = first == "show" || (has_do && complete.get(1).is_some_and(|t| t.text == "show"));
+    let mode_show =
+        first == "show" || (has_do && complete.get(1).is_some_and(|t| t.text == "show"));
     let mut extra_commands: Vec<(&str, &str)> = Vec::new();
     let mut idx = 0usize;
     let edit_verb = if !mode_show && context.mode == ModeCli::Configuration {
@@ -3513,6 +3498,222 @@ mod tests {
             p.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(),
             vec!["include"]
         );
+    }
+
+    #[test]
+    fn completion_audit_show_configuration_and_pipes() {
+        let names = |line: &str, ctx: &CliContext| -> Vec<String> {
+            complete_now(line, ctx, schema(), None)
+                .into_iter()
+                .map(|p| p.text)
+                .collect()
+        };
+
+        for ctx in [op(), cfg()] {
+            let after_show_cfg = names("show configuration ", &ctx);
+            for expected in ["commit", "devices", "running", "top", "zone"] {
+                assert!(
+                    after_show_cfg.iter().any(|w| w == expected),
+                    "{ctx:?} missing {expected}: {after_show_cfg:?}"
+                );
+            }
+            assert_eq!(names("show configuration c", &ctx), vec!["commit"]);
+            assert_eq!(
+                names("show configuration commit ", &ctx),
+                vec!["changes", "list"]
+            );
+            assert_eq!(names("show configuration commit ch", &ctx), vec!["changes"]);
+            assert_eq!(names("show configuration commit li", &ctx), vec!["list"]);
+            assert!(
+                names("show configuration commit changes ", &ctx)
+                    .iter()
+                    .any(|w| w == "top")
+            );
+            assert_eq!(
+                names("show configuration commit list ", &ctx),
+                vec!["<number>"]
+            );
+            assert_eq!(names("show commit ", &ctx), vec!["changes", "list"]);
+            assert!(names("show cli ", &ctx).is_empty());
+            assert_eq!(names("show history ", &ctx), vec!["<number>"]);
+        }
+
+        // Pipes and multi-word filter completions
+        assert_eq!(
+            names("show configuration commit changes | display ", &cfg()),
+            vec!["curly-braces", "json", "keypath", "xml", "xpath"]
+        );
+        assert_eq!(
+            names("show configuration commit changes | display cu", &cfg()),
+            vec!["curly-braces"]
+        );
+        assert_eq!(
+            names("show configuration | include ", &op()),
+            vec!["-c", "<pattern>"]
+        );
+        assert_eq!(
+            names("show configuration | include -c ", &op()),
+            vec!["<lines>"]
+        );
+        assert_eq!(
+            names("show configuration | include -c 2 ", &op()),
+            vec!["<pattern>"]
+        );
+        assert_eq!(
+            names("show configuration | exclude ", &op()),
+            vec!["<pattern>"]
+        );
+        assert!(
+            names("do show configuration | ", &cfg())
+                .iter()
+                .any(|w| w == "select")
+        );
+    }
+
+    #[test]
+    fn completion_audit_all_operational_and_configuration_commands() {
+        let names = |line: &str, ctx: &CliContext| -> Vec<String> {
+            complete_now(line, ctx, schema(), None)
+                .into_iter()
+                .map(|p| p.text)
+                .collect()
+        };
+
+        // Operational root & subcommands
+        let op_root = names("", &op());
+        for cmd in [
+            "configure",
+            "devices",
+            "exit",
+            "help",
+            "logout",
+            "quit",
+            "show",
+            "who",
+        ] {
+            assert!(op_root.iter().any(|w| w == cmd), "op root missing {cmd}");
+        }
+        assert_eq!(names("logout ", &op()), vec!["session"]);
+        assert_eq!(names("logout session ", &op()), vec!["<session-id>"]);
+        let show_sub = names("show ", &op());
+        for word in [
+            "candidate",
+            "cli",
+            "commit",
+            "configuration",
+            "devices",
+            "full-configuration",
+            "history",
+            "packages",
+            "running-config",
+            "top",
+        ] {
+            assert!(show_sub.iter().any(|w| w == word), "show missing {word}");
+        }
+
+        // Configuration root & subcommands
+        let cfg_root = names("", &cfg());
+        for cmd in [
+            "abort", "commit", "copy", "delete", "devices", "do", "end", "exit", "help", "insert",
+            "load", "logout", "move", "no", "rename", "revert", "rollback", "show", "top", "up",
+            "validate", "who",
+        ] {
+            assert!(cfg_root.iter().any(|w| w == cmd), "cfg root missing {cmd}");
+        }
+
+        // `load merge|replace terminal`
+        assert_eq!(names("load ", &cfg()), vec!["merge", "replace"]);
+        assert_eq!(names("load merge ", &cfg()), vec!["terminal"]);
+        assert_eq!(names("load replace ", &cfg()), vec!["terminal"]);
+        assert!(names("load merge terminal ", &cfg()).is_empty());
+
+        // `commit` multi-option completion
+        assert_eq!(
+            names("commit ", &cfg()),
+            vec![
+                "and-quit",
+                "check",
+                "comment",
+                "confirmed",
+                "dry-run",
+                "label"
+            ]
+        );
+        assert_eq!(
+            names("commit dry-run ", &cfg()),
+            vec!["comment", "confirmed", "label"]
+        );
+        assert_eq!(
+            names("commit confirmed ", &cfg()),
+            vec!["<seconds>", "comment", "dry-run", "label"]
+        );
+        assert_eq!(
+            names("commit confirmed 60 ", &cfg()),
+            vec!["comment", "dry-run", "label"]
+        );
+        assert_eq!(names("commit comment ", &cfg()), vec!["<comment>"]);
+        assert_eq!(
+            names("commit comment note ", &cfg()),
+            vec!["confirmed", "dry-run", "label"]
+        );
+        assert_eq!(names("commit label ", &cfg()), vec!["<label>"]);
+        assert_eq!(
+            names("commit label v1 ", &cfg()),
+            vec!["comment", "confirmed", "dry-run"]
+        );
+        assert!(names("commit check ", &cfg()).is_empty());
+        assert!(names("commit and-quit ", &cfg()).is_empty());
+
+        // `rollback configuration <n>`
+        assert_eq!(names("rollback ", &cfg()), vec!["configuration"]);
+        assert_eq!(
+            names("rollback configuration ", &cfg()),
+            vec!["<commit-number>"]
+        );
+
+        // `do ...`
+        assert_eq!(
+            names("do show configuration commit ", &cfg()),
+            vec!["changes", "list"]
+        );
+
+        // `delete`, `revert`, `copy`, `rename`, `insert`, `move`, `no`
+        for verb in ["delete", "revert", "copy", "rename", "insert", "move", "no"] {
+            assert!(
+                names(&format!("{verb} "), &cfg())
+                    .iter()
+                    .any(|w| w == "top"),
+                "{verb} should complete YANG paths"
+            );
+        }
+        assert!(
+            names("no ", &cfg()).iter().any(|w| w == "devices"),
+            "no should propose devices"
+        );
+        assert!(
+            names("insert top port 1 ", &cfg())
+                .iter()
+                .any(|w| w == "first")
+        );
+        assert!(
+            names("move top port 1 ", &cfg())
+                .iter()
+                .any(|w| w == "last")
+        );
+        assert!(
+            names("copy top port 1 ", &cfg())
+                .iter()
+                .any(|w| w == "<destination-key>")
+        );
+
+        // Submode completion uses positioned children
+        let mut submode = cfg();
+        submode.position = Some(NorthboundTarget::Server(path_t(vec![(
+            "top",
+            Predicate::NoneValue,
+        )])));
+        assert!(names("", &submode).iter().any(|w| w == "name"));
+        assert!(!names("", &submode).iter().any(|w| w == "zone"));
     }
 
     #[cfg(not(debug_assertions))]

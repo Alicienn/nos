@@ -578,4 +578,24 @@ mod tests {
         assert_eq!(parsed.len(), MAX_BLOCK_STATEMENTS);
         assert!(elapsed < std::time::Duration::from_secs(2));
     }
+
+    #[test]
+    fn parses_indented_style_c_multi_key_lists_and_container_only_blocks() {
+        let style_c = "ex\r\n top\r\n  interface xe 1/1/c1/1\r\n   mtu 9000\r\n  !\r\n  route ipv4 10.0.0.0/24 100\r\n   metric 42\r\n  !\r\n";
+        let parsed = parse(style_c).expect("multi-key style-C block parses");
+        assert!(parsed.iter().any(|s| {
+            s.path == ["ex", "top", "interface", "xe", "1/1/c1/1", "mtu"]
+                && s.value.as_deref() == Some("9000")
+        }));
+        assert!(parsed.iter().any(|s| {
+            s.path == ["ex", "top", "route", "ipv4", "10.0.0.0/24", "100", "metric"]
+                && s.value.as_deref() == Some("42")
+        }));
+
+        let without_lists = "ex\n top\n  name router-1\n";
+        let parsed_plain = parse(without_lists).expect("container-only indented block parses");
+        assert!(parsed_plain.iter().any(|s| {
+            s.path == ["ex", "top", "name"] && s.value.as_deref() == Some("router-1")
+        }));
+    }
 }
