@@ -3701,7 +3701,12 @@ async fn execute_write(
         "restconf {operation} {}",
         uri_truncated(req.uri.split('?').next().unwrap_or_default())
     ));
-    let dry_run = parse_parameters(req).ok().and_then(|p| p.dry_run);
+    let parameters = match parse_parameters(req) {
+        Ok(parameters) => parameters,
+        Err(error) => return error_response(&error, SituationHttp::General, format),
+    };
+    opts.commit_queue = parameters.commit_queue;
+    let dry_run = parameters.dry_run;
     if let Some(mode) = dry_run {
         // `?dry-run`: the plan is computed and validated, nothing is sent and nothing is kept.
         opts.without_effect = true;
@@ -3715,6 +3720,10 @@ async fn execute_write(
             let mut rep = RestconfResponse::empty(status);
             rep.in_headers
                 .push(("Nos-Transaction-Id".into(), outcome.transaction.to_string()));
+            if let Some(queue_id) = outcome.queue_id {
+                rep.in_headers
+                    .push(("Ncs-Commit-Queue-Id".into(), queue_id.to_string()));
+            }
             if let Some(location) = location {
                 rep.in_headers.push(("Location".into(), location));
             }

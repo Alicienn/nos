@@ -1939,7 +1939,7 @@ async fn execute(
             Ok(json!({}))
         }
         RpcMethod::ValidateCommit => {
-            let (_, no_networking, _) = match parse_commit_options(p) {
+            let (_, no_networking, _, _) = match parse_commit_options(p) {
                 Ok(options) => options,
                 Err(error) => return (Err(error), None),
             };
@@ -2150,7 +2150,7 @@ async fn execute(
                     None,
                 );
             };
-            let (dry, no_networking, timeout) = match parse_commit_options(p) {
+            let (dry, no_networking, timeout, commit_queue) = match parse_commit_options(p) {
                 Ok(options) => options,
                 Err(error) => return (Err(error), None),
             };
@@ -2224,7 +2224,12 @@ async fn execute(
             let mut options = crate::tls::NorthCommitOptions::new_items("jsonrpc commit");
             options.comment = t.comment;
             options.label = t.label;
-            if let Some(seconds) = timeout {
+            options.commit_queue = commit_queue;
+            if let Some(seconds) = timeout
+                && options.commit_queue.as_ref().is_none_or(|queue| {
+                    queue.dispatch != nos_txn::commit_queue::Dispatch::Synchronous
+                })
+            {
                 options.confirmed = Some(crate::tls::ConfirmedNorthbound {
                     timeout: std::time::Duration::from_secs(seconds.min(86400)),
                     persist: None,
@@ -2304,7 +2309,10 @@ async fn execute(
                     {
                         tracing::warn!("failed to release the JSON-RPC lock");
                     }
-                    Ok(json!({"transaction_id":res.transaction.to_string()}))
+                    Ok(json!({
+                        "transaction_id": res.transaction.to_string(),
+                        "commit_queue_id": res.queue_id
+                    }))
                 }
                 Err(e) => Err(core_error(e)),
             }
@@ -2970,7 +2978,17 @@ fn modifications_limit_reached(count: usize) -> bool {
     count >= MODIFICATIONS_TRANSACTION_MAX
 }
 
-fn parse_commit_options(p: &Value) -> Result<(bool, bool, Option<u64>), JsonRpcError> {
+fn parse_commit_options(
+    p: &Value,
+) -> Result<
+    (
+        bool,
+        bool,
+        Option<u64>,
+        Option<crate::tls::NorthCommitQueueOptions>,
+    ),
+    JsonRpcError,
+> {
     let flags = match p.get("flags") {
         None => Vec::new(),
         Some(Value::Array(values)) if values.iter().all(Value::is_string) => values.clone(),
@@ -2983,16 +3001,53 @@ fn parse_commit_options(p: &Value) -> Result<(bool, bool, Option<u64>), JsonRpcE
             Some(seconds) => Some(seconds.min(86400)),
         },
     };
-    if flags
-        .iter()
-        .any(|x| !matches!(x.as_str(), Some("dry-run=xml" | "no-networking")))
-    {
-        return Err(invalid_params("commit flag not supported"));
+    let mut dispatch = None;
+    let mut error_option = None;
+    for flag in &flags {
+        let Some(flag) = flag.as_str() else {
+            return Err(invalid_params("flags must be an array of strings"));
+        };
+        if let Some(value) = flag.strip_prefix("commit-queue=") {
+            if dispatch.is_some() {
+                return Err(invalid_params("commit-queue flag repeated"));
+            }
+            dispatch = Some(match value {
+                "async" => nos_txn::commit_queue::Dispatch::Asynchronous,
+                "sync" => nos_txn::commit_queue::Dispatch::Synchronous,
+                "bypass" => nos_txn::commit_queue::Dispatch::Bypass,
+                _ => return Err(invalid_params("invalid commit-queue mode")),
+            });
+        } else if let Some(value) = flag.strip_prefix("commit-queue-error-option=") {
+            if error_option.is_some() {
+                return Err(invalid_params("commit-queue error-option repeated"));
+            }
+            error_option = Some(match value {
+                "continue-on-error" => nos_txn::commit_queue::ErrorOption::Continue,
+                "rollback-on-error" => nos_txn::commit_queue::ErrorOption::Rollback,
+                "stop-on-error" => nos_txn::commit_queue::ErrorOption::Stop,
+                _ => return Err(invalid_params("invalid commit-queue error-option")),
+            });
+        } else if !matches!(flag, "dry-run=xml" | "no-networking") {
+            return Err(invalid_params("commit flag not supported"));
+        }
     }
+    if error_option.is_some() && dispatch.is_none() {
+        return Err(invalid_params(
+            "commit-queue error-option requires commit-queue",
+        ));
+    }
+    let queue = dispatch.map(|dispatch| crate::tls::NorthCommitQueueOptions {
+        dispatch,
+        timeout: (dispatch == nos_txn::commit_queue::Dispatch::Synchronous)
+            .then(|| timeout.map(std::time::Duration::from_secs))
+            .flatten(),
+        error_option,
+    });
     Ok((
         flags.iter().any(|x| x == "dry-run=xml"),
         flags.iter().any(|x| x == "no-networking"),
         timeout,
+        queue,
     ))
 }
 fn timestamp() -> nos_store::engine::Timestamp {
@@ -3513,7 +3568,19 @@ mod tests {
         assert!(parse_commit_options(&serde_json::json!({"timeout":0})).is_err());
         assert_eq!(
             parse_commit_options(&serde_json::json!({"flags":["dry-run=xml"],"timeout":4})),
-            Ok((true, false, Some(4)))
+            Ok((true, false, Some(4), None))
+        );
+        let (_, _, _, queue) = parse_commit_options(&serde_json::json!({
+            "flags": ["commit-queue=sync", "commit-queue-error-option=rollback-on-error"],
+            "timeout": 4
+        }))
+        .expect("NSO commit-queue parameters");
+        let queue = queue.expect("queue options");
+        assert_eq!(queue.dispatch, nos_txn::commit_queue::Dispatch::Synchronous);
+        assert_eq!(queue.timeout, Some(std::time::Duration::from_secs(4)));
+        assert_eq!(
+            queue.error_option,
+            Some(nos_txn::commit_queue::ErrorOption::Rollback)
         );
     }
 
@@ -3949,6 +4016,7 @@ module ex {
                 e.version += 1;
                 Ok(NorthboundCommitResult {
                     transaction: id,
+                    queue_id: None,
                     version: Some(CommitNumber(e.version)),
                     plan_text: None,
                 })

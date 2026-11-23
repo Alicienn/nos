@@ -239,6 +239,8 @@ pub struct ServerCore {
     cluster_node: Mutex<Option<Arc<crate::cluster::ClusterNode>>>,
     /// Commit queue of the `nos-lsa` operations (WP1009), started on the first call.
     lower_queue: tokio::sync::OnceCell<Arc<LowerQueue>>,
+    /// Validated global commit queue settings used for ordinary and LSA lower commits.
+    queue_settings: Mutex<nos_txn::commit_queue::QueueSettings>,
     ///  to item number of a top node: the idempotence of its .
     top_labels: crate::lsa_durable::DurableLabels,
     /// Serializes the  of a top node so that a label is looked up and recorded atomically.
@@ -287,6 +289,62 @@ struct CandidateState {
 }
 
 impl ServerCore {
+    async fn deposit_device_transaction(
+        &self,
+        transaction: nos_txn::transaction::PlanTransaction,
+        author: &str,
+        message: &str,
+        request: nos_north::tls::NorthCommitQueueOptions,
+    ) -> Result<(u64, Option<nos_txn::commit_queue::TerminatedItem>), NorthError> {
+        let lower = self.lower_queue().await?;
+        let _serial = lower.deposit_lock.lock().await;
+        let id = transaction.id.value();
+        let job = LowerJob {
+            author: author.to_owned(),
+            message: message.to_owned(),
+            targets: transaction
+                .devices
+                .iter()
+                .filter(|device| !device.plan.is_empty())
+                .map(|device| (device.sequence.device.clone(), device.plan.desired.clone()))
+                .collect(),
+            previous: Vec::new(),
+            annexes: transaction
+                .annexes
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        };
+        lower.shared.save_job(id, &job).map_err(|reason| {
+            lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &reason)
+        })?;
+        self.server
+            .transactions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&transaction.id);
+        let context = LowerContext(NetconfConnector::new());
+        let options = nos_txn::commit_queue::QueueOptions {
+            send: request.dispatch,
+            mode: None,
+            option_error: request.error_option,
+            lock: false,
+            block_the_others: false,
+            synchronous_timeout: request.timeout,
+        };
+        match lower.queue.deposit(&context, transaction, options).await {
+            Ok(nos_txn::commit_queue::Deposition::Identifier(item)) => Ok((item.0, None)),
+            Ok(nos_txn::commit_queue::Deposition::Finished(item)) => Ok((item.id.0, Some(item))),
+            Err(nos_txn::errors::CommitQueueError::TimeoutExceeded { id }) => Ok((id.0, None)),
+            Err(error) => {
+                if let Err(reason) = lower.shared.durable.delete_job(id) {
+                    tracing::warn!(%reason, "a refused commit queue job could not be removed");
+                }
+                Err(lsa_queue_error(error))
+            }
+        }
+    }
+
     /// The service annexes of a candidate rollback, as writes (`None`: removal) for the transaction
     /// that commits the candidate: they land in the same commit as the device configurations (all or
     /// nothing). An annex that changed since the rollback was prepared (a service commit came in
@@ -347,6 +405,7 @@ impl ServerCore {
             server_config_plans: Mutex::new(HashMap::new()),
             cluster_node: Mutex::new(None),
             lower_queue: tokio::sync::OnceCell::new(),
+            queue_settings: Mutex::new(nos_txn::commit_queue::QueueSettings::default()),
             top_labels: crate::lsa_durable::DurableLabels::new(
                 store,
                 crate::lsa_durable::TOP_SPACE,
@@ -360,6 +419,18 @@ impl ServerCore {
             inventory_ned_candidate: Mutex::new(BTreeMap::new()),
             inventory_ned_plans: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Applies the validated global settings before the local commit queue is opened.
+    pub fn with_commit_queue_settings(
+        mut self,
+        settings: nos_txn::commit_queue::QueueSettings,
+    ) -> Self {
+        *self
+            .queue_settings
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = settings;
+        self
     }
 
     /// Names the modules of the schema that the service packages brought: they are announced in the
@@ -1817,6 +1888,47 @@ impl nos_north::tls::Core for ServerCore {
         Box::pin(async move {
             let outcome = async {
                 self.keep_cluster_write()?;
+                if let Some(queue_request) = options.commit_queue.clone()
+                    && queue_request.dispatch != nos_txn::commit_queue::Dispatch::Bypass
+                    && self.server.lsa_top().is_some()
+                    && self
+                        .plans_candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .contains_key(&plan.plan.id)
+                {
+                    let settings = self
+                        .queue_settings
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    let policy = queue_request
+                        .error_option
+                        .unwrap_or(settings.default_error_option);
+                    let request = nos_north::tls::QueuedCommitRequest {
+                        error_option: match policy {
+                            nos_txn::commit_queue::ErrorOption::Continue => {
+                                nos_north::tls::LsaErrorOption::Continue
+                            }
+                            nos_txn::commit_queue::ErrorOption::Rollback => {
+                                nos_north::tls::LsaErrorOption::Rollback
+                            }
+                            nos_txn::commit_queue::ErrorOption::Stop => {
+                                nos_north::tls::LsaErrorOption::Stop
+                            }
+                        },
+                        atomic: settings.default_mode == nos_txn::commit_queue::Mode::Atomic,
+                        label: options.label.clone(),
+                        comment: options.comment.clone(),
+                    };
+                    let item = self.lsa_commit_queued(&identity, request).await?;
+                    return Ok(nos_north::tls::NorthboundCommitResult {
+                        transaction: plan.plan.id,
+                        queue_id: Some(item),
+                        version: None,
+                        plan_text: None,
+                    });
+                }
                 let _cycle = if self
                     .plans_candidate
                     .lock()
@@ -1904,6 +2016,7 @@ impl nos_north::tls::Core for ServerCore {
                 if options.without_effect {
                     return Ok(nos_north::tls::NorthboundCommitResult {
                         transaction: plan.plan.id,
+                        queue_id: None,
                         version: None,
                         plan_text: Some(
                             self.candidate_plan_texts
@@ -1959,6 +2072,7 @@ impl nos_north::tls::Core for ServerCore {
                         .clear();
                     return Ok(nos_north::tls::NorthboundCommitResult {
                         transaction: report.id,
+                        queue_id: None,
                         version: match report.outcome {
                             nos_txn::transaction::TransactionResult::WasApplied { version } => {
                                 Some(version)
@@ -2053,6 +2167,131 @@ impl nos_north::tls::Core for ServerCore {
                 if let Some(label) = &options.label {
                     message.push_str(&format!(" label {label}"));
                 }
+                let queue_settings = self
+                    .queue_settings
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let queue_request = options.commit_queue.clone().or_else(|| {
+                    queue_settings.activated_by_default.then_some(
+                        nos_north::tls::NorthCommitQueueOptions {
+                            dispatch: nos_txn::commit_queue::Dispatch::Asynchronous,
+                            timeout: None,
+                            error_option: None,
+                        },
+                    )
+                });
+                let bypass_queue = if queue_request.as_ref().is_some_and(|request| {
+                    request.dispatch == nos_txn::commit_queue::Dispatch::Bypass
+                }) {
+                    Some(self.lower_queue().await?)
+                } else {
+                    None
+                };
+                let _bypass_guard = if let Some(lower) = bypass_queue.as_ref() {
+                    Some(lower.deposit_lock.lock().await)
+                } else {
+                    None
+                };
+                if let Some(lower) = bypass_queue.as_ref() {
+                    let affected = transaction
+                        .devices
+                        .iter()
+                        .map(|device| &device.sequence.device)
+                        .collect::<BTreeSet<_>>();
+                    for item in lower
+                        .queue
+                        .list_entries(nos_txn::commit_queue::QueueFilter::default())
+                        .map_err(lsa_queue_error)?
+                    {
+                        if item.devices.iter().any(|device| affected.contains(device)) {
+                            return Err(lsa_queue_error(
+                                nos_txn::errors::CommitQueueError::BypassConflict { id: item.id },
+                            ));
+                        }
+                    }
+                }
+                if let Some(queue_request) = queue_request
+                    && queue_request.dispatch != nos_txn::commit_queue::Dispatch::Bypass
+                    && !transaction.devices.is_empty()
+                {
+                    let (queue_id, finished) = self
+                        .deposit_device_transaction(
+                            transaction,
+                            &identity.name,
+                            &message,
+                            queue_request,
+                        )
+                        .await?;
+                    if let Some(item) = &finished
+                        && let Some((device, reason)) = item.failed_items.first()
+                    {
+                        return Err(lsa_queue_error(
+                            nos_txn::errors::CommitQueueError::SendFailed {
+                                device: device.clone(),
+                                reason: reason.clone(),
+                            },
+                        ));
+                    }
+                    if multi_targets.is_some() {
+                        self.multi_plans
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&plan.plan.id);
+                        self.candidate_plan_texts
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&plan.plan.id);
+                    }
+                    if let Some(ids) = candidate_ids {
+                        let mut candidates = self
+                            .candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        for id in ids {
+                            candidates.remove(&id);
+                        }
+                        self.rollback_annexes
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .clear();
+                        self.plans_candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&plan.plan.id);
+                        self.candidate_plan_texts
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&plan.plan.id);
+                        self.plans_candidate_expired
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(plan.plan.id);
+                    }
+                    let server_config_committed = self
+                        .server_config_plans
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&plan.plan.id)
+                        .is_some();
+                    if server_config_committed {
+                        *self
+                            .server_candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = None;
+                        *self
+                            .server
+                            .server_candidate_data
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = None;
+                    }
+                    return Ok(nos_north::tls::NorthboundCommitResult {
+                        transaction: plan.plan.id,
+                        queue_id: Some(queue_id),
+                        version: None,
+                        plan_text: None,
+                    });
+                }
                 let report = self
                     .server
                     .apply_transaction(
@@ -2127,6 +2366,7 @@ impl nos_north::tls::Core for ServerCore {
                 }
                 Ok(nos_north::tls::NorthboundCommitResult {
                     transaction: report.id,
+                    queue_id: None,
                     version: match report.outcome {
                         nos_txn::transaction::TransactionResult::WasApplied { version } => {
                             Some(version)
@@ -3241,7 +3481,13 @@ impl LowerShared {
                     }
                     applied.push(id);
                 }
-                Err(reason) => {
+                Err(LowerApplyError::Transient(reason)) => {
+                    return Err(nos_txn::errors::CommitQueueError::TransientSendFailed {
+                        device: id,
+                        reason,
+                    });
+                }
+                Err(LowerApplyError::Permanent(reason)) => {
                     failed.push((id, reason));
                     if element.option_error != ErrorOption::Continue {
                         break;
@@ -3251,12 +3497,13 @@ impl LowerShared {
         }
         if !failed.is_empty() && element.option_error == ErrorOption::Rollback {
             for (id, tree) in previous.iter().rev() {
-                if let Err(reason) = self
+                if self
                     .apply_one(id, tree.clone(), &job.message, &job.author)
                     .await
+                    .is_err()
                 {
                     tracing::warn!(device = %id, "rollback of a device failed after a queue item error");
-                    failed.push((id.clone(), format!("rollback failed: {reason}")));
+                    failed.push((id.clone(), "rollback failed".to_owned()));
                 }
             }
             applied.clear();
@@ -3484,7 +3731,7 @@ impl LowerShared {
         wanted: DataTree,
         message: &str,
         author: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), LowerApplyError> {
         let plan = self
             .server
             .schedule_transaction(
@@ -3493,13 +3740,38 @@ impl LowerShared {
                 None,
             )
             .await
-            .map_err(|e| describe_failure(&e))?;
-        self.server
+            .map_err(|e| LowerApplyError::Permanent(describe_failure(&e)))?;
+        match self
+            .server
             .apply_transaction(&plan, Some(plan.fingerprint), message, author)
             .await
-            .map(|_| ())
-            .map_err(|e| describe_failure(&e))
+        {
+            Ok(_) => Ok(()),
+            Err(error) if transient_queue_error(&error) => {
+                Err(LowerApplyError::Transient(describe_failure(&error)))
+            }
+            Err(error) => Err(LowerApplyError::Permanent(describe_failure(&error))),
+        }
     }
+}
+
+enum LowerApplyError {
+    Transient(String),
+    Permanent(String),
+}
+
+fn transient_queue_error(error: &NorthError) -> bool {
+    matches!(
+        error,
+        NorthError::Transaction(cause)
+            if matches!(cause.as_ref(), nos_txn::errors::TxnError::DeviceFailure { source, .. }
+                if matches!(source.cause(),
+                    nos_connect::errors::ConnectionError::Network { .. }
+                        | nos_connect::errors::ConnectionError::Ssh { .. }
+                        | nos_connect::errors::ConnectionError::TimeoutExceeded { .. }
+                        | nos_connect::errors::ConnectionError::ClosedSession
+                        | nos_connect::errors::ConnectionError::InvalidFrame { .. }))
+    )
 }
 
 /// What a queue found at open was and what was done with it, for the log.
@@ -3544,7 +3816,10 @@ impl ServerCore {
         });
         let queue = nos_txn::commit_queue::CommitQueue::open(
             Arc::clone(&self.server.store),
-            nos_txn::commit_queue::QueueSettings::default(),
+            self.queue_settings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
             Arc::new(LowerAlarms),
         )
         .map_err(lsa_queue_error)?;

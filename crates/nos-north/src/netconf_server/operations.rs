@@ -133,6 +133,100 @@ type XmlReadResult = (
     String,
 );
 
+fn parse_commit_queue(
+    fields: &[NodeXml],
+) -> Result<Option<crate::tls::NorthCommitQueueOptions>, NorthError> {
+    const NCS_NAMESPACE: &str = "http://tail-f.com/ns/ncs";
+    let Some(node) = fields
+        .iter()
+        .find(|field| field.name == "commit-queue" && field.ns.as_ref() == NCS_NAMESPACE)
+    else {
+        return Ok(None);
+    };
+    let mode_text = if node.text.trim().is_empty() {
+        node.children.first().map(|child| child.name.as_str())
+    } else {
+        Some(node.text.trim())
+    }
+    .ok_or_else(|| {
+        protocol(
+            ErrorLabel::MissingElement,
+            "commit-queue mode required",
+            None,
+            vec![],
+        )
+    })?;
+    let dispatch = match mode_text {
+        "async" => nos_txn::commit_queue::Dispatch::Asynchronous,
+        "sync" => nos_txn::commit_queue::Dispatch::Synchronous,
+        "bypass" => nos_txn::commit_queue::Dispatch::Bypass,
+        _ => {
+            return Err(protocol(
+                ErrorLabel::InvalidValue,
+                "invalid commit-queue mode",
+                None,
+                vec![],
+            ));
+        }
+    };
+    let timeout = node
+        .children
+        .iter()
+        .find(|child| child.name == "timeout")
+        .or_else(|| {
+            node.children
+                .first()
+                .and_then(|mode| mode.children.iter().find(|child| child.name == "timeout"))
+        })
+        .map(|child| {
+            child
+                .text
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|seconds| *seconds > 0 && *seconds <= 86_400)
+                .map(std::time::Duration::from_secs)
+                .ok_or_else(|| {
+                    protocol(
+                        ErrorLabel::InvalidValue,
+                        "commit-queue timeout must be 1 to 86400 seconds",
+                        None,
+                        vec![],
+                    )
+                })
+        })
+        .transpose()?;
+    if timeout.is_some() && dispatch != nos_txn::commit_queue::Dispatch::Synchronous {
+        return Err(protocol(
+            ErrorLabel::InvalidValue,
+            "timeout requires commit-queue sync",
+            None,
+            vec![],
+        ));
+    }
+    let error_option = node
+        .children
+        .iter()
+        .find(|child| child.name == "error-option")
+        .map(|child| match child.text.trim() {
+            "continue-on-error" => Ok(nos_txn::commit_queue::ErrorOption::Continue),
+            "rollback-on-error" => Ok(nos_txn::commit_queue::ErrorOption::Rollback),
+            "stop-on-error" => Ok(nos_txn::commit_queue::ErrorOption::Stop),
+            _ => Err(protocol(
+                ErrorLabel::InvalidValue,
+                "invalid commit-queue error-option",
+                None,
+                vec![],
+            )),
+        })
+        .transpose()?;
+    Ok(Some(crate::tls::NorthCommitQueueOptions {
+        dispatch,
+        timeout,
+        error_option,
+    }))
+}
+
 fn read_xml(bytes: &[u8]) -> Result<XmlReadResult, NorthError> {
     let source = std::str::from_utf8(bytes)
         .map_err(|_| protocol(ErrorLabel::MalformedMessage, "XML non UTF-8", None, vec![]))?;
@@ -476,6 +570,8 @@ pub enum OperationNetconf {
         persist: Option<String>,
         /// `persist-id`.
         persist_id: Option<String>,
+        /// `ncs:commit-queue` dispatch and error policy.
+        commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
     },
     /// `cancel-commit`.
     CancelCommit {
@@ -691,6 +787,7 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
                     .unwrap_or(600),
                 persist: arg("persist").map(str::to_owned),
                 persist_id: arg("persist-id").map(str::to_owned),
+                commit_queue: parse_commit_queue(fields)?,
             },
             "cancel-commit" => OperationNetconf::CancelCommit {
                 persist_id: arg("persist-id").map(str::to_owned),
@@ -2696,6 +2793,7 @@ impl OperationsNetconf {
                 timeout_seconds,
                 persist,
                 persist_id,
+                commit_queue,
             } => {
                 let confirmation = if !confirmed {
                     core.confirmation_state().await?
@@ -2719,7 +2817,10 @@ impl OperationsNetconf {
                     core.apply_plan(
                         identity,
                         &plan,
-                        &NorthCommitOptions::new_items("netconf commit"),
+                        &NorthCommitOptions {
+                            commit_queue: commit_queue.clone(),
+                            ..NorthCommitOptions::new_items("netconf commit")
+                        },
                     )
                     .await?;
                     core.confirm(identity, persist_id.as_deref()).await?;
@@ -2741,6 +2842,7 @@ impl OperationsNetconf {
                         persist: persist.clone(),
                     });
                 }
+                opt.commit_queue = commit_queue.clone();
                 core.apply_plan(identity, &plan, &opt).await?;
                 Ok("<ok/>".into())
             }
@@ -4436,5 +4538,24 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn netconf_ncs_commit_queue_options_are_decoded() {
+        let rpc = br#"<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ncs="http://tail-f.com/ns/ncs" message-id="q"><commit><ncs:commit-queue><ncs:sync><ncs:timeout>5</ncs:timeout></ncs:sync><ncs:error-option>rollback-on-error</ncs:error-option></ncs:commit-queue></commit></rpc>"#;
+        let request = parse_rpc(rpc).expect("valid ncs commit queue request");
+        let OperationNetconf::Commit { commit_queue, .. } = request.operation else {
+            panic!("commit operation expected");
+        };
+        let options = commit_queue.expect("commit queue options");
+        assert_eq!(
+            options.dispatch,
+            nos_txn::commit_queue::Dispatch::Synchronous
+        );
+        assert_eq!(options.timeout, Some(std::time::Duration::from_secs(5)));
+        assert_eq!(
+            options.error_option,
+            Some(nos_txn::commit_queue::ErrorOption::Rollback)
+        );
     }
 }

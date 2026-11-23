@@ -116,6 +116,21 @@ fn read_map_text(path: &Path) -> Result<String> {
 ///
 /// A default mode or error option that this module does not know.
 pub fn lsa_settings(config: &LsaConfig, queue: &CommitQueueJ8) -> Result<LsaSettings> {
+    let queue_settings = commit_queue_settings(queue)?;
+    Ok(LsaSettings {
+        default_mode: queue_settings.default_mode,
+        default_error_option: queue_settings.default_error_option,
+        retry_delay: queue_settings.new_attempt_timeout,
+        poll_interval: Duration::from_millis(config.poll_interval_ms),
+        parallelism: queue_settings.parallelism,
+        ..LsaSettings::default()
+    })
+}
+
+/// Converts the validated server-wide queue configuration to the transaction queue settings.
+pub fn commit_queue_settings(
+    queue: &CommitQueueJ8,
+) -> Result<nos_txn::commit_queue::QueueSettings> {
     let default_mode = match queue.default_mode.as_str() {
         "atomic" => Mode::Atomic,
         "non-atomic" => Mode::NotAtomic,
@@ -127,13 +142,13 @@ pub fn lsa_settings(config: &LsaConfig, queue: &CommitQueueJ8) -> Result<LsaSett
         "stop" => ErrorOption::Stop,
         _ => bail!("unknown file_commits.default_error_option for the two-stage queue"),
     };
-    Ok(LsaSettings {
+    Ok(nos_txn::commit_queue::QueueSettings {
+        activated_by_default: queue.activated_by_default,
         default_mode,
         default_error_option,
-        retry_delay: Duration::from_secs(queue.retry_delay_s),
-        poll_interval: Duration::from_millis(config.poll_interval_ms),
+        new_attempt_timeout: Duration::from_secs(queue.retry_delay_s),
         parallelism: queue.parallelism,
-        ..LsaSettings::default()
+        ..nos_txn::commit_queue::QueueSettings::default()
     })
 }
 

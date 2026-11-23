@@ -11,6 +11,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
+use tokio::task::JoinSet;
 
 use nos_store::engine::{CommitNumber, DeviceId, Store, Timestamp};
 
@@ -355,6 +356,8 @@ struct QueueData {
     next: u64,
     active_items: BTreeMap<IdElement, InternalItem>,
     terminated_ones: BTreeMap<IdElement, TerminatedItem>,
+    transient_errors: BTreeMap<IdElement, BTreeMap<DeviceId, TransientError>>,
+    retry_at: BTreeMap<IdElement, tokio::time::Instant>,
 }
 
 #[derive(Clone)]
@@ -717,6 +720,8 @@ impl CommitQueue {
     ) -> Result<CommitQueue, CommitQueueError> {
         if settings.parallelism == 0
             || settings.parallelism > 10_000
+            || settings.new_attempt_timeout.is_zero()
+            || settings.new_attempt_timeout > Duration::from_secs(86_400)
             || settings.waiting_max == 0
             || settings.waiting_max > 10_000
             || settings.max_wait_bytes == 0
@@ -907,7 +912,11 @@ impl CommitQueue {
                 state: e.state.clone(),
                 devices: e.element.changes.keys().cloned().collect(),
                 wait,
-                transient_errors: Vec::new(),
+                transient_errors: data
+                    .transient_errors
+                    .get(id)
+                    .map(|errors| errors.values().cloned().collect())
+                    .unwrap_or_default(),
                 atomic: e.element.mode == Mode::Atomic,
                 user: e.element.author.clone(),
             });
@@ -1013,13 +1022,29 @@ impl CommitQueue {
 
     /// Retries the failed devices of a locked item.
     pub fn retry(&self, id: IdElement) -> Result<(), CommitQueueError> {
-        modify_internal(&self.inner, id, |e| {
-            if !matches!(e.state, ItemState::Locked { .. }) {
-                return Err(CommitQueueError::InProgressItem { id });
-            }
-            e.state = ItemState::Waiting { wait: Vec::new() };
-            Ok(())
-        })
+        let mut data = keep(&self.inner.data);
+        let has_transient = data.transient_errors.contains_key(&id);
+        let item = data
+            .active_items
+            .get_mut(&id)
+            .ok_or(CommitQueueError::UnknownItem { id })?;
+        if !matches!(
+            item.state,
+            ItemState::Locked { .. } | ItemState::Waiting { .. }
+        ) {
+            return Err(CommitQueueError::InProgressItem { id });
+        }
+        if matches!(item.state, ItemState::Waiting { .. }) && !has_transient {
+            return Err(CommitQueueError::InProgressItem { id });
+        }
+        item.state = ItemState::Waiting { wait: Vec::new() };
+        let copy = item.clone();
+        data.retry_at.remove(&id);
+        data.transient_errors.remove(&id);
+        persist_item(&self.inner, &copy)?;
+        drop(data);
+        self.inner.change.notify_one();
+        Ok(())
     }
 
     /// Changes the atomicity mode of an item that is not in progress.
@@ -1171,70 +1196,139 @@ impl CommitQueue {
         let stop = Arc::new(Notify::new());
         let stop2 = stop.clone();
         let t = tokio::spawn(async move {
+            let mut running = JoinSet::new();
+            let mut stopping = false;
             loop {
-                let next = {
-                    let data = keep(&inner.data);
-                    data.active_items.iter().find_map(|(id, e)| {
-                        if e.lock_fake || !matches!(e.state, ItemState::Waiting { .. }) {
-                            return None;
-                        }
-                        let waiting = compute_wait(&data, &e.element);
-                        if !waiting.is_empty() {
-                            return None;
-                        }
-                        Some((*id, e.element.clone()))
-                    })
-                };
-                if let Some((id, _e)) = next {
-                    let mut copy = {
-                        let mut d = keep(&inner.data);
-                        let Some(x) = d.active_items.get_mut(&id) else {
-                            continue;
+                if !stopping {
+                    while running.len() < inner.settings.parallelism {
+                        let now = tokio::time::Instant::now();
+                        let next = {
+                            let mut data = keep(&inner.data);
+                            let id = data.active_items.iter().find_map(|(id, item)| {
+                                if item.lock_fake
+                                    || !matches!(item.state, ItemState::Waiting { .. })
+                                    || data.retry_at.get(id).is_some_and(|retry| *retry > now)
+                                    || !compute_wait(&data, &item.element).is_empty()
+                                {
+                                    return None;
+                                }
+                                Some(*id)
+                            });
+                            id.and_then(|id| {
+                                let item = data.active_items.get_mut(&id)?;
+                                item.state = ItemState::InProgress;
+                                Some((id, item.clone()))
+                            })
                         };
-                        x.state = ItemState::InProgress;
-                        x.clone()
-                    };
-                    if persist_item(&inner, &copy).is_err() {
-                        continue;
-                    }
-                    match executor.execute(&copy.element).await {
-                        Ok(end) => {
-                            let mut d = keep(&inner.data);
-                            d.active_items.remove(&id);
-                            d.terminated_ones.insert(id, end);
-                            let _ = inner.store.validate_commit_with(
-                                nos_store::engine::NewCommit {
-                                    author: "nos-txn".to_owned(),
-                                    message: "file : element completed".to_owned(),
-                                    timestamp: now(),
-                                    changes: Vec::new(),
-                                },
-                                vec![nos_store::engine::Operation {
-                                    space: "file".to_owned(),
-                                    key: element_key(id),
-                                    value: None,
-                                    expected_version: None,
-                                }],
-                            );
-                            inner.change.notify_one();
-                        }
-                        Err(_) => {
+                        let Some((id, mut copy)) = next else {
+                            break;
+                        };
+                        if persist_item(&inner, &copy).is_err() {
                             copy.state = ItemState::Locked {
-                                reason: "execution failed".to_owned(),
+                                reason: "queue state could not be persisted".to_owned(),
                             };
-                            let _ = persist_item(&inner, &copy);
                             keep(&inner.data).active_items.insert(id, copy);
                             inner.signal.raise(
                                 AlarmQueue::Unsuccessful,
                                 id,
                                 None,
-                                "element execution failed",
+                                "queue state could not be persisted",
                             );
-                            inner.change.notify_one();
+                            inner.change.notify_waiters();
+                            continue;
+                        }
+                        let executor = Arc::clone(&executor);
+                        running.spawn(async move { (id, executor.execute(&copy.element).await) });
+                    }
+                }
+
+                if stopping && running.is_empty() {
+                    break;
+                }
+                if running.is_empty() {
+                    let retry = keep(&inner.data).retry_at.values().min().copied();
+                    if let Some(retry) = retry {
+                        tokio::select! {
+                            _ = stop2.notified() => stopping = true,
+                            _ = inner.change.notified() => {},
+                            _ = tokio::time::sleep_until(retry) => {},
+                        }
+                    } else {
+                        tokio::select! {
+                            _ = stop2.notified() => stopping = true,
+                            _ = inner.change.notified() => {},
                         }
                     }
-                } else {
-                    tokio::select! { _=stop2.notified()=>break, _=inner.change.notified()=>{} }
+                    continue;
+                }
+                tokio::select! {
+                    _ = stop2.notified() => stopping = true,
+                    _ = inner.change.notified() => {},
+                    result = running.join_next() => {
+                        let Some(Ok((id, result))) = result else {
+                            inner.change.notify_waiters();
+                            continue;
+                        };
+                        match result {
+                            Ok(end) => {
+                                let mut data = keep(&inner.data);
+                                data.active_items.remove(&id);
+                                data.transient_errors.remove(&id);
+                                data.retry_at.remove(&id);
+                                data.terminated_ones.insert(id, end);
+                                drop(data);
+                                let _ = inner.store.validate_commit_with(
+                                    nos_store::engine::NewCommit {
+                                        author: "nos-txn".to_owned(),
+                                        message: "file : element completed".to_owned(),
+                                        timestamp: now(),
+                                        changes: Vec::new(),
+                                    },
+                                    vec![nos_store::engine::Operation {
+                                        space: "file".to_owned(),
+                                        key: element_key(id),
+                                        value: None,
+                                        expected_version: None,
+                                    }],
+                                );
+                                inner.signal.erase(AlarmQueue::TransientlyFailed, id, None);
+                                inner.change.notify_waiters();
+                            }
+                            Err(CommitQueueError::TransientSendFailed { device, reason }) => {
+                                let mut data = keep(&inner.data);
+                                let copy = data.active_items.get_mut(&id).map(|item| {
+                                    item.state = ItemState::Waiting { wait: Vec::new() };
+                                    item.clone()
+                                });
+                                if let Some(copy) = copy {
+                                    let since = now();
+                                    data.transient_errors.entry(id).or_default().insert(
+                                        device.clone(),
+                                        TransientError { device: device.clone(), reason: reason.clone(), since },
+                                    );
+                                    let retry = tokio::time::Instant::now()
+                                        .checked_add(inner.settings.new_attempt_timeout)
+                                        .unwrap_or_else(tokio::time::Instant::now);
+                                    data.retry_at.insert(id, retry);
+                                    drop(data);
+                                    let _ = persist_item(&inner, &copy);
+                                }
+                                inner.signal.raise(AlarmQueue::TransientlyFailed, id, Some(&device), &reason);
+                                inner.change.notify_waiters();
+                            }
+                            Err(_) => {
+                                let mut data = keep(&inner.data);
+                                if let Some(item) = data.active_items.get_mut(&id) {
+                                    item.state = ItemState::Locked { reason: "execution failed".to_owned() };
+                                    let copy = item.clone();
+                                    drop(data);
+                                    let _ = persist_item(&inner, &copy);
+                                }
+                                inner.signal.raise(AlarmQueue::Unsuccessful, id, None, "element execution failed");
+                                inner.change.notify_waiters();
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -1319,6 +1413,8 @@ fn remove_internal(inner: &Arc<QueueState>, id: IdElement) -> Result<(), CommitQ
         )
         .map_err(|_| storage_error())?;
     data.active_items.remove(&id);
+    data.transient_errors.remove(&id);
+    data.retry_at.remove(&id);
     drop(data);
     inner.change.notify_one();
     Ok(())
@@ -1374,6 +1470,7 @@ mod tests {
     use crate::plan::PlanFingerprint;
     use crate::tracked::IdTransaction;
     use crate::transaction::PlanTransaction;
+    use std::sync::atomic::Ordering;
 
     struct Alarms;
     impl AlarmQueueSignal for Alarms {
@@ -1424,9 +1521,12 @@ mod tests {
     }
 
     fn new_queue() -> (Arc<Store>, CommitQueue) {
+        new_queue_with_settings(QueueSettings::default())
+    }
+
+    fn new_queue_with_settings(settings: QueueSettings) -> (Arc<Store>, CommitQueue) {
         let store = Arc::new(Store::in_memory().unwrap());
-        let file =
-            CommitQueue::open(store.clone(), QueueSettings::default(), Arc::new(Alarms)).unwrap();
+        let file = CommitQueue::open(store.clone(), settings, Arc::new(Alarms)).unwrap();
         (store, file)
     }
 
@@ -1446,6 +1546,65 @@ mod tests {
         {
             let id = element.id;
             Box::pin(async move {
+                Ok(TerminatedItem {
+                    id,
+                    when: now(),
+                    succeeded_all: Vec::new(),
+                    failed_items: Vec::new(),
+                })
+            })
+        }
+    }
+
+    struct ParallelExecutor {
+        started: Arc<std::sync::atomic::AtomicUsize>,
+        both_started: Arc<Notify>,
+    }
+
+    impl QueueExecutor<nos_connect::netconf_client::NetconfConnector> for ParallelExecutor {
+        fn execute<'a>(
+            &'a self,
+            element: &'a ItemQueue,
+        ) -> Pin<Box<dyn Future<Output = Result<TerminatedItem, CommitQueueError>> + Send + 'a>>
+        {
+            let id = element.id;
+            Box::pin(async move {
+                if self.started.fetch_add(1, Ordering::SeqCst) == 1 {
+                    self.both_started.notify_waiters();
+                } else {
+                    tokio::time::timeout(Duration::from_millis(500), self.both_started.notified())
+                        .await
+                        .map_err(|_| CommitQueueError::InvalidSettings)?;
+                }
+                Ok(TerminatedItem {
+                    id,
+                    when: now(),
+                    succeeded_all: Vec::new(),
+                    failed_items: Vec::new(),
+                })
+            })
+        }
+    }
+
+    struct RetryExecutor {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl QueueExecutor<nos_connect::netconf_client::NetconfConnector> for RetryExecutor {
+        fn execute<'a>(
+            &'a self,
+            element: &'a ItemQueue,
+        ) -> Pin<Box<dyn Future<Output = Result<TerminatedItem, CommitQueueError>> + Send + 'a>>
+        {
+            let id = element.id;
+            Box::pin(async move {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(CommitQueueError::TransientSendFailed {
+                        device: DeviceId::new("r1")
+                            .map_err(|_| CommitQueueError::InvalidSettings)?,
+                        reason: "connection refused".to_owned(),
+                    });
+                }
                 Ok(TerminatedItem {
                     id,
                     when: now(),
@@ -1775,6 +1934,102 @@ mod tests {
         let outcome = file.wait(id, Some(Duration::from_secs(2))).await;
         assert!(matches!(outcome, Ok(WaitResult::Finished(_))));
         assert_eq!(file.terminated_ones(1).unwrap().len(), 1);
+        handle.stop().await;
+    }
+
+    #[tokio::test]
+    async fn scheduler_runs_disjoint_items_concurrently() {
+        let (_store, file) = new_queue();
+        let ctx = TestRepository(nos_connect::netconf_client::NetconfConnector::new());
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let result = file
+                .deposit(
+                    &ctx,
+                    plan_empty(),
+                    QueueOptions {
+                        send: Dispatch::Asynchronous,
+                        mode: None,
+                        option_error: None,
+                        lock: false,
+                        block_the_others: false,
+                        synchronous_timeout: None,
+                    },
+                )
+                .await;
+            let Ok(Deposition::Identifier(id)) = result else {
+                panic!("queue item should be accepted");
+            };
+            ids.push(id);
+        }
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let both_started = Arc::new(Notify::new());
+        let handle = file
+            .start(Arc::new(ParallelExecutor {
+                started: Arc::clone(&started),
+                both_started,
+            }))
+            .unwrap();
+        for id in ids {
+            assert!(matches!(
+                file.wait(id, Some(Duration::from_millis(800))).await,
+                Ok(WaitResult::Finished(_))
+            ));
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        handle.stop().await;
+    }
+
+    #[tokio::test]
+    async fn transient_failures_are_visible_and_retried() {
+        let settings = QueueSettings {
+            new_attempt_timeout: Duration::from_millis(40),
+            ..QueueSettings::default()
+        };
+        let (_store, file) = new_queue_with_settings(settings);
+        let ctx = TestRepository(nos_connect::netconf_client::NetconfConnector::new());
+        let result = file
+            .deposit(
+                &ctx,
+                plan_empty(),
+                QueueOptions {
+                    send: Dispatch::Asynchronous,
+                    mode: None,
+                    option_error: None,
+                    lock: false,
+                    block_the_others: false,
+                    synchronous_timeout: None,
+                },
+            )
+            .await;
+        let Ok(Deposition::Identifier(id)) = result else {
+            panic!("queue item should be accepted");
+        };
+        let executor = Arc::new(RetryExecutor {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let handle = file.start(executor.clone()).unwrap();
+        let visible_error = tokio::time::timeout(Duration::from_millis(500), async {
+            loop {
+                if file
+                    .list_entries(QueueFilter::default())
+                    .is_ok_and(|items| items.iter().any(|item| !item.transient_errors.is_empty()))
+                {
+                    break true;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await;
+        assert!(
+            visible_error.is_ok(),
+            "transient failure should be reported"
+        );
+        assert!(matches!(
+            file.wait(id, Some(Duration::from_secs(1))).await,
+            Ok(WaitResult::Finished(_))
+        ));
+        assert_eq!(executor.calls.load(Ordering::SeqCst), 2);
         handle.stop().await;
     }
 

@@ -2660,7 +2660,7 @@ impl SessionCli {
             );
         }
         if lower == "commit and-quit" {
-            let (s, _) = self.commit(None, None, None, false).await;
+            let (s, _) = self.commit(None, None, None, false, None).await;
             if !s.starts_with("Error:") {
                 self.context.mode = ModeCli::Operational;
                 self.context.position = None;
@@ -2794,9 +2794,12 @@ impl SessionCli {
                 comment,
                 label,
                 without_effect,
+                commit_queue,
             }) = self.parse(line).await
         {
-            return self.commit(confirmed, comment, label, without_effect).await;
+            return self
+                .commit(confirmed, comment, label, without_effect, commit_queue)
+                .await;
         }
         if lower == "validate" {
             let r = self
@@ -2879,7 +2882,11 @@ impl SessionCli {
                 comment,
                 label,
                 without_effect,
-            }) => self.commit(confirmed, comment, label, without_effect).await,
+                commit_queue,
+            }) => {
+                self.commit(confirmed, comment, label, without_effect, commit_queue)
+                    .await
+            }
             Ok(CliCommand::Validate) => {
                 let r = self
                     .listeners_context
@@ -3547,10 +3554,11 @@ impl SessionCli {
         comment: Option<String>,
         label: Option<String>,
         without_effect: bool,
+        commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
     ) -> (String, bool) {
         if self.waiting().is_empty() {
             return self
-                .commit_candidate(confirmed, comment, label, without_effect)
+                .commit_candidate(confirmed, comment, label, without_effect, commit_queue)
                 .await;
         }
         let candidate_modified = self
@@ -3571,7 +3579,7 @@ impl SessionCli {
             return (output, false);
         }
         let (sequence, close) = self
-            .commit_candidate(confirmed, comment, label, without_effect)
+            .commit_candidate(confirmed, comment, label, without_effect, commit_queue)
             .await;
         output.push_str(&sequence);
         (output, close)
@@ -3636,6 +3644,7 @@ impl SessionCli {
         comment: Option<String>,
         label: Option<String>,
         without_effect: bool,
+        commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
     ) -> (String, bool) {
         if confirmed.is_none()
             && !without_effect
@@ -3667,6 +3676,7 @@ impl SessionCli {
         options.comment = comment;
         options.label = label;
         options.without_effect = without_effect;
+        options.commit_queue = commit_queue;
         options.confirmed = confirmed.map(|s| crate::tls::ConfirmedNorthbound {
             timeout: std::time::Duration::from_secs(u64::from(s)),
             persist: None,
@@ -3678,10 +3688,14 @@ impl SessionCli {
             .await;
         match outcome {
             Ok(r) if without_effect => (format!("{}\r\n", r.plan_text.unwrap_or_default()), false),
-            Ok(_) => {
+            Ok(result) => {
                 self.candidate_modified
                     .store(false, std::sync::atomic::Ordering::Release);
-                ("Commit finished.\r\n".to_owned(), false)
+                let output = result
+                    .queue_id
+                    .map(|id| format!("commit-queue-id {id}\r\nCommit complete.\r\n"))
+                    .unwrap_or_else(|| "Commit finished.\r\n".to_owned());
+                (output, false)
             }
             Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
         }
@@ -4453,6 +4467,7 @@ module ex-cli {
                 {
                     return Box::pin(std::future::ready(Ok(NorthboundCommitResult {
                         transaction: plan.plan.id,
+                        queue_id: None,
                         version: None,
                         plan_text: Some(text),
                     })));

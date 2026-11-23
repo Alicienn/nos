@@ -530,6 +530,7 @@ impl Default for ClusterTimeoutsYaml {
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct CommitQueueYaml {
+    #[serde(alias = "enabled_by_default", alias = "enabled-by-default")]
     activated_by_default: bool,
     retry_delay_s: u64,
     parallelism: usize,
@@ -884,6 +885,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         })
         .transpose()?;
     if raw.commit_queue.retry_delay_s == 0
+        || raw.commit_queue.retry_delay_s > 86_400
         || raw.commit_queue.parallelism == 0
         || !["atomic", "non-atomic"].contains(&raw.commit_queue.default_mode.as_str())
         || !["continue", "rollback", "stop"]

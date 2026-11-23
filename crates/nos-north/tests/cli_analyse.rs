@@ -597,7 +597,8 @@ module eq {
                 confirmed: None,
                 comment: None,
                 label: None,
-                without_effect: false
+                without_effect: false,
+                commit_queue: None,
             }
         );
         assert_eq!(
@@ -606,7 +607,8 @@ module eq {
                 confirmed: None,
                 comment: None,
                 label: None,
-                without_effect: true
+                without_effect: true,
+                commit_queue: None,
             }
         );
         assert_eq!(
@@ -615,7 +617,8 @@ module eq {
                 confirmed: Some(5),
                 comment: None,
                 label: None,
-                without_effect: false
+                without_effect: false,
+                commit_queue: None,
             }
         );
         assert!(matches!(
@@ -631,7 +634,8 @@ module eq {
                 confirmed: None,
                 comment: Some("good work".to_owned()),
                 label: Some("l1".to_owned()),
-                without_effect: false
+                without_effect: false,
+                commit_queue: None,
             }
         );
         // `commit check` and `validate`: validation without publication.

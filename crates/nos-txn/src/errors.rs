@@ -601,6 +601,20 @@ pub enum CommitQueueError {
         /// Active bytes limit.
         limit_bytes: usize,
     },
+    /// A bypass commit overlaps an item that is already queued.
+    #[error("commit queue bypass conflicts with active item {id}")]
+    BypassConflict {
+        /// Earlier item that touches a device in the bypass request.
+        id: crate::commit_queue::IdElement,
+    },
+    /// A device connection failure is retryable after the configured delay.
+    #[error("commit queue cannot currently reach device {device}")]
+    TransientSendFailed {
+        /// Device whose configuration has not yet been applied.
+        device: DeviceId,
+        /// Sanitized cause shown in the queue's transient error view.
+        reason: String,
+    },
     /// Zero setting or deadline not representable by the clock.
     #[error("invalid queue settings")]
     InvalidSettings,
@@ -634,6 +648,12 @@ impl std::fmt::Debug for CommitQueueError {
                 .field("octets", bytes)
                 .field("limite_octets", limit_bytes)
                 .finish(),
+            Self::BypassConflict { id } => {
+                f.debug_tuple("ContournementEnConflit").field(id).finish()
+            }
+            Self::TransientSendFailed { device, .. } => {
+                f.debug_tuple("EnvoiPassagerEchoue").field(device).finish()
+            }
             Self::InvalidSettings => f.write_str("ReglagesInvalides"),
         }
     }

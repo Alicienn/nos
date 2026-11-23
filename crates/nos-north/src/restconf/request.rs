@@ -167,6 +167,8 @@ pub struct RequestParameters {
     pub insertion: Option<PositionInsertion>,
     /// `dry-run` (NSO): compute and show the plan of a write without applying it.
     pub dry_run: Option<DryRun>,
+    /// `commit-queue=async|sync|bypass` (NSO).
+    pub commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
 }
 
 /// Format of the plan shown by `?dry-run=` (NSO): the native payload, the CLI-like changes, or XML.
@@ -214,6 +216,9 @@ pub fn parse(
     let mut seen_items = std::collections::HashSet::new();
     let mut insertion: Option<PositionInsertion> = None;
     let mut point: Option<String> = None;
+    let mut queue_dispatch = None;
+    let mut queue_error_option = None;
+    let mut queue_timeout = None;
     if request.is_empty() {
         return Ok(outcome);
     }
@@ -290,6 +295,31 @@ pub fn parse(
                     _ => return Err(error("dry-run must be native, cli or xml")),
                 });
             }
+            "commit-queue" if authorized_dry_run(method, kind) => {
+                queue_dispatch = Some(match value.as_str() {
+                    "async" => nos_txn::commit_queue::Dispatch::Asynchronous,
+                    "sync" => nos_txn::commit_queue::Dispatch::Synchronous,
+                    "bypass" => nos_txn::commit_queue::Dispatch::Bypass,
+                    _ => return Err(error("commit-queue must be async, sync or bypass")),
+                });
+            }
+            "commit-queue-error-option" if authorized_dry_run(method, kind) => {
+                queue_error_option = Some(match value.as_str() {
+                    "continue-on-error" => nos_txn::commit_queue::ErrorOption::Continue,
+                    "rollback-on-error" => nos_txn::commit_queue::ErrorOption::Rollback,
+                    "stop-on-error" => nos_txn::commit_queue::ErrorOption::Stop,
+                    _ => return Err(error("invalid commit-queue error-option")),
+                });
+            }
+            "commit-queue-timeout" if authorized_dry_run(method, kind) => {
+                queue_timeout = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|seconds| *seconds > 0 && *seconds <= 86_400)
+                        .ok_or_else(|| error("commit-queue-timeout must be 1 to 86400 seconds"))?,
+                );
+            }
             _ => return Err(error("unknown or forbidden parameter for this resource")),
         }
     }
@@ -312,6 +342,19 @@ pub fn parse(
         (position, None) => insertion = position,
     }
     outcome.insertion = insertion;
+    if queue_error_option.is_some() && queue_dispatch.is_none() {
+        return Err(error("commit-queue-error-option requires commit-queue"));
+    }
+    if queue_timeout.is_some()
+        && queue_dispatch != Some(nos_txn::commit_queue::Dispatch::Synchronous)
+    {
+        return Err(error("commit-queue-timeout requires commit-queue=sync"));
+    }
+    outcome.commit_queue = queue_dispatch.map(|dispatch| crate::tls::NorthCommitQueueOptions {
+        dispatch,
+        timeout: queue_timeout.map(std::time::Duration::from_secs),
+        error_option: queue_error_option,
+    });
     Ok(outcome)
 }
 
@@ -621,6 +664,32 @@ mod tests {
         assert!(parse("dry-run=other", HttpMethod::Post, TargetKind::Data).is_err());
         assert!(parse("dry-run", HttpMethod::Get, TargetKind::Data).is_err());
         assert!(parse("dry-run=cli&dry-run=xml", HttpMethod::Put, TargetKind::Data).is_err());
+    }
+
+    #[test]
+    fn commit_queue_parameters_are_validated_and_decoded() {
+        let params = parse(
+            "commit-queue=sync&commit-queue-timeout=5&commit-queue-error-option=rollback-on-error",
+            HttpMethod::Patch,
+            TargetKind::Data,
+        )
+        .expect("NSO commit queue parameters");
+        let queue = params.commit_queue.expect("queue options");
+        assert_eq!(queue.dispatch, nos_txn::commit_queue::Dispatch::Synchronous);
+        assert_eq!(queue.timeout, Some(std::time::Duration::from_secs(5)));
+        assert_eq!(
+            queue.error_option,
+            Some(nos_txn::commit_queue::ErrorOption::Rollback)
+        );
+        assert!(parse("commit-queue=async", HttpMethod::Get, TargetKind::Data).is_err());
+        assert!(
+            parse(
+                "commit-queue=async&commit-queue-timeout=5",
+                HttpMethod::Patch,
+                TargetKind::Data
+            )
+            .is_err()
+        );
     }
 
     #[test]

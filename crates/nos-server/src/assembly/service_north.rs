@@ -720,6 +720,7 @@ impl ServerCore {
         if options.without_effect {
             return Ok(NorthboundCommitResult {
                 transaction: id,
+                queue_id: None,
                 version: None,
                 plan_text: Some(commit.text),
             });
@@ -790,6 +791,7 @@ impl ServerCore {
         }
         Ok(NorthboundCommitResult {
             transaction: id,
+            queue_id: None,
             version,
             plan_text: None,
         })
