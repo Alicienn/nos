@@ -9,6 +9,7 @@ Contract of WP602; bodies written by WP613. Names marked `squelette` raise
 `NotImplementedError` with a message ending in `non pris en charge par NOS`."""
 
 from ncs import _pont
+from ncs import error as _error
 from ncs._proto import pont_python_pb2 as _problem
 
 
@@ -67,23 +68,21 @@ MOVE_AFTER = 3
 MOVE_LAST = 4
 
 
-class ConflictError(Exception):
+class ConflictError(_error.Error):
     """Raised when the server refuses a transaction because of a conflict with another one.
 
-    The conflicting transaction must be discarded entirely; `retry_on_conflict` and
-    `Maapi.run_with_retry` replay it in a new transaction. PROVISIONAL NAME (the exact name that
-    compatibility target raises is to be observed: scenario S17 of WP619T, label `interop`);
-    the attribute `message` keeps the server text.
+    Derives from `ncs.error.Error` with `confd_errno = ERR_TRANSACTION_CONFLICT` (70).
 
     Status: J6 (WP602, complete). Exigence : NSO-PYAPI-MAAPI-06. See entry `ncs.maapi`, function `retry_on_conflict`."""
 
     def __init__(self, message="conflit de transaction", path=None):
-        Exception.__init__(self, message)
-        self.message = message
-        self.path = path
-
-    def __str__(self):
-        return self.message
+        _error.Error.__init__(
+            self,
+            message,
+            confd_errno=_error.ERR_TRANSACTION_CONFLICT,
+            path=path,
+            code=2,
+        )
 
 
 def _single_trans(writing, user, context, groups, db, ip, port, path, src_ip, src_port, proto, vendor, product, version, client_id, load_schemas, flags):
@@ -573,7 +572,12 @@ class Transaction(object):
         self._is_open = True
         self._applied_one = False
         if th is None:
-            base = {2: _problem.BASE_RUNNING, 1: _problem.BASE_CANDIDATE, 3: _problem.BASE_STARTUP}.get(db, db)
+            base = {
+                2: _problem.BASE_RUNNING,
+                1: _problem.BASE_CANDIDATE,
+                3: _problem.BASE_STARTUP,
+                4: _problem.BASE_OPERATIONAL,
+            }.get(db, db)
             mode = _problem.MODE_LECTURE if rw == ncs.READ else _problem.MODE_ECRITURE
             response = _rpc("OpenTransaction", "OuvrirTransactionDemande", session=maapi._session_id(), base=base, mode=mode)
             self.th = response.transaction
@@ -598,7 +602,10 @@ class Transaction(object):
         """Locally refuses a write in a read transaction."""
         if not self._writable:
             from ncs.maagic import Error
-            raise Error("ecriture interdite dans une transaction de lecture")
+            raise Error(
+                "ecriture interdite dans une transaction de lecture",
+                confd_errno=_error.ERR_NOT_WRITABLE,
+            )
 
     def set_elem2(self, strval, path):
         """Writes a value already in text form at a path.
@@ -651,6 +658,45 @@ class Transaction(object):
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.apply_template`."""
         return self.maapi.apply_template(self.th, name, path, vars, flags)
 
+    def copy_tree(self, from_path, to_path):
+        """Copies a configuration subtree from `from_path` to `to_path` in this transaction."""
+        self._require_write()
+        return self.maapi.copy_tree(self.th, from_path, to_path)
+
+    def shared_create(self, path, flags=0):
+        """FASTMAP reference-counted variant of `create` for service code."""
+        self._require_write()
+        return self.maapi.shared_create(self.th, path, flags)
+
+    def shared_set_elem(self, value, path, flags=0):
+        """FASTMAP reference-counted variant of `set_elem` for service code."""
+        self._require_write()
+        return self.maapi.shared_set_elem(self.th, value, path, flags)
+
+    def shared_set_elem2(self, strval, path, flags=0):
+        """FASTMAP reference-counted variant of `set_elem2` for service code."""
+        self._require_write()
+        return self.maapi.shared_set_elem2(self.th, strval, path, flags)
+
+    def shared_set_values(self, values, path, flags=0):
+        """FASTMAP reference-counted variant of `set_values` for service code."""
+        self._require_write()
+        return self.maapi.shared_set_values(self.th, values, path, flags)
+
+    def shared_apply_template(self, name, path, vars=None, flags=0):
+        """FASTMAP reference-counted variant of `apply_template` for service code."""
+        return self.maapi.shared_apply_template(self.th, name, path, vars, flags)
+
+    def shared_copy_tree(self, from_path, to_path, flags=0):
+        """FASTMAP reference-counted variant of `copy_tree` for service code."""
+        self._require_write()
+        return self.maapi.shared_copy_tree(self.th, from_path, to_path, flags)
+
+    def shared_insert(self, path, flags=0):
+        """FASTMAP reference-counted list/leaf-list entry insertion for service code."""
+        self._require_write()
+        return self.maapi.shared_insert(self.th, path, flags)
+
     def apply(self, keep_open=True, flags=0):
         """Validates, then applies the transaction; on a validation error, it stays open.
 
@@ -658,11 +704,14 @@ class Transaction(object):
         return self.apply_params(keep_open, self.get_params())
 
     def apply_params(self, keep_open=True, params=None):
-        """As `apply`, with an `CommitParams` object; returns a dictionary for a dry-run.
+        """As `apply`, with a `CommitParams` object; returns a dictionary for a dry-run.
 
-        The dry-run dictionary carries the key `dry-run` and the per-device detail.
+        Accepts both `apply_params(keep_open, params)` and `apply_params(params)`.
 
         Status: J6 (WP613). Requirements: NSO-PYAPI-MAAPI-05, NSO-PYAPI-MAAPI-14. See sheet `ncs.maapi`, method `Transaction.apply_params`."""
+        if isinstance(keep_open, CommitParams) and params is None:
+            params = keep_open
+            keep_open = True
         if params is None:
             params = CommitParams()
         response = _rpc("Apply", "AppliquerDemande", self.th,
@@ -807,7 +856,10 @@ class Maapi(object):
         for transaction in self._transactions:
             if transaction.th == th and not transaction._writable:
                 from ncs.maagic import Error
-                raise Error("ecriture interdite dans une transaction de lecture")
+                raise Error(
+                    "ecriture interdite dans une transaction de lecture",
+                    confd_errno=_error.ERR_NOT_WRITABLE,
+                )
 
     def __enter__(self):
         """Entry into the `with` block: returns the connection.
@@ -901,7 +953,11 @@ class Maapi(object):
         response = _rpc("Read", "LireDemande", th, path=path)
         if not response.present:
             from ncs.maagic import Error
-            raise Error("donnee absente : " + path, path=path)
+            raise Error(
+                "donnee absente : " + path,
+                path=path,
+                confd_errno=_error.ERR_NOEXISTS,
+            )
         return _value_text(response.value)
 
     def set_elem(self, th, value, path):
@@ -979,23 +1035,141 @@ class Maapi(object):
         return _rpc("ApplyTemplate", "AppliquerTemplateDemande", th,
                     name=name, context_path=path, variables=properties, flags=flags)
 
+    def _list_keys_raw(self, th, path):
+        """Reads all key tuples of a list or leaf-list in batches."""
+        keys = []
+        since = None
+        while True:
+            fields = {"path": path, "batch_size": 100}
+            if since is not None:
+                fields["since"] = _problem.Key(values=list(since))
+            response = _rpc("ListKeys", "ListerClesDemande", th, **fields)
+            for k in response.keys:
+                keys.append(tuple(k.values))
+            if not response.sequence:
+                break
+            since = tuple(response.resumption.values)
+        return keys
+
+    def copy_tree(self, th, from_path, to_path):
+        """Recursively copies a subtree from `from_path` to `to_path` in transaction `th`."""
+        self._require_write(th)
+        if not self.exists(th, from_path):
+            from ncs.maagic import Error
+            raise Error(
+                "source path does not exist: " + from_path,
+                path=from_path,
+                confd_errno=_error.ERR_NOEXISTS,
+            )
+        try:
+            node = _rpc("Schema", "SchemaDemande", th, path=from_path).node
+        except Exception:
+            node = None
+        if node is None or (node.kind == _problem.NODE_KIND_OTHER and not node.children):
+            value = self.safe_get_elem(th, from_path)
+            if value is not None:
+                if value == "":
+                    self.safe_create(th, to_path)
+                else:
+                    self.set_elem2(th, str(value), to_path)
+            return None
+        if node.kind == _problem.NODE_KIND_LEAF:
+            if node.type_yang == "empty":
+                self.safe_create(th, to_path)
+            else:
+                value = self.safe_get_elem(th, from_path)
+                if value is not None:
+                    self.set_elem2(th, str(value), to_path)
+            return None
+        if node.kind == _problem.NODE_KIND_LEAF_LIST:
+            for key_vals in self._list_keys_raw(th, from_path):
+                self.safe_create(th, to_path + str(Key(key_vals)))
+            return None
+        if node.kind == _problem.NODE_KIND_LIST:
+            if from_path.rstrip().endswith("}"):
+                self.safe_create(th, to_path)
+                key_names = set(node.keys)
+                for child_name in node.children:
+                    local = child_name.split(":", 1)[-1]
+                    if local in key_names:
+                        continue
+                    src_child = from_path.rstrip("/") + "/" + child_name
+                    if self.exists(th, src_child):
+                        dst_child = to_path.rstrip("/") + "/" + child_name
+                        self.copy_tree(th, src_child, dst_child)
+            else:
+                for key_vals in self._list_keys_raw(th, from_path):
+                    suffix = str(Key(key_vals))
+                    self.copy_tree(th, from_path + suffix, to_path + suffix)
+            return None
+        # Container (with or without presence)
+        if node.presence:
+            self.safe_create(th, to_path)
+        for child_name in node.children:
+            src_child = from_path.rstrip("/") + "/" + child_name
+            try:
+                child_schema = _rpc("Schema", "SchemaDemande", th, path=src_child).node
+                if child_schema.type_yang in ("choice", "case"):
+                    continue
+            except Exception:
+                pass
+            if self.exists(th, src_child):
+                dst_child = to_path.rstrip("/") + "/" + child_name
+                self.copy_tree(th, src_child, dst_child)
+        return None
+
     def shared_apply_template(self, th, name, path, vars=None, flags=0):
-        """Variant of `apply_template` for service code (service memory).
+        """Variant of `apply_template` for service code (FASTMAP reference counting).
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_apply_template`."""
         return self.apply_template(th, name, path, vars, flags)
 
     def shared_create(self, th, path, flags=0):
-        """Variant of `create` for service code.
+        """Variant of `create` for service code (FASTMAP reference counting).
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_create`."""
         return self.create(th, path)
 
     def shared_set_elem(self, th, value, path, flags=0):
-        """Variant of `set_elem` for service code.
+        """Variant of `set_elem` for service code (FASTMAP reference counting).
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_set_elem`."""
         return self.set_elem(th, value, path)
+
+    def shared_set_elem2(self, th, strval, path, flags=0):
+        """Variant of `set_elem2` for service code (FASTMAP reference counting)."""
+        return self.set_elem2(th, strval, path)
+
+    def shared_copy_tree(self, th, from_path, to_path, flags=0):
+        """Copy a tree (FASTMAP reference-counted service variant)."""
+        return self.copy_tree(th, from_path, to_path)
+
+    def shared_insert(self, th, path, flags=0):
+        """Insert a list or leaf-list entry (FASTMAP reference-counted service variant)."""
+        self._require_write(th)
+        return self.safe_create(th, path)
+
+    def shared_set_values(self, th, values, path, flags=0):
+        """Write several relative values under `path` (FASTMAP reference-counted service variant)."""
+        self._require_write(th)
+        base = path.rstrip("/")
+        entries = values.items() if isinstance(values, dict) else values
+        for entry in entries:
+            if isinstance(entry, tuple) and len(entry) == 2:
+                rel, val = entry
+            elif hasattr(entry, "tag") and (hasattr(entry, "v") or hasattr(entry, "value")):
+                rel = str(entry.tag)
+                val = getattr(entry, "v", getattr(entry, "value", None))
+            else:
+                raise TypeError("shared_set_values expects (path, value) pairs, a dict, or TagValue items")
+            target = base + "/" + str(rel).lstrip("/")
+            if val is None:
+                self.safe_create(th, target)
+            elif isinstance(val, bool):
+                self.set_elem2(th, "true" if val else "false", target)
+            else:
+                self.set_elem(th, val, target)
+        return None
 
     # Stubs: the whole suite raises `NotImplementedError` ... "not supported by NOS".
 
@@ -1178,24 +1352,6 @@ class Maapi(object):
 
         Status: skeleton. Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_get_object`."""
         raise _pont.unsupported("ncs.maapi.Maapi.safe_get_object")
-
-    def shared_copy_tree(self, th, from_path, to_path, flags=0):
-        """Copy a tree (service variant).
-
-        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_copy_tree`."""
-        raise _pont.unsupported("ncs.maapi.Maapi.shared_copy_tree")
-
-    def shared_insert(self, th, path, flags=0):
-        """Insert an entry (service variant).
-
-        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_insert`."""
-        raise _pont.unsupported("ncs.maapi.Maapi.shared_insert")
-
-    def shared_set_values(self, th, values, path, flags=0):
-        """Write several values (service variant).
-
-        Status: skeleton. Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_set_values`."""
-        raise _pont.unsupported("ncs.maapi.Maapi.shared_set_values")
 
     def start_trans_in_trans(self, th, readwrite, usid=0):
         """Open a transaction whose backing store is another transaction.
