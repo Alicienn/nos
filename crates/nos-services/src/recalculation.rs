@@ -214,10 +214,10 @@ impl RecalculationEngine {
     }
 }
 
-fn add_matches(
-    index: &BTreeMap<DataPath, BTreeSet<IdInstance>>,
+pub(crate) fn add_index_matches<T: Ord + Clone>(
+    index: &BTreeMap<DataPath, BTreeSet<T>>,
     modified: &DataPath,
-    outcome: &mut BTreeSet<IdInstance>,
+    outcome: &mut BTreeSet<T>,
 ) {
     for depth in 1..=modified.depth() {
         let path_prefix = DataPath::from_steps(modified.steps()[..depth].to_vec());
@@ -231,6 +231,24 @@ fn add_matches(
         }
         outcome.extend(ids.iter().cloned());
     }
+}
+
+fn add_matches(
+    index: &BTreeMap<DataPath, BTreeSet<IdInstance>>,
+    modified: &DataPath,
+    outcome: &mut BTreeSet<IdInstance>,
+) {
+    add_index_matches(index, modified, outcome);
+}
+
+pub(crate) fn normalize_local_path(path: &DataPath) -> DataPath {
+    local_path(path)
+}
+
+pub(crate) fn extract_xpath_paths(expression: &str) -> (Vec<DataPath>, bool) {
+    let authorized = expression_authorized(expression);
+    let (paths, unread) = extract_absolute_paths(expression);
+    (paths, !authorized || unread)
 }
 
 fn local_path(path: &DataPath) -> DataPath {

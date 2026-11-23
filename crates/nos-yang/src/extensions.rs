@@ -391,6 +391,28 @@ impl YangContext {
             None => Vec::new(),
         }
     }
+
+    /// Top-level extension instances written directly inside a module (and its submodules),
+    /// such as `ncs:plan-outline` or `ncs:service-behavior-tree`, in text order.
+    pub fn module_extensions(&self, module: &str) -> Vec<UsageExtension> {
+        match self.module_ref(module) {
+            Some(info) => self
+                .schema()
+                .module_extensions(&info.name, info.revision.as_deref())
+                .to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    /// All top-level extension instances matching `(def_module, def_name)` across all loaded
+    /// modules, returned as `(declaring_module_name, UsageExtension)` in deterministic order.
+    pub fn module_extensions_by_def(
+        &self,
+        def_module: &str,
+        def_name: &str,
+    ) -> Vec<(String, UsageExtension)> {
+        self.schema().module_extensions_by_def(def_module, def_name)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -464,6 +486,8 @@ pub(crate) struct RawModule {
     pub included: Vec<usize>,
     /// `(name, argument name)` of each `extension` declared, in text order.
     pub extensions: Vec<(String, Option<String>)>,
+    /// Top-level extension instances written directly under the module or submodule.
+    pub exts: Vec<RawInstruction>,
     /// Top-level groupings.
     pub groupings: Vec<usize>,
 }
@@ -662,6 +686,21 @@ impl RawTree {
             sub_instructions: sub,
             instructions_yang: yang,
         })
+    }
+
+    /// Top-level extension instances declared directly in the module of key `key` and its submodules.
+    pub(crate) fn module_extensions(&self, key: usize) -> Vec<UsageExtension> {
+        let mut output = Vec::new();
+        for k in self.family(key) {
+            if let Some(m) = self.modules.get(&k) {
+                for ext in &m.exts {
+                    if let Some(usage) = self.usage(ext, 0) {
+                        output.push(usage);
+                    }
+                }
+            }
+        }
+        output
     }
 
     /// The `extension` declared by the module of key `key` then by its submodules.

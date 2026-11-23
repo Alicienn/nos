@@ -1163,11 +1163,17 @@ fn extract(binding: &Link) -> Result<(Vec<InfoModule>, Schema), YangError> {
     let identities = extractor.identities(&lists);
     let mut definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>> =
         BTreeMap::new();
+    let mut module_extensions: BTreeMap<(String, Option<String>), Vec<UsageExtension>> =
+        BTreeMap::new();
     for (info, p) in &pairs {
         if let Some(module) = reference(*p) {
             definitions.insert(
                 (info.name.clone(), info.revision.clone()),
                 extractor.tree.definitions(module.parsed as usize),
+            );
+            module_extensions.insert(
+                (info.name.clone(), info.revision.clone()),
+                extractor.tree.module_extensions(module.parsed as usize),
             );
         }
     }
@@ -1208,6 +1214,7 @@ fn extract(binding: &Link) -> Result<(Vec<InfoModule>, Schema), YangError> {
     let modules = pairs.into_iter().map(|(i, _)| i).collect();
     let mut schema = Schema::finalize(nodes, types, &tops, identities);
     schema.set_definitions(definitions);
+    schema.set_module_extensions(module_extensions);
     schema.set_extensions(extensions);
     Ok((modules, schema))
 }
@@ -1252,6 +1259,7 @@ struct ModuleView {
     imports: *const ffi::lysp_import,
     includes: *const ffi::lysp_include,
     extensions: *const ffi::lysp_ext,
+    exts: *const ffi::lysp_ext_instance,
     groupings: *const ffi::lysp_node,
     lists: [*const ffi::lysp_node; 4],
     name: String,
@@ -1264,6 +1272,7 @@ impl ModuleView {
             imports: p.imports.cast_const(),
             includes: p.includes.cast_const(),
             extensions: p.extensions.cast_const(),
+            exts: p.exts.cast_const(),
             groupings: p.groupings.cast::<ffi::lysp_node>().cast_const(),
             lists: [
                 p.data.cast_const(),
@@ -1281,6 +1290,7 @@ impl ModuleView {
             imports: p.imports.cast_const(),
             includes: p.includes.cast_const(),
             extensions: p.extensions.cast_const(),
+            exts: p.exts.cast_const(),
             groupings: p.groupings.cast::<ffi::lysp_node>().cast_const(),
             lists: [
                 p.data.cast_const(),
@@ -1540,6 +1550,7 @@ impl Copier {
                     .iter()
                     .map(|e| (chain(e.name), chain_opt(e.argname)))
                     .collect(),
+                exts: Copier::copy_extensions(view.exts, key, 0),
                 groupings: groupings.iter().map(|&g| g as usize).collect(),
             },
         );

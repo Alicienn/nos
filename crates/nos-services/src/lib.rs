@@ -4,6 +4,7 @@ pub mod cycle;
 pub mod errors;
 pub mod lsa_dispatch;
 pub mod memory;
+pub mod nano;
 pub mod preview;
 pub mod recalculation;
 pub mod redeployment;

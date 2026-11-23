@@ -48,6 +48,22 @@ impl IdInstance {
         IdInstance(path.to_string())
     }
 
+    /// Composite FASTMAP memory key isolated per `(instance, component_type, component_name, state)`.
+    pub fn for_nano_state(
+        instance: &IdInstance,
+        component_type: &str,
+        component_name: &str,
+        state: &str,
+    ) -> IdInstance {
+        IdInstance(format!(
+            "{}#nano#{}#{}#{}",
+            instance.text(),
+            component_type,
+            component_name,
+            state
+        ))
+    }
+
     /// The canonical text. Written function.
     ///
     /// ```
