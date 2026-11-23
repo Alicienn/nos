@@ -376,10 +376,30 @@ pub fn parse(input: &str) -> Result<Vec<Statement>, BlockError> {
 /// Converts the indented style-C output into the brace syntax used by the regular parser.
 /// Indentation opens a block, and `!` closes the current list block.
 fn expand_indented(input: &str) -> Option<String> {
+    if input.contains('{') || input.contains('}') {
+        return None;
+    }
     let lines = input.lines().collect::<Vec<_>>();
-    let style_c = lines
-        .iter()
-        .any(|line| line.trim() == "!" || line.trim().starts_with("devices device "));
+    let distinct_indents = {
+        let mut first_indent: Option<usize> = None;
+        lines.iter().any(|line| {
+            if line.trim().is_empty() {
+                return false;
+            }
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            match first_indent {
+                None => {
+                    first_indent = Some(indent);
+                    false
+                }
+                Some(first) => indent != first,
+            }
+        })
+    };
+    let style_c = distinct_indents
+        || lines
+            .iter()
+            .any(|line| line.trim() == "!" || line.trim().starts_with("devices device "));
     if !style_c {
         return None;
     }
@@ -413,17 +433,35 @@ fn expand_indented(input: &str) -> Option<String> {
             blocks.pop();
             output.push_str("}\n");
         }
-        output.push_str(statement);
         let next = meaningful.get(position + 1).copied();
         let opens = next.is_some_and(|next| {
             let next_indent = next.len() - next.trim_start_matches(' ').len();
             next.trim() == "!" && next_indent == indentation || next_indent > indentation
         });
         if opens {
+            output.push_str(statement);
             output.push_str(" {\n");
             blocks.push(indentation);
         } else {
-            output.push('\n');
+            if let Some((leaf, rest)) = statement.split_once(char::is_whitespace) {
+                let value = rest.trim();
+                if value.chars().any(char::is_whitespace)
+                    && !value.starts_with('[')
+                    && !value.starts_with('"')
+                    && !value.contains('"')
+                {
+                    output.push_str(leaf);
+                    output.push_str(" \"");
+                    output.push_str(value);
+                    output.push_str("\"\n");
+                } else {
+                    output.push_str(statement);
+                    output.push('\n');
+                }
+            } else {
+                output.push_str(statement);
+                output.push('\n');
+            }
         }
     }
     while blocks.pop().is_some() {
@@ -559,5 +597,25 @@ mod tests {
         );
         assert_eq!(parsed.len(), MAX_BLOCK_STATEMENTS);
         assert!(elapsed < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn parses_indented_style_c_multi_key_lists_and_container_only_blocks() {
+        let style_c = "ex\r\n top\r\n  interface xe 1/1/c1/1\r\n   mtu 9000\r\n  !\r\n  route ipv4 10.0.0.0/24 100\r\n   metric 42\r\n  !\r\n";
+        let parsed = parse(style_c).expect("multi-key style-C block parses");
+        assert!(parsed.iter().any(|s| {
+            s.path == ["ex", "top", "interface", "xe", "1/1/c1/1", "mtu"]
+                && s.value.as_deref() == Some("9000")
+        }));
+        assert!(parsed.iter().any(|s| {
+            s.path == ["ex", "top", "route", "ipv4", "10.0.0.0/24", "100", "metric"]
+                && s.value.as_deref() == Some("42")
+        }));
+
+        let without_lists = "ex\n top\n  name router-1\n";
+        let parsed_plain = parse(without_lists).expect("container-only indented block parses");
+        assert!(parsed_plain.iter().any(|s| {
+            s.path == ["ex", "top", "name"] && s.value.as_deref() == Some("router-1")
+        }));
     }
 }

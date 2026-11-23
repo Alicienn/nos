@@ -313,7 +313,8 @@ fn device_from_tokens(
     ts: &[Token],
     context: &CliContext,
 ) -> Result<Option<DeviceId>, AnalysisError> {
-    // The prefix is also recognized right after `show` (and `do show`, possible configuration source).
+    // The prefix is also recognized right after `show` (and `do show`, possible configuration source
+    // or `commit changes`).
     let mut i = usize::from(ts.first().is_some_and(|t| t.text == "do"));
     if ts.get(i).is_some_and(|t| t.text == "show") {
         i += 1;
@@ -325,11 +326,17 @@ fn device_from_tokens(
                     "configuration",
                     "candidate",
                     "full-configuration",
+                    "running",
                 ],
             )
             .is_some()
         }) {
             i += 1;
+        }
+        if ts.get(i).is_some_and(|t| t.text == "commit")
+            && ts.get(i + 1).is_some_and(|t| t.text == "changes")
+        {
+            i += 2;
         }
     } else {
         i = 0;
@@ -347,7 +354,12 @@ fn device_from_tokens(
 }
 
 fn device_prefix_start(ts: &[Token]) -> Option<usize> {
-    let start = usize::from(ts.first().is_some_and(|t| t.text == "no"));
+    let start = usize::from(ts.first().is_some_and(|t| {
+        matches!(
+            t.text.as_str(),
+            "no" | "delete" | "revert" | "copy" | "rename" | "insert" | "move"
+        )
+    }));
     (ts.len() >= start + 4
         && ts[start].text == "devices"
         && ts[start + 1].text == "device"
@@ -1033,24 +1045,7 @@ pub fn complete_now(
         return vec![];
     }
     if let Some(p) = last_pipe_unquoted(line_before_cursor) {
-        {
-            let path_prefix = line_before_cursor[p + 1..].trim();
-            let mut available_items = vec![
-                "count", "display", "exclude", "include", "more", "nomore", "tab",
-            ];
-            if line_before_cursor[..p].trim_start().starts_with("show") {
-                available_items.extend(["select", "de-select"]);
-            }
-            return prop_words(
-                available_items
-                    .into_iter()
-                    .filter(|x| x.starts_with(path_prefix))
-                    .map(str::to_owned)
-                    .collect(),
-                "Filter",
-                ProposalKind::Command,
-            );
-        }
+        return complete_pipe(line_before_cursor, p);
     }
     let (body, pipe) = match split_pipe(line_before_cursor) {
         Ok(x) => x,
@@ -1067,16 +1062,9 @@ pub fn complete_now(
         Err(_) => return vec![],
     };
     if !pipe.is_empty() || body.trim_end().ends_with('|') {
-        let mut v = vec![
-            "count", "display", "exclude", "include", "more", "nomore", "tab",
-        ];
-        if ts.first().is_some_and(|t| t.text == "show") {
-            v.extend(["de-select", "select"]);
-        }
-        return prop_words(
-            v.into_iter().map(str::to_owned).collect(),
-            "Output filter",
-            ProposalKind::Command,
+        return complete_pipe(
+            line_before_cursor,
+            line_before_cursor.len().saturating_sub(1),
         );
     }
     let path_prefix = if help_question || text.ends_with(char::is_whitespace) {
@@ -1089,39 +1077,62 @@ pub fn complete_now(
     } else {
         &ts[..ts.len().saturating_sub(1)]
     };
-    let mut command = Vec::new();
     if complete.is_empty() {
-        command = if context.mode == ModeCli::Operational {
-            vec!["configure", "devices", "exit", "help", "quit", "show"]
+        let command: &[&str] = if context.mode == ModeCli::Operational {
+            &[
+                "configure",
+                "devices",
+                "exit",
+                "help",
+                "logout",
+                "quit",
+                "show",
+                "who",
+            ]
         } else {
-            vec![
-                "abort", "commit", "devices", "do", "end", "exit", "help", "no", "revert", "load",
-                "rollback", "show", "top", "up", "validate",
+            &[
+                "abort", "commit", "copy", "delete", "devices", "do", "end", "exit", "help",
+                "insert", "load", "logout", "move", "no", "rename", "revert", "rollback", "show",
+                "top", "up", "validate", "who",
             ]
         };
-    }
-    if !command.is_empty() {
         let mut props = prop_words(
             command
                 .iter()
-                .map(|s| s.to_string())
+                .map(|s| (*s).to_owned())
                 .filter(|s| s.starts_with(&path_prefix))
                 .collect(),
             "CLI command",
             ProposalKind::Command,
         );
         if context.mode == ModeCli::Configuration {
-            let roots = schema_server
-                .roots()
+            let schema_local = if context
+                .position
+                .as_ref()
+                .is_some_and(|p| matches!(p, NorthboundTarget::Device { .. }))
+            {
+                schema_device.unwrap_or(schema_server)
+            } else {
+                schema_server
+            };
+            let parent = context
+                .position
+                .as_ref()
+                .filter(|p| !p.path().is_root())
+                .and_then(|p| node_position(schema_local, p.path()));
+            let children = parent
+                .map(|n| n.children_data())
+                .unwrap_or_else(|| schema_local.roots());
+            let config_children = children
                 .into_iter()
                 .filter(|n| n.is_config())
                 .collect::<Vec<_>>();
             let mut counts = std::collections::BTreeMap::<&str, usize>::new();
-            for n in &roots {
+            for n in &config_children {
                 *counts.entry(n.name()).or_default() += 1;
             }
             props.extend(
-                roots
+                config_children
                     .into_iter()
                     .filter(|n| n.name().starts_with(&path_prefix))
                     .map(|n| Proposal {
@@ -1139,7 +1150,72 @@ pub fn complete_now(
         }
         return props;
     }
-    let has_do = ts.first().is_some_and(|t| t.text == "do");
+    let first = complete[0].text.as_str();
+    if first == "logout" {
+        return match complete.len() {
+            1 => prop_words(
+                ["session"]
+                    .into_iter()
+                    .filter(|w| w.starts_with(&path_prefix))
+                    .map(str::to_owned)
+                    .collect(),
+                "Close another session",
+                ProposalKind::Command,
+            ),
+            2 if complete[1].text == "session" && path_prefix.is_empty() => vec![Proposal {
+                text: "<session-id>".to_owned(),
+                help: Some("Session identifier".to_owned()),
+                kind: ProposalKind::DataValue,
+            }],
+            _ => vec![],
+        };
+    }
+    if context.mode == ModeCli::Configuration && first == "load" {
+        return match complete.len() {
+            1 => prop_words(
+                ["merge", "replace"]
+                    .into_iter()
+                    .filter(|w| w.starts_with(&path_prefix))
+                    .map(str::to_owned)
+                    .collect(),
+                "Load mode",
+                ProposalKind::Command,
+            ),
+            2 if matches!(complete[1].text.as_str(), "merge" | "replace") => prop_words(
+                ["terminal"]
+                    .into_iter()
+                    .filter(|w| w.starts_with(&path_prefix))
+                    .map(str::to_owned)
+                    .collect(),
+                "Read configuration from terminal",
+                ProposalKind::Command,
+            ),
+            _ => vec![],
+        };
+    }
+    if context.mode == ModeCli::Configuration && first == "commit" {
+        return complete_commit(complete, &path_prefix);
+    }
+    if context.mode == ModeCli::Configuration && first == "rollback" {
+        return match complete.len() {
+            1 => prop_words(
+                ["configuration"]
+                    .into_iter()
+                    .filter(|x| x.starts_with(&path_prefix))
+                    .map(str::to_owned)
+                    .collect(),
+                "rollback command",
+                ProposalKind::Command,
+            ),
+            2 if complete[1].text == "configuration" && path_prefix.is_empty() => vec![Proposal {
+                text: "<commit-number>".to_owned(),
+                help: Some("Number of commits to roll back".to_owned()),
+                kind: ProposalKind::DataValue,
+            }],
+            _ => vec![],
+        };
+    }
+    let has_do = first == "do" && context.mode == ModeCli::Configuration;
     if has_do && complete.len() == 1 {
         return prop_words(
             ["configure", "exit", "help", "quit", "show"]
@@ -1151,67 +1227,193 @@ pub fn complete_now(
             ProposalKind::Command,
         );
     }
-    if (ts.first().is_some_and(|t| t.text == "show")
-        || (has_do && ts.get(1).is_some_and(|t| t.text == "show")))
-        && complete.len() == 1 + usize::from(has_do)
+    if has_do
+        && complete.len() >= 2
+        && matches!(
+            complete[1].text.as_str(),
+            "configure" | "exit" | "help" | "quit"
+        )
     {
-        let choices = [
-            "candidate",
-            "commit",
-            "configuration",
-            "devices",
-            "full-configuration",
-            "history",
-            "packages",
-            "running-config",
-        ];
-        return prop_words(
-            choices
-                .into_iter()
-                .filter(|x| x.starts_with(&path_prefix))
-                .map(str::to_owned)
-                .collect(),
-            "show command",
-            ProposalKind::Command,
-        );
+        return vec![];
     }
-    if ts.first().is_some_and(|t| t.text == "commit") && complete.len() == 1 {
-        let choices = ["confirmed", "dry-run", "check", "comment", "label"];
-        return prop_words(
-            choices
-                .into_iter()
-                .filter(|x| x.starts_with(&path_prefix))
-                .map(str::to_owned)
-                .collect(),
-            "Commit option",
-            ProposalKind::Command,
-        );
-    }
-    if ts.first().is_some_and(|t| t.text == "rollback") && complete.len() == 1 {
-        return prop_words(
-            ["configuration"]
-                .into_iter()
-                .filter(|x| x.starts_with(&path_prefix))
-                .map(str::to_owned)
-                .collect(),
-            "rollback command",
-            ProposalKind::Command,
-        );
-    }
-    let mode_show = ts.first().is_some_and(|t| t.text == "show")
-        || (has_do && ts.get(1).is_some_and(|t| t.text == "show"));
-    let mut idx =
-        usize::from(mode_show) + usize::from(ts.first().is_some_and(|t| t.text == "no") || has_do);
-    while idx < complete.len()
-        && [
-            "running-config",
-            "configuration",
-            "candidate",
-            "full-configuration",
-        ]
-        .contains(&complete[idx].text.as_str())
-    {
-        idx += 1;
+    let mode_show =
+        first == "show" || (has_do && complete.get(1).is_some_and(|t| t.text == "show"));
+    let mut extra_commands: Vec<(&str, &str)> = Vec::new();
+    let mut idx = 0usize;
+    let edit_verb = if !mode_show && context.mode == ModeCli::Configuration {
+        match first {
+            "no" | "delete" | "revert" | "copy" | "rename" | "insert" | "move" => Some(first),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if mode_show {
+        let show_pos = usize::from(has_do);
+        let after = &complete[show_pos + 1..];
+        if after.is_empty() {
+            let choices = [
+                "candidate",
+                "cli",
+                "commit",
+                "configuration",
+                "devices",
+                "full-configuration",
+                "history",
+                "packages",
+                "running-config",
+            ];
+            let mut props = prop_words(
+                choices
+                    .into_iter()
+                    .filter(|x| x.starts_with(&path_prefix))
+                    .map(str::to_owned)
+                    .collect(),
+                "show command",
+                ProposalKind::Command,
+            );
+            let scope_schema = if !has_do
+                && context
+                    .position
+                    .as_ref()
+                    .is_some_and(|p| matches!(p, NorthboundTarget::Device { .. }))
+            {
+                schema_device
+            } else {
+                Some(schema_server)
+            };
+            if let Some(schema) = scope_schema {
+                let parent = if has_do {
+                    None
+                } else {
+                    context
+                        .position
+                        .as_ref()
+                        .filter(|p| !p.path().is_root())
+                        .and_then(|p| node_position(schema, p.path()))
+                };
+                props.extend(complete_schema_children(
+                    schema,
+                    parent,
+                    &path_prefix,
+                    false,
+                ));
+                props.sort_by(|a, b| a.text.cmp(&b.text));
+                props.dedup_by(|a, b| a.text == b.text);
+            }
+            return props;
+        }
+        match after[0].text.as_str() {
+            "cli" => return vec![],
+            "history" => {
+                return if after.len() == 1 && path_prefix.is_empty() {
+                    vec![Proposal {
+                        text: "<number>".to_owned(),
+                        help: Some("Maximum number of history entries".to_owned()),
+                        kind: ProposalKind::DataValue,
+                    }]
+                } else {
+                    vec![]
+                };
+            }
+            "commit" => match after.len() {
+                1 => {
+                    return prop_words(
+                        ["changes", "list"]
+                            .into_iter()
+                            .filter(|w| w.starts_with(&path_prefix))
+                            .map(str::to_owned)
+                            .collect(),
+                        "Commit view",
+                        ProposalKind::Command,
+                    );
+                }
+                2 if after[1].text == "list" => {
+                    return if path_prefix.is_empty() {
+                        vec![Proposal {
+                            text: "<number>".to_owned(),
+                            help: Some("Maximum number of commits".to_owned()),
+                            kind: ProposalKind::DataValue,
+                        }]
+                    } else {
+                        vec![]
+                    };
+                }
+                _ if after.get(1).is_some_and(|t| t.text == "changes") => {
+                    idx = show_pos + 3;
+                    if idx == complete.len() {
+                        extra_commands.push(("devices", "Device configurations"));
+                    }
+                }
+                _ => return vec![],
+            },
+            "configuration" => {
+                if after.len() == 1 {
+                    idx = show_pos + 2;
+                    extra_commands.push(("commit", "Commit changes or history"));
+                    extra_commands.push(("devices", "Device configurations"));
+                    extra_commands.push(("running", "Running configuration"));
+                } else if after[1].text == "commit" {
+                    match after.len() {
+                        2 => {
+                            return prop_words(
+                                ["changes", "list"]
+                                    .into_iter()
+                                    .filter(|w| w.starts_with(&path_prefix))
+                                    .map(str::to_owned)
+                                    .collect(),
+                                "Commit view",
+                                ProposalKind::Command,
+                            );
+                        }
+                        3 if after[2].text == "list" => {
+                            return if path_prefix.is_empty() {
+                                vec![Proposal {
+                                    text: "<number>".to_owned(),
+                                    help: Some("Maximum number of commits".to_owned()),
+                                    kind: ProposalKind::DataValue,
+                                }]
+                            } else {
+                                vec![]
+                            };
+                        }
+                        _ if after.get(2).is_some_and(|t| t.text == "changes") => {
+                            idx = show_pos + 4;
+                            if idx == complete.len() {
+                                extra_commands.push(("devices", "Device configurations"));
+                            }
+                        }
+                        _ => return vec![],
+                    }
+                } else if after[1].text == "running" {
+                    idx = show_pos + 3;
+                    if idx == complete.len() {
+                        extra_commands.push(("devices", "Device configurations"));
+                    }
+                } else {
+                    idx = show_pos + 2;
+                }
+            }
+            "running-config" | "full-configuration" | "candidate" => {
+                idx = show_pos + 2;
+                if idx == complete.len() {
+                    extra_commands.push(("devices", "Device configurations"));
+                }
+            }
+            _ => {
+                idx = show_pos + 1;
+            }
+        }
+    } else if edit_verb.is_some() {
+        idx = 1;
+        if first == "no" && complete.len() == 1 {
+            extra_commands.push(("devices", "Device management"));
+        }
+    } else if matches!(
+        first,
+        "configure" | "exit" | "quit" | "help" | "abort" | "end" | "up" | "validate" | "who"
+    ) {
+        return vec![];
     }
     let device_start = complete.get(idx..).and_then(device_prefix_start);
     let explicit_device = device_start.is_some();
@@ -1240,10 +1442,13 @@ pub fn complete_now(
         context
             .position
             .as_ref()
+            .filter(|c| !c.path().is_root())
             .and_then(|c| node_position(schema, c.path()))
     };
     let mut waiting_value: Option<NodeSchema<'_>> = None;
+    let mut at_list_entry = false;
     while idx < complete.len() {
+        at_list_entry = false;
         let children = if let Some(p) = parent {
             p.children_data()
         } else {
@@ -1255,16 +1460,20 @@ pub fn complete_now(
         };
         if node.kind() == NodeKind::List {
             idx += 1;
-            for _ in node.keys() {
+            for key in node.keys() {
                 if idx >= complete.len() {
+                    if !path_prefix.is_empty() {
+                        return vec![];
+                    }
                     return vec![Proposal {
-                        text: "<key>".into(),
+                        text: format!("<{}>", key.name()),
                         help: Some("Key value expected".into()),
                         kind: ProposalKind::DataValue,
                     }];
                 }
                 idx += 1;
             }
+            at_list_entry = true;
         } else if node.kind() == NodeKind::Leaf {
             waiting_value = Some(node);
             idx += 1;
@@ -1314,6 +1523,257 @@ pub fn complete_now(
             })
             .collect();
     }
+    let config_only = context.mode == ModeCli::Configuration && !mode_show && !has_do;
+    let mut proposals = complete_schema_children(schema, parent, &path_prefix, config_only);
+    for (word, help) in extra_commands {
+        if word.starts_with(&path_prefix) && !proposals.iter().any(|p| p.text == word) {
+            proposals.push(Proposal {
+                text: word.to_owned(),
+                help: Some(help.to_owned()),
+                kind: ProposalKind::Command,
+            });
+        }
+    }
+    if at_list_entry {
+        match edit_verb {
+            Some("insert" | "move") => {
+                for word in ["first", "last"] {
+                    if word.starts_with(&path_prefix) {
+                        proposals.push(Proposal {
+                            text: word.to_owned(),
+                            help: Some("Target position in ordered-by user list".to_owned()),
+                            kind: ProposalKind::Command,
+                        });
+                    }
+                }
+            }
+            Some("copy" | "rename") if path_prefix.is_empty() => {
+                proposals.push(Proposal {
+                    text: "<destination-key>".to_owned(),
+                    help: Some("New list entry key".to_owned()),
+                    kind: ProposalKind::DataValue,
+                });
+            }
+            _ => {}
+        }
+    }
+    proposals.sort_by(|a, b| a.text.cmp(&b.text));
+    proposals.dedup_by(|a, b| a.text == b.text);
+    proposals
+}
+
+fn complete_pipe(line_before_cursor: &str, pipe_pos: usize) -> Vec<Proposal> {
+    let before = line_before_cursor[..pipe_pos].trim_start();
+    let is_show = before.starts_with("show")
+        || before.strip_prefix("do").is_some_and(|rest| {
+            rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with("show")
+        });
+    let raw_after = line_before_cursor.get(pipe_pos + 1..).unwrap_or("");
+    let help_question = raw_after.trim_end().ends_with('?');
+    let after = if help_question {
+        raw_after.trim_end().trim_end_matches('?')
+    } else {
+        raw_after
+    };
+    let ends_space = help_question || after.is_empty() || after.ends_with(char::is_whitespace);
+    let tokens = match lex(after) {
+        Ok(tokens) => tokens,
+        Err(_) => return vec![],
+    };
+    let prefix = if ends_space {
+        ""
+    } else {
+        tokens.last().map(|t| t.text.as_str()).unwrap_or("")
+    };
+    let complete = if ends_space {
+        &tokens[..]
+    } else {
+        &tokens[..tokens.len().saturating_sub(1)]
+    };
+    if complete.is_empty() {
+        let mut available = vec![
+            "count", "display", "exclude", "include", "more", "nomore", "tab",
+        ];
+        if is_show {
+            available.extend(["de-select", "select"]);
+        }
+        return prop_words(
+            available
+                .into_iter()
+                .filter(|x| x.starts_with(prefix))
+                .map(str::to_owned)
+                .collect(),
+            "Output filter",
+            ProposalKind::Command,
+        );
+    }
+    match complete[0].text.as_str() {
+        "display" if complete.len() == 1 => prop_words(
+            ["curly-braces", "json", "keypath", "xml", "xpath"]
+                .into_iter()
+                .filter(|x| x.starts_with(prefix))
+                .map(str::to_owned)
+                .collect(),
+            "Display format",
+            ProposalKind::Command,
+        ),
+        "include" => match complete.len() {
+            1 => {
+                let mut props = prop_words(
+                    ["-c"]
+                        .into_iter()
+                        .filter(|x| x.starts_with(prefix))
+                        .map(str::to_owned)
+                        .collect(),
+                    "Context lines around match",
+                    ProposalKind::Command,
+                );
+                if prefix.is_empty() {
+                    props.push(Proposal {
+                        text: "<pattern>".to_owned(),
+                        help: Some("Text or regular expression to match".to_owned()),
+                        kind: ProposalKind::DataValue,
+                    });
+                }
+                props
+            }
+            2 if complete[1].text == "-c" && prefix.is_empty() => vec![Proposal {
+                text: "<lines>".to_owned(),
+                help: Some("Number of context lines".to_owned()),
+                kind: ProposalKind::DataValue,
+            }],
+            3 if complete[1].text == "-c" && prefix.is_empty() => vec![Proposal {
+                text: "<pattern>".to_owned(),
+                help: Some("Text or regular expression to match".to_owned()),
+                kind: ProposalKind::DataValue,
+            }],
+            _ => vec![],
+        },
+        "exclude" if complete.len() == 1 && prefix.is_empty() => vec![Proposal {
+            text: "<pattern>".to_owned(),
+            help: Some("Text or regular expression to exclude".to_owned()),
+            kind: ProposalKind::DataValue,
+        }],
+        "select" | "de-select" if complete.len() == 1 && prefix.is_empty() => vec![Proposal {
+            text: "<field>".to_owned(),
+            help: Some("Field expression".to_owned()),
+            kind: ProposalKind::DataValue,
+        }],
+        _ => vec![],
+    }
+}
+
+fn complete_commit(complete: &[Token], path_prefix: &str) -> Vec<Proposal> {
+    if complete.len() == 1 {
+        let choices = [
+            "and-quit",
+            "check",
+            "comment",
+            "confirmed",
+            "dry-run",
+            "label",
+        ];
+        return prop_words(
+            choices
+                .into_iter()
+                .filter(|x| x.starts_with(path_prefix))
+                .map(str::to_owned)
+                .collect(),
+            "Commit option",
+            ProposalKind::Command,
+        );
+    }
+    if matches!(complete[1].text.as_str(), "check" | "and-quit") {
+        return vec![];
+    }
+    let mut used = std::collections::HashSet::new();
+    let mut i = 1;
+    let mut after_confirmed = false;
+    while i < complete.len() {
+        after_confirmed = false;
+        match complete[i].text.as_str() {
+            "dry-run" => {
+                if !used.insert("dry-run") {
+                    return vec![];
+                }
+                i += 1;
+            }
+            "confirmed" => {
+                if !used.insert("confirmed") {
+                    return vec![];
+                }
+                i += 1;
+                if i < complete.len() && complete[i].text.parse::<u32>().is_ok() {
+                    i += 1;
+                } else if i == complete.len() {
+                    after_confirmed = true;
+                }
+            }
+            "comment" => {
+                if !used.insert("comment") {
+                    return vec![];
+                }
+                i += 1;
+                if i >= complete.len() {
+                    return if path_prefix.is_empty() {
+                        vec![Proposal {
+                            text: "<comment>".to_owned(),
+                            help: Some("Commit comment text".to_owned()),
+                            kind: ProposalKind::DataValue,
+                        }]
+                    } else {
+                        vec![]
+                    };
+                }
+                i += 1;
+            }
+            "label" => {
+                if !used.insert("label") {
+                    return vec![];
+                }
+                i += 1;
+                if i >= complete.len() {
+                    return if path_prefix.is_empty() {
+                        vec![Proposal {
+                            text: "<label>".to_owned(),
+                            help: Some("Commit label text".to_owned()),
+                            kind: ProposalKind::DataValue,
+                        }]
+                    } else {
+                        vec![]
+                    };
+                }
+                i += 1;
+            }
+            _ => return vec![],
+        }
+    }
+    let mut props = prop_words(
+        ["comment", "confirmed", "dry-run", "label"]
+            .into_iter()
+            .filter(|opt| !used.contains(opt) && opt.starts_with(path_prefix))
+            .map(str::to_owned)
+            .collect(),
+        "Commit option",
+        ProposalKind::Command,
+    );
+    if after_confirmed && path_prefix.is_empty() {
+        props.push(Proposal {
+            text: "<seconds>".to_owned(),
+            help: Some("Confirmation timeout in seconds".to_owned()),
+            kind: ProposalKind::DataValue,
+        });
+        props.sort_by(|a, b| a.text.cmp(&b.text));
+    }
+    props
+}
+
+fn complete_schema_children(
+    schema: &YangContext,
+    parent: Option<NodeSchema<'_>>,
+    path_prefix: &str,
+    config_only: bool,
+) -> Vec<Proposal> {
     let children = if let Some(p) = parent {
         p.children_data()
     } else {
@@ -1331,11 +1791,11 @@ pub fn complete_now(
     }
     let mut proposals = Vec::new();
     for node in children {
-        if context.mode == ModeCli::Configuration && !node.is_config() {
+        if config_only && !node.is_config() {
             continue;
         }
         let name = node.name().to_owned();
-        if !name.starts_with(&path_prefix) {
+        if !name.starts_with(path_prefix) {
             continue;
         }
         let duplicate = !module_unique && names.get(name.as_str()).copied().unwrap_or(0) > 1;
@@ -1729,6 +2189,9 @@ fn first_unquoted_pipe(s: &str) -> Option<usize> {
     }
     None
 }
+pub(crate) fn has_unquoted_pipe(s: &str) -> bool {
+    last_pipe_unquoted(s).is_some()
+}
 fn last_pipe_unquoted(s: &str) -> Option<usize> {
     let (mut quote, mut escaped, mut found) = (0u8, false, None);
     for (i, byte) in s.bytes().enumerate() {
@@ -2056,6 +2519,14 @@ fn parse_show(
             SourceShow::Running
         };
         i += 1;
+        if mode == "configuration"
+            && ts
+                .get(i)
+                .is_some_and(|x| x.text.eq_ignore_ascii_case("running"))
+        {
+            source = SourceShow::Running;
+            i += 1;
+        }
     } else if show_mode.is_some_and(|m| ["candidate", "full-configuration"].contains(&m)) {
         source = SourceShow::Candidate;
         i += 1;
@@ -3030,6 +3501,222 @@ mod tests {
             p.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(),
             vec!["include"]
         );
+    }
+
+    #[test]
+    fn completion_audit_show_configuration_and_pipes() {
+        let names = |line: &str, ctx: &CliContext| -> Vec<String> {
+            complete_now(line, ctx, schema(), None)
+                .into_iter()
+                .map(|p| p.text)
+                .collect()
+        };
+
+        for ctx in [op(), cfg()] {
+            let after_show_cfg = names("show configuration ", &ctx);
+            for expected in ["commit", "devices", "running", "top", "zone"] {
+                assert!(
+                    after_show_cfg.iter().any(|w| w == expected),
+                    "{ctx:?} missing {expected}: {after_show_cfg:?}"
+                );
+            }
+            assert_eq!(names("show configuration c", &ctx), vec!["commit"]);
+            assert_eq!(
+                names("show configuration commit ", &ctx),
+                vec!["changes", "list"]
+            );
+            assert_eq!(names("show configuration commit ch", &ctx), vec!["changes"]);
+            assert_eq!(names("show configuration commit li", &ctx), vec!["list"]);
+            assert!(
+                names("show configuration commit changes ", &ctx)
+                    .iter()
+                    .any(|w| w == "top")
+            );
+            assert_eq!(
+                names("show configuration commit list ", &ctx),
+                vec!["<number>"]
+            );
+            assert_eq!(names("show commit ", &ctx), vec!["changes", "list"]);
+            assert!(names("show cli ", &ctx).is_empty());
+            assert_eq!(names("show history ", &ctx), vec!["<number>"]);
+        }
+
+        // Pipes and multi-word filter completions
+        assert_eq!(
+            names("show configuration commit changes | display ", &cfg()),
+            vec!["curly-braces", "json", "keypath", "xml", "xpath"]
+        );
+        assert_eq!(
+            names("show configuration commit changes | display cu", &cfg()),
+            vec!["curly-braces"]
+        );
+        assert_eq!(
+            names("show configuration | include ", &op()),
+            vec!["-c", "<pattern>"]
+        );
+        assert_eq!(
+            names("show configuration | include -c ", &op()),
+            vec!["<lines>"]
+        );
+        assert_eq!(
+            names("show configuration | include -c 2 ", &op()),
+            vec!["<pattern>"]
+        );
+        assert_eq!(
+            names("show configuration | exclude ", &op()),
+            vec!["<pattern>"]
+        );
+        assert!(
+            names("do show configuration | ", &cfg())
+                .iter()
+                .any(|w| w == "select")
+        );
+    }
+
+    #[test]
+    fn completion_audit_all_operational_and_configuration_commands() {
+        let names = |line: &str, ctx: &CliContext| -> Vec<String> {
+            complete_now(line, ctx, schema(), None)
+                .into_iter()
+                .map(|p| p.text)
+                .collect()
+        };
+
+        // Operational root & subcommands
+        let op_root = names("", &op());
+        for cmd in [
+            "configure",
+            "devices",
+            "exit",
+            "help",
+            "logout",
+            "quit",
+            "show",
+            "who",
+        ] {
+            assert!(op_root.iter().any(|w| w == cmd), "op root missing {cmd}");
+        }
+        assert_eq!(names("logout ", &op()), vec!["session"]);
+        assert_eq!(names("logout session ", &op()), vec!["<session-id>"]);
+        let show_sub = names("show ", &op());
+        for word in [
+            "candidate",
+            "cli",
+            "commit",
+            "configuration",
+            "devices",
+            "full-configuration",
+            "history",
+            "packages",
+            "running-config",
+            "top",
+        ] {
+            assert!(show_sub.iter().any(|w| w == word), "show missing {word}");
+        }
+
+        // Configuration root & subcommands
+        let cfg_root = names("", &cfg());
+        for cmd in [
+            "abort", "commit", "copy", "delete", "devices", "do", "end", "exit", "help", "insert",
+            "load", "logout", "move", "no", "rename", "revert", "rollback", "show", "top", "up",
+            "validate", "who",
+        ] {
+            assert!(cfg_root.iter().any(|w| w == cmd), "cfg root missing {cmd}");
+        }
+
+        // `load merge|replace terminal`
+        assert_eq!(names("load ", &cfg()), vec!["merge", "replace"]);
+        assert_eq!(names("load merge ", &cfg()), vec!["terminal"]);
+        assert_eq!(names("load replace ", &cfg()), vec!["terminal"]);
+        assert!(names("load merge terminal ", &cfg()).is_empty());
+
+        // `commit` multi-option completion
+        assert_eq!(
+            names("commit ", &cfg()),
+            vec![
+                "and-quit",
+                "check",
+                "comment",
+                "confirmed",
+                "dry-run",
+                "label"
+            ]
+        );
+        assert_eq!(
+            names("commit dry-run ", &cfg()),
+            vec!["comment", "confirmed", "label"]
+        );
+        assert_eq!(
+            names("commit confirmed ", &cfg()),
+            vec!["<seconds>", "comment", "dry-run", "label"]
+        );
+        assert_eq!(
+            names("commit confirmed 60 ", &cfg()),
+            vec!["comment", "dry-run", "label"]
+        );
+        assert_eq!(names("commit comment ", &cfg()), vec!["<comment>"]);
+        assert_eq!(
+            names("commit comment note ", &cfg()),
+            vec!["confirmed", "dry-run", "label"]
+        );
+        assert_eq!(names("commit label ", &cfg()), vec!["<label>"]);
+        assert_eq!(
+            names("commit label v1 ", &cfg()),
+            vec!["comment", "confirmed", "dry-run"]
+        );
+        assert!(names("commit check ", &cfg()).is_empty());
+        assert!(names("commit and-quit ", &cfg()).is_empty());
+
+        // `rollback configuration <n>`
+        assert_eq!(names("rollback ", &cfg()), vec!["configuration"]);
+        assert_eq!(
+            names("rollback configuration ", &cfg()),
+            vec!["<commit-number>"]
+        );
+
+        // `do ...`
+        assert_eq!(
+            names("do show configuration commit ", &cfg()),
+            vec!["changes", "list"]
+        );
+
+        // `delete`, `revert`, `copy`, `rename`, `insert`, `move`, `no`
+        for verb in ["delete", "revert", "copy", "rename", "insert", "move", "no"] {
+            assert!(
+                names(&format!("{verb} "), &cfg())
+                    .iter()
+                    .any(|w| w == "top"),
+                "{verb} should complete YANG paths"
+            );
+        }
+        assert!(
+            names("no ", &cfg()).iter().any(|w| w == "devices"),
+            "no should propose devices"
+        );
+        assert!(
+            names("insert top port 1 ", &cfg())
+                .iter()
+                .any(|w| w == "first")
+        );
+        assert!(
+            names("move top port 1 ", &cfg())
+                .iter()
+                .any(|w| w == "last")
+        );
+        assert!(
+            names("copy top port 1 ", &cfg())
+                .iter()
+                .any(|w| w == "<destination-key>")
+        );
+
+        // Submode completion uses positioned children
+        let mut submode = cfg();
+        submode.position = Some(NorthboundTarget::Server(path_t(vec![(
+            "top",
+            Predicate::NoneValue,
+        )])));
+        assert!(names("", &submode).iter().any(|w| w == "name"));
+        assert!(!names("", &submode).iter().any(|w| w == "zone"));
     }
 
     #[cfg(not(debug_assertions))]
