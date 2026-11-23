@@ -672,12 +672,13 @@ impl CycleServices {
                             .with_trace(self.trace);
                     let effects = match implementation {
                         Implementation::OnlyTemplate(template) => {
-                            let applied = template.apply(&context).map_err(|error| match error {
-                                crate::errors::TemplateError::UnknownDevice { device, .. } => {
-                                    ServiceError::AbsentDeviceSchema { device }
-                                }
-                                other => ServiceError::Template(Box::new(other)),
-                            })?;
+                            let applied =
+                                template.apply(&context).map_err(|error| match error {
+                                    crate::errors::TemplateError::UnknownDevice {
+                                        device, ..
+                                    } => ServiceError::AbsentDeviceSchema { device },
+                                    other => ServiceError::Template(Box::new(other)),
+                                })?;
                             if self.trace {
                                 template_traces.push((
                                     template.name().to_owned(),

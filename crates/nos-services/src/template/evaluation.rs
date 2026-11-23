@@ -762,6 +762,7 @@ struct Evaluation<'a, 'b> {
     prefixes_compiled: Prefixes,
     compiled_functions: Vec<(String, Arc<dyn XPathFunction>)>,
     index_effects: BTreeMap<(String, DataPath), (usize, OperationTemplate)>,
+    ordered_children: BTreeMap<(String, DataPath), Vec<Step>>,
     known_spaces: std::collections::BTreeSet<String>,
     schema_opaque: Option<String>,
     template_operation: Option<TemplateOperation>,
@@ -819,6 +820,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 )
                 .collect(),
             index_effects: BTreeMap::new(),
+            ordered_children: BTreeMap::new(),
             known_spaces,
             schema_opaque,
             template_operation,
@@ -849,9 +851,10 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             .find(|r| r.name() == "devices")?;
         let dev_node = devices_root.children().into_iter().find(|c| {
             c.name() == "device"
-                && c.children()
-                    .iter()
-                    .any(|leaf| leaf.name() == "name" && leaf.value().is_some_and(|v| v.canonical_form() == device))
+                && c.children().iter().any(|leaf| {
+                    leaf.name() == "name"
+                        && leaf.value().is_some_and(|v| v.canonical_form() == device)
+                })
         })?;
         let dev_type = dev_node
             .children()
@@ -989,6 +992,42 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         }
     }
 
+    fn with_leading_context_pis<'c, F>(
+        &mut self,
+        children: &'c [NodeTemplate],
+        depth: usize,
+        body: F,
+    ) -> Result<(), TemplateError>
+    where
+        F: FnOnce(&mut Self, &'c [NodeTemplate]) -> Result<(), TemplateError>,
+    {
+        let leading_count = children
+            .iter()
+            .take_while(|n| is_leading_context_pi(n))
+            .count();
+        if leading_count == 0 {
+            return body(self, children);
+        }
+        let old_node = self.node.clone();
+        let old_root = self.root.clone();
+        let old_vars = self.variables.clone();
+        let result = (|| {
+            for pi in &children[..leading_count] {
+                self.evaluate_node(pi, Scope::Config, depth + 1)?;
+            }
+            body(self, &children[leading_count..])
+        })();
+        self.node = old_node;
+        self.root = old_root;
+        let mut restored_variables = old_vars.clone();
+        for name in old_vars.keys() {
+            if let Some(value) = self.variables.get(name) {
+                restored_variables.insert(name.clone(), value.clone());
+            }
+        }
+        self.variables = restored_variables;
+        result
+    }
     fn evaluate_sequence(
         &mut self,
         nodes: &[NodeTemplate],
@@ -1210,14 +1249,16 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         self.current_operation = Some(op);
         self.operation_mode = child_operation_mode(attrs, op);
         if matches!(target.kind(), NodeKind::List | NodeKind::LeavesList) {
-            let result = self.evaluate_list(EvaluationList {
-                attrs,
-                children,
-                pos,
-                depth,
-                device,
-                op,
-                target,
+            let result = self.with_leading_context_pis(children, depth, |this, rest| {
+                this.evaluate_list(EvaluationList {
+                    attrs,
+                    children: rest,
+                    pos,
+                    depth,
+                    device,
+                    op,
+                    target,
+                })
             });
             self.operation_mode = old_mode;
             self.current_operation = former_operation;
@@ -1225,40 +1266,40 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         }
         match target.kind() {
             NodeKind::Leaf => {
-                let text = children.iter().find_map(|n| {
-                    if let NodeTemplate::Text { segments, .. } = n {
-                        Some(segments.as_slice())
-                    } else {
-                        None
-                    }
-                });
-                let is_empty_type = target
-                    .leaf_type()
-                    .is_some_and(|t| t.kind() == nos_yang::schema::TypeKind::Empty);
-                let value = if let Some(text) = text {
-                    self.evaluate_value_for_leaf(text, pos, is_empty_type)?
-                } else {
-                    Some(String::new())
-                };
-                let Some(value) = value else {
-                    self.push_debug(TemplateDebugEvent::ElementSkipped {
-                        position: pos.clone(),
-                        device: Some(device),
-                        element: output_path.to_string(),
-                        reason: "empty expression or empty node-set".into(),
+                let result = self.with_leading_context_pis(children, depth, |this, rest| {
+                    let text = rest.iter().find_map(|n| {
+                        if let NodeTemplate::Text { segments, .. } = n {
+                            Some(segments.as_slice())
+                        } else {
+                            None
+                        }
                     });
-                    self.operation_mode = old_mode;
-                    self.current_operation = former_operation;
-                    return Ok(());
-                };
-                let value = DataValue::from_lexical(target, &value).map_err(|_| {
-                    TemplateError::InvalidValue {
-                        position: pos.clone(),
-                        path: output_path.clone(),
-                        reason: "value incompatible with the YANG type".into(),
-                    }
-                })?;
-                let result = self.push_effect(device, output_path, op, Some(value), None, pos);
+                    let is_empty_type = target
+                        .leaf_type()
+                        .is_some_and(|t| t.kind() == nos_yang::schema::TypeKind::Empty);
+                    let value = if let Some(text) = text {
+                        this.evaluate_value_for_leaf(text, pos, is_empty_type)?
+                    } else {
+                        Some(String::new())
+                    };
+                    let Some(value) = value else {
+                        this.push_debug(TemplateDebugEvent::ElementSkipped {
+                            position: pos.clone(),
+                            device: Some(device),
+                            element: output_path.to_string(),
+                            reason: "empty expression or empty node-set".into(),
+                        });
+                        return Ok(());
+                    };
+                    let value = DataValue::from_lexical(target, &value).map_err(|_| {
+                        TemplateError::InvalidValue {
+                            position: pos.clone(),
+                            path: output_path.clone(),
+                            reason: "value incompatible with the YANG type".into(),
+                        }
+                    })?;
+                    this.push_effect(device, output_path, op, Some(value), None, pos)
+                });
                 self.operation_mode = old_mode;
                 self.current_operation = former_operation;
                 result
@@ -1593,67 +1634,40 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         let candidate_step = candidate_path.steps().last().cloned().unwrap_or_else(|| {
             Step::new_value(Some(module), device_name, Predicate::Keys(keys.to_vec()))
         });
-        let mut children: Vec<Step> = self
-            .context
-            .configs
-            .and_then(|configs| configs.get(self.device.as_deref().unwrap_or_default()))
-            .map(|tree| {
-                let nodes = if self.target.is_root() {
-                    tree.roots()
-                } else {
-                    tree.obtain(&self.target)
-                        .map(|node| node.children())
-                        .unwrap_or_default()
-                };
-                nodes.iter().map(|node| node.step().clone()).collect()
-            })
-            .unwrap_or_default();
-        for effect in &self.effects {
-            if effect.device != self.device.as_deref().unwrap_or_default()
-                || parent_path(&effect.path) != self.target
-            {
-                continue;
-            }
-            let step = effect.path.steps().last();
-            let Some(step) = step else {
-                continue;
-            };
-            if effect.operation == OperationTemplate::Deletion {
-                children.retain(|child| child != step);
-            } else {
-                match &effect.insertion {
-                    Some(PositionInsertion::First) => {
-                        children.retain(|child| child != step);
-                        children.insert(0, step.clone());
-                    }
-                    Some(PositionInsertion::Last) => {
-                        children.retain(|child| child != step);
-                        children.push(step.clone());
-                    }
-                    Some(PositionInsertion::Before(ref_step)) => {
-                        children.retain(|child| child != step);
-                        if let Some(idx) = children.iter().position(|c| c == ref_step) {
-                            children.insert(idx, step.clone());
-                        } else {
-                            children.push(step.clone());
-                        }
-                    }
-                    Some(PositionInsertion::After(ref_step)) => {
-                        children.retain(|child| child != step);
-                        if let Some(idx) = children.iter().position(|c| c == ref_step) {
-                            children.insert(idx + 1, step.clone());
-                        } else {
-                            children.push(step.clone());
-                        }
-                    }
-                    None => {
-                        if !children.iter().any(|child| child == step) {
-                            children.push(step.clone());
-                        }
-                    }
+        let device_str = self.device.as_deref().unwrap_or_default().to_owned();
+        let cache_key = (device_str.clone(), self.target.clone());
+        if !self.ordered_children.contains_key(&cache_key) {
+            let mut initial: Vec<Step> = self
+                .context
+                .configs
+                .and_then(|configs| configs.get(&device_str))
+                .map(|tree| {
+                    let nodes = if self.target.is_root() {
+                        tree.roots()
+                    } else {
+                        tree.obtain(&self.target)
+                            .map(|node| node.children())
+                            .unwrap_or_default()
+                    };
+                    nodes.iter().map(|node| node.step().clone()).collect()
+                })
+                .unwrap_or_default();
+            for effect in &self.effects {
+                if effect.device == device_str
+                    && parent_path(&effect.path) == self.target
+                    && let Some(step) = effect.path.steps().last()
+                {
+                    apply_effect_to_ordered_children(
+                        &mut initial,
+                        step,
+                        effect.operation,
+                        effect.insertion.as_ref(),
+                    );
                 }
             }
+            self.ordered_children.insert(cache_key.clone(), initial);
         }
+        let children = &self.ordered_children[&cache_key];
         let indices = {
             let candidate = children.iter().position(|child| child == &candidate_step);
             let guard = children.iter().position(|child| child == &guard_step);
@@ -2399,6 +2413,13 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         let serial = self.effects.len();
         self.index_effects
             .insert((dev.clone(), path.clone()), (serial, op));
+        if let Some(step) = path.steps().last()
+            && let Some(children) = self
+                .ordered_children
+                .get_mut(&(dev.clone(), parent_path(&path)))
+        {
+            apply_effect_to_ordered_children(children, step, op, insertion.as_ref());
+        }
         self.effects.push(DeviceEffect {
             device: dev,
             path,
@@ -2429,6 +2450,62 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             },
             p,
         )
+    }
+}
+
+fn is_leading_context_pi(node: &NodeTemplate) -> bool {
+    matches!(
+        node,
+        NodeTemplate::Instruction(
+            InstructionTemplate::Set { .. }
+                | InstructionTemplate::ChangeRoot { .. }
+                | InstructionTemplate::ChangeContext { .. }
+                | InstructionTemplate::SaveContext { .. }
+                | InstructionTemplate::SwitchContext { .. }
+        )
+    )
+}
+
+fn apply_effect_to_ordered_children(
+    children: &mut Vec<Step>,
+    step: &Step,
+    op: OperationTemplate,
+    insertion: Option<&PositionInsertion>,
+) {
+    if op == OperationTemplate::Deletion {
+        children.retain(|child| child != step);
+        return;
+    }
+    match insertion {
+        Some(PositionInsertion::First) => {
+            children.retain(|child| child != step);
+            children.insert(0, step.clone());
+        }
+        Some(PositionInsertion::Last) => {
+            children.retain(|child| child != step);
+            children.push(step.clone());
+        }
+        Some(PositionInsertion::Before(ref_step)) => {
+            children.retain(|child| child != step);
+            if let Some(idx) = children.iter().position(|c| c == ref_step) {
+                children.insert(idx, step.clone());
+            } else {
+                children.push(step.clone());
+            }
+        }
+        Some(PositionInsertion::After(ref_step)) => {
+            children.retain(|child| child != step);
+            if let Some(idx) = children.iter().position(|c| c == ref_step) {
+                children.insert(idx + 1, step.clone());
+            } else {
+                children.push(step.clone());
+            }
+        }
+        None => {
+            if !children.iter().any(|child| child == step) {
+                children.push(step.clone());
+            }
+        }
     }
 }
 
@@ -2736,9 +2813,8 @@ fn rewrite_absolute_paths(text: &str, root: &DataPath) -> String {
             } else {
                 output.push_str(&prefix);
                 let next_non_ws = chars.clone().find(|x| !x.is_whitespace());
-                let followed_by_step = next_non_ws.is_some_and(|n| {
-                    n.is_alphabetic() || matches!(n, '_' | '/' | '.' | '*' | '@')
-                });
+                let followed_by_step = next_non_ws
+                    .is_some_and(|n| n.is_alphabetic() || matches!(n, '_' | '/' | '.' | '*' | '@'));
                 if followed_by_step {
                     output.push('/');
                 }

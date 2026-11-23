@@ -3226,11 +3226,7 @@ fn find_secondary_index_leafs(
 }
 
 impl XPathFunction for NsoExtensionFunction {
-    fn call(
-        &self,
-        ctx: &XPathContext<'_>,
-        args: &[XPathValue],
-    ) -> Result<XPathValue, XPathError> {
+    fn call(&self, ctx: &XPathContext<'_>, args: &[XPathValue]) -> Result<XPathValue, XPathError> {
         let error = || xpath_type("invalid number or type of arguments");
         match self {
             Self::StringCompare if args.len() == 2 => {
@@ -3342,13 +3338,15 @@ impl XPathFunction for NsoExtensionFunction {
                 if let Some(list_schema) = schema_of_node(ctx, &nodes[0])
                     && let Some(index_leafs) = find_secondary_index_leafs(list_schema, key)
                 {
-                    let mut keyed: Vec<(
-                        usize,
-                        Vec<Option<(nos_yang::schema::NodeSchema<'_>, DataValue)>>,
-                        DataPath,
-                    )> = Vec::with_capacity(nodes.len());
-                    for (index, node) in nodes.iter().enumerate() {
-                        let mut tuple = Vec::with_capacity(index_leafs.len());
+                    type IndexKeyCell<'a> = Option<(nos_yang::schema::NodeSchema<'a>, DataValue)>;
+                    struct IndexedNode<'a> {
+                        order: usize,
+                        keys: Vec<IndexKeyCell<'a>>,
+                        path: DataPath,
+                    }
+                    let mut keyed: Vec<IndexedNode<'_>> = Vec::with_capacity(nodes.len());
+                    for (order, node) in nodes.iter().enumerate() {
+                        let mut keys = Vec::with_capacity(index_leafs.len());
                         let view = ctx.tree().obtain(node);
                         let children = view.map(|v| v.children()).unwrap_or_default();
                         for leaf_name in &index_leafs {
@@ -3356,12 +3354,16 @@ impl XPathFunction for NsoExtensionFunction {
                                 .iter()
                                 .find(|c| c.name() == leaf_name.as_str())
                                 .and_then(|c| c.value().map(|val| (c.schema(), val.clone())));
-                            tuple.push(found);
+                            keys.push(found);
                         }
-                        keyed.push((index, tuple, node.clone()));
+                        keyed.push(IndexedNode {
+                            order,
+                            keys,
+                            path: node.clone(),
+                        });
                     }
                     keyed.sort_by(|a, b| {
-                        for (ka, kb) in a.1.iter().zip(b.1.iter()) {
+                        for (ka, kb) in a.keys.iter().zip(b.keys.iter()) {
                             let ord = match (ka, kb) {
                                 (None, None) => std::cmp::Ordering::Equal,
                                 (None, Some(_)) => std::cmp::Ordering::Less,
@@ -3375,9 +3377,11 @@ impl XPathFunction for NsoExtensionFunction {
                                 return ord;
                             }
                         }
-                        a.0.cmp(&b.0)
+                        a.order.cmp(&b.order)
                     });
-                    return Ok(XPathValue::Nodes(keyed.into_iter().map(|x| x.2).collect()));
+                    return Ok(XPathValue::Nodes(
+                        keyed.into_iter().map(|x| x.path).collect(),
+                    ));
                 }
                 let expression = Expression::parse(key, &Prefixes::new())?;
                 let mut keyed = Vec::with_capacity(nodes.len());

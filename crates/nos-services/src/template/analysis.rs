@@ -1022,11 +1022,12 @@ fn expand_toks(
                             source: Box::new(source),
                         });
                     }
-                    let made =
-                        tokenize(&d.position.file, &text, 0).map_err(|e| TemplateError::InMacro {
+                    let made = tokenize(&d.position.file, &text, 0).map_err(|e| {
+                        TemplateError::InMacro {
                             call: pos(n, s, at),
                             source: Box::new(e),
-                        })?;
+                        }
+                    })?;
                     if let Err(source) = validate_fragment_values(&made, &d.position.file, &text) {
                         return Err(TemplateError::InMacro {
                             call: pos(n, s, at),
