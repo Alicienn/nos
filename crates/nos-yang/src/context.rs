@@ -875,6 +875,14 @@ impl YangContext {
         self.module_ref(name).cloned()
     }
 
+    /// Prints an implemented module from its compiled schema as YANG text.
+    ///
+    /// This is available for modules supplied by libyang or the system YANG library whose
+    /// original source text was not retained by the loader.
+    pub fn module_yang(&self, name: &str) -> Result<String, YangError> {
+        self.binding.print_module_yang(name)
+    }
+
     /// The module of an XML namespace (same selection rule as [`YangContext::module`]).
     ///
     /// ```no_run
@@ -1695,6 +1703,25 @@ pub(crate) fn parse_internal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prints_compiled_libyang_modules_as_yang() {
+        let context = ContextBuilder::new()
+            .add_module_text(
+                "module test-inet-import { namespace \"urn:test:inet\"; prefix t; import ietf-inet-types { prefix inet; } leaf address { type inet:ip-address; } }",
+                FormatSource::Yang,
+            )
+            .and_then(ContextBuilder::compile)
+            .expect("module importing ietf-inet-types compiles");
+        let ietf = context
+            .module_yang("ietf-inet-types")
+            .expect("compiled IETF source is printable");
+        assert!(ietf.contains("module ietf-inet-types"), "{ietf}");
+        let package = context
+            .module_yang("test-inet-import")
+            .expect("compiled package source is printable");
+        assert!(package.contains("import ietf-inet-types"), "{package}");
+    }
 
     fn yang(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
         parse_internal(text, FormatSource::Yang)

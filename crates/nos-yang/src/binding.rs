@@ -425,6 +425,64 @@ impl Link {
         drop(guard);
         Ok(())
     }
+
+    /// Prints a loaded module from the frozen context as YANG text.
+    pub(crate) fn print_module_yang(&self, name: &str) -> Result<String, YangError> {
+        let name = CString::new(name).map_err(|_| YangError::ModuleMissing {
+            name: name.to_owned(),
+            revision: None,
+        })?;
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let module = call_module_implemented(self.ctx, &name);
+        let module = if module.is_null() {
+            call_recent_module(self.ctx, &name)
+        } else {
+            module
+        };
+        if module.is_null() {
+            return Err(YangError::ModuleMissing {
+                name: name.to_string_lossy().into_owned(),
+                revision: None,
+            });
+        }
+        let mut output = ptr::null_mut();
+        let mut contents = ptr::null_mut();
+        // Safety: the output and module belong to the live context (I-ctx); the output is
+        // memory-backed and is freed below. Printing is read-only on the frozen schema (I-fige).
+        let created = unsafe { ffi::ly_out_new_memory(&mut contents, 0, &mut output) };
+        if created != ffi::LY_ERR::LY_SUCCESS || output.is_null() {
+            return Err(YangError::Libyang {
+                message: format!("cannot create output for module printing (code {created})"),
+            });
+        }
+        // Safety: `module` belongs to the live context. Implemented modules have compiled data;
+        // import-only modules retain parsed YANG and are printed in source form. The returned
+        // bytes remain owned by the output until it is freed.
+        let format = if unsafe { (*module).implemented != 0 } {
+            ffi::LYS_OUTFORMAT::LYS_OUT_YANG_COMPILED
+        } else {
+            ffi::LYS_OUTFORMAT::LYS_OUT_YANG
+        };
+        let printed = unsafe { ffi::lys_print_module(output, module, format, 0, 0) };
+        let result = if printed == ffi::LY_ERR::LY_SUCCESS && !contents.is_null() {
+            // Safety: libyang provides a NUL-terminated UTF-8 YANG buffer for successful memory
+            // output; copy it before releasing the output.
+            let text = unsafe { CStr::from_ptr(contents) }
+                .to_string_lossy()
+                .into_owned();
+            Ok(text)
+        } else {
+            Err(YangError::Libyang {
+                message: format!("cannot print compiled module (code {printed})"),
+            })
+        };
+        // Safety: `output` was created by `ly_out_new_memory` and has not been freed yet.
+        unsafe { ffi::ly_out_free(output, None, 0) };
+        result
+    }
 }
 
 impl Link {
