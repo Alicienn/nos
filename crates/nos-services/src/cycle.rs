@@ -18,6 +18,7 @@ use std::sync::Arc;
 use nos_data::codec_xml::{EncodingOptions, encoder_xml};
 use nos_data::diff::Difference;
 use nos_data::diff::diff;
+use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
 use nos_data::tree::DataTree;
 use nos_store::engine::DeviceId;
 use nos_txn::errors::TxnError;
@@ -270,6 +271,40 @@ impl PlanService {
     /// written.
     pub fn targets(&self) -> &DevicesState {
         &self.targets
+    }
+
+    /// Merges an out-of-band candidate edit into this service plan so both reach the same
+    /// transaction. The candidate is a complete target based on `base`; its diff is applied to
+    /// the service result, preserving FASTMAP changes that do not overlap the candidate edit.
+    pub fn merge_device_candidate(
+        &mut self,
+        device: String,
+        base: &DataTree,
+        candidate: &DataTree,
+    ) -> Result<(), ServiceError> {
+        let candidate_difference =
+            diff(base, candidate).map_err(|error| ServiceError::Data(Box::new(error)))?;
+        let mut combined = self
+            .targets
+            .get(&device)
+            .cloned()
+            .unwrap_or_else(|| base.clone());
+        apply_edition(
+            &mut combined,
+            &candidate_difference.in_revision(Deletion::Delete),
+            DefaultOperation::Merge,
+        )
+        .map_err(|error| ServiceError::Data(Box::new(error)))?;
+        let combined_difference =
+            diff(base, &combined).map_err(|error| ServiceError::Data(Box::new(error)))?;
+        if combined_difference.is_empty() {
+            self.targets.remove(&device);
+            self.differences.remove(&device);
+        } else {
+            self.targets.insert(device.clone(), combined);
+            self.differences.insert(device, combined_difference);
+        }
+        Ok(())
     }
 
     /// Memory after the request. Function written.
@@ -863,7 +898,28 @@ impl CycleServices {
         storage: &S,
         freshness: &ServiceFreshness,
     ) -> Result<ServiceResult, ServiceError> {
-        if plan.is_empty() && !plan.memory_modified() {
+        self.apply_with_annexes(
+            plan,
+            executor,
+            options,
+            storage,
+            freshness,
+            &AnnexesService::default(),
+        )
+        .await
+    }
+
+    /// Applies a service plan and extra versioned annexes in the same transaction.
+    pub async fn apply_with_annexes<X: TransactionExecutor, S: MemoryStorage>(
+        &self,
+        plan: &PlanService,
+        executor: &X,
+        options: OptionsTransaction,
+        storage: &S,
+        freshness: &ServiceFreshness,
+        extra_annexes: &AnnexesService,
+    ) -> Result<ServiceResult, ServiceError> {
+        if plan.is_empty() && !plan.memory_modified() && extra_annexes.is_empty() {
             self.notify_committed(plan);
             return Ok(ServiceResult {
                 transaction: TransactionResult::NothingToDo,
@@ -873,7 +929,20 @@ impl CycleServices {
         }
         let mut transaction = self.build_transaction(plan)?;
         let id = transaction.id();
-        let annexes = storage.record(plan, &id).await?;
+        let mut annexes = storage.record(plan, &id).await?;
+        for annex in &extra_annexes.writes {
+            annexes.removals.retain(|key| key != &annex.key);
+            annexes.writes.retain(|old| old.key != annex.key);
+            annexes.writes.push(annex.clone());
+        }
+        for key in &extra_annexes.removals {
+            annexes.writes.retain(|old| old.key != *key);
+            if !annexes.removals.contains(key) {
+                annexes.removals.push(key.clone());
+            }
+        }
+        annexes.writes.sort_by(|a, b| a.key.cmp(&b.key));
+        annexes.removals.sort();
         add_annexes(&mut transaction, &annexes);
         let outcome = if plan.is_empty() {
             let report = executor
