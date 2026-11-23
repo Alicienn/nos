@@ -222,11 +222,7 @@ def _start_vm():
             point = request.point
             with services_lock:
                 service = services.get(point)
-                nano_entry = _find_nano_service(nano_services, point)
             if service is None:
-                if nano_entry is not None:
-                    sp, comp, st = nano_entry
-                    raise _pont.unsupported("nano-service (%s, %s, %s)" % (sp, comp, st))
                 raise KeyError("no service registered for point %s" % point)
             context = request.context
             _pont.set_traceparent(context.traceparent or None)
@@ -355,6 +351,102 @@ def _start_vm():
             _pont.set_traceparent(None)
         outgoing.put(_problem.MessageVm(response=reply))
 
+    def process_nano(message):
+        from ncs.dp import TransCtx
+        request = message.nano
+        service = None
+        try:
+            key = (request.point, request.componenttype, request.state)
+            with services_lock:
+                service = nano_services.get(key)
+                if service is None:
+                    service = _find_nano_service_instance(
+                        nano_services, request.point, request.componenttype, request.state
+                    )
+            if service is None:
+                raise KeyError(
+                    "no nano-service registered for (%s, %s, %s)" % key
+                )
+            context = request.context
+            _pont.set_traceparent(context.traceparent or None)
+            tctx = TransCtx(th=context.transaction, vm=context.vm, traceparent=context.traceparent)
+            transaction = Transaction(service._maapi_owner, th=context.transaction)
+            service._current_trans = transaction
+            service._current_maapi = transaction.maapi
+            service._local.log = _log_mod.Log(_JournalApplication(service._servicepoint))
+            root = get_root(transaction, shared=True)
+            try:
+                node = get_node(transaction, request.service_path, shared=True)
+            except KeyError:
+                if request.is_delete:
+                    node = None
+                else:
+                    raise
+            plan = _NanoPlanView(transaction, request.service_path)
+            proplist = [(p.name, p.value) for p in request.properties]
+            component_proplist = [(p.name, p.value) for p in request.component_properties]
+            if request.is_delete:
+                callback = getattr(service, "_ncs_nano_delete", None)
+                if callback is None:
+                    result = None
+                else:
+                    result = callback(
+                        tctx,
+                        root,
+                        node,
+                        plan,
+                        request.component,
+                        request.state,
+                        proplist,
+                        component_proplist,
+                    )
+            else:
+                callback = getattr(service, "_ncs_nano_create", None)
+                if callback is None:
+                    raise NotImplementedError(
+                        "cb_nano_create missing for (%s, %s, %s)" % key
+                    )
+                result = callback(
+                    tctx,
+                    root,
+                    node,
+                    plan,
+                    request.component,
+                    request.state,
+                    proplist,
+                    component_proplist,
+                )
+            if result is not None:
+                proplist = result
+            success = _problem.SuccesRappel()
+            for name, value in proplist:
+                success.properties.add(name=str(name), value=str(value))
+            for name, value in component_proplist:
+                success.component_properties.add(name=str(name), value=str(value))
+            reply = _problem.ReponseRappel(id_demande=message.id_demande, success=success)
+        except BaseException as exc:
+            err_code = (
+                _problem.CODE_ERREUR_NOT_SUPPORTED
+                if isinstance(exc, NotImplementedError) and str(exc).endswith(_pont.SUFFIX_UNSUPPORTED)
+                else _problem.CODE_ERREUR_EXCEPTION
+            )
+            reply = _problem.ReponseRappel(
+                id_demande=message.id_demande,
+                error=_problem.ErreurPont(
+                    code=err_code,
+                    class_name=exc.__class__.__module__ + "." + exc.__class__.__qualname__,
+                    message=str(exc),
+                    trace=_traceback.format_exc(),
+                ),
+            )
+        finally:
+            _pont.set_traceparent(None)
+            if service is not None:
+                service._current_trans = None
+                service._current_maapi = None
+                service._local.log = None
+        outgoing.put(_problem.MessageVm(response=reply))
+
     try:
         stream = client.open_callbacks(messages_vm())
         reference_flow.append(stream)
@@ -365,6 +457,8 @@ def _start_vm():
                 break
             if kind in ("create", "modification"):
                 callbacks_in_progress.append(pool.submit(process_service, message))
+            elif kind == "nano":
+                callbacks_in_progress.append(pool.submit(process_nano, message))
             elif kind == "action":
                 callbacks_in_progress.append(pool.submit(process_action, message))
             elif kind == "abort_action":
@@ -387,6 +481,7 @@ def _start_vm():
         _futures.wait(callbacks_in_progress, timeout=max(0, min(hello.delai_arret_ms, 30000)) / 1000.0)
         pool.shutdown(wait=False, cancel_futures=True)
         _stop_services(services)
+        _stop_services(nano_services)
         _stop_services(actions)
         _stop_services(validations)
         _teardown_components(active_items, hello.delai_arret_ms)
@@ -525,25 +620,41 @@ class Application(_threading.Thread):
         self.log.exception(*args)
 
     def register_nano_service(self, servicepoint, componenttype, state, nano_service_cls, init_args=None):
-        """Accepts registration of a nano-service; invocation raises a clear unsupported error."""
+        """Registers a `NanoService` subclass for `(servicepoint, componenttype, state)`."""
         if not isinstance(servicepoint, str) or not servicepoint or len(servicepoint) > 512:
             raise ValueError("register_nano_service: invalid servicepoint")
-        if not isinstance(componenttype, str) or not componenttype:
+        if not isinstance(componenttype, str) or not componenttype or len(componenttype) > 512:
             raise ValueError("register_nano_service: invalid componenttype")
-        if not isinstance(state, str) or not state:
+        if not isinstance(state, str) or not state or len(state) > 512:
             raise ValueError("register_nano_service: invalid state")
-        if not isinstance(nano_service_cls, type):
-            raise TypeError("register_nano_service: nano_service_cls must be a class")
+        if not isinstance(nano_service_cls, type) or not issubclass(nano_service_cls, NanoService):
+            raise TypeError("register_nano_service: nano_service_cls must derive from NanoService")
+        instance = nano_service_cls(
+            self, servicepoint, componenttype, state, _JournalApplication(servicepoint), init_args
+        )
+        instance._maapi_owner = __import__("ncs.maapi", fromlist=["Maapi"]).Maapi()
+        if init_args is not None:
+            instance.init(init_args)
+        instance.start()
+        instance._ncs_nano_create = _callback(instance, "nano_create")
+        instance._ncs_nano_delete = _callback(instance, "nano_delete")
+        from ncs._proto import pont_python_pb2 as _problem
+        client = _pont.client()
+        client.call(
+            "RecordNanoService",
+            _problem.EnregistrerNanoDemande(
+                context=client.context(),
+                point=servicepoint,
+                componenttype=componenttype,
+                state=state,
+                class_name=nano_service_cls.__module__ + "." + nano_service_cls.__qualname__,
+                has_create=instance._ncs_nano_create is not None,
+                has_delete=instance._ncs_nano_delete is not None,
+            ),
+        )
         key = (servicepoint, componenttype, state)
-        self._nano_services[key] = (nano_service_cls, init_args)
-        _VM_NANO_SERVICES[key] = (nano_service_cls, init_args)
-        try:
-            self.log.warning(
-                "nano-service registered (", servicepoint, ", ", componenttype, ", ", state,
-                ") but nano-services are not supported at runtime by NOS",
-            )
-        except BaseException:
-            pass
+        self._nano_services[key] = instance
+        _VM_NANO_SERVICES[key] = instance
 
     def register_action(self, actionpoint, action_cls, init_args=None):
         """Registers an `ncs.dp.Action` subclass for an action point."""
@@ -736,85 +847,194 @@ class Service(object):
 
 
 class NanoService(object):
-    """Base class of a nano-service. The decorators return the function as is (the
-    client module can be imported); instantiation and registration fail.
+    """Base class for a nano-service state callback.
 
-    Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-04. See sheet `ncs.application`, class `NanoService`."""
+    ```
+    class MyNano(NanoService):
+        @NanoService.create
+        def cb_nano_create(self, tctx, root, service, plan, component, state, proplist, component_proplist):
+            ...
+
+        @NanoService.delete
+        def cb_nano_delete(self, tctx, root, service, plan, component, state, proplist, component_proplist):
+            ...
+    ```
+    """
 
     def __init__(self, daemon=None, servicepoint=None, componenttype=None, state=None, log=None, init_args=None):
-        raise _pont.unsupported("ncs.application.NanoService")
+        self.daemon = daemon
+        self.servicepoint = servicepoint
+        self.componenttype = componenttype
+        self.state = state
+        self._servicepoint = servicepoint or "nano-service"
+        self._local = _threading.local()
+        self._default_log = __import__("ncs.log", fromlist=["Log"]).Log(
+            log or _JournalApplication(self._servicepoint)
+        )
+
+    @property
+    def log(self):
+        """Logger of the current callback (per thread); the default logger outside a callback."""
+        return getattr(self._local, "log", None) or self._default_log
+
+    @log.setter
+    def log(self, value):
+        self._default_log = value
+
+    @property
+    def _current_trans(self):
+        return getattr(self._local, "trans", None)
+
+    @_current_trans.setter
+    def _current_trans(self, value):
+        self._local.trans = value
+
+    @property
+    def _current_maapi(self):
+        return getattr(self._local, "maapi", None)
+
+    @_current_maapi.setter
+    def _current_maapi(self, value):
+        self._local.maapi = value
 
     @staticmethod
     def create(fn):
-        """Decorator of `cb_nano_create`: returns `fn` unchanged (skeleton).
-
-        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-04. See sheet `ncs.application`, method `NanoService.create`."""
-        return fn
+        """Decorator for `cb_nano_create(self, tctx, root, service, plan, component, state, proplist, component_proplist)`."""
+        return _service_callback("nano_create")(fn)
 
     @staticmethod
     def delete(fn):
-        """Decorator of `cb_nano_delete`: returns `fn` unchanged (skeleton).
-
-        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-04. See sheet `ncs.application`, method `NanoService.delete`."""
-        return fn
+        """Decorator for `cb_nano_delete(self, tctx, root, service, plan, component, state, proplist, component_proplist)`."""
+        return _service_callback("nano_delete")(fn)
 
     def init(self, init_args):
-        """Receive the registration arguments.
-
-        Status: skeleton. Requirement: NSO-PYAPI-APPLICATION-09. See sheet `ncs.application`, method `NanoService.init`."""
-        raise _pont.unsupported("ncs.application.NanoService.init")
+        """To override: receives `init_args` from `register_nano_service`."""
 
     def start(self):
-        """Start.
-
-        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, method `NanoService.start`."""
-        raise _pont.unsupported("ncs.application.NanoService.start")
+        """To override: called when the nano-service is started."""
 
     def stop(self):
-        """Stop.
-
-        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, method `NanoService.stop`."""
-        raise _pont.unsupported("ncs.application.NanoService.stop")
+        """To override: called when the VM shuts down."""
 
     @property
     def maapi(self):
-        """Object `Maapi` of the callback.
+        """Object `Maapi` of the current callback transaction; read-only."""
+        return self._current_maapi
 
-        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-05. See sheet `ncs.application`, class `NanoService`."""
-        raise _pont.unsupported("ncs.application.NanoService.maapi")
+
+_PLAN_STATUS_MAP = {
+    0: "not-reached",
+    1: "reached",
+    2: "failed",
+    "not-reached": "not-reached",
+    "reached": "reached",
+    "failed": "failed",
+    "ncs:not-reached": "not-reached",
+    "ncs:reached": "reached",
+    "ncs:failed": "failed",
+}
+
+
+class _NanoPlanView(object):
+    """Lightweight operational plan view passed as `plan` to `cb_nano_create` / `cb_nano_delete`."""
+
+    def __init__(self, trans, service_path):
+        self._trans = trans
+        self._service_path = service_path
+        self._path = service_path.rstrip("/") + "/plan"
+        self.component = {}
+
+    def get_component(self, component_type, name):
+        return self.component.get((component_type, name))
 
 
 class PlanComponent(object):
-    """Component of the plan of a reactive service.
+    """Plan component helper (`ncs.application.PlanComponent(service, name, type)`).
 
-    Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, class `PlanComponent`."""
+    Maintains component states (`append_state`, `set_reached`, `set_failed`, `set_status`)
+    both locally and, when bound to a `maagic` node or transaction, in the datastore's
+    `plan/component{type name}/state{state}` subtree.
+    """
 
-    def __init__(self, planpath=None, name=None, component_type=None):
-        raise _pont.unsupported("ncs.application.PlanComponent")
+    def __init__(self, service, name, component_type):
+        if not isinstance(name, str) or not name:
+            raise ValueError("PlanComponent: name must be a non-empty string")
+        if not isinstance(component_type, str) or not component_type:
+            raise ValueError("PlanComponent: component_type must be a non-empty string")
+        self._service = service
+        self.name = name
+        self.type = component_type
+        self._states = {}
+        if isinstance(service, _NanoPlanView):
+            service.component[(component_type, name)] = self
+        self._trans = None
+        self._base_path = None
+        if hasattr(service, "_backend") and hasattr(service, "_path"):
+            self._trans = service._backend
+            base = str(service._path).rstrip("/")
+            self._base_path = base if base.endswith("/plan") else base + "/plan"
+        elif isinstance(service, _NanoPlanView):
+            self._trans = service._trans
+            self._base_path = service._path
+        elif isinstance(service, str) and service.startswith("/"):
+            base = service.rstrip("/")
+            self._base_path = base if base.endswith("/plan") else base + "/plan"
+
+    def _state_path(self, state_name):
+        if self._base_path is None:
+            return None
+        return "%s/component{%s %s}/state{%s}" % (
+            self._base_path,
+            self.type,
+            self.name,
+            state_name,
+        )
+
+    def _sync_to_backend(self, state_name, status, when=None):
+        if self._trans is None:
+            return
+        state_path = self._state_path(state_name)
+        if state_path is None:
+            return
+        try:
+            if not self._trans.exists(state_path):
+                self._trans.create(state_path)
+            self._trans.set_elem(status, state_path + "/status")
+            if when is not None:
+                self._trans.set_elem(when, state_path + "/when")
+        except Exception:
+            # Operational plan nodes may be read-only in config transactions; keep local mirror.
+            pass
 
     def append_state(self, state_name):
-        """Add a state.
-
-        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, method `PlanComponent.append_state`."""
-        raise _pont.unsupported("ncs.application.PlanComponent.append_state")
-
-    def set_failed(self, state_name):
-        """Mark a state as failed.
-
-        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, method `PlanComponent.set_failed`."""
-        raise _pont.unsupported("ncs.application.PlanComponent.set_failed")
-
-    def set_reached(self, state_name):
-        """Mark a state as reached.
-
-        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, method `PlanComponent.set_reached`."""
-        raise _pont.unsupported("ncs.application.PlanComponent.set_reached")
+        """Appends a state to this component with initial status `not-reached`."""
+        if not isinstance(state_name, str) or not state_name:
+            raise ValueError("PlanComponent.append_state: state_name must be a non-empty string")
+        if state_name not in self._states:
+            self._states[state_name] = {"status": "not-reached", "when": None}
+        self._sync_to_backend(state_name, self._states[state_name]["status"])
 
     def set_status(self, state_name, status):
-        """Set the status of a state.
+        """Sets the status (`not-reached`, `reached`, `failed`) of `state_name`."""
+        if status not in _PLAN_STATUS_MAP:
+            raise ValueError("PlanComponent.set_status: invalid status %r" % (status,))
+        norm = _PLAN_STATUS_MAP[status]
+        when = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()) if norm != "not-reached" else None
+        self._states[state_name] = {"status": norm, "when": when}
+        self._sync_to_backend(state_name, norm, when)
 
-        Status: skeleton. Requirement: NSO-PYAPI-CBCREATE-06. See sheet `ncs.application`, method `PlanComponent.set_status`."""
-        raise _pont.unsupported("ncs.application.PlanComponent.set_status")
+    def set_reached(self, state_name):
+        """Marks `state_name` as `reached`."""
+        self.set_status(state_name, "reached")
+
+    def set_failed(self, state_name):
+        """Marks `state_name` as `failed`."""
+        self.set_status(state_name, "failed")
+
+    def get_status(self, state_name):
+        """Returns the status string of `state_name`, or `None` if absent."""
+        entry = self._states.get(state_name)
+        return entry["status"] if entry is not None else None
 
 
 def get_device(node, name):
@@ -872,6 +1092,19 @@ def _find_nano_service(nano_services, servicepoint):
     for key in nano_services:
         if key[0] == servicepoint:
             return key
+    return None
+
+
+def _identity_local(name):
+    return name.split(":", 1)[1] if ":" in name else name
+
+
+def _find_nano_service_instance(nano_services, servicepoint, componenttype, state):
+    want_ct = _identity_local(componenttype)
+    want_st = _identity_local(state)
+    for (sp, ct, st), inst in nano_services.items():
+        if sp == servicepoint and _identity_local(ct) == want_ct and _identity_local(st) == want_st:
+            return inst
     return None
 
 

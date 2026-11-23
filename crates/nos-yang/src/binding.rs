@@ -425,6 +425,67 @@ impl Link {
         drop(guard);
         Ok(())
     }
+
+    /// Prints a loaded module from the frozen context as YANG text.
+    pub(crate) fn print_module_yang(&self, name: &str) -> Result<String, YangError> {
+        let name = CString::new(name).map_err(|_| YangError::ModuleMissing {
+            name: name.to_owned(),
+            revision: None,
+        })?;
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let module = call_module_implemented(self.ctx, &name);
+        let module = if module.is_null() {
+            call_recent_module(self.ctx, &name)
+        } else {
+            module
+        };
+        if module.is_null() {
+            return Err(YangError::ModuleMissing {
+                name: name.to_string_lossy().into_owned(),
+                revision: None,
+            });
+        }
+        let mut output = ptr::null_mut();
+        let mut contents = ptr::null_mut();
+        // Safety: the output and module belong to the live context (I-ctx); the output is
+        // memory-backed and is freed below. Printing is read-only on the frozen schema (I-fige).
+        let created = unsafe { ffi::ly_out_new_memory(&mut contents, 0, &mut output) };
+        if created != ffi::LY_ERR::LY_SUCCESS || output.is_null() {
+            return Err(YangError::Libyang {
+                message: format!("cannot create output for module printing (code {created})"),
+            });
+        }
+        // Safety: `module` belongs to the live context. Implemented modules have compiled data;
+        // import-only modules retain parsed YANG and are printed in source form. The returned
+        // bytes remain owned by the output until it is freed.
+        // The parsed tree is kept by the context (LY_CTX_SET_PRIV_PARSED): print the source form
+        // (imports, typedefs and groupings as written) whenever it is there, the compiled form
+        // otherwise.
+        let format = if unsafe { (*module).parsed.is_null() && (*module).implemented != 0 } {
+            ffi::LYS_OUTFORMAT::LYS_OUT_YANG_COMPILED
+        } else {
+            ffi::LYS_OUTFORMAT::LYS_OUT_YANG
+        };
+        let printed = unsafe { ffi::lys_print_module(output, module, format, 0, 0) };
+        let result = if printed == ffi::LY_ERR::LY_SUCCESS && !contents.is_null() {
+            // Safety: libyang provides a NUL-terminated UTF-8 YANG buffer for successful memory
+            // output; copy it before releasing the output.
+            let text = unsafe { CStr::from_ptr(contents) }
+                .to_string_lossy()
+                .into_owned();
+            Ok(text)
+        } else {
+            Err(YangError::Libyang {
+                message: format!("cannot print compiled module (code {printed})"),
+            })
+        };
+        // Safety: `output` was created by `ly_out_new_memory` and has not been freed yet.
+        unsafe { ffi::ly_out_free(output, None, 0) };
+        result
+    }
 }
 
 impl Link {
@@ -1163,11 +1224,17 @@ fn extract(binding: &Link) -> Result<(Vec<InfoModule>, Schema), YangError> {
     let identities = extractor.identities(&lists);
     let mut definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>> =
         BTreeMap::new();
+    let mut module_extensions: BTreeMap<(String, Option<String>), Vec<UsageExtension>> =
+        BTreeMap::new();
     for (info, p) in &pairs {
         if let Some(module) = reference(*p) {
             definitions.insert(
                 (info.name.clone(), info.revision.clone()),
                 extractor.tree.definitions(module.parsed as usize),
+            );
+            module_extensions.insert(
+                (info.name.clone(), info.revision.clone()),
+                extractor.tree.module_extensions(module.parsed as usize),
             );
         }
     }
@@ -1208,6 +1275,7 @@ fn extract(binding: &Link) -> Result<(Vec<InfoModule>, Schema), YangError> {
     let modules = pairs.into_iter().map(|(i, _)| i).collect();
     let mut schema = Schema::finalize(nodes, types, &tops, identities);
     schema.set_definitions(definitions);
+    schema.set_module_extensions(module_extensions);
     schema.set_extensions(extensions);
     Ok((modules, schema))
 }
@@ -1252,6 +1320,7 @@ struct ModuleView {
     imports: *const ffi::lysp_import,
     includes: *const ffi::lysp_include,
     extensions: *const ffi::lysp_ext,
+    exts: *const ffi::lysp_ext_instance,
     groupings: *const ffi::lysp_node,
     lists: [*const ffi::lysp_node; 4],
     name: String,
@@ -1264,6 +1333,7 @@ impl ModuleView {
             imports: p.imports.cast_const(),
             includes: p.includes.cast_const(),
             extensions: p.extensions.cast_const(),
+            exts: p.exts.cast_const(),
             groupings: p.groupings.cast::<ffi::lysp_node>().cast_const(),
             lists: [
                 p.data.cast_const(),
@@ -1281,6 +1351,7 @@ impl ModuleView {
             imports: p.imports.cast_const(),
             includes: p.includes.cast_const(),
             extensions: p.extensions.cast_const(),
+            exts: p.exts.cast_const(),
             groupings: p.groupings.cast::<ffi::lysp_node>().cast_const(),
             lists: [
                 p.data.cast_const(),
@@ -1540,6 +1611,7 @@ impl Copier {
                     .iter()
                     .map(|e| (chain(e.name), chain_opt(e.argname)))
                     .collect(),
+                exts: Copier::copy_extensions(view.exts, key, 0),
                 groupings: groupings.iter().map(|&g| g as usize).collect(),
             },
         );

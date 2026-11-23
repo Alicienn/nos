@@ -1114,6 +1114,8 @@ pub(crate) struct Schema {
     extensions: Vec<(u32, Box<[UsageExtension]>)>,
     /// `(module, revision)` to the `extension` that the module declares.
     definitions: BTreeMap<(String, Option<String>), Vec<DefinitionExtension>>,
+    /// `(module, revision)` to top-level extension instances written directly in the module.
+    module_extensions: BTreeMap<(String, Option<String>), Vec<UsageExtension>>,
 }
 
 fn index_key(module: &str, name: &str) -> String {
@@ -1166,6 +1168,7 @@ impl Schema {
             index_ext: BTreeMap::new(),
             extensions: Vec::new(),
             definitions: BTreeMap::new(),
+            module_extensions: BTreeMap::new(),
         };
         let mut flats = Vec::new();
         schema.flatten(tops, &mut flats);
@@ -1226,6 +1229,14 @@ impl Schema {
         self.definitions = definitions;
     }
 
+    /// Sets top-level extension instances declared directly in each module.
+    pub(crate) fn set_module_extensions(
+        &mut self,
+        module_extensions: BTreeMap<(String, Option<String>), Vec<UsageExtension>>,
+    ) {
+        self.module_extensions = module_extensions;
+    }
+
     /// Ranks (ascending) of the nodes that carry the extension `name` of the module `module`.
     pub(crate) fn nodes_with_extension(&self, module: &str, name: &str) -> &[u32] {
         self.index_ext
@@ -1242,6 +1253,34 @@ impl Schema {
         self.definitions
             .get(&(module.to_owned(), revision.map(str::to_owned)))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Top-level extension instances declared in the module `(name, revision)`.
+    pub(crate) fn module_extensions(
+        &self,
+        module: &str,
+        revision: Option<&str>,
+    ) -> &[UsageExtension] {
+        self.module_extensions
+            .get(&(module.to_owned(), revision.map(str::to_owned)))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// All top-level extension instances matching `(def_module, def_name)` across all modules.
+    pub(crate) fn module_extensions_by_def(
+        &self,
+        def_module: &str,
+        def_name: &str,
+    ) -> Vec<(String, UsageExtension)> {
+        let mut out = Vec::new();
+        for ((module_name, _), exts) in &self.module_extensions {
+            for ext in exts {
+                if ext.module() == def_module && ext.name() == def_name {
+                    out.push((module_name.clone(), ext.clone()));
+                }
+            }
+        }
+        out
     }
 
     fn ancestor_data(nodes: &[NodeData], mut parent: Option<u32>) -> Option<u32> {

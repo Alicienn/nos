@@ -589,6 +589,25 @@ pub struct RecordedValidation {
     pub class_name: String,
 }
 
+/// A nano-service state callback registered by a VM (`RecordNanoService`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedNanoService {
+    /// Name of the service point.
+    pub point: String,
+    /// Component type identity (e.g. `ncs:self` or `vn:vm`).
+    pub componenttype: String,
+    /// State identity (e.g. `ncs:ready` or `vn:vm-requested`).
+    pub state: String,
+    /// VM that serves it.
+    pub vm: IdVm,
+    /// Registered Python class.
+    pub class_name: String,
+    /// Whether `cb_nano_create` is defined.
+    pub has_create: bool,
+    /// Whether `cb_nano_delete` is defined.
+    pub has_delete: bool,
+}
+
 /// One input or output parameter exchanged with a Python `Action` callback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionParam {
@@ -793,6 +812,7 @@ struct Internal {
     points: Mutex<BTreeMap<String, RecordedPoint>>,
     actions: Mutex<BTreeMap<String, RecordedAction>>,
     validations: Mutex<BTreeMap<String, RecordedValidation>>,
+    nano_services: Mutex<BTreeMap<(String, String, String), RecordedNanoService>>,
     counters: Mutex<BridgeCounters>,
     next: AtomicU64,
     directory: PathBuf,
@@ -866,6 +886,7 @@ pub fn decode_vm_messages(data: &[u8]) -> Result<usize, String> {
         proto::EnregistrerPointDemande,
         proto::EnregistrerActionDemande,
         proto::EnregistrerValidationDemande,
+        proto::EnregistrerNanoDemande,
         proto::EtatComposantDemande,
         proto::OuvrirSessionDemande,
         proto::OuvrirTransactionDemande,
@@ -1003,6 +1024,7 @@ impl PythonBridge {
                 points: Mutex::new(BTreeMap::new()),
                 actions: Mutex::new(BTreeMap::new()),
                 validations: Mutex::new(BTreeMap::new()),
+                nano_services: Mutex::new(BTreeMap::new()),
                 counters: Mutex::new(BridgeCounters::default()),
                 next: AtomicU64::new(1),
                 directory: folder,
@@ -1259,6 +1281,27 @@ impl PythonBridge {
     /// Validation points registered by the VMs, sorted by validationpoint name.
     pub fn validations_recorded(&self) -> Vec<RecordedValidation> {
         lock(&self.inner.validations).values().cloned().collect()
+    }
+
+    /// Nano-service callbacks registered by the VMs, sorted by `(point, componenttype, state)`.
+    pub fn nano_services_recorded(&self) -> Vec<RecordedNanoService> {
+        lock(&self.inner.nano_services).values().cloned().collect()
+    }
+
+    /// Returns an [`ExternalNanoCallback`](nos_services::nano::ExternalNanoCallback) that dispatches
+    /// `cb_nano_create` and `cb_nano_delete` to the Python VM serving `(point, componenttype, state)`.
+    pub fn nano_callback_for(
+        &self,
+        point: &str,
+        componenttype: &str,
+        state: &str,
+    ) -> Arc<dyn nos_services::nano::ExternalNanoCallback> {
+        Arc::new(BridgeNanoCallback {
+            inner: self.inner.clone(),
+            point: point.to_owned(),
+            componenttype: componenttype.to_owned(),
+            state: state.to_owned(),
+        })
     }
 
     /// Invokes a registered Python action point (`ncs.dp.Action.cb_action`).
@@ -2651,6 +2694,45 @@ impl proto::server_server::Server for GrpcBridge {
             error: None,
         }))
     }
+    async fn record_nano_service(
+        &self,
+        r: Request<proto::EnregistrerNanoDemande>,
+    ) -> Result<Response<proto::EnregistrerNanoReponse>, Status> {
+        auth(&r, &self.vm)?;
+        let d = r.into_inner();
+        identity(&self.vm, d.context.as_ref())?;
+        if d.point.len() > 128
+            || d.componenttype.len() > 256
+            || d.state.len() > 256
+            || d.class_name.len() > 256
+        {
+            return Err(Status::resource_exhausted("field too long"));
+        }
+        let name = self
+            .vm
+            .state
+            .lock()
+            .map(|e| e.id.clone())
+            .unwrap_or_else(|_| IdVm::new("?"));
+        let key = (d.point.clone(), d.componenttype.clone(), d.state.clone());
+        let mut nano_services = lock(&self.inner.nano_services);
+        if nano_services.get(&key).is_some_and(|n| n.vm != name) {
+            return Err(Status::already_exists("nano-service already registered"));
+        }
+        nano_services.insert(
+            key,
+            RecordedNanoService {
+                point: d.point,
+                componenttype: d.componenttype,
+                state: d.state,
+                vm: name,
+                class_name: sanitize_line(&d.class_name, 256),
+                has_create: d.has_create,
+                has_delete: d.has_delete,
+            },
+        );
+        Ok(Response::new(proto::EnregistrerNanoReponse { error: None }))
+    }
     async fn component_state(
         &self,
         r: Request<proto::EtatComposantDemande>,
@@ -3196,6 +3278,307 @@ struct BridgeCallback {
     point: String,
 }
 
+struct BridgeNanoCallback {
+    inner: Arc<Internal>,
+    point: String,
+    componenttype: String,
+    state: String,
+}
+
+impl nos_services::nano::ExternalNanoCallback for BridgeNanoCallback {
+    fn nano_create(
+        &self,
+        context: nos_services::nano::engine::ExternalNanoContext,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<
+            nos_services::nano::engine::ExternalNanoResult,
+            nos_services::servicepoint::ExternalCallbackError,
+        >,
+    > {
+        Box::pin(async move {
+            callback_nano(
+                &self.inner,
+                &self.point,
+                &self.componenttype,
+                &self.state,
+                false,
+                context,
+            )
+            .await
+        })
+    }
+
+    fn nano_delete(
+        &self,
+        context: nos_services::nano::engine::ExternalNanoContext,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<
+            nos_services::nano::engine::ExternalNanoResult,
+            nos_services::servicepoint::ExternalCallbackError,
+        >,
+    > {
+        Box::pin(async move {
+            callback_nano(
+                &self.inner,
+                &self.point,
+                &self.componenttype,
+                &self.state,
+                true,
+                context,
+            )
+            .await
+        })
+    }
+
+    fn has_create(&self) -> bool {
+        find_recorded_nano(&self.inner, &self.point, &self.componenttype, &self.state)
+            .is_none_or(|n| n.has_create)
+    }
+
+    fn has_delete(&self) -> bool {
+        find_recorded_nano(&self.inner, &self.point, &self.componenttype, &self.state)
+            .is_some_and(|n| n.has_delete)
+    }
+}
+
+fn identity_local(s: &str) -> &str {
+    s.split_once(':').map_or(s, |(_, local)| local)
+}
+
+fn find_recorded_nano(
+    inner: &Arc<Internal>,
+    point: &str,
+    componenttype: &str,
+    state: &str,
+) -> Option<RecordedNanoService> {
+    let map = lock(&inner.nano_services);
+    if let Some(exact) = map.get(&(point.to_owned(), componenttype.to_owned(), state.to_owned())) {
+        return Some(exact.clone());
+    }
+    let want_ct = identity_local(componenttype);
+    let want_st = identity_local(state);
+    map.values()
+        .find(|n| {
+            n.point == point
+                && identity_local(&n.componenttype) == want_ct
+                && identity_local(&n.state) == want_st
+        })
+        .cloned()
+}
+
+async fn callback_nano(
+    i: &Arc<Internal>,
+    point: &str,
+    componenttype: &str,
+    state: &str,
+    is_delete: bool,
+    c: nos_services::nano::engine::ExternalNanoContext,
+) -> Result<
+    nos_services::nano::engine::ExternalNanoResult,
+    nos_services::servicepoint::ExternalCallbackError,
+> {
+    let mut measure = CallbackMeasure::new(i.clone());
+    let timeout = c
+        .timeout
+        .unwrap_or(i.config.request_timeout)
+        .min(i.config.request_timeout)
+        .min(Duration::from_millis(u32::MAX as u64));
+    let start = tokio::time::Instant::now();
+    let deadline = start.checked_add(timeout).unwrap_or(start);
+    let rec = find_recorded_nano(i, point, componenttype, state)
+        .ok_or(nos_services::servicepoint::ExternalCallbackError::Absent)?;
+    let vm = lock(&i.vms).get(rec.vm.name()).cloned().ok_or_else(|| {
+        nos_services::servicepoint::ExternalCallbackError::VmDead {
+            vm: rec.vm.name().into(),
+        }
+    })?;
+    loop {
+        let status = lock(&vm.state).status;
+        if matches!(status, VmStatus::InFailure | VmStatus::WasHalted) {
+            return Err(nos_services::servicepoint::ExternalCallbackError::VmDead {
+                vm: rec.vm.name().into(),
+            });
+        }
+        if lock(&vm.outputs).is_some() {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            let mut counters = lock(&i.counters);
+            counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+            return Err(
+                nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                    timeout_ms: millis(timeout) as u64,
+                },
+            );
+        }
+        tokio::time::sleep(remaining.min(Duration::from_millis(10))).await;
+    }
+    let permit = tokio::time::timeout_at(deadline, vm.semaphore.acquire())
+        .await
+        .map_err(|_| {
+            let mut counters = lock(&i.counters);
+            counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+            nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                timeout_ms: millis(timeout) as u64,
+            }
+        })?
+        .map_err(
+            |_| nos_services::servicepoint::ExternalCallbackError::VmDead {
+                vm: rec.vm.name().into(),
+            },
+        )?;
+    let sender = lock(&vm.outputs).clone().ok_or_else(|| {
+        nos_services::servicepoint::ExternalCallbackError::VmDead {
+            vm: rec.vm.name().into(),
+        }
+    })?;
+    let traceparent = c
+        .traceparent
+        .filter(|trace| !trace.is_empty())
+        .map(|trace| sanitize_line(&trace, 128))
+        .or_else(new_traceparent)
+        .ok_or_else(
+            || nos_services::servicepoint::ExternalCallbackError::Protocol {
+                reason: "system randomness source unavailable for the trace".into(),
+            },
+        )?;
+    let tx = i.next.fetch_add(1, Ordering::Relaxed);
+    lock(&vm.access).insert(tx, c.access.clone());
+    lock(&vm.deadlines).insert(tx, deadline);
+    let id = i.next.fetch_add(1, Ordering::Relaxed);
+    let (ot, or) = oneshot::channel();
+    lock(&vm.waiting).insert(id, ot);
+    let props = c
+        .proplist
+        .iter()
+        .map(|(name, value)| proto::Propriete {
+            name: name.clone(),
+            value: value.clone(),
+        })
+        .collect();
+    let comp_props = c
+        .component_proplist
+        .iter()
+        .map(|(name, value)| proto::Propriete {
+            name: name.clone(),
+            value: value.clone(),
+        })
+        .collect();
+    let msg = proto::MessageServeur {
+        id_demande: id,
+        body: Some(proto::message_serveur::Body::Nano(proto::DemandeNano {
+            context: Some(proto::Context {
+                vm: rec.vm.name().into(),
+                transaction: tx,
+                traceparent,
+            }),
+            point: rec.point.clone(),
+            componenttype: rec.componenttype.clone(),
+            component: c.component_name,
+            state: rec.state.clone(),
+            service_path: c.service_path,
+            is_delete,
+            properties: props,
+            component_properties: comp_props,
+            timeout_ms: millis(timeout),
+        })),
+    };
+    let send = tokio::time::timeout_at(deadline, sender.send(Ok(msg))).await;
+    if !matches!(send, Ok(Ok(()))) {
+        lock(&vm.access).remove(&tx);
+        lock(&vm.deadlines).remove(&tx);
+        lock(&vm.waiting).remove(&id);
+        drop(permit);
+        return Err(match send {
+            Err(_) => {
+                let mut counters = lock(&i.counters);
+                counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+                drop(counters);
+                note_delay(&vm, millis(timeout));
+                kill_blocked_vm(&vm);
+                nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                    timeout_ms: millis(timeout) as u64,
+                }
+            }
+            _ => nos_services::servicepoint::ExternalCallbackError::VmDead {
+                vm: rec.vm.name().into(),
+            },
+        });
+    }
+    let result = tokio::time::timeout_at(deadline, or).await;
+    lock(&vm.access).remove(&tx);
+    lock(&vm.deadlines).remove(&tx);
+    drop(permit);
+    match result {
+        Err(_) => {
+            let mut counters = lock(&i.counters);
+            counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
+            drop(counters);
+            note_delay(&vm, millis(timeout));
+            kill_blocked_vm(&vm);
+            Err(
+                nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                    timeout_ms: millis(timeout) as u64,
+                },
+            )
+        }
+        Ok(Err(_)) => Err(nos_services::servicepoint::ExternalCallbackError::VmDead {
+            vm: rec.vm.name().into(),
+        }),
+        Ok(Ok(rep)) => match rep.outcome {
+            Some(proto::reponse_rappel::Outcome::Success(s)) => {
+                measure.success = true;
+                Ok(nos_services::nano::engine::ExternalNanoResult {
+                    proplist: s
+                        .properties
+                        .into_iter()
+                        .map(|p| (p.name, p.value))
+                        .collect(),
+                    component_proplist: s
+                        .component_properties
+                        .into_iter()
+                        .map(|p| (p.name, p.value))
+                        .collect(),
+                })
+            }
+            Some(proto::reponse_rappel::Outcome::Error(e)) => {
+                match proto::CodeErreur::try_from(e.code).ok() {
+                    Some(proto::CodeErreur::Exception) => Err(
+                        nos_services::servicepoint::ExternalCallbackError::Exception {
+                            class_name: sanitize_line(&e.class_name, 256),
+                            message: sanitize_line(&e.message, 1024),
+                            trace: sanitize_trace(&e.trace, 8192),
+                        },
+                    ),
+                    Some(proto::CodeErreur::Internal) if e.class_name == "VmMorte" => {
+                        Err(nos_services::servicepoint::ExternalCallbackError::VmDead {
+                            vm: rec.vm.name().into(),
+                        })
+                    }
+                    Some(proto::CodeErreur::Timeout) => Err(
+                        nos_services::servicepoint::ExternalCallbackError::TimeoutExceeded {
+                            timeout_ms: millis(timeout) as u64,
+                        },
+                    ),
+                    _ => Err(
+                        nos_services::servicepoint::ExternalCallbackError::Protocol {
+                            reason: sanitize_line(&e.message, 1024),
+                        },
+                    ),
+                }
+            }
+            None => Err(
+                nos_services::servicepoint::ExternalCallbackError::Protocol {
+                    reason: "nano callback reply without result".into(),
+                },
+            ),
+        },
+    }
+}
+
 struct CallbackMeasure {
     inner: Arc<Internal>,
     start: tokio::time::Instant,
@@ -3735,6 +4118,7 @@ mod tests {
             points: Mutex::new(BTreeMap::new()),
             actions: Mutex::new(BTreeMap::new()),
             validations: Mutex::new(BTreeMap::new()),
+            nano_services: Mutex::new(BTreeMap::new()),
             counters: Mutex::new(BridgeCounters::default()),
             next: AtomicU64::new(0),
             directory: std::env::temp_dir(),

@@ -453,37 +453,86 @@ def test_application_log_multi_args_and_teardown(fake_server, run_vm):
     assert len(vm.events("teardown")) == 1
 
 
-def test_register_nano_service_accepted_and_clear_error_on_call(fake_server, run_vm):
+def test_register_nano_service_create_delete_and_plan_component(fake_server, run_vm):
     vm = run_vm("""
+        from ncs.application import PlanComponent
+
         class MyNano(NanoService):
+            def init(self, init_args):
+                self._tag = init_args
+
             @NanoService.create
             def cb_nano_create(self, tctx, root, service, plan, component, state, proplist, component_proplist):
-                pass
+                pc = PlanComponent(service, component, self.componenttype)
+                pc.append_state(state)
+                pc.set_reached(state)
+                component_proplist.append(("comp_tag", self._tag))
+                note("nano-create", component=component, state=state, status=pc.get_status(state), th=tctx.th)
+                return proplist + [("created_by", component)]
+
+            @NanoService.delete
+            def cb_nano_delete(self, tctx, root, service, plan, component, state, proplist, component_proplist):
+                note("nano-delete", component=component, state=state, th=tctx.th)
+                return proplist + [("deleted_by", component)]
 
         class Main(Application):
             def setup(self):
-                self.register_nano_service("nano-pt", "ncs:self", "ncs:ready", MyNano)
+                self.register_nano_service("nano-pt", "vn:vm", "vn:vm-requested", MyNano, init_args="v1")
                 note("registered-nano")
     """)
     vm.ready()
     assert len(vm.events("registered-nano")) == 1
     assert fake_server.fields("ComponentState")[0]["status"] == "COMPONENT_STATUS_STARTS"
+    recs = fake_server.fields("RecordNanoService")
+    assert len(recs) == 1
+    assert recs[0]["point"] == "nano-pt"
+    assert recs[0]["componenttype"] == "vn:vm"
+    assert recs[0]["state"] == "vn:vm-requested"
+    assert recs[0]["has_create"] is True
+    assert recs[0]["has_delete"] is True
 
-    # Invoking the nano-service point returns a clear unsupported message.
+    # Seed service instance in fake_server and invoke cb_nano_create over the bridge stream.
+    _prepare(fake_server, {"/sv:svc{n1}/name": "n1"})
     fake_server._transactions[88001] = {"session": 0, "mode": problem.MODE_ECRITURE, "base": None}
     req_id = fake_server.send_callback(
-        "create",
+        "nano",
         context={"vm": fake_server.vm, "transaction": 88001, "traceparent": ""},
         point="nano-pt",
+        componenttype="vn:vm",
+        component="vm1",
+        state="vn:vm-requested",
         service_path="/sv:svc{n1}",
-        properties=[],
+        is_delete=False,
+        properties=[{"name": "k", "value": "v"}],
+        component_properties=[],
         timeout_ms=5000,
     )
     rep = _wait_response(fake_server, req_id)
-    assert "error" in rep
-    assert rep["error"]["code"] == "CODE_ERREUR_NOT_SUPPORTED"
-    assert "nano-pt" in rep["error"]["message"]
-    assert SUFFIX in rep["error"]["message"]
+    assert "success" in rep, rep
+    props = [(p["name"], p["value"]) for p in rep["success"]["properties"]]
+    cprops = [(p["name"], p["value"]) for p in rep["success"]["component_properties"]]
+    assert ("created_by", "vm1") in props
+    assert ("comp_tag", "v1") in cprops
+
+    # Invoke cb_nano_delete over the bridge stream.
+    req_id_del = fake_server.send_callback(
+        "nano",
+        context={"vm": fake_server.vm, "transaction": 88001, "traceparent": ""},
+        point="nano-pt",
+        componenttype="vn:vm",
+        component="vm1",
+        state="vn:vm-requested",
+        service_path="/sv:svc{n1}",
+        is_delete=True,
+        properties=[],
+        component_properties=[],
+        timeout_ms=5000,
+    )
+    rep_del = _wait_response(fake_server, req_id_del)
+    assert "success" in rep_del, rep_del
+    assert ("deleted_by", "vm1") in [(p["name"], p["value"]) for p in rep_del["success"]["properties"]]
+    assert len(vm.events("nano-create")) == 1
+    assert len(vm.events("nano-delete")) == 1
 
 
 # =============================================================================================
@@ -974,8 +1023,15 @@ def test_divers_experimental_cdb_plan_component_and_ned_id(fake_server, bridge_e
         dev = ncs.maagic.get_node(t, "/ncs:devices/device{ce0}")
         assert ncs.application.get_ned_id(dev) == "cisco-iosxr-nc-7.0:cisco-iosxr-nc-7.0"
 
+    pc = ncs.application.PlanComponent("/sv:svc{s1}", "vm1", "vn:vm")
+    pc.append_state("ncs:init")
+    assert pc.get_status("ncs:init") == "not-reached"
+    pc.set_status("ncs:init", "reached")
+    assert pc.get_status("ncs:init") == "reached"
+    pc.set_failed("ncs:ready")
+    assert pc.get_status("ncs:ready") == "failed"
+
     for fn, label in (
-        (lambda: ncs.application.PlanComponent(), "PlanComponent"),
         (lambda: ncs.experimental.DataCallbacks(), "DataCallbacks"),
         (lambda: ncs.experimental.Query(), "Query"),
         (lambda: ncs.cdb.Subscriber(), "Subscriber"),
