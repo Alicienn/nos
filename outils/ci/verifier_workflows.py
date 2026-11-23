@@ -146,8 +146,8 @@ COMMANDS: Dict[str, List[Command]] = {
         (
             "scenarios-verifier",
             "command",
-            "cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/end-to-end",
-            _literal("cargo run -p nos-testkit --bin nos-scenario -- --verifier tests/end-to-end"),
+            "cargo run -p nos-testkit --bin nos-scenario -- --verify tests/end-to-end",
+            _literal("cargo run -p nos-testkit --bin nos-scenario -- --verify tests/end-to-end"),
             "run",
         ),
         ("mesures-petit", "command", "nos-bench --small --machine <name>", r"nos-bench --small --machine \S+", "run"),
