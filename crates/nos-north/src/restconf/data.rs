@@ -1766,6 +1766,20 @@ pub fn error_response(
                 None,
                 Vec::new(),
             ),
+            nos_txn::errors::TxnError::DeviceValidationDenied { device, report } => (
+                ErrorLabel::OperationFailed,
+                ErrorType::Application,
+                e.to_string(),
+                report.first_one().map(|v| {
+                    format!(
+                        "/ncs:devices/ncs:device[ncs:name='{}']/ncs:config{}",
+                        device.as_str(),
+                        v.path
+                    )
+                }),
+                None,
+                Vec::new(),
+            ),
             _ => (
                 {
                     tracing::warn!(error = %e, "RESTCONF transaction error");

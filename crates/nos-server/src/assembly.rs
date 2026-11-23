@@ -543,11 +543,8 @@ impl ServerCore {
         .map_err(|report| NorthError::Protocol {
             error_type: nos_north::errors::ErrorType::Application,
             label: nos_north::errors::ErrorLabel::OperationFailed,
-            path: None,
-            message: format!(
-                "server configuration validation refused: {} error(s)",
-                report.errors.len()
-            ),
+            path: report.errors.first().map(|error| error.path.to_string()),
+            message: validation_report_message("server configuration validation refused", &report),
             app_tag: None,
             info: Vec::new(),
         })?;
@@ -1744,6 +1741,12 @@ impl nos_north::tls::Core for ServerCore {
                 .as_ref()
                 .ok()
                 .map(|outcome| outcome.transaction.to_string());
+            if let Err(NorthError::Transaction(transaction)) = &outcome
+                && let nos_txn::errors::TxnError::DeviceValidationDenied { device, report } =
+                    transaction.as_ref()
+            {
+                tracing::warn!(device = %device, errors = %report, "device configuration validation refused");
+            }
             observe_listener_call(&identity, &outcome, start, transaction_id);
             outcome
         })
@@ -1921,16 +1924,16 @@ impl nos_north::tls::Core for ServerCore {
                     .candidate
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .values()
-                    .map(|state| state.tree.clone())
+                    .iter()
+                    .map(|(device, state)| (device.as_str().to_owned(), state.tree.clone()))
                     .collect::<Vec<_>>();
                 let trees = if candidates.is_empty() {
-                    vec![self.read_server_tree().await?]
+                    vec![("server".to_owned(), self.read_server_tree().await?)]
                 } else {
                     candidates
                 };
                 let mut error = None;
-                for tree in trees {
+                for (device, tree) in trees {
                     if let Err(report) = nos_data::validation::validate(
                         &tree,
                         &nos_data::validation::OptionsValidation::default(),
@@ -1938,10 +1941,10 @@ impl nos_north::tls::Core for ServerCore {
                         error = Some(NorthError::Protocol {
                             error_type: nos_north::errors::ErrorType::Application,
                             label: nos_north::errors::ErrorLabel::OperationFailed,
-                            path: None,
-                            message: format!(
-                                "validation refused : {} error(s)",
-                                report.errors.len()
+                            path: report.errors.first().map(|error| error.path.to_string()),
+                            message: validation_report_message(
+                                &format!("device {device} validation refused"),
+                                &report,
                             ),
                             app_tag: None,
                             info: Vec::new(),
@@ -1966,7 +1969,10 @@ impl nos_north::tls::Core for ServerCore {
                 } else {
                     Ok(())
                 };
-                server_check.and_then(|()| error.map_or(Ok(()), Err))
+                let service_check = self.validate_service_candidate().await;
+                server_check
+                    .and(service_check)
+                    .and_then(|()| error.map_or(Ok(()), Err))
             } else {
                 let tree = self.read_server_tree().await?;
                 nos_data::validation::validate(
@@ -1976,8 +1982,8 @@ impl nos_north::tls::Core for ServerCore {
                 .map_err(|report| NorthError::Protocol {
                     error_type: nos_north::errors::ErrorType::Application,
                     label: nos_north::errors::ErrorLabel::OperationFailed,
-                    path: None,
-                    message: format!("validation refused : {} error(s)", report.errors.len()),
+                    path: report.errors.first().map(|error| error.path.to_string()),
+                    message: validation_report_message("server validation refused", &report),
                     app_tag: None,
                     info: Vec::new(),
                 })
@@ -7343,21 +7349,54 @@ impl Server {
             &base_configs,
             &mut working_configs,
         )?;
-        for target in final_targets.values() {
+        let service_context = requests
+            .iter()
+            .map(|request| match request {
+                nos_north::commands::ServiceRequest::Create { point, data_xml } => {
+                    let key = self
+                        .request_schema(request)
+                        .ok()
+                        .and_then(|schema| {
+                            nos_data::codec_xml::decoder_xml(
+                                &schema,
+                                data_xml.as_bytes(),
+                                &nos_data::codec_xml::DecodingOptions::default(),
+                            )
+                            .ok()
+                        })
+                        .and_then(|tree| first_list_instance_key(&tree));
+                    key.map_or_else(
+                        || format!("{point} (new instance)"),
+                        |key| format!("{point} instance {key}"),
+                    )
+                }
+                nos_north::commands::ServiceRequest::Modify { point, key, .. }
+                | nos_north::commands::ServiceRequest::Delete { point, key }
+                | nos_north::commands::ServiceRequest::Redeploy { point, key } => {
+                    format!("{point} instance {key}")
+                }
+            })
+            .collect::<Vec<_>>();
+        for (device, target) in &final_targets {
+            let module_prefixes = target
+                .schema()
+                .modules_ref()
+                .iter()
+                .map(|module| (module.name.clone(), module.path_prefix.clone()))
+                .collect::<BTreeMap<_, _>>();
             nos_data::validation::validate_complete(
                 target,
                 &nos_data::validation::OptionsValidationComplete::default(),
             )
-            .map_err(|report| NorthError::Protocol {
-                error_type: nos_north::errors::ErrorType::Application,
-                label: nos_north::errors::ErrorLabel::OperationFailed,
-                path: None,
-                message: format!(
-                    "device configuration validation refused: {} error(s)",
-                    report.errors.len()
-                ),
-                app_tag: None,
-                info: Vec::new(),
+            .map_err(|report| {
+                let error = device_validation_error(
+                    device,
+                    &report,
+                    &service_context,
+                    &module_prefixes,
+                );
+                tracing::warn!(device = %device, errors = %error, "device configuration validation refused");
+                error
             })?;
         }
 
@@ -9119,6 +9158,105 @@ fn service_request_point(request: &nos_north::commands::ServiceRequest) -> &str 
         | nos_north::commands::ServiceRequest::Delete { point, .. }
         | nos_north::commands::ServiceRequest::Redeploy { point, .. } => point.as_str(),
     }
+}
+
+const VALIDATION_DISPLAY_LIMIT: usize = 20;
+
+fn validation_show_path(
+    path: &nos_data::path::DataPath,
+    module_prefixes: &BTreeMap<String, String>,
+) -> String {
+    let mut rendered = String::new();
+    let mut path_text = path.to_string();
+    for (module, prefix) in module_prefixes {
+        path_text = path_text.replace(&format!("/{module}:"), &format!("/{prefix}:"));
+    }
+    for segment in path_text.trim_start_matches('/').split('/') {
+        let (node, predicate) = segment
+            .split_once('[')
+            .map_or((segment, None), |(node, predicate)| (node, Some(predicate)));
+        if !rendered.is_empty() {
+            rendered.push(' ');
+        }
+        rendered.push_str(node);
+        if let Some(predicate) = predicate.and_then(|v| v.strip_suffix(']'))
+            && let Some((_, value)) = predicate.split_once('=')
+        {
+            rendered.push(' ');
+            rendered.push_str(value.trim_matches(['\'', '"']));
+        }
+    }
+    rendered
+}
+
+fn first_list_instance_key(tree: &DataTree) -> Option<String> {
+    let mut pending = tree.roots();
+    while let Some(node) = pending.pop() {
+        let path = node.path().to_string();
+        if let Some(predicate) = path.rsplit_once('[').map(|(_, predicate)| predicate)
+            && let Some((_, value)) = predicate.split_once('=')
+            && let Some(value) = value.strip_suffix(']')
+        {
+            return Some(value.trim_matches(['\'', '"']).to_owned());
+        }
+        pending.extend(node.children());
+    }
+    None
+}
+
+fn device_validation_error(
+    device: &str,
+    report: &nos_data::errors::ValidationReport,
+    services: &[String],
+    module_prefixes: &BTreeMap<String, String>,
+) -> NorthError {
+    let service_context = if services.is_empty() {
+        String::new()
+    } else {
+        format!("; service {}", services.join(", "))
+    };
+    let mut message = format!(
+        "device {device} configuration validation refused ({} error(s)){service_context}",
+        report.errors.len()
+    );
+    for error in report.errors.iter().take(VALIDATION_DISPLAY_LIMIT) {
+        message.push_str("\n  devices device ");
+        message.push_str(device);
+        message.push_str(" config ");
+        message.push_str(&validation_show_path(&error.path, module_prefixes));
+        message.push_str(": ");
+        message.push_str(&error.message);
+    }
+    let omitted = report.errors.len().saturating_sub(VALIDATION_DISPLAY_LIMIT);
+    if omitted > 0 {
+        message.push_str(&format!("\n  … and {omitted} more"));
+    }
+    let path = report.errors.first().map(|error| {
+        format!(
+            "/ncs:devices/ncs:device[ncs:name='{device}']/ncs:config{}",
+            error.path
+        )
+    });
+    NorthError::Protocol {
+        error_type: nos_north::errors::ErrorType::Application,
+        label: nos_north::errors::ErrorLabel::OperationFailed,
+        path,
+        message,
+        app_tag: None,
+        info: Vec::new(),
+    }
+}
+
+fn validation_report_message(prefix: &str, report: &nos_data::errors::ValidationReport) -> String {
+    let mut message = format!("{prefix} ({} error(s))", report.errors.len());
+    for error in report.errors.iter().take(VALIDATION_DISPLAY_LIMIT) {
+        message.push_str(&format!("\n  {} : {}", error.path, error.message));
+    }
+    let omitted = report.errors.len().saturating_sub(VALIDATION_DISPLAY_LIMIT);
+    if omitted > 0 {
+        message.push_str(&format!("\n  … and {omitted} more"));
+    }
+    message
 }
 
 fn nano_instance_path(data: &DataTree) -> Option<nos_data::path::DataPath> {
@@ -11526,6 +11664,64 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_validation_error_lists_paths_reasons_service_and_truncation() {
+        use nos_data::errors::{ValidationError, ValidationKind, ValidationReport};
+        use nos_data::path::DataPath;
+
+        let range_path = DataPath::parse("/rfs:l3vpn/vrf[vrf='1']/interface/mtu")
+            .unwrap_or_else(|e| panic!("range path: {e}"));
+        let mandatory_path = DataPath::parse("/rfs:l3vpn/vrf[vrf='1']")
+            .unwrap_or_else(|e| panic!("mandatory path: {e}"));
+        let report = ValidationReport {
+            errors: vec![
+                ValidationError {
+                    path: range_path,
+                    kind: ValidationKind::InvalidValue {
+                        value: "99999".to_owned(),
+                        reason: "outside range 1..9216".to_owned(),
+                    },
+                    message: "value out of range".to_owned(),
+                },
+                ValidationError {
+                    path: mandatory_path,
+                    kind: ValidationKind::MissingMandatory {
+                        name: "name".to_owned(),
+                    },
+                    message: "mandatory leaf 'name' missing".to_owned(),
+                },
+            ],
+        };
+        let module_prefixes = BTreeMap::from([("rfs-l3vpn".to_owned(), "rfs".to_owned())]);
+        let error = device_validation_error(
+            "lower",
+            &report,
+            &["vpn-service instance cust-1".to_owned()],
+            &module_prefixes,
+        );
+        let NorthError::Protocol { path, message, .. } = error else {
+            panic!("protocol error expected");
+        };
+        assert!(path.is_some_and(|value| value.contains("device[ncs:name='lower']")));
+        assert!(message.contains("devices device lower config rfs:l3vpn vrf 1 interface mtu"));
+        assert!(message.contains("value out of range"));
+        assert!(message.contains("devices device lower config rfs:l3vpn vrf 1"));
+        assert!(message.contains("mandatory leaf 'name' missing"));
+        assert!(message.contains("vpn-service instance cust-1"));
+
+        let errors = (0..VALIDATION_DISPLAY_LIMIT + 3)
+            .map(|index| ValidationError {
+                path: DataPath::parse(&format!("/m:root/leaf-{index}"))
+                    .unwrap_or_else(|e| panic!("path: {e}")),
+                kind: ValidationKind::NodeUnknown,
+                message: "unknown element".to_owned(),
+            })
+            .collect();
+        let omitted =
+            device_validation_error("lower", &ValidationReport { errors }, &[], &module_prefixes);
+        assert!(omitted.to_string().contains("… and 3 more"));
+    }
 
     // requirement: NSO-TXN-COMMITQUEUE-22
     #[test]

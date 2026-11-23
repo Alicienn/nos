@@ -3007,12 +3007,39 @@ fn validation_error(e: crate::errors::NorthError) -> JsonRpcError {
     if let crate::errors::NorthError::Transaction(txn) = &e
         && let nos_txn::errors::TxnError::ValidationDenied(report) = txn.as_ref()
     {
-        let errors=report.errors.iter().map(|x|json!({"paths":[x.path.to_string()],"message":"the data does not respect a YANG constraint","tag":x.netconf_label()})).collect::<Vec<_>>();
+        let errors=report.errors.iter().take(20).map(|x|json!({"paths":[x.path.to_string()],"message":x.message,"tag":x.netconf_label()})).collect::<Vec<_>>();
         let mut rpc = app(
             "trans.validation_failed",
             "the configuration does not respect the schema",
         );
-        rpc.data = json!({"errors":errors});
+        rpc.data = json!({"errors":errors,"omitted":report.errors.len().saturating_sub(20)});
+        return rpc;
+    }
+    if let crate::errors::NorthError::Transaction(txn) = &e
+        && let nos_txn::errors::TxnError::DeviceValidationDenied { device, report } = txn.as_ref()
+    {
+        let errors = report
+            .errors
+            .iter()
+            .take(20)
+            .map(|error| {
+                json!({
+                    "paths": [format!("/ncs:devices/ncs:device[ncs:name='{}']/ncs:config{}", device.as_str(), error.path)],
+                    "message": error.message,
+                    "tag": error.netconf_label(),
+                    "device": device.as_str(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let omitted = report.errors.len().saturating_sub(errors.len());
+        let mut rpc = app(
+            "trans.validation_failed",
+            &format!(
+                "device {device}: {} validation error(s)",
+                report.errors.len()
+            ),
+        );
+        rpc.data = json!({"errors":errors,"omitted":omitted});
         return rpc;
     }
     if let crate::errors::NorthError::Protocol { message, .. } = &e {
