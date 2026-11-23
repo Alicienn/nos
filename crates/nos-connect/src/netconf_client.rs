@@ -1489,17 +1489,13 @@ impl ClientNetconf {
     }
 }
 
+/// Logs which data roots a read asks for. Only the qualified names of the top-level filter elements
+/// are written (never the filter body, whose selection nodes may carry configuration values).
 fn log_read_filter(device: &str, operation: &str, filter: Option<&Filter>) {
     let filter = match filter {
-        Some(Filter::Subtree(xml)) => format!(
-            "<filter type=\"subtree\">{}</filter>",
-            String::from_utf8_lossy(xml)
-        ),
-        Some(Filter::XPath(xpath)) => format!(
-            "<filter type=\"xpath\" select=\"{}\"/>",
-            escape_attribute(xpath)
-        ),
-        None => "<no filter>".to_owned(),
+        Some(Filter::Subtree(xml)) => format!("subtree roots [{}]", subtree_roots(xml).join(", ")),
+        Some(Filter::XPath(_)) => "xpath (expression not logged)".to_owned(),
+        None => "no filter".to_owned(),
     };
     tracing::debug!(
         target: "nos_devices::sync",
@@ -1508,6 +1504,48 @@ fn log_read_filter(device: &str, operation: &str, filter: Option<&Filter>) {
         filter = %filter,
         "sending NETCONF read filter"
     );
+}
+
+/// Qualified names (`name (namespace)`) of the top-level elements of a subtree filter.
+fn subtree_roots(xml: &[u8]) -> Vec<String> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    let mut depth = 0usize;
+    let mut roots = Vec::new();
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                if depth == 0 {
+                    roots.push(root_name(&e));
+                }
+                depth += 1;
+            }
+            Ok(Event::Empty(e)) => {
+                if depth == 0 {
+                    roots.push(root_name(&e));
+                }
+            }
+            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
+        }
+        buf.clear();
+    }
+    roots
+}
+
+fn root_name(e: &quick_xml::events::BytesStart<'_>) -> String {
+    let name = e.local_name().as_ref().to_owned();
+    let namespace = e
+        .attributes()
+        .flatten()
+        .find(|a| a.key.as_ref() == "xmlns")
+        .map(|a| a.value.into_owned());
+    match namespace {
+        Some(ns) => format!("{name} ({ns})"),
+        None => name,
+    }
 }
 
 fn escape_text(s: &str) -> String {
