@@ -1005,6 +1005,84 @@ impl<'m> Inventory<'m> {
         Ok(Some(commit))
     }
 
+    /// Sets or clears NED identities for one or more devices in a single atomic inventory commit.
+    ///
+    /// All device identifiers and NED identities are validated before any change is committed.
+    /// Returns `Ok(None)` when every requested device already has the requested identity.
+    pub fn set_ned_ids(
+        &self,
+        updates: &[(DeviceId, Option<String>)],
+        author: &str,
+        timestamp: Timestamp,
+    ) -> Result<Option<CommitNumber>, DeviceError> {
+        if updates.is_empty() {
+            return Ok(None);
+        }
+        let mut deduplicated = std::collections::BTreeMap::<DeviceId, Option<&str>>::new();
+        for (id, ned_id) in updates {
+            if ned_id.as_deref().is_some_and(|value| !valid_ned_id(value)) {
+                return Err(DeviceError::InvalidModification {
+                    device: id.clone(),
+                    field: "ned-id".to_owned(),
+                    reason: "invalid identity".to_owned(),
+                });
+            }
+            deduplicated.insert(id.clone(), ned_id.as_deref());
+        }
+        let first_id = deduplicated
+            .keys()
+            .next()
+            .expect("non-empty updates")
+            .clone();
+        let mut tx = self
+            .store
+            .writing()
+            .map_err(|source| DeviceError::Storage {
+                device: first_id.clone(),
+                source,
+            })?;
+        let mut changed_devices = Vec::new();
+        for (id, ned_id) in &deduplicated {
+            let record = self
+                .store
+                .read_record(id)
+                .map_err(|source| DeviceError::Storage {
+                    device: id.clone(),
+                    source,
+                })?
+                .ok_or_else(|| DeviceError::UnknownDevice { id: id.clone() })?;
+            let (device, previous) = decode_record_with_ned_id(id, &record)?;
+            if previous.as_deref() == *ned_id {
+                continue;
+            }
+            let new_record = encode_record_with_ned_id(&device, *ned_id);
+            tx.add(DeviceChange::Record {
+                device: id.clone(),
+                record: Some(new_record),
+            })
+            .map_err(|source| DeviceError::Storage {
+                device: id.clone(),
+                source,
+            })?;
+            changed_devices.push(id.as_str().to_owned());
+        }
+        if changed_devices.is_empty() {
+            return Ok(None);
+        }
+        let message = if changed_devices.len() == 1 {
+            format!("inventory : NED identity of {}", changed_devices[0])
+        } else {
+            format!("inventory : NED identities of {}", changed_devices.join(", "))
+        };
+        let commit = tx
+            .validate(author.to_owned(), message, timestamp)
+            .map_err(|source| DeviceError::Storage {
+                device: first_id,
+                source,
+            })?;
+        Ok(Some(commit))
+    }
+
     /// All devices, **sorted by identifier** (byte order of the
     /// name), read in a single store snapshot. A single corrupt
     /// record makes the whole list fail ([`DeviceError::CorruptRecord`]): never a partial list.
@@ -1620,5 +1698,72 @@ mod tests {
             inventory.ned_id(&id).expect("read NED identity").as_deref(),
             Some("http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0")
         );
+    }
+
+    #[test]
+    fn set_ned_ids_updates_multiple_devices_atomically_and_rejects_partial_failure() {
+        let store = Store::in_memory().expect("store");
+        let inventory = Inventory::on(&store);
+        for name in ["r1", "r2"] {
+            let device = Device::new(
+                name,
+                "10.0.0.1",
+                "profile",
+                CredentialsSource::Environment {
+                    user: "USER".to_owned(),
+                    password: "PASS".to_owned(),
+                },
+                "fp",
+            )
+            .expect("device");
+            inventory
+                .add(device, &["profile".to_owned()], "alice", Timestamp(1))
+                .expect("add device");
+        }
+        let r1 = DeviceId::new("r1").expect("r1");
+        let r2 = DeviceId::new("r2").expect("r2");
+        let missing = DeviceId::new("missing").expect("missing");
+        let v1 = "http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0".to_owned();
+        let v2 = "http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0".to_owned();
+
+        // Unknown second device must fail atomically without modifying r1.
+        let before = store.last_commit().expect("last commit");
+        let err = inventory.set_ned_ids(
+            &[(r1.clone(), Some(v1.clone())), (missing, Some(v2.clone()))],
+            "alice",
+            Timestamp(2),
+        );
+        assert!(matches!(err, Err(DeviceError::UnknownDevice { .. })));
+        assert_eq!(store.last_commit().expect("last commit"), before);
+        assert_eq!(inventory.ned_id(&r1).expect("r1 ned-id"), None);
+
+        // Updating both valid devices uses a single inventory commit.
+        let commit = inventory
+            .set_ned_ids(
+                &[(r1.clone(), Some(v1.clone())), (r2.clone(), Some(v2.clone()))],
+                "alice",
+                Timestamp(3),
+            )
+            .expect("atomic batch")
+            .expect("one commit");
+        assert_eq!(store.last_commit().expect("last commit"), Some(commit));
+        assert_eq!(
+            inventory.ned_id(&r1).expect("r1").as_deref(),
+            Some(v1.as_str())
+        );
+        assert_eq!(
+            inventory.ned_id(&r2).expect("r2").as_deref(),
+            Some(v2.as_str())
+        );
+
+        // Re-applying identical values is a no-op with no new commit.
+        let noop = inventory
+            .set_ned_ids(
+                &[(r1, Some(v1)), (r2, Some(v2))],
+                "alice",
+                Timestamp(4),
+            )
+            .expect("idempotent batch");
+        assert_eq!(noop, None);
     }
 }

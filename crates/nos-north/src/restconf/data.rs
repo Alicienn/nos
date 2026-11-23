@@ -2219,7 +2219,38 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
     let desired = match decoded {
         Ok(a) => a,
         Err(e) => {
-            return error_response(&data_error(e, false), SituationHttp::General, format);
+            if resource_touches_ned_id(&resource) {
+                if format == BodyFormat::Json
+                    && let Some(rewritten) = normalize_json_ned_id_prefix(&req.body, &schema)
+                {
+                    let mut rewritten_req = req.clone();
+                    rewritten_req.body = rewritten;
+                    if let Ok(a) = decode_message_body(
+                        schema.clone(),
+                        &rewritten_req,
+                        format,
+                        if resource.is_root() {
+                            JsonDecodingContext::Data
+                        } else {
+                            JsonDecodingContext::Resource(resource.clone())
+                        },
+                    ) {
+                        a
+                    } else {
+                        return unknown_ned_id_restconf_response(
+                            ctx,
+                            &req.body,
+                            format,
+                            &e,
+                        )
+                        .await;
+                    }
+                } else {
+                    return unknown_ned_id_restconf_response(ctx, &req.body, format, &e).await;
+                }
+            } else {
+                return error_response(&data_error(e, false), SituationHttp::General, format);
+            }
         }
     };
     if parameters.insertion.is_some()
@@ -2277,7 +2308,13 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
     } else {
         tree.obtain(&resource).is_some()
     };
-    if merge && !existed {
+    let patch_missing_ned_id_on_existing_device = merge
+        && !existed
+        && is_device_ned_id_path(&resource)
+        && resource
+            .parent()
+            .is_some_and(|parent| tree.obtain(&parent).is_some());
+    if merge && !existed && !patch_missing_ned_id_on_existing_device {
         return absent(req);
     }
     let before_write = parameters.insertion.as_ref().map(|_| tree.clone());
@@ -2386,6 +2423,156 @@ fn allow_resource(uri: &str) -> &'static str {
     }
 }
 
+fn write_read_target(target: &NorthboundTarget) -> NorthboundTarget {
+    match target {
+        NorthboundTarget::Server(path)
+            if path.steps().first().is_some_and(|step| {
+                step.name == "devices"
+                    && matches!(step.module.as_deref(), None | Some("tailf-ncs" | "ncs"))
+            }) =>
+        {
+            DataPath::parse("/tailf-ncs:devices")
+                .map(NorthboundTarget::Server)
+                .unwrap_or_else(|_| root_target_read(target))
+        }
+        other => root_target_read(other),
+    }
+}
+
+fn is_device_ned_id_path(path: &DataPath) -> bool {
+    let steps = path.steps();
+    steps.len() == 5
+        && steps[0].name == "devices"
+        && matches!(steps[0].module.as_deref(), None | Some("tailf-ncs" | "ncs"))
+        && steps[1].name == "device"
+        && steps[2].name == "device-type"
+        && steps[3].name == "netconf"
+        && steps[4].name == "ned-id"
+}
+
+fn resource_touches_ned_id(path: &DataPath) -> bool {
+    let steps = path.steps();
+    steps.len() >= 2
+        && steps[0].name == "devices"
+        && matches!(steps[0].module.as_deref(), None | Some("tailf-ncs" | "ncs"))
+        && steps[1].name == "device"
+        && (steps.len() == 2
+            || (steps[2].name == "device-type"
+                && (steps.len() == 3
+                    || (steps[3].name == "netconf"
+                        && (steps.len() == 4 || (steps.len() == 5 && steps[4].name == "ned-id"))))))
+}
+
+fn normalize_json_ned_id_prefix(body: &[u8], schema: &YangContext) -> Option<Vec<u8>> {
+    fn rewrite(value: &mut serde_json::Value, schema: &YangContext) -> bool {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut changed = false;
+                for (key, val) in map.iter_mut() {
+                    if (key == "ned-id" || key.ends_with(":ned-id"))
+                        && let Some(raw) = val.as_str()
+                        && let Some((prefix, ident)) = raw.split_once(':')
+                        && schema.module_ref(prefix).is_none()
+                        && let Some(module) = schema
+                            .modules_ref()
+                            .iter()
+                            .find(|m| m.path_prefix == prefix)
+                    {
+                        *val = serde_json::Value::String(format!("{}:{ident}", module.name));
+                        changed = true;
+                    } else if rewrite(val, schema) {
+                        changed = true;
+                    }
+                }
+                changed
+            }
+            serde_json::Value::Array(items) => {
+                let mut changed = false;
+                for item in items {
+                    if rewrite(item, schema) {
+                        changed = true;
+                    }
+                }
+                changed
+            }
+            _ => false,
+        }
+    }
+    let mut parsed: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if rewrite(&mut parsed, schema) {
+        serde_json::to_vec(&parsed).ok()
+    } else {
+        None
+    }
+}
+
+fn extract_raw_ned_id_from_body(body: &[u8], format: BodyFormat) -> Option<String> {
+    match format {
+        BodyFormat::Json => {
+            fn find_ned_id(value: &serde_json::Value) -> Option<String> {
+                match value {
+                    serde_json::Value::Object(map) => {
+                        for (k, v) in map {
+                            if (k == "ned-id" || k.ends_with(":ned-id"))
+                                && let Some(s) = v.as_str()
+                            {
+                                return Some(s.trim().to_owned());
+                            }
+                            if let Some(found) = find_ned_id(v) {
+                                return Some(found);
+                            }
+                        }
+                        None
+                    }
+                    serde_json::Value::Array(items) => items.iter().find_map(find_ned_id),
+                    _ => None,
+                }
+            }
+            serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| find_ned_id(&v))
+                .filter(|s| !s.is_empty())
+        }
+        BodyFormat::Xml => {
+            let text = std::str::from_utf8(body).ok()?;
+            let start_tag = text.find("<ned-id").or_else(|| text.find(":ned-id"))?;
+            let after_open = text[start_tag..].find('>')? + start_tag + 1;
+            let end_tag = text[after_open..].find('<')? + after_open;
+            let raw = text[after_open..end_tag].trim();
+            (!raw.is_empty()).then(|| raw.to_owned())
+        }
+    }
+}
+
+async fn unknown_ned_id_restconf_response(
+    ctx: &ListenersContext,
+    body: &[u8],
+    format: BodyFormat,
+    fallback: &nos_data::errors::DataError,
+) -> RestconfResponse {
+    if let Some(raw) = extract_raw_ned_id_from_body(body, format) {
+        let known = ctx.core.list_ned_ids().await.unwrap_or_default();
+        let choices = if known.is_empty() {
+            "none".to_owned()
+        } else {
+            known.join(", ")
+        };
+        return error_response(
+            &protocol(
+                ErrorLabel::InvalidValue,
+                &format!("unknown ned-id '{raw}'; known loaded NETCONF ned-ids: {choices}"),
+            ),
+            SituationHttp::General,
+            format,
+        );
+    }
+    error_response(
+        &data_error(fallback.clone(), false),
+        SituationHttp::General,
+        format,
+    )
+}
+
 async fn read_write_target(
     ctx: &ListenersContext,
     req: &RestconfRequest,
@@ -2396,7 +2583,7 @@ async fn read_write_target(
         .read_config(
             &req.identity,
             Datastore::Running,
-            &root_target_read(target),
+            &write_read_target(target),
             ReadVersion::Current,
         )
         .await

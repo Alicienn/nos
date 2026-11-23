@@ -256,6 +256,11 @@ pub struct ServerCore {
     /// Service annexes (memory and data of the instances) that the candidate rollback puts back with
     /// the device configurations, in the same commit.
     rollback_annexes: Mutex<Vec<nos_store::returned::AnnexRollback>>,
+    /// Pending candidate edits to `/tailf-ncs:devices/device/device-type/netconf/ned-id`.
+    inventory_ned_candidate: Mutex<BTreeMap<DeviceId, Option<String>>>,
+    /// Planned inventory `ned-id` updates keyed by synthetic northbound plan id.
+    inventory_ned_plans:
+        Mutex<HashMap<nos_txn::tracked::IdTransaction, devices_projection::InventoryNedPlan>>,
 }
 
 /// Reads back, from the service properties annexes, what the callbacks kept with their instances.
@@ -352,6 +357,8 @@ impl ServerCore {
             service_plans: Mutex::new(HashMap::new()),
             service_confirmations: Arc::new(Mutex::new(HashMap::new())),
             rollback_annexes: Mutex::new(Vec::new()),
+            inventory_ned_candidate: Mutex::new(BTreeMap::new()),
+            inventory_ned_plans: Mutex::new(HashMap::new()),
         }
     }
 
@@ -691,6 +698,19 @@ impl ServerCore {
             .unwrap_or_else(PoisonError::into_inner);
         expired.extend(server_plans.keys().copied());
         server_plans.clear();
+        let mut ned_plans = self
+            .inventory_ned_plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let expired_ned: Vec<_> = ned_plans
+            .iter()
+            .filter(|(_, plan)| plan.from_candidate)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &expired_ned {
+            ned_plans.remove(id);
+        }
+        expired.extend(expired_ned);
         self.candidate_plan_texts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -882,23 +902,9 @@ impl nos_north::tls::Core for ServerCore {
 
     fn list_ned_ids(&self) -> nos_north::tls::FutureCore<'_, Vec<String>> {
         Box::pin(async move {
-            let loader = self
+            Ok(self
                 .server
-                .loader_j6
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            let Some(set) = loader.and_then(|loader| loader.set()) else {
-                return Ok(Vec::new());
-            };
-            let identities = set
-                .ned_schemas
-                .keys()
-                .map(|identity| format!("nedid:{}", identity.name))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            Ok(identities)
+                .list_known_ned_ids(Some(&self.schema_server)))
         })
     }
 
@@ -1028,7 +1034,7 @@ impl nos_north::tls::Core for ServerCore {
                             self.add_server_config(&mut tree, true)?;
                             self.add_service_data(&mut tree, true)?;
                             if devices_projection::asks_for_devices(&target) {
-                                self.add_devices_container(&mut tree, &target).await?;
+                                self.add_devices_container(&mut tree, &target, true).await?;
                             }
                             return Ok(Some(tree));
                         }
@@ -1037,7 +1043,7 @@ impl nos_north::tls::Core for ServerCore {
                 let nos_north::tls::NorthboundTarget::Device { id, .. } = &target else {
                     let mut tree = self.read_server_tree().await?;
                     if devices_projection::asks_for_devices(&target) {
-                        self.add_devices_container(&mut tree, &target).await?;
+                        self.add_devices_container(&mut tree, &target, false).await?;
                     }
                     return Ok(Some(tree));
                 };
@@ -1132,15 +1138,32 @@ impl nos_north::tls::Core for ServerCore {
                         .ok_or_else(|| NorthError::Usage {
                             message: "missing modification".to_owned(),
                         })?;
-                if modification.device.is_none()
-                    && let ModificationTarget::Edition(edition) = &modification.target
-                {
-                    let (service, other) = self.split_service_edition(edition);
-                    if let Some(service) = service {
-                        if other.is_some() {
-                            return Err(mixed_service_edit_error());
+                if modification.device.is_none() {
+                    match &modification.target {
+                        ModificationTarget::Edition(edition) => {
+                            let (ned_updates, remaining) =
+                                self.split_inventory_ned_edition(edition)?;
+                            if !ned_updates.is_empty() {
+                                if remaining.is_some() {
+                                    return Err(mixed_service_edit_error());
+                                }
+                                return self.register_inventory_ned_plan(ned_updates, false);
+                            }
+                            let (service, other) = self.split_service_edition(edition);
+                            if let Some(service) = service {
+                                if other.is_some() {
+                                    return Err(mixed_service_edit_error());
+                                }
+                                return self.plan_service_edition(&service).await;
+                            }
                         }
-                        return self.plan_service_edition(&service).await;
+                        ModificationTarget::Wanted(wanted) => {
+                            if let Some(ned_updates) =
+                                self.extract_inventory_ned_wanted(wanted).await?
+                            {
+                                return self.register_inventory_ned_plan(ned_updates, false);
+                            }
+                        }
                     }
                 }
                 let Some(id) = modification.device else {
@@ -1202,6 +1225,10 @@ impl nos_north::tls::Core for ServerCore {
                 return self.register_service_plan(Vec::new(), true).await;
             }
             if candidates.is_empty() {
+                let pending_ned = self.pending_inventory_ned_updates();
+                if !pending_ned.is_empty() && server_config_write.is_none() {
+                    return self.register_inventory_ned_plan(pending_ned, true);
+                }
                 if let Some(bytes) = server_config_write {
                     let plan = self.server_only_north_plan()?;
                     self.server_config_plans
@@ -1371,6 +1398,16 @@ impl nos_north::tls::Core for ServerCore {
                     return self
                         .apply_service_commit(plan.plan.id, commit, &identity, &options)
                         .await;
+                }
+                if let Some(ned_plan) =
+                    self.take_inventory_ned_plan(&plan.plan.id, options.without_effect)
+                {
+                    return self.apply_inventory_ned_plan(
+                        plan.plan.id,
+                        ned_plan,
+                        &identity,
+                        &options,
+                    );
                 }
                 if options.without_effect {
                     return Ok(nos_north::tls::NorthboundCommitResult {
@@ -1644,7 +1681,29 @@ impl nos_north::tls::Core for ServerCore {
                 let ModificationTarget::Edition(edition) = &modification.target else {
                     continue;
                 };
-                let (service, other) = self.split_service_edition(edition);
+                let (ned_updates, remaining_after_ned) =
+                    self.split_inventory_ned_edition(edition)?;
+                let mut handled_ned = false;
+                if !ned_updates.is_empty() {
+                    let mut pending = self
+                        .inventory_ned_candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for (device_id, ned_id) in ned_updates {
+                        pending.insert(device_id, ned_id);
+                    }
+                    handled_ned = true;
+                }
+                let Some(edition_ref) = remaining_after_ned.as_ref() else {
+                    if handled_ned {
+                        modification.target = ModificationTarget::Edition(nos_data::merge::Edition {
+                            schema: Arc::clone(&edition.schema),
+                            roots: Vec::new(),
+                        });
+                    }
+                    continue;
+                };
+                let (service, other) = self.split_service_edition(edition_ref);
                 let has_ncs_services = self.schema_server.node("/tailf-ncs:services").is_ok();
                 if service.is_none() && other.is_some() && !has_ncs_services {
                     // Compatibility for a server schema that is only a device schema: an
@@ -1652,7 +1711,7 @@ impl nos_north::tls::Core for ServerCore {
                     // schema, unmatched data belongs to the server configuration candidate.
                     continue;
                 }
-                let handled = service.is_some() || other.is_some();
+                let handled = handled_ned || service.is_some() || other.is_some();
                 if let Some(service) = service {
                     self.edit_service_candidate(&service)?;
                 }
@@ -1838,6 +1897,10 @@ impl nos_north::tls::Core for ServerCore {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
             self.rollback_annexes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            self.inventory_ned_candidate
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
@@ -4212,36 +4275,91 @@ impl Server {
         }
     }
 
-    fn canonical_ned_id(&self, input: &str) -> Result<String, NorthError> {
+    fn known_ned_entries(
+        &self,
+        server_schema: Option<&YangContext>,
+    ) -> Vec<(String, String, Vec<String>)> {
         let loader = self
             .loader_j6
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let known = loader
-            .and_then(|loader| loader.set())
-            .map(|set| {
-                set.ned_schemas
+        let Some(set) = loader.and_then(|loader| loader.set()) else {
+            return Vec::new();
+        };
+        let mut entries = set
+            .ned_schemas
+            .iter()
+            .map(|(identity, schema)| {
+                let canonical = identity.to_string();
+                let server_module = server_schema.and_then(|ctx| {
+                    ctx.modules_ref()
+                        .iter()
+                        .find(|module| module.namespace == identity.namespace)
+                });
+                let ned_module = schema
+                    .modules_ref()
                     .iter()
-                    .map(|(identity, schema)| {
-                        let canonical = identity.to_string();
-                        let display = format!("nedid:{}", identity.name);
-                        let qualified = input.split_once(':').is_some_and(|(prefix, name)| {
-                            name == identity.name
-                                && schema.modules_ref().iter().any(|module| {
-                                    module.namespace == identity.namespace
-                                        && module.path_prefix == prefix
-                                })
-                        });
-                        (canonical, display, qualified)
-                    })
-                    .collect::<Vec<_>>()
+                    .find(|module| {
+                        module.namespace == identity.namespace
+                            && module.name != "nos-ned-identity"
+                    });
+                let display_prefix = server_module
+                    .map(|m| m.name.as_str())
+                    .or_else(|| ned_module.map(|m| m.name.as_str()))
+                    .unwrap_or(identity.name.as_str());
+                let display = format!("{display_prefix}:{}", identity.name);
+
+                let mut prefixes = BTreeSet::new();
+                prefixes.insert(identity.name.clone());
+                prefixes.insert("nedid".to_owned());
+                for module in schema
+                    .modules_ref()
+                    .iter()
+                    .filter(|module| module.namespace == identity.namespace)
+                {
+                    prefixes.insert(module.name.clone());
+                    prefixes.insert(module.path_prefix.clone());
+                }
+                if let Some(module) = server_module {
+                    prefixes.insert(module.name.clone());
+                    prefixes.insert(module.path_prefix.clone());
+                }
+                let aliases = prefixes
+                    .into_iter()
+                    .map(|prefix| format!("{prefix}:{}", identity.name))
+                    .collect::<Vec<_>>();
+                (canonical, display, aliases)
             })
-            .unwrap_or_default();
+            .collect::<Vec<_>>();
+        entries.sort_by(|a, b| a.1.cmp(&b.1));
+        entries
+    }
+
+    pub(super) fn list_known_ned_ids(&self, server_schema: Option<&YangContext>) -> Vec<String> {
+        self.known_ned_entries(server_schema)
+            .into_iter()
+            .map(|(_, display, _)| display)
+            .collect()
+    }
+
+    fn canonical_ned_id(&self, input: &str) -> Result<String, NorthError> {
+        self.canonical_ned_id_with_schema(input, None)
+    }
+
+    pub(super) fn canonical_ned_id_with_schema(
+        &self,
+        input: &str,
+        server_schema: Option<&YangContext>,
+    ) -> Result<String, NorthError> {
+        let known = self.known_ned_entries(server_schema);
         if let Some((canonical, _, _)) = known.iter().find(|(id, _, _)| id == input) {
             return Ok(canonical.clone());
         }
-        if let Some((canonical, _, _)) = known.iter().find(|(_, _, qualified)| *qualified) {
+        if let Some((canonical, _, _)) = known
+            .iter()
+            .find(|(_, _, aliases)| aliases.iter().any(|alias| alias == input))
+        {
             return Ok(canonical.clone());
         }
         let choices = if known.is_empty() {
@@ -4253,9 +4371,31 @@ impl Server {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        Err(device_cli_error(format!(
-            "unknown ned-id '{input}'; known loaded NETCONF ned-ids: {choices}"
-        )))
+        Err(NorthError::Protocol {
+            error_type: nos_north::errors::ErrorType::Application,
+            label: nos_north::errors::ErrorLabel::InvalidValue,
+            path: None,
+            message: format!(
+                "unknown ned-id '{input}'; known loaded NETCONF ned-ids: {choices}"
+            ),
+            app_tag: None,
+            info: Vec::new(),
+        })
+    }
+
+    pub(super) fn refresh_device_ned_cache(&self, id: &DeviceId, ned_id: Option<&str>) {
+        self.set_service_ned_id(id, ned_id);
+        {
+            let mut schemas = self.lock_schemas();
+            schemas.by_device.remove(id);
+            schemas.ned_warnings.remove(id);
+        }
+        if let Ok(Some(device)) = Inventory::on(&self.store).obtain(id)
+            && let Ok(Some(schema)) = self.ned_schema_for_device(&device)
+        {
+            self.publish_service_schema(id, &schema);
+            self.record_schema(id, device.capabilities, schema);
+        }
     }
 
     /// `ssh fetch-host-keys`: reads the host key (verification happens **before** any authentication
@@ -5433,7 +5573,13 @@ impl Server {
             let filters = schema
                 .roots()
                 .into_iter()
-                .filter(|root| root.is_config())
+                .filter(|root| {
+                    root.is_config()
+                        && !matches!(
+                            root.module(),
+                            "tailf-common" | "tailf-ncs" | "tailf-ncs-ned" | "nos-ned-identity"
+                        )
+                })
                 .map(|root| {
                     let namespace = root
                         .namespace()
@@ -5811,8 +5957,11 @@ impl Server {
                 ),
             });
         }
+        let effective_profile = self
+            .profile_for_device(&eq, profile)
+            .map_err(NorthError::Device)?;
         let settings = eq
-            .offline_settings(profile)
+            .offline_settings(&effective_profile)
             .map_err(|e| NorthError::Device(Box::new(e)))?;
         let schema = self
             .obtain_or_rebuild_schema(&eq, profile)
@@ -5840,16 +5989,16 @@ impl Server {
                 ),
             });
         }
+        let effective_profile = self
+            .profile_for_device(&eq, profile)
+            .map_err(NorthError::Device)?;
         let settings = eq
-            .offline_settings(profile)
+            .offline_settings(&effective_profile)
             .map_err(|e| NorthError::Device(Box::new(e)))?;
         let schema = self
             .obtain_or_rebuild_schema(&eq, profile)
             .map_err(NorthError::Device)?;
-        let connector = NetconfConnector::per_profile(
-            self.profile_for_device(&eq, profile)
-                .map_err(NorthError::Device)?,
-        );
+        let connector = NetconfConnector::per_profile(effective_profile);
         let options = OptionsApplication {
             fingerprint_expected: fingerprint,
             timestamp: now(),
@@ -10224,8 +10373,11 @@ impl Server {
         Ok(states)
     }
 
-    /// The YANG files of the active J6 packages, in loading order (empty before the packages are
-    /// loaded): what the served schema must hold besides the `ncs` models.
+    /// The YANG files of the active J6 service packages, in loading order (empty before the
+    /// packages are loaded): what the served schema must hold besides the `ncs` models.
+    ///
+    /// NED packages are kept in isolated per-identity schemas (`ned_schemas`) and are exposed in
+    /// the served schema via [`Server::ned_identities`] instead of mixing conflicting device YANGs.
     pub fn package_yang_files(&self) -> Vec<crate::server_schema::PackageYang> {
         let loader = self
             .loader_j6
@@ -10238,6 +10390,16 @@ impl Server {
         set.packages
             .iter()
             .filter(|loaded| loaded.state.status == nos_compat::loader::PackageStatus::Active)
+            .filter(|loaded| {
+                !loaded.meta.as_ref().is_some_and(|meta| {
+                    meta.components.iter().any(|component| {
+                        matches!(
+                            component.kind,
+                            nos_compat::meta_package::ComponentKind::Ned(_)
+                        )
+                    })
+                })
+            })
             .filter_map(|loaded| {
                 loaded
                     .package
@@ -10248,6 +10410,19 @@ impl Server {
                     })
             })
             .collect()
+    }
+
+    /// Loaded NETCONF NED identities in deterministic order, to expose in the served schema.
+    pub fn ned_identities(&self) -> Vec<nos_compat::meta_package::NedIdentity> {
+        let loader = self
+            .loader_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(set) = loader.and_then(|loader| loader.set()) else {
+            return Vec::new();
+        };
+        set.ned_schemas.keys().cloned().collect()
     }
 
     async fn cancel_transaction_with_message(
