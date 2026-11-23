@@ -607,6 +607,17 @@ def test_presence_container(fake_server, bridge_environment):
     assert fake_server.data["/ex:top/name"] == "r1"
 
 
+def test_absent_non_presence_container_is_a_usable_object(fake_server, bridge_environment):
+    _prepare(fake_server)
+    with _transaction() as t:
+        top = ncs.maagic.get_root(t).top
+        cache = top.cache
+        assert isinstance(cache, ncs.maagic.Container)
+        assert ncs.maagic.get_node_path(cache) == "/ex:top/ex:cache"
+        assert cache.c1 is None
+        assert isinstance(cache.cl, ncs.maagic.List)
+
+
 # exigence: NSO-PYAPI-MAAGIC-07, NSO-PYAPI-MAAGIC-12
 def test_leaf_empty(fake_server, bridge_environment):
     _prepare(fake_server)

@@ -80,6 +80,15 @@ module ex-svc {
       leaf mtu { type uint16; }
     }
     list ep2 { key id; leaf id { type string; } leaf ifnom { type string; } }
+    list term {
+      key id;
+      leaf id { type uint32; }
+      container to {
+        leaf-list protocol { type string; }
+        container detail { leaf-list community { type string; } }
+      }
+      container guard { presence "guard enabled"; leaf value { type string; } }
+    }
   }
 }
 "#;
@@ -1349,6 +1358,113 @@ fn change_context() {
             "NonUniqueSet expected : {e:?}"
         );
     }
+}
+
+// NSO-TEMPLATE-CONTEXTE-04: an absent non-presence container is still a context node.
+#[test]
+fn absent_non_presence_container_is_a_template_context() {
+    let interface_when_to = r#"<interface xmlns="urn:ex314:dev" when="{to}">"#;
+    let body = [
+        "<?foreach {/term}?>",
+        interface_when_to,
+        "<name>{id}</name>",
+        "<?set-context-node {to}?>",
+        "<description>inside</description>",
+        "<description>{protocol}</description>",
+        "<?set-context-node {..}?>",
+        "<mtu>{id}</mtu>",
+        "</interface>",
+        "<?end?>",
+    ];
+
+    let empty = success(render(&body, &[("/term[id='10']/id", "10")]));
+    assert_eq!(
+        summary(&empty),
+        [
+            "r1 Merge /ex-dev:interface[name='10']",
+            "r1 Merge /ex-dev:interface[name='10']/description = inside",
+            "r1 Merge /ex-dev:interface[name='10']/mtu = 10",
+        ]
+    );
+
+    let filled = success(render(
+        &body,
+        &[
+            ("/term[id='10']/id", "10"),
+            ("/term[id='10']/to/protocol[.='bgp']", "bgp"),
+        ],
+    ));
+    assert_eq!(
+        summary(&filled),
+        [
+            "r1 Merge /ex-dev:interface[name='10']",
+            "r1 Merge /ex-dev:interface[name='10']/description = inside",
+            "r1 Merge /ex-dev:interface[name='10']/description = bgp",
+            "r1 Merge /ex-dev:interface[name='10']/mtu = 10",
+        ]
+    );
+
+    let missing_presence = error(render(
+        &[
+            "<?foreach {/term}?>",
+            "<?set-context-node {guard}?>",
+            "<?end?>",
+        ],
+        &[("/term[id='10']/id", "10")],
+    ));
+    assert!(matches!(
+        missing_presence,
+        TemplateError::NonUniqueSet { found_all: 0, .. }
+    ));
+
+    let nested = success(render(
+        &[
+            "<?foreach {/term}?>",
+            "<?foreach {to}?>",
+            "<?foreach {detail}?>",
+            IF,
+            "<name>nested</name>",
+            "<description>{community}</description>",
+            "<description>visited</description>",
+            "</interface>",
+            "<?end?>",
+            "<?end?>",
+            "<?end?>",
+        ],
+        &[("/term[id='10']/id", "10")],
+    ));
+    assert_eq!(
+        summary(&nested),
+        [
+            "r1 Merge /ex-dev:interface[name='nested']",
+            "r1 Merge /ex-dev:interface[name='nested']/description = visited",
+        ]
+    );
+
+    let root_and_saved_context = success(render(
+        &[
+            "<?foreach {/term}?>",
+            "<?save-context original?>",
+            "<?set-root-node {/ex-svc:serv[name='s1']/term[id='10']/to}?>",
+            "<?save-context to-root?>",
+            "<?switch-context original?>",
+            "<?switch-context to-root?>",
+            IF,
+            "<name>root</name>",
+            "<description>{/protocol}</description>",
+            "<description>root-restored</description>",
+            "</interface>",
+            "<?end?>",
+        ],
+        &[("/term[id='10']/id", "10")],
+    ));
+    assert_eq!(
+        summary(&root_and_saved_context),
+        [
+            "r1 Merge /ex-dev:interface[name='root']",
+            "r1 Merge /ex-dev:interface[name='root']/description = root-restored",
+        ]
+    );
 }
 
 // exigence: NSO-TEMPLATE-CONTEXTE-08

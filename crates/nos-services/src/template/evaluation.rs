@@ -2233,6 +2233,9 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             return Err(self.xpath_type(pos));
         };
         let mut ctx = XPathContext::new(self.context.data, node).with_string_comparison(true);
+        if is_absent_non_presence_container(self.context.data, node) {
+            ctx = ctx.with_absent_context();
+        }
         for (var_name, value) in &self.context.variables {
             ctx = ctx.with_variable(var_name, XPathValue::Chain(value.clone()));
         }
@@ -2451,6 +2454,24 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             p,
         )
     }
+}
+
+/// Template XPath treats a schema-defined non-presence container as a context node even when
+/// it has no stored data node. Its descendants still evaluate to empty node-sets.
+fn is_absent_non_presence_container(tree: &DataTree, path: &DataPath) -> bool {
+    if tree.obtain(path).is_some() || path.is_root() {
+        return false;
+    }
+    let mut schema_path = String::new();
+    for step in path.steps() {
+        schema_path.push('/');
+        schema_path.push_str(step.module.as_deref().unwrap_or(""));
+        schema_path.push(':');
+        schema_path.push_str(&step.name);
+    }
+    tree.schema()
+        .node(&schema_path)
+        .is_ok_and(|node| matches!(node.kind(), NodeKind::Container { presence: false }))
 }
 
 fn is_leading_context_pi(node: &NodeTemplate) -> bool {
