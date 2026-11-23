@@ -429,3 +429,256 @@ async fn cli_netconf_restconf_read_nano_plan_and_side_effect_queue() {
     );
     assert!(!beta_exists, "commit dry-run must not persist beta plan");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_succeed() {
+    let dir = TestDir::new("combined-refusal");
+    let data_dir = dir.path().join("data");
+    let profiles_dir = dir.path().join("profiles");
+    let packages_dir = dir.path().join("packages");
+    let pkg_dir = packages_dir.join("vm-nano");
+    let yang_file = pkg_dir.join("src/yang/vm-nano.yang");
+    let tmpl_file = pkg_dir.join("templates/vm-requested.xml");
+
+    ok(fs::create_dir_all(&data_dir), "mkdir data");
+    ok(fs::create_dir_all(&profiles_dir), "mkdir profiles");
+    ok(fs::create_dir_all(pkg_dir.join("src/yang")), "mkdir yang");
+    ok(fs::create_dir_all(pkg_dir.join("templates")), "mkdir tmpl");
+
+    ok(
+        fs::write(pkg_dir.join("package-meta-data.xml"), PACKAGE_META),
+        "write meta",
+    );
+    ok(fs::write(&yang_file, PACKAGE_YANG), "write yang");
+    ok(fs::write(&tmpl_file, TEMPLATE_XML), "write template");
+
+    let cfg = Configuration {
+        data: data_dir,
+        cache_schemas: dir.path().join("schemas"),
+        profiles: profiles_dir,
+        packages: Some(packages_dir),
+        ..Configuration::default()
+    };
+    let server = Arc::new(ok(Server::open(&cfg), "open server"));
+    let served = ok(
+        server_schema::build(
+            Some(&NcsModelSource::embedded()),
+            &[PackageYang {
+                package: "vm-nano".to_owned(),
+                files: vec![yang_file],
+            }],
+        ),
+        "build server schema",
+    );
+    let schema_server = Arc::new(served.schema);
+    let core = Arc::new(
+        ServerCore::new(Arc::clone(&server), Arc::clone(&schema_server))
+            .with_package_modules(served.package_modules),
+    );
+    let identity = Identity {
+        name: "admin".to_owned(),
+        address: IpAddr::from([127, 0, 0, 1]),
+        listener: Listener::Netconf,
+        method: Method::Password,
+        session: Some(1),
+    };
+
+    // Edit both server configuration (`allocations`) and a nano-service (`vm-svc`) in candidate.
+    let combined_edition = ok(
+        nos_data::codec_xml::decoder_edition_xml(
+            &schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+                      xmlns:ncs="http://tail-f.com/ns/ncs"
+                      xmlns:vn="urn:test:server-vm-nano">
+                  <vn:allocations>
+                    <vn:entry><vn:name>gamma</vn:name><vn:ip>10.2.3.4</vn:ip></vn:entry>
+                  </vn:allocations>
+                  <ncs:services>
+                    <vn:vm-svc><vn:name>gamma</vn:name><vn:flavor>large</vn:flavor></vn:vm-svc>
+                  </ncs:services>
+                </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode combined edition",
+    );
+    ok(
+        core.modify_candidate(
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: nos_txn::plan::ModificationTarget::Edition(combined_edition),
+            }],
+        )
+        .await,
+        "modify combined candidate",
+    );
+    let plan = ok(core.prepare_candidate_plan(&identity).await, "prepare plan");
+    let err = core
+        .apply_plan(
+            &identity,
+            &plan,
+            &nos_north::tls::NorthCommitOptions {
+                message: "combined nano and server config".to_owned(),
+                without_effect: false,
+                confirmed: None,
+                comment: None,
+                label: None,
+            },
+        )
+        .await
+        .expect_err("combined nano-service + server config commit must be refused");
+    assert!(
+        matches!(
+            &err,
+            NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::OperationNotSupported,
+                message,
+                ..
+            } if message.contains("nano-service")
+        ),
+        "unexpected error for combined nano + server config commit: {err}"
+    );
+
+    // Neither server config nor nano plan was partially persisted.
+    let alloc_path = ok(
+        DataPath::parse("/vm-nano:allocations/entry[name='gamma']/ip"),
+        "alloc path",
+    );
+    let running = some(
+        ok(
+            core.read_config(
+                &identity,
+                nos_north::tls::Datastore::Running,
+                &NorthboundTarget::Server(DataPath::root()),
+                nos_north::tls::ReadVersion::Current,
+            )
+            .await,
+            "read running",
+        ),
+        "running tree",
+    );
+    assert!(running.obtain(&alloc_path).is_none());
+    let gamma_inst = IdInstance::from_path(&ok(
+        DataPath::parse("/tailf-ncs:services/vm-nano:vm-svc[name='gamma']"),
+        "gamma path",
+    ));
+    assert!(!some(
+        server.with_nano_engine(|engine| engine.plan(&gamma_inst).is_some()),
+        "nano engine"
+    ));
+
+    // Discard and commit server configuration and nano-service separately: both succeed.
+    ok(core.cancel_candidate(&identity).await, "cancel candidate");
+    let server_only_edition = ok(
+        nos_data::codec_xml::decoder_edition_xml(
+            &schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+                      xmlns:vn="urn:test:server-vm-nano">
+                  <vn:allocations>
+                    <vn:entry><vn:name>gamma</vn:name><vn:ip>10.2.3.4</vn:ip></vn:entry>
+                  </vn:allocations>
+                </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode server-only edition",
+    );
+    ok(
+        core.modify_candidate(
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: nos_txn::plan::ModificationTarget::Edition(server_only_edition),
+            }],
+        )
+        .await,
+        "modify server candidate",
+    );
+    let server_plan = ok(
+        core.prepare_candidate_plan(&identity).await,
+        "prepare server plan",
+    );
+    ok(
+        core.apply_plan(
+            &identity,
+            &server_plan,
+            &nos_north::tls::NorthCommitOptions {
+                message: "server config only".to_owned(),
+                without_effect: false,
+                confirmed: None,
+                comment: None,
+                label: None,
+            },
+        )
+        .await,
+        "apply server config",
+    );
+    let running_after_server = some(
+        ok(
+            core.read_config(
+                &identity,
+                nos_north::tls::Datastore::Running,
+                &NorthboundTarget::Server(DataPath::root()),
+                nos_north::tls::ReadVersion::Current,
+            )
+            .await,
+            "read running after server commit",
+        ),
+        "running tree after server commit",
+    );
+    assert_eq!(
+        running_after_server
+            .obtain(&alloc_path)
+            .and_then(|node| node.value())
+            .map(|v| v.canonical_form()),
+        Some("10.2.3.4".to_owned())
+    );
+
+    let nano_only_edition = ok(
+        nos_data::codec_xml::decoder_edition_xml(
+            &schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+                      xmlns:ncs="http://tail-f.com/ns/ncs"
+                      xmlns:vn="urn:test:server-vm-nano">
+                  <ncs:services>
+                    <vn:vm-svc><vn:name>gamma</vn:name><vn:flavor>large</vn:flavor></vn:vm-svc>
+                  </ncs:services>
+                </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode nano-only edition",
+    );
+    ok(
+        core.modify_candidate(
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: nos_txn::plan::ModificationTarget::Edition(nano_only_edition),
+            }],
+        )
+        .await,
+        "modify nano candidate",
+    );
+    let nano_plan = ok(
+        core.prepare_candidate_plan(&identity).await,
+        "prepare nano plan",
+    );
+    ok(
+        core.apply_plan(
+            &identity,
+            &nano_plan,
+            &nos_north::tls::NorthCommitOptions {
+                message: "nano service only".to_owned(),
+                without_effect: false,
+                confirmed: None,
+                comment: None,
+                label: None,
+            },
+        )
+        .await,
+        "apply nano service",
+    );
+    assert!(some(
+        server.with_nano_engine(|engine| engine.plan(&gamma_inst).is_some()),
+        "nano engine"
+    ));
+}
