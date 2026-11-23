@@ -222,6 +222,8 @@ pub struct ConfigurationJ7 {
 pub struct CompatJ6 {
     /// Directories and archives read in the given order.
     pub package_paths: Vec<PathBuf>,
+    /// Maximum size of a source YANG file in MiB (default 256, maximum 256).
+    pub yang_file_max_mib: u64,
     /// Private directory used for the bridge archives and sockets.
     pub state_directory: PathBuf,
     /// NCS version exposed to the packages.
@@ -585,6 +587,8 @@ struct CompatYaml {
     package_paths: Vec<PathBuf>,
     state_directory: PathBuf,
     emulated_ncs_version: String,
+    #[serde(default = "default_yang_file_max_mib")]
+    yang_file_max_mib: u64,
     #[serde(default)]
     ned_id_profiles: std::collections::BTreeMap<String, String>,
     #[serde(default = "python_default")]
@@ -769,6 +773,9 @@ fn port_cli() -> u16 {
 }
 fn default_size() -> usize {
     16
+}
+fn default_yang_file_max_mib() -> u64 {
+    256
 }
 fn sessions_default() -> usize {
     1_000
@@ -1059,6 +1066,9 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
             if c.state_directory.as_os_str().is_empty() {
                 bail!("compat.repertoire_etat cannot be empty");
             }
+            if c.yang_file_max_mib == 0 || c.yang_file_max_mib > 256 {
+                bail!("compat.yang_file_max_mib must be between 1 and 256");
+            }
             for (ned, profile) in &c.ned_id_profiles {
                 if !ned.contains(':') || ned.len() > 256 {
                     bail!("compat.ned_id_profils contains an invalid NED identity");
@@ -1087,6 +1097,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
             }
             Ok(CompatJ6 {
                 package_paths: c.package_paths,
+                yang_file_max_mib: c.yang_file_max_mib,
                 state_directory: c.state_directory,
                 emulated_ncs_version: c.emulated_ncs_version,
                 ned_id_profiles: c.ned_id_profiles,
@@ -1288,6 +1299,8 @@ pub struct Configuration {
     pub file_metrics: Option<PathBuf>,
     /// NSO package directory loaded at startup.
     pub packages: Option<PathBuf>,
+    /// Maximum size of a source YANG file in MiB (default 256).
+    pub yang_file_max_mib: u64,
     /// Declarative stand-in file loaded at startup.
     pub substitute: Option<PathBuf>,
     /// Section `adapters`: external southbound adapter packages. `None`: no adapter at all.
@@ -1547,6 +1560,7 @@ impl Default for Configuration {
             metrics: None,
             file_metrics: None,
             packages: None,
+            yang_file_max_mib: 256,
             substitute: None,
             adapters: None,
         }
@@ -1746,6 +1760,7 @@ where
         metrics,
         file_metrics,
         packages: None,
+        yang_file_max_mib: 256,
         substitute: find_substitute_example(),
         adapters: None,
     })
@@ -1994,14 +2009,16 @@ mod tests {
         let document: CompatYaml = yaml_serde::from_str(
             "package_paths: [/tmp/paquets]\nstate_directory: /tmp/etat\nemulated_ncs_version: '6.1.21'\n",
         ).expect("minimal valid compat");
+        assert_eq!(document.yang_file_max_mib, 256);
         assert_eq!(document.python.timeouts_s.request, 120);
         assert_eq!(document.python.memory_limit_mib, 1024);
         assert_eq!(document.python.relaunch.failures_before_failed, 5);
         assert!(document.python.library_path.is_none());
         let explicit: CompatYaml = yaml_serde::from_str(
-            "package_paths: [/tmp/paquets]\nstate_directory: /tmp/etat\nemulated_ncs_version: '6.1.21'\npython:\n  library_path: /opt/custom/python\n",
+            "package_paths: [/tmp/paquets]\nstate_directory: /tmp/etat\nemulated_ncs_version: '6.1.21'\nyang_file_max_mib: 64\npython:\n  library_path: /opt/custom/python\n",
         )
         .expect("configured Python library path");
+        assert_eq!(explicit.yang_file_max_mib, 64);
         assert_eq!(
             explicit.python.library_path,
             Some(PathBuf::from("/opt/custom/python"))

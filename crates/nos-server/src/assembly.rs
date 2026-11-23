@@ -8329,8 +8329,13 @@ struct Substitute {
 }
 
 const SERVICE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
+const YANG_FILE_LIMIT_DEFAULT: u64 = 256 * 1024 * 1024;
 
 fn read_service_file(file: &Path, refuse_link: bool) -> Result<String, String> {
+    read_limited_file(file, refuse_link, SERVICE_FILE_LIMIT)
+}
+
+fn read_limited_file(file: &Path, refuse_link: bool, limit: u64) -> Result<String, String> {
     let metadata = if refuse_link {
         std::fs::symlink_metadata(file)
     } else {
@@ -8348,10 +8353,10 @@ fn read_service_file(file: &Path, refuse_link: bool) -> Result<String, String> {
     let mut bytes = Vec::new();
     open_file
         .by_ref()
-        .take(SERVICE_FILE_LIMIT + 1)
+        .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| format!("{} : cannot read : {error}", file.display()))?;
-    if bytes.len() as u64 > SERVICE_FILE_LIMIT {
+    if bytes.len() as u64 > limit {
         return Err(format!("{} : exceeds the read limit", file.display()));
     }
     String::from_utf8(bytes)
@@ -8454,7 +8459,12 @@ fn load_services_with_nano(
                     let mut failure = None;
                     let package_meta = if package.folder().join("package-meta-data.xml").is_file() {
                         match nos_compat::meta_package::read_package_directory(package.folder()) {
-                            Ok(meta) => Some(meta),
+                            Ok(meta) => {
+                                if meta.name != name {
+                                    tracing::warn!(folder = %package.folder().display(), package = %meta.name, "package folder name differs from metadata name");
+                                }
+                                Some(meta)
+                            }
                             Err(error) => {
                                 tracing::warn!(package = %name, error = %error, "invalid package metadata; using strict template loading mode");
                                 None
@@ -8484,7 +8494,11 @@ fn load_services_with_nano(
                             search_dirs.push(parent.to_path_buf());
                             builder = builder.search_path(parent);
                         }
-                        let content = match read_service_file(file, true) {
+                        let yang_limit = configuration
+                            .yang_file_max_mib
+                            .min(YANG_FILE_LIMIT_DEFAULT / (1024 * 1024))
+                            .saturating_mul(1024 * 1024);
+                        let content = match read_limited_file(file, true, yang_limit) {
                             Ok(content) => content,
                             Err(error) => {
                                 failure = Some(error);
@@ -12128,9 +12142,9 @@ mod tests {
             let folder = root.join(name);
             std::fs::create_dir_all(&folder).expect("package created");
             let content = if name == "casse" {
-                "<ncs-package>"
+                "<ncs-package>".to_owned()
             } else {
-                "<ncs-package><name>nom</name></ncs-package>"
+                format!("<ncs-package><name>{name}</name></ncs-package>")
             };
             std::fs::write(folder.join("package-meta-data.xml"), content)
                 .expect("descriptor written");

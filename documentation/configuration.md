@@ -113,6 +113,7 @@ In this binary the exporter listens only on the loopback (`127.0.0.1`). A remote
 | `package_paths` | Folders where packages are searched. Each path must exist | required |
 | `state_directory` | State folder of the loader and of the Python bridge | required |
 | `emulated_ncs_version` | Version announced to packages, for example `"6.1.21"` | required |
+| `yang_file_max_mib` | Maximum size of one YANG source file under `src/yang`; values from 1 to 256 MiB | `256` |
 | `ned_id_profiles` | Mapping between a NED identifier and a device profile | empty |
 | `python.command` | Python interpreter | `python3` |
 | `python.library_path` | Folder containing `ncs/` (`ncs/__init__.py` required) | automatic search |
