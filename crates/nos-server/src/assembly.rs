@@ -11491,17 +11491,17 @@ pub fn now() -> Timestamp {
     Timestamp(millis)
 }
 
+struct CachedReadSchema {
+    packages: Vec<crate::server_schema::PackageYang>,
+    ned_identities: Vec<nos_compat::meta_package::NedIdentity>,
+    schema: Arc<YangContext>,
+}
+
 struct ServerReadProvider {
     store: Arc<Store>,
     schemas_services: Arc<SchemaServices>,
     loader: Arc<nos_compat::loader::Loader>,
-    cached_schema: Mutex<
-        Option<(
-            Vec<crate::server_schema::PackageYang>,
-            Vec<nos_compat::meta_package::NedIdentity>,
-            Arc<YangContext>,
-        )>,
-    >,
+    cached_schema: Mutex<Option<CachedReadSchema>>,
 }
 
 impl ServerReadProvider {
@@ -11548,11 +11548,11 @@ impl ServerReadProvider {
                 .cached_schema
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if let Some((cached_pkgs, cached_neds, cached)) = guard.as_ref()
-                && cached_pkgs == &packages
-                && cached_neds == &ned_identities
+            if let Some(cached) = guard.as_ref()
+                && cached.packages == packages
+                && cached.ned_identities == ned_identities
             {
-                Arc::clone(cached)
+                Arc::clone(&cached.schema)
             } else {
                 let source_ncs = NcsModelSource::from_environment()
                     .ok()
@@ -11568,7 +11568,11 @@ impl ServerReadProvider {
                     reason: format!("server schema build failed: {e}"),
                 })?;
                 let compiled = Arc::new(served.schema);
-                *guard = Some((packages, ned_identities, Arc::clone(&compiled)));
+                *guard = Some(CachedReadSchema {
+                    packages,
+                    ned_identities,
+                    schema: Arc::clone(&compiled),
+                });
                 compiled
             }
         };

@@ -8,6 +8,7 @@
 //!    - `r1`: NETCONF NED A (`ned_a-nc-1.0:ned_a-nc-1.0`, `x-router:1.0` -> `<router><iface>`)
 //!    - `r2`: NETCONF NED B (`ned_b-nc-2.0:ned_b-nc-2.0`, `x-router:2.0` -> `<system><port>`)
 //!    - `r3`: no `ned-id` (`None` -> fallback template)
+//!
 //!    Verifies `commit dry-run` shows the right template for each device and `commit` pushes the exact XML.
 //! 2. Direct write to `root.ncs__devices.device[name].config....` from `cb_create` produces the exact
 //!    same `commit dry-run` and committed device configuration as applying the template.
