@@ -389,9 +389,7 @@ struct TempWorkDir(PathBuf);
 
 impl TempWorkDir {
     fn new(label: &str) -> Self {
-        let base = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let base = std::env::temp_dir();
         let seq = NEXT_SCENARIO.fetch_add(1, Ordering::SeqCst);
         let dir = base
             .join("tmd")

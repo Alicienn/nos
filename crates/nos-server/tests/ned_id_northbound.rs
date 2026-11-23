@@ -113,9 +113,7 @@ impl Authenticator for StaticAuth {
 }
 
 fn test_work_dir(label: &str) -> PathBuf {
-    let base = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let base = std::env::temp_dir();
     let seq = NEXT_BENCH.fetch_add(1, Ordering::SeqCst);
     let dir = base
         .join("test-ned-id-northbound")

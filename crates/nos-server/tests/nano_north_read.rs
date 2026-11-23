@@ -125,9 +125,7 @@ struct TestDir(PathBuf);
 impl TestDir {
     fn new(tag: &str) -> Self {
         let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let base = std::env::temp_dir();
         let dir = base.join(format!("srv-nano-{tag}-{}-{n}", std::process::id()));
         ok(fs::create_dir_all(&dir), "create test dir");
         Self(dir)
