@@ -667,4 +667,242 @@ mod tests {
         assert!(report.is_empty());
         assert!(report.into_combined_effects().is_empty());
     }
+
+    #[test]
+    fn lsa_dispatch_combined_schemas_preserves_primary_metadata_and_falls_back_to_configs() {
+        let yang = r#"module lsa-comb-test {
+          yang-version 1.1;
+          namespace "urn:lsa-comb-test";
+          prefix lc;
+          container box { leaf v { type string; } }
+        }"#;
+        let schema = Arc::new(
+            nos_yang::context::ContextBuilder::new()
+                .add_module_text(yang, nos_yang::context::FormatSource::Yang)
+                .unwrap_or_else(|e| panic!("add yang: {e}"))
+                .compile()
+                .unwrap_or_else(|e| panic!("compile yang: {e}")),
+        );
+        let empty = nos_data::codec_xml::decoder_xml(
+            &schema,
+            b"<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"/>",
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("decode: {e}"));
+
+        struct PrimarySchemas(Arc<YangContext>);
+        impl SchemasProvider for PrimarySchemas {
+            fn schema(&self, device: &str) -> Option<Arc<YangContext>> {
+                (device == "low-primary").then(|| Arc::clone(&self.0))
+            }
+            fn profile(&self, device: &str) -> Option<String> {
+                (device == "low-primary").then(|| "custom-profile".to_owned())
+            }
+            fn ned_id(&self, device: &str) -> Option<String> {
+                (device == "low-primary").then(|| "urn:example:ned:netconf-1.0".to_owned())
+            }
+            fn devices(&self) -> Vec<String> {
+                vec!["low-primary".to_owned()]
+            }
+        }
+
+        let mut configs = DevicesState::new();
+        configs.insert("low-fallback".to_owned(), empty);
+        let combined = CombinedSchemas {
+            primary: Arc::new(PrimarySchemas(Arc::clone(&schema))),
+            fallback: ConfigSchemas::new(&configs),
+        };
+        assert!(combined.schema("low-primary").is_some());
+        assert_eq!(
+            combined.profile("low-primary").as_deref(),
+            Some("custom-profile")
+        );
+        assert_eq!(
+            combined.ned_id("low-primary").as_deref(),
+            Some("urn:example:ned:netconf-1.0")
+        );
+        assert!(combined.schema("low-fallback").is_some());
+        assert_eq!(
+            combined.profile("low-fallback").as_deref(),
+            Some(NOS_LOWER_PROFILE)
+        );
+        assert!(combined.ned_id("low-fallback").is_none());
+        assert_eq!(
+            combined.devices(),
+            vec!["low-fallback".to_owned(), "low-primary".to_owned()]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lsa_plan_cycle_shares_package_templates_with_external_callbacks() {
+        use crate::memory::ServiceMemory;
+        use crate::servicepoint::{
+            CallbackContext, CallbackResult, ExternalCallbackError, ExternalServiceCallback,
+            FutureCallback, TemplateParameters,
+        };
+        use crate::template::Template;
+
+        let stub_yang = r#"module nos-services-stub {
+          yang-version 1.1;
+          namespace "urn:nos:params:xml:ns:yang:nos-services-stub";
+          prefix nss;
+          extension servicepoint { argument name; }
+        }"#;
+        let cfs_yang = r#"module cfs-cb-test {
+          yang-version 1.1;
+          namespace "urn:cfs-cb-test";
+          prefix c;
+          import nos-services-stub { prefix nss; }
+          list svc {
+            key name;
+            nss:servicepoint "cb-sp";
+            leaf name { type string; }
+            leaf target { type string; }
+            leaf tpl { type string; }
+          }
+        }"#;
+        let rfs_yang = r#"module rfs-cb-test {
+          yang-version 1.1;
+          namespace "urn:rfs-cb-test";
+          prefix r;
+          list item {
+            key name;
+            leaf name { type string; }
+            leaf val { type string; }
+          }
+        }"#;
+        let cfs_schema = Arc::new(
+            nos_yang::context::ContextBuilder::new()
+                .add_module_text(stub_yang, nos_yang::context::FormatSource::Yang)
+                .unwrap_or_else(|e| panic!("stub yang: {e}"))
+                .add_module_text(cfs_yang, nos_yang::context::FormatSource::Yang)
+                .unwrap_or_else(|e| panic!("cfs yang: {e}"))
+                .compile()
+                .unwrap_or_else(|e| panic!("cfs compile: {e}")),
+        );
+        let rfs_schema = Arc::new(
+            nos_yang::context::ContextBuilder::new()
+                .add_module_text(rfs_yang, nos_yang::context::FormatSource::Yang)
+                .unwrap_or_else(|e| panic!("rfs yang: {e}"))
+                .compile()
+                .unwrap_or_else(|e| panic!("rfs compile: {e}")),
+        );
+
+        struct ApplyTemplateCb;
+        impl ExternalServiceCallback for ApplyTemplateCb {
+            fn create<'a>(
+                &'a self,
+                ctx: CallbackContext,
+            ) -> FutureCallback<'a, Result<CallbackResult, ExternalCallbackError>> {
+                Box::pin(async move {
+                    let tpl_name = ctx
+                        .access
+                        .read(&format!("{}/tpl", ctx.service_path))
+                        .await
+                        .map_err(|e| ExternalCallbackError::Service(Box::new(e)))?
+                        .unwrap_or_default();
+                    let params = TemplateParameters {
+                        name: tpl_name,
+                        variables: vec![("LOWER".to_owned(), "'low-1'".to_owned())],
+                        context_path: None,
+                        flags: 0,
+                    };
+                    ctx.access
+                        .apply_template(&params)
+                        .await
+                        .map_err(|e| ExternalCallbackError::Service(Box::new(e)))?;
+                    Ok(CallbackResult::default())
+                })
+            }
+        }
+
+        let map = LowerNodeMap::from_yaml(
+            "lower_nodes:\n  - name: low-1\n    cluster: c1\n    service_models: ['rfs-*']\n    devices:\n      - prefix: 'pe-'\n",
+        )
+        .unwrap_or_else(|e| panic!("map: {e}"));
+        let dispatcher = LsaDispatcher::new(map);
+        let registry = ServicePointRegistry::new();
+        let template_xml = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+          <devices xmlns="http://tail-f.com/ns/ncs">
+            <device>
+              <name>{$LOWER}</name>
+              <config>
+                <item xmlns="urn:rfs-cb-test">
+                  <name>{name}</name>
+                  <val>{target}</val>
+                </item>
+              </config>
+            </device>
+          </devices>
+        </config-template>"#;
+        let parsed = Arc::new(
+            Template::parse("my-tpl", template_xml)
+                .unwrap_or_else(|e| panic!("parse template: {e}")),
+        );
+        registry.record_package_template("my-pkg", parsed);
+        registry
+            .record_external_callback("cb-sp", Arc::new(ApplyTemplateCb))
+            .unwrap_or_else(|e| panic!("record callback: {e}"));
+
+        let empty_rfs = nos_data::codec_xml::decoder_xml(
+            &rfs_schema,
+            b"<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"/>",
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("rfs empty: {e}"));
+        let mut configs = DevicesState::new();
+        configs.insert("low-1".to_owned(), empty_rfs);
+
+        let data_ok = nos_data::codec_xml::decoder_xml(
+            &cfs_schema,
+            b"<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><svc xmlns=\"urn:cfs-cb-test\"><name>s1</name><target>pe-1</target><tpl>my-tpl</tpl></svc></data>",
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("data ok: {e}"));
+        let inst = id("/cfs-cb-test:svc[name='s1']").unwrap_or_else(|e| panic!("id: {e}"));
+        let memory = ServiceMemory::new_value();
+        let ops = vec![OperationService::Create {
+            instance: inst.clone(),
+            point: "cb-sp".to_owned(),
+        }];
+        let targets = BTreeMap::from([(
+            inst.clone(),
+            vec![DeviceId::new("pe-1").unwrap_or_else(|e| panic!("dev: {e}"))],
+        )]);
+        let entry = CycleEntry {
+            data: &data_ok,
+            configs: &configs,
+            memory: &memory,
+            operations: &ops,
+        };
+        let plan = dispatcher
+            .plan_cycle(&registry, &entry, &targets)
+            .unwrap_or_else(|e| panic!("plan_cycle failed: {e}"));
+        assert!(plan.touched_devices().contains("low-1"));
+
+        let data_missing = nos_data::codec_xml::decoder_xml(
+            &cfs_schema,
+            b"<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><svc xmlns=\"urn:cfs-cb-test\"><name>s1</name><target>pe-1</target><tpl>missing-tpl</tpl></svc></data>",
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("data missing: {e}"));
+        let entry_missing = CycleEntry {
+            data: &data_missing,
+            configs: &configs,
+            memory: &memory,
+            operations: &ops,
+        };
+        let err = dispatcher
+            .plan_cycle(&registry, &entry_missing, &targets)
+            .expect_err("missing template must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("unknown template 'missing-tpl'") && msg.contains("my-tpl"),
+            "unexpected error: {msg}"
+        );
+        assert!(
+            !msg.contains("unknown service point"),
+            "must not report unknown service point: {msg}"
+        );
+    }
 }

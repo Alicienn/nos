@@ -151,7 +151,7 @@ const NESTED_TEMPLATE_XML: &str = r#"<config-template xmlns="http://tail-f.com/n
       <config>
         <vlan-rfs xmlns="urn:example:rfs-vlan">
           <name>{$RFS_NAME}</name>
-          <vlan-id>{$VLAN_ID}</vlan-id>
+          <vlan-id>{vlan-id}</vlan-id>
           <tag>from-nested-template</tag>
         </vlan-rfs>
       </config>
@@ -296,8 +296,13 @@ impl Authenticator for NoAuthentication {
 }
 
 fn identity(session: u32, listener: Listener) -> Identity {
-    Identity::new_value("alice", Method::Password, IpAddr::from([127, 0, 0, 1]), listener)
-        .with_session(session)
+    Identity::new_value(
+        "alice",
+        Method::Password,
+        IpAddr::from([127, 0, 0, 1]),
+        listener,
+    )
+    .with_session(session)
 }
 
 fn write_test_packages(packages_dir: &Path) {
@@ -348,8 +353,7 @@ impl Bench {
         let packages_dir = folder.join("packages");
         write_test_packages(&packages_dir);
 
-        let user =
-            std::env::var("CARGO_PKG_NAME").unwrap_or_else(|e| panic!("user variable: {e}"));
+        let user = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|e| panic!("user variable: {e}"));
         let secret =
             std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|e| panic!("secret variable: {e}"));
         let mut sim = ConfigSimulator::new_j2(
@@ -387,7 +391,8 @@ impl Bench {
             profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
             ..Configuration::default()
         };
-        let server = Arc::new(Server::open(&configuration).unwrap_or_else(|e| panic!("server: {e}")));
+        let server =
+            Arc::new(Server::open(&configuration).unwrap_or_else(|e| panic!("server: {e}")));
 
         let states = server
             .load_package_services(&packages_dir)
@@ -395,7 +400,10 @@ impl Bench {
         assert!(
             states.iter().all(|s| s.error.is_none()),
             "package service loading errors: {:?}",
-            states.iter().map(|s| (&s.name, &s.error)).collect::<Vec<_>>()
+            states
+                .iter()
+                .map(|s| (&s.name, &s.error))
+                .collect::<Vec<_>>()
         );
 
         let state_dir = folder.join("j6-state");
@@ -492,7 +500,10 @@ impl Bench {
         ] {
             let out = cli.receive_bytes(format!("{line}\r").as_bytes()).await;
             let text = String::from_utf8_lossy(&out.bytes).into_owned();
-            assert!(!text.contains("Error") && !text.contains("Erreur"), "{line}: {text}");
+            assert!(
+                !text.contains("Error") && !text.contains("Erreur"),
+                "{line}: {text}"
+            );
         }
 
         let map = folder.join("lsa.yaml");
@@ -611,7 +622,9 @@ async fn lsa_top_python_template_apply_dry_run_commit_and_naming() {
         .await
         .unwrap_or_else(|e| panic!("dry-run for mon-template failed: {e}"));
     assert!(
-        preview.contains("rfs-svc1") && preview.contains("310") && preview.contains("from-mon-template"),
+        preview.contains("rfs-svc1")
+            && preview.contains("310")
+            && preview.contains("from-mon-template"),
         "dry-run preview missing RFS payload:\n{preview}"
     );
     assert_eq!(
@@ -621,7 +634,10 @@ async fn lsa_top_python_template_apply_dry_run_commit_and_naming() {
     );
 
     let commit_reply = bench.rpc("<commit/>").await;
-    assert!(commit_reply.contains("<ok/>"), "commit failed: {commit_reply}");
+    assert!(
+        commit_reply.contains("<ok/>"),
+        "commit failed: {commit_reply}"
+    );
     let lower = bench.running();
     assert!(
         lower.contains("rfs-svc1") && lower.contains("310") && lower.contains("from-mon-template"),
@@ -631,7 +647,12 @@ async fn lsa_top_python_template_apply_dry_run_commit_and_naming() {
     // 2. Relative subfolder name (`sub/nested-template`) and package-qualified name
     //    (`cfs-py-vlan:mon-template`, `cfs-py-vlan:sub/nested-template`).
     for (svc, vlan, tpl, expected_tag) in [
-        ("svc-sub", 311, "sub/nested-template", "from-nested-template"),
+        (
+            "svc-sub",
+            311,
+            "sub/nested-template",
+            "from-nested-template",
+        ),
         (
             "svc-qual",
             312,
@@ -681,7 +702,10 @@ async fn lsa_top_python_template_apply_dry_run_commit_and_naming() {
     let edit_missing = bench
         .edit(&cfs_xml("svc-missing", 320, "no-such-template"))
         .await;
-    assert!(edit_missing.contains("<ok/>"), "edit missing: {edit_missing}");
+    assert!(
+        edit_missing.contains("<ok/>"),
+        "edit missing: {edit_missing}"
+    );
     let err = bench
         .dry_run()
         .await
@@ -737,7 +761,41 @@ async fn lsa_top_python_template_apply_dry_run_commit_and_naming() {
         msg_wrong_pkg.contains("unknown template 'cfs-py-extra:mon-template'"),
         "wrong package prefix error: {msg_wrong_pkg}"
     );
+    assert!(
+        msg_wrong_pkg.contains("cfs-py-extra:shared"),
+        "wrong package prefix error should list known templates of that package: {msg_wrong_pkg}"
+    );
     bench.discard().await;
+
+    // 6. Deleting `svc1` removes `rfs-svc1` from the lower node while leaving sibling instances intact.
+    let del_xml = format!(
+        "<ncs:services xmlns:ncs=\"{NCS_NS}\" xmlns:cpv=\"{CFS_NS}\" xmlns:nc=\"{BASE_NS}\">\
+           <cpv:py-vlan-cfs nc:operation=\"delete\">\
+             <cpv:name>svc1</cpv:name>\
+           </cpv:py-vlan-cfs>\
+         </ncs:services>"
+    );
+    let del_edit = bench.edit(&del_xml).await;
+    assert!(del_edit.contains("<ok/>"), "delete edit: {del_edit}");
+    let del_dry = bench
+        .dry_run()
+        .await
+        .unwrap_or_else(|e| panic!("delete dry-run failed: {e}"));
+    assert!(
+        del_dry.contains("rfs-svc1"),
+        "delete dry-run should show removal of rfs-svc1:\n{del_dry}"
+    );
+    let del_commit = bench.rpc("<commit/>").await;
+    assert!(del_commit.contains("<ok/>"), "delete commit: {del_commit}");
+    let lower_after_del = bench.running();
+    assert!(
+        !lower_after_del.contains("rfs-svc1"),
+        "lower node still holds deleted rfs-svc1: {lower_after_del}"
+    );
+    assert!(
+        lower_after_del.contains("rfs-svc-sub"),
+        "sibling RFS instance should remain on lower node: {lower_after_del}"
+    );
 
     bench.stop().await;
 }

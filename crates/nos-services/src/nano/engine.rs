@@ -202,6 +202,14 @@ impl NanoCallbackRegistry {
             .insert_package(package, template);
     }
 
+    /// Removes all named templates previously registered for `package`.
+    pub fn remove_package_templates(&self, package: &str) {
+        self.templates
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_package(package);
+    }
+
     /// Registers a nano-service template using its `servicepoint`, `componenttype`, and `state`
     /// root attributes.
     pub fn register_template(&self, template: Arc<Template>) -> Result<(), ServiceError> {

@@ -246,6 +246,16 @@ impl TemplateCatalog {
             if !scoped.is_empty() {
                 return scoped;
             }
+        } else if let Some(packages) = self.by_relative.get(requested)
+            && packages.len() > 1
+        {
+            if packages.len() > UNKNOWN_TEMPLATE_KNOWN_MAX {
+                return Vec::new();
+            }
+            return packages
+                .iter()
+                .map(|package| format!("{}:{requested}", escape_package_prefix(package)))
+                .collect();
         }
         let mut names = BTreeSet::new();
         for (relative, packages) in &self.by_relative {
@@ -482,35 +492,7 @@ impl ServicePointRegistry {
     /// # Ok(()) }
     /// ```
     pub fn record_template(&self, template: Template) -> Result<String, ServiceError> {
-        let Some(point) = template.servicepoint().filter(|point| !point.is_empty()) else {
-            let position = match template.root() {
-                crate::template::NodeTemplate::Element { position, .. } => position.clone(),
-                _ => PositionTemplate::new_value(template.name(), 1, 1),
-            };
-            return Err(ServiceError::Template(Box::new(
-                TemplateError::InvalidRoot { position },
-            )));
-        };
-        let point = point.to_owned();
-        if template.callback_type() != CallbackType::Create {
-            let position = match template.root() {
-                crate::template::NodeTemplate::Element { position, .. } => position.clone(),
-                _ => PositionTemplate::new_value(template.name(), 1, 1),
-            };
-            return Err(ServiceError::Template(Box::new(
-                TemplateError::InstructionNotSupported {
-                    position,
-                    name: "cbtype".to_owned(),
-                },
-            )));
-        }
-        let template = Arc::new(template);
-        self.record(&point, Implementation::OnlyTemplate(Arc::clone(&template)))?;
-        self.templates
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert_standalone(template);
-        Ok(point)
+        self.record_template_inner(None, template)
     }
 
     /// Registers a service-point template belonging to `package`: registers the service point
@@ -519,6 +501,14 @@ impl ServicePointRegistry {
     pub fn record_template_for_package(
         &self,
         package: &str,
+        template: Template,
+    ) -> Result<String, ServiceError> {
+        self.record_template_inner(Some(package), template)
+    }
+
+    fn record_template_inner(
+        &self,
+        package: Option<&str>,
         template: Template,
     ) -> Result<String, ServiceError> {
         let Some(point) = template.servicepoint().filter(|point| !point.is_empty()) else {
@@ -545,10 +535,14 @@ impl ServicePointRegistry {
         }
         let template = Arc::new(template);
         self.record(&point, Implementation::OnlyTemplate(Arc::clone(&template)))?;
-        self.templates
+        let mut catalog = self
+            .templates
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert_package(package, template);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match package {
+            Some(pkg) => catalog.insert_package(pkg, template),
+            None => catalog.insert_standalone(template),
+        }
         Ok(point)
     }
 
@@ -2904,6 +2898,160 @@ mod tests {
                     .schema("/ncs:devices/device{r2}/config/servicepoint-test:conf/mtu")
                     .await
                     .is_err()
+            );
+        });
+    }
+
+    fn simple_template(name: &str, value: &str) -> Arc<crate::template::Template> {
+        let xml = format!(
+            "<config-template xmlns=\"http://tail-f.com/ns/config/1.0\">\
+               <devices xmlns=\"http://tail-f.com/ns/ncs\">\
+                 <device>\
+                   <name>r1</name>\
+                   <config>\
+                     <conf xmlns=\"urn:servicepoint-test\">\
+                       <mtu>{value}</mtu>\
+                     </conf>\
+                   </config>\
+                 </device>\
+               </devices>\
+             </config-template>"
+        );
+        Arc::new(
+            crate::template::Template::parse(name, &xml)
+                .unwrap_or_else(|e| panic!("parse template {name}: {e}")),
+        )
+    }
+
+    #[test]
+    fn template_catalog_resolves_nso_names_collisions_escaping_and_removal() {
+        let mut catalog = super::TemplateCatalog::default();
+        catalog.insert_package("pkg-a", simple_template("mon-template", "1500"));
+        catalog.insert_package("pkg-a", simple_template("sub/nested", "1501"));
+        catalog.insert_package("pkg-a", simple_template("shared", "1502"));
+        catalog.insert_package("pkg-b", simple_template("shared", "1503"));
+        catalog.insert_package("p:1\\2", simple_template("escaped", "1504"));
+
+        assert!(catalog.resolve("mon-template").is_some());
+        assert!(catalog.resolve("pkg-a:mon-template").is_some());
+        assert!(catalog.resolve("sub/nested").is_some());
+        assert!(catalog.resolve("pkg-a:sub/nested").is_some());
+        assert!(catalog.resolve("pkg-b:mon-template").is_none());
+
+        // Ambiguous unqualified name is refused; qualified names disambiguate.
+        assert!(catalog.resolve("shared").is_none());
+        assert!(catalog.resolve("pkg-a:shared").is_some());
+        assert!(catalog.resolve("pkg-b:shared").is_some());
+
+        // Escaped package prefix resolves both escaped and unqualified (since unique).
+        assert!(catalog.resolve("escaped").is_some());
+        assert!(catalog.resolve(r"p\:1\\2:escaped").is_some());
+
+        // Scoped known names when a known package prefix is used.
+        assert_eq!(
+            catalog.known_names_for("pkg-b:missing"),
+            vec!["pkg-b:shared".to_owned()]
+        );
+        // Ambiguous unqualified name lists only its colliding qualified names.
+        assert_eq!(
+            catalog.known_names_for("shared"),
+            vec!["pkg-a:shared".to_owned(), "pkg-b:shared".to_owned()]
+        );
+
+        // Removing pkg-b makes `shared` unambiguous again.
+        catalog.remove_package("pkg-b");
+        assert!(catalog.resolve("shared").is_some());
+        assert!(catalog.resolve("pkg-b:shared").is_none());
+    }
+
+    #[test]
+    fn template_catalog_omits_known_list_when_exceeding_cap_and_formats_unknown_error() {
+        let mut catalog = super::TemplateCatalog::default();
+        for i in 0..=crate::errors::UNKNOWN_TEMPLATE_KNOWN_MAX {
+            catalog.insert_package("pkg-many", simple_template(&format!("tpl-{i:02}"), "1500"));
+        }
+        assert!(catalog.known_names_for("absent").is_empty());
+        assert!(catalog.known_names_for("pkg-many:absent").is_empty());
+
+        let short_err = crate::errors::ServiceError::UnknownTemplate {
+            name: "missing".to_owned(),
+            known: vec!["a".to_owned(), "b".to_owned()],
+        };
+        assert_eq!(short_err.error_code(), "TemplateInconnu");
+        assert_eq!(
+            short_err.to_string(),
+            "unknown template 'missing' (known templates: a, b)"
+        );
+
+        let long_err = crate::errors::ServiceError::UnknownTemplate {
+            name: "missing".to_owned(),
+            known: Vec::new(),
+        };
+        assert_eq!(long_err.to_string(), "unknown template 'missing'");
+    }
+
+    #[test]
+    fn sandbox_apply_template_reports_unknown_template_with_known_names() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap_or_else(|e| panic!("test runtime: {e}"));
+        let schema = schema_test();
+        let data = tree_test(
+            &schema,
+            "<service xmlns=\"urn:servicepoint-test\"><aux>x</aux></service>",
+        );
+        let config = tree_test(
+            &schema,
+            "<conf xmlns=\"urn:servicepoint-test\"><mtu>100</mtu></conf>",
+        );
+        let mut configs = DevicesState::new();
+        configs.insert("r1".to_owned(), config);
+        let provider: Arc<dyn SchemasProvider> = Arc::new(SchemasTest(Arc::clone(&schema)));
+        let context = TemplateContext::new(
+            &data,
+            DataPath::parse("/servicepoint-test:service").unwrap_or_else(|e| panic!("path: {e}")),
+            Arc::clone(&provider),
+        )
+        .with_configs(&configs);
+
+        let mut catalog = super::TemplateCatalog::default();
+        catalog.insert_package("pkg-a", simple_template("mon-template", "1492"));
+        let sandbox = SandboxWrites::new(&context, Arc::new(RwLock::new(catalog)));
+        let access = SandboxAccess {
+            state: Arc::new(Mutex::new(sandbox)),
+        };
+
+        runtime.block_on(async {
+            let ok_params = super::TemplateParameters {
+                name: "pkg-a:mon-template".to_owned(),
+                variables: Vec::new(),
+                context_path: None,
+                flags: 0,
+            };
+            assert!(access.apply_template(&ok_params).await.is_ok());
+
+            let miss_params = super::TemplateParameters {
+                name: "not-there".to_owned(),
+                variables: Vec::new(),
+                context_path: None,
+                flags: 0,
+            };
+            let err = access
+                .apply_template(&miss_params)
+                .await
+                .expect_err("unknown template must fail");
+            assert!(
+                matches!(err, crate::errors::ServiceError::UnknownTemplate { .. }),
+                "expected UnknownTemplate, got: {err:?}"
+            );
+            let text = err.to_string();
+            assert!(
+                text.contains("unknown template 'not-there'") && text.contains("mon-template"),
+                "unexpected message: {text}"
+            );
+            assert!(
+                !text.contains("service point"),
+                "message must not say service point: {text}"
             );
         });
     }

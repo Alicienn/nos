@@ -7433,6 +7433,7 @@ fn build_nano_engine(
     ))
 }
 
+#[cfg(test)]
 fn load_services(
     configuration: &Configuration,
     registry: &Arc<ServicePointRegistry>,
@@ -7663,6 +7664,8 @@ fn load_services_with_nano(
                         nano_callbacks.register_package_template(&name, Arc::clone(&template));
                     }
                     if let Some(reason) = failure {
+                        registry.remove_package_templates(&name);
+                        nano_callbacks.remove_package_templates(&name);
                         signal_package(&name, &reason);
                         states.push(PackageState {
                             name,
