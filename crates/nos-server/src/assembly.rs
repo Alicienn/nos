@@ -6196,6 +6196,7 @@ fn load_services(
                     }
                     let mut templates = Vec::new();
                     if failure.is_none() {
+                        let mut raw_templates: Vec<(String, String)> = Vec::new();
                         for entry in package.templates() {
                             let content = match read_service_file(entry.file(), true) {
                                 Ok(content) => content,
@@ -6207,12 +6208,16 @@ fn load_services(
                                     break;
                                 }
                             };
-                            match Template::parse(entry.name(), &content) {
-                                Ok(template) => templates.push(template),
-                                Err(error) => {
-                                    failure = Some(error.to_string());
-                                    break;
-                                }
+                            raw_templates.push((entry.name().to_owned(), content));
+                        }
+                        if failure.is_none() {
+                            let refs: Vec<(&str, &str)> = raw_templates
+                                .iter()
+                                .map(|(n, s)| (n.as_str(), s.as_str()))
+                                .collect();
+                            match Template::parse_package(&refs) {
+                                Ok(parsed) => templates = parsed,
+                                Err(error) => failure = Some(error.to_string()),
                             }
                         }
                     }

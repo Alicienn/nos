@@ -14,7 +14,10 @@ use nos_data::xpath::{Expression, Prefixes, XPathContext, XPathFunction, XPathVa
 use nos_yang::context::YangContext;
 use nos_yang::schema::NodeKind;
 
-use super::{InstructionTemplate, NodeTemplate, OperationTemplate, Template, ValueSegment};
+use super::{
+    InstructionTemplate, NodeTemplate, OperationTemplate, Template, TemplateLoadingMode,
+    TemplateOperation, ValueSegment,
+};
 use crate::errors::{PositionTemplate, TemplateError, TemplateLimit};
 use crate::memory::DevicesState;
 
@@ -35,6 +38,10 @@ pub trait SchemasProvider: Send + Sync {
     fn profile(&self, device: &str) -> Option<String>;
     /// All known devices, sorted.
     fn devices(&self) -> Vec<String>;
+    /// NED identifier of the device (e.g. `cisco-ios-cli-6.90:cisco-ios-cli-6.90`), if known.
+    fn ned_id(&self, _device: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Bounds of a template application (starting values: 64, 100 000, 1 000 000).
@@ -154,6 +161,170 @@ impl std::fmt::Debug for TraceLine {
     }
 }
 
+/// Structured debug event emitted during template evaluation (`commit dry-run | debug template`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemplateDebugEvent {
+    /// An element produced a device effect.
+    ElementApplied {
+        /// Template position.
+        position: PositionTemplate,
+        /// Target device.
+        device: String,
+        /// Target data path.
+        path: DataPath,
+        /// Applied operation.
+        operation: OperationTemplate,
+    },
+    /// An element was skipped (and why).
+    ElementSkipped {
+        /// Template position.
+        position: PositionTemplate,
+        /// Target device (if inside `<device>`).
+        device: Option<String>,
+        /// Element name or path.
+        element: String,
+        /// Reason the element was skipped.
+        reason: String,
+    },
+    /// Entry into a `foreach` instruction or attribute.
+    ForEach {
+        /// Template position.
+        position: PositionTemplate,
+        /// XPath expression.
+        expression: String,
+        /// Number of matched nodes.
+        count: usize,
+    },
+    /// One iteration of `foreach`.
+    ForEachIteration {
+        /// Template position.
+        position: PositionTemplate,
+        /// 1-based iteration index.
+        index: usize,
+        /// Context node path for this iteration.
+        context_node: DataPath,
+    },
+    /// Evaluation of an `if` / `elif` / `else` branch.
+    IfBranch {
+        /// Template position.
+        position: PositionTemplate,
+        /// Branch kind (`if`, `elif`, `else`).
+        branch: String,
+        /// Condition text (`None` for `else`).
+        condition: Option<String>,
+        /// Whether this branch was taken.
+        matched: bool,
+    },
+    /// One iteration check of a `for` loop.
+    ForIteration {
+        /// Template position.
+        position: PositionTemplate,
+        /// 1-based iteration index.
+        iteration: usize,
+        /// Condition text.
+        condition: String,
+        /// Whether the loop entered this iteration.
+        matched: bool,
+    },
+    /// Evaluation of an `if-ned-id*` / `elif-ned-id*` / `else` branch.
+    IfNedId {
+        /// Template position.
+        position: PositionTemplate,
+        /// Device name.
+        device: String,
+        /// Device NED identifier, if any.
+        ned_id: Option<String>,
+        /// Branch description.
+        branch: String,
+        /// Whether this branch was taken.
+        matched: bool,
+    },
+    /// Execution of `copy-tree`.
+    CopyTree {
+        /// Template position.
+        position: PositionTemplate,
+        /// Target device.
+        device: String,
+        /// Source node path.
+        source: DataPath,
+        /// Target parent path.
+        target: DataPath,
+    },
+}
+
+impl std::fmt::Display for TemplateDebugEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TemplateDebugEvent::ElementApplied {
+                position,
+                device,
+                path,
+                operation,
+            } => write!(f, "{position}: apply [{operation:?}] {device}:{path}"),
+            TemplateDebugEvent::ElementSkipped {
+                position,
+                device,
+                element,
+                reason,
+            } => {
+                if let Some(device) = device {
+                    write!(f, "{position}: skip {device}:{element} ({reason})")
+                } else {
+                    write!(f, "{position}: skip {element} ({reason})")
+                }
+            }
+            TemplateDebugEvent::ForEach {
+                position,
+                expression,
+                count,
+            } => write!(f, "{position}: foreach {{{expression}}} -> {count} node(s)"),
+            TemplateDebugEvent::ForEachIteration {
+                position,
+                index,
+                context_node,
+            } => write!(f, "{position}: foreach iteration {index} at {context_node}"),
+            TemplateDebugEvent::IfBranch {
+                position,
+                branch,
+                condition,
+                matched,
+            } => {
+                if let Some(cond) = condition {
+                    write!(f, "{position}: {branch} {{{cond}}} -> {matched}")
+                } else {
+                    write!(f, "{position}: {branch} -> {matched}")
+                }
+            }
+            TemplateDebugEvent::ForIteration {
+                position,
+                iteration,
+                condition,
+                matched,
+            } => write!(
+                f,
+                "{position}: for iteration {iteration} {{{condition}}} -> {matched}"
+            ),
+            TemplateDebugEvent::IfNedId {
+                position,
+                device,
+                ned_id,
+                branch,
+                matched,
+            } => write!(
+                f,
+                "{position}: {branch} device={device} ned-id={} -> {matched}",
+                ned_id.as_deref().unwrap_or("<none>")
+            ),
+            TemplateDebugEvent::CopyTree {
+                position,
+                device,
+                source,
+                target,
+            } => write!(f, "{position}: copy-tree {source} -> {device}:{target}"),
+        }
+    }
+}
+
 /// Result of a template: the effects in emission order, and the trace if any.
 ///
 /// ```
@@ -168,6 +339,7 @@ pub struct Effects {
     effects_outside_memory: Vec<DeviceEffect>,
     effect_count_before_memory: usize,
     trace: Vec<TraceLine>,
+    debug_trace: Vec<TemplateDebugEvent>,
     /// Opaque properties a callback wants kept with the instance (see `with_properties`).
     properties: Option<Vec<(String, String)>>,
 }
@@ -203,6 +375,7 @@ impl Effects {
             effects,
             effects_outside_memory: Vec::new(),
             trace: Vec::new(),
+            debug_trace: Vec::new(),
             properties: None,
         }
     }
@@ -256,6 +429,40 @@ impl Effects {
         self
     }
 
+    /// Adds structured debug trace events (`debug template`).
+    pub fn with_debug_trace(mut self, debug_trace: Vec<TemplateDebugEvent>) -> Effects {
+        self.debug_trace = debug_trace;
+        self
+    }
+
+    /// The structured debug trace events (empty without `with_trace(true)`).
+    pub fn debug_trace(&self) -> &[TemplateDebugEvent] {
+        &self.debug_trace
+    }
+
+    /// Formats the structured debug trace (optionally filtered to a single template name).
+    pub fn format_debug_trace(&self, template_filter: Option<&str>) -> String {
+        let mut out = String::new();
+        for event in &self.debug_trace {
+            let file = match event {
+                TemplateDebugEvent::ElementApplied { position, .. }
+                | TemplateDebugEvent::ElementSkipped { position, .. }
+                | TemplateDebugEvent::ForEach { position, .. }
+                | TemplateDebugEvent::ForEachIteration { position, .. }
+                | TemplateDebugEvent::IfBranch { position, .. }
+                | TemplateDebugEvent::ForIteration { position, .. }
+                | TemplateDebugEvent::IfNedId { position, .. }
+                | TemplateDebugEvent::CopyTree { position, .. } => position.file.as_str(),
+            };
+            if template_filter.is_some_and(|wanted| wanted != file) {
+                continue;
+            }
+            out.push_str(&event.to_string());
+            out.push('\n');
+        }
+        out
+    }
+
     /// The effects recorded in memory, in their emission order. Function written.
     pub fn effects(&self) -> &[DeviceEffect] {
         &self.effects
@@ -304,6 +511,9 @@ pub struct TemplateContext<'a> {
     limits: TemplateLimits,
     trace: bool,
     functions: Vec<(String, Arc<dyn XPathFunction>)>,
+    operation: Option<TemplateOperation>,
+    schema_opaque: Option<String>,
+    device_ned_ids: BTreeMap<String, String>,
 }
 
 impl<'a> TemplateContext<'a> {
@@ -325,7 +535,30 @@ impl<'a> TemplateContext<'a> {
             limits: TemplateLimits::default(),
             trace: false,
             functions: Vec::new(),
+            operation: None,
+            schema_opaque: None,
+            device_ned_ids: BTreeMap::new(),
         }
+    }
+
+    /// Sets the service operation (`create`, `update`, `delete`) exposed as `$OPERATION` in
+    /// `pre-modification` and `post-modification` templates.
+    pub fn with_operation(mut self, operation: TemplateOperation) -> TemplateContext<'a> {
+        self.operation = Some(operation);
+        self
+    }
+
+    /// Sets the `$SCHEMA_OPAQUE` value explicitly (overrides automatic lookup from `tailf:opaque`).
+    pub fn with_schema_opaque(mut self, opaque: &str) -> TemplateContext<'a> {
+        self.schema_opaque = Some(opaque.to_owned());
+        self
+    }
+
+    /// Associates a NED identifier with a device (used by `<?if-ned-id?>` / `<?if-ned-id-match?>`).
+    pub fn with_device_ned_id(mut self, device: &str, ned_id: &str) -> TemplateContext<'a> {
+        self.device_ned_ids
+            .insert(device.to_owned(), ned_id.to_owned());
+        self
     }
 
     /// Adds a variable (always a string; `""`: the instruction that reads it alone is ignored).
@@ -417,6 +650,21 @@ impl<'a> TemplateContext<'a> {
     pub fn functions(&self) -> &[(String, Arc<dyn XPathFunction>)] {
         &self.functions
     }
+
+    /// Service operation (`$OPERATION`), if set.
+    pub fn operation(&self) -> Option<TemplateOperation> {
+        self.operation
+    }
+
+    /// Explicit `$SCHEMA_OPAQUE`, if set.
+    pub fn schema_opaque(&self) -> Option<&str> {
+        self.schema_opaque.as_deref()
+    }
+
+    /// NED identifier explicitly attached to `device`, if any.
+    pub fn device_ned_id(&self, device: &str) -> Option<&str> {
+        self.device_ned_ids.get(device).map(String::as_str)
+    }
 }
 
 impl Template {
@@ -424,7 +672,7 @@ impl Template {
     /// device, in document traversal order (then iteration
     /// order). **Pure**: same inputs, same `Effects` in the same order
     /// (invariant `T1`). First checks, before any effect, the
-    /// namespaces (`UnknownNamespace`), the `cbtype` (`InstructionNotSupported`), the blocks `if-ned-id*` (`InstructionNotSupported`) and
+    /// namespaces (`UnknownNamespace` in strict mode), the `cbtype`, `if-ned-id*` placement and
     /// any element outside `devices/device/config` (`NodeUnknown`, proposal §3.6).
     ///
     /// # Errors
@@ -444,7 +692,7 @@ impl Template {
     /// ```
     pub fn apply(&self, context: &TemplateContext<'_>) -> Result<Effects, TemplateError> {
         let mut evaluation = Evaluation::new_value(self, context);
-        if self.callback_type != super::CallbackType::Create {
+        if self.callback_type != super::CallbackType::Create && context.operation.is_none() {
             let position = match &self.root {
                 NodeTemplate::Element { position, .. } => position.clone(),
                 _ => PositionTemplate::new_value(self.name(), 1, 1),
@@ -458,105 +706,23 @@ impl Template {
         if let NodeTemplate::Element { children, .. } = &self.root {
             evaluation.evaluate_sequence(children, Scope::Root, 0)?;
         }
-        Ok(Effects::new(evaluation.effects).with_trace(evaluation.trace))
+        Ok(Effects::new(evaluation.effects)
+            .with_trace(evaluation.trace)
+            .with_debug_trace(evaluation.debug_trace))
     }
 }
 
 /// The XPath functions specific to NSO provided by the engine: `sort-by`, `compare`, `max`, `min`
 /// (`NSO-TEMPLATE-FONCTION-03`, `-04`; rules in §3.5 of the proposal). Registered by
-/// `Template::apply`; exposed for other uses (validation, adapters).
+/// `Template::apply` together with the full compatibility target extension set (`string-compare`, `avg`,
+/// `band`, `bor`, `bxor`, `bnot`).
 ///
 /// ```no_run
 /// let functions = nos_services::template::evaluation::nso_functions();
 /// assert_eq!(functions.len(), 4);
 /// ```
 pub fn nso_functions() -> Vec<(&'static str, Arc<dyn XPathFunction>)> {
-    vec![
-        ("sort-by", Arc::new(NsoFunction::SortBy)),
-        ("compare", Arc::new(NsoFunction::Compare)),
-        ("max", Arc::new(NsoFunction::Max)),
-        ("min", Arc::new(NsoFunction::Min)),
-    ]
-}
-
-#[derive(Clone, Copy)]
-enum NsoFunction {
-    SortBy,
-    Compare,
-    Max,
-    Min,
-}
-
-impl std::fmt::Debug for NsoFunction {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("FonctionNso")
-    }
-}
-
-impl XPathFunction for NsoFunction {
-    fn call(
-        &self,
-        ctx: &XPathContext<'_>,
-        args: &[XPathValue],
-    ) -> Result<XPathValue, nos_data::errors::XPathError> {
-        use nos_data::errors::XPathError;
-        let error = || XPathError::Type {
-            reason: "invalid number or type of arguments".into(),
-        };
-        match self {
-            Self::Compare if args.len() == 2 => {
-                let a = args[0].as_chain(ctx)?;
-                let b = args[1].as_chain(ctx)?;
-                let an = args[0].in_count(ctx)?;
-                let bn = args[1].in_count(ctx)?;
-                let order = if !an.is_nan() && !bn.is_nan() {
-                    an.partial_cmp(&bn)
-                } else {
-                    Some(a.cmp(&b))
-                };
-                Ok(XPathValue::Count(match order {
-                    Some(std::cmp::Ordering::Less) => -1.0,
-                    Some(std::cmp::Ordering::Greater) => 1.0,
-                    _ => 0.0,
-                }))
-            }
-            Self::Max | Self::Min if args.len() == 1 => {
-                let XPathValue::Nodes(nodes) = &args[0] else {
-                    return Err(error());
-                };
-                let mut numbers = Vec::new();
-                for node in nodes {
-                    let local = XPathContext::new(ctx.tree(), node);
-                    let value = XPathValue::Nodes(vec![node.clone()]).in_count(&local)?;
-                    if value.is_nan() {
-                        return Ok(XPathValue::Count(f64::NAN));
-                    }
-                    numbers.push(value);
-                }
-                let value = match self {
-                    Self::Max => numbers.into_iter().reduce(f64::max),
-                    _ => numbers.into_iter().reduce(f64::min),
-                };
-                Ok(XPathValue::Count(value.unwrap_or(f64::NAN)))
-            }
-            Self::SortBy if args.len() == 2 => {
-                let (XPathValue::Nodes(nodes), XPathValue::Chain(key)) = (&args[0], &args[1])
-                else {
-                    return Err(error());
-                };
-                let expression = Expression::parse(key, &Prefixes::new())?;
-                let mut keyed = Vec::new();
-                for (index, node) in nodes.iter().enumerate() {
-                    let local = XPathContext::new(ctx.tree(), node);
-                    let value = expression.evaluate(&local)?.as_chain(&local)?;
-                    keyed.push((index, value, node.clone()));
-                }
-                keyed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-                Ok(XPathValue::Nodes(keyed.into_iter().map(|x| x.2).collect()))
-            }
-            _ => Err(error()),
-        }
-    }
+    nos_data::xpath::nso_core_functions()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -590,12 +756,15 @@ struct Evaluation<'a, 'b> {
     current_operation: Option<OperationTemplate>,
     effects: Vec<DeviceEffect>,
     trace: Vec<TraceLine>,
+    debug_trace: Vec<TemplateDebugEvent>,
     iterations: usize,
     expressions: BTreeMap<String, Expression>,
     prefixes_compiled: Prefixes,
     compiled_functions: Vec<(String, Arc<dyn XPathFunction>)>,
     index_effects: BTreeMap<(String, DataPath), (usize, OperationTemplate)>,
     known_spaces: std::collections::BTreeSet<String>,
+    schema_opaque: Option<String>,
+    template_operation: Option<TemplateOperation>,
 }
 
 impl<'a, 'b> Evaluation<'a, 'b> {
@@ -613,6 +782,15 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     .collect::<Vec<_>>()
             })
             .collect();
+        let schema_opaque = context
+            .schema_opaque
+            .clone()
+            .or_else(|| resolve_schema_opaque(context.data, &context.instance));
+        let template_operation = if template.callback_type != super::CallbackType::Create {
+            context.operation
+        } else {
+            None
+        };
         Self {
             template,
             context,
@@ -626,22 +804,76 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             current_operation: None,
             effects: Vec::new(),
             trace: Vec::new(),
+            debug_trace: Vec::new(),
             iterations: 0,
             expressions: BTreeMap::new(),
             prefixes_compiled: prefixes_template(template, context),
-            compiled_functions: nso_functions()
+            compiled_functions: nos_data::xpath::nso_extension_functions()
                 .into_iter()
-                .map(|(device_name, f)| (device_name.to_owned(), f))
+                .map(|(fn_name, f)| (fn_name.to_owned(), f))
                 .chain(
                     context
                         .functions
                         .iter()
-                        .map(|(device_name, f)| (device_name.clone(), Arc::clone(f))),
+                        .map(|(fn_name, f)| (fn_name.clone(), Arc::clone(f))),
                 )
                 .collect(),
             index_effects: BTreeMap::new(),
             known_spaces,
+            schema_opaque,
+            template_operation,
         }
+    }
+
+    fn has_any_ned_id(&self) -> bool {
+        if !self.context.device_ned_ids.is_empty() {
+            return true;
+        }
+        for device in self.context.schemas.devices() {
+            if self.context.schemas.ned_id(&device).is_some() {
+                return true;
+            }
+            if self.device_ned_id_from_data(&device).is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn device_ned_id_from_data(&self, device: &str) -> Option<String> {
+        let devices_root = self
+            .context
+            .data
+            .roots()
+            .into_iter()
+            .find(|r| r.name() == "devices")?;
+        let dev_node = devices_root.children().into_iter().find(|c| {
+            c.name() == "device"
+                && c.children()
+                    .iter()
+                    .any(|leaf| leaf.name() == "name" && leaf.value().is_some_and(|v| v.canonical_form() == device))
+        })?;
+        let dev_type = dev_node
+            .children()
+            .into_iter()
+            .find(|c| c.name() == "device-type")?;
+        for proto in dev_type.children() {
+            if let Some(ned_leaf) = proto.children().into_iter().find(|c| c.name() == "ned-id")
+                && let Some(val) = ned_leaf.value()
+            {
+                return Some(val.canonical_form());
+            }
+        }
+        None
+    }
+
+    fn resolve_device_ned_id(&self, device: &str) -> Option<String> {
+        self.context
+            .device_ned_ids
+            .get(device)
+            .cloned()
+            .or_else(|| self.context.schemas.ned_id(device))
+            .or_else(|| self.device_ned_id_from_data(device))
     }
 
     fn static_checks(&self, n: &NodeTemplate) -> Result<(), TemplateError> {
@@ -676,7 +908,10 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                         });
                     }
                 };
-                if scope == Scope::Config && !self.known_spaces.contains(namespace) {
+                if scope == Scope::Config
+                    && self.template.loading_mode == TemplateLoadingMode::Strict
+                    && !self.known_spaces.contains(namespace)
+                {
                     return Err(TemplateError::UnknownNamespace {
                         position: position.clone(),
                         space: namespace.clone(),
@@ -689,19 +924,40 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             }
             NodeTemplate::Instruction(i) => match i {
                 InstructionTemplate::IfNedId {
-                    branches, position, ..
+                    branches,
+                    otherwise,
+                    position,
                 } => {
-                    let device_name = branches
+                    let instr_name = branches
                         .first()
                         .map(|(kind, _, _)| match kind {
                             super::NedIdKind::Credentials => "if-ned-id",
                             super::NedIdKind::Pattern => "if-ned-id-match",
                         })
                         .unwrap_or("if-ned-id");
-                    Err(TemplateError::InstructionNotSupported {
-                        position: position.clone(),
-                        name: device_name.into(),
-                    })
+                    if !self.has_any_ned_id() {
+                        return Err(TemplateError::InstructionNotSupported {
+                            position: position.clone(),
+                            name: instr_name.into(),
+                        });
+                    }
+                    if scope != Scope::Config {
+                        return Err(TemplateError::UnexpectedInstruction {
+                            position: position.clone(),
+                            name: instr_name.into(),
+                        });
+                    }
+                    for (_, _, body) in branches {
+                        for child in body {
+                            self.static_checks_scope(child, scope)?;
+                        }
+                    }
+                    if let Some(body) = otherwise {
+                        for child in body {
+                            self.static_checks_scope(child, scope)?;
+                        }
+                    }
+                    Ok(())
                 }
                 InstructionTemplate::If {
                     branches,
@@ -803,7 +1059,11 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                         "name" => Ok(()),
                         "config" => {
                             let old = std::mem::replace(&mut self.target, DataPath::root());
+                            let old_mode = self.operation_mode;
+                            let op = attributes.operation.unwrap_or(self.operation_mode);
+                            self.operation_mode = child_operation_mode(attributes, op);
                             let result = self.evaluate_sequence(children, Scope::Config, depth + 1);
+                            self.operation_mode = old_mode;
                             self.target = old;
                             result
                         }
@@ -845,6 +1105,12 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         let device_name = device_name.unwrap_or_default();
         if self.context.schemas.schema(&device_name).is_none() {
             if attrs.operation == Some(OperationTemplate::WithoutCreation) {
+                self.push_debug(TemplateDebugEvent::ElementSkipped {
+                    position: pos.clone(),
+                    device: Some(device_name),
+                    element: "device".into(),
+                    reason: "nocreate on unknown device".into(),
+                });
                 return Ok(());
             }
             return Err(TemplateError::UnknownDevice {
@@ -853,7 +1119,11 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             });
         }
         let old = self.device.replace(device_name.clone());
+        let old_mode = self.operation_mode;
+        let op = attrs.operation.unwrap_or(self.operation_mode);
+        self.operation_mode = child_operation_mode(attrs, op);
         let result = self.evaluate_sequence(children, Scope::Device, depth + 1);
+        self.operation_mode = old_mode;
         self.device = old;
         result
     }
@@ -880,6 +1150,12 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             });
         };
         let Some(module) = schema.module_by_namespace(ns) else {
+            self.push_debug(TemplateDebugEvent::ElementSkipped {
+                position: pos.clone(),
+                device: Some(device),
+                element: name.to_owned(),
+                reason: format!("namespace '{ns}' absent from device schema"),
+            });
             return Ok(());
         };
         let path_text = format!("{}/{}", self.target, name);
@@ -921,28 +1197,18 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             && !is_list
             && !self.exists_config(&device, &output_path)
         {
+            self.push_debug(TemplateDebugEvent::ElementSkipped {
+                position: pos.clone(),
+                device: Some(device),
+                element: output_path.to_string(),
+                reason: "nocreate on absent node".into(),
+            });
             return Ok(());
         }
         let old_mode = self.operation_mode;
         let former_operation = self.current_operation;
         self.current_operation = Some(op);
-        self.operation_mode = attrs.operation_children.unwrap_or_else(|| {
-            if attrs.inheritance == Some(false) {
-                OperationTemplate::Merge
-            } else if attrs.operation.is_none() {
-                op
-            } else {
-                match op {
-                    OperationTemplate::Merge | OperationTemplate::WithoutCreation => op,
-                    OperationTemplate::Replacement | OperationTemplate::Creation
-                        if attrs.inheritance == Some(true) =>
-                    {
-                        op
-                    }
-                    _ => OperationTemplate::Merge,
-                }
-            }
-        });
+        self.operation_mode = child_operation_mode(attrs, op);
         if matches!(target.kind(), NodeKind::List | NodeKind::LeavesList) {
             let result = self.evaluate_list(EvaluationList {
                 attrs,
@@ -966,12 +1232,23 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                         None
                     }
                 });
+                let is_empty_type = target
+                    .leaf_type()
+                    .is_some_and(|t| t.kind() == nos_yang::schema::TypeKind::Empty);
                 let value = if let Some(text) = text {
-                    self.evaluate_value(text, pos)?
+                    self.evaluate_value_for_leaf(text, pos, is_empty_type)?
                 } else {
                     Some(String::new())
                 };
                 let Some(value) = value else {
+                    self.push_debug(TemplateDebugEvent::ElementSkipped {
+                        position: pos.clone(),
+                        device: Some(device),
+                        element: output_path.to_string(),
+                        reason: "empty expression or empty node-set".into(),
+                    });
+                    self.operation_mode = old_mode;
+                    self.current_operation = former_operation;
                     return Ok(());
                 };
                 let value = DataValue::from_lexical(target, &value).map_err(|_| {
@@ -1029,22 +1306,29 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 _ => None,
             });
             let values = if let Some([ValueSegment::Expression { text, position }]) = text {
-                if let Some(device_name) = text.strip_prefix('$')
-                    && self.variable(device_name).as_deref() == Some("")
-                {
-                    return Ok(());
-                }
+                let explicit_string = is_explicit_string_call(text);
                 match self.evaluate_expr(text, position)? {
-                    XPathValue::Nodes(nodes) => nodes
-                        .into_iter()
-                        .map(|node| {
+                    XPathValue::Nodes(nodes) => {
+                        let mut list = Vec::with_capacity(nodes.len());
+                        for node in nodes {
                             let local = XPathContext::new(self.context.data, &self.node);
-                            XPathValue::Nodes(vec![node])
+                            let val = XPathValue::Nodes(vec![node])
                                 .as_chain(&local)
-                                .map_err(|e| self.convert_xpath(e, position))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
-                    value => vec![self.xpath_string(&value, pos)?],
+                                .map_err(|e| self.convert_xpath(e, position))?;
+                            if !val.is_empty() || explicit_string {
+                                list.push(val);
+                            }
+                        }
+                        list
+                    }
+                    value => {
+                        let val = self.xpath_string(&value, pos)?;
+                        if val.is_empty() && !explicit_string {
+                            Vec::new()
+                        } else {
+                            vec![val]
+                        }
+                    }
                 }
             } else if let Some(segments) = text {
                 match self.evaluate_value(segments, pos)? {
@@ -1054,6 +1338,15 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             } else {
                 vec![String::new()]
             };
+            if values.is_empty() {
+                self.push_debug(TemplateDebugEvent::ElementSkipped {
+                    position: pos.clone(),
+                    device: Some(device),
+                    element: path.to_string(),
+                    reason: "empty expression or empty node-set".into(),
+                });
+                return Ok(());
+            }
             for value in values {
                 let typed = DataValue::from_lexical(target, &value).map_err(|_| {
                     TemplateError::InvalidValue {
@@ -1078,6 +1371,12 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     });
                 }
                 if op == OperationTemplate::WithoutCreation && !exists {
+                    self.push_debug(TemplateDebugEvent::ElementSkipped {
+                        position: pos.clone(),
+                        device: Some(device.clone()),
+                        element: entry.to_string(),
+                        reason: "nocreate on absent leaf-list entry".into(),
+                    });
                     continue;
                 }
                 let insertion = self.insertion(attrs, target, &entry, pos)?;
@@ -1101,6 +1400,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             };
             let NodeTemplate::Element {
                 children: kchildren,
+                position: kpos,
                 ..
             } = child
             else {
@@ -1112,33 +1412,48 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             });
             let choices: Vec<(String, Option<DataPath>)> =
                 if let Some([ValueSegment::Expression { text, position }]) = segments {
-                    if let Some(device_name) = text.strip_prefix('$')
-                        && self.variable(device_name).as_deref() == Some("")
-                    {
-                        return Ok(());
-                    }
+                    let explicit_string = is_explicit_string_call(text);
                     match self.evaluate_expr(text, position)? {
-                        XPathValue::Nodes(nodes) => nodes
-                            .into_iter()
-                            .map(|node| {
+                        XPathValue::Nodes(nodes) => {
+                            let mut out = Vec::with_capacity(nodes.len());
+                            for node in nodes {
                                 let value = self.xpath_string(
                                     &XPathValue::Nodes(vec![node.clone()]),
                                     position,
                                 )?;
-                                let parent = parent_path(&node);
-                                Ok((value, Some(parent)))
-                            })
-                            .collect::<Result<Vec<_>, TemplateError>>()?,
-                        value => vec![(self.xpath_string(&value, position)?, None)],
+                                if !value.is_empty() || explicit_string {
+                                    let parent = parent_path(&node);
+                                    out.push((value, Some(parent)));
+                                }
+                            }
+                            out
+                        }
+                        value => {
+                            let val = self.xpath_string(&value, position)?;
+                            if val.is_empty() && !explicit_string {
+                                Vec::new()
+                            } else {
+                                vec![(val, None)]
+                            }
+                        }
                     }
                 } else if let Some(segments) = segments {
                     match self.evaluate_value(segments, pos)? {
                         Some(value) => vec![(value, None)],
-                        None => return Ok(()),
+                        None => Vec::new(),
                     }
                 } else {
                     vec![(String::new(), None)]
                 };
+            if choices.is_empty() {
+                self.push_debug(TemplateDebugEvent::ElementSkipped {
+                    position: pos.clone(),
+                    device: Some(device),
+                    element: format!("{}/{}", self.target, name),
+                    reason: format!("empty key '{}'", key.name()),
+                });
+                return Ok(());
+            }
             if choices.len() > 1 && multiple_key_seen {
                 return Err(TemplateError::InvalidValue {
                     position: pos.clone(),
@@ -1149,12 +1464,26 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             if choices.len() > 1 {
                 multiple_key_seen = true;
             }
+            let mut typed_choices = Vec::with_capacity(choices.len());
+            for (raw_val, node_context) in choices {
+                let typed = DataValue::from_lexical(key, &raw_val).map_err(|_| {
+                    TemplateError::InvalidValue {
+                        position: kpos.clone(),
+                        path: append_step(
+                            &append_step(&self.target, Step::simple(Some(module), name)),
+                            Step::simple(Some(module), key.name()),
+                        ),
+                        reason: "value incompatible with the YANG type".into(),
+                    }
+                })?;
+                typed_choices.push((typed.canonical_form(), node_context));
+            }
             let mut expanded = Vec::new();
             for (old, context) in values {
-                for (value, node_context) in &choices {
+                for (value, node_context) in &typed_choices {
                     let mut row = old.clone();
                     row.push((key.name().to_owned(), value.clone()));
-                    let selected_context = if choices.len() > 1 {
+                    let selected_context = if typed_choices.len() > 1 {
                         node_context.clone()
                     } else {
                         context.clone().or(node_context.clone())
@@ -1175,6 +1504,12 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 });
             }
             if op == OperationTemplate::WithoutCreation && !self.exists_config(&device, &path) {
+                self.push_debug(TemplateDebugEvent::ElementSkipped {
+                    position: pos.clone(),
+                    device: Some(device.clone()),
+                    element: path.to_string(),
+                    reason: "nocreate on absent list entry".into(),
+                });
                 continue;
             }
             let insertion = self.insertion(attrs, target, &path, pos)?;
@@ -1236,20 +1571,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             super::InsertionTemplate::Before(segments)
             | super::InsertionTemplate::After(segments) => {
                 let value = self.evaluate_value(segments, pos)?.unwrap_or_default();
-                let step = if target.kind() == NodeKind::LeavesList {
-                    Step::new_value(Some(module), device_name, Predicate::DataValue(value))
-                } else {
-                    let key_name = target
-                        .keys()
-                        .first()
-                        .map(|k| k.name().to_owned())
-                        .unwrap_or_default();
-                    let mut key_values = keys.to_vec();
-                    if let Some((_, v)) = key_values.iter_mut().find(|(k, _)| *k == key_name) {
-                        *v = value;
-                    }
-                    Step::new_value(Some(module), device_name, Predicate::Keys(key_values))
-                };
+                let step = step_from_key_text(module, device_name, target, keys, &value);
                 if matches!(spec, super::InsertionTemplate::Before(_)) {
                     PositionInsertion::Before(step)
                 } else {
@@ -1260,21 +1582,14 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         let Some(guard) = &attrs.guard else {
             return Ok(Some(requested));
         };
-        let guard_value = self.evaluate_value(guard, pos)?.unwrap_or_default();
-        let guard_step = if target.kind() == NodeKind::LeavesList {
-            Step::new_value(Some(module), device_name, Predicate::DataValue(guard_value))
-        } else {
-            let key_name = target
-                .keys()
-                .first()
-                .map(|k| k.name().to_owned())
-                .unwrap_or_default();
-            let mut guard_keys = keys.to_vec();
-            if let Some((_, value)) = guard_keys.iter_mut().find(|(key, _)| *key == key_name) {
-                *value = guard_value;
-            }
-            Step::new_value(Some(module), device_name, Predicate::Keys(guard_keys))
+        let Some(guard_value) = self.evaluate_value(guard, pos)? else {
+            // Empty guard (empty node-set or empty string): constraint not satisfied -> move.
+            return Ok(Some(requested));
         };
+        if guard_value.is_empty() {
+            return Ok(Some(requested));
+        }
+        let guard_step = step_from_key_text(module, device_name, target, keys, &guard_value);
         let candidate_step = candidate_path.steps().last().cloned().unwrap_or_else(|| {
             Step::new_value(Some(module), device_name, Predicate::Keys(keys.to_vec()))
         });
@@ -1305,8 +1620,38 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             };
             if effect.operation == OperationTemplate::Deletion {
                 children.retain(|child| child != step);
-            } else if !children.iter().any(|child| child == step) {
-                children.push(step.clone());
+            } else {
+                match &effect.insertion {
+                    Some(PositionInsertion::First) => {
+                        children.retain(|child| child != step);
+                        children.insert(0, step.clone());
+                    }
+                    Some(PositionInsertion::Last) => {
+                        children.retain(|child| child != step);
+                        children.push(step.clone());
+                    }
+                    Some(PositionInsertion::Before(ref_step)) => {
+                        children.retain(|child| child != step);
+                        if let Some(idx) = children.iter().position(|c| c == ref_step) {
+                            children.insert(idx, step.clone());
+                        } else {
+                            children.push(step.clone());
+                        }
+                    }
+                    Some(PositionInsertion::After(ref_step)) => {
+                        children.retain(|child| child != step);
+                        if let Some(idx) = children.iter().position(|c| c == ref_step) {
+                            children.insert(idx + 1, step.clone());
+                        } else {
+                            children.push(step.clone());
+                        }
+                    }
+                    None => {
+                        if !children.iter().any(|child| child == step) {
+                            children.push(step.clone());
+                        }
+                    }
+                }
             }
         }
         let indices = {
@@ -1357,15 +1702,32 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             InstructionTemplate::If {
                 branches,
                 otherwise,
-                ..
+                position,
             } => {
-                for (cond, body) in branches {
+                for (index, (cond, body)) in branches.iter().enumerate() {
                     let v = self.evaluate_segments(cond)?;
-                    if v.as_boolean() {
+                    let matched = v.as_boolean();
+                    self.push_debug(TemplateDebugEvent::IfBranch {
+                        position: position.clone(),
+                        branch: if index == 0 {
+                            "if".into()
+                        } else {
+                            "elif".into()
+                        },
+                        condition: Some(format_segments_text(cond)),
+                        matched,
+                    });
+                    if matched {
                         return self.evaluate_sequence(body, scope, depth + 1);
                     }
                 }
                 if let Some(body) = otherwise {
+                    self.push_debug(TemplateDebugEvent::IfBranch {
+                        position: position.clone(),
+                        branch: "else".into(),
+                        condition: None,
+                        matched: true,
+                    });
                     self.evaluate_sequence(body, scope, depth + 1)?;
                 }
                 Ok(())
@@ -1379,8 +1741,18 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                 let XPathValue::Nodes(nodes) = v else {
                     return Err(self.xpath_type(&expression.position));
                 };
-                for node in nodes {
+                self.push_debug(TemplateDebugEvent::ForEach {
+                    position: position.clone(),
+                    expression: expression.text.clone(),
+                    count: nodes.len(),
+                });
+                for (idx, node) in nodes.into_iter().enumerate() {
                     self.increment(position)?;
+                    self.push_debug(TemplateDebugEvent::ForEachIteration {
+                        position: position.clone(),
+                        index: idx + 1,
+                        context_node: node.clone(),
+                    });
                     let previous = self.node.clone();
                     self.node = node;
                     self.evaluate_sequence(body, scope, depth + 1)?;
@@ -1400,9 +1772,16 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     self.evaluate_set(a, position)?;
                 }
                 let result = (|| {
-                    for _ in 0..self.context.limits.iterations.saturating_add(1) {
+                    for iter_idx in 0..self.context.limits.iterations.saturating_add(1) {
                         let cond = self.evaluate_expr(&condition.text, &condition.position)?;
-                        if !cond.as_boolean() {
+                        let matched = cond.as_boolean();
+                        self.push_debug(TemplateDebugEvent::ForIteration {
+                            position: position.clone(),
+                            iteration: iter_idx + 1,
+                            condition: condition.text.clone(),
+                            matched,
+                        });
+                        if !matched {
                             return Ok(());
                         }
                         self.increment(position)?;
@@ -1413,7 +1792,13 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     }
                     Err(self.limit(TemplateLimit::Iterations, position))
                 })();
-                self.variables = saved_variables;
+                let mut restored_variables = saved_variables.clone();
+                for name in saved_variables.keys() {
+                    if let Some(value) = self.variables.get(name) {
+                        restored_variables.insert(name.clone(), value.clone());
+                    }
+                }
+                self.variables = restored_variables;
                 result
             }
             InstructionTemplate::ChangeContext {
@@ -1542,15 +1927,132 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                         device,
                     });
                 };
+                self.push_debug(TemplateDebugEvent::CopyTree {
+                    position: position.clone(),
+                    device: device.clone(),
+                    source: nodes[0].clone(),
+                    target: self.target.clone(),
+                });
                 self.copy_node(source, &self.target.clone(), &device, &schema, position)
             }
-            InstructionTemplate::IfNedId { position, .. } => {
-                Err(TemplateError::InstructionNotSupported {
-                    position: position.clone(),
-                    name: "if-ned-id".into(),
-                })
+            InstructionTemplate::IfNedId {
+                branches,
+                otherwise,
+                position,
+            } => {
+                if scope != Scope::Config {
+                    return Err(TemplateError::UnexpectedInstruction {
+                        position: position.clone(),
+                        name: "if-ned-id".into(),
+                    });
+                }
+                let Some(device) = self.device.clone() else {
+                    return Err(TemplateError::UnexpectedInstruction {
+                        position: position.clone(),
+                        name: "if-ned-id".into(),
+                    });
+                };
+                let device_ned_id = self.resolve_device_ned_id(&device);
+                for (index, (kind, argument, body)) in branches.iter().enumerate() {
+                    let branch_label = match (index == 0, kind) {
+                        (true, super::NedIdKind::Credentials) => format!("if-ned-id {argument}"),
+                        (false, super::NedIdKind::Credentials) => format!("elif-ned-id {argument}"),
+                        (true, super::NedIdKind::Pattern) => format!("if-ned-id-match {argument}"),
+                        (false, super::NedIdKind::Pattern) => {
+                            format!("elif-ned-id-match {argument}")
+                        }
+                    };
+                    let matched = match (kind, device_ned_id.as_deref()) {
+                        (super::NedIdKind::Credentials, Some(actual)) => {
+                            self.ned_id_matches_list(actual, argument)
+                        }
+                        (super::NedIdKind::Pattern, Some(actual)) => {
+                            self.ned_id_matches_pattern(actual, argument, position)?
+                        }
+                        (_, None) => false,
+                    };
+                    self.push_debug(TemplateDebugEvent::IfNedId {
+                        position: position.clone(),
+                        device: device.clone(),
+                        ned_id: device_ned_id.clone(),
+                        branch: branch_label,
+                        matched,
+                    });
+                    if matched {
+                        return self.evaluate_sequence(body, scope, depth + 1);
+                    }
+                }
+                if let Some(body) = otherwise {
+                    self.push_debug(TemplateDebugEvent::IfNedId {
+                        position: position.clone(),
+                        device,
+                        ned_id: device_ned_id,
+                        branch: "else".into(),
+                        matched: true,
+                    });
+                    self.evaluate_sequence(body, scope, depth + 1)?;
+                }
+                Ok(())
             }
         }
+    }
+
+    fn ned_id_matches_list(&self, actual: &str, list_text: &str) -> bool {
+        let actual_forms = self.expand_ned_id_forms(actual);
+        for candidate in list_text.split_whitespace() {
+            let candidate_forms = self.expand_ned_id_forms(candidate);
+            if actual_forms
+                .iter()
+                .any(|a| candidate_forms.iter().any(|c| a == c))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn expand_ned_id_forms(&self, raw: &str) -> Vec<String> {
+        let mut forms = vec![raw.to_owned()];
+        if let Some((prefix, local)) = raw.split_once(':') {
+            // Prefix might be declared in template xmlns:prefix="namespace"
+            if let Some((_, ns)) = self.template.prefixes.iter().find(|(p, _)| p == prefix) {
+                forms.push(format!("{ns}:{local}"));
+                if let Some(module) = self.context.data.schema().module_by_namespace(ns) {
+                    forms.push(format!("{}:{local}", module.name));
+                    forms.push(format!("{}:{local}", module.path_prefix));
+                }
+            }
+            // Prefix might be a YANG module name or module prefix
+            if let Some(module) = self.context.data.schema().module(prefix) {
+                forms.push(format!("{}:{local}", module.namespace));
+                forms.push(format!("{}:{local}", module.path_prefix));
+            }
+            for module in self.context.data.schema().modules() {
+                if module.path_prefix == prefix {
+                    forms.push(format!("{}:{local}", module.name));
+                    forms.push(format!("{}:{local}", module.namespace));
+                }
+            }
+        }
+        forms
+    }
+
+    fn ned_id_matches_pattern(
+        &self,
+        actual: &str,
+        pattern: &str,
+        position: &PositionTemplate,
+    ) -> Result<bool, TemplateError> {
+        let xsd_pattern = regex_to_xsd_anchored(pattern);
+        self.context
+            .data
+            .schema()
+            .pattern_matches(&xsd_pattern, false, actual)
+            .map_err(|_| TemplateError::MalformedExpression {
+                position: position.clone(),
+                expression: pattern.to_owned(),
+                reason: "invalid regular expression in if-ned-id-match".into(),
+            })
     }
 
     fn evaluate_set(
@@ -1568,32 +2070,41 @@ impl<'a, 'b> Evaluation<'a, 'b> {
     fn evaluate_assignment(
         &mut self,
         segments: &[ValueSegment],
-        pos: &PositionTemplate,
+        _pos: &PositionTemplate,
     ) -> Result<Option<String>, TemplateError> {
-        if let [ValueSegment::Expression { text, position }] = segments {
-            let value = self.evaluate_expr(text, position)?;
-            if let XPathValue::Nodes(nodes) = value {
-                let mut output = String::new();
-                for node in nodes {
-                    let local = XPathContext::new(self.context.data, &self.node);
-                    output.push_str(
-                        &XPathValue::Nodes(vec![node])
-                            .as_chain(&local)
-                            .map_err(|e| self.convert_xpath(e, position))?,
-                    );
+        let mut output = String::new();
+        for segment in segments {
+            match segment {
+                ValueSegment::Static(t) => output.push_str(t),
+                ValueSegment::Expression { text, position } => {
+                    let value = self.evaluate_expr(text, position)?;
+                    if let XPathValue::Nodes(nodes) = value {
+                        for node in nodes {
+                            let local = XPathContext::new(self.context.data, &self.node);
+                            output.push_str(
+                                &XPathValue::Nodes(vec![node])
+                                    .as_chain(&local)
+                                    .map_err(|e| self.convert_xpath(e, position))?,
+                            );
+                        }
+                    } else {
+                        output.push_str(&self.xpath_string(&value, position)?);
+                    }
                 }
-                return Ok(Some(output));
             }
-            return Ok(Some(self.xpath_string(&value, position)?));
         }
-        self.evaluate_value(segments, pos)
+        Ok(Some(output))
     }
     fn verify_variable(
         &self,
         name: &str,
         position: &PositionTemplate,
     ) -> Result<(), TemplateError> {
-        if name == "DEVICE" || name == "TEMPLATE_NAME" {
+        let reserved = name == "DEVICE"
+            || name == "TEMPLATE_NAME"
+            || (name == "OPERATION" && self.template_operation.is_some())
+            || (name == "SCHEMA_OPAQUE" && self.schema_opaque.is_some());
+        if reserved {
             Err(TemplateError::ReservedVariable {
                 position: position.clone(),
                 name: name.into(),
@@ -1607,20 +2118,29 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         segs: &[ValueSegment],
         pos: &PositionTemplate,
     ) -> Result<Option<String>, TemplateError> {
+        self.evaluate_value_for_leaf(segs, pos, false)
+    }
+    fn evaluate_value_for_leaf(
+        &mut self,
+        segs: &[ValueSegment],
+        pos: &PositionTemplate,
+        is_empty_type: bool,
+    ) -> Result<Option<String>, TemplateError> {
         if let [ValueSegment::Expression { text, position }] = segs {
             let value = self.evaluate_expr(text, position)?;
-            if let XPathValue::Nodes(nodes) = &value
-                && nodes.is_empty()
-            {
+            if let XPathValue::Nodes(nodes) = &value {
+                if nodes.is_empty() {
+                    return Ok(None);
+                }
+                if is_empty_type {
+                    return Ok(Some(String::new()));
+                }
+            }
+            let rendered = self.xpath_string(&value, position)?;
+            if rendered.is_empty() && !is_explicit_string_call(text) {
                 return Ok(None);
             }
-            if let Some(device_name) = text.strip_prefix('$')
-                && !device_name.contains(char::is_whitespace)
-                && self.variable(device_name).as_deref() == Some("")
-            {
-                return Ok(None);
-            }
-            return Ok(Some(self.xpath_string(&value, position)?));
+            return Ok(Some(rendered));
         }
         let mut out = String::new();
         for s in segs {
@@ -1698,12 +2218,12 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         let Some(expr) = self.expressions.get(&cache_key) else {
             return Err(self.xpath_type(pos));
         };
-        let mut ctx = XPathContext::new(self.context.data, node);
-        for (device_name, value) in &self.context.variables {
-            ctx = ctx.with_variable(device_name, XPathValue::Chain(value.clone()));
+        let mut ctx = XPathContext::new(self.context.data, node).with_string_comparison(true);
+        for (var_name, value) in &self.context.variables {
+            ctx = ctx.with_variable(var_name, XPathValue::Chain(value.clone()));
         }
-        for (device_name, value) in &self.variables {
-            ctx = ctx.with_variable(device_name, XPathValue::Chain(value.clone()));
+        for (var_name, value) in &self.variables {
+            ctx = ctx.with_variable(var_name, XPathValue::Chain(value.clone()));
         }
         ctx = ctx.with_variable(
             "TEMPLATE_NAME",
@@ -1712,20 +2232,29 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         if let Some(device) = &self.device {
             ctx = ctx.with_variable("DEVICE", XPathValue::Chain(device.clone()));
         }
-        for (device_name, f) in &self.compiled_functions {
-            ctx = ctx.with_function(device_name, Arc::clone(f));
+        if let Some(op) = self.template_operation {
+            ctx = ctx.with_variable("OPERATION", XPathValue::Chain(op.as_str().to_owned()));
+        }
+        if let Some(opaque) = &self.schema_opaque {
+            ctx = ctx.with_variable("SCHEMA_OPAQUE", XPathValue::Chain(opaque.clone()));
+        }
+        for (fn_name, f) in &self.compiled_functions {
+            ctx = ctx.with_function(fn_name, Arc::clone(f));
         }
         let v = expr
             .evaluate(&ctx)
             .map_err(|e| self.convert_xpath(e, pos))?;
         if let XPathValue::Nodes(paths) = &v
-            && paths.iter().any(|p| !is_descendant(p, root))
+            && !expression_uses_deref(text)
+            && paths
+                .iter()
+                .any(|p| !is_descendant(p, root) && !is_descendant(p, node))
         {
             return Err(self.convert_xpath(
                 nos_data::errors::XPathError::NodeUnknown {
                     path: paths
                         .iter()
-                        .find(|p| !is_descendant(p, root))
+                        .find(|p| !is_descendant(p, root) && !is_descendant(p, node))
                         .cloned()
                         .unwrap_or_default(),
                 },
@@ -1770,20 +2299,6 @@ impl<'a, 'b> Evaluation<'a, 'b> {
     fn xpath_string(&self, v: &XPathValue, p: &PositionTemplate) -> Result<String, TemplateError> {
         let c = XPathContext::new(self.context.data, &self.node);
         v.as_chain(&c).map_err(|e| self.convert_xpath(e, p))
-    }
-    fn variable(&self, n: &str) -> Option<String> {
-        if n == "DEVICE" {
-            self.device
-                .clone()
-                .or_else(|| self.context.variables.get(n).cloned())
-        } else if n == "TEMPLATE_NAME" {
-            Some(self.template.name.clone())
-        } else {
-            self.variables
-                .get(n)
-                .cloned()
-                .or_else(|| self.context.variables.get(n).cloned())
-        }
     }
     fn copy_node(
         &mut self,
@@ -1858,6 +2373,11 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             .and_then(|a| a.obtain(path))
             .is_some()
     }
+    fn push_debug(&mut self, event: TemplateDebugEvent) {
+        if self.context.trace {
+            self.debug_trace.push(event);
+        }
+    }
     fn push_effect(
         &mut self,
         dev: String,
@@ -1870,6 +2390,12 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         if self.effects.len() >= self.context.limits.effects {
             return Err(self.limit(TemplateLimit::Effects, pos));
         }
+        self.push_debug(TemplateDebugEvent::ElementApplied {
+            position: pos.clone(),
+            device: dev.clone(),
+            path: path.clone(),
+            operation: op,
+        });
         let serial = self.effects.len();
         self.index_effects
             .insert((dev.clone(), path.clone()), (serial, op));
@@ -1958,6 +2484,205 @@ fn parent_path(path: &DataPath) -> DataPath {
             .to_vec(),
     )
 }
+fn child_operation_mode(
+    attrs: &super::TemplateAttributes,
+    op: OperationTemplate,
+) -> OperationTemplate {
+    attrs.operation_children.unwrap_or_else(|| {
+        if attrs.inheritance == Some(false) {
+            OperationTemplate::Merge
+        } else if attrs.operation.is_none() {
+            op
+        } else {
+            match op {
+                OperationTemplate::Merge | OperationTemplate::WithoutCreation => op,
+                OperationTemplate::Replacement | OperationTemplate::Creation
+                    if attrs.inheritance == Some(true) =>
+                {
+                    op
+                }
+                _ => OperationTemplate::Merge,
+            }
+        }
+    })
+}
+
+fn step_from_key_text(
+    module: &str,
+    name: &str,
+    target: nos_yang::schema::NodeSchema<'_>,
+    fallback_keys: &[(String, String)],
+    raw: &str,
+) -> Step {
+    if target.kind() == NodeKind::LeavesList {
+        Step::new_value(Some(module), name, Predicate::DataValue(raw.to_owned()))
+    } else {
+        let schema_keys = target.keys();
+        let mut key_values = fallback_keys.to_vec();
+        if schema_keys.len() > 1 {
+            let parts: Vec<&str> = raw.split_whitespace().collect();
+            if parts.len() == schema_keys.len() {
+                for (schema_key, part) in schema_keys.iter().zip(parts) {
+                    if let Some((_, v)) =
+                        key_values.iter_mut().find(|(k, _)| k == schema_key.name())
+                    {
+                        *v = part.to_owned();
+                    }
+                }
+                return Step::new_value(Some(module), name, Predicate::Keys(key_values));
+            }
+        }
+        let key_name = schema_keys
+            .first()
+            .map(|k| k.name().to_owned())
+            .unwrap_or_default();
+        if let Some((_, v)) = key_values.iter_mut().find(|(k, _)| *k == key_name) {
+            *v = raw.to_owned();
+        }
+        Step::new_value(Some(module), name, Predicate::Keys(key_values))
+    }
+}
+
+fn format_segments_text(segments: &[ValueSegment]) -> String {
+    let mut out = String::new();
+    for seg in segments {
+        match seg {
+            ValueSegment::Static(t) => out.push_str(t),
+            ValueSegment::Expression { text, .. } => out.push_str(text),
+        }
+    }
+    out
+}
+
+fn is_explicit_string_call(text: &str) -> bool {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("string(") else {
+        return false;
+    };
+    if !rest.ends_with(')') {
+        return false;
+    }
+    let mut depth = 1i32;
+    let mut quote = None;
+    for (i, c) in rest.char_indices() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1 == rest.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn expression_uses_deref(text: &str) -> bool {
+    let mut quote = None;
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if text[i..].starts_with("deref") {
+            let prev_ok = i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || bytes[i - 1] == b'_'
+                    || bytes[i - 1] == b'-');
+            if prev_ok {
+                let after = text[i + 5..].trim_start();
+                if after.starts_with('(') {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn regex_to_xsd_anchored(pattern: &str) -> String {
+    let (anchored_start, body) = match pattern.strip_prefix('^') {
+        Some(rest) => (true, rest),
+        None => (false, pattern),
+    };
+    let (anchored_end, body) = if let Some(rest) = body.strip_suffix('$')
+        && !rest.ends_with('\\')
+    {
+        (true, rest)
+    } else {
+        (false, body)
+    };
+    let mut out = String::with_capacity(body.len() + 4);
+    if !anchored_start {
+        out.push_str(".*");
+    }
+    out.push_str(body);
+    if !anchored_end {
+        out.push_str(".*");
+    }
+    out
+}
+
+fn resolve_schema_opaque(data: &DataTree, instance: &DataPath) -> Option<String> {
+    if instance.is_root() {
+        return None;
+    }
+    let mut schema_path = String::new();
+    let mut prev_mod = "";
+    for (idx, step) in instance.steps().iter().enumerate() {
+        schema_path.push('/');
+        if let Some(module) = step.module.as_deref()
+            && (idx == 0 || module != prev_mod)
+        {
+            schema_path.push_str(module);
+            schema_path.push(':');
+            prev_mod = module;
+        }
+        schema_path.push_str(&step.name);
+    }
+    let node = data.schema().node(&schema_path).ok()?;
+    for ext in node.extensions() {
+        if ext.name() == "servicepoint" {
+            for sub in ext.sub_instructions() {
+                if sub.name() == "opaque"
+                    && let Some(arg) = sub.argument()
+                {
+                    return Some(arg.to_owned());
+                }
+            }
+        }
+    }
+    for ext in node.extensions() {
+        if ext.name() == "opaque"
+            && let Some(arg) = ext.argument()
+        {
+            return Some(arg.to_owned());
+        }
+    }
+    None
+}
+
 fn rewrite_absolute_paths(text: &str, root: &DataPath) -> String {
     if root.is_root() && text.trim() == "/" {
         return "/".into();
@@ -1974,7 +2699,8 @@ fn rewrite_absolute_paths(text: &str, root: &DataPath) -> String {
     // the word operators `and` / `or` / `div` / `mod` before an absolute path.
     let mut word = String::new();
     let mut gap = false;
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         if let Some(q) = quote {
             output.push(c);
             if c == q {
@@ -2002,17 +2728,24 @@ fn rewrite_absolute_paths(text: &str, root: &DataPath) -> String {
                         | Some('!')
                         | Some('+')
                         | Some('-')
+                        | Some('*')
                 ))
         {
             if root.is_root() {
-                if text.trim() != "/" {
-                    output.push('/');
-                }
+                output.push('/');
             } else {
                 output.push_str(&prefix);
+                let next_non_ws = chars.clone().find(|x| !x.is_whitespace());
+                let followed_by_step = next_non_ws.is_some_and(|n| {
+                    n.is_alphabetic() || matches!(n, '_' | '/' | '.' | '*' | '@')
+                });
+                if followed_by_step {
+                    output.push('/');
+                }
             }
+        } else {
+            output.push(c);
         }
-        output.push(c);
         if c.is_whitespace() {
             gap = true;
         } else {

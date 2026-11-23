@@ -1334,6 +1334,7 @@ pub struct XPathContext<'a> {
     masks: Vec<DataPath>,
     dummies: Vec<DataPath>,
     absent_context: bool,
+    string_comparison: bool,
 }
 
 impl<'a> XPathContext<'a> {
@@ -1362,7 +1363,31 @@ impl<'a> XPathContext<'a> {
             masks: Vec::new(),
             dummies: Vec::new(),
             absent_context: false,
+            string_comparison: false,
         }
+    }
+
+    /// Enables NSO string-order relational comparisons (`<`, `<=`, `>`, `>=`) when both operands
+    /// are strings (so `'9' > '11'` is `true`; use `number()` for numeric comparison).
+    pub fn with_string_comparison(mut self, active: bool) -> XPathContext<'a> {
+        self.string_comparison = active;
+        self
+    }
+
+    /// `true` if string-order relational comparison is enabled.
+    pub fn string_comparison(&self) -> bool {
+        self.string_comparison
+    }
+
+    /// Registers all compatibility target XPath extension functions (`string-compare`, `compare`, `min`, `max`,
+    /// `avg`, `band`, `bor`, `bxor`, `bnot`, `sort-by`) and enables NSO string-order relational
+    /// comparisons.
+    pub fn with_nso_extensions(mut self) -> XPathContext<'a> {
+        self.string_comparison = true;
+        for (name, function) in nso_extension_functions() {
+            self.functions.insert(name.to_owned(), function);
+        }
+        self
     }
 
     /// Accepts a context node that is **absent** from the tree (its path must still resolve in
@@ -2415,6 +2440,16 @@ fn compare_scalars(
         };
         return Ok(if op == "=" { eq } else { !eq });
     }
+    if c.string_comparison
+        && let (XPathValue::Chain(sa), XPathValue::Chain(sb)) = (a, b)
+    {
+        return Ok(match op {
+            "<" => sa < sb,
+            "<=" => sa <= sb,
+            ">" => sa > sb,
+            _ => sa >= sb,
+        });
+    }
     Ok(cmp(a.in_count(c)?, b.in_count(c)?))
 }
 fn count_from_string(s: &str) -> f64 {
@@ -2944,6 +2979,419 @@ fn identity_from_text(
         (module, text)
     };
     Ok(c.tree.schema().identity(module, name))
+}
+
+// ---------------------------------------------------------------------------------------------
+// compatibility target XPath extension functions
+// ---------------------------------------------------------------------------------------------
+
+/// The 4 core NSO XPath functions (`sort-by`, `compare`, `max`, `min`), exposed separately for
+/// compatibility with J3 callers expecting this exact set.
+pub fn nso_core_functions() -> Vec<(&'static str, Arc<dyn XPathFunction>)> {
+    vec![
+        ("sort-by", Arc::new(NsoExtensionFunction::SortBy)),
+        ("compare", Arc::new(NsoExtensionFunction::Compare)),
+        ("max", Arc::new(NsoExtensionFunction::Max)),
+        ("min", Arc::new(NsoExtensionFunction::Min)),
+    ]
+}
+
+/// All compatibility target XPath extension functions: `string-compare`, `compare`, `min`, `max`, `avg`,
+/// `band`, `bor`, `bxor`, `bnot`, `sort-by`.
+pub fn nso_extension_functions() -> Vec<(&'static str, Arc<dyn XPathFunction>)> {
+    vec![
+        (
+            "string-compare",
+            Arc::new(NsoExtensionFunction::StringCompare),
+        ),
+        ("compare", Arc::new(NsoExtensionFunction::Compare)),
+        ("min", Arc::new(NsoExtensionFunction::Min)),
+        ("max", Arc::new(NsoExtensionFunction::Max)),
+        ("avg", Arc::new(NsoExtensionFunction::Avg)),
+        ("band", Arc::new(NsoExtensionFunction::Band)),
+        ("bor", Arc::new(NsoExtensionFunction::Bor)),
+        ("bxor", Arc::new(NsoExtensionFunction::Bxor)),
+        ("bnot", Arc::new(NsoExtensionFunction::Bnot)),
+        ("sort-by", Arc::new(NsoExtensionFunction::SortBy)),
+    ]
+}
+
+#[derive(Clone, Copy)]
+enum NsoExtensionFunction {
+    StringCompare,
+    Compare,
+    Min,
+    Max,
+    Avg,
+    Band,
+    Bor,
+    Bxor,
+    Bnot,
+    SortBy,
+}
+
+impl fmt::Debug for NsoExtensionFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NsoExtensionFunction")
+    }
+}
+
+fn ordering_to_count(ord: std::cmp::Ordering) -> XPathValue {
+    XPathValue::Count(match ord {
+        std::cmp::Ordering::Less => -1.0,
+        std::cmp::Ordering::Equal => 0.0,
+        std::cmp::Ordering::Greater => 1.0,
+    })
+}
+
+fn to_exact_i64(n: f64) -> Option<i64> {
+    if n.is_finite() && n.fract() == 0.0 && n >= (i64::MIN as f64) && n < (i64::MAX as f64) {
+        Some(n as i64)
+    } else {
+        None
+    }
+}
+
+fn resolve_leaf_value<'a>(
+    ctx: &'a XPathContext<'_>,
+    nodes: &[DataPath],
+) -> Option<(nos_yang::schema::NodeSchema<'a>, DataValue)> {
+    let path = nodes.first()?;
+    if path.is_root()
+        || !accessible(ctx, path)
+        || ctx
+            .dummies
+            .iter()
+            .any(|f| path.steps().starts_with(f.steps()))
+    {
+        return None;
+    }
+    let schema = schema_of_node(ctx, path)?;
+    if !matches!(schema.kind(), NodeKind::Leaf | NodeKind::LeavesList) {
+        return None;
+    }
+    let value = ctx.tree.obtain(path)?.value()?.clone();
+    Some((schema, value))
+}
+
+fn convert_to_leaf_schema(
+    ctx: &XPathContext<'_>,
+    schema: nos_yang::schema::NodeSchema<'_>,
+    text: &str,
+) -> Option<DataValue> {
+    if let Ok(value) = DataValue::from_lexical(schema, text) {
+        return Some(value);
+    }
+    // For identityref with a module prefix rather than module name, resolve prefix -> module name.
+    if let Some((prefix, local)) = text.split_once(':')
+        && let Some(module) = ctx
+            .tree
+            .schema()
+            .modules()
+            .into_iter()
+            .find(|m| m.path_prefix == prefix)
+    {
+        let qualified = format!("{}:{local}", module.name);
+        if let Ok(value) = DataValue::from_lexical(schema, &qualified) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn enum_declaration_order(schema: nos_yang::schema::NodeSchema<'_>) -> Vec<String> {
+    fn collect_from_type(t: &nos_yang::schema::LeafType<'_>, out: &mut Vec<String>) {
+        match t.kind() {
+            TypeKind::Enumeration => {
+                for (name, _) in t.enumerations() {
+                    if !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+            }
+            TypeKind::Leafref => {
+                if let Some(target) = t.leafref_target()
+                    && let Some(target_type) = target.leaf_type()
+                {
+                    collect_from_type(&target_type, out);
+                }
+            }
+            TypeKind::Union => {
+                for member in t.union_members() {
+                    collect_from_type(&member, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(leaf_type) = schema.leaf_type() {
+        collect_from_type(&leaf_type, &mut out);
+    }
+    out
+}
+
+fn scale_decimal(mantissa: i64, from_digits: u8, to_digits: u8) -> i128 {
+    let diff = u32::from(to_digits.saturating_sub(from_digits));
+    let factor = 10i128.saturating_pow(diff);
+    i128::from(mantissa).saturating_mul(factor)
+}
+
+fn integer_as_i128(v: &DataValue) -> Option<i128> {
+    match v {
+        DataValue::Int8(x) => Some(i128::from(*x)),
+        DataValue::Int16(x) => Some(i128::from(*x)),
+        DataValue::Int32(x) => Some(i128::from(*x)),
+        DataValue::Int64(x) => Some(i128::from(*x)),
+        DataValue::Uint8(x) => Some(i128::from(*x)),
+        DataValue::Uint16(x) => Some(i128::from(*x)),
+        DataValue::Uint32(x) => Some(i128::from(*x)),
+        DataValue::Uint64(x) => Some(i128::from(*x)),
+        _ => None,
+    }
+}
+
+fn compare_typed_values(
+    schema: nos_yang::schema::NodeSchema<'_>,
+    a: &DataValue,
+    b: &DataValue,
+) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (DataValue::Enumeration(ea), DataValue::Enumeration(eb)) => {
+            let order = enum_declaration_order(schema);
+            let pos_a = order.iter().position(|n| n == ea)?;
+            let pos_b = order.iter().position(|n| n == eb)?;
+            Some(pos_a.cmp(&pos_b))
+        }
+        (
+            DataValue::Decimal64 {
+                mantissa: ma,
+                digits: da,
+            },
+            DataValue::Decimal64 {
+                mantissa: mb,
+                digits: db,
+            },
+        ) => {
+            let target = (*da).max(*db);
+            Some(scale_decimal(*ma, *da, target).cmp(&scale_decimal(*mb, *db, target)))
+        }
+        (DataValue::Int8(x), DataValue::Int8(y)) => Some(x.cmp(y)),
+        (DataValue::Int16(x), DataValue::Int16(y)) => Some(x.cmp(y)),
+        (DataValue::Int32(x), DataValue::Int32(y)) => Some(x.cmp(y)),
+        (DataValue::Int64(x), DataValue::Int64(y)) => Some(x.cmp(y)),
+        (DataValue::Uint8(x), DataValue::Uint8(y)) => Some(x.cmp(y)),
+        (DataValue::Uint16(x), DataValue::Uint16(y)) => Some(x.cmp(y)),
+        (DataValue::Uint32(x), DataValue::Uint32(y)) => Some(x.cmp(y)),
+        (DataValue::Uint64(x), DataValue::Uint64(y)) => Some(x.cmp(y)),
+        (DataValue::Boolean(x), DataValue::Boolean(y)) => Some(x.cmp(y)),
+        (DataValue::Chain(x), DataValue::Chain(y)) => Some(x.cmp(y)),
+        (DataValue::Bits(x), DataValue::Bits(y)) => Some(x.join(" ").cmp(&y.join(" "))),
+        (DataValue::Binary(x), DataValue::Binary(y)) => Some(x.cmp(y)),
+        (DataValue::Identityref(x), DataValue::Identityref(y)) => Some(x.cmp(y)),
+        (DataValue::InstanceIdentifier(x), DataValue::InstanceIdentifier(y)) => {
+            Some(x.to_string().cmp(&y.to_string()))
+        }
+        (DataValue::Empty, DataValue::Empty) => Some(Ordering::Equal),
+        _ => {
+            if let (Some(ia), Some(ib)) = (integer_as_i128(a), integer_as_i128(b)) {
+                return Some(ia.cmp(&ib));
+            }
+            Some(a.canonical_form().cmp(&b.canonical_form()))
+        }
+    }
+}
+
+fn find_secondary_index_leafs(
+    schema: nos_yang::schema::NodeSchema<'_>,
+    index_name: &str,
+) -> Option<Vec<String>> {
+    for ext in schema.extensions() {
+        if ext.name() == "secondary-index" && ext.argument() == Some(index_name) {
+            for sub in ext.sub_instructions() {
+                if sub.name() == "index-leafs"
+                    && let Some(arg) = sub.argument()
+                {
+                    let leafs: Vec<String> = arg.split_whitespace().map(str::to_owned).collect();
+                    if !leafs.is_empty() {
+                        return Some(leafs);
+                    }
+                }
+            }
+            return Some(Vec::new());
+        }
+    }
+    None
+}
+
+impl XPathFunction for NsoExtensionFunction {
+    fn call(
+        &self,
+        ctx: &XPathContext<'_>,
+        args: &[XPathValue],
+    ) -> Result<XPathValue, XPathError> {
+        let error = || xpath_type("invalid number or type of arguments");
+        match self {
+            Self::StringCompare if args.len() == 2 => {
+                let a = args[0].as_chain(ctx)?;
+                let b = args[1].as_chain(ctx)?;
+                Ok(ordering_to_count(a.cmp(&b)))
+            }
+            Self::Compare if args.len() == 2 => match (&args[0], &args[1]) {
+                (XPathValue::Nodes(left_nodes), XPathValue::Nodes(right_nodes)) => {
+                    let Some((schema_a, val_a)) = resolve_leaf_value(ctx, left_nodes) else {
+                        return Ok(XPathValue::Count(f64::NAN));
+                    };
+                    let Some((_, val_b)) = resolve_leaf_value(ctx, right_nodes) else {
+                        return Ok(XPathValue::Count(f64::NAN));
+                    };
+                    let Some(val_b_conv) =
+                        convert_to_leaf_schema(ctx, schema_a, &val_b.canonical_form())
+                    else {
+                        return Ok(XPathValue::Count(f64::NAN));
+                    };
+                    Ok(compare_typed_values(schema_a, &val_a, &val_b_conv)
+                        .map_or(XPathValue::Count(f64::NAN), ordering_to_count))
+                }
+                (XPathValue::Nodes(left_nodes), right_scalar) => {
+                    let Some((schema_a, val_a)) = resolve_leaf_value(ctx, left_nodes) else {
+                        return Ok(XPathValue::Count(f64::NAN));
+                    };
+                    let right_text = right_scalar.as_chain(ctx)?;
+                    let Some(val_b) = convert_to_leaf_schema(ctx, schema_a, &right_text) else {
+                        return Ok(XPathValue::Count(f64::NAN));
+                    };
+                    Ok(compare_typed_values(schema_a, &val_a, &val_b)
+                        .map_or(XPathValue::Count(f64::NAN), ordering_to_count))
+                }
+                (left_scalar, XPathValue::Nodes(right_nodes)) => {
+                    let Some((schema_b, val_b)) = resolve_leaf_value(ctx, right_nodes) else {
+                        return Ok(XPathValue::Count(f64::NAN));
+                    };
+                    let left_text = left_scalar.as_chain(ctx)?;
+                    let Some(val_a) = convert_to_leaf_schema(ctx, schema_b, &left_text) else {
+                        return Ok(XPathValue::Count(f64::NAN));
+                    };
+                    Ok(compare_typed_values(schema_b, &val_a, &val_b)
+                        .map_or(XPathValue::Count(f64::NAN), ordering_to_count))
+                }
+                (left_scalar, right_scalar) => {
+                    let a = left_scalar.as_chain(ctx)?;
+                    let b = right_scalar.as_chain(ctx)?;
+                    Ok(ordering_to_count(a.cmp(&b)))
+                }
+            },
+            Self::Min | Self::Max | Self::Avg if args.len() == 1 => {
+                let XPathValue::Nodes(nodes) = &args[0] else {
+                    return Err(error());
+                };
+                if nodes.is_empty() {
+                    return Ok(XPathValue::Count(f64::NAN));
+                }
+                let mut numbers = Vec::with_capacity(nodes.len());
+                for node in nodes {
+                    let local = XPathContext::new(ctx.tree(), node);
+                    let value = XPathValue::Nodes(vec![node.clone()]).in_count(&local)?;
+                    if value.is_nan() {
+                        return Ok(XPathValue::Count(f64::NAN));
+                    }
+                    numbers.push(value);
+                }
+                let result = match self {
+                    Self::Max => numbers.into_iter().reduce(f64::max).unwrap_or(f64::NAN),
+                    Self::Min => numbers.into_iter().reduce(f64::min).unwrap_or(f64::NAN),
+                    Self::Avg => {
+                        let count = numbers.len() as f64;
+                        let sum: f64 = numbers.into_iter().sum();
+                        sum / count
+                    }
+                    _ => f64::NAN,
+                };
+                Ok(XPathValue::Count(result))
+            }
+            Self::Band | Self::Bor | Self::Bxor if args.len() == 2 => {
+                let a = args[0].in_count(ctx)?;
+                let b = args[1].in_count(ctx)?;
+                let (Some(ia), Some(ib)) = (to_exact_i64(a), to_exact_i64(b)) else {
+                    return Ok(XPathValue::Count(f64::NAN));
+                };
+                let res = match self {
+                    Self::Band => ia & ib,
+                    Self::Bor => ia | ib,
+                    Self::Bxor => ia ^ ib,
+                    _ => 0,
+                };
+                Ok(XPathValue::Count(res as f64))
+            }
+            Self::Bnot if args.len() == 1 => {
+                let a = args[0].in_count(ctx)?;
+                let Some(ia) = to_exact_i64(a) else {
+                    return Ok(XPathValue::Count(f64::NAN));
+                };
+                Ok(XPathValue::Count((!ia) as f64))
+            }
+            Self::SortBy if args.len() == 2 => {
+                let (XPathValue::Nodes(nodes), XPathValue::Chain(key)) = (&args[0], &args[1])
+                else {
+                    return Err(error());
+                };
+                if nodes.is_empty() {
+                    return Ok(XPathValue::Nodes(Vec::new()));
+                }
+                if let Some(list_schema) = schema_of_node(ctx, &nodes[0])
+                    && let Some(index_leafs) = find_secondary_index_leafs(list_schema, key)
+                {
+                    let mut keyed: Vec<(
+                        usize,
+                        Vec<Option<(nos_yang::schema::NodeSchema<'_>, DataValue)>>,
+                        DataPath,
+                    )> = Vec::with_capacity(nodes.len());
+                    for (index, node) in nodes.iter().enumerate() {
+                        let mut tuple = Vec::with_capacity(index_leafs.len());
+                        let view = ctx.tree().obtain(node);
+                        let children = view.map(|v| v.children()).unwrap_or_default();
+                        for leaf_name in &index_leafs {
+                            let found = children
+                                .iter()
+                                .find(|c| c.name() == leaf_name.as_str())
+                                .and_then(|c| c.value().map(|val| (c.schema(), val.clone())));
+                            tuple.push(found);
+                        }
+                        keyed.push((index, tuple, node.clone()));
+                    }
+                    keyed.sort_by(|a, b| {
+                        for (ka, kb) in a.1.iter().zip(b.1.iter()) {
+                            let ord = match (ka, kb) {
+                                (None, None) => std::cmp::Ordering::Equal,
+                                (None, Some(_)) => std::cmp::Ordering::Less,
+                                (Some(_), None) => std::cmp::Ordering::Greater,
+                                (Some((sa, va)), Some((_, vb))) => {
+                                    compare_typed_values(*sa, va, vb)
+                                        .unwrap_or(std::cmp::Ordering::Equal)
+                                }
+                            };
+                            if ord != std::cmp::Ordering::Equal {
+                                return ord;
+                            }
+                        }
+                        a.0.cmp(&b.0)
+                    });
+                    return Ok(XPathValue::Nodes(keyed.into_iter().map(|x| x.2).collect()));
+                }
+                let expression = Expression::parse(key, &Prefixes::new())?;
+                let mut keyed = Vec::with_capacity(nodes.len());
+                for (index, node) in nodes.iter().enumerate() {
+                    let local = XPathContext::new(ctx.tree(), node);
+                    let value = expression.evaluate(&local)?.as_chain(&local)?;
+                    keyed.push((index, value, node.clone()));
+                }
+                keyed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+                Ok(XPathValue::Nodes(keyed.into_iter().map(|x| x.2).collect()))
+            }
+            _ => Err(error()),
+        }
+    }
 }
 
 // Compile-time assertions: these types pass from one thread to another (parallel validation
