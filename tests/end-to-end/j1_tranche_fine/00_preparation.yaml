@@ -6,11 +6,11 @@ bench: true
 targets:
   sros:
     type: netconf
-    host: "${NOS_BENCH_SROS_HOST}"
-    port: "${NOS_BENCH_SROS_PORT}"
-    user: "${NOS_BENCH_SROS_USER}"
-    password: "${NOS_BENCH_SROS_PASSWORD}"
-    fingerprint: "${NOS_J1_SROS_FINGERPRINT}"
+    host: "${NOS_BENCH_sros_HOST}"
+    port: "${NOS_BENCH_sros_PORT}"
+    user: "${NOS_BENCH_sros_USER}"
+    password: "${NOS_BENCH_sros_PASSWORD}"
+    fingerprint: "${NOS_J1_sros_FINGERPRINT}"
     timeout_s: 60
 steps:
   - name: ouvrir_sros

@@ -54,7 +54,7 @@ write its configuration. **It is not code**, and it holds no secret and no YANG 
 | Profile | Device | Transport | Level in the registry |
 |---|---|---|---|
 | `nokia-sros` | Nokia SR OS (SR OS 25.10.R2) | NETCONF | `communautaire` |
-| `juniper-junos` | Juniper Junos-router (23.2R1) | NETCONF | `communautaire` |
+| `juniper-junos` | Juniper Junos router (23.2R1) | NETCONF | `communautaire` |
 | `arista-eos` | Arista EOS (EOS 4.30 and later) | gNMI over TLS, OpenConfig | `communautaire` |
 | `nos-lower` | A NOS node seen as a device by a top node | NETCONF | `communautaire` |
 

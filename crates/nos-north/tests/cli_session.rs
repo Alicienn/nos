@@ -2407,7 +2407,7 @@ module ex-cli {
     async fn show_configuration_selects_unkeyed_lists_and_leaf_paths() {
         let b = Bench::new();
         let mut initial = tree_empty();
-        set(&mut initial, "/ex-cli:configure/system/name", "SROS");
+        set(&mut initial, "/ex-cli:configure/system/name", "sros");
         create(&mut initial, "/ex-cli:configure/router[name='Base']");
         for (name, address) in [("system", "192.0.2.1"), ("loopback", "10.0.0.2")] {
             create(
@@ -2457,7 +2457,7 @@ module ex-cli {
             .await;
         assert!(leaf.contains("configure"), "parents missing: {leaf:?}");
         assert!(leaf.contains("system"), "parents missing: {leaf:?}");
-        assert!(leaf.contains("name SROS"), "leaf missing: {leaf:?}");
+        assert!(leaf.contains("name sros"), "leaf missing: {leaf:?}");
 
         let missing = t
             .command(

@@ -95,7 +95,7 @@
 //! #     edition: nos_data::merge::Edition,
 //! # ) -> Result<(), nos_connect::errors::ConnectionError> {
 //! let params = GnmiParameters::new(
-//!     "eos1", "198.51.100.8", "eos1.exemple.test",
+//!     "EOS1", "198.51.100.8", "EOS1.exemple.test",
 //!     VerificationTls::Fingerprint("ab".repeat(32)),
 //!     "admin", Secret::from_env("NOS_MDP_EOS1")?,
 //! );
@@ -3482,7 +3482,7 @@ impl GnmiLimits {
 /// use nos_connect::gnmi::{GnmiParameters, VerificationTls, GnmiEncoding, GNMI_DEFAULT_PORT};
 /// use nos_connect::netconf_transport::Secret;
 /// let p = GnmiParameters::new(
-///     "eos1", "198.51.100.8", "eos1.exemple.test",
+///     "EOS1", "198.51.100.8", "EOS1.exemple.test",
 ///     VerificationTls::Fingerprint("ab".repeat(32)),
 ///     "admin", Secret::new("tres-secret".to_owned()),
 /// )

@@ -1,0 +1,5 @@
+# Minimal test intent: neighbor reserved for documentation.
+bgp:
+  asn_local: 64512
+  voisin: 192.0.2.2
+  asn_voisin: 64513

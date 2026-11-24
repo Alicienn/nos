@@ -24,7 +24,7 @@
 //! # Profile of an invented device (no real brand).
 //! nom: exemple-routeur            # unique identifier; used as the folder name and as `Device.profile`
 //! marque: exemple
-//! modele: routeur-x1000             # model or simulator (e.g. `sr-os` for SR OS)
+//! modele: routeur-x1000             # model or simulator (e.g. `SR OS` for SR OS)
 //! famille: routeur-x
 //! versions_logiciel: ["1.2", "1.3"]       # tested versions (informative), default []
 //! niveau_support: communautaire           # certifie | simulateur | communautaire
@@ -233,7 +233,7 @@ pub struct DeviceProfile {
     pub name: String,
     /// Vendor (`nokia`).
     pub brand: String,
-    /// Device or simulator model (`sr-os` for the Nokia SR OS profile). Informational;
+    /// Device or simulator model (`SR OS` for the Nokia SR OS profile). Informational;
     /// mandatory in the YAML.
     pub model: String,
     /// Product family (`sros`).

@@ -24,7 +24,7 @@ use nos_testkit::sim_store::NodeXml;
 
 const PROFILE: &str = "name: junos-muet\n\
 brand: juniper\n\
-model: junos-router\n\
+model: Junos router\n\
 family: junos\n\
 support_level: simulateur\n\
 recognition: [\"urn:ietf:params:netconf:capability:candidate:1.0\"]\n\

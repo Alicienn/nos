@@ -87,8 +87,8 @@ fn is_storage_disk_full(e: &redb::StorageError) -> bool {
 /// use nos_store::engine::DeviceId;
 ///
 /// # fn main() -> Result<(), nos_store::errors::StorageError> {
-/// let id = DeviceId::new("pe1.sr-os_01")?;
-/// assert_eq!(id.to_string(), "pe1.sr-os_01");
+/// let id = DeviceId::new("pe1.SR OS_01")?;
+/// assert_eq!(id.to_string(), "pe1.SR OS_01");
 /// assert!(DeviceId::new("").is_err());
 /// assert!(DeviceId::new("a b").is_err());
 /// # Ok(()) }

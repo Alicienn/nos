@@ -1,4 +1,4 @@
-# J10 L1 - preparation. Starts after testbed/scripts/j10/demarrer.sh and the variables of README.md.
+# J10 L1 - preparation. Run after setting up the local testbed described in README.md.
 # No secret here: credentials and fingerprints come from the environment.
 version: 1
 name: j10_preparation

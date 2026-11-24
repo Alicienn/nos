@@ -1,0 +1,42 @@
+name: arista-eos
+brand: arista
+model: EOS
+family: eos
+software_versions: ["4.30+"]
+support_level: simulateur
+# Prevents the generic NETCONF recognition with an empty list from selecting this gNMI profile.
+recognition:
+  - openconfig-interfaces
+transport:
+  type: gnmi
+  port: 6030
+  encoding: json_ietf
+  origin: openconfig
+  read_paths:
+    - /interfaces
+    - /network-instances
+    - /vlans
+  required_models:
+    - openconfig-interfaces
+    - openconfig-vlan
+    - openconfig-network-instance
+  recognition:
+    - openconfig-interfaces
+modules:
+  source: capacites-gnmi
+  departure:
+    - openconfig-interfaces
+    - openconfig-vlan
+    - openconfig-network-instance
+write_strategy:
+  type: set-gnmi
+openconfig:
+  modules:
+    - openconfig-interfaces
+    - openconfig-vlan
+    - openconfig-network-instance
+  deviations: []
+conformance_kit:
+  fragments:
+    - fragments/interface.yaml
+    - fragments/vlan.yaml

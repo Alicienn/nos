@@ -470,7 +470,7 @@ fn profile_sros_repository_valid() {
     assert!(p.recognizes(&capabilities));
     assert_eq!(p.name, "nokia-sros");
     assert_eq!(p.brand, "nokia");
-    assert_eq!(p.model, "sr-os");
+    assert_eq!(p.model, "SR OS");
     assert!(
         p.software_versions.iter().any(|v| v == "25.10.R2"),
         "{:?}",

@@ -1,0 +1,30 @@
+name: juniper-junos
+brand: juniper
+model: Junos router
+family: junos
+software_versions: ["23.2R1"]
+support_level: simulateur
+recognition:
+  - "http://xml.juniper.net/netconf/junos/1.0"
+transport:
+  type: netconf
+  port: 830
+modules:
+  source: get-schema
+  departure: ["junos-conf-*"]
+target_datastore: candidate
+read_filters:
+  - '<configuration xmlns="http://xml.juniper.net/xnm/1.1/xnm"/>'
+write_strategy:
+  type: candidate-commit
+  confirmed_commit:
+    timeout_s: 120
+    persist: false
+quirks:
+  namespaces:
+    junos-conf-root: "http://yang.juniper.net/junos/conf/root"
+conformance_kit:
+  fragments:
+    - fragments/interface.yaml
+    - fragments/ip.yaml
+    - fragments/bgp.yaml

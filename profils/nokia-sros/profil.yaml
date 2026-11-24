@@ -1,0 +1,21 @@
+name: nokia-sros
+brand: nokia
+model: SR OS
+family: sros
+software_versions:
+  - 25.10.R2
+support_level: simulateur
+recognition:
+  - "urn:nokia.com:sros:ns:yang:sr:conf*"
+modules:
+  source: get-schema
+  departure:
+    - nokia-conf
+target_datastore: candidate
+acquire_lock: true
+validate_before_commit: true
+deletion: delete # to be confirmed on the testbed; provisional choice until WP128T
+default_operation: merge
+defaults_mode: ~
+read_filters:
+  - '<configure xmlns="urn:nokia.com:sros:ns:yang:sr:conf"/>'

@@ -310,7 +310,7 @@ module t-reseau {
 
     fn params_to(b: &Bench, verification: VerificationTls) -> GnmiParameters {
         GnmiParameters::new(
-            "eos-test",
+            "EOS-test",
             "127.0.0.1",
             "localhost",
             verification,
@@ -448,7 +448,7 @@ module t-reseau {
         let b = bench().await;
         let client = connect(&b).await;
         assert!(client.is_usable());
-        assert_eq!(client.name(), "eos-test");
+        assert_eq!(client.name(), "EOS-test");
         assert_eq!(client.capabilities_negotiated().version_gnmi, "0.10.0");
         assert!(
             client
@@ -568,7 +568,7 @@ module t-reseau {
             "zz".repeat(32),
         ] {
             let p = GnmiParameters::new(
-                "eos-test",
+                "EOS-test",
                 "127.0.0.1",
                 "localhost",
                 VerificationTls::Fingerprint(text.clone()),
@@ -590,9 +590,9 @@ module t-reseau {
         type Modification = Box<dyn Fn(&mut GnmiParameters)>;
         let base = || {
             GnmiParameters::new(
-                "eos",
+                "EOS",
                 "198.51.100.8",
-                "eos.exemple.test",
+                "EOS.exemple.test",
                 VerificationTls::Fingerprint("ab".repeat(32)),
                 "admin",
                 Secret::new(PWD.to_owned()),
@@ -845,7 +845,7 @@ module t-reseau {
             }
         });
         let p = GnmiParameters::new(
-            "eos-test",
+            "EOS-test",
             "127.0.0.1",
             "localhost",
             VerificationTls::Fingerprint("ab".repeat(32)),
@@ -1427,9 +1427,9 @@ module t-reseau {
         }
         // With `target`: the origin goes into the prefix and into no path (gNMI-spec-2.7-MUST-2).
         let mut options = OptionsProjection::new_items(GnmiOrigin::Openconfig);
-        options.target = Some("eos1".to_owned());
+        options.target = Some("EOS1".to_owned());
         let plan = PlanSet::from_edition(&e, &options).expect("projection with target");
-        assert_eq!(plan.target.as_deref(), Some("eos1"));
+        assert_eq!(plan.target.as_deref(), Some("EOS1"));
         assert!(
             plan.deletions
                 .iter()
@@ -1439,7 +1439,7 @@ module t-reseau {
             encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone())).expect("encoding");
         let request = decode_set_request(&bytes).expect("decoding independent");
         let path_prefix = request.path_prefix.as_ref().expect("prefix with target");
-        assert_eq!(path_prefix.target.as_deref(), Some("eos1"));
+        assert_eq!(path_prefix.target.as_deref(), Some("EOS1"));
         assert_eq!(path_prefix.origin.as_deref(), Some("openconfig"));
         let paths = request
             .deletions
@@ -2061,7 +2061,7 @@ module t-reseau {
         for plan in [
             e,
             PlanSet {
-                target: Some("eos1".to_owned()),
+                target: Some("EOS1".to_owned()),
                 ..PlanSet::default()
             },
         ] {

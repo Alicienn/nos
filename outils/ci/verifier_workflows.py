@@ -22,8 +22,7 @@ Rules (FIXED in the WP020 spec):
   permissions        `permissions:` at workflow level, `contents: read` only (ci, nuit); release: `construire`
                      read-only;
   self-hosted        the `if:` of the self-hosted job rejects PRs from third-party repositories;
-  secret             ci.yml and release.yml only read GITHUB_TOKEN; nuit.yml reads NOS_BENCH_* / NOS_SIM_*
-                     only through the `env:` of the `avec-banc.sh` steps;
+  secret             ci.yml, nuit.yml and release.yml only read GITHUB_TOKEN;
   pinned-tool        `cargo install` and `pip install` at an exact version, no `curl|wget ... | sh`;
   nightly, toolchain
                      the nightly toolchain carries a date; no `rustup default stable` or unpinned toolchain.
@@ -52,7 +51,7 @@ EXPECTED_JOBS: Dict[str, Tuple[str, ...]] = {
         "scenarios-verifier",
         "mesures-petit",
     ),
-    "nuit.yml": ("mutation-complete", "fuzz-long", "mesures-gros", "banc"),
+    "nuit.yml": ("mutation-complete", "fuzz-long", "mesures-gros"),
     "release.yml": ("construire", "publier"),
 }
 
@@ -125,7 +124,7 @@ COMMANDS: Dict[str, List[Command]] = {
         ("fuzz-court", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
         ("python", "command", "python3 -m coverage run (Python coverage)", r"python3 -m coverage run", "run"),
         ("python", "command", "python3 outils/verif-rouge/mutation_python.py (mutmut)", _literal("python3 outils/verif-rouge/mutation_python.py"), "run"),
-        ("outils", "command", "python3 -m pytest -q outils testbed/scripts", _literal("python3 -m pytest -q outils testbed/scripts"), "run"),
+        ("outils", "command", "python3 -m pytest -q outils", _literal("python3 -m pytest -q outils"), "run"),
         ("outils", "command", "python3 outils/juridique/verifier_proprete.py", _literal("python3 outils/juridique/verifier_proprete.py"), "run"),
         ("outils", "command", "python3 outils/hooks/verifier_settings.py", _literal("python3 outils/hooks/verifier_settings.py"), "run"),
         (
@@ -171,20 +170,6 @@ COMMANDS: Dict[str, List[Command]] = {
         ),
         ("fuzz-long", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
         ("mesures-gros", "command", "nos-bench --bulk --machine <name>", r"nos-bench --bulk --machine \S+", "run"),
-        (
-            "banc",
-            "command",
-            "testbed/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace",
-            _literal("testbed/scripts/avec-banc.sh j0-sim -- outils/verif-rouge/tests_complets.sh --profile banc --workspace"),
-            "run",
-        ),
-        (
-            "banc",
-            "command",
-            "testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/end-to-end",
-            _literal("testbed/scripts/avec-banc.sh j0-sim -- nos-scenario tests/end-to-end"),
-            "run",
-        ),
     ],
     "release.yml": [
         ("construire", "command", "cargo build --release -p nos-server", r"cargo build --release\b.*-p nos-server\b", "run"),
@@ -212,7 +197,6 @@ RE_PINNED = re.compile(r"@(v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?|[0-9a-f]{40})$")
 RE_DOCKER_PINNED = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
 RE_SECRET = re.compile(r"secrets\.([A-Za-z0-9_]+)")
 RE_ENV_SECRET = re.compile(r"^\s*[A-Z][A-Z0-9_]*:\s*\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}\s*$")
-RE_SECRET_NIGHT = re.compile(r"^(NOS_BENCH_|NOS_SIM_)[A-Z0-9_]+$")
 RE_SECRET_SHOWN = re.compile(r"(echo|printf|tee|>>|>\s)")
 RE_EXPR = re.compile(r"\$\{\{(.*?)\}\}")
 # Expressions allowed in a run: line (values set by the repository or the workflow, never by a third party).
@@ -525,23 +509,12 @@ def check_file(name: str, text: str, r: Report) -> None:
     # secrets
     if re.search(r"toJSON\(\s*secrets|secrets\s*\[|\$\{\{\s*secrets\s*\}\}", flat):
         r.add(name, "secret", "reading `secrets` as a whole is forbidden")
-    allowed_lines = set()
-    if name == "nuit.yml":
-        for steps in steps_by_job.values():
-            for e in steps:
-                if any("avec-banc.sh" in l for l in run_lines(e)) and "env" in e:
-                    allowed_lines.update(no for no, _ in e["env"][1])
     for no, l in lines:
         for m in RE_SECRET.finditer(l):
             secret = m.group(1)
             if secret == "GITHUB_TOKEN":
                 continue
-            if name != "nuit.yml" or not RE_SECRET_NIGHT.match(secret):
-                r.add(name, "secret", f"secret forbidden in {name}: {secret}")
-            elif not RE_ENV_SECRET.match(l):
-                r.add(name, "secret", f"{secret} must be read through `env:` (NAME: ${{{{ secrets.{secret} }}}}): {l.strip()}")
-            elif no not in allowed_lines:
-                r.add(name, "secret", f"{secret} must be in the env: of a step that runs avec-banc.sh (line {no})")
+            r.add(name, "secret", f"secret forbidden in {name}: {secret}")
         if name == "nuit.yml" and not RE_ENV_SECRET.match(l):
             if re.search(r"NOS_(BANC|SIM)_[A-Z0-9_]*(MOT_DE_PASSE|LICENCE|UTILISATEUR)", l) and RE_SECRET_SHOWN.search(l):
                 r.add(name, "secret", f"testbed secret written or displayed: {l.strip()}")

@@ -1,4 +1,4 @@
-//! Locked acceptance tests (WP512T): declarative Juniper Junos-router profile and extended
+//! Locked acceptance tests (WP512T): declarative Juniper Junos router profile and extended
 //! profile engine (WP501 contract, `crates/nos-connect/src/profile.rs`).
 //!
 //! No hardware testbed. Two profile sources:
@@ -11,13 +11,13 @@
 //! (`ClientNetconf`) according to the write strategy and the settings that the **profile** gives. The
 //! simulator's log is the independent oracle of what goes on the wire.
 //!
-//! Index of the testbed tests, which live in `banc_junos.rs` (nextest profile `bench`, never run here). This
+//! The hardware test suite is kept in the local lab copy. This
 //! list exists because the line `done_when` of the spec only looks for the names `b01` to
 //! `b08` in `profil_juniper.rs` and `pannes_profil_juniper.rs`:
-//! - fn b01_connexion_ssh_hello_junos
+//! - fn b01_connexion_ssh_hello_Junos
 //! - fn b02_recuperation_schemas_get_schema
 //! - fn b03_lecture_idempotente_config
-//! - fn b04_modification_interface_junos
+//! - fn b04_modification_interface_Junos
 //! - fn b05_transaction_invalide_rejetee
 //! - fn b06_rollback_commit_confirme_expiration
 //! - fn b07_detection_ecarts_hors_bande
@@ -155,7 +155,7 @@ fn yaml(transport: &str, modules: &str, strategy: &str, quirks: &str, addition: 
     format!(
         "name: junos-essai\n\
          brand: juniper\n\
-         model: junos-router\n\
+         model: Junos router\n\
          family: junos\n\
          software_versions: [\"23.2\"]\n\
          support_level: simulateur\n\

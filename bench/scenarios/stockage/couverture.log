@@ -6386,8 +6386,8 @@ test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
    76|       |/// ```no_run
    77|       |/// use nos_store::moteur::IdEquipement;
    78|       |///
-   79|       |/// let id = IdEquipement::nouveau("pe1.sr-os_01").unwrap();
-   80|       |/// assert_eq!(id.to_string(), "pe1.sr-os_01");
+   79|       |/// let id = IdEquipement::nouveau("pe1.SR OS_01").unwrap();
+   80|       |/// assert_eq!(id.to_string(), "pe1.SR OS_01");
    81|       |/// assert!(IdEquipement::nouveau("").is_err());
    82|       |/// assert!(IdEquipement::nouveau("a b").is_err());
    83|       |/// ```

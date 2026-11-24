@@ -22,7 +22,7 @@
 //! };
 //! # async fn example() -> Result<(), nos_testkit::sim_gnmi::TestkitError> {
 //! let fixture = FixtureTls::generate(&OptionsFixtureTls::by_default())?;
-//! let config = ConfigGnmiSimulator::new_value("eos-sim-1", fixture.identity_server());
+//! let config = ConfigGnmiSimulator::new_value("EOS-sim-1", fixture.identity_server());
 //! let sim = GnmiSimulator::start(config).await?;
 //! let params = GnmiControlParameters::new(
 //!     sim.address(),
@@ -1370,7 +1370,7 @@ impl Default for SubscribeSettings {
 /// use nos_testkit::sim_gnmi::{ConfigGnmiSimulator, FixtureTls, OptionsFixtureTls};
 /// # fn f() -> Result<(), nos_testkit::sim_gnmi::TestkitError> {
 /// let fixture = FixtureTls::generate(&OptionsFixtureTls::by_default())?;
-/// let mut config = ConfigGnmiSimulator::new_value("eos-sim-1", fixture.identity_server());
+/// let mut config = ConfigGnmiSimulator::new_value("EOS-sim-1", fixture.identity_server());
 /// config.quirks.origin_mandatory = true;
 /// # Ok(())
 /// # }
