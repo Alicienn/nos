@@ -86,9 +86,13 @@ struct FakeLower {
 #[derive(Default)]
 struct FakeState {
     next: u64,
+    submission_attempts: usize,
     submitted: Vec<(String, u64)>,
+    applied_payloads: Vec<String>,
     rolled_back: Vec<(String, u64)>,
     refuse_rollback: bool,
+    unreachable: bool,
+    fail_status: bool,
     /// Items are reported `executing` until this is cleared.
     hold: bool,
 }
@@ -103,13 +107,20 @@ impl LowerQueueClient for FakeLower {
     fn submit_commit_queued<'a>(
         &'a self,
         node: &'a LowerNodeId,
-        _request: &'a LowerCommitRequest,
+        request: &'a LowerCommitRequest,
     ) -> Pin<Box<dyn Future<Output = Result<LowerItemId, LowerClientError>> + Send + 'a>> {
         Box::pin(async move {
             let mut state = self.lock();
+            state.submission_attempts += 1;
+            if state.unreachable {
+                return Err(LowerClientError::Unreachable {
+                    reason: "lower node is unreachable".to_owned(),
+                });
+            }
             state.next += 1;
             let item = 500 + state.next;
             state.submitted.push((node.as_str().to_owned(), item));
+            state.applied_payloads.push(request.payload_xml.clone());
             Ok(LowerItemId(item))
         })
     }
@@ -120,16 +131,28 @@ impl LowerQueueClient for FakeLower {
         item_id: LowerItemId,
     ) -> Pin<Box<dyn Future<Output = Result<LowerItemStatus, LowerClientError>> + Send + 'a>> {
         Box::pin(async move {
-            let hold = self.lock().hold;
+            let (hold, fail) = {
+                let state = self.lock();
+                (state.hold, state.fail_status)
+            };
             Ok(LowerItemStatus {
                 item_id,
-                state: if hold {
+                state: if fail {
+                    LowerItemState::Failed
+                } else if hold {
                     LowerItemState::Executing
                 } else {
                     LowerItemState::Completed
                 },
                 waiting_for: Vec::new(),
-                failed_devices: Vec::new(),
+                failed_devices: if fail {
+                    vec![nos_txn::lsa_queue::LowerFailedDevice {
+                        name: "pe1".to_owned(),
+                        reason: "lower rejected the change".to_owned(),
+                    }]
+                } else {
+                    Vec::new()
+                },
             })
         })
     }
@@ -207,6 +230,7 @@ fn build_top(
     };
     let settings = LsaSettings {
         poll_interval: Duration::from_millis(20),
+        retry_delay: Duration::from_millis(100),
         ..LsaSettings::default()
     };
     let queue_client: Arc<dyn LowerQueueClient> = Arc::clone(fake) as _;
@@ -471,6 +495,108 @@ async fn ltr_a_lower_node_that_refuses_the_rollback_is_named_in_the_answer() -> 
     assert!(
         message.contains(bench.node.as_str()),
         "the failing lower node is named: {message}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ltr_unreachable_lower_replays_and_top_state_follows_completion() -> Res {
+    let bench = Bench::new().await?;
+    let alice = identity(&format!("alice-{}", random_suffix()));
+    let value = format!("loc-{}", random_suffix());
+    bench.set_location(&alice, &value).await?;
+    bench.fake.lock().unreachable = true;
+
+    let core = Arc::clone(&bench.core);
+    let author = alice.clone();
+    let submit = tokio::spawn(async move {
+        core.commit_queued(&author, QueuedCommitRequest::default())
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if bench.fake.lock().submission_attempts == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+            break;
+        }
+    })
+    .await?;
+    let active = bench
+        .top
+        .queue()
+        .list(nos_txn::lsa_queue::LsaFilter::default())?;
+    assert_eq!(
+        active.len(),
+        1,
+        "the item stays in the top queue while offline"
+    );
+    assert!(
+        !active[0].transient_errors.is_empty(),
+        "the unreachable lower node is visible as transient"
+    );
+    bench.fake.lock().unreachable = false;
+
+    let item = tokio::time::timeout(Duration::from_secs(5), submit).await???;
+    let finished = tokio::time::timeout(
+        Duration::from_secs(3),
+        bench.top.queue().wait(
+            nos_txn::commit_queue::IdElement(item),
+            Some(Duration::from_secs(2)),
+        ),
+    )
+    .await??;
+    let record = match finished {
+        nos_txn::lsa_queue::LsaWaitResult::Completed(record) => record,
+        nos_txn::lsa_queue::LsaWaitResult::TimedOut => return Err("top item stayed active".into()),
+    };
+    assert!(
+        record.failed.is_empty(),
+        "lower completion must clear the failure"
+    );
+    let fake = bench.fake.lock();
+    assert_eq!(
+        fake.submitted.len(),
+        1,
+        "retry accepted exactly one lower item"
+    );
+    assert_eq!(
+        fake.applied_payloads.len(),
+        1,
+        "the payload is applied after reconnect"
+    );
+    assert!(
+        fake.applied_payloads[0].contains(&value),
+        "final lower payload: {}",
+        fake.applied_payloads[0]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ltr_top_queue_records_the_lower_failure() -> Res {
+    let bench = Bench::new().await?;
+    let alice = identity(&format!("alice-{}", random_suffix()));
+    bench
+        .set_location(&alice, &format!("loc-{}", random_suffix()))
+        .await?;
+    bench.fake.lock().fail_status = true;
+    let item = bench
+        .core
+        .commit_queued(&alice, QueuedCommitRequest::default())
+        .await?;
+    let status = bench.wait_end(&alice, item).await?;
+    assert_eq!(
+        status.state,
+        QueueItemState::Failed,
+        "top state follows the lower failure"
+    );
+    let details = bench.top.queue().completed(10)?;
+    assert!(
+        details
+            .iter()
+            .any(|record| record.id.0 == item && !record.failed.is_empty())
     );
     Ok(())
 }

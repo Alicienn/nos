@@ -308,6 +308,7 @@ struct MixedBench {
     ops: OperationsNetconf,
     session: InfoSession,
     simulator: SimulatorHandle,
+    simulator_two: SimulatorHandle,
     _dir: TestDir,
 }
 
@@ -398,6 +399,17 @@ impl MixedBench {
             )),
             "initial config",
         )));
+        let mut sim_two = sim.clone();
+        sim_two.name = "sim-r2".to_owned();
+        let simulator_two = ok(Simulator::start(sim_two).await, "start second simulator");
+        sim.behaviors.outages.push(Failure {
+            trigger: Trigger::Content {
+                operation: "edit-config".to_owned(),
+                contains: "mixed-queue-r1".to_owned(),
+            },
+            effect: Effect::CutConnection,
+            repetition: Repetition::Once,
+        });
         let simulator = ok(Simulator::start(sim).await, "start simulator");
 
         let cfg = Configuration {
@@ -420,7 +432,11 @@ impl MixedBench {
         );
         let core = Arc::new(
             ServerCore::new(Arc::clone(&server), Arc::new(served.schema))
-                .with_package_modules(served.package_modules),
+                .with_package_modules(served.package_modules)
+                .with_commit_queue_settings(nos_txn::commit_queue::QueueSettings {
+                    retry_delay: Duration::from_millis(100),
+                    ..nos_txn::commit_queue::QueueSettings::default()
+                }),
         );
         let context = Arc::new(ListenersContext::new(
             Arc::clone(&core) as Arc<dyn Core>,
@@ -449,6 +465,7 @@ impl MixedBench {
         );
         let _ = cli.opening_bytes();
         let port = simulator.address().port();
+        let port_two = simulator_two.address().port();
         for line in [
             "configure".to_owned(),
             "devices device r1 address 127.0.0.1".to_owned(),
@@ -458,6 +475,13 @@ impl MixedBench {
             "commit".to_owned(),
             "devices device r1 ssh fetch-host-keys".to_owned(),
             "devices device r1 sync-from".to_owned(),
+            "devices device r2 address 127.0.0.1".to_owned(),
+            format!("devices device r2 port {port_two}"),
+            "devices device r2 profile mixed-sim".to_owned(),
+            "devices device r2 credentials CARGO_PKG_NAME CARGO_MANIFEST_DIR".to_owned(),
+            "commit".to_owned(),
+            "devices device r2 ssh fetch-host-keys".to_owned(),
+            "devices device r2 sync-from".to_owned(),
         ] {
             let out = cli.receive_bytes(format!("{line}\r").as_bytes()).await;
             let text = String::from_utf8_lossy(&out.bytes).into_owned();
@@ -484,6 +508,7 @@ impl MixedBench {
             ops: OperationsNetconf::new_items(context),
             session,
             simulator,
+            simulator_two,
             _dir: dir,
         }
     }
@@ -500,6 +525,10 @@ impl MixedBench {
 
     fn device_running(&self) -> String {
         format!("{:?}", self.simulator.config(Datastore::Running))
+    }
+
+    fn device_two_running(&self) -> String {
+        format!("{:?}", self.simulator_two.config(Datastore::Running))
     }
 
     async fn server_running_xml(&self) -> String {

@@ -840,6 +840,125 @@ impl ServerCore {
                 });
             }
             drop(service_lock);
+        } else if options.commit_queue.is_none() {
+            let (service_plan, _, _, _, service_lock) = self
+                .server
+                .compute_service_batch_plan_with_context(
+                    &commit.requests,
+                    commit.server_config.as_deref(),
+                    Some(&self.schema_server),
+                    &commit.candidate_targets,
+                )
+                .await?;
+            let mut stored = nos_services::memory::plan_annexes(&service_plan)
+                .map_err(|error| NorthError::Service(Box::new(error)))?;
+            if let Some(bytes) = &commit.server_config {
+                stored.writes.push(nos_services::memory::MemoryAnnex {
+                    key: SERVER_CONFIG_ANNEX_KEY.to_owned(),
+                    bytes: bytes.clone(),
+                });
+            }
+            let cycle = CycleServices::new(
+                Arc::clone(&self.server.services_registry),
+                Arc::clone(&self.server.schemas_services) as Arc<dyn FournisseurSchemasService>,
+            );
+            let transaction = cycle
+                .schedule(
+                    &service_plan,
+                    self.server.as_ref(),
+                    &OptionsTransaction::new_items(&identity.name, &message),
+                    &stored,
+                )
+                .map_err(|error| NorthError::Service(Box::new(error)))?;
+            let devices = transaction
+                .devices
+                .iter()
+                .map(|device| device.sequence.device.clone())
+                .collect::<Vec<_>>();
+            let queue_settings = self
+                .queue_settings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let queued_devices = self.configured_commit_queue_devices(
+                &devices,
+                queue_settings.activated_by_default,
+            )?;
+            if !queued_devices.is_empty() {
+                let mut queue_transaction = transaction.clone();
+                queue_transaction
+                    .devices
+                    .retain(|device| queued_devices.contains(&device.sequence.device));
+                let mut direct_transaction = transaction.clone();
+                direct_transaction
+                    .devices
+                    .retain(|device| !queued_devices.contains(&device.sequence.device));
+                direct_transaction.annexes.clear();
+                let direct_result = if direct_transaction.devices.is_empty() {
+                    Ok(None)
+                } else {
+                    self.server
+                        .apply_transaction(
+                            &direct_transaction,
+                            Some(transaction.fingerprint),
+                            &message,
+                            &identity.name,
+                        )
+                        .await
+                        .map(Some)
+                };
+                let request = nos_north::tls::NorthCommitQueueOptions {
+                    dispatch: nos_txn::commit_queue::Dispatch::Asynchronous,
+                    timeout: None,
+                    error_option: None,
+                    services: commit
+                        .requests
+                        .iter()
+                        .map(service_request_reference)
+                        .collect(),
+                };
+                let (queue_id, finished) = self
+                    .deposit_device_transaction(
+                        queue_transaction,
+                        &identity.name,
+                        &message,
+                        request,
+                    )
+                    .await?;
+                if let Some((device, reason)) =
+                    finished.as_ref().and_then(|item| item.failed_items.first())
+                {
+                    return Err(NorthError::CommitQueue(Box::new(
+                        nos_txn::errors::CommitQueueError::SendFailed {
+                            device: device.clone(),
+                            reason: reason.clone(),
+                        },
+                    )));
+                }
+                direct_result?;
+                drop(service_lock);
+                self.service_plans
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+                if commit.candidate {
+                    self.clear_service_candidate();
+                    for (device, _) in &commit.candidate_targets {
+                        self.candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(device);
+                    }
+                    self.invalidate_candidate_plans();
+                }
+                return Ok(NorthboundCommitResult {
+                    transaction: id,
+                    queue_id: Some(queue_id),
+                    version: None,
+                    plan_text: None,
+                });
+            }
+            drop(service_lock);
         }
         let groups = self.service_groups(&commit.requests)?;
         let report = self
@@ -926,6 +1045,7 @@ impl ServerCore {
             .into_iter()
             .map(|(request, _)| request)
             .collect::<Vec<_>>();
+        let services = requests.iter().map(service_request_reference).collect();
         self.ensure_one_package(&requests)?;
         let mut nodes = BTreeMap::new();
         let mut transaction = nos_txn::tracked::IdTransaction::new();
@@ -1010,6 +1130,7 @@ impl ServerCore {
             author: identity.name.clone(),
             message,
             comment: request.comment.clone().unwrap_or_default(),
+            services,
         };
         let touched = nodes.keys().cloned().collect::<Vec<_>>();
         let plan = LowerNodePlan { transaction, nodes };
