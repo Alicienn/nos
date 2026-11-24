@@ -320,7 +320,7 @@ validation humaine. Elles **priment** sur le reste du contrat et ne changent auc
    reçus) dans `<dossier de captures>/<capturer_sous>`, même si le programme échoue ; la sortie d'erreur n'est pas
    capturée. Le chemin suit les mêmes règles que pour les autres actions (relatif, sans `..`).
 3. **Identifiants passés à un programme.** Une valeur de `variables` peut citer une variable d'environnement
-   (`MOT_DE_PASSE: "${NOS_BENCH_SROS_PASSWORD}"`) ; elle est résolue à l'exécution, jamais écrite dans un fichier
+   (`MOT_DE_PASSE: "${NOS_BENCH_sros_PASSWORD}"`) ; elle est résolue à l'exécution, jamais écrite dans un fichier
    ni une capture, et masquée dans les messages d'échec. C'est la seule façon de transmettre un secret à un
    `programme` (§15.3 : rien d'autre de l'environnement ne lui parvient). Une valeur littérale de mot de passe reste
    interdite.

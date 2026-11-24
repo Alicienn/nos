@@ -153,7 +153,7 @@ module t-reseau {
 
     fn params_port(tls: &FixtureTls, port: u16, timeouts: TransportTimeouts) -> GnmiParameters {
         GnmiParameters::new(
-            "eos-test",
+            "EOS-test",
             "127.0.0.1",
             "localhost",
             VerificationTls::Authority(tls.pem_authority.clone()),

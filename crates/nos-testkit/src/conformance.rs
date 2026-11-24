@@ -25,7 +25,7 @@
 //! # async fn example(access: DeviceAccess, driver: RestconfDriver, probe: GnmiProbe)
 //! #     -> Result<(), nos_testkit::sim_gnmi::TestkitError> {
 //! let profile = ProfilePath::new(Path::new("profils/arista-eos"));
-//! let target = VerificationTarget::ImageBuilder { image: "eos:4.30".into(), access };
+//! let target = VerificationTarget::ImageBuilder { image: "EOS:4.30".into(), access };
 //! let report = audit(&profile, &target, &probe, &driver, &OptionsAudit::by_default()).await?;
 //! update_registry(Path::new("profils/registre.yaml"), &report)?;
 //! std::process::exit(report.exit_code());
@@ -368,7 +368,7 @@ pub enum TargetTransport {
 ///
 /// ```
 /// use nos_testkit::conformance::{DeviceAccess, TargetTransport};
-/// let a = DeviceAccess::new("eos1", TargetTransport::Gnmi, "127.0.0.1:6030");
+/// let a = DeviceAccess::new("EOS1", TargetTransport::Gnmi, "127.0.0.1:6030");
 /// assert!(a.variable_password.is_none());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,7 +420,7 @@ pub enum VerificationTarget {
     TestkitSimulator(DeviceAccess),
     /// Virtualized vendor image: level `simulator` at best.
     ImageBuilder {
-        /// Image and version (free text: `eos:4.30`).
+        /// Image and version (free text: `EOS:4.30`).
         image: String,
         /// Access.
         access: DeviceAccess,

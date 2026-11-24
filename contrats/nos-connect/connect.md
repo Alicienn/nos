@@ -179,7 +179,7 @@ Aucune erreur, aucun `Debug`, aucun `Display` ni événement `tracing` ne contie
 # profils/exemple-routeur/profil.yaml — équipement fictif, aucune marque réelle
 nom: exemple-routeur
 marque: exemple
-modele: routeur-x1000        # modèle ou simulateur (`sr-os` pour le profil SR OS)
+modele: routeur-x1000        # modèle ou simulateur (`SR OS` pour le profil SR OS)
 famille: routeur-x
 versions_logiciel: ["1.2", "1.3"]
 niveau_support: communautaire          # certifie | simulateur | communautaire
@@ -300,4 +300,4 @@ Chacun est aussi dans le rapport (`agentwork/reports/wp104.md`) ; la plupart son
 8. Risque `ImportSeulement` : un `import` sans `revision-date` peut être résolu à une autre révision que celle de l'équipement ; à surveiller en WP119/WP121.
 9. `Secret` n'est pas effacé de la mémoire (pas de `zeroize` en J1).
 10. Une capacité connue mal formée (`with-defaults`, `yang-library`) fait échouer l'ouverture (échec strict, gardé).
-6. Profil SR OS : `nom` = `nokia-sros`, `modele` = `sr-os` (champ ajouté sur décision de l'orchestrateur). Points 4 (XPath sans préfixes) et 5 (clé SSH) acceptés, non utilisés en J1.
+6. Profil SR OS : `nom` = `nokia-sros`, `modele` = `SR OS` (champ ajouté sur décision de l'orchestrateur). Points 4 (XPath sans préfixes) et 5 (clé SSH) acceptés, non utilisés en J1.

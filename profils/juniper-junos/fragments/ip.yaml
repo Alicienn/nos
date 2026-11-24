@@ -1,0 +1,4 @@
+# Minimal test intent: add a documentation IPv4 address.
+interface:
+  name: ge-0/0/0
+  adresse_ipv4: 192.0.2.10/24

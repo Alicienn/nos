@@ -1,0 +1,8 @@
+# Example OpenConfig configuration with no vendor-specific data.
+interfaces:
+  interface:
+    - name: Ethernet1
+      config:
+        name: Ethernet1
+        description: exemple-conformance
+        enabled: true

@@ -1,0 +1,19 @@
+# Example of VLAN and access port attachment in OpenConfig.
+network-instances:
+  network-instance:
+    - name: default
+      vlans:
+        vlan:
+          - vlan-id: 100
+            config:
+              vlan-id: 100
+              name: exemple-vlan100
+              status: ACTIVE
+interfaces:
+  interface:
+    - name: Ethernet2
+      ethernet:
+        switched-vlan:
+          config:
+            interface-mode: ACCESS
+            access-vlan: 100

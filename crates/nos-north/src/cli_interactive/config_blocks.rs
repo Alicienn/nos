@@ -560,12 +560,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_nokia_sample_fixture() {
+    fn parses_project_authored_md_cli_fixture() {
         let fixture = include_str!("../../tests/fixtures/nokia-md-cli-sample.cfg");
         let started = std::time::Instant::now();
-        let parsed = parse(fixture).expect("the checked-in Nokia sample is valid");
+        let parsed = parse(fixture).expect("the project-authored example is valid");
         let elapsed = started.elapsed();
-        eprintln!("Nokia sample parsing: {elapsed:?}");
+        eprintln!("MD-CLI example parsing: {elapsed:?}");
         assert!(elapsed < std::time::Duration::from_secs(2));
         assert!(
             parsed.len() > 100,

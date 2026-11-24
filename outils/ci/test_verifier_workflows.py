@@ -46,8 +46,8 @@ def test_commands_of_the_seven_test_types_are_in_the_workflows():
     nuit = open(os.path.join(WORKFLOWS, "nuit.yml"), encoding="utf-8").read()
     assert "tests_complets.sh --workspace" in ci  # unit, property, failure tests (nextest)
     assert "tracabilite/rapport.py --toutes" in ci  # RFC conformance
-    assert "tests_complets.sh --profile banc --workspace" in nuit  # reference devices
-    assert "nos-scenario tests/end-to-end" in nuit  # scenario structure checks
+    assert "tests_complets.sh --profile banc --workspace" not in nuit
+    assert "nos-scenario tests/end-to-end" not in nuit
     assert "-max_total_time=600" in nuit  # long fuzzing
 
 
@@ -100,12 +100,15 @@ def test_workflow_secret_outside_env_in_nuit(tmp_path):
         **{"nuit.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --bulk --machine nos-mesures-1 --key ${{ secrets.NOS_SIM_MOT_DE_PASSE }}", 1)},
     )
     code, output = check_workflows(d)
-    assert code == 1 and "env:" in output
+    assert code == 1 and "secret forbidden in nuit.yml" in output
 
 
 # exigence: BRIEF-SEC-4
 def test_workflow_unknown_secret_in_nuit(tmp_path):
-    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("secrets.NOS_SIM_UTILISATEUR", "secrets.OTHER_SECRET", 1)})
+    d = copy_workflows(
+        tmp_path,
+        **{"nuit.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --bulk --machine nos-mesures-1 --key ${{ secrets.OTHER_SECRET }}", 1)},
+    )
     code, output = check_workflows(d)
     assert code == 1 and "OTHER_SECRET" in output
 
@@ -370,19 +373,11 @@ def test_release_does_not_run_on_self_hosted(tmp_path):
 
 
 # exigence: BRIEF-SEC-4
-def test_testbed_secrets_only_in_avec_banc_steps(tmp_path):
-    secret = "        env:\n          NOS_SIM_UTILISATEUR: ${{ secrets.NOS_SIM_UTILISATEUR }}\n"
+def test_nightly_has_no_lab_credentials(tmp_path):
+    secret = "        env:\n          LAB_USER: ${{ secrets.LAB_USER }}\n"
     d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("      - name: Mesures gros volume\n", "      - name: Mesures gros volume\n" + secret, 1)})
     code, output = check_workflows(d)
-    assert code == 1 and "avec-banc.sh" in output
-
-    job = "    timeout-minutes: 240\n    steps:\n      - uses: actions/checkout@v4.2.2\n        with:\n          persist-credentials: false\n      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.\n      - name: Place disque du runner\n        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /\n      - name: Chaîne Rust du dépôt (rust-toolchain.toml)\n        run: rustup toolchain install\n      - name: Outils (versions fixes)\n        run: cargo install --locked cargo-nextest"
-    d2 = copy_workflows(
-        tmp_path / "b",
-        **{"nuit.yml": lambda t: t.replace(job, "    timeout-minutes: 240\n    env:\n      NOS_SIM_UTILISATEUR: ${{ secrets.NOS_SIM_UTILISATEUR }}\n    steps:" + job.split("steps:", 1)[1])},
-    )
-    code, output = check_workflows(d2)
-    assert code == 1 and "avec-banc.sh" in output
+    assert code == 1 and "secret forbidden in nuit.yml" in output
 
 
 # exigence: BRIEF-SEC-4

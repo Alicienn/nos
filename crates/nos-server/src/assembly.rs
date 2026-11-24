@@ -16565,10 +16565,7 @@ mod tests {
             nos_north::tls::Core::source_module(&*core, "nokia-conf", Some("2025-10-01"))
                 .await
                 .expect("known YANG text returned");
-        assert_eq!(
-            source_module,
-            nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST
-        );
+        assert_eq!(source_module, nos_testkit::sim_sros::MODULE_NOKIA_CONF_TEST);
         let inet_types = nos_north::tls::Core::source_module(&*core, "ietf-inet-types", None)
             .await
             .expect("compiled IETF source is returned");

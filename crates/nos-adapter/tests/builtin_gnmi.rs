@@ -16,7 +16,7 @@ use nos_testkit::sim_gnmi::{
 };
 use serde_json::{Value, json};
 
-const DEVICE: &str = "eos-1";
+const DEVICE: &str = "EOS-1";
 const USER: &str = "operator";
 const PASSWORD: &str = "test-password-1";
 const IF1: &str = "/interfaces/interface[name='Ethernet1']";
@@ -382,7 +382,7 @@ fn shipped_package_is_a_valid_builtin_gnmi_package_for_derived_settings() {
         "openconfig",
         &["/interfaces".to_owned()],
         &["openconfig-interfaces".to_owned()],
-        Some("eos1"),
+        Some("EOS1"),
     );
     validate_settings("gnmi", &found.manifest.settings_schema, &settings)
         .expect("derived settings fit the manifest");

@@ -6,7 +6,7 @@
 //! public (OpenConfig model names), no vendor content.
 //!
 //! The tests `p01` to `p07` judge the profile and the client. The tests `b01` to `b09` replay
-//! "dry run", against the simulator, the nine scenarios of the testbed (`banc_eos.rs`): same sequence,
+//! "dry run", against the simulator, the nine scenarios for this profile: same sequence,
 //! same checks, without EOS. They carry the same names as the testbed ones because the line
 //! `done_when` of the spec looks for them in this file (see the report).
 //!
@@ -391,7 +391,7 @@ async fn start_fake(
         FixtureTls::generate(&OptionsFixtureTls::by_default()),
         "test certificate",
     );
-    let mut config = ConfigGnmiSimulator::new_value("eos-sim-513", fixture.identity_server());
+    let mut config = ConfigGnmiSimulator::new_value("EOS-sim-513", fixture.identity_server());
     config.authentication = GnmiAuthentication::Credentials(vec![GnmiIdentifier {
         user: USER.to_owned(),
         password: SecretGnmi::new(PASSWORD),
@@ -423,7 +423,7 @@ async fn fake_complete() -> Fake {
 
 fn parameters(bogus: &Fake) -> GnmiParameters {
     GnmiParameters::new(
-        "eos-sim",
+        "EOS-sim",
         "127.0.0.1",
         "localhost",
         VerificationTls::Authority(bogus.fixture.pem_authority.clone()),
@@ -881,7 +881,7 @@ fn p07_absence_files_yang_builder() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Dry-run replay of the testbed scenarios, against the simulator (same names as `banc_eos.rs`)
+// Dry-run replay of the profile scenarios against the simulator.
 // ---------------------------------------------------------------------------------------
 
 // exigence: gNMI-spec-3.2-MUST-1
