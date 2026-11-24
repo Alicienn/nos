@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use nos_compat::errors::CompatError;
 use nos_compat::meta_package::CallbackModel;
 use nos_compat::python_bridge::{
-    ConfigBridge, DefinitionVm, IdVm, PythonBridge, PythonComponent, VERSION_PROTOCOL,
+    CdbChange, ConfigBridge, DefinitionVm, IdVm, PythonBridge, PythonComponent, VERSION_PROTOCOL,
     VmComponentStatus, VmState, VmStatus,
 };
 use nos_services::errors::ServiceError;
@@ -191,6 +191,17 @@ for _spec in [s for s in opt("points", "pt-%s:paquet.Service:0:0" % VM).split(";
         ),
     )
     noter("point", _point, _c)
+
+for _spec in [s for s in opt("cdb").split(";") if s]:
+    _path, _classe, _priorite, _oper = _spec.split("|")
+    _r, _c = appeler(
+        "RecordCdbSubscriber",
+        pb.DemandeAbonnementCdb(
+            context=ctx(), keypath=_path, class_name=_classe,
+            priority=int(_priorite), operational=(_oper == "1"),
+        ),
+    )
+    noter("cdb_subscriber", _path, _c)
 
 _STATUTS = {"ok": pb.COMPONENT_STATUS_STARTS, "echec": pb.COMPONENT_STATUS_IN_FAILURE}
 for _spec in [s for s in opt("composants").split(";") if s]:
@@ -442,6 +453,14 @@ try:
     for _msg in APPEL:
         if _msg.WhichOneof("body") == "stop":
             traiter_arret(_msg)
+        elif _msg.WhichOneof("body") == "cdb_changes":
+            for _change in _msg.cdb_changes.changes:
+                noter("cdb_change", _change.keypath, _change.operation,
+                      _change.old_value if _change.has_old_value else "",
+                      _change.new_value if _change.has_new_value else "")
+            ENVOI.put(pb.MessageVm(response=pb.ReponseRappel(
+                id_demande=_msg.id_demande, success=pb.SuccesRappel()
+            )).SerializeToString())
         else:
             threading.Thread(target=traiter, args=(_msg,), daemon=True).start()
 except grpc.RpcError as _e:
@@ -2235,6 +2254,61 @@ async fn recording_of_points_and_component_state() {
     assert_eq!(error.class_name, "RuntimeError");
     assert_eq!(error.message, "setup a echoue");
     assert!(error.trace.starts_with("Traceback") && error.trace.contains('\n'));
+    bridge.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cdb_subscription_is_recorded_and_matching_committed_changes_are_delivered() {
+    let bench = Bench::new("cdb");
+    let bridge = start(bench.config()).await;
+    let vm = launch(
+        &bridge,
+        bench.definition_packages(
+            "cdb-vm",
+            &["pa"],
+            &["cdb=/m:root|pa.main.Subscriber|7|0;/m:oper|pa.main.OperSubscriber|9|1"],
+        ),
+    )
+    .await;
+    wait_ready(&bridge, vm.name()).await;
+
+    let subscriptions = bridge.cdb_subscribers_recorded();
+    assert_eq!(subscriptions.len(), 2);
+    assert_eq!(subscriptions[0].keypath, "/m:root");
+    assert_eq!(subscriptions[0].vm, vm);
+    assert_eq!(subscriptions[0].priority, 7);
+    assert!(!subscriptions[0].operational);
+    assert_eq!(subscriptions[1].keypath, "/m:oper");
+    assert_eq!(subscriptions[1].priority, 9);
+    assert!(subscriptions[1].operational);
+
+    bridge
+        .notify_cdb_changes(
+            vec![CdbChange {
+                keypath: "/m:root/leaf".into(),
+                operation: 4,
+                old_value: Some("before".into()),
+                new_value: Some("after".into()),
+            }],
+            false,
+        )
+        .await;
+    let changes = bench.wait_notes(vm.name(), "cdb_change", 1).await;
+    assert_eq!(changes[0], ["/m:root/leaf", "4", "before", "after"]);
+
+    bridge
+        .notify_cdb_changes(
+            vec![CdbChange {
+                keypath: "/m:oper/leaf".into(),
+                operation: 4,
+                old_value: None,
+                new_value: Some("oper".into()),
+            }],
+            true,
+        )
+        .await;
+    let changes = bench.wait_notes(vm.name(), "cdb_change", 2).await;
+    assert_eq!(changes[1], ["/m:oper/leaf", "4", "", "oper"]);
     bridge.stop().await;
 }
 

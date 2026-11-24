@@ -16,6 +16,7 @@ _lock = _threading.RLock()
 _instance = None
 _token = None
 _trace = _threading.local()
+_transaction = _threading.local()
 _process_trace = None
 
 
@@ -108,6 +109,14 @@ def set_traceparent(value):
         _trace.value = value
 
 
+def set_transaction(value):
+    """Sets the read-only transaction attached to the current callback thread."""
+    if value:
+        _transaction.value = int(value)
+    elif hasattr(_transaction, "value"):
+        del _transaction.value
+
+
 def _infer_data_errno(message):
     """Infers a ConfD/NSO error number from a bridge data error message."""
     from ncs import error as _err
@@ -164,10 +173,11 @@ class ClientPont(object):
         self._token = jeton
         self._vm = vm
 
-    def context(self, transaction=0):
+    def context(self, transaction=None):
         """Builds the context bound to the VM and the current transaction."""
         from ncs._proto import pont_python_pb2 as problem
-        return problem.Context(vm=self._vm, transaction=transaction, traceparent=traceparent())
+        current = getattr(_transaction, "value", 0) if transaction is None else transaction
+        return problem.Context(vm=self._vm, transaction=current, traceparent=traceparent())
 
     def call(self, rpc, request):
         """Sends an RPC with a bounded timeout, without exposing the token in the errors."""

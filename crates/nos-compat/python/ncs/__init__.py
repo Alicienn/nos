@@ -27,6 +27,9 @@ MOP_MODIFIED = 3
 MOP_VALUE_SET = 4
 MOP_MOVED_AFTER = 5
 MOP_ATTR_SET = 6
+ITER_STOP = 0
+ITER_RECURSE = 1
+ITER_CONTINUE = 2
 
 # Error code constants re-exported at top level (`ncs.ERR_NOEXISTS`, ...).
 from ncs.error import (  # noqa: E402,F401

@@ -523,6 +523,8 @@ def test_register_service_and_init_args(fake_server, launch_vm):
     assert sorted(p["point"] for p in points) == ["pt-1", "pt-2"]
     for p in points:
         assert "MonService" in p["class_name"]
+
+
         assert p["pre_modification"] is False and p["post_modification"] is False
     assert fake_server.fields("ComponentState")[0]["status"] == "COMPONENT_STATUS_STARTS"
 
@@ -544,6 +546,71 @@ def test_register_service_and_init_args(fake_server, launch_vm):
     creates = vm.wait("create", 2)
     assert creates[0]["ident"] == with_arg[0]["ident"]  # same instance as the one initialized
     assert creates[1]["ident"] != creates[0]["ident"]  # one instance per point
+
+
+def test_cdb_subscribers_receive_committed_change_batches_in_priority_order(fake_server, bridge_environment, launch_vm):
+    vm = launch_vm({"essai": """
+        class Handler(ncs.cdb.Subscriber):
+            def __init__(self, name, priority, fail=False):
+                super().__init__(name=name)
+                self.name = name
+                self.fail = fail
+
+            def pre_iterate(self):
+                return []
+
+            def iterate(self, kp, op, oldv, newv, state):
+                noter("iterate", who=self.name, kp=kp, op=op, oldv=oldv, newv=newv)
+                if self.fail:
+                    raise RuntimeError("subscriber failure")
+                state.append(op)
+                return ncs.ITER_RECURSE
+
+            def post_iterate(self, state):
+                noter("post", who=self.name, state=state)
+
+
+        class OperationalHandler(ncs.cdb.OperSubscriber):
+            def iterate(self, kp, op, oldv, newv, state):
+                noter("operational", kp=kp, op=op)
+                return ncs.ITER_RECURSE
+
+
+        class Main(Application):
+            def setup(self):
+                first = Handler("first", 10, True)
+                first.register("/sv:svc", priority=10)
+                second = Handler("second", 20)
+                second.register("/sv:svc", priority=20)
+                operational = OperationalHandler()
+                operational.register("/oper:state", priority=5)
+                self.register_subscriber(first)
+                self.register_subscriber(second)
+                self.register_subscriber(operational)
+    """}, [("p-essai", "principal", "essai.main.Main")])
+    vm.ready()
+
+    registrations = fake_server.fields("RecordCdbSubscriber")
+    assert [r["priority"] for r in registrations] == [10, 20, 5]
+    assert [r["operational"] for r in registrations] == [False, False, True]
+    for edit in ("create", "modify", "delete"):
+        with ncs.maapi.single_write_trans("admin", "python") as transaction:
+            if edit == "create":
+                transaction.create("/sv:svc{name='a'}")
+            elif edit == "modify":
+                transaction.set_elem("20", "/sv:svc{name='a'}/sv:vlan")
+            else:
+                transaction.delete("/sv:svc{name='a'}")
+            transaction.apply()
+    _wait(lambda: len(vm.events("post")) == 3)
+
+    events = vm.events("iterate")
+    assert [(event["who"], event["op"]) for event in events] == [
+        ("first", 1), ("second", 1), ("first", 4), ("second", 4), ("first", 2), ("second", 2)]
+    assert [(event["who"], event["state"]) for event in vm.events("post")] == [
+        ("second", [1]), ("second", [4]), ("second", [2])]
+    _wait(lambda: any("subscriber failure" in entry["message"]
+                      for entry in fake_server.fields("Log")), message="subscriber exception logged")
 
 
 # exigence: NSO-PYAPI-APPLICATION-02, NSO-PYAPI-APPLICATION-03
@@ -1147,8 +1214,7 @@ def test_import_ncs_exposes_submodules(tmp_path):
 
 # exigence: BRIEF-JUR-4
 def test_nano_service_action_validation_unsupported(fake_server, launch_vm):
-    # Actions, NanoService, and PlanComponent are supported; CDB subscribers still raise
-    # NotImplementedError with the clear unsupported suffix.
+    # Actions, NanoService, PlanComponent, and CDB subscribers are supported.
     assert isinstance(ncs.dp.Action(), ncs.dp.Action)
     assert isinstance(ncs.application.NanoService(), ncs.application.NanoService)
     pc = ncs.application.PlanComponent("/sv:svc{s1}", "vm1", "vn:vm")
@@ -1158,10 +1224,9 @@ def test_nano_service_action_validation_unsupported(fake_server, launch_vm):
     pc.set_failed("ncs:ready")
     assert pc.get_status("ncs:ready") == "failed"
 
-    with pytest.raises(NotImplementedError) as error:
-        ncs.cdb.Subscriber()
-    assert "Subscriber" in str(error.value)
-    assert str(error.value).endswith(SUFFIX)
+    subscriber = ncs.cdb.Subscriber()
+    assert isinstance(subscriber, threading.Thread)
+    assert subscriber._registrations == []
 
     vm = launch_vm({"essai": """
         import ncs.dp

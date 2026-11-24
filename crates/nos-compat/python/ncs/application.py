@@ -34,6 +34,7 @@ _VM_SERVICES = {}
 _VM_ACTIONS = {}
 _VM_VALIDATIONS = {}
 _VM_NANO_SERVICES = {}
+_VM_SUBSCRIBERS = []
 
 
 def _log(message, level, component):
@@ -125,6 +126,7 @@ def _start_vm():
     _VM_ACTIONS.clear()
     _VM_VALIDATIONS.clear()
     _VM_NANO_SERVICES.clear()
+    _VM_SUBSCRIBERS.clear()
     services = _VM_SERVICES
     actions = _VM_ACTIONS
     validations = _VM_VALIDATIONS
@@ -351,6 +353,28 @@ def _start_vm():
             _pont.set_traceparent(None)
         outgoing.put(_problem.MessageVm(response=reply))
 
+    def process_cdb_changes(message):
+        from ncs import MOP_CREATED, MOP_DELETED, MOP_MODIFIED, MOP_VALUE_SET
+        changes = []
+        for change in message.cdb_changes.changes:
+            operation = {1: MOP_CREATED, 2: MOP_DELETED, 3: MOP_MODIFIED, 4: MOP_VALUE_SET}.get(change.operation)
+            if operation is None:
+                continue
+            changes.append((change.keypath, operation,
+                            change.old_value if change.has_old_value else None,
+                            change.new_value if change.has_new_value else None))
+        ordered = sorted(_VM_SUBSCRIBERS,
+                         key=lambda sub: min((r["priority"] for r in sub._registrations), default=0))
+        transaction = message.cdb_changes.context.transaction if message.cdb_changes.HasField("context") else 0
+        for subscriber in ordered:
+            if (subscriber.subtype == 4) != message.cdb_changes.operational:
+                continue
+            subscriber._dispatch(changes, transaction=transaction)
+        outgoing.put(_problem.MessageVm(response=_problem.ReponseRappel(
+            id_demande=message.id_demande,
+            success=_problem.SuccesRappel(),
+        )))
+
     def process_nano(message):
         from ncs.dp import TransCtx
         request = message.nano
@@ -472,6 +496,8 @@ def _start_vm():
                 ).start()
             elif kind == "validation":
                 callbacks_in_progress.append(pool.submit(process_validation, message))
+            elif kind == "cdb_changes":
+                process_cdb_changes(message)
     except BaseException as exc:
         setup_error = exc
     finally:
@@ -484,6 +510,8 @@ def _start_vm():
         _stop_services(nano_services)
         _stop_services(actions)
         _stop_services(validations)
+        for _, component in active_items:
+            _stop_services(component._subscribers)
         _teardown_components(active_items, hello.delai_arret_ms)
         outgoing.put(stop_flow)
         parent_watch.set()
@@ -504,7 +532,8 @@ def _component_state(client, problem, description, status, exception=None):
 
 def _stop_services(services):
     already = set()
-    for service in services.values():
+    items = services.values() if hasattr(services, "values") else services
+    for service in items:
         if id(service) not in already:
             already.add(id(service))
             try:
@@ -549,6 +578,8 @@ class Application(_threading.Thread):
         self._actions = {}
         self._validations = {}
         self._nano_services = {}
+        self._subscribers = []
+        self._cdb_registrations = []
         self._vm_component = self.__class__.__name__
 
     def setup(self):
@@ -594,6 +625,33 @@ class Application(_threading.Thread):
             post_modification=instance._ncs_post is not None))
         self._services[servicepoint] = instance
         _VM_SERVICES[servicepoint] = instance
+
+    def register_subscriber(self, subscriber):
+        """Starts a CDB subscriber registered by this application component."""
+        from ncs.cdb import Subscriber
+        if not isinstance(subscriber, Subscriber):
+            raise TypeError("register_subscriber: subscriber must be an ncs.cdb.Subscriber")
+        if subscriber.app not in (None, self):
+            raise ValueError("register_subscriber: subscriber belongs to another application")
+        subscriber.app = self
+        if subscriber.log is None:
+            subscriber.log = self.log
+        for registration in subscriber._registrations:
+            self._register_cdb_subscriber(subscriber, registration)
+        subscriber.start()
+        self._subscribers.append(subscriber)
+        _VM_SUBSCRIBERS.append(subscriber)
+
+    def _register_cdb_subscriber(self, subscriber, registration):
+        """Registers one subscription point with the bridge and retains it locally."""
+        if not any(item[0] is subscriber and item[1] is registration for item in self._cdb_registrations):
+            self._cdb_registrations.append((subscriber, registration))
+            from ncs._proto import pont_python_pb2 as _problem
+            client = _pont.client()
+            client.call("RecordCdbSubscriber", _problem.DemandeAbonnementCdb(
+                context=client.context(), keypath=registration["path"],
+                class_name=subscriber.__class__.__module__ + "." + subscriber.__class__.__qualname__,
+                priority=registration["priority"], operational=subscriber.subtype == 4))
 
     def debug(self, *args):
         """Logs a line at debug level (via `self.log`)."""

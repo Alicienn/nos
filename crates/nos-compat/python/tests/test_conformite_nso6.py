@@ -1031,10 +1031,13 @@ def test_divers_experimental_cdb_plan_component_and_ned_id(fake_server, bridge_e
     pc.set_failed("ncs:ready")
     assert pc.get_status("ncs:ready") == "failed"
 
+    subscriber = ncs.cdb.Subscriber()
+    assert isinstance(subscriber, ncs.cdb.Subscriber)
+    assert isinstance(ncs.experimental.Subscriber(), ncs.cdb.Subscriber)
+
     for fn, label in (
         (lambda: ncs.experimental.DataCallbacks(), "DataCallbacks"),
         (lambda: ncs.experimental.Query(), "Query"),
-        (lambda: ncs.cdb.Subscriber(), "Subscriber"),
         (lambda: ncs.cdb.connect(), "connect"),
     ):
         with pytest.raises(NotImplementedError) as info:

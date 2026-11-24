@@ -36,11 +36,11 @@ class Query(object):
         return False
 
 
-class Subscriber(object):
-    """Stub for `ncs.experimental.Subscriber`."""
+from ncs.cdb import Subscriber as _CdbSubscriber
 
-    def __init__(self, *args, **kwargs):
-        raise _pont.unsupported("ncs.experimental.Subscriber")
+
+class Subscriber(_CdbSubscriber):
+    """Thread-based experimental subscriber for configuration changes."""
 
 
 class Action(object):

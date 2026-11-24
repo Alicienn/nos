@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-from ncs._proto import pont_python_pb2 as pont__python__pb2
+from . import pont_python_pb2 as pont__python__pb2
 
 GRPC_GENERATED_VERSION = '1.85.1'
 GRPC_VERSION = grpc.__version__
@@ -67,6 +67,11 @@ class ServerStub:
                 '/nos.pont.v1.Server/RecordNanoService',
                 request_serializer=pont__python__pb2.EnregistrerNanoDemande.SerializeToString,
                 response_deserializer=pont__python__pb2.EnregistrerNanoReponse.FromString,
+                _registered_method=True)
+        self.RecordCdbSubscriber = channel.unary_unary(
+                '/nos.pont.v1.Server/RecordCdbSubscriber',
+                request_serializer=pont__python__pb2.DemandeAbonnementCdb.SerializeToString,
+                response_deserializer=pont__python__pb2.ReponseAbonnementCdb.FromString,
                 _registered_method=True)
         self.ComponentState = channel.unary_unary(
                 '/nos.pont.v1.Server/ComponentState',
@@ -196,6 +201,12 @@ class ServerServicer:
         raise NotImplementedError('Method not implemented!')
 
     def RecordNanoService(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RecordCdbSubscriber(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -335,6 +346,11 @@ def add_ServerServicer_to_server(servicer, server):
                     servicer.RecordNanoService,
                     request_deserializer=pont__python__pb2.EnregistrerNanoDemande.FromString,
                     response_serializer=pont__python__pb2.EnregistrerNanoReponse.SerializeToString,
+            ),
+            'RecordCdbSubscriber': grpc.unary_unary_rpc_method_handler(
+                    servicer.RecordCdbSubscriber,
+                    request_deserializer=pont__python__pb2.DemandeAbonnementCdb.FromString,
+                    response_serializer=pont__python__pb2.ReponseAbonnementCdb.SerializeToString,
             ),
             'ComponentState': grpc.unary_unary_rpc_method_handler(
                     servicer.ComponentState,
@@ -588,6 +604,33 @@ class Server:
             '/nos.pont.v1.Server/RecordNanoService',
             pont__python__pb2.EnregistrerNanoDemande.SerializeToString,
             pont__python__pb2.EnregistrerNanoReponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RecordCdbSubscriber(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/nos.pont.v1.Server/RecordCdbSubscriber',
+            pont__python__pb2.DemandeAbonnementCdb.SerializeToString,
+            pont__python__pb2.ReponseAbonnementCdb.FromString,
             options,
             channel_credentials,
             insecure,

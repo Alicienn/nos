@@ -338,6 +338,30 @@ message DemandeNano {
   uint32 timeout_ms = 10;
 }
 
+message ChangementCdb {
+  string keypath = 1;
+  int32 operation = 2;
+  string old_value = 3;
+  string new_value = 4;
+  bool has_old_value = 5;
+  bool has_new_value = 6;
+}
+
+message DemandeAbonnementCdb {
+  Context context = 1;
+  string keypath = 2;
+  string class_name = 3;
+  int32 priority = 4;
+  bool operational = 5;
+}
+
+message ReponseAbonnementCdb { ErreurPont error = 15; }
+message DemandeChangementsCdb {
+  Context context = 1;
+  repeated ChangementCdb changes = 2;
+  bool operational = 3;
+}
+
 // Message from the server to the VM. id_demande is unique per VM and per launch.
 message MessageServeur {
   uint64 id_demande = 1;
@@ -349,6 +373,7 @@ message MessageServeur {
     DemandeAbortAction abort_action = 6;
     DemandeValidation validation = 7;
     DemandeNano nano = 8;
+    DemandeChangementsCdb cdb_changes = 9;
   }
 }
 
@@ -657,6 +682,7 @@ service Server {
   rpc RecordAction(EnregistrerActionDemande) returns (EnregistrerActionReponse);
   rpc RecordValidation(EnregistrerValidationDemande) returns (EnregistrerValidationReponse);
   rpc RecordNanoService(EnregistrerNanoDemande) returns (EnregistrerNanoReponse);
+  rpc RecordCdbSubscriber(DemandeAbonnementCdb) returns (ReponseAbonnementCdb);
   rpc ComponentState(EtatComposantDemande) returns (EtatComposantReponse);
 
   rpc OpenSession(OuvrirSessionDemande) returns (OuvrirSessionReponse);
