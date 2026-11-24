@@ -7412,13 +7412,9 @@ impl Server {
         author: &str,
     ) -> Result<Arc<YangContext>, NorthError> {
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
-        if let Some(schema) = self
+        let ned_schema = self
             .ned_schema_for_device(&eq)
-            .map_err(NorthError::Device)?
-        {
-            self.publish_service_schema(&eq.id, &schema);
-            return Ok(self.record_schema(&eq.id, eq.capabilities.clone(), schema));
-        }
+            .map_err(NorthError::Device)?;
         if adapter_settings(profile).is_some() {
             return self
                 .obtain_or_rebuild_schema(&eq, profile)
@@ -7441,7 +7437,9 @@ impl Server {
             })
         };
 
-        let res_schema = if let Some(ctx) = schema_existing {
+        let res_schema = if let Some(schema) = ned_schema {
+            Ok(schema)
+        } else if let Some(ctx) = schema_existing {
             Ok(ctx)
         } else {
             let mut cache = self.cache.clone();
@@ -7462,6 +7460,40 @@ impl Server {
             .map_err(|e| NorthError::Device(Box::new(e)))?;
 
         Ok(self.record_schema(&eq.id, caps, schema))
+    }
+
+    async fn ensure_device_ready(&self, id: &DeviceId, author: &str) -> Result<(), NorthError> {
+        let (record, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if adapter_settings(profile).is_some() {
+            return Ok(());
+        }
+        if record.capabilities.is_empty() {
+            self.load_models_internal(id, author).await?;
+        }
+        Ok(())
+    }
+
+    async fn ensure_service_device_ready(
+        &self,
+        id: &DeviceId,
+        author: &str,
+    ) -> Result<(), NorthError> {
+        self.ensure_device_ready(id, author).await?;
+        let (record, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        if adapter_settings(profile).is_some() {
+            return Ok(());
+        }
+        let schema = self
+            .obtain_or_rebuild_schema(&record, profile)
+            .map_err(NorthError::Device)?;
+        let stored = self
+            .store
+            .read_config(id, &schema)
+            .map_err(|error| NorthError::Storage(Box::new(error)))?;
+        if stored.is_none() {
+            self.sync_from_internal(id, author).await?;
+        }
+        Ok(())
     }
 
     async fn sync_from_internal(
@@ -7638,6 +7670,7 @@ impl Server {
     }
 
     async fn verify_drifts_unrecorded(&self, id: &DeviceId) -> Result<DriftReport, NorthError> {
+        self.ensure_device_ready(id, "check-sync").await?;
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
             return self.verify_adapter_drifts(&eq, adapter).await;
@@ -8408,6 +8441,18 @@ impl Server {
         // Inventory projection supplies the server-side device list to the service cycle, but
         // those device names must not become implicit dispatch selectors.
         self.merge_inventory_data(&mut data).await?;
+        for (_, _, targets) in &prepared {
+            for target in targets {
+                if Inventory::on(&self.store)
+                    .obtain(target)
+                    .map_err(|error| NorthError::Device(Box::new(error)))?
+                    .is_some()
+                {
+                    self.ensure_service_device_ready(target, "service-commit")
+                        .await?;
+                }
+            }
+        }
         Ok((data, operations, prepared))
     }
 
@@ -8579,6 +8624,17 @@ impl Server {
                     }
                     base_configs.insert(name, base_tree);
                     continue;
+                }
+                let id = DeviceId::new(&name).map_err(|error| NorthError::Usage {
+                    message: error.to_string(),
+                })?;
+                if Inventory::on(&self.store)
+                    .obtain(&id)
+                    .map_err(|error| NorthError::Device(Box::new(error)))?
+                    .is_some()
+                {
+                    self.ensure_service_device_ready(&id, "service-commit")
+                        .await?;
                 }
                 loaded |= matches!(
                     self.load_service_device_with_base(
@@ -12035,6 +12091,9 @@ impl Server {
         annexes: &[AnnexWrite],
     ) -> Result<nos_txn::transaction::PlanTransaction, NorthError> {
         let start = std::time::Instant::now();
+        for (id, _) in &targets {
+            self.ensure_device_ready(id, "commit").await?;
+        }
         let connector = NetconfConnector::new();
         let clock = SystemClock;
         let mut context =

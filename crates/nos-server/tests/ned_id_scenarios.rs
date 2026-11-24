@@ -596,16 +596,12 @@ async fn multi_ned_service_end_to_end_dry_run_commit_sync_from_and_check_sync() 
             "commit".to_owned(),
             "devices device r1 ssh fetch-host-keys".to_owned(),
             "devices device r2 ssh fetch-host-keys".to_owned(),
-            "devices device r1 sync-from".to_owned(),
-            "devices device r2 sync-from".to_owned(),
-            "devices device r1 check-sync".to_owned(),
-            "devices device r2 check-sync".to_owned(),
         ],
     )
     .await;
     assert!(
-        cli_out.contains("r1: in sync") && cli_out.contains("r2: in sync"),
-        "initial check-sync: {cli_out}"
+        !cli_out.contains("synchronized"),
+        "devices must remain unconnected: {cli_out}"
     );
     for exchange in sim_v1.log().into_iter().chain(sim_v2.log()) {
         if exchange.direction == Direction::Received && exchange.xml.contains("<get-config") {
