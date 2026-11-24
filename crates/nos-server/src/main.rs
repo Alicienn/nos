@@ -805,7 +805,7 @@ fn monitor_python_relaunches(
 
 async fn start_compat_j6(
     compat: &config::CompatJ6,
-    server: &Server,
+    server: &std::sync::Arc<Server>,
 ) -> anyhow::Result<std::sync::Arc<nos_compat::python_bridge::PythonBridge>> {
     use nos_compat::loader::{ConfigLoader, Loader};
     use nos_compat::python_bridge::{ConfigBridge, PythonBridge};

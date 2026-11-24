@@ -1454,6 +1454,7 @@ struct SandboxWrites {
     templates: Arc<RwLock<TemplateCatalog>>,
     effects: Vec<DeviceEffect>,
     read_only: bool,
+    operational_only: bool,
 }
 
 impl SandboxWrites {
@@ -1467,6 +1468,7 @@ impl SandboxWrites {
             templates,
             effects: Vec::new(),
             read_only: false,
+            operational_only: false,
         }
     }
 }
@@ -1520,8 +1522,52 @@ pub fn create_read_only_sandbox(
         templates: Arc::new(RwLock::new(TemplateCatalog::default())),
         effects: Vec::new(),
         read_only: true,
+        operational_only: false,
     }));
     Arc::new(SandboxAccess { state })
+}
+
+/// Write buffer returned for a MAAPI transaction on operational data.
+pub struct OperationalTransactionBuffer {
+    state: Arc<Mutex<SandboxWrites>>,
+}
+
+impl OperationalTransactionBuffer {
+    /// Copies the current operational write buffer for an atomic apply.
+    pub fn snapshot(&self) -> Result<DataTree, ServiceError> {
+        self.state
+            .lock()
+            .map(|state| state.data.clone())
+            .map_err(|_| path_error("/", "operational transaction unavailable"))
+    }
+}
+
+/// Creates a write-buffered access that refuses edits to configuration nodes and device config.
+pub fn create_operational_sandbox(
+    data: DataTree,
+    configs: crate::memory::DevicesState,
+    schemas: Arc<dyn SchemasProvider>,
+) -> (
+    Arc<dyn ServiceTransactionAccess>,
+    OperationalTransactionBuffer,
+) {
+    let state = Arc::new(Mutex::new(SandboxWrites {
+        data,
+        instance: DataPath::root(),
+        configs,
+        schemas,
+        limits: crate::template::evaluation::TemplateLimits::default(),
+        templates: Arc::new(RwLock::new(TemplateCatalog::default())),
+        effects: Vec::new(),
+        read_only: false,
+        operational_only: true,
+    }));
+    (
+        Arc::new(SandboxAccess {
+            state: Arc::clone(&state),
+        }),
+        OperationalTransactionBuffer { state },
+    )
 }
 
 fn path_error(text: &str, reason: &str) -> ServiceError {
@@ -1530,6 +1576,22 @@ fn path_error(text: &str, reason: &str) -> ServiceError {
         position: 0,
         reason: reason.to_owned(),
     }))
+}
+
+fn require_operational_path(sandbox: &SandboxWrites, path: &DataPath) -> Result<(), ServiceError> {
+    if sandbox.operational_only
+        && sandbox
+            .data
+            .schema()
+            .node(&path.to_string())
+            .is_ok_and(|node| node.is_config())
+    {
+        return Err(path_error(
+            &path.to_string(),
+            "operational transaction cannot modify configuration data",
+        ));
+    }
+    Ok(())
 }
 
 fn parse_path(text: &str) -> Result<DataPath, ServiceError> {
@@ -2265,6 +2327,12 @@ impl ServiceTransactionAccess for SandboxAccess {
             match split_device_config_path(path)? {
                 Some(DeviceConfigTarget::Root { .. }) => Ok(None),
                 Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    if sandbox.operational_only {
+                        return Err(path_error(
+                            path,
+                            "operational transaction cannot modify device configuration",
+                        ));
+                    }
                     let (schema, c) = device_subpath(&device, &suffix, &sandbox.schemas)?;
                     if let Some(config) = sandbox.configs.get(&device) {
                         return Ok(config
@@ -2335,6 +2403,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 }
                 None => {
                     let target = parse_data_path(path, sandbox.data.schema())?;
+                    require_operational_path(&sandbox, &target)?;
                     sandbox
                         .data
                         .define_text(&target, value)
@@ -2358,6 +2427,12 @@ impl ServiceTransactionAccess for SandboxAccess {
                     return Err(path_error(path, "cannot create device config root"));
                 }
                 Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    if b.operational_only {
+                        return Err(path_error(
+                            path,
+                            "operational transaction cannot modify device configuration",
+                        ));
+                    }
                     let (schema, c) = device_subpath(&device, &suffix, &b.schemas)?;
                     if !b.configs.contains_key(&device) {
                         b.configs.insert(device.clone(), DataTree::new(schema));
@@ -2378,6 +2453,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 }
                 None => {
                     let target = parse_data_path(path, b.data.schema())?;
+                    require_operational_path(&b, &target)?;
                     b.data
                         .create(&target)
                         .map_err(|e| ServiceError::Data(Box::new(e)))?;
@@ -2400,6 +2476,12 @@ impl ServiceTransactionAccess for SandboxAccess {
                     return Err(path_error(path, "cannot delete device config root"));
                 }
                 Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    if b.operational_only {
+                        return Err(path_error(
+                            path,
+                            "operational transaction cannot modify device configuration",
+                        ));
+                    }
                     let (schema, c) = device_subpath(&device, &suffix, &b.schemas)?;
                     if !b.configs.contains_key(&device) {
                         b.configs.insert(device.clone(), DataTree::new(schema));
@@ -2420,6 +2502,7 @@ impl ServiceTransactionAccess for SandboxAccess {
                 }
                 None => {
                     let target = parse_data_path(path, b.data.schema())?;
+                    require_operational_path(&b, &target)?;
                     delete_tree_path(&mut b.data, &target)?;
                 }
             }
@@ -2590,6 +2673,12 @@ impl ServiceTransactionAccess for SandboxAccess {
                 .map_err(|_| path_error(&p.name, "sandbox unavailable"))?;
             if b.read_only {
                 return Err(path_error(&p.name, "read-only transaction"));
+            }
+            if b.operational_only {
+                return Err(path_error(
+                    &p.name,
+                    "templates are not supported in operational transactions",
+                ));
             }
             let t = {
                 let templates = b
