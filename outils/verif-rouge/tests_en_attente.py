@@ -2,10 +2,8 @@
 
 Usage: tests_en_attente.py [--racine <directory>]
 
-For each code WP `X` in agentwork/packages/ that has a test package (`XT`, or a `...T` package among its
-dependencies that owns the files of its `locked_tests`): if the report of that test package exists and
-agentwork/reports/<x>.md does not exist, the `locked_tests` of `X` are pending. The list (one path per line) is
-written to outils/ci/tests_en_attente.txt (ignored by git). The default working directory is the current one.
+When local package notes are present, compute pending locked tests from them. Otherwise read the public snapshot
+`outils/verif-rouge/tests_en_attente.txt`. The resulting list is written to `outils/ci/tests_en_attente.txt`.
 """
 
 from __future__ import annotations
@@ -37,7 +35,11 @@ def compute(root: str) -> List[str]:
     packages = os.path.join(root, "agentwork", "packages")
     reports = os.path.join(root, "agentwork", "reports")
     if not os.path.isdir(packages):
-        return []
+        snapshot = os.path.join(root, "outils", "verif-rouge", "tests_en_attente.txt")
+        if not os.path.isfile(snapshot):
+            return []
+        with open(snapshot, encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip()]
     files = sorted(f for f in os.listdir(packages) if f.endswith(".md"))
     ids = {}
     for f in files:
