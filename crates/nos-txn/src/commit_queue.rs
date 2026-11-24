@@ -5,7 +5,7 @@
 //! business operations will be provided by WP814.
 
 use sha2::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -978,6 +978,43 @@ impl CommitQueue {
         remove_internal(&self.inner, id)
     }
 
+    /// Removes selected devices from a queued item. Atomic items are unchanged unless every
+    /// participating device is selected. Returns the number of removed device changes.
+    pub fn prune(&self, id: IdElement, devices: &[DeviceId]) -> Result<usize, CommitQueueError> {
+        let selected = devices.iter().cloned().collect::<BTreeSet<_>>();
+        let mut data = keep(&self.inner.data);
+        let item = data
+            .active_items
+            .get_mut(&id)
+            .ok_or(CommitQueueError::UnknownItem { id })?;
+        if matches!(item.state, ItemState::InProgress) {
+            return Err(CommitQueueError::InProgressItem { id });
+        }
+        let total = item.element.changes.len();
+        let count = item
+            .element
+            .changes
+            .keys()
+            .filter(|device| selected.contains(*device))
+            .count();
+        if count == 0 || (item.element.mode == Mode::Atomic && count != total) {
+            return Ok(0);
+        }
+        if count == total {
+            drop(data);
+            self.delete(id)?;
+            return Ok(count);
+        }
+        item.element
+            .changes
+            .retain(|device, _| !selected.contains(device));
+        let item = item.clone();
+        persist_item(&self.inner, &item)?;
+        drop(data);
+        self.inner.change.notify_one();
+        Ok(count)
+    }
+
     /// Removes the requested devices from eligible items and returns their count.
     pub fn purge(&self, devices: &[DeviceId]) -> Result<usize, CommitQueueError> {
         let ids: Vec<_> = keep(&self.inner.data)
@@ -1842,6 +1879,19 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+    }
+
+    #[test]
+    fn pruning_respects_atomicity_and_updates_the_persisted_item() {
+        let (_store, file) = new_queue();
+        let r1 = DeviceId::new("r1").unwrap();
+        let r2 = DeviceId::new("r2").unwrap();
+        let id = file.add_lock(&[r1.clone(), r2.clone()], false).unwrap();
+        assert!(file.define_atomic(id, Mode::Atomic).is_ok());
+        assert!(matches!(file.prune(id, std::slice::from_ref(&r1)), Ok(0)));
+        assert_eq!(file.detail(id).unwrap().unwrap().changes.len(), 2);
+        assert!(matches!(file.prune(id, &[r1, r2]), Ok(2)));
+        assert_eq!(file.state(id), None);
     }
 
     #[tokio::test]

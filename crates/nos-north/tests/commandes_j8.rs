@@ -349,6 +349,35 @@ fn cmd8_parse_queue_list_filters() {
     ));
 }
 
+#[test]
+fn cmd8_nso_commit_queue_command_aliases() {
+    assert!(matches!(
+        parse_arguments_j8(&a(&["show", "devices", "commit-queue"])),
+        Ok(CommandJ8::QueueList(_))
+    ));
+    assert!(matches!(
+        parse_arguments_j8(&a(&[
+            "devices",
+            "commit-queue",
+            "queue-item",
+            "12",
+            "wait-until-completed"
+        ])),
+        Ok(CommandJ8::QueueWait(Some(IdElement(12)), None))
+    ));
+    assert!(matches!(
+        parse_arguments_j8(&a(&[
+            "devices",
+            "commit-queue",
+            "queue-item",
+            "12",
+            "prune",
+            "r1"
+        ])),
+        Ok(CommandJ8::QueuePrune(IdElement(12), devices)) if devices.len() == 1
+    ));
+}
+
 // exigence: NSO-TXN-COMMITQUEUE-15
 #[test]
 fn cmd8_parse_queue_actions_number_and_devices() {

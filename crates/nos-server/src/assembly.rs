@@ -1146,6 +1146,107 @@ fn action_result_migrate(
 }
 
 impl nos_north::tls::Core for ServerCore {
+    fn commit_queue_operation(
+        &self,
+        _identity: &nos_north::tls::Identity,
+        operation: nos_north::tls::CommitQueueOperation,
+    ) -> nos_north::tls::FutureCore<'_, String> {
+        Box::pin(async move {
+            use nos_north::tls::CommitQueueOperation;
+            use nos_txn::commit_queue::{ItemState, QueueFilter, WaitResult};
+            use std::fmt::Write as _;
+
+            let lower = self.lower_queue().await?;
+            let queue = &lower.queue;
+            let response = match operation {
+                CommitQueueOperation::List => {
+                    let active = queue
+                        .list_entries(QueueFilter::default())
+                        .map_err(lsa_queue_error)?;
+                    let completed = queue.terminated_ones(1_000).map_err(lsa_queue_error)?;
+                    if active.is_empty() && completed.is_empty() {
+                        "the queue is empty\n".to_owned()
+                    } else {
+                        let mut text = String::from("id\tstate\tdevices\tservices\n");
+                        for item in active {
+                            let state = match item.state {
+                                ItemState::Waiting { .. } => "waiting",
+                                ItemState::InProgress => "executing",
+                                ItemState::Locked { .. } => "waiting",
+                            };
+                            let devices = item
+                                .devices
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            let _ = writeln!(text, "{}\t{state}\t{devices}\t-", item.id.0);
+                        }
+                        for item in completed {
+                            let state = if item.failed_items.is_empty() {
+                                "completed"
+                            } else {
+                                "failed"
+                            };
+                            let devices = item
+                                .succeeded_all
+                                .iter()
+                                .chain(item.failed_items.iter().map(|(device, _)| device))
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            let _ = writeln!(text, "{}\t{state}\t{devices}\t-", item.id.0);
+                        }
+                        text
+                    }
+                }
+                CommitQueueOperation::Lock(id) => {
+                    queue
+                        .acquire_lock(nos_txn::commit_queue::IdElement(id))
+                        .map_err(lsa_queue_error)?;
+                    format!("item {id} locked\n")
+                }
+                CommitQueueOperation::Unlock(id) => {
+                    queue
+                        .unlock(nos_txn::commit_queue::IdElement(id))
+                        .map_err(lsa_queue_error)?;
+                    format!("item {id} unlocked\n")
+                }
+                CommitQueueOperation::Delete(id) => {
+                    queue
+                        .delete(nos_txn::commit_queue::IdElement(id))
+                        .map_err(lsa_queue_error)?;
+                    format!("item {id} deleted\n")
+                }
+                CommitQueueOperation::Prune { id, devices } => {
+                    let count = queue
+                        .prune(nos_txn::commit_queue::IdElement(id), &devices)
+                        .map_err(lsa_queue_error)?;
+                    format!("{count} device change(s) pruned from item {id}\n")
+                }
+                CommitQueueOperation::Purge(devices) => {
+                    let count = queue.purge(&devices).map_err(lsa_queue_error)?;
+                    format!("{count} item(s) purged\n")
+                }
+                CommitQueueOperation::Clear => {
+                    let count = queue.clear().map_err(lsa_queue_error)?;
+                    format!("{count} item(s) cleared\n")
+                }
+                CommitQueueOperation::Wait { id, timeout } => {
+                    match queue
+                        .wait(nos_txn::commit_queue::IdElement(id), Some(timeout))
+                        .await
+                        .map_err(lsa_queue_error)?
+                    {
+                        WaitResult::Finished(_) => format!("item {id} completed\n"),
+                        WaitResult::Timeout => format!("timeout waiting for item {id}\n"),
+                    }
+                }
+            };
+            Ok(response)
+        })
+    }
+
     fn packages_state(
         &self,
     ) -> nos_north::tls::FutureCore<'_, Vec<nos_north::commands::PackageSummary>> {
@@ -13603,6 +13704,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("test folder created");
         path
+    }
+
+    #[tokio::test]
+    async fn interactive_commit_queue_read_uses_the_persistent_queue() {
+        let folder = folder_test("interactive-commit-queue");
+        let server = Arc::new(
+            Server::open(&Configuration {
+                data: folder.join("data"),
+                cache_schemas: folder.join("cache"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                packages: None,
+                substitute: None,
+                ..Configuration::default()
+            })
+            .expect("server opened"),
+        );
+        let schema = Arc::new(
+            crate::server_schema::build(
+                Some(&nos_compat::ncs_models::NcsModelSource::embedded()),
+                &[],
+            )
+            .expect("server schema built")
+            .schema,
+        );
+        let core = ServerCore::new(server, schema);
+        let identity = nos_north::tls::Identity::new_value(
+            "reader",
+            nos_north::tls::Method::Password,
+            "127.0.0.1".parse().expect("loopback address"),
+            nos_north::tls::Listener::Cli,
+        );
+        let text = nos_north::tls::Core::commit_queue_operation(
+            &core,
+            &identity,
+            nos_north::tls::CommitQueueOperation::List,
+        )
+        .await
+        .expect("queue read succeeded");
+        assert!(
+            text.contains("the queue is empty"),
+            "unexpected output: {text}"
+        );
+        drop(core);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     // requirement: BRIEF-PROD-4
