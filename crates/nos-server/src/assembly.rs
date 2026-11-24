@@ -14802,6 +14802,7 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nos_data::path::DataPath;
     use nos_yang::context::FormatSource;
 
     fn alarm_test_schema() -> Arc<YangContext> {
@@ -14897,6 +14898,51 @@ mod tests {
                 .compile()
                 .expect("queue state schema compiled"),
         )
+    }
+
+    #[tokio::test]
+    async fn server_config_validation_requires_mandatory_data_and_returns_a_snapshot() {
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module validation-test { yang-version 1.1; namespace "urn:test:validation"; prefix vt;
+                    container settings { leaf mode { type string; mandatory true; } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("validation module added")
+                .compile()
+                .expect("validation schema compiled"),
+        );
+        let server = maapi_operational_test_server();
+        let core = ServerCore::new(server, Arc::clone(&schema));
+        let incomplete = DataTree::new(Arc::clone(&schema));
+
+        let error = core
+            .validate_server_config_tree(&incomplete, None)
+            .await
+            .expect_err("mandatory server data is required");
+        assert!(matches!(
+            error,
+            NorthError::Protocol {
+                label: nos_north::errors::ErrorLabel::OperationFailed,
+                path: Some(path),
+                ..
+            } if path == "/validation-test:settings"
+        ));
+
+        let mut complete = DataTree::new(schema);
+        complete
+            .define_text(
+                &DataPath::parse("/validation-test:settings/mode").expect("mode path"),
+                "ready",
+            )
+            .expect("mode configured");
+        let snapshot = core
+            .validate_server_config_tree(&complete, None)
+            .await
+            .expect("complete configuration validates");
+        let snapshot = String::from_utf8(snapshot).expect("snapshot is UTF-8");
+        assert!(snapshot.contains("<mode>ready</mode>"), "{snapshot}");
     }
 
     fn maapi_operational_test_schema() -> Arc<YangContext> {
@@ -15059,6 +15105,79 @@ mod tests {
         );
         assert_eq!(changes[0].old_value.as_deref(), Some("waiting"));
         assert_eq!(changes[0].new_value.as_deref(), Some("executing"));
+    }
+
+    fn cdb_presence_test_schema() -> Arc<YangContext> {
+        Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module cdb-presence-test { yang-version 1.1; namespace "urn:test:cdb-presence"; prefix cpt;
+                    container runtime { config false; presence "runtime state exists"; leaf status { type string; } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("CDB test module added")
+                .compile()
+                .expect("CDB test schema compiled"),
+        )
+    }
+
+    fn cdb_presence_tree(schema: &Arc<YangContext>, status: &str) -> DataTree {
+        let mut tree = DataTree::new(Arc::clone(schema));
+        let runtime = DataPath::parse("/cdb-presence-test:runtime").expect("runtime path");
+        tree.create(&runtime).expect("presence container created");
+        tree.define_text(
+            &runtime.join(nos_data::path::Step::simple(
+                Some("cdb-presence-test"),
+                "status",
+            )),
+            status,
+        )
+        .expect("runtime status written");
+        tree
+    }
+
+    #[test]
+    fn operational_presence_creation_notifies_subscribers_for_the_node_and_its_value() {
+        let schema = cdb_presence_test_schema();
+        let before = DataTree::new(Arc::clone(&schema));
+        let after = cdb_presence_tree(&schema, "ready");
+
+        let changes = cdb_changes_from_operational_trees(&before, &after)
+            .expect("presence creation changes encoded");
+        assert!(changes.iter().any(|change| {
+            change.keypath == "/cdb-presence-test:runtime"
+                && change.operation == 1
+                && change.old_value.is_none()
+                && change.new_value.is_none()
+        }));
+        assert!(changes.iter().any(|change| {
+            change.keypath == "/cdb-presence-test:runtime/status"
+                && change.operation == 1
+                && change.old_value.is_none()
+                && change.new_value.is_none()
+        }));
+    }
+
+    #[test]
+    fn operational_presence_deletion_notifies_subscribers_for_the_node_and_its_value() {
+        let schema = cdb_presence_test_schema();
+        let before = cdb_presence_tree(&schema, "ready");
+        let after = DataTree::new(Arc::clone(&schema));
+
+        let changes = cdb_changes_from_operational_trees(&before, &after)
+            .expect("presence deletion changes encoded");
+        assert!(changes.iter().any(|change| {
+            change.keypath == "/cdb-presence-test:runtime"
+                && change.operation == 2
+                && change.old_value.is_none()
+                && change.new_value.is_none()
+        }));
+        assert!(changes.iter().any(|change| {
+            change.keypath == "/cdb-presence-test:runtime/status"
+                && change.operation == 2
+                && change.old_value.is_none()
+                && change.new_value.is_none()
+        }));
     }
 
     #[test]

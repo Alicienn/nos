@@ -750,6 +750,25 @@ async fn multi_ned_service_end_to_end_dry_run_commit_sync_from_and_check_sync() 
 
     // Migrate the stored v1 copy against the already loaded v2 package without contacting the
     // simulator. A dry-run reports the removed v1 root and leaves the inventory identity alone.
+    let missing_id = DeviceId::new("missing-device").expect("device id");
+    let missing_error = server
+        .migrate_device(&missing_id, "x-nc-2.0", true, true, false, "tester")
+        .await
+        .expect_err("migration refuses a device absent from the inventory");
+    assert!(matches!(missing_error, NorthError::Device(_)));
+
+    let unknown_ned_error = server
+        .migrate_device(&r1_id, "unknown-model", true, true, false, "tester")
+        .await
+        .expect_err("migration refuses an unloaded target identity");
+    assert!(matches!(
+        unknown_ned_error,
+        NorthError::Protocol {
+            label: nos_north::errors::ErrorLabel::InvalidValue,
+            ..
+        }
+    ));
+
     let dry_run = server
         .migrate_device(&r1_id, "x-nc-2.0", true, true, false, "alice")
         .await

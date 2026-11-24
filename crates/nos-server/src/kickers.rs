@@ -737,6 +737,108 @@ mod tests {
     }
 
     #[test]
+    fn invalid_data_kicker_configuration_reports_the_bad_priority() {
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module nos-kickers { yang-version 1.1; namespace "urn:nos:kickers"; prefix nk;
+                    container kickers { list data-kicker { key "id"; leaf id { type string; }
+                    leaf monitor { type string; } leaf trigger-expr { type string; }
+                    leaf kick-node { type string; } leaf action-name { type string; }
+                    leaf priority { type string; } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("kicker module added")
+                .compile()
+                .expect("schema compiled"),
+        );
+        let mut configured = DataTree::new(schema);
+        for (path, value) in [
+            (
+                "/nos-kickers:kickers/data-kicker[id='bad-priority']/monitor",
+                "/kt:root/enabled",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='bad-priority']/trigger-expr",
+                "true()",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='bad-priority']/kick-node",
+                "/kt:root",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='bad-priority']/action-name",
+                "run",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='bad-priority']/priority",
+                "urgent",
+            ),
+        ] {
+            configured
+                .define_text(&DataPath::parse(path).expect("configuration path"), value)
+                .expect("configuration value");
+        }
+
+        assert_eq!(
+            configured_data_kickers(&configured).expect_err("invalid priority is refused"),
+            "invalid priority for kicker bad-priority"
+        );
+    }
+
+    #[test]
+    fn notification_kickers_require_their_selector_and_keep_configured_fields() {
+        let schema = Arc::new(
+            crate::server_schema::build(None, &[])
+                .expect("schema")
+                .schema,
+        );
+        let mut configured = DataTree::new(Arc::clone(&schema));
+        configured
+            .define_text(
+                &DataPath::parse("/nos-kickers:kickers/notification-kicker[id='notice']/id")
+                    .expect("notification kicker id path"),
+                "notice",
+            )
+            .expect("notification kicker id");
+        assert_eq!(
+            configured_notification_kickers(&configured).expect_err("a selector is required"),
+            "kicker is missing required field selector-expr"
+        );
+
+        for (path, value) in [
+            (
+                "/nos-kickers:kickers/notification-kicker[id='notice']/selector-expr",
+                "/kt:changed",
+            ),
+            (
+                "/nos-kickers:kickers/notification-kicker[id='notice']/kick-node",
+                "/kt:root",
+            ),
+            (
+                "/nos-kickers:kickers/notification-kicker[id='notice']/action-name",
+                "run",
+            ),
+            (
+                "/nos-kickers:kickers/notification-kicker[id='notice']/variable[name='mode']/value",
+                "fast",
+            ),
+        ] {
+            configured
+                .define_text(&DataPath::parse(path).expect("configuration path"), value)
+                .expect("configuration value");
+        }
+
+        let kickers =
+            configured_notification_kickers(&configured).expect("notification kicker is complete");
+        assert_eq!(kickers.len(), 1);
+        assert_eq!(kickers[0].id, "notice");
+        assert_eq!(kickers[0].selector_expr, "/kt:changed");
+        assert_eq!(kickers[0].action_name, "run");
+        assert_eq!(kickers[0].variables, vec![("mode".into(), "fast".into())]);
+    }
+
+    #[test]
     fn enter_and_enter_and_leave_have_distinct_transition_rules() {
         let before = tree(false, None);
         let after = tree(true, None);

@@ -518,4 +518,41 @@ mod tests {
         assert!(error.to_string().contains("127.0.0.1:9000"));
         assert!(matches!(error, ClusterError::LeaderStep { .. }));
     }
+
+    #[test]
+    fn cluster_errors_keep_their_specific_operator_messages() {
+        let cases = [
+            (ClusterError::QuorumLost, "cluster quorum lost"),
+            (
+                ClusterError::IncompleteCluster {
+                    unreachable: vec![3, 8],
+                },
+                "incomplete cluster, unreachable members: [3, 8]",
+            ),
+            (
+                ClusterError::NodeNotReturned { id: 8 },
+                "node 8 did not come back synchronized",
+            ),
+            (ClusterError::WasCancelled, "update cancelled"),
+            (
+                ClusterError::AlreadyActivated,
+                "the protocol version is already activated",
+            ),
+            (
+                ClusterError::Tasks(TaskErrorCategory::Startup),
+                "leader tasks failed (detail removed)",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+
+        let storage = StorageError::Io {
+            path: "state.db".into(),
+            message: "read failed".to_owned(),
+        };
+        let error = ClusterError::from(storage);
+        assert_eq!(error.to_string(), "I/O error on state.db: read failed");
+        assert!(matches!(error, ClusterError::Storage(_)));
+    }
 }
