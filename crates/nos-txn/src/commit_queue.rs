@@ -77,6 +77,8 @@ pub struct QueueOptions {
     pub block_the_others: bool,
     /// Maximum waiting time in synchronous mode.
     pub synchronous_timeout: Option<Duration>,
+    /// Service instance paths that contributed to this transaction.
+    pub services: Vec<String>,
 }
 
 /// Operating and capacity settings of the queue.
@@ -133,6 +135,8 @@ pub struct ItemQueue {
     pub mode: Mode,
     /// Error policy applied.
     pub option_error: ErrorOption,
+    /// Service instance paths that contributed to this item.
+    pub services: Vec<String>,
     /// Changes sorted by device identifier.
     pub changes: BTreeMap<DeviceId, QueueChange>,
 }
@@ -242,6 +246,8 @@ pub struct ItemSummary {
     pub atomic: bool,
     /// Author of the request.
     pub user: String,
+    /// Service instance paths that contributed to this item.
+    pub services: Vec<String>,
 }
 
 /// Final result of a processed item.
@@ -255,6 +261,8 @@ pub struct TerminatedItem {
     pub succeeded_all: Vec<DeviceId>,
     /// Devices rejected with their cause.
     pub failed_items: Vec<(DeviceId, String)>,
+    /// Service instance references that contributed to this item.
+    pub services: Vec<String>,
 }
 
 impl std::fmt::Debug for TerminatedItem {
@@ -398,8 +406,11 @@ fn add_field(output: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CommitQueueError>
 
 fn encoder_element(internal: &InternalItem) -> Result<Vec<u8>, CommitQueueError> {
     let e = &internal.element;
+    if e.services.len() > 10_000 || e.services.iter().any(|service| service.len() > 4096) {
+        return Err(CommitQueueError::InvalidSettings);
+    }
     let mut b = Vec::new();
-    b.extend_from_slice(b"FC01");
+    b.extend_from_slice(b"FC02");
     b.extend_from_slice(&e.id.0.to_le_bytes());
     b.extend_from_slice(&e.transaction.value().to_le_bytes());
     b.extend_from_slice(&e.deposited_at.0.to_le_bytes());
@@ -429,6 +440,12 @@ fn encoder_element(internal: &InternalItem) -> Result<Vec<u8>, CommitQueueError>
     b.push(u8::from(internal.lock_fake));
     add_field(&mut b, e.author.as_bytes())?;
     add_field(&mut b, e.message.as_bytes())?;
+    let service_count =
+        u32::try_from(e.services.len()).map_err(|_| CommitQueueError::InvalidSettings)?;
+    b.extend_from_slice(&service_count.to_le_bytes());
+    for service in &e.services {
+        add_field(&mut b, service.as_bytes())?;
+    }
     let n = u32::try_from(e.changes.len()).map_err(|_| CommitQueueError::InvalidSettings)?;
     b.extend_from_slice(&n.to_le_bytes());
     for (id, c) in &e.changes {
@@ -523,7 +540,12 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
         });
     }
     let mut p = 0;
-    if content.get(..4) != Some(b"FC01") {
+    let format = content
+        .get(..4)
+        .ok_or_else(|| CommitQueueError::CorruptQueue {
+            reason: "unknown version".to_owned(),
+        })?;
+    if format != b"FC01" && format != b"FC02" {
         return Err(CommitQueueError::CorruptQueue {
             reason: "unknown version".to_owned(),
         });
@@ -572,6 +594,19 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
     p += 1;
     let author = read_text(content, &mut p, 4096)?;
     let message = read_text(content, &mut p, 65_536)?;
+    let mut services = Vec::new();
+    if format == b"FC02" {
+        let n = read_u32(content, &mut p)?;
+        if n > 10_000 || n > content.len().saturating_sub(p) / 4 {
+            return Err(CommitQueueError::CorruptQueue {
+                reason: "invalid number of services".to_owned(),
+            });
+        }
+        services.reserve(n);
+        for _ in 0..n {
+            services.push(read_text(content, &mut p, 4096)?);
+        }
+    }
     let n = read_u32(content, &mut p)?;
     if n > DEVICES_ITEM_MAX || n > content.len().saturating_sub(p) / 4 {
         return Err(CommitQueueError::CorruptQueue {
@@ -635,6 +670,7 @@ fn decoder_element(bytes: &[u8]) -> Result<InternalItem, CommitQueueError> {
             deposited_at,
             mode,
             option_error,
+            services,
             changes,
         },
         state,
@@ -838,6 +874,7 @@ impl CommitQueue {
                 option_error: options
                     .option_error
                     .unwrap_or(self.inner.settings.default_error_option),
+                services: options.services.clone(),
                 changes,
             };
             let mut internal = InternalItem {
@@ -919,6 +956,7 @@ impl CommitQueue {
                     .unwrap_or_default(),
                 atomic: e.element.mode == Mode::Atomic,
                 user: e.element.author.clone(),
+                services: e.element.services.clone(),
             });
             if filter.limit.is_some_and(|n| out.len() >= n) {
                 break;
@@ -1133,6 +1171,7 @@ impl CommitQueue {
             deposited_at: now(),
             mode: Mode::NotAtomic,
             option_error: ErrorOption::Stop,
+            services: Vec::new(),
             changes,
         };
         let internal = InternalItem {
@@ -1197,6 +1236,7 @@ impl CommitQueue {
                     when: now(),
                     succeeded_all: Vec::new(),
                     failed_items: Vec::new(),
+                    services: Vec::new(),
                 })
             };
             if let Some(outcome) = result_empty {
@@ -1309,9 +1349,11 @@ impl CommitQueue {
                         match result {
                             Ok(end) => {
                                 let mut data = keep(&inner.data);
-                                data.active_items.remove(&id);
+                                let item = data.active_items.remove(&id);
                                 data.transient_errors.remove(&id);
                                 data.retry_at.remove(&id);
+                                let mut end = end;
+                                end.services = item.map_or_else(Vec::new, |item| item.element.services);
                                 data.terminated_ones.insert(id, end);
                                 drop(data);
                                 let _ = inner.store.validate_commit_with(
@@ -1543,6 +1585,7 @@ mod tests {
                 deposited_at: Timestamp(99),
                 mode: Mode::Atomic,
                 option_error: ErrorOption::Continue,
+                services: Vec::new(),
                 changes,
             },
             state: ItemState::Waiting { wait: vec![] },
@@ -1588,6 +1631,7 @@ mod tests {
                     when: now(),
                     succeeded_all: Vec::new(),
                     failed_items: Vec::new(),
+                    services: Vec::new(),
                 })
             })
         }
@@ -1618,6 +1662,7 @@ mod tests {
                     when: now(),
                     succeeded_all: Vec::new(),
                     failed_items: Vec::new(),
+                    services: Vec::new(),
                 })
             })
         }
@@ -1647,6 +1692,7 @@ mod tests {
                     when: now(),
                     succeeded_all: Vec::new(),
                     failed_items: Vec::new(),
+                    services: Vec::new(),
                 })
             })
         }
@@ -1662,6 +1708,34 @@ mod tests {
             decision_timeout: Duration::ZERO,
             annexes: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn persisted_items_keep_affected_service_paths() {
+        let mut element = ItemQueue {
+            id: IdElement(7),
+            transaction: IdTransaction::from_value(9),
+            author: "operator".to_owned(),
+            message: "service commit".to_owned(),
+            deposited_at: Timestamp(10),
+            mode: Mode::Atomic,
+            option_error: ErrorOption::Continue,
+            changes: BTreeMap::new(),
+            services: vec!["/ncs:services/example:svc[id='a']".to_owned()],
+        };
+        let encoded = encoder_element(&InternalItem {
+            element: element.clone(),
+            state: ItemState::Waiting { wait: Vec::new() },
+            lock_fake: false,
+        })
+        .expect("item encodes");
+        element.services.clear();
+        let decoded = decoder_element(&encoded).expect("item decodes");
+
+        assert_eq!(
+            decoded.element.services,
+            ["/ncs:services/example:svc[id='a']"]
+        );
     }
 
     #[test]
@@ -1693,6 +1767,7 @@ mod tests {
             when: Timestamp(8),
             succeeded_all: Vec::new(),
             failed_items: vec![(DeviceId::new("r1").unwrap(), "secret".to_owned())],
+            services: Vec::new(),
         };
         assert!(format!("{:?}", IdElement(3)).contains('3'));
         assert!(format!("{:?}", internal.element).contains("redacted"));
@@ -1929,6 +2004,7 @@ mod tests {
                     lock: false,
                     block_the_others: false,
                     synchronous_timeout: None,
+                    services: vec!["/ncs:services/example:svc[id='a']".to_owned()],
                 },
             )
             .await;
@@ -1936,7 +2012,10 @@ mod tests {
             Ok(Deposition::Identifier(id)) => id,
             _ => panic!("asynchronous submission expected"),
         };
-        assert!(file.detail(id).unwrap().is_some());
+        assert_eq!(
+            file.detail(id).unwrap().expect("queued item").services,
+            ["/ncs:services/example:svc[id='a']"]
+        );
         let error = file
             .deposit(
                 &ctx,
@@ -1948,6 +2027,7 @@ mod tests {
                     lock: false,
                     block_the_others: false,
                     synchronous_timeout: Some(Duration::ZERO),
+                    services: Vec::new(),
                 },
             )
             .await;
@@ -1973,6 +2053,7 @@ mod tests {
                     lock: false,
                     block_the_others: false,
                     synchronous_timeout: None,
+                    services: Vec::new(),
                 },
             )
             .await
@@ -2004,6 +2085,7 @@ mod tests {
                         lock: false,
                         block_the_others: false,
                         synchronous_timeout: None,
+                        services: Vec::new(),
                     },
                 )
                 .await;
@@ -2049,6 +2131,7 @@ mod tests {
                     lock: false,
                     block_the_others: false,
                     synchronous_timeout: None,
+                    services: Vec::new(),
                 },
             )
             .await;

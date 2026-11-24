@@ -2552,6 +2552,7 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
                     dispatch,
                     timeout,
                     error_option,
+                    services: Vec::new(),
                 });
             }
             "comment" | "label" if i + 1 < ts.len() => {

@@ -224,6 +224,7 @@ fn parse_commit_queue(
         dispatch,
         timeout,
         error_option,
+        services: Vec::new(),
     }))
 }
 

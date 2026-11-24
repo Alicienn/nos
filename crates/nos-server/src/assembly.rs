@@ -288,6 +288,35 @@ struct CandidateState {
     tree: DataTree,
 }
 
+fn configured_commit_queue_enabled(
+    config: &DataTree,
+    devices: &[DeviceId],
+    yaml_default: bool,
+) -> bool {
+    let value_at = |path: &str| {
+        let path = nos_data::path::DataPath::parse(path).ok()?;
+        config
+            .browse()
+            .find(|(candidate, _)| candidate == &path)
+            .and_then(|(_, node)| node.value())
+            .map(|value| value.canonical_form())
+    };
+    let global = value_at(
+        "/tailf-ncs:devices/tailf-ncs:global-settings/tailf-ncs:commit-queue/tailf-ncs:enabled-by-default",
+    )
+    .map(|value| value == "true")
+    .unwrap_or(yaml_default);
+    global
+        || (!devices.is_empty()
+            && devices.iter().all(|device| {
+                value_at(&format!(
+                    "/tailf-ncs:devices/tailf-ncs:device[name='{}']/tailf-ncs:commit-queue/tailf-ncs:enabled",
+                    device.as_str()
+                ))
+                .is_some_and(|value| value == "true")
+            }))
+}
+
 impl ServerCore {
     async fn deposit_device_transaction(
         &self,
@@ -331,6 +360,7 @@ impl ServerCore {
             lock: false,
             block_the_others: false,
             synchronous_timeout: request.timeout,
+            services: request.services,
         };
         match lower.queue.deposit(&context, transaction, options).await {
             Ok(nos_txn::commit_queue::Deposition::Identifier(item)) => Ok((item.0, None)),
@@ -343,6 +373,19 @@ impl ServerCore {
                 Err(lsa_queue_error(error))
             }
         }
+    }
+
+    fn commit_queue_enabled_by_default(
+        &self,
+        devices: &[DeviceId],
+        yaml_default: bool,
+    ) -> Result<bool, NorthError> {
+        let config = self.running_server_config_tree()?;
+        Ok(configured_commit_queue_enabled(
+            &config,
+            devices,
+            yaml_default,
+        ))
     }
 
     /// The service annexes of a candidate rollback, as writes (`None`: removal) for the transaction
@@ -724,7 +767,147 @@ impl ServerCore {
             }
         }
         self.add_service_data(&mut tree, false)?;
+        self.add_commit_queue_data(&mut tree).await?;
         Ok(tree)
+    }
+
+    async fn add_commit_queue_data(&self, tree: &mut DataTree) -> Result<(), NorthError> {
+        use nos_data::path::{DataPath, Predicate, Step};
+        use nos_txn::commit_queue::{ItemState, QueueFilter};
+
+        let queue = nos_txn::commit_queue::CommitQueue::open(
+            Arc::clone(&self.server.store),
+            self.queue_settings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            Arc::new(LowerAlarms),
+        )
+        .map_err(lsa_queue_error)?;
+        let base = DataPath::parse("/tailf-ncs:devices/tailf-ncs:commit-queue")
+            .map_err(|error| NorthError::Data(Box::new(error)))?;
+        let define = |tree: &mut DataTree, path: DataPath, value: &str| {
+            tree.define_text(&path, value)
+                .map_err(|error| NorthError::Data(Box::new(error)))
+        };
+        let mut write_item =
+            |id: u64, status: &str, devices: Vec<DeviceId>, services: Vec<String>| {
+                let item = base.join(Step::new_value(
+                    Some("tailf-ncs"),
+                    "queue-item",
+                    Predicate::Keys(vec![("id".to_owned(), id.to_string())]),
+                ));
+                define(
+                    tree,
+                    item.join(Step::simple(Some("tailf-ncs"), "status")),
+                    status,
+                )?;
+                for device in devices {
+                    define(
+                        tree,
+                        item.join(Step::new_value(
+                            Some("tailf-ncs"),
+                            "device",
+                            Predicate::DataValue(device.to_string()),
+                        )),
+                        &device.to_string(),
+                    )?;
+                }
+                for service in services {
+                    define(
+                        tree,
+                        item.join(Step::new_value(
+                            Some("tailf-ncs"),
+                            "service",
+                            Predicate::DataValue(service.clone()),
+                        )),
+                        &service,
+                    )?;
+                }
+                Ok::<(), NorthError>(())
+            };
+        for item in queue
+            .list_entries(QueueFilter::default())
+            .map_err(lsa_queue_error)?
+        {
+            let status = match item.state {
+                ItemState::Waiting { .. } | ItemState::Locked { .. } => "waiting",
+                ItemState::InProgress => "executing",
+            };
+            write_item(item.id.0, status, item.devices, item.services)?;
+        }
+        for item in queue.terminated_ones(1_000).map_err(lsa_queue_error)? {
+            let status = if item.failed_items.is_empty() {
+                "completed"
+            } else {
+                "failed"
+            };
+            let devices = item
+                .succeeded_all
+                .into_iter()
+                .chain(item.failed_items.into_iter().map(|(device, _)| device))
+                .collect();
+            write_item(item.id.0, status, devices, item.services)?;
+        }
+        if let Some(top) = self.server.lsa_top() {
+            for item in top
+                .queue()
+                .list(nos_txn::lsa_queue::LsaFilter::default())
+                .map_err(|error| {
+                    lsa_denial(
+                        nos_north::errors::ErrorLabel::OperationFailed,
+                        &describe_failure(&error),
+                    )
+                })?
+            {
+                use nos_txn::lsa_queue::LsaState;
+                let status = match item.state {
+                    LsaState::Waiting { .. } | LsaState::Locked { .. } => "waiting",
+                    LsaState::Submitting | LsaState::WaitingLower { .. } => "executing",
+                    LsaState::Completed => "completed",
+                    LsaState::Failed { .. } => "failed",
+                };
+                write_item(
+                    item.id.0,
+                    status,
+                    item.lower_nodes
+                        .keys()
+                        .map(|node| {
+                            DeviceId::new(node.as_str())
+                                .map_err(|error| NorthError::Storage(Box::new(error)))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                    Vec::new(),
+                )?;
+            }
+            for item in top.queue().completed(1_000).map_err(|error| {
+                lsa_denial(
+                    nos_north::errors::ErrorLabel::OperationFailed,
+                    &describe_failure(&error),
+                )
+            })? {
+                let devices = item
+                    .succeeded
+                    .keys()
+                    .chain(item.failed.keys())
+                    .map(|node| {
+                        DeviceId::new(node.as_str())
+                            .map_err(|error| NorthError::Storage(Box::new(error)))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                write_item(
+                    item.id.0,
+                    if item.failed.is_empty() {
+                        "completed"
+                    } else {
+                        "failed"
+                    },
+                    devices,
+                    Vec::new(),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     async fn load_candidate(&self, id: &DeviceId) -> Result<CandidateState, NorthError> {
@@ -1156,6 +1339,134 @@ impl nos_north::tls::Core for ServerCore {
             use nos_txn::commit_queue::{ItemState, QueueFilter, WaitResult};
             use std::fmt::Write as _;
 
+            if let Some(top) = self.server.lsa_top() {
+                use nos_txn::lsa_queue::{LsaFilter, LsaState, LsaWaitResult};
+                let queue = top.queue();
+                let result = match operation {
+                    CommitQueueOperation::List => {
+                        let active = queue.list(LsaFilter::default()).map_err(|error| {
+                            lsa_denial(
+                                nos_north::errors::ErrorLabel::OperationFailed,
+                                &describe_failure(&error),
+                            )
+                        })?;
+                        let completed = queue.completed(1_000).map_err(|error| {
+                            lsa_denial(
+                                nos_north::errors::ErrorLabel::OperationFailed,
+                                &describe_failure(&error),
+                            )
+                        })?;
+                        if active.is_empty() && completed.is_empty() {
+                            "the queue is empty\n".to_owned()
+                        } else {
+                            let mut text = String::from("id\tstate\tdevices\tservices\n");
+                            for item in active {
+                                let state = match item.state {
+                                    LsaState::Waiting { .. } | LsaState::Locked { .. } => "waiting",
+                                    LsaState::Submitting | LsaState::WaitingLower { .. } => {
+                                        "executing"
+                                    }
+                                    LsaState::Completed => "completed",
+                                    LsaState::Failed { .. } => "failed",
+                                };
+                                let devices = item
+                                    .lower_nodes
+                                    .keys()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                let _ = writeln!(text, "{}\t{state}\t{devices}\t-", item.id.0);
+                            }
+                            for item in completed {
+                                let devices = item
+                                    .succeeded
+                                    .keys()
+                                    .chain(item.failed.keys())
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                let state = if item.failed.is_empty() {
+                                    "completed"
+                                } else {
+                                    "failed"
+                                };
+                                let _ = writeln!(text, "{}\t{state}\t{devices}\t-", item.id.0);
+                            }
+                            text
+                        }
+                    }
+                    CommitQueueOperation::Lock(id) => {
+                        queue
+                            .lock(nos_txn::commit_queue::IdElement(id))
+                            .map_err(|error| {
+                                lsa_denial(
+                                    nos_north::errors::ErrorLabel::OperationFailed,
+                                    &describe_failure(&error),
+                                )
+                            })?;
+                        format!("item {id} locked\n")
+                    }
+                    CommitQueueOperation::Unlock(id) => {
+                        queue
+                            .unlock(nos_txn::commit_queue::IdElement(id))
+                            .map_err(|error| {
+                                lsa_denial(
+                                    nos_north::errors::ErrorLabel::OperationFailed,
+                                    &describe_failure(&error),
+                                )
+                            })?;
+                        format!("item {id} unlocked\n")
+                    }
+                    CommitQueueOperation::Delete(id) => {
+                        queue
+                            .delete(nos_txn::commit_queue::IdElement(id))
+                            .map_err(|error| {
+                                lsa_denial(
+                                    nos_north::errors::ErrorLabel::OperationFailed,
+                                    &describe_failure(&error),
+                                )
+                            })?;
+                        format!("item {id} deleted\n")
+                    }
+                    CommitQueueOperation::Wait { id, timeout } => {
+                        match queue
+                            .wait(nos_txn::commit_queue::IdElement(id), Some(timeout))
+                            .await
+                            .map_err(|error| {
+                                lsa_denial(
+                                    nos_north::errors::ErrorLabel::OperationFailed,
+                                    &describe_failure(&error),
+                                )
+                            })? {
+                            LsaWaitResult::Completed(_) => format!("item {id} completed\n"),
+                            LsaWaitResult::TimedOut => format!("timeout waiting for item {id}\n"),
+                        }
+                    }
+                    CommitQueueOperation::WaitEmpty { timeout } => {
+                        match queue.wait_empty(Some(timeout)).await.map_err(|error| {
+                            lsa_denial(
+                                nos_north::errors::ErrorLabel::OperationFailed,
+                                &describe_failure(&error),
+                            )
+                        })? {
+                            LsaWaitResult::Completed(_) => "the queue is empty\n".to_owned(),
+                            LsaWaitResult::TimedOut => {
+                                "timeout waiting for an empty queue\n".to_owned()
+                            }
+                        }
+                    }
+                    CommitQueueOperation::Purge(_)
+                    | CommitQueueOperation::Prune { .. }
+                    | CommitQueueOperation::Clear => {
+                        return Err(lsa_denial(
+                            nos_north::errors::ErrorLabel::OperationFailed,
+                            "this queue action is not supported for a two-stage LSA queue",
+                        ));
+                    }
+                };
+                return Ok(result);
+            }
+
             let lower = self.lower_queue().await?;
             let queue = &lower.queue;
             let response = match operation {
@@ -1180,7 +1491,9 @@ impl nos_north::tls::Core for ServerCore {
                                 .map(ToString::to_string)
                                 .collect::<Vec<_>>()
                                 .join(",");
-                            let _ = writeln!(text, "{}\t{state}\t{devices}\t-", item.id.0);
+                            let services = item.services.join(",");
+                            let services = if services.is_empty() { "-" } else { &services };
+                            let _ = writeln!(text, "{}\t{state}\t{devices}\t{services}", item.id.0);
                         }
                         for item in completed {
                             let state = if item.failed_items.is_empty() {
@@ -1195,7 +1508,12 @@ impl nos_north::tls::Core for ServerCore {
                                 .map(ToString::to_string)
                                 .collect::<Vec<_>>()
                                 .join(",");
-                            let _ = writeln!(text, "{}\t{state}\t{devices}\t-", item.id.0);
+                            let services = if item.services.is_empty() {
+                                "-".to_owned()
+                            } else {
+                                item.services.join(",")
+                            };
+                            let _ = writeln!(text, "{}\t{state}\t{devices}\t{services}", item.id.0);
                         }
                         text
                     }
@@ -1240,6 +1558,16 @@ impl nos_north::tls::Core for ServerCore {
                     {
                         WaitResult::Finished(_) => format!("item {id} completed\n"),
                         WaitResult::Timeout => format!("timeout waiting for item {id}\n"),
+                    }
+                }
+                CommitQueueOperation::WaitEmpty { timeout } => {
+                    match queue
+                        .wait_empty(Some(timeout))
+                        .await
+                        .map_err(lsa_queue_error)?
+                    {
+                        WaitResult::Finished(_) => "the queue is empty\n".to_owned(),
+                        WaitResult::Timeout => "timeout waiting for an empty queue\n".to_owned(),
                     }
                 }
             };
@@ -1639,6 +1967,7 @@ impl nos_north::tls::Core for ServerCore {
                             if devices_projection::asks_for_devices(&target) {
                                 self.add_devices_container(&mut tree, &target, true).await?;
                             }
+                            self.add_commit_queue_data(&mut tree).await?;
                             return Ok(Some(tree));
                         }
                     }
@@ -2273,15 +2602,28 @@ impl nos_north::tls::Core for ServerCore {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone();
-                let queue_request = options.commit_queue.clone().or_else(|| {
-                    queue_settings.activated_by_default.then_some(
-                        nos_north::tls::NorthCommitQueueOptions {
-                            dispatch: nos_txn::commit_queue::Dispatch::Asynchronous,
-                            timeout: None,
-                            error_option: None,
-                        },
-                    )
-                });
+                let queue_request = match options.commit_queue.clone() {
+                    Some(request) => Some(request),
+                    None => {
+                        let devices = transaction
+                            .devices
+                            .iter()
+                            .map(|device| device.sequence.device.clone())
+                            .collect::<Vec<_>>();
+                        self.commit_queue_enabled_by_default(
+                            &devices,
+                            queue_settings.activated_by_default,
+                        )?
+                        .then_some(
+                            nos_north::tls::NorthCommitQueueOptions {
+                                dispatch: nos_txn::commit_queue::Dispatch::Asynchronous,
+                                timeout: None,
+                                error_option: None,
+                                services: Vec::new(),
+                            },
+                        )
+                    }
+                };
                 let bypass_queue = if queue_request.as_ref().is_some_and(|request| {
                     request.dispatch == nos_txn::commit_queue::Dispatch::Bypass
                 }) {
@@ -3006,6 +3348,77 @@ impl nos_north::tls::Core for ServerCore {
             let Some(name) = name else {
                 return Err(unconnected_operation_error("RPC/action without name"));
             };
+            if entry
+                .operation
+                .steps()
+                .iter()
+                .any(|step| step.name == "commit-queue")
+            {
+                use nos_north::tls::CommitQueueOperation;
+                let queue_id = entry.operation.steps().iter().find_map(|step| {
+                    let nos_data::path::Predicate::Keys(keys) = &step.predicate else {
+                        return None;
+                    };
+                    keys.iter()
+                        .find(|(key, _)| key == "id")
+                        .and_then(|(_, value)| value.parse::<u64>().ok())
+                });
+                let input_devices = || {
+                    operation_values(&entry, "device")
+                        .into_iter()
+                        .map(|value| {
+                            DeviceId::new(&value.canonical_form()).map_err(|_| NorthError::Usage {
+                                message: "invalid commit queue device identifier".to_owned(),
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                };
+                let timeout = || -> Result<Duration, NorthError> {
+                    let Some(value) = operation_values(&entry, "timeout").into_iter().next() else {
+                        return Ok(Duration::from_secs(30));
+                    };
+                    let seconds = value
+                        .canonical_form()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|seconds| (1..=86_400).contains(seconds))
+                        .ok_or_else(|| NorthError::Usage {
+                            message: "commit queue timeout must be 1 to 86400 seconds".to_owned(),
+                        })?;
+                    Ok(Duration::from_secs(seconds))
+                };
+                let operation = match name.as_str() {
+                    "lock" => CommitQueueOperation::Lock(queue_id.ok_or_else(|| {
+                        unconnected_operation_error("queue-item action without an item id")
+                    })?),
+                    "unlock" => CommitQueueOperation::Unlock(queue_id.ok_or_else(|| {
+                        unconnected_operation_error("queue-item action without an item id")
+                    })?),
+                    "delete" => CommitQueueOperation::Delete(queue_id.ok_or_else(|| {
+                        unconnected_operation_error("queue-item action without an item id")
+                    })?),
+                    "prune" => CommitQueueOperation::Prune {
+                        id: queue_id.ok_or_else(|| {
+                            unconnected_operation_error("queue-item action without an item id")
+                        })?,
+                        devices: input_devices()?,
+                    },
+                    "purge" => CommitQueueOperation::Purge(input_devices()?),
+                    "clear" => CommitQueueOperation::Clear,
+                    "wait-until-completed" => CommitQueueOperation::Wait {
+                        id: queue_id.ok_or_else(|| {
+                            unconnected_operation_error("queue-item action without an item id")
+                        })?,
+                        timeout: timeout()?,
+                    },
+                    "wait-until-empty" => CommitQueueOperation::WaitEmpty {
+                        timeout: timeout()?,
+                    },
+                    _ => return Err(unconnected_operation_error("unknown commit queue action")),
+                };
+                self.commit_queue_operation(&identity, operation).await?;
+                return Ok(None);
+            }
             let id = device.or(id_path);
             match name.as_str() {
                 "sync-from" => {
@@ -3674,6 +4087,7 @@ impl LowerShared {
             when: now(),
             succeeded_all: applied,
             failed_items: failed,
+            services: element.services.clone(),
         })
     }
 
@@ -4067,6 +4481,7 @@ impl ServerCore {
             lock: false,
             block_the_others: false,
             synchronous_timeout: None,
+            services: Vec::new(),
         };
         let context = LowerContext(NetconfConnector::new());
         match lower.queue.deposit(&context, plan, options).await {
@@ -13706,6 +14121,63 @@ mod tests {
         path
     }
 
+    #[test]
+    fn commit_queue_activation_combines_global_and_device_settings() {
+        let schema = Arc::new(
+            crate::server_schema::build(
+                Some(&nos_compat::ncs_models::NcsModelSource::embedded()),
+                &[],
+            )
+            .expect("server schema built")
+            .schema,
+        );
+        let mut config = DataTree::new(schema);
+        let global = nos_data::path::DataPath::parse(
+            "/tailf-ncs:devices/tailf-ncs:global-settings/tailf-ncs:commit-queue/tailf-ncs:enabled-by-default",
+        )
+        .expect("global queue setting path");
+        config
+            .define_text(&global, "false")
+            .expect("global setting");
+        let one_device = nos_data::path::DataPath::parse(
+            "/tailf-ncs:devices/tailf-ncs:device[name='r1']/tailf-ncs:commit-queue/tailf-ncs:enabled",
+        )
+        .expect("device queue setting path");
+        config
+            .define_text(&one_device, "true")
+            .expect("device setting");
+
+        assert!(configured_commit_queue_enabled(
+            &config,
+            &[DeviceId::new("r1").expect("device id")],
+            true,
+        ));
+        assert!(!configured_commit_queue_enabled(
+            &config,
+            &[DeviceId::new("r2").expect("device id")],
+            true,
+        ));
+        config
+            .define_text(&global, "true")
+            .expect("global enablement");
+        assert!(configured_commit_queue_enabled(
+            &config,
+            &[DeviceId::new("r2").expect("device id")],
+            false,
+        ));
+        config
+            .define_text(&global, "false")
+            .expect("global disablement");
+        assert!(!configured_commit_queue_enabled(
+            &config,
+            &[
+                DeviceId::new("r1").expect("device id"),
+                DeviceId::new("r2").expect("device id"),
+            ],
+            false,
+        ));
+    }
+
     #[tokio::test]
     async fn interactive_commit_queue_read_uses_the_persistent_queue() {
         let folder = folder_test("interactive-commit-queue");
@@ -13745,6 +14217,87 @@ mod tests {
         assert!(
             text.contains("the queue is empty"),
             "unexpected output: {text}"
+        );
+        drop(core);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[tokio::test]
+    async fn commit_queue_operational_tree_lists_persisted_items() {
+        let folder = folder_test("commit-queue-operational-tree");
+        let server = Arc::new(
+            Server::open(&Configuration {
+                data: folder.join("data"),
+                cache_schemas: folder.join("cache"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                packages: None,
+                substitute: None,
+                ..Configuration::default()
+            })
+            .expect("server opened"),
+        );
+        let schema = Arc::new(
+            crate::server_schema::build(
+                Some(&nos_compat::ncs_models::NcsModelSource::embedded()),
+                &[],
+            )
+            .expect("server schema built")
+            .schema,
+        );
+        let core = ServerCore::new(server, schema);
+        let queue = core.lower_queue().await.expect("queue opened");
+        let id = queue
+            .queue
+            .add_lock(&[DeviceId::new("r1").expect("device id")], false)
+            .expect("item queued");
+        let identity = nos_north::tls::Identity::new_value(
+            "reader",
+            nos_north::tls::Method::Password,
+            "127.0.0.1".parse().expect("loopback address"),
+            nos_north::tls::Listener::Netconf,
+        );
+        let target = nos_north::tls::NorthboundTarget::Server(
+            nos_data::path::DataPath::parse("/tailf-ncs:devices/tailf-ncs:commit-queue")
+                .expect("commit queue path"),
+        );
+        let tree = nos_north::tls::Core::read_config(
+            &core,
+            &identity,
+            nos_north::tls::Datastore::Running,
+            &target,
+            nos_north::tls::ReadVersion::Current,
+        )
+        .await
+        .expect("queue data read")
+        .expect("queue data exists");
+
+        let paths = tree
+            .browse()
+            .map(|(path, _)| path.to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.ends_with("/status") && path.contains(&format!("id='{id}'"))),
+            "queue status path missing for {id}: {paths:?}"
+        );
+        let action = nos_data::codec_json::OperationTree {
+            schema: nos_north::tls::Core::schema_server(&core),
+            operation: nos_data::path::DataPath::parse(&format!(
+                "/tailf-ncs:devices/commit-queue/queue-item[id='{id}']/delete"
+            ))
+            .expect("queue delete action path"),
+            direction: nos_data::codec_json::OperationDirection::Entry,
+            nodes: Vec::new(),
+        };
+        nos_north::tls::Core::execute_operation(&core, &identity, None, action)
+            .await
+            .expect("northbound delete action succeeded");
+        assert!(
+            queue
+                .queue
+                .state(nos_txn::commit_queue::IdElement(id.0))
+                .is_none()
         );
         drop(core);
         let _ = std::fs::remove_dir_all(folder);

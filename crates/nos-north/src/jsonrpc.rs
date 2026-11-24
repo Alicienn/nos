@@ -3042,6 +3042,7 @@ fn parse_commit_options(
             .then(|| timeout.map(std::time::Duration::from_secs))
             .flatten(),
         error_option,
+        services: Vec::new(),
     });
     Ok((
         flags.iter().any(|x| x == "dry-run=xml"),

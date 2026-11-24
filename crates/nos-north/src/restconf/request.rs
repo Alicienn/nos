@@ -354,6 +354,7 @@ pub fn parse(
         dispatch,
         timeout: queue_timeout.map(std::time::Duration::from_secs),
         error_option: queue_error_option,
+        services: Vec::new(),
     });
     Ok(outcome)
 }
