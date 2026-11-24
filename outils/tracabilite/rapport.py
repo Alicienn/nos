@@ -4,7 +4,7 @@
     rapport.py --jalon J<N> [--racine <folder>] [--sortie <file.md>]
     rapport.py --toutes     [--racine <folder>] [--sortie <file.md>]
 
-Computes the scope of a milestone (requirements cited by the specs ``agentwork/packages/WP<N>*.md``),
+Computes the scope of a milestone from local specs or public identifier snapshots,
 compares it with the citations of the tests and scenarios, writes a deterministic Markdown report and
 prints a summary. Exit codes: 0 everything is fine; 1 a MUST of the scope is covered by no test, or a
 citation error; 2 usage error. Standard library only; reuses ``outils/exigences/ids.py``.
@@ -155,10 +155,25 @@ def nso_milestone(requirement) -> int | None:
 
 
 def compute_scope(root: Path, milestone: int, known: list[str], res: Result) -> None:
-    """Scope of the milestone: references in the headers of the ``WP<milestone>*.md`` specs, expanded."""
+    """Scope from local spec headers or the public snapshot when local specs are absent."""
+    packages = root / "agentwork" / "packages"
+    if not packages.is_dir():
+        snapshot = root / "outils" / "tracabilite" / "perimetres" / f"J{milestone}.txt"
+        if snapshot.is_file():
+            for identifier in snapshot.read_text(encoding="utf-8").splitlines():
+                identifier = identifier.strip()
+                if identifier:
+                    if identifier not in res.requirements:
+                        res.errors.add(f"{snapshot.relative_to(root).as_posix()}: unknown identifier: {identifier}")
+                    else:
+                        res.scope.add(identifier)
+            if res.scope:
+                return
+        res.errors.add(f"agentwork/packages: empty scope: no spec WP{milestone}*.md for J{milestone}")
+        return
     milestone_specs = 0
     specs_with_list = 0
-    for path in sorted((root / "agentwork" / "packages").glob("WP*.md")):
+    for path in sorted(packages.glob("WP*.md")):
         m = RE_SPEC.match(path.name)
         if not m or int(m.group(1)) != milestone:
             continue

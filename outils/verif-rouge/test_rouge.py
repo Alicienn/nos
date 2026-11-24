@@ -20,6 +20,7 @@ sys.path.insert(0, str(TOOLS))
 import mutation_python  # noqa: E402
 import rouge  # noqa: E402
 import tests_complets  # noqa: E402
+import tests_en_attente  # noqa: E402
 
 ROUGE = TOOLS / "rouge.sh"
 SCORE = TOOLS / "score_mutants.py"
@@ -539,6 +540,19 @@ def test_pending_tests_without_t_report(tmp_path):
     repo = dummy_repo(tmp_path)
     (repo / "agentwork" / "reports" / "wp900t.md").unlink()
     assert pending_list(repo) == []
+
+
+def test_pending_snapshot_fallback(tmp_path):
+    snapshot = tmp_path / "outils" / "verif-rouge" / "tests_en_attente.txt"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text("tests/example.rs\n", encoding="utf-8")
+    assert tests_en_attente.compute(str(tmp_path)) == ["tests/example.rs"]
+
+
+def test_pending_snapshot_matches_local_notes():
+    root = Path(__file__).resolve().parents[2]
+    snapshot = root / "outils" / "verif-rouge" / "tests_en_attente.txt"
+    assert snapshot.read_text(encoding="utf-8").splitlines() == tests_en_attente.compute(str(root))
 
 
 def test_complete_nonexistent_file_ignored(tmp_path):
