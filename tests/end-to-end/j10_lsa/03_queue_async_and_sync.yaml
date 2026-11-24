@@ -5,9 +5,6 @@ version: 1
 name: j10_queue_async_and_sync
 description: "L4: commit through the two-stage queue in asynchronous mode then synchronous commit; item state and per-node order."
 requirements: [NSO-TXN-COMMITQUEUE-06, NSO-TXN-COMMITQUEUE-10, NSO-TXN-COMMITQUEUE-13]
-# exigence: NSO-TXN-COMMITQUEUE-06
-# exigence: NSO-TXN-COMMITQUEUE-10
-# exigence: NSO-TXN-COMMITQUEUE-13
 bench: true
 variables:
   ITEM: "1"

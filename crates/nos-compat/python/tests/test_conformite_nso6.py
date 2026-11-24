@@ -1,4 +1,4 @@
-"""compatibility target conformance tests for the `ncs` Python API.
+"""Python API compatibility tests for the `ncs` package.
 
 Covers every point of the specification: Application lifecycle and registrations,
 Service callbacks and op constants, Action (6-arg, 5-arg, outputs, cb_abort),

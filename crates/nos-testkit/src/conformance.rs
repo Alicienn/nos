@@ -1921,7 +1921,7 @@ impl ServerDriver for RestconfDriver {
             let Some((method, path, body)) = Self::request_of(device, operations)? else {
                 return Ok(DisplayedPlan::default());
             };
-            // `?dry-run=native` (NSO): the server computes the plan and sends nothing.
+            // `?dry-run=native`: the project server computes the plan and sends nothing.
             let (status, response) = self
                 .call(method, &format!("{path}?dry-run=native"), body.as_ref())
                 .await?;

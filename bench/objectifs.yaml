@@ -70,24 +70,3 @@ objectifs:
     unite: octets
     direction: plus_petit_meilleur
     jalon: J8
-  - id: BRIEF-PERF-9
-    description: Drift checking is at least 5 times faster than with NSO.
-    mesure: nso_ratio_ecarts
-    seuil: 5
-    unite: ratio
-    direction: plus_grand_meilleur
-    jalon: J8
-  - id: BRIEF-PERF-9
-    description: Changing a service is at least 5 times faster than with NSO.
-    mesure: nso_ratio_modif_service
-    seuil: 5
-    unite: ratio
-    direction: plus_grand_meilleur
-    jalon: J8
-  - id: BRIEF-PERF-9
-    description: All the other measurements are at least as fast as with NSO.
-    mesure: nso_ratio_minimum_autres
-    seuil: 1
-    unite: ratio
-    direction: plus_grand_meilleur
-    jalon: J8

@@ -6,7 +6,6 @@ version: 1
 name: j10_cluster_names
 description: "L8: an upper node cannot join the cluster of a lower one (different names); no password in the outputs; the upper author is propagated to the lower journal."
 requirements: [NSO-HA-LSA-06, BRIEF-SEC-1, BRIEF-TRACE-1]
-# exigence: NSO-HA-LSA-06
 # exigence: BRIEF-SEC-1
 # exigence: BRIEF-TRACE-1
 bench: true

@@ -1,7 +1,7 @@
 version: 1
 name: comparer_deux_simulateurs
 description: Two simulators receive the same edit, their captures are compared.
-requirements: [BRIEF-TEST-5, BRIEF-BANC-3]
+requirements: [BRIEF-BANC-3]
 bench: false
 targets:
   sim_a: {type: simulateur, initial_config: initiale.xml, schema: schema.yaml}

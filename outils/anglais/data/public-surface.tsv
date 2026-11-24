@@ -76,7 +76,6 @@ yaml-key	duree_cache_s	cache_duration_s	crates/nos-server/src/config.rs:26
 yaml-key	duree_ms	duration_ms	crates/nos-testkit/src/conformance.rs:335
 yaml-key	ecarts_direct	direct_drifts	crates/nos-server/src/config.rs:181
 yaml-key	echecs_avant_en_echec	failures_before_failed	crates/nos-server/src/config.rs:236
-yaml-key	ecriture_s	write_s	tests/bout-en-bout/j0_banc/05_dry_run_nso_rejoue.yaml:111
 yaml-key	election_max_ms	election_max_ms	testbed/config/j8.yaml:42
 yaml-key	election_min_ms	election_min_ms	testbed/config/j8.yaml:41
 yaml-key	empreinte	fingerprint	crates/nos-server/src/assembly.rs:642
@@ -195,7 +194,6 @@ env-var	NOS_BANC_J5_DELAI	NOS_BENCH_J5_TIMEOUT	testbed/scripts/j5/verifier.sh:7
 env-var	NOS_BANC_J5_GNMI_CA	NOS_BENCH_J5_GNMI_CA	testbed/scripts/j5/env.sh:21
 env-var	NOS_BANC_J5_NETOPEER2_HOTE	NOS_BENCH_J5_NETOPEER2_HOST	testbed/scripts/j5/env.sh:19
 env-var	NOS_BANC_J5_NETOPEER2_PORT	NOS_BENCH_J5_NETOPEER2_PORT	testbed/scripts/j5/env.sh:20
-env-var	NOS_BANC_J5_NSO_HOTE	NOS_BENCH_J5_NSO_HOST	testbed/scripts/j5/env.sh:12
 env-var	NOS_BANC_J5_SROS_HOTE	NOS_BENCH_J5_SROS_HOST	testbed/scripts/j5/env.sh:13
 env-var	NOS_BANC_J5_SROS_PORT	NOS_BENCH_J5_SROS_PORT	testbed/scripts/j5/env.sh:14
 env-var	NOS_BANC_J5_JUNOS_HOTE	NOS_BENCH_J5_JUNOS_HOST	testbed/scripts/j5/env.sh:15
@@ -256,7 +254,6 @@ env-var	NOS_J2_SIM07_HOST	NOS_J2_SIM07_HOST	testbed/topologies/j2-flotte.yaml:35
 env-var	NOS_J2_SIM_FINGERPRINT	NOS_J2_SIM_FINGERPRINT	testbed/scripts/serveur-j4.sh:33
 env-var	NOS_J2_SROS_FINGERPRINT	NOS_J2_SROS_FINGERPRINT	testbed/scripts/serveur-j4.sh:35
 env-var	NOS_J3_KEY_MASTER	NOS_J3_MASTER_KEY	tests/bout-en-bout/j3_services/README.md:72
-env-var	NOS_J3_CONTAINER_NSO	NOS_J3_CONTAINER_NSO	tests/bout-en-bout/j3_services/README.md:74
 env-var	NOS_J3_DATA	NOS_J3_DATA	tests/bout-en-bout/j3_services/README.md:71
 env-var	NOS_J3_MODELS_NCS	NOS_J3_NCS_MODELS	tests/bout-en-bout/j3_services/README.md:65
 env-var	NOS_J3_COUNT	NOS_J3_COUNT	tests/bout-en-bout/j3_services/README.md:73
@@ -274,7 +271,6 @@ env-var	NOS_J4_FINGERPRINT_CERT_CLIENT	NOS_J4_CLIENT_CERT_FINGERPRINT	testbed/sc
 env-var	NOS_J4_FINGERPRINT_CLI	NOS_J4_CLI_FINGERPRINT	testbed/scripts/certificats-j4.sh:43
 env-var	NOS_J4_FINGERPRINT_NETCONF	NOS_J4_NETCONF_FINGERPRINT	testbed/scripts/certificats-j4.sh:42
 env-var	NOS_J4_PASSWORD_ADMIN	NOS_J4_ADMIN_PASSWORD	testbed/scripts/serveur-j4.sh:89
-env-var	NOS_J4_PASSWORD_WRONG	NOS_J4_WRONG_PASSWORD	tests/bout-en-bout/j4_portes/06_comparaison_nso.yaml:20
 env-var	NOS_J4_PROFILES	NOS_J4_PROFILES	tests/bout-en-bout/j4_portes/README.md:56
 env-var	NOS_J4_SYNC_OPTIONAL	NOS_J4_SYNC_OPTIONAL	testbed/scripts/serveur-j4.sh:25
 env-var	NOS_J4_VAR_SROS_PASSWORD	NOS_J4_VAR_SROS_PASSWORD	testbed/scripts/serveur-j4.sh:37

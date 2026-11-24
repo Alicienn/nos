@@ -134,6 +134,6 @@ gives the same fingerprint), makes recovery more useful.
   that applies the changes as it receives them.
 - A leaf that the device never shows makes the read-back differ from the wanted configuration,
   unless the model marks the leaf as sensitive (type `crypt-hash`, or the extension
-  `nacm:default-deny-all`). NOS then ignores the missing leaf, as NSO does for a write-only
+  `nacm:default-deny-all`). NOS then ignores the missing leaf, following the write-only
   secret, and the secret is not kept in the stored copy. Any other difference, or a sensitive
   leaf that comes back with another value, still fails the commit.

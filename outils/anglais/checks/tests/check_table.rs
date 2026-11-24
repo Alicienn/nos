@@ -1,7 +1,6 @@
 pub mod common;
 use common::{project, run, stdout, table};
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_check_table_r1_format_markers_must_match() {
     let dir = project();
@@ -15,7 +14,6 @@ fn nc_check_table_r1_format_markers_must_match() {
     assert!(result.matches("R1").count() >= 3);
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_check_table_r1_accepts_reordered_named_markers() {
     let dir = project();
@@ -24,7 +22,6 @@ fn nc_check_table_r1_accepts_reordered_named_markers() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_check_table_r2_r3_newlines_and_edge_spaces() {
     let dir = project();
@@ -38,7 +35,6 @@ fn nc_check_table_r2_r3_newlines_and_edge_spaces() {
     assert!(result.contains("R2") && result.contains("R3"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_check_table_r4_backticks_options_and_placeholders_preserved() {
     let dir = project();
@@ -51,7 +47,6 @@ fn nc_check_table_r4_backticks_options_and_placeholders_preserved() {
     assert!(stdout(&output).contains("R4"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_check_table_r5_tabs_are_rejected() {
     let dir = project();
@@ -61,7 +56,6 @@ fn nc_check_table_r5_tabs_are_rejected() {
     assert!(stdout(&output).contains("R5"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_check_table_accepts_clean_table_with_empty_translations() {
     let dir = project();

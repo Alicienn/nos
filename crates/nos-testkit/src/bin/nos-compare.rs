@@ -1,4 +1,4 @@
-//! Compares the results with those of NSO.
+//! Compares two scenario result captures.
 //!
 //! `nos-compare <capture A> <capture B> [--rules <file.yaml>] [--aspects config,echanges,plan]
 //! [--report <file.yaml>]`

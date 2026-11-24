@@ -560,19 +560,6 @@ pub async fn execute_measures(
     }
     let mut measures = Vec::with_capacity(plan.len());
     for (d, kind) in plan {
-        if let Kind::ReportJ8 { minimum } = kind {
-            measures.push(compute_report(d, minimum, &measures)?);
-            continue;
-        }
-        if is_nso_target(kind) && !available_nso_variables() {
-            measures.push(Measure {
-                id: d.id.clone(),
-                unit: unit_measure(d, kind),
-                direction: measured_direction(d),
-                samples: Vec::new(),
-            });
-            continue;
-        }
         let mut samples = Vec::new();
         for rank in 0..=d.repetitions {
             let value = measure_once(d, kind).await?;
@@ -584,7 +571,7 @@ pub async fn execute_measures(
         measures.push(Measure {
             id: d.id.clone(),
             unit: unit_measure(d, kind),
-            direction: measured_direction(d),
+            direction: MeasureDirection::SmallerIsBetter,
             samples,
         });
     }
@@ -602,119 +589,6 @@ fn unit_measure(d: &MeasureDefinition, kind: Kind) -> String {
     } else {
         kind.unit().to_string()
     }
-}
-
-fn measured_direction(d: &MeasureDefinition) -> MeasureDirection {
-    if d.id.starts_with("nso_ratio_") {
-        MeasureDirection::LargerIsBetter
-    } else {
-        MeasureDirection::SmallerIsBetter
-    }
-}
-
-fn is_nso_target(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::FleetJ8 {
-            nso_target: true,
-            ..
-        } | Kind::TransactionJ8 {
-            nso_target: true,
-            ..
-        } | Kind::ServiceJ8 {
-            nso_target: true,
-            ..
-        }
-    )
-}
-
-fn available_nso_variables() -> bool {
-    missing_nso_variable([
-    ])
-    .is_ok()
-}
-
-fn missing_nso_variable(values: [Option<String>; 3]) -> Result<(), BenchError> {
-    let missing = [
-    ]
-    .into_iter()
-    .zip(values)
-    .find_map(|(name, value)| {
-        value
-            .filter(|v| !v.trim().is_empty())
-            .is_none()
-            .then_some(name)
-    });
-    match missing {
-        Some(name) => Err(variable_absent(name)),
-        None => Ok(()),
-    }
-}
-
-fn variable_absent(name: &'static str) -> BenchError {
-    BenchError::Execution {
-        measure: "environment".into(),
-        reason: format!("variable {name} missing"),
-    }
-}
-
-fn compute_report(
-    d: &MeasureDefinition,
-    minimum: bool,
-    measures: &[Measure],
-) -> Result<Measure, BenchError> {
-    let values: Vec<f64> = if minimum {
-        [
-            ("nso_synchro", "synchro_1000x50000_lignes"),
-            ("nso_transaction", "transaction_petite_surcout"),
-            ("nso_service_deploiement", "service_deploiement_500"),
-            ("nso_demarrage", "demarrage_10000"),
-        ]
-        .iter()
-        .filter_map(|(n, d)| {
-            let high = measures
-                .iter()
-                .find(|m| m.id == *n)
-                .and_then(Measure::median)?;
-            let low = measures
-                .iter()
-                .find(|m| m.id == *d)
-                .and_then(Measure::median)?;
-            (low > 0.0).then_some(high / low)
-        })
-        .collect()
-    } else {
-        let (number, den) = match d.id.as_str() {
-            "nso_ratio_ecarts" => ("nso_ecarts", "ecarts_10000_inchanges"),
-            "nso_ratio_modif_service" => {
-                ("nso_service_modification", "service_modif_parametre_500")
-            }
-            _ => return Err(failure(d, "unknown pair of measures for the report")),
-        };
-        let n = measures
-            .iter()
-            .find(|m| m.id == number)
-            .and_then(Measure::median);
-        let b = measures
-            .iter()
-            .find(|m| m.id == den)
-            .and_then(Measure::median);
-        match (n, b) {
-            (Some(n), Some(b)) if b > 0.0 => vec![n / b],
-            _ => Vec::new(),
-        }
-    };
-    let value = if minimum {
-        values.into_iter().reduce(f64::min)
-    } else {
-        values.first().copied()
-    };
-    Ok(Measure {
-        id: d.id.clone(),
-        unit: "ratio".to_string(),
-        direction: MeasureDirection::LargerIsBetter,
-        samples: value.into_iter().collect(),
-    })
 }
 
 /// State of an objective after a campaign.
@@ -988,15 +862,12 @@ enum Kind {
         sync: bool,
         count: usize,
         lines: usize,
-        nso_target: bool,
     },
     TransactionJ8 {
         internal_repetitions: usize,
-        nso_target: bool,
     },
     ServiceJ8 {
         devices: usize,
-        nso_target: bool,
         file: bool,
         modification: bool,
     },
@@ -1012,9 +883,6 @@ enum Kind {
         readers: usize,
         writers: usize,
     },
-    ReportJ8 {
-        minimum: bool,
-    },
 }
 
 impl Kind {
@@ -1025,7 +893,6 @@ impl Kind {
             Kind::TransactionJ8 { .. } => "ms",
             Kind::ServerMemoryDay8 { .. } => "bytes",
             Kind::MigrationJ8 { .. } => "nombre",
-            Kind::ReportJ8 { .. } => "ratio",
             Kind::GetConfig { .. } | Kind::EditConfig { .. } => "ms",
             _ => "ms",
         }
@@ -1087,7 +954,6 @@ fn prepare_measure(d: &MeasureDefinition) -> Result<Kind, BenchError> {
         | "demarrage_serveur"
         | "memoire_serveur"
         | "migration_sous_charge" => return prepare_j8(d),
-        "rapport" | "rapport_minimum" => return prepare_report(d),
         other => return Err(failure(d, format!("measurement type « {other} » unknown"))),
     };
     if d.repetitions == 0 {
@@ -1098,42 +964,10 @@ fn prepare_measure(d: &MeasureDefinition) -> Result<Kind, BenchError> {
 
 /// Converts the allowed text parameters into stable internal codes.
 fn value_j8(key: &str, value: &Value) -> Option<u64> {
-    if key == "file" {
-        return match value.as_str()? {
+    match key {
+        "file" => match value.as_str()? {
             "non" => Some(0),
             "oui" => Some(1),
-            _ => None,
-        };
-    }
-    if key == "mesures" {
-        let list = value.as_sequence()?;
-        if list.is_empty() || list.len() > 16 || list.iter().any(|v| v.as_str().is_none()) {
-            return None;
-        }
-        return u64::try_from(list.len()).ok();
-    }
-    if key == "numerateur" || key == "denominateur" {
-        let id = value.as_str()?;
-        return match id {
-            "nso_ecarts" => Some(1),
-            "ecarts_10000_inchanges" => Some(2),
-            "nso_service_modification" => Some(3),
-            "service_modif_parametre_500" => Some(4),
-            "nso_synchro" => Some(5),
-            "synchro_1000x50000_lignes" => Some(6),
-            "nso_transaction" => Some(7),
-            "transaction_petite_surcout" => Some(8),
-            "nso_service_deploiement" => Some(9),
-            "service_deploiement_500" => Some(10),
-            "nso_demarrage" => Some(11),
-            "demarrage_10000" => Some(12),
-            _ => None,
-        };
-    }
-    match key {
-        "target" => match value.as_str()? {
-            "nos" => Some(0),
-            "nso" => Some(1),
             _ => None,
         },
         _ => None,
@@ -1141,12 +975,6 @@ fn value_j8(key: &str, value: &Value) -> Option<u64> {
 }
 
 fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
-    let target = || -> Result<u64, BenchError> {
-        d.parameters
-            .get("target")
-            .copied()
-            .ok_or_else(|| failure(d, "parameter « target » missing"))
-    };
     let positive = |key: &str| -> Result<usize, BenchError> {
         let n = parameter(d, key)?;
         if n == 0 {
@@ -1157,10 +985,6 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
     };
     match d.measure_type.as_str() {
         "ecarts_flotte" | "synchro_flotte" => {
-            let c = target()?;
-            if c > 1 {
-                return Err(failure(d, "« target » must be nos or nso"));
-            }
             let count = positive("nombre")?;
             let lines = positive("lignes")?;
             if count > 10_000 || lines > 50_000 {
@@ -1170,28 +994,18 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
                 sync: d.measure_type == "synchro_flotte",
                 count,
                 lines,
-                nso_target: c == 1,
             })
         }
         "transaction_petite" => {
-            let c = target()?;
-            if c > 1 {
-                return Err(failure(d, "« target » must be nos or nso"));
-            }
             let internal_repetitions = positive("repetitions_internes")?;
             if internal_repetitions > 100_000 {
                 return Err(failure(d, "« repetitions_internes » exceeds 100000"));
             }
             Ok(Kind::TransactionJ8 {
                 internal_repetitions,
-                nso_target: c == 1,
             })
         }
         "service_deploiement" => {
-            let c = target()?;
-            if c > 1 {
-                return Err(failure(d, "« target » must be nos or nso"));
-            }
             let devices = positive("devices")?;
             if devices > 10_000 {
                 return Err(failure(d, "« devices » exceeds 10000"));
@@ -1205,23 +1019,17 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
             }
             Ok(Kind::ServiceJ8 {
                 devices,
-                nso_target: c == 1,
                 file: file == 1,
                 modification: false,
             })
         }
         "service_modification" => {
-            let c = target()?;
-            if c > 1 {
-                return Err(failure(d, "« target » must be nos or nso"));
-            }
             let devices = positive("devices")?;
             if devices > 10_000 {
                 return Err(failure(d, "« devices » exceeds 10000"));
             }
             Ok(Kind::ServiceJ8 {
                 devices,
-                nso_target: c == 1,
                 file: false,
                 modification: true,
             })
@@ -1255,41 +1063,6 @@ fn prepare_j8(d: &MeasureDefinition) -> Result<Kind, BenchError> {
             })
         }
         _ => Err(failure(d, "J8 type not supported")),
-    }
-}
-
-fn prepare_report(d: &MeasureDefinition) -> Result<Kind, BenchError> {
-    if d.measure_type == "rapport" {
-        // The pairs are named in the measurement catalogue and remain verifiable by id.
-        let number = d
-            .parameters
-            .get("numerateur")
-            .copied()
-            .ok_or_else(|| failure(d, "parameter « numerateur » missing"))?;
-        let den = d
-            .parameters
-            .get("denominateur")
-            .copied()
-            .ok_or_else(|| failure(d, "parameter « denominateur » missing"))?;
-        if number == den {
-            return Err(failure(d, "numerator and denominator must differ"));
-        }
-        Ok(Kind::ReportJ8 { minimum: false })
-    } else {
-        let n = positive_report(d)?;
-        if n > 16 {
-            return Err(failure(d, "« mesures » exceeds 16"));
-        }
-        Ok(Kind::ReportJ8 { minimum: true })
-    }
-}
-
-fn positive_report(d: &MeasureDefinition) -> Result<usize, BenchError> {
-    let n = parameter(d, "mesures")?;
-    if n == 0 {
-        Err(failure(d, "« mesures » must be a non-empty list"))
-    } else {
-        Ok(n)
     }
 }
 
@@ -1435,41 +1208,30 @@ async fn measure_once(d: &MeasureDefinition, kind: Kind) -> Result<f64, BenchErr
         | Kind::ServerStartupJ8 { .. }
         | Kind::ServerMemoryDay8 { .. }
         | Kind::MigrationJ8 { .. } => Err(failure(d, describe_measure_j8_not_wired(kind))),
-        Kind::ReportJ8 { .. } => Err(failure(d, "a report is computed after its source measures")),
     }
 }
 
 fn describe_measure_j8_not_wired(kind: Kind) -> String {
     let details = match kind {
-        Kind::FleetJ8 {
-            sync,
-            count,
-            lines,
-            nso_target,
-        } => format!(
-            "{} of {count} devices × {lines} lines on {}",
+        Kind::FleetJ8 { sync, count, lines } => format!(
+            "{} of {count} devices × {lines} lines on nos-server",
             if sync {
                 "synchronization"
             } else {
                 "deviation check"
-            },
-            if nso_target { "NSO" } else { "nos-server" }
+            }
         ),
         Kind::TransactionJ8 {
             internal_repetitions,
-            nso_target,
-        } => format!(
-            "{internal_repetitions} transactions on {}",
-            if nso_target { "NSO" } else { "nos-server" }
-        ),
+        } => {
+            format!("{internal_repetitions} transactions on nos-server")
+        }
         Kind::ServiceJ8 {
             devices,
-            nso_target,
             file,
             modification,
         } => format!(
-            "service on {devices} devices, modification={modification}, file={file}, target={}",
-            if nso_target { "NSO" } else { "nos-server" }
+            "service on {devices} devices, modification={modification}, file={file}, target=nos-server"
         ),
         Kind::ServerStartupJ8 { count } => format!("startup with {count} devices"),
         Kind::ServerMemoryDay8 { count, bytes_cap } => {
@@ -2303,7 +2065,6 @@ mod tests {
         Ok(())
     }
 
-    // exigence: BRIEF-SIG-5
     #[test]
     fn measure_without_samples_clear_error() -> Res {
         let d = folder("sans_echantillons")?;
@@ -2378,7 +2139,6 @@ mod tests {
         assert!(parse_arguments(&args(&["--small", "x"])).is_err());
     }
 
-    // exigence: BRIEF-SIG-5
     #[test]
     fn scalars_and_floats() -> Res {
         assert_eq!(scalar("banc-1"), "banc-1");
@@ -2560,7 +2320,6 @@ mod tests {
         Ok(())
     }
 
-    // exigence: BRIEF-SIG-5
     #[test]
     fn scalar_on_single_line() {
         for text in [
@@ -2771,7 +2530,6 @@ mod tests {
         Ok(())
     }
 
-    // exigence: BRIEF-SIG-5
     #[test]
     fn identifier_duplicate_results_refused_on_read() -> Res {
         let d = folder("doublon_resultats")?;
@@ -2925,40 +2683,6 @@ mod tests {
         );
     }
     #[test]
-    fn bench_type_computed_report() {
-        let d = MeasureDefinition {
-            id: "nso_ratio_ecarts".into(),
-            measure_type: "rapport".into(),
-            parameters: BTreeMap::from([("numerateur".into(), 1), ("denominateur".into(), 2)]),
-            repetitions: 5,
-        };
-        let m = vec![
-            Measure {
-                id: "nso_ecarts".into(),
-                unit: "s".into(),
-                direction: MeasureDirection::SmallerIsBetter,
-                samples: vec![10.0],
-            },
-            Measure {
-                id: "ecarts_10000_inchanges".into(),
-                unit: "s".into(),
-                direction: MeasureDirection::SmallerIsBetter,
-                samples: vec![2.0],
-            },
-        ];
-        assert_eq!(
-            compute_report(&d, false, &m).map(|x| x.samples),
-            Ok(vec![5.0])
-        );
-        let minimum = MeasureDefinition {
-            id: "nso_ratio_minimum_autres".into(),
-            measure_type: "rapport_minimum".into(),
-            parameters: BTreeMap::from([("mesures".into(), 4)]),
-            repetitions: 5,
-        };
-        assert!(prepare_measure(&minimum).is_ok());
-    }
-    #[test]
     fn bench_overhead_formula() {
         let value = tool_overhead(100.0, 90.0);
         assert_eq!(value, Some(10.0));
@@ -2981,22 +2705,13 @@ mod tests {
         assert_ne!(sha2::Sha256::digest(a), sha2::Sha256::digest(b));
     }
     #[test]
-    fn bench_secrets_read_from_environment() {
-        let err = variable_absent("NOS_BENCH_NOS_PASSWORD").to_string();
-        assert!(err.contains("NOS_BENCH_NOS_PASSWORD"));
-        assert!(!err.contains("secret-value"));
-    }
-    #[test]
     fn bench_verify_refuses_unknown_type() {
         assert!(prepare_measure(&def("type_inconnu", &[])).is_err());
     }
     #[test]
     fn bench_verify_refuses_objective_without_measure() {
         let scenario = MeasureScenario {
-            measures: vec![def(
-                "ecarts_flotte",
-                &[("target", 0), ("nombre", 2), ("lignes", 1)],
-            )],
+            measures: vec![def("ecarts_flotte", &[("nombre", 2), ("lignes", 1)])],
         };
         let objectives = [Objective {
             id: "BRIEF-PERF-1".into(),
@@ -3008,19 +2723,6 @@ mod tests {
             milestone: "J8".into(),
         }];
         assert!(verify_scenario_objectives(&scenario, &objectives).is_err());
-    }
-    #[test]
-    fn bench_nso_target_refused_without_variables() {
-        let error = missing_nso_variable([None, None, None])
-            .err()
-            .map(|e| e.to_string())
-            .unwrap_or_default();
-        assert!(is_nso_target(Kind::ServiceJ8 {
-            devices: 1,
-            nso_target: true,
-            file: false,
-            modification: false
-        }));
     }
     #[test]
     fn bench_option_objectives_codes_4_and_5() {

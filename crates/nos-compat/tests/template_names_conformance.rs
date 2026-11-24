@@ -1,4 +1,4 @@
-//! compatibility target template naming and embedded tailf-common YANG extension conformance tests (`nos-compat`).
+//! Package template naming and embedded YANG extension compatibility tests (`nos-compat`).
 
 use std::path::PathBuf;
 

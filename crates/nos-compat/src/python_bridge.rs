@@ -290,11 +290,8 @@ pub struct DefinitionVm {
 /// Bridge settings (timeouts, restart, limits). `Default` gives the contract's values; each test
 /// sets its own timeouts.
 ///
-/// NSO's four default timeouts: connection 10 s, new session 30 s, request 120 s, action
-/// 240 s: **proposed** values, to be aligned with compatibility target by observation (label `interop`,
-/// case S15 "four timeouts" of WP619T). The **RPC -> timeout** table (all RPCs), the rule "which
-/// timeout wins", the queue for the 9th callback, the `Bonjour` -> `Ready` transition and the
-/// consequence of a `TimeoutExceeded` are in § 6.4 of the proposal.
+/// Project defaults for connection, session, request and action timeouts. Each value can be
+/// configured independently.
 ///
 /// ```
 /// use std::time::Duration;

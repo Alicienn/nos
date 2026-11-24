@@ -3,12 +3,8 @@
 # Needs a service deployed: the scenario creates one and removes it at the end.
 version: 1
 name: j10_sync_between_stages
-description: "L7: an out-of-band change of a simulator is seen by deep check-sync (node/device), shown by compare-config and absorbed by deep sync-from."
+description: "NOS compatibility behavior exercised on the project server and simulators."
 requirements: [NSO-TXN-PARAM-09, NSO-DEVICE-SYNCFROM-01, NSO-DEVICE-CHECKSYNC-03, NSO-DEVICE-COMPARE-01]
-# exigence: NSO-TXN-PARAM-09
-# exigence: NSO-DEVICE-SYNCFROM-01
-# exigence: NSO-DEVICE-CHECKSYNC-03
-# exigence: NSO-DEVICE-COMPARE-01
 bench: true
 variables: {}
 targets:

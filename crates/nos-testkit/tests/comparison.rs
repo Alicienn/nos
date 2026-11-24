@@ -1,4 +1,4 @@
-//! Acceptance tests of the comparison tool with NSO (WP018T).
+//! Acceptance tests of the generic capture comparison tool.
 //!
 //! They rely only on the public signatures of the contract `nos-testkit` (§9 and
 //! §13: paths without root, sibling matching by first leaf child,
@@ -489,7 +489,6 @@ proptest! {
 
 // ---------------------------------------------------------------- comparer_xml
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn diff_value() {
     let a = config_ifs(&[("e1", "1500"), ("e2", "1500")]);
@@ -505,7 +504,6 @@ fn diff_value() {
     );
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn diff_absent() {
     let a = config_ifs(&[("e1", "1500"), ("e2", "1500")]);
@@ -533,7 +531,6 @@ fn diff_absent() {
     );
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn diff_entry_extra() {
     let a = config_ifs(&[("e1", "1500"), ("e2", "1500")]);
@@ -558,7 +555,6 @@ fn diff_entry_extra() {
     );
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn diff_rank_without_leaf() {
     let model = |x1: &str, x2: &str| {
@@ -588,7 +584,6 @@ fn diff_rank_without_leaf() {
 
 // ---------------------------------------------------------------- rules
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn rule_ignore() {
     let rules = rules_from("ignorer_horloge.yaml");
@@ -620,7 +615,6 @@ fn rule_ignore() {
     assert!(!without.is_identical());
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn rule_subtree() {
     let model = |timezone: &str| {
@@ -649,7 +643,6 @@ fn rule_subtree() {
     assert!(report.ignored_entries[0].1.contains(CLOCK_REASON));
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn rule_out_of_path() {
     let rules = rules_from("ignorer_horloge.yaml");
@@ -668,7 +661,6 @@ fn rule_out_of_path() {
     assert!(!report.is_identical());
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn rule_without_reason() {
     let text = read(&fixtures().join("regles").join("sans_raison.yaml"));
@@ -697,7 +689,6 @@ fn rule_without_reason() {
     );
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn yaml_rule_fields() {
     let complete = "ignore:\n  - {path: /system/horloge, reason: varie, decision: validee}\n\
@@ -850,7 +841,6 @@ fn capture_round_trip() {
 
 // ---------------------------------------------------------------- captures: comparison
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn captures_identical() {
     let a = do_load("identiques/a");
@@ -868,7 +858,6 @@ fn captures_identical() {
     }
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn captures_plan_different() {
     let a = do_load("differents/a");
@@ -886,7 +875,6 @@ fn captures_plan_different() {
     assert!(!report.is_identical());
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn captures_filtered_aspects() {
     let a = do_load("differents/a");
@@ -903,7 +891,6 @@ fn captures_filtered_aspects() {
     assert!(!plan.is_identical());
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn captures_one_side() {
     let a = do_load("un_seul_cote/a");
@@ -1156,7 +1143,6 @@ fn report_example() -> ComparisonReport {
     }
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn report_text_yaml() {
     let report = report_example();
@@ -1205,7 +1191,6 @@ fn report_text_yaml() {
     assert_eq!(text_of(key(&ignored_entries[0], "raison")), CLOCK_REASON);
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn report_yaml_kinds() {
     let report = ComparisonReport {
@@ -1248,7 +1233,6 @@ fn report_yaml_kinds() {
     assert_eq!(list(&root, "ignorees").len(), 0);
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn report_identical_with_ignored() {
     let report = ComparisonReport {
@@ -1272,7 +1256,6 @@ fn report_identical_with_ignored() {
 
 // ---------------------------------------------------------------- binary nos-compare
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn binary_codes() {
     let (code, _) = nos_compare(&[fixture_path("identiques/a"), fixture_path("identiques/b")]);
@@ -1286,7 +1269,6 @@ fn binary_codes() {
     assert_eq!(code, 2);
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn binary_errors() {
     // Control: a correct comparison succeeds.
@@ -1327,7 +1309,6 @@ fn binary_errors() {
     assert_eq!(code, 2, "unknown aspect");
 }
 
-// exigence: BRIEF-TEST-5
 #[test]
 fn binary_options() {
     let a = fixture_path("differents/a");
@@ -1381,7 +1362,7 @@ fn binary_options() {
 
 // ---------------------------------------------------------------- 'compare' action of a scenario
 
-// exigence: BRIEF-TEST-5, BRIEF-BANC-3
+// exigence: , BRIEF-BANC-3
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scenario_compare() {
     let captures = tmp("scenario_compare");
@@ -1404,7 +1385,7 @@ async fn scenario_compare() {
     clean(&captures);
 }
 
-// exigence: BRIEF-TEST-5, BRIEF-BANC-3
+// exigence: , BRIEF-BANC-3
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scenario_compare_drift_expected() {
     let captures = tmp("scenario_comparer_ecart");
@@ -1422,7 +1403,7 @@ async fn scenario_compare_drift_expected() {
     clean(&captures);
 }
 
-// exigence: BRIEF-TEST-5, BRIEF-BANC-3
+// exigence: , BRIEF-BANC-3
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scenario_compare_drift_rejected() {
     let captures = tmp("scenario_comparer_refuse");

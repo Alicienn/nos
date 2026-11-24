@@ -1,5 +1,6 @@
 [package]
 name = "nos-testkit"
+description = "Device simulator, client, scenarios, and measurements"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -16,7 +16,6 @@ fn check(root: &std::path::Path, glossary: &str) -> std::process::Output {
     )
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_collisions_duplicate_key_c1() {
     let fixture = copy_fixture("mini");
@@ -32,7 +31,6 @@ fn nr_collisions_duplicate_key_c1() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_collisions_keyword_target_c2() {
     let fixture = copy_fixture("mini");
@@ -44,7 +42,6 @@ fn nr_collisions_keyword_target_c2() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_collisions_same_scope_c3() {
     let fixture = copy_fixture("mini");
@@ -64,7 +61,6 @@ fn nr_collisions_same_scope_c3() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_collisions_against_existing_english_name_c3() {
     let fixture = copy_fixture("mini");
@@ -80,7 +76,6 @@ fn nr_collisions_against_existing_english_name_c3() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_collisions_same_name_in_different_scopes_is_allowed() {
     let fixture = copy_fixture("mini");
@@ -101,7 +96,6 @@ fn nr_collisions_same_name_in_different_scopes_is_allowed() {
     assert!(text(&output.stdout).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_collisions_chain_c4() {
     let fixture = copy_fixture("mini");
@@ -116,7 +110,6 @@ fn nr_collisions_chain_c4() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_collisions_case_mismatch_c5() {
     let fixture = copy_fixture("mini");
@@ -132,7 +125,6 @@ fn nr_collisions_case_mismatch_c5() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_collisions_clean_glossary_exits_0_with_empty_output() {
     let fixture = copy_fixture("mini");

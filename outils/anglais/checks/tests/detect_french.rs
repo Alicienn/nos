@@ -9,7 +9,6 @@ fn setup_lexicon(dir: &std::path::Path) {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_reports_lexicon_words_in_idents_strings_and_comments() {
     let dir = project();
@@ -34,7 +33,6 @@ fn nc_detect_french_reports_lexicon_words_in_idents_strings_and_comments() {
     assert!(result.contains("idents") && result.contains("strings") && result.contains("comments"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_reports_closed_list_and_accents() {
     let dir = project();
@@ -48,7 +46,6 @@ fn nc_detect_french_reports_closed_list_and_accents() {
     assert!(stdout(&output).contains("les") && stdout(&output).contains("pour"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_ignores_same_flag_and_english() {
     let dir = project();
@@ -71,7 +68,6 @@ fn nc_detect_french_ignores_same_flag_and_english() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_exceptions_by_path_and_word() {
     let dir = project();
@@ -97,7 +93,6 @@ fn nc_detect_french_exceptions_by_path_and_word() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_skips_requirement_ids_and_urls() {
     let dir = project();
@@ -110,7 +105,6 @@ fn nc_detect_french_skips_requirement_ids_and_urls() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_scope_selects_what_is_scanned() {
     let dir = project();
@@ -129,7 +123,6 @@ fn nc_detect_french_scope_selects_what_is_scanned() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_text_scope_scans_markdown_and_yaml() {
     let dir = project();
@@ -141,7 +134,6 @@ fn nc_detect_french_text_scope_scans_markdown_and_yaml() {
     assert!(result.contains("README.md") && result.contains("settings.yaml"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_comments_scope_covers_hash_and_xml_comments() {
     let dir = project();
@@ -163,7 +155,6 @@ fn nc_detect_french_comments_scope_covers_hash_and_xml_comments() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_paths_scope_checks_file_names() {
     let dir = project();
@@ -173,7 +164,6 @@ fn nc_detect_french_paths_scope_checks_file_names() {
     assert!(stdout(&output).contains("equipement.rs"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_exclude_globs() {
     let dir = project();
@@ -191,7 +181,6 @@ fn nc_detect_french_exclude_globs() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_suggestion_comes_from_lexicon() {
     let dir = project();
@@ -210,7 +199,6 @@ fn nc_detect_french_suggestion_comes_from_lexicon() {
     assert!(stdout(&output).contains("device"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_include_and_recursive_glob() {
     let dir = project();
@@ -236,7 +224,6 @@ fn nc_detect_french_include_and_recursive_glob() {
     assert!(!text.contains("b/data.yaml"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_detect_french_exception_wildcard_word() {
     let dir = project();

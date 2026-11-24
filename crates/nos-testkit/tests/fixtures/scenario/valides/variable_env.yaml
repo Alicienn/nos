@@ -3,7 +3,7 @@ name: variable_env
 description: ${VAR} references resolved at run time only; the static check does not read the environment
 requirements: [BRIEF-TEST-4, BRIEF-SEC-5]
 targets:
-  nso:
+  reference:
     type: netconf
     host: 127.0.0.1
     port: "${NOS_X_PORT}"
@@ -20,7 +20,7 @@ targets:
     timeout_s: 30
 steps:
   - name: ouvrir
-    target: nso
+    target: reference
     connect: {}
     timeout_s: "${NOS_X_DELAI}"
   - name: ouvrir_autre

@@ -2,7 +2,6 @@ version: 1
 name: j8_certificat_refuse
 description: "Adding a peer whose certificate does not come from the cluster authority is refused before any replication."
 requirements: [NSO-HA-RAFT-08, BRIEF-SEC-1, BRIEF-TEST-6]
-# exigence: NSO-HA-RAFT-08
 # exigence: BRIEF-SEC-1
 # exigence: BRIEF-TEST-6
 bench: true

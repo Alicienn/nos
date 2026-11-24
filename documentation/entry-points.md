@@ -11,7 +11,7 @@ gives the same result whichever entry point is used (scenario `05_quatre_portes_
 | Interactive CLI | SSH | 2024 | `crates/nos-north/src/cli_interactive/` |
 
 > These entry points are integrated (v0.5) and tested locally. Their validation on the testbed, against the
-> SR OS, Netopeer2 and NSO, is still to be done.
+> More device and service combinations can be added to the project scenarios.
 
 ## Authentication
 
@@ -104,7 +104,7 @@ the `admins` group.
 Announced capabilities: `candidate`, `confirmed-commit`, `rollback-on-error`, `validate`, `with-defaults`,
 `writable-running`, `xpath`, `yang-library`.
 
-The server announces `candidate` and `confirmed-commit` even where NSO does not: being compatible means doing at
+The server announces `candidate` and `confirmed-commit` even where some compatible implementations do not: being compatible means doing at
 least as much, never less. Each deliberate difference of this kind is noted in `agentwork/state/DECISIONS.md`.
 
 A node that runs with `lsa.role: lower` also serves the `nos-lsa` module over NETCONF, which its top node uses

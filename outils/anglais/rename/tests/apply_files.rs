@@ -20,7 +20,6 @@ fn apply_files(root: &std::path::Path, entries: &str) -> std::process::Output {
     )
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_renames_mod_file_and_declaration_together() {
     let fixture = copy_fixture("mini");
@@ -33,7 +32,6 @@ fn nr_apply_renames_mod_file_and_declaration_together() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_renames_mod_directory_with_children() {
     let fixture = copy_fixture("mini");
@@ -48,7 +46,6 @@ fn nr_apply_renames_mod_directory_with_children() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_renames_test_target_and_cargo_toml_entries() {
     let fixture = copy_fixture("mini");
@@ -64,7 +61,6 @@ fn nr_apply_renames_test_target_and_cargo_toml_entries() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_path_attribute_follows_renamed_file() {
     let fixture = copy_fixture("mini");
@@ -82,7 +78,6 @@ fn nr_apply_path_attribute_follows_renamed_file() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_files_tsv_renames_data_files_and_rewrites_references() {
     let fixture = copy_fixture("mini");
@@ -110,7 +105,6 @@ fn nr_apply_files_tsv_renames_data_files_and_rewrites_references() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_files_alias_rewrites_module_names() {
     let fixture = copy_fixture("mini");
@@ -130,7 +124,6 @@ fn nr_apply_files_alias_rewrites_module_names() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_refuses_when_target_file_exists() {
     let fixture = copy_fixture("mini");

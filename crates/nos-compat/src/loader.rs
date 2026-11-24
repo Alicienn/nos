@@ -458,7 +458,7 @@ impl Package {
             return Err(CompatError::InvalidPackageName { name });
         }
         if !valid_package_name(&name) {
-            tracing::warn!(package = %name, "package name contains characters outside the NSO alphabet");
+            tracing::warn!(package = %name, "package name contains characters outside the compatibility alphabet");
         }
         if folder_name != name {
             tracing::warn!(folder = %folder_name, package = %name, "package folder name differs from metadata name");

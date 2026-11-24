@@ -6,8 +6,6 @@ version: 1
 name: j10_lower_failure_rollback
 description: "L5: simulator sim-b2 refuses (its candidate is locked by the scenario); rollback-on-error rolls lower node 1 back, continue-on-error leaves it; the error names node, device and reason."
 requirements: [NSO-TXN-COMMITQUEUE-19, NSO-TXN-COMMITQUEUE-22]
-# exigence: NSO-TXN-COMMITQUEUE-19
-# exigence: NSO-TXN-COMMITQUEUE-22
 bench: true
 variables:
   ITEM_ROLLBACK: "2"

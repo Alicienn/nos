@@ -16,13 +16,10 @@ import rapport  # noqa: E402
 def main() -> int:
     packages = ROOT / "agentwork" / "packages"
     reports = ROOT / "agentwork" / "reports"
-    if not packages.is_dir() or not reports.is_dir():
-        print("local agent notes are required to regenerate snapshots", file=sys.stderr)
-        return 1
-
-    pending = tests_en_attente.compute(str(ROOT))
-    pending_path = ROOT / "outils" / "verif-rouge" / "tests_en_attente.txt"
-    pending_path.write_text("".join(f"{path}\n" for path in pending), encoding="utf-8")
+    if packages.is_dir() and reports.is_dir():
+        pending = tests_en_attente.compute(str(ROOT))
+        pending_path = ROOT / "outils" / "verif-rouge" / "tests_en_attente.txt"
+        pending_path.write_text("".join(f"{path}\n" for path in pending), encoding="utf-8")
 
     directory = ROOT / "outils" / "tracabilite" / "perimetres"
     directory.mkdir(parents=True, exist_ok=True)

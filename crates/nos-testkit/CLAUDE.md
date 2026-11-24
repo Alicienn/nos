@@ -1,5 +1,6 @@
 # nos-testkit (testkit)
 
+**Rôle** : Simulateur d’équipements, client, moteur de scénarios et mesures.
 
 **Contrat** : `contrats/nos-testkit/` (protégé : un WP de contrat dépose sa proposition dans `agentwork/propositions/contrats/`).
 

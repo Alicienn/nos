@@ -2,7 +2,6 @@ version: 1
 name: j8_preparation
 description: "Checks the role, the quorum and the protocol announced by the three nodes of the cluster."
 requirements: [NSO-HA-RAFT-16]
-# exigence: NSO-HA-RAFT-16
 bench: true
 variables: {}
 targets:

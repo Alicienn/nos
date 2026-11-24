@@ -323,7 +323,7 @@ impl NacmEquipements {
     }
 
     /// Absolute path and module of a node for the data rules. A device node is seen under
-    /// `/tailf-ncs:devices/device[name=..]/config`, as NSO shows it.
+    /// `/tailf-ncs:devices/device[name=..]/config`, in the compatible device data tree.
     fn data_location(target: &NorthboundTarget) -> (String, String) {
         match target {
             NorthboundTarget::Server(path) => (

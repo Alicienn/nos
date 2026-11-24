@@ -2,8 +2,6 @@ version: 1
 name: j8_grappe_lectures_coherentes
 description: "Writes through the leader, checks the convergence of the three reads and the refusal of a write by a follower."
 requirements: [NSO-HA-REPLICATION-01, NSO-HA-REPLICATION-02, BRIEF-SIG-1]
-# exigence: NSO-HA-REPLICATION-01
-# exigence: NSO-HA-REPLICATION-02
 # exigence: BRIEF-SIG-1
 bench: true
 variables: {}

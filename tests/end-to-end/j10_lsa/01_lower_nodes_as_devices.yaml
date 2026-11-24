@@ -4,8 +4,6 @@ version: 1
 name: j10_lower_nodes_as_devices
 description: "L2: the upper inventory contains only the two lower nodes; host keys, sync-from, service model of the lower one downloaded (imported module included) and compiled."
 requirements: [NSO-HA-LSA-02, NSO-HA-LSA-04]
-# exigence: NSO-HA-LSA-02
-# exigence: NSO-HA-LSA-04
 bench: true
 variables: {}
 targets:

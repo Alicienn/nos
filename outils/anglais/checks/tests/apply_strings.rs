@@ -2,7 +2,6 @@ pub mod common;
 use common::{extracted_row, project, run, stdout, write_file};
 use std::fs;
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_apply_strings_replaces_each_location() {
     let dir = project();
@@ -22,7 +21,6 @@ fn nc_apply_strings_replaces_each_location() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_apply_strings_keeps_literal_form_raw_and_escapes() {
     let dir = project();
@@ -47,7 +45,6 @@ fn nc_apply_strings_keeps_literal_form_raw_and_escapes() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_apply_strings_refuses_stale_table_and_writes_nothing() {
     let dir = project();
@@ -69,7 +66,6 @@ fn nc_apply_strings_refuses_stale_table_and_writes_nothing() {
     assert_eq!(fs::read(dir.path().join("src/lib.rs")).unwrap(), before);
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_apply_strings_skips_empty_translation_unless_require_all() {
     let dir = project();
@@ -90,7 +86,6 @@ fn nc_apply_strings_skips_empty_translation_unless_require_all() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_apply_strings_refuses_rows_that_fail_check_table() {
     let dir = project();
@@ -107,7 +102,6 @@ fn nc_apply_strings_refuses_rows_that_fail_check_table() {
     assert_eq!(fs::read(dir.path().join("src/lib.rs")).unwrap(), before);
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_apply_strings_rewrites_data_value_on_its_line() {
     let dir = project();
@@ -145,7 +139,6 @@ fn nc_apply_strings_rewrites_data_value_on_its_line() {
     assert_eq!(ambiguous.status.code(), Some(1));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_apply_strings_dry_run_writes_nothing() {
     let dir = project();

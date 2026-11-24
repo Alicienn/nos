@@ -328,7 +328,7 @@ class Node(object):
     Node attributes: `_name` (YANG name), `_path` (key path), `_parent` (parent or
     `None`). YANG names with a dash are written with an underscore; a `module__` prefix removes
     all ambiguity. The behavior of `==` between two objects of the same node is not
-    guaranteed: compare `get_node_path()` (NSO-PYAPI-MAAGIC-13, to be observed on 6.1.21).
+    guaranteed: compare `get_node_path()` (NSO-PYAPI-MAAGIC-13).
 
     Status: J6 (WP614). Exigence : NSO-PYAPI-MAAGIC-03. See entry `ncs.maagic`, class `Node`."""
 
