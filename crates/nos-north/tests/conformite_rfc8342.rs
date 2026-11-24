@@ -729,6 +729,7 @@ mod tests {
                     transaction: plan.plan.id,
                     version: None,
                     plan_text: Some(plan.plan.display()),
+                    queue_id: None,
                 });
             }
             if plan.empty {
@@ -736,6 +737,7 @@ mod tests {
                     transaction: plan.plan.id,
                     version: None,
                     plan_text: None,
+                    queue_id: None,
                 });
             }
             if let Some(refused) = plan
@@ -788,6 +790,7 @@ mod tests {
                 transaction: plan.plan.id,
                 version: Some(number_value),
                 plan_text: None,
+                queue_id: None,
             })
         }
 

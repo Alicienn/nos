@@ -791,6 +791,7 @@ mod tests {
                         transaction: plan.plan.id,
                         version: None,
                         plan_text: None,
+                        queue_id: None,
                     });
                 }
                 match &target {
@@ -817,6 +818,7 @@ mod tests {
                     transaction: plan.plan.id,
                     version: Some(number_value),
                     plan_text: None,
+                    queue_id: None,
                 })
             })
         }

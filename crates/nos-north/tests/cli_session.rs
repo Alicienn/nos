@@ -642,6 +642,7 @@ module ex-cli {
                     transaction: plan.plan.id,
                     version: None,
                     plan_text: Some(load),
+                    queue_id: None,
                 }));
             }
             let me = session_of(identity);
@@ -715,6 +716,7 @@ module ex-cli {
                 transaction: plan.plan.id,
                 version: Some(number_value),
                 plan_text: None,
+                queue_id: None,
             }))
         }
 

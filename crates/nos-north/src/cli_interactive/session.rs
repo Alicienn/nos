@@ -546,6 +546,85 @@ pub struct SessionCli {
     last_output_cr: bool,
 }
 
+fn parse_commit_queue_command(
+    line: &str,
+) -> Option<Result<(crate::tls::CommitQueueOperation, crate::tls::AccessAction), String>> {
+    let words = line.split_whitespace().collect::<Vec<_>>();
+    if words.as_slice() == ["show", "devices", "commit-queue"] {
+        return Some(Ok((
+            crate::tls::CommitQueueOperation::List,
+            crate::tls::AccessAction::Read,
+        )));
+    }
+    if words.first().copied() != Some("devices") || words.get(1).copied() != Some("commit-queue") {
+        return None;
+    }
+    let parse_id = |text: &str| {
+        text.parse::<u64>()
+            .map_err(|_| "invalid commit queue item identifier".to_owned())
+    };
+    let parse_devices = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| {
+                nos_store::engine::DeviceId::new(name)
+                    .map_err(|_| "invalid device identifier".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let write = crate::tls::AccessAction::Write;
+    let result = match &words[2..] {
+        ["queue-item", raw_id, "lock"] => parse_id(raw_id)
+            .map(|id| (crate::tls::CommitQueueOperation::Lock(id), write)),
+        ["queue-item", raw_id, "unlock"] => parse_id(raw_id)
+            .map(|id| (crate::tls::CommitQueueOperation::Unlock(id), write)),
+        ["queue-item", raw_id, "delete"] => parse_id(raw_id)
+            .map(|id| (crate::tls::CommitQueueOperation::Delete(id), write)),
+        ["queue-item", raw_id, "prune", devices @ ..] if !devices.is_empty() => {
+            parse_id(raw_id).and_then(|id| {
+                parse_devices(devices).map(|devices| {
+                    (crate::tls::CommitQueueOperation::Prune { id, devices }, write)
+                })
+            })
+        }
+        ["queue-item", raw_id, "wait-until-completed"] => parse_id(raw_id).map(|id| {
+            (
+                crate::tls::CommitQueueOperation::Wait {
+                    id,
+                    timeout: std::time::Duration::from_secs(30),
+                },
+                write,
+            )
+        }),
+        ["queue-item", raw_id, "wait-until-completed", seconds] => {
+            parse_id(raw_id).and_then(|id| {
+                seconds
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|seconds| (1..=86_400).contains(seconds))
+                    .map(|seconds| {
+                        (
+                            crate::tls::CommitQueueOperation::Wait {
+                                id,
+                                timeout: std::time::Duration::from_secs(seconds),
+                            },
+                            write,
+                        )
+                    })
+                    .ok_or_else(|| "timeout must be 1 to 86400 seconds".to_owned())
+            })
+        }
+        ["clear"] => Ok((crate::tls::CommitQueueOperation::Clear, write)),
+        ["purge", devices @ ..] | ["prune", devices @ ..] if !devices.is_empty() => {
+            parse_devices(devices).map(|devices| {
+                (crate::tls::CommitQueueOperation::Purge(devices), write)
+            })
+        }
+        _ => Err("usage: devices commit-queue queue-item <id> lock|unlock|delete|prune <device...>|wait-until-completed [seconds]".to_owned()),
+    };
+    Some(result)
+}
+
 impl SessionCli {
     async fn complete_line(&self, line: &str) -> Vec<super::analysis::Proposal> {
         if !super::analysis::has_unquoted_pipe(line) {
@@ -2514,6 +2593,9 @@ impl SessionCli {
             return (String::new(), false);
         }
         let lower = line.to_ascii_lowercase();
+        if let Some(operation) = parse_commit_queue_command(line) {
+            return (self.run_commit_queue_command(operation).await, false);
+        }
         if let Some(package) = package_show_command(line, self.context.mode) {
             return (self.show_packages(package).await, false);
         }
@@ -2660,7 +2742,7 @@ impl SessionCli {
             );
         }
         if lower == "commit and-quit" {
-            let (s, _) = self.commit(None, None, None, false).await;
+            let (s, _) = self.commit(None, None, None, false, None).await;
             if !s.starts_with("Error:") {
                 self.context.mode = ModeCli::Operational;
                 self.context.position = None;
@@ -2794,9 +2876,12 @@ impl SessionCli {
                 comment,
                 label,
                 without_effect,
+                commit_queue,
             }) = self.parse(line).await
         {
-            return self.commit(confirmed, comment, label, without_effect).await;
+            return self
+                .commit(confirmed, comment, label, without_effect, commit_queue)
+                .await;
         }
         if lower == "validate" {
             let r = self
@@ -2879,7 +2964,11 @@ impl SessionCli {
                 comment,
                 label,
                 without_effect,
-            }) => self.commit(confirmed, comment, label, without_effect).await,
+                commit_queue,
+            }) => {
+                self.commit(confirmed, comment, label, without_effect, commit_queue)
+                    .await
+            }
             Ok(CliCommand::Validate) => {
                 let r = self
                     .listeners_context
@@ -3453,6 +3542,34 @@ impl SessionCli {
         }
     }
 
+    async fn run_commit_queue_command(
+        &self,
+        operation: Result<(crate::tls::CommitQueueOperation, crate::tls::AccessAction), String>,
+    ) -> String {
+        if self.context.mode == ModeCli::Configuration {
+            return "Error: commit queue commands are available in operational mode\r\n".to_owned();
+        }
+        let (operation, access) = match operation {
+            Ok(operation) => operation,
+            Err(message) => return format!("Error: {message}\r\n"),
+        };
+        let target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        let core = &self.listeners_context.core;
+        if core
+            .authorize(&self.info.identity, access, &target)
+            .is_err()
+        {
+            return "Error: access denied\r\n".to_owned();
+        }
+        match core
+            .commit_queue_operation(&self.info.identity, operation)
+            .await
+        {
+            Ok(text) => text.replace("\r\n", "\n").replace('\n', "\r\n"),
+            Err(error) => format!("Error: {}\r\n", rendered_error(&error)),
+        }
+    }
+
     /// `devices device <id> generate-profile <name>`: write-right check, then core call.
     /// Available in operational and configuration modes; no `commit` needed.
     async fn generate_profile(&self, id: nos_store::engine::DeviceId, name: String) -> String {
@@ -3547,10 +3664,11 @@ impl SessionCli {
         comment: Option<String>,
         label: Option<String>,
         without_effect: bool,
+        commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
     ) -> (String, bool) {
         if self.waiting().is_empty() {
             return self
-                .commit_candidate(confirmed, comment, label, without_effect)
+                .commit_candidate(confirmed, comment, label, without_effect, commit_queue)
                 .await;
         }
         let candidate_modified = self
@@ -3571,7 +3689,7 @@ impl SessionCli {
             return (output, false);
         }
         let (sequence, close) = self
-            .commit_candidate(confirmed, comment, label, without_effect)
+            .commit_candidate(confirmed, comment, label, without_effect, commit_queue)
             .await;
         output.push_str(&sequence);
         (output, close)
@@ -3636,6 +3754,7 @@ impl SessionCli {
         comment: Option<String>,
         label: Option<String>,
         without_effect: bool,
+        commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
     ) -> (String, bool) {
         if confirmed.is_none()
             && !without_effect
@@ -3667,6 +3786,7 @@ impl SessionCli {
         options.comment = comment;
         options.label = label;
         options.without_effect = without_effect;
+        options.commit_queue = commit_queue;
         options.confirmed = confirmed.map(|s| crate::tls::ConfirmedNorthbound {
             timeout: std::time::Duration::from_secs(u64::from(s)),
             persist: None,
@@ -3678,10 +3798,14 @@ impl SessionCli {
             .await;
         match outcome {
             Ok(r) if without_effect => (format!("{}\r\n", r.plan_text.unwrap_or_default()), false),
-            Ok(_) => {
+            Ok(result) => {
                 self.candidate_modified
                     .store(false, std::sync::atomic::Ordering::Release);
-                ("Commit finished.\r\n".to_owned(), false)
+                let output = result
+                    .queue_id
+                    .map(|id| format!("commit-queue-id {id}\r\nCommit complete.\r\n"))
+                    .unwrap_or_else(|| "Commit finished.\r\n".to_owned());
+                (output, false)
             }
             Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
         }
@@ -4070,6 +4194,42 @@ impl Drop for SessionCli {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn commit_queue_cli_parses_read_actions_and_bounded_waits() {
+        let listed = super::parse_commit_queue_command("show devices commit-queue")
+            .expect("queue show recognized")
+            .expect("queue show parses");
+        assert!(matches!(
+            listed,
+            (
+                crate::tls::CommitQueueOperation::List,
+                crate::tls::AccessAction::Read
+            )
+        ));
+        let waited = super::parse_commit_queue_command(
+            "devices commit-queue queue-item 7 wait-until-completed 4",
+        )
+        .expect("wait recognized")
+        .expect("wait parses");
+        assert!(matches!(
+            waited,
+            (
+                crate::tls::CommitQueueOperation::Wait {
+                    id: 7,
+                    timeout
+                },
+                crate::tls::AccessAction::Write
+            ) if timeout == std::time::Duration::from_secs(4)
+        ));
+        assert!(
+            super::parse_commit_queue_command(
+                "devices commit-queue queue-item 7 wait-until-completed 86401"
+            )
+            .expect("wait recognized")
+            .is_err()
+        );
+    }
+
     use super::*;
     use crate::errors::{ErrorLabel, ErrorType};
     #[test]
@@ -4453,6 +4613,7 @@ module ex-cli {
                 {
                     return Box::pin(std::future::ready(Ok(NorthboundCommitResult {
                         transaction: plan.plan.id,
+                        queue_id: None,
                         version: None,
                         plan_text: Some(text),
                     })));

@@ -524,6 +524,7 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
                 confirmed: None,
                 comment: None,
                 label: None,
+                commit_queue: None,
             },
         )
         .await,
@@ -577,6 +578,7 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
                 confirmed: None,
                 comment: None,
                 label: None,
+                commit_queue: None,
             },
         )
         .await,
@@ -658,6 +660,7 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
                 confirmed: None,
                 comment: None,
                 label: None,
+                commit_queue: None,
             },
         )
         .await,
@@ -727,6 +730,7 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
                 confirmed: None,
                 comment: None,
                 label: None,
+                commit_queue: None,
             },
         )
         .await,

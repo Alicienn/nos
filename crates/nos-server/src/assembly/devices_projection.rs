@@ -562,6 +562,7 @@ impl ServerCore {
                 .cloned();
             return Ok(NorthboundCommitResult {
                 transaction: plan_id,
+                queue_id: None,
                 version: None,
                 plan_text,
             });
@@ -584,6 +585,7 @@ impl ServerCore {
             .remove(&plan_id);
         Ok(NorthboundCommitResult {
             transaction: plan_id,
+            queue_id: None,
             version,
             plan_text: None,
         })

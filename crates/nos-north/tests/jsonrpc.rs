@@ -422,6 +422,7 @@ module ex {
                     transaction: id,
                     version: None,
                     plan_text: Some(text),
+                    queue_id: None,
                 })));
             }
             let prior = e.running.clone();
@@ -460,6 +461,7 @@ module ex {
                 transaction: id,
                 version: Some(CommitNumber(number_value)),
                 plan_text: None,
+                queue_id: None,
             })))
         }
 

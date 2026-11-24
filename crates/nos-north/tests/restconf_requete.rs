@@ -325,6 +325,7 @@ module ex-req {
                 transaction: plan.plan.id,
                 version: None,
                 plan_text: None,
+                queue_id: None,
             };
             Box::pin(async move { Ok(r) })
         }
