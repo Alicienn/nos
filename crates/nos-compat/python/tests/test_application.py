@@ -613,6 +613,29 @@ def test_cdb_subscribers_receive_committed_change_batches_in_priority_order(fake
                       for entry in fake_server.fields("Log")), message="subscriber exception logged")
 
 
+def test_oper_subscriber_registers_on_a_service_plan_path(fake_server, launch_vm):
+    vm = launch_vm({"essai": """
+        class PlanSubscriber(ncs.cdb.OperSubscriber):
+            def iterate(self, kp, op, oldv, newv, state):
+                noter("plan-state", kp=kp, op=op)
+                return ncs.ITER_RECURSE
+
+
+        class Main(Application):
+            def setup(self):
+                subscriber = PlanSubscriber()
+                subscriber.register("/sv:svc/plan", priority=5)
+                self.register_subscriber(subscriber)
+    """}, [("p-essai", "principal", "essai.main.Main")])
+    vm.ready()
+
+    registrations = fake_server.fields("RecordCdbSubscriber")
+    assert len(registrations) == 1
+    assert registrations[0]["keypath"] == "/sv:svc/plan"
+    assert registrations[0]["priority"] == 5
+    assert registrations[0]["operational"] is True
+
+
 # exigence: NSO-PYAPI-APPLICATION-02, NSO-PYAPI-APPLICATION-03
 def test_setup_raises_exception_teardown_immediately(fake_server, launch_vm):
     vm = launch_vm({"essai": """
