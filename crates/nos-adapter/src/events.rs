@@ -46,6 +46,11 @@ pub trait AlarmSink: Send + Sync {
 pub trait EventSink: Send + Sync {
     /// Emits a validated event notification payload for `device`.
     fn emit_event(&self, device: &DeviceId, kind: &str, payload_json: &str);
+
+    /// Emits a validated notification with its per-device stream sequence.
+    fn emit_notification(&self, device: &DeviceId, _sequence: u64, kind: &str, payload_json: &str) {
+        self.emit_event(device, kind, payload_json);
+    }
 }
 
 /// Callback invoked (debounced) when an adapter reports `ConfigChange` or loses stream continuity.
@@ -184,6 +189,7 @@ impl Shared {
 /// A validated notification waiting for delivery to the sinks.
 struct Queued {
     device: DeviceId,
+    sequence: u64,
     kind: NotificationKind,
     severity: NotificationSeverity,
     payload: String,
@@ -250,12 +256,20 @@ impl StreamContext {
                 );
             }
             NotificationKind::Event => {
-                self.event_sink
-                    .emit_event(&item.device, "event", &item.payload);
+                self.event_sink.emit_notification(
+                    &item.device,
+                    item.sequence,
+                    "event",
+                    &item.payload,
+                );
             }
             NotificationKind::State => {
-                self.event_sink
-                    .emit_event(&item.device, "state", &item.payload);
+                self.event_sink.emit_notification(
+                    &item.device,
+                    item.sequence,
+                    "state",
+                    &item.payload,
+                );
             }
             NotificationKind::ConfigChange => self.request_resync(&item.device),
         }
@@ -367,6 +381,7 @@ fn handle_notification(
     }
     ctx.enqueue(Queued {
         device: device.clone(),
+        sequence: notification.sequence,
         kind: notification.kind,
         severity: notification.severity,
         payload: notification.payload_json,
