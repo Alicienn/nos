@@ -330,6 +330,15 @@ fn configured_commit_queue_devices(
 }
 
 impl ServerCore {
+    async fn operational_queue_state_tree(
+        &self,
+        schema: &Arc<YangContext>,
+    ) -> Result<DataTree, NorthError> {
+        let mut tree = self.server.operational_state_tree(schema)?;
+        self.add_commit_queue_data(&mut tree).await?;
+        Ok(tree)
+    }
+
     async fn deposit_device_transaction(
         &self,
         transaction: nos_txn::transaction::PlanTransaction,
@@ -483,6 +492,57 @@ impl ServerCore {
                     });
                 },
             ));
+        }
+        if let Ok(mut receiver) = server.table_alarms.subscribe()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            let alarms = Arc::downgrade(&server.table_alarms);
+            let weak_server = Arc::downgrade(&server);
+            let schema = Arc::clone(&schema_server);
+            tokio::spawn(async move {
+                let Some(table) = alarms.upgrade() else {
+                    return;
+                };
+                let Ok(initial) = table.snapshot() else {
+                    tracing::warn!("cannot read initial alarm state for operational subscribers");
+                    return;
+                };
+                drop(table);
+                let mut before = match operational_alarm_tree(&schema, &initial.alarms) {
+                    Ok(tree) => tree,
+                    Err(error) => {
+                        tracing::warn!(%error, "cannot build initial alarm state for operational subscribers");
+                        return;
+                    }
+                };
+                while receiver.receive().await.is_some() {
+                    let Some(table) = alarms.upgrade() else {
+                        return;
+                    };
+                    let Ok(snapshot) = table.snapshot() else {
+                        tracing::warn!("cannot read alarm state for operational subscribers");
+                        continue;
+                    };
+                    drop(table);
+                    let after = match operational_alarm_tree(&schema, &snapshot.alarms) {
+                        Ok(tree) => tree,
+                        Err(error) => {
+                            tracing::warn!(%error, "cannot build alarm state for operational subscribers");
+                            continue;
+                        }
+                    };
+                    if let Some(server) = weak_server.upgrade() {
+                        server.publish_operational_changes(
+                            &before,
+                            &after,
+                            format!("alarm-{}", snapshot.last_number),
+                        );
+                    } else {
+                        return;
+                    }
+                    before = after;
+                }
+            });
         }
         Self {
             server,
@@ -2137,7 +2197,10 @@ impl nos_north::tls::Core for ServerCore {
                             tree.define_text(&path, &value)
                                 .map_err(|e| NorthError::Data(Box::new(e)))?;
                         }
-                        self.server.write_nano_operational_state(&mut tree)?;
+                        let operational =
+                            self.server.operational_state_tree(&self.schema_server)?;
+                        merge_tree_contents(&mut tree, &operational)
+                            .map_err(|error| NorthError::Data(Box::new(error)))?;
                         Ok(Some(tree))
                     }
                     .await
@@ -2801,6 +2864,10 @@ impl nos_north::tls::Core for ServerCore {
                             .await
                             .map(Some)
                     };
+                    let queue_before = self
+                        .operational_queue_state_tree(&self.schema_server)
+                        .await
+                        .ok();
                     let (queue_id, finished) = self
                         .deposit_device_transaction(
                             queue_transaction,
@@ -2809,6 +2876,16 @@ impl nos_north::tls::Core for ServerCore {
                             queue_request,
                         )
                         .await?;
+                    if let Some(before) = queue_before
+                        && let Ok(after) =
+                            self.operational_queue_state_tree(&self.schema_server).await
+                    {
+                        self.server.publish_operational_changes(
+                            &before,
+                            &after,
+                            format!("commit-queue-{queue_id}"),
+                        );
+                    }
                     if let Some(item) = &finished
                         && let Some((device, reason)) = item.failed_items.first()
                     {
@@ -4001,6 +4078,7 @@ struct LowerPayload {
 /// State shared between the facade and the scheduler task of the lower queue.
 struct LowerShared {
     server: Arc<Server>,
+    schema: Arc<YangContext>,
     durable: crate::lsa_durable::LowerStore,
     /// Results of the latest items: a copy of what the store holds, and the only copy if the store
     /// refused the write (the device change is done by then and cannot be undone).
@@ -4058,7 +4136,30 @@ impl nos_txn::commit_queue::QueueExecutor<NetconfConnector> for LowerExecutor {
         &'a self,
         element: &'a nos_txn::commit_queue::ItemQueue,
     ) -> LowerExecutionFuture<'a> {
-        Box::pin(self.0.run(element))
+        Box::pin(async move {
+            let item_id = element.id.0;
+            let before = operational_commit_queue_item_tree(&self.0.schema, item_id, "executing");
+            let result = self.0.run(element).await;
+            let status = match &result {
+                Ok(item) if item.failed_items.is_empty() => Some("completed"),
+                Ok(_) => Some("failed"),
+                Err(nos_txn::errors::CommitQueueError::TransientSendFailed { .. }) => {
+                    Some("waiting")
+                }
+                Err(_) => Some("failed"),
+            };
+            if let (Ok(before), Some(status)) = (before, status)
+                && let Ok(after) =
+                    operational_commit_queue_item_tree(&self.0.schema, item_id, status)
+            {
+                self.0.server.publish_operational_changes(
+                    &before,
+                    &after,
+                    format!("commit-queue-{item_id}"),
+                );
+            }
+            result
+        })
     }
 }
 
@@ -4470,6 +4571,7 @@ impl ServerCore {
     async fn open_lower_queue(&self) -> Result<Arc<LowerQueue>, NorthError> {
         let shared = Arc::new(LowerShared {
             server: Arc::clone(&self.server),
+            schema: Arc::clone(&self.schema_server),
             durable: crate::lsa_durable::LowerStore::new(Arc::clone(&self.server.store)),
             outcomes: Mutex::new(BTreeMap::new()),
         });
@@ -6225,6 +6327,12 @@ pub struct Server {
     bridge_j6: Mutex<Option<Arc<nos_compat::python_bridge::PythonBridge>>>,
     /// Northbound schema used to decode running kicker configuration after commits.
     kicker_schema: Mutex<Option<Arc<YangContext>>>,
+    /// Operational values committed by writable Python MAAPI transactions.
+    operational_data: Mutex<Option<DataTree>>,
+    /// Paths removed by writable Python MAAPI transactions.
+    operational_deleted: Mutex<Vec<nos_data::path::DataPath>>,
+    /// Serializes applies from writable Python MAAPI transactions.
+    operational_write_lock: tokio::sync::Mutex<()>,
     /// LSA wiring of a top node (WP1018); `None` without an `lsa:` section or in the role lower.
     lsa_top: Mutex<Option<Arc<crate::lsa_wiring::TopWiring>>>,
     /// Lower nodes whose kept copy is behind: the two-stage queue changed them without writing the
@@ -6823,6 +6931,9 @@ impl Server {
             loader_j6: Mutex::new(None),
             bridge_j6: Mutex::new(None),
             kicker_schema: Mutex::new(None),
+            operational_data: Mutex::new(None),
+            operational_deleted: Mutex::new(Vec::new()),
+            operational_write_lock: tokio::sync::Mutex::new(()),
             lsa_top: Mutex::new(None),
             lsa_dirty: Mutex::new(BTreeMap::new()),
         })
@@ -9859,6 +9970,50 @@ impl Server {
     fn operational_state_tree(&self, schema: &Arc<YangContext>) -> Result<DataTree, NorthError> {
         let mut tree = DataTree::new(Arc::clone(schema));
         self.write_nano_operational_state(&mut tree)?;
+        let inventory = Inventory::on(&self.store);
+        let devices = inventory
+            .list_entries()
+            .map_err(|error| NorthError::Device(Box::new(error)))?
+            .into_iter()
+            .filter_map(|device| {
+                self.ned_warning_text(&device.id)
+                    .map(|warning| (device.id, warning))
+            })
+            .collect::<Vec<_>>();
+        let device_state = operational_device_state_tree(schema, &devices)?;
+        merge_tree_contents(&mut tree, &device_state)
+            .map_err(|error| NorthError::Data(Box::new(error)))?;
+        if schema.node("/nos-alarmes-compat:alarms").is_ok() {
+            let snapshot = self
+                .table_alarms
+                .snapshot()
+                .map_err(|_error| unconnected_operation_error("alarm state is unavailable"))?;
+            let alarm_state = operational_alarm_tree(schema, &snapshot.alarms)
+                .map_err(|error| NorthError::Data(Box::new(error)))?;
+            merge_tree_contents(&mut tree, &alarm_state)
+                .map_err(|error| NorthError::Data(Box::new(error)))?;
+        }
+        if let Some(overlay) = self
+            .operational_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|overlay| overlay.schema().fingerprint() == schema.fingerprint())
+        {
+            merge_tree_contents(&mut tree, overlay)
+                .map_err(|error| NorthError::Data(Box::new(error)))?;
+        }
+        for path in self
+            .operational_deleted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            if tree.obtain(path).is_some() {
+                tree.delete(path)
+                    .map_err(|error| NorthError::Data(Box::new(error)))?;
+            }
+        }
         Ok(tree)
     }
 
@@ -10461,13 +10616,176 @@ fn cdb_changes_from_operational_trees(
     before: &DataTree,
     after: &DataTree,
 ) -> Result<Vec<nos_compat::python_bridge::CdbChange>, nos_data::errors::DataError> {
-    nos_data::diff::diff(before, after).map(|difference| {
-        difference
-            .changes()
-            .iter()
-            .map(|change| cdb_change_from_data_change(change, change.path.to_string()))
-            .collect()
-    })
+    use nos_data::diff::ChangeKind;
+
+    let difference = nos_data::diff::diff(before, after)?;
+    let mut changes = Vec::new();
+    for change in difference.changes() {
+        match &change.kind {
+            ChangeKind::Created { content, .. } => {
+                changes.push(nos_compat::python_bridge::CdbChange {
+                    keypath: change.path.to_string(),
+                    operation: 1,
+                    old_value: None,
+                    new_value: None,
+                });
+                let mut subtree = DataTree::new(Arc::clone(before.schema()));
+                subtree.graft(&content.path(), content.clone())?;
+                changes.extend(subtree.browse().filter_map(|(path, node)| {
+                    node.value().map(|_| nos_compat::python_bridge::CdbChange {
+                        keypath: path.to_string(),
+                        operation: 1,
+                        old_value: None,
+                        new_value: None,
+                    })
+                }));
+            }
+            ChangeKind::Deleted { old, .. } => {
+                changes.push(nos_compat::python_bridge::CdbChange {
+                    keypath: change.path.to_string(),
+                    operation: 2,
+                    old_value: None,
+                    new_value: None,
+                });
+                let mut subtree = DataTree::new(Arc::clone(before.schema()));
+                subtree.graft(&old.path(), old.clone())?;
+                changes.extend(subtree.browse().filter_map(|(path, node)| {
+                    node.value().map(|_| nos_compat::python_bridge::CdbChange {
+                        keypath: path.to_string(),
+                        operation: 2,
+                        old_value: None,
+                        new_value: None,
+                    })
+                }));
+            }
+            _ => changes.push(cdb_change_from_data_change(change, change.path.to_string())),
+        }
+    }
+    Ok(changes)
+}
+
+fn operational_alarm_tree(
+    schema: &Arc<YangContext>,
+    alarms: &[nos_devices::alarms::Alarm],
+) -> Result<DataTree, nos_data::errors::DataError> {
+    use nos_data::path::{DataPath, Predicate, Step};
+
+    let mut tree = DataTree::new(Arc::clone(schema));
+    for alarm in alarms {
+        let alarm_type = format!("nos-alarmes-compat:{}", alarm.key.alarm_type.identity());
+        let base = DataPath::parse("/nos-alarmes-compat:alarms")?.join(Step::new_value(
+            Some("nos-alarmes-compat"),
+            "alarm-list",
+            Predicate::Keys(vec![
+                ("device".to_owned(), alarm.key.device.as_str().to_owned()),
+                (
+                    "managed-object".to_owned(),
+                    alarm.key.managed_object.as_text().to_owned(),
+                ),
+                ("alarm-type".to_owned(), alarm_type),
+                (
+                    "specific-problem".to_owned(),
+                    alarm.key.specific_problem.clone(),
+                ),
+            ]),
+        ));
+        for (leaf, value) in [
+            ("is-cleared", alarm.is_erased.to_string()),
+            (
+                "last-perceived-severity",
+                alarm.last_severity.name().to_owned(),
+            ),
+            ("last-status-change", alarm.last_change.nanos().to_string()),
+            ("last-alarm-text", alarm.last_text.clone()),
+        ] {
+            tree.define_text(
+                &base.join(Step::simple(Some("nos-alarmes-compat"), leaf)),
+                &value,
+            )?;
+        }
+        if let Some(processing) = &alarm.processing {
+            for (leaf, value) in [
+                ("operator-state", processing.state.name().to_owned()),
+                ("operator", processing.actor.clone()),
+                ("operator-note", processing.note.clone()),
+            ] {
+                tree.define_text(
+                    &base.join(Step::simple(Some("nos-alarmes-compat"), leaf)),
+                    &value,
+                )?;
+            }
+        }
+        for change in &alarm.history_log {
+            let history = base.join(Step::new_value(
+                Some("nos-alarmes-compat"),
+                "severity-history",
+                Predicate::Keys(vec![(
+                    "received-time".to_owned(),
+                    change.receive_time.nanos().to_string(),
+                )]),
+            ));
+            for (leaf, value) in [
+                ("event-time", change.event_time.nanos().to_string()),
+                ("severity", change.severity.name().to_owned()),
+                ("alarm-text", change.text.clone()),
+            ] {
+                tree.define_text(
+                    &history.join(Step::simple(Some("nos-alarmes-compat"), leaf)),
+                    &value,
+                )?;
+            }
+        }
+    }
+    Ok(tree)
+}
+
+fn operational_device_state_tree(
+    schema: &Arc<YangContext>,
+    devices: &[(DeviceId, String)],
+) -> Result<DataTree, NorthError> {
+    use nos_data::path::{DataPath, Predicate, Step};
+
+    let mut tree = DataTree::new(Arc::clone(schema));
+    if schema
+        .node("/tailf-ncs:devices/device/state/ned-warning")
+        .is_err()
+    {
+        return Ok(tree);
+    }
+    for (device, warning) in devices {
+        let path = DataPath::parse("/tailf-ncs:devices")
+            .map_err(|error| NorthError::Data(Box::new(error)))?
+            .join(Step::new_value(
+                Some("tailf-ncs"),
+                "device",
+                Predicate::Keys(vec![("name".to_owned(), device.as_str().to_owned())]),
+            ))
+            .join(Step::simple(Some("tailf-ncs"), "state"))
+            .join(Step::simple(Some("tailf-ncs"), "ned-warning"));
+        tree.define_text(&path, warning)
+            .map_err(|error| NorthError::Data(Box::new(error)))?;
+    }
+    Ok(tree)
+}
+
+fn operational_commit_queue_item_tree(
+    schema: &Arc<YangContext>,
+    id: u64,
+    status: &str,
+) -> Result<DataTree, nos_data::errors::DataError> {
+    use nos_data::path::{DataPath, Predicate, Step};
+
+    let mut tree = DataTree::new(Arc::clone(schema));
+    let path = DataPath::parse("/tailf-ncs:devices/tailf-ncs:commit-queue")?.join(Step::new_value(
+        Some("tailf-ncs"),
+        "queue-item",
+        Predicate::Keys(vec![("id".to_owned(), id.to_string())]),
+    ));
+    tree.define_text(
+        &path.join(Step::simple(Some("tailf-ncs"), "status")),
+        status,
+    )?;
+    Ok(tree)
 }
 
 fn cdb_change_from_data_change(
@@ -13827,6 +14145,7 @@ struct CachedReadSchema {
 
 struct ServerReadProvider {
     store: Arc<Store>,
+    server: Option<std::sync::Weak<Server>>,
     schemas_services: Arc<SchemaServices>,
     loader: Arc<nos_compat::loader::Loader>,
     cached_schema: Mutex<Option<CachedReadSchema>>,
@@ -13839,6 +14158,17 @@ impl ServerReadProvider {
         Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>,
         nos_compat::errors::CompatError,
     > {
+        let (tree, configs) = self.build_snapshot_parts()?;
+        Ok(nos_services::servicepoint::create_read_only_sandbox(
+            tree,
+            configs,
+            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        ))
+    }
+
+    fn build_snapshot_parts(
+        &self,
+    ) -> Result<(DataTree, DevicesState), nos_compat::errors::CompatError> {
         let (packages, ned_identities, ned_schemas) = if let Some(set) = self.loader.set() {
             let packages: Vec<crate::server_schema::PackageYang> = set
                 .packages
@@ -14002,12 +14332,17 @@ impl ServerReadProvider {
                 }
             }
         }
-
-        Ok(nos_services::servicepoint::create_read_only_sandbox(
-            tree,
-            configs,
-            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
-        ))
+        if let Some(server) = self.server.as_ref().and_then(std::sync::Weak::upgrade)
+            && let Ok(operational) = server.operational_state_tree(&schema)
+        {
+            merge_tree_contents(&mut tree, &operational).map_err(|error| {
+                nos_compat::errors::CompatError::BridgeProtocol {
+                    vm: "maapi".to_owned(),
+                    reason: error.to_string(),
+                }
+            })?;
+        }
+        Ok((tree, configs))
     }
 }
 
@@ -14022,6 +14357,173 @@ impl nos_compat::python_bridge::ReadTransactionProvider for ServerReadProvider {
         >,
     > {
         Box::pin(async move { self.build_snapshot() })
+    }
+}
+
+static NEXT_OPERATIONAL_MAAPI_TRANSACTION: AtomicU64 = AtomicU64::new(1);
+
+struct ServerOperationalWriteTransaction {
+    access: Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>,
+    buffer: nos_services::servicepoint::OperationalTransactionBuffer,
+    base: Mutex<DataTree>,
+    schema: Arc<YangContext>,
+    server: std::sync::Weak<Server>,
+    id: u64,
+}
+
+impl nos_compat::python_bridge::OperationalWriteTransaction for ServerOperationalWriteTransaction {
+    fn access(&self) -> Arc<dyn nos_services::servicepoint::ServiceTransactionAccess> {
+        Arc::clone(&self.access)
+    }
+
+    fn apply<'a>(
+        &'a self,
+    ) -> nos_services::servicepoint::FutureCallback<'a, Result<(), nos_compat::errors::CompatError>>
+    {
+        Box::pin(async move {
+            let server = self.server.upgrade().ok_or_else(|| {
+                nos_compat::errors::CompatError::BridgeProtocol {
+                    vm: "maapi".to_owned(),
+                    reason: "server is unavailable".to_owned(),
+                }
+            })?;
+            let _write = server.operational_write_lock.lock().await;
+            let before = self
+                .base
+                .lock()
+                .map_err(|_| operational_transaction_error())?
+                .clone();
+            let after = self
+                .buffer
+                .snapshot()
+                .map_err(|_| operational_transaction_error())?;
+            let difference = nos_data::diff::diff(&before, &after)
+                .map_err(|_| operational_transaction_error())?;
+            if difference.is_empty() {
+                return Ok(());
+            }
+
+            let published_before = server
+                .operational_state_tree(&self.schema)
+                .map_err(|_| operational_transaction_error())?;
+            let mut published_after = published_before.clone();
+            let mut overlay = server
+                .operational_data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .filter(|tree| tree.schema().fingerprint() == self.schema.fingerprint())
+                .unwrap_or_else(|| DataTree::new(Arc::clone(&self.schema)));
+            let mut deleted = server
+                .operational_deleted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+
+            for change in difference.changes() {
+                match &change.kind {
+                    nos_data::diff::ChangeKind::Created { content, .. } => {
+                        overlay
+                            .graft(&change.path, content.clone())
+                            .map_err(|_| operational_transaction_error())?;
+                        published_after
+                            .graft(&change.path, content.clone())
+                            .map_err(|_| operational_transaction_error())?;
+                        deleted.retain(|path| !path.is_prefix_of(&change.path));
+                    }
+                    nos_data::diff::ChangeKind::Deleted { .. } => {
+                        if overlay.obtain(&change.path).is_some() {
+                            overlay
+                                .delete(&change.path)
+                                .map_err(|_| operational_transaction_error())?;
+                        }
+                        if published_after.obtain(&change.path).is_some() {
+                            published_after
+                                .delete(&change.path)
+                                .map_err(|_| operational_transaction_error())?;
+                        }
+                        if !deleted.contains(&change.path) {
+                            deleted.push(change.path.clone());
+                        }
+                    }
+                    nos_data::diff::ChangeKind::ModifiedValue { after, .. } => {
+                        let value = after.canonical_form();
+                        overlay
+                            .define_text(&change.path, &value)
+                            .map_err(|_| operational_transaction_error())?;
+                        published_after
+                            .define_text(&change.path, &value)
+                            .map_err(|_| operational_transaction_error())?;
+                        deleted.retain(|path| !path.is_prefix_of(&change.path));
+                    }
+                    nos_data::diff::ChangeKind::Moved { .. } => {
+                        return Err(operational_transaction_error());
+                    }
+                }
+            }
+
+            *server
+                .operational_data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(overlay);
+            *server
+                .operational_deleted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = deleted;
+            if let Ok(current) = server.operational_state_tree(&self.schema) {
+                published_after = current;
+            }
+            server.publish_operational_changes(
+                &published_before,
+                &published_after,
+                format!("python-oper-{}", self.id),
+            );
+            *self
+                .base
+                .lock()
+                .map_err(|_| operational_transaction_error())? = after;
+            Ok(())
+        })
+    }
+}
+
+fn operational_transaction_error() -> nos_compat::errors::CompatError {
+    nos_compat::errors::CompatError::BridgeProtocol {
+        vm: "maapi".to_owned(),
+        reason: "operational transaction could not be applied".to_owned(),
+    }
+}
+
+impl nos_compat::python_bridge::OperationalWriteProvider for ServerReadProvider {
+    fn open_operational_write_transaction(
+        &self,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<
+            Arc<dyn nos_compat::python_bridge::OperationalWriteTransaction>,
+            nos_compat::errors::CompatError,
+        >,
+    > {
+        Box::pin(async move {
+            let (tree, configs) = self.build_snapshot_parts()?;
+            let (access, buffer) = nos_services::servicepoint::create_operational_sandbox(
+                tree.clone(),
+                configs,
+                Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+            );
+            let schema = Arc::clone(tree.schema());
+            Ok(Arc::new(ServerOperationalWriteTransaction {
+                access,
+                buffer,
+                base: Mutex::new(tree),
+                schema,
+                server: self.server.clone().unwrap_or_default(),
+                id: NEXT_OPERATIONAL_MAAPI_TRANSACTION.fetch_add(1, Ordering::Relaxed),
+            })
+                as Arc<
+                    dyn nos_compat::python_bridge::OperationalWriteTransaction,
+                >)
+        })
     }
 }
 
@@ -14076,6 +14578,7 @@ impl Server {
             });
         let provider = ServerReadProvider {
             store: Arc::clone(&self.store),
+            server: None,
             schemas_services: Arc::clone(&self.schemas_services),
             loader,
             cached_schema: Mutex::new(None),
@@ -14087,17 +14590,19 @@ impl Server {
 
     /// Attaches the J6 loader and its Python supervisor to this server.
     pub fn attach_j6(
-        &self,
+        self: &Arc<Self>,
         loader: Arc<nos_compat::loader::Loader>,
         bridge: Arc<nos_compat::python_bridge::PythonBridge>,
     ) {
         let provider = Arc::new(ServerReadProvider {
             store: Arc::clone(&self.store),
+            server: Some(Arc::downgrade(self)),
             schemas_services: Arc::clone(&self.schemas_services),
             loader: Arc::clone(&loader),
             cached_schema: Mutex::new(None),
         });
-        bridge.set_read_provider(provider);
+        bridge.set_read_provider(provider.clone());
+        bridge.set_operational_write_provider(provider);
         *self
             .loader_j6
             .lock()
@@ -14298,6 +14803,444 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
 mod tests {
     use super::*;
     use nos_yang::context::FormatSource;
+
+    fn alarm_test_schema() -> Arc<YangContext> {
+        Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module nos-alarmes-compat { yang-version 1.1; namespace "urn:test:alarm-state"; prefix nac;
+                    identity alarm-type; identity connection-failure { base alarm-type; }
+                    typedef severity { type enumeration { enum indeterminate; enum warning; enum minor; enum major; enum critical; enum cleared; } }
+                    container alarms { config false; list alarm-list { key "device managed-object alarm-type specific-problem";
+                    leaf device { type string; } leaf managed-object { type string; }
+                    leaf alarm-type { type identityref { base alarm-type; } } leaf specific-problem { type string; }
+                    leaf is-cleared { type boolean; mandatory true; } leaf last-perceived-severity { type severity; mandatory true; }
+                    leaf last-status-change { type string; mandatory true; } leaf last-alarm-text { type string; }
+                    list severity-history { key "received-time"; leaf received-time { type string; }
+                    leaf event-time { type string; } leaf severity { type severity; } leaf alarm-text { type string; } } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("alarm module added")
+                .add_module_text(
+                    r#"module nos-kickers { yang-version 1.1; namespace "urn:nos:kickers"; prefix nk;
+                    container kickers { list data-kicker { key "id"; leaf id { type string; }
+                    leaf monitor { type string; } leaf trigger-expr { type string; }
+                    leaf trigger-type { type string; } leaf kick-node { type string; }
+                    leaf action-name { type string; } leaf priority { type int32; } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("kicker module added")
+                .compile()
+                .expect("alarm schema compiled"),
+        )
+    }
+
+    fn raise_test_alarm(table: &nos_devices::alarms::AlarmTable) {
+        table
+            .raise(nos_devices::alarms::AlarmSignal {
+                key: nos_devices::alarms::AlarmKey {
+                    device: DeviceId::new("device-a").expect("device id"),
+                    managed_object: nos_devices::alarms::ManagedObject::Text("device-a".to_owned()),
+                    alarm_type: nos_devices::alarms::AlarmType::LostConnection,
+                    specific_problem: String::new(),
+                },
+                severity: nos_devices::alarms::AlarmSeverity::Major,
+                text: "connection lost".to_owned(),
+                event_time: nos_connect::notifications::DateTime::from_nanos(10),
+            })
+            .expect("alarm raised");
+    }
+
+    fn device_state_test_schema() -> Arc<YangContext> {
+        Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module tailf-ncs { yang-version 1.1; namespace "urn:test:device-state"; prefix ncs;
+                    container devices { list device { key "name"; leaf name { type string; }
+                    container state { config false; leaf ned-warning { type string; } } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("device module added")
+                .add_module_text(
+                    r#"module nos-kickers { yang-version 1.1; namespace "urn:nos:kickers"; prefix nk;
+                    container kickers { list data-kicker { key "id"; leaf id { type string; }
+                    leaf monitor { type string; } leaf trigger-expr { type string; }
+                    leaf trigger-type { type string; } leaf kick-node { type string; }
+                    leaf action-name { type string; } leaf priority { type int32; } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("kicker module added")
+                .compile()
+                .expect("device state schema compiled"),
+        )
+    }
+
+    fn commit_queue_test_schema() -> Arc<YangContext> {
+        Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module tailf-ncs { yang-version 1.1; namespace "urn:test:queue-state"; prefix ncs;
+                    container devices { config false; container commit-queue { list queue-item { key "id";
+                    leaf id { type uint64; } leaf status { type string; } } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("queue module added")
+                .add_module_text(
+                    r#"module nos-kickers { yang-version 1.1; namespace "urn:nos:kickers"; prefix nk;
+                    container kickers { list data-kicker { key "id"; leaf id { type string; }
+                    leaf monitor { type string; } leaf trigger-expr { type string; }
+                    leaf trigger-type { type string; } leaf kick-node { type string; }
+                    leaf action-name { type string; } leaf priority { type int32; } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("kicker module added")
+                .compile()
+                .expect("queue state schema compiled"),
+        )
+    }
+
+    fn maapi_operational_test_schema() -> Arc<YangContext> {
+        Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module test-operational-state { yang-version 1.1; namespace "urn:test:operational-state"; prefix tos;
+                    container runtime { config false; leaf status { type string; } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("operational module added")
+                .add_module_text(
+                    r#"module nos-kickers { yang-version 1.1; namespace "urn:nos:kickers"; prefix nk;
+                    container kickers { list data-kicker { key "id"; leaf id { type string; }
+                    leaf monitor { type string; } leaf trigger-expr { type string; }
+                    leaf trigger-type { type string; } leaf kick-node { type string; }
+                    leaf action-name { type string; } leaf priority { type int32; } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("kicker module added")
+                .compile()
+                .expect("operational schema compiled"),
+        )
+    }
+
+    fn maapi_operational_test_server() -> Arc<Server> {
+        static NEXT_TEST_SERVER: AtomicU64 = AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "nos-operational-maapi-test-{}-{}",
+            std::process::id(),
+            NEXT_TEST_SERVER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let profiles = root.join("profiles");
+        std::fs::create_dir_all(&profiles).expect("test profiles directory created");
+        std::fs::write(
+            profiles.join("registre.yaml"),
+            "version_format: 1\nprofiles: {}\n",
+        )
+        .expect("test profile registry written");
+        Arc::new(
+            Server::open(&Configuration {
+                data: root.join("data"),
+                cache_schemas: root.join("cache-schemas"),
+                profiles,
+                ..Configuration::default()
+            })
+            .expect("test server opened"),
+        )
+    }
+
+    async fn apply_maapi_operational_test_write(server: &Arc<Server>, schema: Arc<YangContext>) {
+        let before = DataTree::new(Arc::clone(&schema));
+        let (access, buffer) = nos_services::servicepoint::create_operational_sandbox(
+            before.clone(),
+            DevicesState::new(),
+            Arc::clone(&server.schemas_services) as Arc<dyn FournisseurSchemasService>,
+        );
+        access
+            .write("/test-operational-state:runtime/status", "ready")
+            .await
+            .expect("operational status written through transaction access");
+        let transaction = ServerOperationalWriteTransaction {
+            access,
+            buffer,
+            base: Mutex::new(before),
+            schema,
+            server: Arc::downgrade(server),
+            id: 1,
+        };
+        nos_compat::python_bridge::OperationalWriteTransaction::apply(&transaction)
+            .await
+            .expect("operational MAAPI transaction applied");
+    }
+
+    #[tokio::test]
+    async fn maapi_operational_write_reaches_operational_subscribers() {
+        let server = maapi_operational_test_server();
+        let schema = maapi_operational_test_schema();
+        let before = server
+            .operational_state_tree(&schema)
+            .expect("initial operational state");
+
+        apply_maapi_operational_test_write(&server, Arc::clone(&schema)).await;
+
+        let after = server
+            .operational_state_tree(&schema)
+            .expect("updated operational state");
+        let changes = cdb_changes_from_operational_trees(&before, &after)
+            .expect("MAAPI state changes encoded");
+        assert!(
+            changes.iter().any(|change| {
+                change.keypath == "/test-operational-state:runtime/status" && change.operation == 1
+            }),
+            "unexpected MAAPI changes: {changes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn maapi_operational_write_fires_operational_data_kickers() {
+        let server = maapi_operational_test_server();
+        let schema = maapi_operational_test_schema();
+        let mut kicker_config = DataTree::new(Arc::clone(&schema));
+        for (path, value) in [
+            (
+                "/nos-kickers:kickers/data-kicker[id='runtime-ready']/id",
+                "runtime-ready",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='runtime-ready']/monitor",
+                "/tos:runtime/tos:status",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='runtime-ready']/trigger-expr",
+                "true()",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='runtime-ready']/kick-node",
+                "/tos:runtime",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='runtime-ready']/action-name",
+                "runtime-ready-action",
+            ),
+        ] {
+            let path = nos_data::path::DataPath::parse(path).expect("kicker path");
+            kicker_config
+                .define_text(&path, value)
+                .expect("kicker field written");
+        }
+        let before = server
+            .operational_state_tree(&schema)
+            .expect("initial operational state");
+
+        apply_maapi_operational_test_write(&server, Arc::clone(&schema)).await;
+
+        let after = server
+            .operational_state_tree(&schema)
+            .expect("updated operational state");
+        let invocations =
+            data_kicker_invocations(&kicker_config, &before, &after, "maapi-oper-1".to_owned());
+        assert_eq!(invocations.len(), 1);
+        assert_eq!(invocations[0].1.kicker_id, "runtime-ready");
+        assert_eq!(invocations[0].1.path, "/test-operational-state:runtime");
+    }
+
+    #[test]
+    fn commit_queue_write_reaches_operational_subscribers() {
+        let schema = commit_queue_test_schema();
+        let before =
+            operational_commit_queue_item_tree(&schema, 7, "waiting").expect("waiting queue item");
+        let after = operational_commit_queue_item_tree(&schema, 7, "executing")
+            .expect("executing queue item");
+
+        let changes = cdb_changes_from_operational_trees(&before, &after)
+            .expect("queue state changes encoded");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            changes[0].keypath,
+            "/tailf-ncs:devices/commit-queue/queue-item[id='7']/status"
+        );
+        assert_eq!(changes[0].old_value.as_deref(), Some("waiting"));
+        assert_eq!(changes[0].new_value.as_deref(), Some("executing"));
+    }
+
+    #[test]
+    fn commit_queue_write_fires_operational_data_kickers() {
+        let schema = commit_queue_test_schema();
+        let mut kicker_config = DataTree::new(Arc::clone(&schema));
+        for (path, value) in [
+            (
+                "/nos-kickers:kickers/data-kicker[id='queue-started']/id",
+                "queue-started",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='queue-started']/monitor",
+                "/ncs:devices/ncs:commit-queue/ncs:queue-item/ncs:status",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='queue-started']/trigger-expr",
+                ". = 'executing'",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='queue-started']/kick-node",
+                "/ncs:devices/ncs:commit-queue/ncs:queue-item",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='queue-started']/action-name",
+                "queue-started-action",
+            ),
+        ] {
+            let path = nos_data::path::DataPath::parse(path).expect("kicker path");
+            kicker_config
+                .define_text(&path, value)
+                .expect("kicker field written");
+        }
+        let before =
+            operational_commit_queue_item_tree(&schema, 7, "waiting").expect("waiting queue item");
+        let after = operational_commit_queue_item_tree(&schema, 7, "executing")
+            .expect("executing queue item");
+
+        let invocations =
+            data_kicker_invocations(&kicker_config, &before, &after, "queue-7".to_owned());
+        assert_eq!(invocations.len(), 1);
+        assert_eq!(invocations[0].1.kicker_id, "queue-started");
+        assert_eq!(
+            invocations[0].1.path,
+            "/tailf-ncs:devices/commit-queue/queue-item[id='7']/status"
+        );
+    }
+
+    #[test]
+    fn equipment_state_write_reaches_operational_subscribers() {
+        let schema = device_state_test_schema();
+        let device = DeviceId::new("device-a").expect("device id");
+        let before = operational_device_state_tree(&schema, &[(device.clone(), "old".to_owned())])
+            .expect("initial device state");
+        let after = operational_device_state_tree(&schema, &[(device, "new".to_owned())])
+            .expect("updated device state");
+
+        let changes = cdb_changes_from_operational_trees(&before, &after)
+            .expect("equipment state changes encoded");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            changes[0].keypath,
+            "/tailf-ncs:devices/device[name='device-a']/state/ned-warning"
+        );
+        assert_eq!(changes[0].old_value.as_deref(), Some("old"));
+        assert_eq!(changes[0].new_value.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn equipment_state_write_fires_operational_data_kickers() {
+        let schema = device_state_test_schema();
+        let mut kicker_config = DataTree::new(Arc::clone(&schema));
+        for (path, value) in [
+            (
+                "/nos-kickers:kickers/data-kicker[id='device-warning']/id",
+                "device-warning",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='device-warning']/monitor",
+                "/ncs:devices/ncs:device/ncs:state/ncs:ned-warning",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='device-warning']/trigger-expr",
+                "true()",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='device-warning']/kick-node",
+                "/ncs:devices/ncs:device",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='device-warning']/action-name",
+                "device-warning-action",
+            ),
+        ] {
+            let path = nos_data::path::DataPath::parse(path).expect("kicker path");
+            kicker_config
+                .define_text(&path, value)
+                .expect("kicker field written");
+        }
+        let device = DeviceId::new("device-a").expect("device id");
+        let before = operational_device_state_tree(&schema, &[]).expect("empty device state");
+        let after = operational_device_state_tree(&schema, &[(device, "new".to_owned())])
+            .expect("updated device state");
+
+        let invocations =
+            data_kicker_invocations(&kicker_config, &before, &after, "device-1".to_owned());
+        assert_eq!(invocations.len(), 1);
+        assert_eq!(invocations[0].1.kicker_id, "device-warning");
+        assert_eq!(invocations[0].1.path, "/tailf-ncs:devices");
+    }
+
+    #[test]
+    fn alarm_write_reaches_operational_subscribers() {
+        let schema = alarm_test_schema();
+        let table = nos_devices::alarms::AlarmTable::in_memory(
+            nos_devices::alarms::AlarmSettings::by_default(),
+        );
+        let before =
+            operational_alarm_tree(&schema, &table.snapshot().expect("empty snapshot").alarms)
+                .expect("empty operational tree");
+        raise_test_alarm(&table);
+        let after =
+            operational_alarm_tree(&schema, &table.snapshot().expect("alarm snapshot").alarms)
+                .expect("alarm operational tree");
+
+        let changes =
+            cdb_changes_from_operational_trees(&before, &after).expect("alarm changes encoded");
+        assert!(!changes.is_empty());
+        assert!(changes.iter().any(|change| {
+            change.keypath == "/nos-alarmes-compat:alarms/alarm-list[device='device-a'][managed-object='device-a'][alarm-type='nos-alarmes-compat:connection-failure'][specific-problem='']/last-perceived-severity"
+                && change.operation == 1
+        }), "unexpected alarm changes: {changes:?}");
+    }
+
+    #[test]
+    fn alarm_write_fires_operational_data_kickers() {
+        let schema = alarm_test_schema();
+        let mut kicker_config = DataTree::new(Arc::clone(&schema));
+        for (path, value) in [
+            (
+                "/nos-kickers:kickers/data-kicker[id='alarm-raised']/id",
+                "alarm-raised",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='alarm-raised']/monitor",
+                "/nac:alarms/nac:alarm-list/nac:last-perceived-severity",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='alarm-raised']/trigger-expr",
+                "true()",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='alarm-raised']/kick-node",
+                "/nac:alarms/nac:alarm-list",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='alarm-raised']/action-name",
+                "alarm-raised-action",
+            ),
+        ] {
+            let path = nos_data::path::DataPath::parse(path).expect("kicker path");
+            kicker_config
+                .define_text(&path, value)
+                .expect("kicker field written");
+        }
+        let table = nos_devices::alarms::AlarmTable::in_memory(
+            nos_devices::alarms::AlarmSettings::by_default(),
+        );
+        let before =
+            operational_alarm_tree(&schema, &table.snapshot().expect("empty snapshot").alarms)
+                .expect("empty operational tree");
+        raise_test_alarm(&table);
+        let after =
+            operational_alarm_tree(&schema, &table.snapshot().expect("alarm snapshot").alarms)
+                .expect("alarm operational tree");
+
+        let invocations =
+            data_kicker_invocations(&kicker_config, &before, &after, "alarm-1".to_owned());
+        assert_eq!(invocations.len(), 1);
+        assert_eq!(invocations[0].1.kicker_id, "alarm-raised");
+        assert_eq!(invocations[0].1.path, "/nos-alarmes-compat:alarms");
+    }
 
     #[test]
     fn operational_service_plan_changes_are_encoded_as_cdb_notifications() {

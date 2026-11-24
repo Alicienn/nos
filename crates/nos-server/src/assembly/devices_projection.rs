@@ -567,11 +567,18 @@ impl ServerCore {
                 plan_text,
             });
         }
+        let operational_before = self.server.operational_state_tree(&self.schema_server).ok();
         let version = Inventory::on(&self.server.store)
             .set_ned_ids(&ned_plan.updates, &identity.name, now())
             .map_err(|error| NorthError::Device(Box::new(error)))?;
         for (id, ned_id) in &ned_plan.updates {
             self.server.refresh_device_ned_cache(id, ned_id.as_deref());
+        }
+        if let Some(before) = operational_before
+            && let Ok(after) = self.server.operational_state_tree(&self.schema_server)
+        {
+            self.server
+                .publish_operational_changes(&before, &after, plan_id.to_string());
         }
         if ned_plan.from_candidate {
             self.inventory_ned_candidate
