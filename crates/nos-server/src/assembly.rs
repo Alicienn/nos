@@ -9145,10 +9145,27 @@ impl TransactionExecutor for Server {
             confirmed: plan.confirmed,
             ..options.clone()
         };
-        transaction
+        let report = transaction
             .apply(&context, plan, &options)
             .await
-            .map_err(|e| nos_services::errors::ServiceError::Transaction(Box::new(e)))
+            .map_err(|e| nos_services::errors::ServiceError::Transaction(Box::new(e)))?;
+        if matches!(
+            &report.outcome,
+            nos_txn::transaction::TransactionResult::WasApplied { .. }
+        ) {
+            let changes = cdb_changes_from_plans(plan);
+            if !changes.is_empty() {
+                let bridge = self
+                    .bridge_j6
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let Some(bridge) = bridge {
+                    bridge.notify_cdb_changes(changes, false).await;
+                }
+            }
+        }
+        Ok(report)
     }
 
     async fn write_annex_only(
@@ -9183,6 +9200,44 @@ impl TransactionExecutor for Server {
         self.apply(&transaction, &plan, options, annexes, freshness)
             .await
     }
+}
+
+fn cdb_changes_from_plans(
+    plan: &nos_txn::transaction::PlanTransaction,
+) -> Vec<nos_compat::python_bridge::CdbChange> {
+    use nos_data::diff::ChangeKind;
+    plan.devices
+        .iter()
+        .flat_map(|device| {
+            device
+                .plan
+                .difference
+                .changes()
+                .iter()
+                .map(move |change| (device, change))
+        })
+        .map(|(device, change)| {
+            let (operation, old_value, new_value) = match &change.kind {
+                ChangeKind::Created { .. } => (1, None, None),
+                ChangeKind::Deleted { .. } => (2, None, None),
+                ChangeKind::ModifiedValue { prior, after } => (
+                    4,
+                    Some(prior.canonical_form()),
+                    Some(after.canonical_form()),
+                ),
+                ChangeKind::Moved { .. } => (5, None, None),
+            };
+            nos_compat::python_bridge::CdbChange {
+                keypath: format!(
+                    "/ncs:devices/device{{{}}}/config{}",
+                    device.plan.device, change.path
+                ),
+                operation,
+                old_value,
+                new_value,
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Deserialize)]

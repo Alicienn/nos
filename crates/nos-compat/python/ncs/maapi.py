@@ -21,7 +21,7 @@ def _build(type_message, **fields):
 def _rpc(rpc_name, type_message, transaction=0, **fields):
     """Sends an RPC with the context of the given transaction."""
     client = _pont.client()
-    fields["context"] = client.context(transaction)
+    fields["context"] = client.context() if transaction == 0 else client.context(transaction)
     return client.call(rpc_name, _build(type_message, **fields))
 
 

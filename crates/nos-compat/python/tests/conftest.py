@@ -148,6 +148,7 @@ class FauxServeur(object):
         self.ids_transactions = []
         self._sessions = {}
         self._transactions = {}
+        self._pending_cdb_changes = []
         self._abandonnees = set()
         self._model = {}
         self._injections = {}
@@ -398,7 +399,13 @@ class FauxServeur(object):
         transaction = self._transactions[request.context.transaction]
         if transaction["mode"] != problem.MODE_ECRITURE:
             return self._error(response, "DONNEES", "transaction de lecture")
+        previous = self.data.get(request.path)
         self.data[request.path] = request.value
+        self._pending_cdb_changes.append({
+            "keypath": request.path, "operation": 4,
+            "old_value": previous or "", "new_value": request.value,
+            "has_old_value": previous is not None, "has_new_value": True,
+        })
         return response
 
     def _rpc_Create(self, request, context):
@@ -406,6 +413,7 @@ class FauxServeur(object):
         if self._exists(request.path):
             return self._error(response, "DONNEES", "l'element existe deja")
         self.data[request.path] = ""
+        self._pending_cdb_changes.append({"keypath": request.path, "operation": 1})
         return response
 
     def _rpc_Delete(self, request, context):
@@ -414,6 +422,7 @@ class FauxServeur(object):
             return self._error(response, "DONNEES", "l'element n'existe pas")
         for key in [c for c in self.data if c == request.path or c.startswith(request.path + "/")]:
             del self.data[key]
+        self._pending_cdb_changes.append({"keypath": request.path, "operation": 2})
         return response
 
     def _rpc_Exists(self, request, context):
@@ -443,7 +452,18 @@ class FauxServeur(object):
         if request.parameters.dry_run:
             return problem.AppliquerReponse(outcome=self.dry_run_result)
         self.commits += 1
+        if self._pending_cdb_changes:
+            changes = self._pending_cdb_changes
+            self._pending_cdb_changes = []
+            self.send_callback(
+                "cdb_changes",
+                context={"vm": self.vm, "transaction": 0, "traceparent": ""},
+                changes=changes,
+            )
         return problem.AppliquerReponse()
+
+    def _rpc_RecordCdbSubscriber(self, request, context):
+        return problem.ReponseAbonnementCdb()
 
     # ------------------------------------------------------------------ Callbacks flow
 

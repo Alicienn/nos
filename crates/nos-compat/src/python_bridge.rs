@@ -608,6 +608,34 @@ pub struct RecordedNanoService {
     pub has_delete: bool,
 }
 
+/// A CDB subscription point registered by a Python application component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedCdbSubscriber {
+    /// XPath subscribed by the handler.
+    pub keypath: String,
+    /// VM receiving matching changes.
+    pub vm: IdVm,
+    /// Registered Python handler class.
+    pub class_name: String,
+    /// Subscription priority, lower values run first.
+    pub priority: i32,
+    /// Whether the handler subscribes to operational data.
+    pub operational: bool,
+}
+
+/// One committed CDB change delivered to matching Python subscribers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdbChange {
+    /// Canonical keypath.
+    pub keypath: String,
+    /// NSO MOP operation number.
+    pub operation: i32,
+    /// Old canonical value, when available.
+    pub old_value: Option<String>,
+    /// New canonical value, when available.
+    pub new_value: Option<String>,
+}
+
 /// One input or output parameter exchanged with a Python `Action` callback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionParam {
@@ -826,6 +854,7 @@ struct Internal {
     actions: Mutex<BTreeMap<String, RecordedAction>>,
     validations: Mutex<BTreeMap<String, RecordedValidation>>,
     nano_services: Mutex<BTreeMap<(String, String, String), RecordedNanoService>>,
+    cdb_subscribers: Mutex<Vec<RecordedCdbSubscriber>>,
     counters: Mutex<BridgeCounters>,
     next: AtomicU64,
     directory: PathBuf,
@@ -1040,6 +1069,7 @@ impl PythonBridge {
                 actions: Mutex::new(BTreeMap::new()),
                 validations: Mutex::new(BTreeMap::new()),
                 nano_services: Mutex::new(BTreeMap::new()),
+                cdb_subscribers: Mutex::new(Vec::new()),
                 counters: Mutex::new(BridgeCounters::default()),
                 next: AtomicU64::new(1),
                 directory: folder,
@@ -1310,6 +1340,133 @@ impl PythonBridge {
     /// Nano-service callbacks registered by the VMs, sorted by `(point, componenttype, state)`.
     pub fn nano_services_recorded(&self) -> Vec<RecordedNanoService> {
         lock(&self.inner.nano_services).values().cloned().collect()
+    }
+
+    /// CDB subscribers registered by Python VMs, ordered by priority and path.
+    pub fn cdb_subscribers_recorded(&self) -> Vec<RecordedCdbSubscriber> {
+        let mut items = lock(&self.inner.cdb_subscribers).clone();
+        items.sort_by(|left, right| {
+            (left.priority, &left.keypath, &left.vm).cmp(&(
+                right.priority,
+                &right.keypath,
+                &right.vm,
+            ))
+        });
+        items
+    }
+
+    /// Sends committed changes to VMs with a matching configuration or operational subscription.
+    pub async fn notify_cdb_changes(&self, changes: Vec<CdbChange>, operational: bool) {
+        if changes.is_empty() {
+            return;
+        }
+        let registrations = self.cdb_subscribers_recorded();
+        let vms = lock(&self.inner.vms).clone();
+        let mut deliveries: BTreeMap<String, Vec<proto::ChangementCdb>> = BTreeMap::new();
+        for registration in registrations
+            .into_iter()
+            .filter(|item| item.operational == operational)
+        {
+            if !vms.contains_key(registration.vm.name()) {
+                continue;
+            }
+            let key = registration.vm.name().to_owned();
+            for change in &changes {
+                if cdb_paths_intersect(&registration.keypath, &change.keypath) {
+                    let batch = deliveries.entry(key.clone()).or_default();
+                    if !batch.iter().any(|existing: &proto::ChangementCdb| {
+                        existing.keypath == change.keypath && existing.operation == change.operation
+                    }) {
+                        batch.push(proto::ChangementCdb {
+                            keypath: change.keypath.clone(),
+                            operation: change.operation,
+                            old_value: change.old_value.clone().unwrap_or_default(),
+                            new_value: change.new_value.clone().unwrap_or_default(),
+                            has_old_value: change.old_value.is_some(),
+                            has_new_value: change.new_value.is_some(),
+                        });
+                    }
+                }
+            }
+        }
+        for (vm_name, batch) in deliveries {
+            let Some(vm) = vms.get(&vm_name) else {
+                continue;
+            };
+            let Some(sender) = lock(&vm.outputs).clone() else {
+                continue;
+            };
+            let timeout = self.inner.config.request_timeout;
+            let start = tokio::time::Instant::now();
+            let deadline = start.checked_add(timeout).unwrap_or(start);
+            let read_provider = lock(&self.inner.read_provider).clone();
+            let access = match read_provider {
+                Some(provider) => {
+                    match tokio::time::timeout_at(deadline, provider.open_read_transaction()).await
+                    {
+                        Ok(Ok(access)) => Some(access),
+                        Ok(Err(error)) => {
+                            tracing::warn!(vm = %vm_name, error = %error, "cannot open read-only CDB subscriber transaction");
+                            continue;
+                        }
+                        Err(_) => {
+                            tracing::warn!(vm = %vm_name, "timed out opening CDB subscriber transaction");
+                            continue;
+                        }
+                    }
+                }
+                None => None,
+            };
+            let transaction = access
+                .as_ref()
+                .map(|_| self.inner.next.fetch_add(1, Ordering::Relaxed))
+                .unwrap_or(0);
+            if let Some(access) = access {
+                lock(&vm.access).insert(transaction, access);
+                lock(&vm.deadlines).insert(transaction, deadline);
+            }
+            let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
+            let (reply_tx, reply_rx) = oneshot::channel();
+            lock(&vm.waiting).insert(id, reply_tx);
+            let message = proto::MessageServeur {
+                id_demande: id,
+                body: Some(proto::message_serveur::Body::CdbChanges(
+                    proto::DemandeChangementsCdb {
+                        context: Some(proto::Context {
+                            vm: vm_name.clone(),
+                            transaction,
+                            traceparent: String::new(),
+                        }),
+                        changes: batch,
+                        operational,
+                    },
+                )),
+            };
+            let delivered = tokio::time::timeout_at(deadline, sender.send(Ok(message))).await;
+            if !matches!(delivered, Ok(Ok(()))) {
+                lock(&vm.waiting).remove(&id);
+                if transaction != 0 {
+                    lock(&vm.access).remove(&transaction);
+                    lock(&vm.deadlines).remove(&transaction);
+                }
+                continue;
+            }
+            let outcome = tokio::time::timeout_at(deadline, reply_rx).await;
+            lock(&vm.waiting).remove(&id);
+            if transaction != 0 {
+                lock(&vm.access).remove(&transaction);
+                lock(&vm.deadlines).remove(&transaction);
+            }
+            match outcome {
+                Ok(Ok(_reply)) => {}
+                Ok(Err(_)) => {
+                    tracing::warn!(vm = %vm_name, "CDB subscriber VM stopped before acknowledging changes")
+                }
+                Err(_) => {
+                    tracing::warn!(vm = %vm_name, timeout_ms = millis(timeout), "CDB subscriber notification timed out")
+                }
+            }
+        }
     }
 
     /// Returns an [`ExternalNanoCallback`](nos_services::nano::ExternalNanoCallback) that dispatches
@@ -1762,6 +1919,16 @@ impl Drop for PythonBridge {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn cdb_paths_intersect(subscription: &str, changed: &str) -> bool {
+    let inside = |parent: &str, child: &str| {
+        child == parent
+            || child
+                .strip_prefix(parent)
+                .is_some_and(|tail| parent == "/" || tail.starts_with('/') || tail.starts_with('{'))
+    };
+    inside(subscription, changed) || inside(changed, subscription)
 }
 fn io_compat(p: &Path) -> CompatError {
     CompatError::Io {
@@ -2792,6 +2959,38 @@ impl proto::server_server::Server for GrpcBridge {
             },
         );
         Ok(Response::new(proto::EnregistrerNanoReponse { error: None }))
+    }
+    async fn record_cdb_subscriber(
+        &self,
+        r: Request<proto::DemandeAbonnementCdb>,
+    ) -> Result<Response<proto::ReponseAbonnementCdb>, Status> {
+        auth(&r, &self.vm)?;
+        let d = r.into_inner();
+        identity(&self.vm, d.context.as_ref())?;
+        if d.keypath.len() > 4096 || !d.keypath.starts_with('/') || d.class_name.len() > 256 {
+            return Err(Status::resource_exhausted("invalid CDB subscription"));
+        }
+        let name = self
+            .vm
+            .state
+            .lock()
+            .map(|state| state.id.clone())
+            .unwrap_or_else(|_| IdVm::new("?"));
+        let registration = RecordedCdbSubscriber {
+            keypath: sanitize_line(&d.keypath, 4096),
+            vm: name,
+            class_name: sanitize_line(&d.class_name, 256),
+            priority: d.priority,
+            operational: d.operational,
+        };
+        let mut registrations = lock(&self.inner.cdb_subscribers);
+        if !registrations.iter().any(|item| item == &registration) {
+            if registrations.len() >= 4096 {
+                return Err(Status::resource_exhausted("too many CDB subscriptions"));
+            }
+            registrations.push(registration);
+        }
+        Ok(Response::new(proto::ReponseAbonnementCdb { error: None }))
     }
     async fn component_state(
         &self,
@@ -4239,6 +4438,7 @@ mod tests {
             actions: Mutex::new(BTreeMap::new()),
             validations: Mutex::new(BTreeMap::new()),
             nano_services: Mutex::new(BTreeMap::new()),
+            cdb_subscribers: Mutex::new(Vec::new()),
             counters: Mutex::new(BridgeCounters::default()),
             next: AtomicU64::new(0),
             directory: std::env::temp_dir(),
@@ -4346,5 +4546,14 @@ mod tests {
 
         let deletion = fs::remove_dir_all(&folder);
         assert!(deletion.is_ok(), "deleting the test folder: {deletion:?}");
+    }
+
+    #[test]
+    fn cdb_subscription_path_matching_observes_tree_boundaries() {
+        assert!(cdb_paths_intersect("/m:root/item", "/m:root/item/leaf"));
+        assert!(cdb_paths_intersect("/m:root/item", "/m:root/item{key='a'}"));
+        assert!(cdb_paths_intersect("/m:root/item{key='a'}", "/m:root/item"));
+        assert!(!cdb_paths_intersect("/m:root/item", "/m:root/items"));
+        assert!(!cdb_paths_intersect("/m:root/item", "/m:root/other"));
     }
 }
