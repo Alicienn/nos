@@ -3,8 +3,6 @@ name: j8_mise_a_jour_sous_charge
 description: "Keeps reads and writes going during the sequenced update of the three members."
 requirements: [BRIEF-PERF-7, NSO-HA-MAJ-01, NSO-HA-MAJ-04]
 # exigence: BRIEF-PERF-7
-# exigence: NSO-HA-MAJ-01
-# exigence: NSO-HA-MAJ-04
 bench: true
 variables: {}
 targets:

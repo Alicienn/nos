@@ -4,10 +4,11 @@
 
 Proposition à recopier par l'humain dans `contrats/nos-testkit/` après validation. Les signatures Rust font foi dans `crates/nos-testkit/src/` (corps `unimplemented!()`) ; ce document donne les règles que les signatures ne disent pas.
 
-Exigences : BRIEF-BANC-2, BRIEF-BANC-3, BRIEF-TEST-4, BRIEF-TEST-5. RFC 6241 §3.2, §4.1 à §4.3, §6, §7.1 à §7.9, §8.1 à §8.3, annexe A ; RFC 6242 §3, §4.1 à §4.3, §5 ; RFC 6022 §2, §3.1 ; RFC 7895 §2 ; RFC 8525 §3.
+Exigences : BRIEF-BANC-2, BRIEF-BANC-3, BRIEF-TEST-4, . RFC 6241 §3.2, §4.1 à §4.3, §6, §7.1 à §7.9, §8.1 à §8.3, annexe A ; RFC 6242 §3, §4.1 à §4.3, §5 ; RFC 6022 §2, §3.1 ; RFC 7895 §2 ; RFC 8525 §3.
 
 ## 1. Rôle et indépendance
 
+`nos-testkit` fournit : un simulateur d'équipements NETCONF léger (lançable par milliers, réglable), un client NETCONF de test, un moteur de scénarios, un outil de comparaison de captures et des mesures de performance locales. C'est un **oracle indépendant** :
 
 - aucune dépendance vers `nos-yang`, `nos-data`, `nos-store`, `nos-txn`, `nos-devices`, `nos-connect`, `nos-services`, `nos-north`, `nos-compat`, `nos-server` (contrôlé par `cargo tree -p nos-testkit --edges normal`) ;
 - le client (`client_netconf`) a son propre code de trames ; il ne réutilise rien du simulateur sauf les types de données (`NoeudXml`, `ErreurRpc`, `MessageJournal`, `VersionBase`, `Datastore`...) ;
@@ -95,7 +96,7 @@ banc: false                      # true : a besoin du banc Containerlab
 variables: {NOM: valeur}         # non secrètes
 cibles:
   sim:  {type: simulateur, config_initiale: a.xml, schema: s.yaml, capacites: [], comportements: c.yaml}
-  nso:  {type: netconf, hote: h, port: 2022, utilisateur: u, mot_de_passe: "${NSO_MDP}", empreinte: "SHA256:...", delai_s: 30}
+  reference: {type: netconf, hote: h, port: 2022, utilisateur: u, mot_de_passe: "${REFERENCE_MDP}", empreinte: "SHA256:...", delai_s: 30}
 etapes:
   - nom: ouvrir                  # unique
     cible: sim
@@ -111,7 +112,7 @@ etapes:
 - `capturer` : `config` {`datastore`, `filtre`} (contenu de `<data>` lu sur la cible de l'étape), ou `reponse` {`etape`, `selecteur`, `texte_xml`}, ou `journal` ; plus `vers` (chemin relatif dans le dossier de captures).
 - `comparer` : `a`, `b` (dossiers de capture), `aspects` (`config`, `echanges`, `plan`), `regles` (fichier).
 - `programme` : `nom` (uniquement un binaire `nos-*` du workspace), `arguments`.
-- `${NOM}` est remplacé par `variables`, puis par l'environnement. Partout où un fichier est attendu, un chemin qui commence par `capture:` est lu dans le dossier de captures (`capture:nso/plan/sros.xml`) ; `verifier()` contrôle qu'une étape précédente écrit ce chemin.
+- `${NOM}` est remplacé par `variables`, puis par l'environnement. Partout où un fichier est attendu, un chemin qui commence par `capture:` est lu dans le dossier de captures (`capture:reference/plan/device.xml`) ; `verifier()` contrôle qu'une étape précédente écrit ce chemin.
 
 ### Types et fonctions
 
@@ -128,13 +129,14 @@ etapes:
 
 Le plus grand code l'emporte.
 
+## 9. `comparaison` — comparaison de captures de scénarios
 
 ### Dossier de capture (fixé)
 
 ```
 <dossier>/
   config/<equipement>.xml      configuration lue sur l'équipement
-  plan/<equipement>.xml        contenu <config> envoyé ou à envoyer (dry-run "native" de NSO)
+  plan/<equipement>.xml        contenu <config> envoyé ou à envoyer par un scénario
   echanges/<equipement>.yaml   journal au format journal_vers_yaml
 ```
 
@@ -164,7 +166,7 @@ Une règle `ignorer` sans `raison` ni `decision` est refusée (`ErreurComparaiso
 - `comparer_captures` : les échanges sont les messages reçus par l'équipement (`Sens::Recu`), sans le `<hello>`, comparés **dans l'ordre**, opérations de `operations_ignorees` retirées ; un équipement présent d'un seul côté donne une différence au chemin `/`. Les différences couvertes par une règle `ignorer` vont dans `ignorees` avec leur raison.
 - `RapportComparaison { aspects, differences, ignorees }` : `est_identique()` (ignorées exclues), `texte()`, `vers_yaml()`.
 
-## 10. `bench` — mesures
+## 10. `bench` — mesures locales
 
 - `SensMesure::{PlusPetitMeilleur, PlusGrandMeilleur}`, `Profil::{Petit, Gros}`. YAML : `plus_petit_meilleur` / `plus_grand_meilleur`, `petit` / `gros`.
 - `bench/objectifs.yaml` : clé `objectifs`, éléments `Objectif { id (BRIEF-PERF-n), description, mesure, seuil, unite, sens, jalon }`.
@@ -179,7 +181,7 @@ Une règle `ignorer` sans `raison` ni `decision` est refusée (`ErreurComparaiso
 |---|---|---|---|
 | `nos-sim` | WP015 | lance un simulateur ou une flotte | 0 arrêt normal ; 2 arguments, identifiants ou configuration invalides (refus de démarrer sans identifiants) ; 3 erreur d'exécution |
 | `nos-scenario` | WP017 | rejoue des scénarios | table de `code_sortie` (§8) : 0 / 1 / 2 / 3 |
-| `nos-compare` | WP018 | compare deux dossiers de capture | 0 identiques ; 1 différences ; **2 pour toute erreur** (dossier inexistant, XML ou règles invalides, usage) |
+| `nos-compare` | WP018 | compare deux dossiers de capture de scénarios | 0 identiques ; 1 différences ; **2 pour toute erreur** (dossier inexistant, XML ou règles invalides, usage) |
 | `nos-bench` | WP019 | mesures et détection de recul | 0 aucun recul ; 1 recul au-delà du seuil ; **2 usage ou erreur d'exécution** ; **3 référence incompatible** (autre machine ou autre profil) |
 
 ## 12. Écarts avec la liste du paquet WP014

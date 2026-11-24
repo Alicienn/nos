@@ -1,6 +1,6 @@
 version: 1
 name: j8_petit_volume_sans_recul
-description: "Replays the light profile without comparison reference and produces a local capture of the results."
+description: "NOS compatibility behavior exercised on the project server and simulators."
 requirements: [BRIEF-PERF-10, BRIEF-PERF-11]
 # exigence: BRIEF-PERF-10
 # exigence: BRIEF-PERF-11

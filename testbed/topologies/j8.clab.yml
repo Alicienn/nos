@@ -1,4 +1,4 @@
-# J8 testbed: three server instances, compatibility target and ten simulators.
+# J8 testbed: three server instances, ten simulators.
 # The images are imposed by the operator, with fixed tags, never latest.
 name: nos-testbed-j8
 
@@ -20,10 +20,6 @@ topology:
       kind: linux
       image: ${NOS_BENCH_NOS_SERVER_IMAGE}
       mgmt-ipv4: 172.31.251.4
-    nso:
-      kind: linux
-      mgmt-ipv4: 172.31.251.5
-      env:
     sim-01:
       kind: linux
       image: ${NOS_BENCH_SIM_IMAGE}

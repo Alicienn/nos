@@ -17,7 +17,6 @@ fn inspect(root: &std::path::Path, source: &str, glossary: &str) -> std::process
     )
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_serde_keys_field_without_attribute() {
     let fixture = copy_fixture("mini");
@@ -33,7 +32,6 @@ fn nr_serde_keys_field_without_attribute() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_serde_keys_rename_all_kebab_and_camel() {
     let fixture = copy_fixture("mini");
@@ -48,7 +46,6 @@ fn nr_serde_keys_rename_all_kebab_and_camel() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_serde_keys_variant_keys() {
     let fixture = copy_fixture("mini");
@@ -64,7 +61,6 @@ fn nr_serde_keys_variant_keys() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_serde_keys_explicit_rename_is_flagged_and_key_unchanged() {
     let fixture = copy_fixture("mini");
@@ -80,7 +76,6 @@ fn nr_serde_keys_explicit_rename_is_flagged_and_key_unchanged() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_serde_keys_ignores_types_without_serde_derive() {
     let fixture = copy_fixture("mini");
@@ -96,7 +91,6 @@ fn nr_serde_keys_ignores_types_without_serde_derive() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_serde_keys_lists_manual_impls_on_stderr() {
     let fixture = copy_fixture("mini");

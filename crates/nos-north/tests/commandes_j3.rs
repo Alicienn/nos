@@ -1631,7 +1631,7 @@ mod tests {
 
     #[tokio::test]
     async fn service_error_exit_codes() {
-        // exigence: BRIEF-TEST-1, BRIEF-PROD-9
+        // exigence: BRIEF-TEST-1
         let mut views = 0;
         for n in 0..16 {
             let Some((name, _, expected)) = number_error(n) else {
@@ -1909,7 +1909,6 @@ mod tests {
 
     #[tokio::test]
     async fn no_regression_commands_j1() {
-        // exigence: BRIEF-PROD-9
         let id = |n: &str| DeviceId::new(n).unwrap();
         let eq = |name: &str, host: &str, port: u16, profile: &str| Device {
             id: id(name),

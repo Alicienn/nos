@@ -33,20 +33,21 @@ def copy_workflows(tmp_path, **changes):
     return dest
 
 
-# exigence: BRIEF-TEST-1, BRIEF-TEST-2, BRIEF-TEST-3, BRIEF-TEST-4, BRIEF-TEST-5, BRIEF-TEST-6
+# exigence: BRIEF-TEST-1, BRIEF-TEST-2, BRIEF-TEST-3, BRIEF-TEST-4, BRIEF-TEST-6
 def test_delivered_workflows():
     code, output = check_workflows(WORKFLOWS)
     assert code == 0, output
     assert "OK" in output
 
 
-# exigence: BRIEF-TEST-1, BRIEF-TEST-2, BRIEF-TEST-3, BRIEF-TEST-4, BRIEF-TEST-5, BRIEF-TEST-6
+# exigence: BRIEF-TEST-1, BRIEF-TEST-2, BRIEF-TEST-3, BRIEF-TEST-4, BRIEF-TEST-6
 def test_commands_of_the_seven_test_types_are_in_the_workflows():
     ci = open(os.path.join(WORKFLOWS, "ci.yml"), encoding="utf-8").read()
     nuit = open(os.path.join(WORKFLOWS, "nuit.yml"), encoding="utf-8").read()
     assert "tests_complets.sh --workspace" in ci  # unit, property, failure tests (nextest)
     assert "tracabilite/rapport.py --toutes" in ci  # RFC conformance
     assert "tests_complets.sh --profile banc --workspace" in nuit  # reference devices
+    assert "nos-scenario tests/end-to-end" in nuit  # scenario structure checks
     assert "-max_total_time=600" in nuit  # long fuzzing
 
 
@@ -85,9 +86,11 @@ def test_workflow_pull_request_target(tmp_path):
 def test_workflow_forbidden_secret(tmp_path):
     d = copy_workflows(
         tmp_path,
+        **{"ci.yml": lambda t: t.replace("env:\n  CARGO_TERM_COLOR: always", "env:\n  NOS_TEST_PRIVATE_PASSWORD: ${{ secrets.NOS_TEST_PRIVATE_PASSWORD }}\n  CARGO_TERM_COLOR: always", 1)},
     )
     code, output = check_workflows(d)
     assert code == 1
+    assert "NOS_TEST_PRIVATE_PASSWORD" in output and "secret" in output
 
 
 # exigence: BRIEF-SEC-4

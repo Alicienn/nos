@@ -16,7 +16,6 @@ fn apply(root: &std::path::Path, glossary: &str, extra: &[&str]) -> std::process
     run(&args, root)
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_renames_declarations_and_uses() {
     let fixture = copy_fixture("mini");
@@ -35,7 +34,6 @@ fn nr_apply_renames_declarations_and_uses() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_keeps_formatting_and_unrelated_comments_byte_for_byte() {
     let fixture = copy_fixture("mini");
@@ -55,7 +53,6 @@ fn nr_apply_keeps_formatting_and_unrelated_comments_byte_for_byte() {
     assert_ne!(before, fs::read(&path).expect("read final"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_renames_inline_format_captures() {
     let fixture = copy_fixture("mini");
@@ -78,7 +75,6 @@ fn nr_apply_renames_inline_format_captures() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_renames_inside_macro_arguments() {
     let fixture = copy_fixture("mini");
@@ -97,7 +93,6 @@ fn nr_apply_renames_inside_macro_arguments() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_renames_backtick_and_intra_doc_references_in_comments() {
     let fixture = copy_fixture("mini");
@@ -121,7 +116,6 @@ fn nr_apply_renames_backtick_and_intra_doc_references_in_comments() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_never_renames_external_idents() {
     let fixture = copy_fixture("mini");
@@ -140,7 +134,6 @@ fn nr_apply_never_renames_external_idents() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_renames_raw_identifiers() {
     let fixture = copy_fixture("mini");
@@ -157,7 +150,6 @@ fn nr_apply_renames_raw_identifiers() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_dry_run_writes_nothing() {
     let fixture = copy_fixture("mini");
@@ -180,7 +172,6 @@ fn nr_apply_dry_run_writes_nothing() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_dry_run_writes_report_file_and_no_source() {
     let fixture = copy_fixture("mini");
@@ -198,7 +189,6 @@ fn nr_apply_dry_run_writes_report_file_and_no_source() {
     assert!(!written.trim().is_empty(), "dry run report file is empty");
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_is_idempotent() {
     let fixture = copy_fixture("mini");
@@ -226,7 +216,6 @@ fn nr_apply_is_idempotent() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_refuses_keyword_target_and_writes_nothing() {
     let fixture = copy_fixture("mini");
@@ -241,7 +230,6 @@ fn nr_apply_refuses_keyword_target_and_writes_nothing() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_warns_on_unused_glossary_key() {
     let fixture = copy_fixture("mini");
@@ -253,7 +241,6 @@ fn nr_apply_warns_on_unused_glossary_key() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_report_lists_every_change() {
     let fixture = copy_fixture("mini");
@@ -273,7 +260,6 @@ fn nr_apply_report_lists_every_change() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_exits_3_and_restores_everything_when_a_changed_file_does_not_parse() {
     let fixture = copy_fixture("mini");
@@ -292,7 +278,6 @@ fn nr_apply_exits_3_and_restores_everything_when_a_changed_file_does_not_parse()
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_apply_skips_claude_git_target_and_hidden_directories() {
     let fixture = copy_fixture("mini");

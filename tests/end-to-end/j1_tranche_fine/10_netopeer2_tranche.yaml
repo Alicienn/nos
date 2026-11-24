@@ -1,6 +1,6 @@
 version: 1
 name: netopeer2_tranche
-description: "Same path on Netopeer2 without NSO: add, models, plan, apply, drift, deletion"
+description: "NOS compatibility behavior exercised on the project server and simulators."
 requirements: [BRIEF-TEST-4, BRIEF-SIG-1, BRIEF-SIG-3, NSO-DEVICE-SYNCFROM-01, NSO-DEVICE-COMPARE-01, NSO-DEVICE-SCHEMAS-04, NSO-TXN-DRYRUN-02, NSO-TXN-DRYRUN-03, RFC6241-8.3.4.1-MUST-2]
 bench: true
 variables:

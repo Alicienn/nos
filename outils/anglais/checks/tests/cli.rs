@@ -2,7 +2,6 @@ pub mod common;
 use common::{project, run, write_file};
 use std::path::Path;
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_cli_unknown_subcommand_exits_2() {
     let dir = project();
@@ -11,7 +10,6 @@ fn nc_cli_unknown_subcommand_exits_2() {
     assert!(common::stderr(&output).contains("unknown-command"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_cli_malformed_table_exits_2_with_line_number() {
     let dir = project();
@@ -21,7 +19,6 @@ fn nc_cli_malformed_table_exits_2_with_line_number() {
     assert!(common::stderr(&output).contains("1"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_cli_outputs_are_sorted_and_stable() {
     let dir = project();
@@ -41,7 +38,6 @@ fn nc_cli_outputs_are_sorted_and_stable() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_cli_wrapper_script_exists_and_is_executable() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");

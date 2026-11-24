@@ -1,7 +1,6 @@
 pub mod common;
 use common::{project, rows, run, stdout, write_file};
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_extract_decodes_escapes_and_sorts_by_text() {
     let dir = project();
@@ -20,7 +19,6 @@ fn nc_extract_decodes_escapes_and_sorts_by_text() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_extract_merges_locations_of_identical_texts() {
     let dir = project();
@@ -44,7 +42,6 @@ fn nc_extract_merges_locations_of_identical_texts() {
     }));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_extract_flags_test_format_log_and_serde_attr() {
     let dir = project();
@@ -66,7 +63,6 @@ fn logged() { tracing::info!("Connected"); }
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_extract_flags_path_like_and_ident_like() {
     let dir = project();
@@ -81,7 +77,6 @@ fn nc_extract_flags_path_like_and_ident_like() {
     assert!(result.contains("path-like") && result.contains("ident-like"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_extract_skips_bytes_chars_docs_cfg_and_include() {
     let dir = project();
@@ -106,7 +101,6 @@ fn f() { let _ = 'c'; let _ = include_str!("file.txt"); let _ = env!("VALUE_NAME
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_extract_raw_and_multiline_literals() {
     let dir = project();
@@ -127,7 +121,6 @@ fn nc_extract_raw_and_multiline_literals() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_extract_preset_fills_translation_and_flags_preset() {
     let dir = project();
@@ -149,7 +142,6 @@ fn nc_extract_preset_fills_translation_and_flags_preset() {
     assert!(result.contains("New label") && result.contains("preset"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_extract_data_collects_yaml_and_json_values_not_keys() {
     let dir = project();

@@ -110,7 +110,6 @@ Clés déjà renommées dans le code et dans les fichiers de données par le pas
 | `duree_ms` | `duration_ms` | `crates/nos-testkit/src/conformance.rs:335` | à appliquer | |
 | `ecarts_direct` | `direct_drifts` | `crates/nos-server/src/config.rs:181` | à appliquer | |
 | `echecs_avant_en_echec` | `failures_before_failed` | `crates/nos-server/src/config.rs:236` | appliqué | |
-| `ecriture_s` | `write_s` | `tests/bout-en-bout/j0_banc/05_dry_run_nso_rejoue.yaml:111` | à appliquer | |
 | `election_max_ms` | `election_max_ms` | `testbed/config/j8.yaml:42` | identique | |
 | `election_min_ms` | `election_min_ms` | `testbed/config/j8.yaml:41` | identique | |
 | `empreinte` | `fingerprint` | `crates/nos-server/src/assembly.rs:642` | à appliquer | |
@@ -236,7 +235,6 @@ Toutes les variables `NOS_*` qui contiennent encore un mot français. Les variab
 | `NOS_BANC_J5_GNMI_CA` | `NOS_BENCH_J5_GNMI_CA` | `testbed/scripts/j5/env.sh:21` | à appliquer | ok |
 | `NOS_BANC_J5_NETOPEER2_HOTE` | `NOS_BENCH_J5_NETOPEER2_HOST` | `testbed/scripts/j5/env.sh:19` | à appliquer | ok |
 | `NOS_BANC_J5_NETOPEER2_PORT` | `NOS_BENCH_J5_NETOPEER2_PORT` | `testbed/scripts/j5/env.sh:20` | à appliquer | ok |
-| `NOS_BANC_J5_NSO_HOTE` | `NOS_BENCH_J5_NSO_HOST` | `testbed/scripts/j5/env.sh:12` | à appliquer | ok |
 | `NOS_BANC_J5_SROS_HOTE` | `NOS_BENCH_J5_SROS_HOST` | `testbed/scripts/j5/env.sh:13` | à appliquer | ok |
 | `NOS_BANC_J5_SROS_PORT` | `NOS_BENCH_J5_SROS_PORT` | `testbed/scripts/j5/env.sh:14` | à appliquer | ok |
 | `NOS_BANC_J5_JUNOS_HOTE` | `NOS_BENCH_J5_JUNOS_HOST` | `testbed/scripts/j5/env.sh:15` | à appliquer | ok |
@@ -297,7 +295,6 @@ Toutes les variables `NOS_*` qui contiennent encore un mot français. Les variab
 | `NOS_J2_SIM_FINGERPRINT` | `NOS_J2_SIM_FINGERPRINT` | `testbed/scripts/serveur-j4.sh:33` | à appliquer | |
 | `NOS_J2_SROS_FINGERPRINT` | `NOS_J2_SROS_FINGERPRINT` | `testbed/scripts/serveur-j4.sh:35` | à appliquer | |
 | `NOS_J3_KEY_MASTER` | `NOS_J3_MASTER_KEY` | `tests/bout-en-bout/j3_services/README.md:72` | à appliquer | |
-| `NOS_J3_CONTAINER_NSO` | `NOS_J3_CONTAINER_NSO` | `tests/bout-en-bout/j3_services/README.md:74` | à appliquer | |
 | `NOS_J3_DATA` | `NOS_J3_DATA` | `tests/bout-en-bout/j3_services/README.md:71` | à appliquer | |
 | `NOS_J3_MODELS_NCS` | `NOS_J3_NCS_MODELS` | `tests/bout-en-bout/j3_services/README.md:65` | à appliquer | |
 | `NOS_J3_COUNT` | `NOS_J3_COUNT` | `tests/bout-en-bout/j3_services/README.md:73` | à appliquer | |
@@ -315,7 +312,6 @@ Toutes les variables `NOS_*` qui contiennent encore un mot français. Les variab
 | `NOS_J4_FINGERPRINT_CLI` | `NOS_J4_CLI_FINGERPRINT` | `testbed/scripts/certificats-j4.sh:43` | à appliquer | |
 | `NOS_J4_FINGERPRINT_NETCONF` | `NOS_J4_NETCONF_FINGERPRINT` | `testbed/scripts/certificats-j4.sh:42` | à appliquer | |
 | `NOS_J4_PASSWORD_ADMIN` | `NOS_J4_ADMIN_PASSWORD` | `testbed/scripts/serveur-j4.sh:89` | à appliquer | |
-| `NOS_J4_PASSWORD_WRONG` | `NOS_J4_WRONG_PASSWORD` | `tests/bout-en-bout/j4_portes/06_comparaison_nso.yaml:20` | à appliquer | |
 | `NOS_J4_PROFILES` | `NOS_J4_PROFILES` | `tests/bout-en-bout/j4_portes/README.md:56` | à appliquer | |
 | `NOS_J4_SYNC_OPTIONAL` | `NOS_J4_SYNC_OPTIONAL` | `testbed/scripts/serveur-j4.sh:25` | à appliquer | |
 | `NOS_J4_VAR_SROS_PASSWORD` | `NOS_J4_VAR_SROS_PASSWORD` | `testbed/scripts/serveur-j4.sh:37` | à appliquer | |

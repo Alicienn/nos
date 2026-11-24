@@ -1,5 +1,4 @@
 banc	testbed	
-testbed/configs/nso/equipement.cli.tmpl	testbed/configs/nso/device.cli.tmpl	
 testbed/scripts/arreter.sh	testbed/scripts/stop.sh	
 testbed/scripts/commun.sh	testbed/scripts/common.sh	
 testbed/scripts/demarrer.sh	testbed/scripts/start.sh	
@@ -246,9 +245,7 @@ profils/openconfig/catalogue.yaml	profils/openconfig/catalog.yaml
 profils/registre.yaml	profils/registry.yaml	
 tests/bout-en-bout/j0_banc	tests/bout-en-bout/j0_testbed	
 tests/bout-en-bout/j0_banc/01_banc_hello.yaml	tests/bout-en-bout/j0_banc/01_bench_hello.yaml	
-tests/bout-en-bout/j0_banc/03_nso_gere_sros.yaml	tests/bout-en-bout/j0_banc/03_nso_managed_sros.yaml	
 tests/bout-en-bout/j0_banc/04_parite_simulateur_netopeer2.yaml	tests/bout-en-bout/j0_banc/04_parity_simulator_netopeer2.yaml	
-tests/bout-en-bout/j0_banc/05_dry_run_nso_rejoue.yaml	tests/bout-en-bout/j0_banc/05_dry_run_nso_replayed.yaml	
 tests/bout-en-bout/j0_banc/06_simulateur_autonome.yaml	tests/bout-en-bout/j0_banc/06_simulator_autonomous.yaml	
 tests/bout-en-bout/j0_banc/fichiers	tests/bout-en-bout/j0_banc/files	
 tests/bout-en-bout/j0_banc/fichiers/comportements_base10.yaml	tests/bout-en-bout/j0_banc/fichiers/behaviors_base10.yaml	
@@ -256,8 +253,6 @@ tests/bout-en-bout/j0_banc/fichiers/comportements_base11.yaml	tests/bout-en-bout
 tests/bout-en-bout/j0_banc/fichiers/config_vide.xml	tests/bout-en-bout/j0_banc/fichiers/config_empty.xml	
 tests/bout-en-bout/j0_banc/fichiers/ifs_attendu.xml	tests/bout-en-bout/j0_banc/fichiers/ifs_expected.xml	
 tests/bout-en-bout/j0_banc/fichiers/ifs_filtre.xml	tests/bout-en-bout/j0_banc/fichiers/ifs_filter.xml	
-tests/bout-en-bout/j0_banc/fichiers/nso_filtre_sros_config.xml	tests/bout-en-bout/j0_banc/fichiers/nso_filter_sros_config.xml	
-tests/bout-en-bout/j0_banc/fichiers/nso_sync_from_attendu.xml	tests/bout-en-bout/j0_banc/fichiers/nso_sync_from_expected.xml	
 tests/bout-en-bout/j0_banc/fichiers/sros_attendu_location.xml	tests/bout-en-bout/j0_banc/fichiers/sros_expected_location.xml	
 tests/bout-en-bout/j0_banc/fichiers/sros_filtre_location.xml	tests/bout-en-bout/j0_banc/fichiers/sros_filter_location.xml	
 tests/bout-en-bout/j0_banc/regles	tests/bout-en-bout/j0_banc/rules	
@@ -302,7 +297,6 @@ tests/bout-en-bout/j2_tout_ou_rien/11_commit_confirme_persist.yaml	tests/bout-en
 tests/bout-en-bout/j2_tout_ou_rien/12_commit_confirme_non_supporte.yaml	tests/bout-en-bout/j2_tout_ou_rien/12_commit_confirmed_non_supported.yaml	
 tests/bout-en-bout/j2_tout_ou_rien/13_historique_temps.yaml	tests/bout-en-bout/j2_tout_ou_rien/13_history_time.yaml	
 tests/bout-en-bout/j2_tout_ou_rien/14_retour_version.yaml	tests/bout-en-bout/j2_tout_ou_rien/14_return_version.yaml	
-tests/bout-en-bout/j2_tout_ou_rien/15_comparaison_nso_sros.yaml	tests/bout-en-bout/j2_tout_ou_rien/15_comparison_nso_sros.yaml	
 tests/bout-en-bout/j2_tout_ou_rien/fichiers	tests/bout-en-bout/j2_tout_ou_rien/files	
 tests/bout-en-bout/j2_tout_ou_rien/fichiers/filtre_netopeer2_eth9.xml	tests/bout-en-bout/j2_tout_ou_rien/fichiers/filter_netopeer2_eth9.xml	
 tests/bout-en-bout/j2_tout_ou_rien/fichiers/filtre_sim_eth1.xml	tests/bout-en-bout/j2_tout_ou_rien/fichiers/filter_sim_eth1.xml	
@@ -348,7 +342,6 @@ tests/bout-en-bout/j3_services/fichiers/vpn/rp_modif.xml	tests/bout-en-bout/j3_s
 tests/bout-en-bout/j3_services/flotte	tests/bout-en-bout/j3_services/fleet	
 tests/bout-en-bout/j3_services/flotte/coupure_commit.yaml	tests/bout-en-bout/j3_services/flotte/outage_commit.yaml	
 tests/bout-en-bout/j3_services/flotte/muet_edit_config.yaml	tests/bout-en-bout/j3_services/flotte/silent_edit_config.yaml	
-tests/bout-en-bout/j3_services/fonctions_nso_comparaison.yaml	tests/bout-en-bout/j3_services/functions_nso_comparison.yaml	
 tests/bout-en-bout/j3_services/l3vpn_chargement.yaml	tests/bout-en-bout/j3_services/l3vpn_loading.yaml	
 tests/bout-en-bout/j3_services/l3vpn_config_existante.yaml	tests/bout-en-bout/j3_services/l3vpn_config_existing.yaml	
 tests/bout-en-bout/j3_services/l3vpn_redeploiement.yaml	tests/bout-en-bout/j3_services/l3vpn_redeployment.yaml	
@@ -361,7 +354,6 @@ tests/bout-en-bout/j3_services/paquets	tests/bout-en-bout/j3_services/packages
 tests/bout-en-bout/j3_services/paquets/generer.sh	tests/bout-en-bout/j3_services/paquets/generate.sh	
 tests/bout-en-bout/j3_services/partage_noeud.yaml	tests/bout-en-bout/j3_services/shared_node.yaml	
 tests/bout-en-bout/j3_services/preparer.sh	tests/bout-en-bout/j3_services/prepare.sh	
-tests/bout-en-bout/j3_services/preparer_reference.sh	tests/bout-en-bout/j3_services/prepare_nso.sh	
 tests/bout-en-bout/j3_services/profils	tests/bout-en-bout/j3_services/profiles	
 tests/bout-en-bout/j3_services/profils/nos-sim/profil.yaml	tests/bout-en-bout/j3_services/profils/nos-sim/profile.yaml	
 tests/bout-en-bout/j3_services/recalcul_partiel.yaml	tests/bout-en-bout/j3_services/recalculation_partial.yaml	
@@ -369,7 +361,6 @@ tests/bout-en-bout/j3_services/regles	tests/bout-en-bout/j3_services/rules
 tests/bout-en-bout/j4_portes	tests/bout-en-bout/j4_listeners	
 tests/bout-en-bout/j4_portes/02_netconf_candidate_confirme.yaml	tests/bout-en-bout/j4_portes/02_netconf_candidate_confirmed.yaml	
 tests/bout-en-bout/j4_portes/05_quatre_portes_meme_resultat.yaml	tests/bout-en-bout/j4_portes/05_four_listeners_same_result.yaml	
-tests/bout-en-bout/j4_portes/06_comparaison_nso.yaml	tests/bout-en-bout/j4_portes/06_comparison_nso.yaml	
 tests/bout-en-bout/j4_portes/07_panne_acces_concurrents.yaml	tests/bout-en-bout/j4_portes/07_failure_access_concurrent.yaml	
 tests/bout-en-bout/j4_portes/07b_panne_coupure_client_en_commit.yaml	tests/bout-en-bout/j4_portes/07b_failure_outage_client_commit.yaml	
 tests/bout-en-bout/j4_portes/08_suivi_bout_en_bout.yaml	tests/bout-en-bout/j4_portes/08_tracked_end_to_end.yaml	
@@ -412,7 +403,6 @@ tests/bout-en-bout/j5_multi/06_commit_confirme_juniper.yaml	tests/bout-en-bout/j
 tests/bout-en-bout/j5_multi/07_kit_conformite_trois_profils.yaml	tests/bout-en-bout/j5_multi/07_kit_conformance_three_profiles.yaml	
 tests/bout-en-bout/j5_multi/08_panne_equipement_muet.yaml	tests/bout-en-bout/j5_multi/08_failure_device_silent.yaml	
 tests/bout-en-bout/j5_multi/09_ecarts_trois_marques.yaml	tests/bout-en-bout/j5_multi/09_drifts_three_marks.yaml	
-tests/bout-en-bout/j5_multi/10_comparaison_nso_sros.yaml	tests/bout-en-bout/j5_multi/10_comparison_nso_sros.yaml	
 tests/bout-en-bout/j5_multi/fichiers	tests/bout-en-bout/j5_multi/files	
 tests/bout-en-bout/j5_multi/fichiers/a_bgp_creer.xml	tests/bout-en-bout/j5_multi/fichiers/a_bgp_create.xml	
 tests/bout-en-bout/j5_multi/fichiers/a_bgp_retirer.xml	tests/bout-en-bout/j5_multi/fichiers/a_bgp_remove.xml	
@@ -436,7 +426,6 @@ tests/bout-en-bout/j5_multi/fichiers/j_route_creer.xml	tests/bout-en-bout/j5_mul
 tests/bout-en-bout/j5_multi/fichiers/j_route_retirer.xml	tests/bout-en-bout/j5_multi/fichiers/j_route_remove.xml	
 tests/bout-en-bout/j5_multi/fichiers/j_vlan_creer.xml	tests/bout-en-bout/j5_multi/fichiers/j_vlan_create.xml	
 tests/bout-en-bout/j5_multi/fichiers/j_vlan_retirer.xml	tests/bout-en-bout/j5_multi/fichiers/j_vlan_remove.xml	
-tests/bout-en-bout/j5_multi/fichiers/nso_creer.xml	tests/bout-en-bout/j5_multi/fichiers/nso_create.xml	
 tests/bout-en-bout/j5_multi/fichiers/regles.yaml	tests/bout-en-bout/j5_multi/fichiers/rules.yaml	
 tests/bout-en-bout/j5_multi/fichiers/s10_creer.xml	tests/bout-en-bout/j5_multi/fichiers/s10_create.xml	
 tests/bout-en-bout/j5_multi/fichiers/s10_filtre.xml	tests/bout-en-bout/j5_multi/fichiers/s10_filter.xml	
@@ -463,7 +452,6 @@ tests/bout-en-bout/j6_compat/arret_brutal/1_avant.yaml	tests/bout-en-bout/j6_com
 tests/bout-en-bout/j6_compat/arret_brutal/2_apres.yaml	tests/bout-en-bout/j6_compat/arret_brutal/2_after.yaml	
 tests/bout-en-bout/j6_compat/donnees	tests/bout-en-bout/j6_compat/data	
 tests/bout-en-bout/j6_compat/donnees/attendu	tests/bout-en-bout/j6_compat/donnees/expected	
-tests/bout-en-bout/j6_compat/donnees/attendu/nso_template_seul_charge.xml	tests/bout-en-bout/j6_compat/donnees/attendu/nso_template_only_load.xml	
 tests/bout-en-bout/j6_compat/donnees/commit_confirme_20.xml	tests/bout-en-bout/j6_compat/donnees/commit_confirmed_20.xml	
 tests/bout-en-bout/j6_compat/donnees/double_creer.xml	tests/bout-en-bout/j6_compat/donnees/double_create.xml	
 tests/bout-en-bout/j6_compat/donnees/double_supprimer.xml	tests/bout-en-bout/j6_compat/donnees/double_delete.xml	
@@ -477,9 +465,6 @@ tests/bout-en-bout/j6_compat/donnees/multiprocessing_s16_ajout.xml	tests/bout-en
 tests/bout-en-bout/j6_compat/donnees/observe_creer.xml	tests/bout-en-bout/j6_compat/donnees/observe_create.xml	
 tests/bout-en-bout/j6_compat/donnees/observe_supprimer.xml	tests/bout-en-bout/j6_compat/donnees/observe_delete.xml	
 tests/bout-en-bout/j6_compat/donnees/sros_hors_bande.xml	tests/bout-en-bout/j6_compat/donnees/sros_out_of_band.xml	
-tests/bout-en-bout/j6_compat/interop/15_chargement_nso.yaml	tests/bout-en-bout/j6_compat/interop/15_loading_nso.yaml	
-tests/bout-en-bout/j6_compat/interop/16_rechargement_nso.yaml	tests/bout-en-bout/j6_compat/interop/16_reload_nso.yaml	
-tests/bout-en-bout/j6_compat/nominal/01_chargement_lower_nso.yaml	tests/bout-en-bout/j6_compat/nominal/01_loading_lower_nso.yaml	
 tests/bout-en-bout/j6_compat/nominal/04_l3vpn_modification_redeploiement.yaml	tests/bout-en-bout/j6_compat/nominal/04_l3vpn_modification_redeployment.yaml	
 tests/bout-en-bout/j6_compat/nominal/05_l3vpn_suppression.yaml	tests/bout-en-bout/j6_compat/nominal/05_l3vpn_deletion.yaml	
 tests/bout-en-bout/j6_compat/nominal/06_bac_a_sable_python.yaml	tests/bout-en-bout/j6_compat/nominal/06_sandbox_python.yaml	
@@ -526,6 +511,5 @@ tests/bout-en-bout/j8_echelle/02_mise_a_jour_sous_charge.yaml	tests/bout-en-bout
 tests/bout-en-bout/j8_echelle/03_certificat_refuse.yaml	tests/bout-en-bout/j8_echelle/03_certificate_refuse.yaml	
 tests/bout-en-bout/j8_echelle/04_objectifs_du_brief.yaml	tests/bout-en-bout/j8_echelle/04_objectives_brief.yaml	
 tests/bout-en-bout/j8_echelle/05_petit_volume_sans_recul.yaml	tests/bout-en-bout/j8_echelle/05_small_volume_without_regression.yaml	
-tests/bout-en-bout/j8_echelle/06_file_des_commits_comparaison_nso.yaml	tests/bout-en-bout/j8_echelle/06_file_commits_comparison_nso.yaml	
 tests/bout-en-bout/j8_echelle/fichiers	tests/bout-en-bout/j8_echelle/files	
 tests/bout-en-bout/j8_echelle/regles	tests/bout-en-bout/j8_echelle/rules	

@@ -16,7 +16,6 @@ fn inventory(root: &std::path::Path, extra: &[&str]) -> std::process::Output {
     run(&args, root)
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_lists_declared_idents_with_kinds() {
     let fixture = copy_fixture("mini");
@@ -44,7 +43,6 @@ fn nr_inventory_lists_declared_idents_with_kinds() {
     }
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_marks_external_idents_as_ref() {
     let fixture = copy_fixture("mini");
@@ -70,7 +68,6 @@ fn nr_inventory_marks_external_idents_as_ref() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_sees_idents_inside_macro_invocations() {
     let fixture = copy_fixture("mini");
@@ -92,7 +89,6 @@ fn nr_inventory_sees_idents_inside_macro_invocations() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_marks_french_idents_with_lexicon() {
     let fixture = copy_fixture("mini");
@@ -122,7 +118,6 @@ fn nr_inventory_marks_french_idents_with_lexicon() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_same_flag_words_are_not_french() {
     let fixture = copy_fixture("mini");
@@ -141,7 +136,6 @@ fn nr_inventory_same_flag_words_are_not_french() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_words_splits_snake_and_camel_case() {
     let fixture = copy_fixture("mini");
@@ -153,7 +147,6 @@ fn nr_inventory_words_splits_snake_and_camel_case() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_paths_lists_files_and_dirs() {
     let fixture = copy_fixture("mini");
@@ -165,7 +158,6 @@ fn nr_inventory_paths_lists_files_and_dirs() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_only_french_hides_ref_and_english() {
     let fixture = copy_fixture("mini");
@@ -193,7 +185,6 @@ fn nr_inventory_only_french_hides_ref_and_english() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_output_is_sorted_and_stable() {
     let fixture = copy_fixture("mini");
@@ -214,7 +205,6 @@ fn nr_inventory_output_is_sorted_and_stable() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_inventory_unparsable_file_exits_3_and_names_the_file() {
     let fixture = copy_fixture("mini");

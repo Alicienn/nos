@@ -18,7 +18,6 @@ fn rewrite(root: &std::path::Path, serde: &str, extra: &[&str]) -> std::process:
     run(&args, root)
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_rewrite_data_yaml_keys_keep_comments_and_order() {
     let fixture = copy_fixture("data");
@@ -35,7 +34,6 @@ fn nr_rewrite_data_yaml_keys_keep_comments_and_order() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_rewrite_data_json_keys() {
     let fixture = copy_fixture("data");
@@ -52,7 +50,6 @@ fn nr_rewrite_data_json_keys() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_rewrite_data_toml_keys() {
     let fixture = copy_fixture("data");
@@ -69,7 +66,6 @@ fn nr_rewrite_data_toml_keys() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_rewrite_data_does_not_touch_values_without_flag() {
     let fixture = copy_fixture("data");
@@ -86,7 +82,6 @@ fn nr_rewrite_data_does_not_touch_values_without_flag() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_rewrite_data_values_flag_rewrites_variant_scalars() {
     let fixture = copy_fixture("data");
@@ -103,7 +98,6 @@ fn nr_rewrite_data_values_flag_rewrites_variant_scalars() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_rewrite_data_ambiguous_key_is_listed_and_skipped() {
     let fixture = copy_fixture("data");
@@ -120,7 +114,6 @@ fn nr_rewrite_data_ambiguous_key_is_listed_and_skipped() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_rewrite_data_report_has_file_line_kind_old_new() {
     let fixture = copy_fixture("data");

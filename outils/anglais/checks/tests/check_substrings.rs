@@ -1,7 +1,6 @@
 pub mod common;
 use common::{project, run, stdout, table};
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_substrings_test_fragment_must_stay_inside_translated_message() {
     let dir = project();
@@ -14,7 +13,6 @@ fn nc_substrings_test_fragment_must_stay_inside_translated_message() {
     assert!(stdout(&output).contains("test"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_substrings_ok_when_fragment_translation_is_contained() {
     let dir = project();
@@ -26,7 +24,6 @@ fn nc_substrings_ok_when_fragment_translation_is_contained() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_substrings_min_len_ignores_short_fragments() {
     let dir = project();
@@ -47,7 +44,6 @@ fn nc_substrings_min_len_ignores_short_fragments() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_substrings_data_rows_count_as_test_side() {
     let dir = project();

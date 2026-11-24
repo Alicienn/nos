@@ -83,7 +83,7 @@ enum CodeErreur {
   CODE_ERREUR_UNKNOWN = 0;
   // Path or value refused (type, schema).
   CODE_ERREUR_DATA = 1;
-  // Transaction conflict (NSO: conflict exception; name to observe, interop label).
+  // Transaction conflict reported by the project compatibility layer.
   CODE_ERREUR_CONFLICT = 2;
   // Timeout exceeded.
   CODE_ERREUR_TIMEOUT = 3;
@@ -594,6 +594,7 @@ message AppliquerTemplateDemande {
   repeated Propriete variables = 3;
   // Path of the context node; empty: the node of the service.
   string context_path = 4;
+  // Integer flags used by the project Template.apply compatibility API.
   uint32 flags = 5;
 }
 

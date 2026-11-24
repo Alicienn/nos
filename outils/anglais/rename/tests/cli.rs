@@ -4,7 +4,6 @@ use common::{copy_fixture, run, text, write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_cli_unknown_subcommand_exits_2() {
     let fixture = copy_fixture("mini");
@@ -16,7 +15,6 @@ fn nr_cli_unknown_subcommand_exits_2() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_cli_malformed_glossary_exits_2_with_line_number() {
     let fixture = copy_fixture("mini");
@@ -38,7 +36,6 @@ fn nr_cli_malformed_glossary_exits_2_with_line_number() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_cli_format_json_output_is_valid_json() {
     let fixture = copy_fixture("mini");
@@ -61,7 +58,6 @@ fn nr_cli_format_json_output_is_valid_json() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_cli_wrapper_script_exists_and_is_executable() {
     let wrapper = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

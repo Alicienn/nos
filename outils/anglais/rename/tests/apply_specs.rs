@@ -23,7 +23,6 @@ fn run_specs(root: &std::path::Path, done: Option<&str>) -> std::process::Output
     run(&args, root)
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_specs_rewrite_paths_in_unfinished_specs() {
     let fixture = copy_fixture("specs");
@@ -37,7 +36,6 @@ fn nr_specs_rewrite_paths_in_unfinished_specs() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_specs_rewrite_test_names_in_done_when() {
     let fixture = copy_fixture("specs");
@@ -50,7 +48,6 @@ fn nr_specs_rewrite_test_names_in_done_when() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_specs_skip_done_specs() {
     let fixture = copy_fixture("specs");
@@ -65,7 +62,6 @@ fn nr_specs_skip_done_specs() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nr_specs_rewrite_verify_line_but_not_other_body_text() {
     let fixture = copy_fixture("specs");

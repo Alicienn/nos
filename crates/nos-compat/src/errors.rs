@@ -200,7 +200,8 @@ pub enum CompatError {
     },
 
     /// **J6**: the elements of `package-meta-data.xml` do not follow the model order
-    /// 6.1.21 (scenario S15, label `interop`) may change it.
+    /// (`NSO-PKG-META-01`). The project reports ordering errors when metadata fields
+    /// do not follow the package model.
     #[error("item '{element}' is out of model order in {}: it must come after '{expected_after}'", .file.display())]
     OutOfOrderItem {
         /// The file read.

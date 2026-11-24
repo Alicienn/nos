@@ -437,7 +437,7 @@ fn verify_valid_without_environment() {
         "loading of valides/variable_env.yaml",
     );
     // references remain references: nothing is resolved at read time
-    match scenario.targets.get("nso") {
+    match scenario.targets.get("reference") {
         Some(Target::Netconf(c)) => {
             assert_eq!(c.host, "127.0.0.1");
             assert_eq!(
@@ -452,7 +452,7 @@ fn verify_valid_without_environment() {
                 Some(ValueOrReference::Reference("${NOS_X_DELAI}".to_string()))
             );
         }
-        _ => panic!("target « nso » must be a NETCONF device"),
+        _ => panic!("target « reference » must be a NETCONF device"),
     }
     match scenario.targets.get("autre") {
         Some(Target::Netconf(c)) => {

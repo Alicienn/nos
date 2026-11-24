@@ -1,7 +1,7 @@
 version: 1
 name: comparer_ecart_attendu
 description: The two simulators receive different edits, the drift is expected.
-requirements: [BRIEF-TEST-5, BRIEF-BANC-3]
+requirements: [BRIEF-BANC-3]
 bench: false
 targets:
   sim_a: {type: simulateur, initial_config: initiale.xml, schema: schema.yaml}

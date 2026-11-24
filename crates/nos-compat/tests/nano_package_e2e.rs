@@ -1,4 +1,5 @@
 //! Full-stack nano-service package end-to-end test:
+//! Compatible package layout (YANG + per-state template + real Python VM via PythonBridge):
 //! - Two components (`ncs:self` + `vn:vm`), three states (`ncs:init`, `vn:vm-requested`, `ncs:ready`)
 //! - Pre-condition waiting on an external transaction (allocator)
 //! - Synchronous post-action (`ncs:sync`), `side-effect-queue`

@@ -1,7 +1,7 @@
 version: 1
 name: preparation
-description: "Reset: deletes nos-j1-lo1 on the SR OS then sync-from of NSO; the scenario can be replayed"
-requirements: [BRIEF-TEST-4, BRIEF-TEST-5, NSO-DEVICE-SYNCFROM-01]
+description: "NOS compatibility behavior exercised on the project server and simulators."
+requirements: [BRIEF-TEST-4, NSO-DEVICE-SYNCFROM-01]
 bench: true
 targets:
   sros:
@@ -12,9 +12,6 @@ targets:
     password: "${NOS_BENCH_SROS_PASSWORD}"
     fingerprint: "${NOS_J1_SROS_FINGERPRINT}"
     timeout_s: 60
-  nso:
-    type: netconf
-    timeout_s: 120
 steps:
   - name: ouvrir_sros
     target: sros
@@ -43,11 +40,3 @@ steps:
       datastore: candidate
     expected:
       ok: true
-  - name: ouvrir_nso
-    target: nso
-    connect: {}
-  - name: nso_sync_from
-    target: nso
-    rpc:
-    expected:
-      contains_xml: '<result xmlns="http://tail-f.com/ns/ncs">true</result>'

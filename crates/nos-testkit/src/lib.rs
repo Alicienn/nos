@@ -1,3 +1,4 @@
+//! Device simulator, client, scenarios, and measurements.
 
 pub mod bench;
 pub mod client_netconf;

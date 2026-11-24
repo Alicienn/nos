@@ -4,8 +4,6 @@ version: 1
 name: j10_preparation
 description: "L1: the three nodes answer, the lower one announces the nos-lsa capability and the schema list of the lower one contains nos-lsa."
 requirements: [NSO-HA-LSA-01, NSO-HA-LSA-05]
-# exigence: NSO-HA-LSA-01
-# exigence: NSO-HA-LSA-05
 bench: true
 variables: {}
 targets:

@@ -5,9 +5,6 @@ version: 1
 name: j10_service_dispatch
 description: "L3: a service of the upper node on four devices writes to the right lower node, which applies it to its simulators; deleting the service removes everything."
 requirements: [NSO-HA-LSA-03, NSO-SERVICE-DELETE-01, NSO-TXN-ATOMIQUE-01]
-# exigence: NSO-HA-LSA-03
-# exigence: NSO-SERVICE-DELETE-01
-# exigence: NSO-TXN-ATOMIQUE-01
 bench: true
 variables: {}
 targets:

@@ -7,7 +7,6 @@ fn pair(dir: &std::path::Path, old: &str, new: &str, path: &str) {
     write_file(dir, &format!("new/{path}"), new);
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_accepts_translated_line_and_doc_comments() {
     let fixture = copy_fixture("comments");
@@ -24,7 +23,6 @@ fn nc_comments_only_accepts_translated_line_and_doc_comments() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_rejects_renamed_identifier() {
     let dir = project();
@@ -48,7 +46,6 @@ fn nc_comments_only_rejects_renamed_identifier() {
     assert!(stdout(&output).contains("lib.rs"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_rejects_changed_string_literal() {
     let dir = project();
@@ -72,7 +69,6 @@ fn nc_comments_only_rejects_changed_string_literal() {
     assert!(!stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_rejects_changed_attribute_other_than_doc_text() {
     let dir = project();
@@ -115,7 +111,6 @@ fn nc_comments_only_rejects_changed_attribute_other_than_doc_text() {
     assert!(doc_output.status.success());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_doctest_code_must_be_identical() {
     let dir = project();
@@ -177,7 +172,6 @@ fn nc_comments_only_doctest_code_must_be_identical() {
     assert!(line_output.status.success());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_rejects_added_removed_and_renamed_files() {
     let dir = project();
@@ -199,7 +193,6 @@ fn nc_comments_only_rejects_added_removed_and_renamed_files() {
     assert!(!stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_git_mode_compares_base_to_worktree() {
     let dir = project();
@@ -257,7 +250,6 @@ fn nc_comments_only_git_mode_compares_base_to_worktree() {
     assert!(output.status.success() && stdout(&output).is_empty());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_old_dir_new_dir_mode() {
     let dir = project();
@@ -280,7 +272,6 @@ fn nc_comments_only_old_dir_new_dir_mode() {
     assert!(output.status.success());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_path_prefix_limits_the_scope() {
     let dir = project();
@@ -314,7 +305,6 @@ fn nc_comments_only_path_prefix_limits_the_scope() {
     );
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_protected_ids_must_survive() {
     let dir = project();
@@ -338,7 +328,6 @@ fn nc_comments_only_protected_ids_must_survive() {
     assert!(stdout(&output).contains("lib.rs"));
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_comment_ratio_bounds() {
     let dir = project();
@@ -394,7 +383,6 @@ fn nc_comments_only_comment_ratio_bounds() {
     assert!(below_minimum.status.success());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_hash_comment_files() {
     let dir = project();
@@ -417,7 +405,6 @@ fn nc_comments_only_hash_comment_files() {
     assert!(output.status.success());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_xml_comments() {
     let dir = project();
@@ -440,7 +427,6 @@ fn nc_comments_only_xml_comments() {
     assert!(output.status.success());
 }
 
-// exigence: BRIEF-PROD-9
 #[test]
 fn nc_comments_only_unparsable_rust_exits_3() {
     let dir = project();

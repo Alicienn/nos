@@ -116,9 +116,6 @@ fn fixed_array() -> Vec<(
             "octets",
             PP,
         ),
-        ("BRIEF-PERF-9", "nso_ratio_ecarts", 5.0, "ratio", PG),
-        ("BRIEF-PERF-9", "nso_ratio_modif_service", 5.0, "ratio", PG),
-        ("BRIEF-PERF-9", "nso_ratio_minimum_autres", 1.0, "ratio", PG),
     ]
 }
 
@@ -199,10 +196,10 @@ fn args(list: &[&str]) -> Vec<String> {
 
 #[test]
 fn brief_objectives() -> Res {
-    // exigence: BRIEF-PERF-1, BRIEF-PERF-2, BRIEF-PERF-3, BRIEF-PERF-4, BRIEF-PERF-5, BRIEF-PERF-6, BRIEF-PERF-7, BRIEF-PERF-8, BRIEF-PERF-9
+    // exigence: BRIEF-PERF-1, BRIEF-PERF-2, BRIEF-PERF-3, BRIEF-PERF-4, BRIEF-PERF-5, BRIEF-PERF-6, BRIEF-PERF-7, BRIEF-PERF-8
     let objectives = load_objectives(&file_objectives_delivered())?;
     let expected = fixed_array();
-    assert_eq!(objectives.len(), 13);
+    assert_eq!(objectives.len(), 10);
     for (id, nom_mesure, threshold, unit, direction) in &expected {
         let found_all: Vec<&Objective> = objectives
             .iter()
@@ -220,8 +217,8 @@ fn brief_objectives() -> Res {
         assert_eq!(o.direction, *direction, "direction of {nom_mesure}");
         assert_eq!(o.milestone, "J8", "milestone of {nom_mesure}");
     }
-    // Each BRIEF-PERF-1 to 9 appears at least once.
-    for n in 1..=9 {
+    // Each objective identifier retained by the brief appears at least once.
+    for n in 1..=8 {
         let id = format!("BRIEF-PERF-{n}");
         assert!(objectives.iter().any(|o| o.id == id), "{id} absent");
     }
@@ -235,29 +232,20 @@ fn valid_objectives_temp_folder() -> Res {
     let file = folder.join("objectifs.yaml");
     write_text(
         &file,
+        "objectifs:\n  - id: BRIEF-PERF-1\n    description: Checking the gaps\n    mesure: m_ecarts\n    seuil: 120\n    unite: s\n    direction: plus_petit_meilleur\n    jalon: J8\n",
     )?;
     let objectives = load_objectives(&file)?;
     assert_eq!(
         objectives,
-        vec![
-            Objective {
-                id: "BRIEF-PERF-1".into(),
-                description: "Checking the gaps".into(),
-                measure: "m_ecarts".into(),
-                threshold: 120.0,
-                unit: "s".into(),
-                direction: PP,
-                milestone: "J8".into(),
-            },
-            Objective {
-                id: "BRIEF-PERF-9".into(),
-                measure: "m_ratio".into(),
-                threshold: 2.5,
-                unit: "ratio".into(),
-                direction: PG,
-                milestone: "J8".into(),
-            },
-        ]
+        vec![Objective {
+            id: "BRIEF-PERF-1".into(),
+            description: "Checking the gaps".into(),
+            measure: "m_ecarts".into(),
+            threshold: 120.0,
+            unit: "s".into(),
+            direction: PP,
+            milestone: "J8".into(),
+        },]
     );
     Ok(())
 }
@@ -655,7 +643,6 @@ fn reference_incompatible() {
 
 #[test]
 fn round_trip_results() -> Res {
-    // exigence: BRIEF-SIG-5
     let folder = folder_temp("round_trip")?;
     let original = MeasureResults {
         profile: Profile::Big,
@@ -704,7 +691,6 @@ fn round_trip_results() -> Res {
 
 #[test]
 fn yaml_key_results() -> Res {
-    // exigence: BRIEF-SIG-5
     let folder = folder_temp("cles_yaml")?;
     let file = folder.join("r.yaml");
     results(
@@ -742,7 +728,6 @@ fn yaml_key_results() -> Res {
 
 #[test]
 fn measures_results_sorted_by_id() -> Res {
-    // exigence: BRIEF-SIG-5
     let folder = folder_temp("tri_id")?;
     let file = folder.join("r.yaml");
     let disorder = results(
@@ -787,7 +772,6 @@ fn measures_results_sorted_by_id() -> Res {
 
 #[test]
 fn error_results() -> Res {
-    // exigence: BRIEF-SIG-5
     let folder = folder_temp("erreurs_resultats")?;
 
     let bad = folder.join("mauvais.yaml");
@@ -1014,14 +998,13 @@ async fn execute_memory_and_edition_reduced() -> Res {
 
 #[test]
 fn objectives_state_reached_not_reached_not_measured() {
-    // exigence: BRIEF-SIG-5
     let objectives = vec![
         objective("BRIEF-PERF-1", "m_ok", 10.0, PP),
         objective("BRIEF-PERF-2", "m_ko", 10.0, PP),
         objective("BRIEF-PERF-3", "m_absente", 10.0, PP),
         objective("BRIEF-PERF-4", "m_egal_pp", 10.0, PP),
-        objective("BRIEF-PERF-9", "m_egal_pg", 5.0, PG),
-        objective("BRIEF-PERF-9", "m_sous_pg", 5.0, PG),
+        objective("BRIEF-PERF-10", "m_egal_pg", 5.0, PG),
+        objective("BRIEF-PERF-10", "m_sous_pg", 5.0, PG),
         objective("BRIEF-PERF-5", "m_vide", 10.0, PP),
     ];
     let r = results(
@@ -1063,13 +1046,12 @@ fn objectives_state_reached_not_reached_not_measured() {
 
 #[test]
 fn objectives_state_thresholds_brief() -> Res {
-    // exigence: BRIEF-PERF-6, BRIEF-PERF-9
     let objectives = load_objectives(&file_objectives_delivered())?;
 
-    // Nothing measured: the 13 objectives, in file order, designated by their measure.
+    // Nothing measured: the 10 objectives, in file order, designated by their measure.
     let empty = results(Profile::Big, "m", vec![]);
     let states = objectives_state(&empty, &objectives);
-    assert_eq!(states.len(), 13);
+    assert_eq!(states.len(), 10);
     for (objective, (name, state)) in objectives.iter().zip(&states) {
         assert_eq!(name, &objective.measure);
         assert_eq!(state, &ObjectiveState::NotMeasured);
@@ -1081,8 +1063,6 @@ fn objectives_state_thresholds_brief() -> Res {
         "m",
         vec![
             measure("demarrage_10000", PP, &[30.0]),
-            measure("nso_ratio_ecarts", PG, &[4.99]),
-            measure("nso_ratio_modif_service", PG, &[5.0]),
             measure(
                 "service_modif_equipements_non_concernes_touches",
                 PP,
@@ -1095,14 +1075,6 @@ fn objectives_state_thresholds_brief() -> Res {
     assert_eq!(
         states["demarrage_10000"],
         ObjectiveState::Reached { value: 30.0 }
-    );
-    assert_eq!(
-        states["nso_ratio_ecarts"],
-        ObjectiveState::NotReached { value: 4.99 }
-    );
-    assert_eq!(
-        states["nso_ratio_modif_service"],
-        ObjectiveState::Reached { value: 5.0 }
     );
     assert_eq!(
         states["service_modif_equipements_non_concernes_touches"],

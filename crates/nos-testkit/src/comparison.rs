@@ -1,3 +1,4 @@
+//! Capture comparison: rules, canonicalization, and differences.
 //!
 //! Implementation of WP018 (contract WP014, details of §14).
 //!
@@ -5,7 +6,7 @@
 //!
 //! - `config/<device>.xml`: configuration read from the device;
 //! - `plan/<device>.xml`: `<config>` content that will be or has been sent (for example
-//!   taken from the NSO dry-run `native`);
+//!   supplied as a project-authored native-format fixture);
 //! - `exchanges/<device>.yaml`: log in the format of
 //!   [`crate::sim_netconf::log_to_yaml`] (**device** view: `received` = received by
 //!   the device).
@@ -952,7 +953,7 @@ impl Capture {
     /// ```no_run
     /// use std::path::Path;
     /// use nos_testkit::comparison::Capture;
-    /// let capture = Capture::do_load(Path::new("captures/nso"));
+    /// let capture = Capture::do_load(Path::new("captures/reference"));
     /// assert!(capture.is_ok());
     /// ```
     pub fn do_load(folder: &Path) -> Result<Capture, ComparisonError> {
@@ -1486,7 +1487,6 @@ mod tests {
         );
     }
 
-    // exigence: BRIEF-TEST-5
     #[test]
     fn yaml_rule_limits() {
         assert_eq!(
@@ -1512,7 +1512,6 @@ mod tests {
         }
     }
 
-    // exigence: BRIEF-TEST-5
     #[test]
     fn rule_with_predicate() {
         let rules = ComparisonRules {
@@ -1714,7 +1713,6 @@ mod tests {
         assert_eq!(r.differences[0].path, "#1");
     }
 
-    // exigence: BRIEF-TEST-5
     #[test]
     fn rule_ignore_on_exchanges() {
         let rules = ComparisonRules {
@@ -1761,7 +1759,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    // exigence: BRIEF-TEST-5
     #[test]
     fn report_text_deterministic_and_complete() {
         let report = ComparisonReport {
@@ -1798,7 +1795,6 @@ mod tests {
         assert!(empty.to_yaml().contains("identique: true"));
     }
 
-    // exigence: BRIEF-TEST-5
     #[test]
     fn path_and_coverage() {
         let segments = vec![
@@ -1837,7 +1833,6 @@ mod tests {
         ))
     }
 
-    // exigence: BRIEF-TEST-5
     #[test]
     fn perf_compare_50000_lines() {
         // 12 500 interfaces of 4 leaves: more than 50 000 lines.

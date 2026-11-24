@@ -871,6 +871,7 @@ pub struct TemplateParameters {
     pub variables: Vec<(String, String)>,
     /// Path of the context node; `None`: the service node.
     pub context_path: Option<String>,
+    /// Integer flags accepted by the project `Template.apply` compatibility API.
     pub flags: u32,
 }
 

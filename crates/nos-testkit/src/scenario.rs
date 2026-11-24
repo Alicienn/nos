@@ -5322,7 +5322,6 @@ test -n \"$PATH\" || exit 5
         (folder, options)
     }
 
-    // exigence: BRIEF-TEST-5
     #[cfg(unix)]
     #[tokio::test]
     async fn program_current_folder_is_scenario_folder() {
@@ -5339,7 +5338,6 @@ test -n \"$PATH\" || exit 5
         assert!(matches!(r, Ok(ref rep) if rep.succeeded), "{r:?}");
     }
 
-    // exigence: BRIEF-TEST-5
     #[cfg(unix)]
     #[tokio::test]
     async fn program_capture_stdout_even_on_failure() {
@@ -5413,7 +5411,6 @@ test -n \"$PATH\" || exit 5
         assert!(!capture.unwrap().contains("value-wp029-secret"));
     }
 
-    // exigence: BRIEF-TEST-5
     #[cfg(unix)]
     #[tokio::test]
     async fn program_scenario_folder_empty() {

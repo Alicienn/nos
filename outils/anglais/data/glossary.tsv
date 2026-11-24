@@ -4431,7 +4431,6 @@ battement_ns	heartbeat_ns	field
 battements	heartbeats	local
 beaucoup	many	param
 beaucoup_de_mots	many_words	local
-bench_cible_nso_refusee_sans_variables	bench_nso_target_refused_without_variables	fn
 bench_equivalence_refus_si_configs_differentes	bench_equivalence_denial_if_configs_different	fn
 bench_option_objectifs_codes_4_et_5	bench_option_objectives_codes_4_and_5	fn
 bench_secrets_lus_dans_l_environnement	bench_secrets_read_from_environment	fn
@@ -5247,7 +5246,6 @@ cible_lue	read_target	local
 cible_modification	modification_target	local
 cible_netconf_externe	external_netconf_target	fn
 cible_nord	northbound_target	local
-cible_nso	nso_target	field
 cible_operation	operation_target	local
 cible_par_defaut	default_target	local
 cible_par_fichier	target_by_file	local
@@ -8049,7 +8047,6 @@ est_certificat_invalide	is_certificate_invalid	fn
 est_chemin_decouverte	is_discovery_path	fn
 est_chemin_flux	is_flow_path	fn
 est_cible	is_target	local
-est_cible_nso	is_nso_target	fn
 est_cle	is_key	field,fn,local,method
 est_cle_de	is_key_of	fn
 est_cle_invalide	is_key_invalid	fn
@@ -15616,13 +15613,11 @@ variable_chaine_vide_ignoree	variable_empty_string_ignored	fn
 variable_jeton	variable_token	field,local,method,param
 variable_manquante	missing_variable	fn
 variable_mot_de_passe	variable_password	field,local
-variable_nso_manquante	missing_nso_variable	fn
 variable_ou	variable_or	fn
 variable_secrete_litterale_refusee	variable_secret_literal_denied	fn
 variable_utilisateur	variable_user	field
 variables_capturees	captured_variables	fn
 variables_equipement	device_variables	fn
-variables_nso_disponibles	available_nso_variables	fn
 variables_predefinies	predefined_variables	fn
 variables_presentes	present_variables	fn
 variables_restaurees	restored_variables	local
