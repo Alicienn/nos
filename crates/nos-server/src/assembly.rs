@@ -9359,6 +9359,20 @@ impl Server {
             None
         };
         let (classic_groups, nano_requests) = self.partition_service_requests(requests)?;
+        let operational_schema = if !requests.is_empty() {
+            server_schema.cloned().or_else(|| {
+                self.kicker_schema
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+            })
+        } else {
+            None
+        };
+        let operational_before = operational_schema
+            .as_ref()
+            .map(|schema| self.operational_state_tree(schema))
+            .transpose()?;
         let candidate_map: BTreeMap<String, &DataTree> = candidate_targets
             .iter()
             .map(|(id, tree)| (id.as_str().to_owned(), tree))
@@ -9720,6 +9734,12 @@ impl Server {
                 }
             }
         }
+        if version.is_some()
+            && let (Some(before), Some(schema)) = (operational_before, operational_schema.as_ref())
+            && let Ok(after) = self.operational_state_tree(schema)
+        {
+            self.publish_operational_changes(&before, &after, transaction.id().to_string());
+        }
         Ok(nos_north::commands::ServiceReport {
             version,
             devices: report.devices,
@@ -9823,39 +9843,7 @@ impl Server {
         after: &DataTree,
         tid: String,
     ) {
-        let configured = match crate::kickers::configured_data_kickers(kicker_config) {
-            Ok(configured) => configured,
-            Err(error) => {
-                tracing::warn!(error = %error, "cannot read configured data kickers");
-                return;
-            }
-        };
-        let difference = match nos_data::diff::diff(before, after) {
-            Ok(difference) => difference,
-            Err(error) => {
-                tracing::warn!(error = %error, "cannot compare server configuration for kickers");
-                return;
-            }
-        };
-        let mut invocations = Vec::new();
-        for kicker in configured {
-            match crate::kickers::data_kicker_transition(
-                &kicker,
-                before,
-                after,
-                difference.changes(),
-            ) {
-                Ok(Some(path)) => invocations.push((
-                    kicker.priority,
-                    crate::kickers::data_invocation(&kicker, path, tid.clone()),
-                )),
-                Ok(None) => {}
-                Err(_) => tracing::warn!(
-                    kicker_id = %kicker.id,
-                    "cannot evaluate data kicker"
-                ),
-            }
-        }
+        let invocations = data_kicker_invocations(kicker_config, before, after, tid);
         let bridge = self
             .bridge_j6
             .lock()
@@ -9865,6 +9853,59 @@ impl Server {
             crate::kickers::run_actions(&bridge, invocations).await;
         } else if !invocations.is_empty() {
             tracing::warn!("data kicker actions are configured but no Python bridge is attached");
+        }
+    }
+
+    fn operational_state_tree(&self, schema: &Arc<YangContext>) -> Result<DataTree, NorthError> {
+        let mut tree = DataTree::new(Arc::clone(schema));
+        self.write_nano_operational_state(&mut tree)?;
+        Ok(tree)
+    }
+
+    fn operational_kicker_invocations(
+        &self,
+        kicker_config: &DataTree,
+        before: &DataTree,
+        after: &DataTree,
+        tid: String,
+    ) -> Vec<(i32, crate::kickers::KickerInvocation)> {
+        data_kicker_invocations(kicker_config, before, after, tid)
+    }
+
+    fn publish_operational_changes(&self, before: &DataTree, after: &DataTree, tid: String) {
+        let Ok(changes) = cdb_changes_from_operational_trees(before, after) else {
+            tracing::warn!("cannot compare server operational state for CDB subscribers");
+            return;
+        };
+        if changes.is_empty() {
+            return;
+        }
+        if let Some(bridge) = self
+            .bridge_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            tokio::spawn(async move {
+                bridge.notify_cdb_changes(changes, true).await;
+            });
+        }
+        let Ok(kicker_config) = self.running_server_kicker_tree() else {
+            return;
+        };
+        let invocations = self.operational_kicker_invocations(&kicker_config, before, after, tid);
+        if invocations.is_empty() {
+            return;
+        }
+        let bridge = self
+            .bridge_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(bridge) = bridge {
+            tokio::spawn(async move {
+                crate::kickers::run_actions(&bridge, invocations).await;
+            });
         }
     }
 
@@ -10394,7 +10435,6 @@ impl TransactionExecutor for Server {
 fn cdb_changes_from_plans(
     plan: &nos_txn::transaction::PlanTransaction,
 ) -> Vec<nos_compat::python_bridge::CdbChange> {
-    use nos_data::diff::ChangeKind;
     plan.devices
         .iter()
         .flat_map(|device| {
@@ -10406,24 +10446,90 @@ fn cdb_changes_from_plans(
                 .map(move |change| (device, change))
         })
         .map(|(device, change)| {
-            let (operation, old_value, new_value) = match &change.kind {
-                ChangeKind::Created { .. } => (1, None, None),
-                ChangeKind::Deleted { .. } => (2, None, None),
-                ChangeKind::ModifiedValue { prior, after } => (
-                    4,
-                    Some(prior.canonical_form()),
-                    Some(after.canonical_form()),
-                ),
-                ChangeKind::Moved { .. } => (5, None, None),
-            };
-            nos_compat::python_bridge::CdbChange {
-                keypath: format!(
+            cdb_change_from_data_change(
+                change,
+                format!(
                     "/ncs:devices/device{{{}}}/config{}",
                     device.plan.device, change.path
                 ),
-                operation,
-                old_value,
-                new_value,
+            )
+        })
+        .collect()
+}
+
+fn cdb_changes_from_operational_trees(
+    before: &DataTree,
+    after: &DataTree,
+) -> Result<Vec<nos_compat::python_bridge::CdbChange>, nos_data::errors::DataError> {
+    nos_data::diff::diff(before, after).map(|difference| {
+        difference
+            .changes()
+            .iter()
+            .map(|change| cdb_change_from_data_change(change, change.path.to_string()))
+            .collect()
+    })
+}
+
+fn cdb_change_from_data_change(
+    change: &nos_data::diff::Change,
+    keypath: String,
+) -> nos_compat::python_bridge::CdbChange {
+    let (operation, old_value, new_value) = match &change.kind {
+        nos_data::diff::ChangeKind::Created { .. } => (1, None, None),
+        nos_data::diff::ChangeKind::Deleted { .. } => (2, None, None),
+        nos_data::diff::ChangeKind::ModifiedValue { prior, after } => (
+            4,
+            Some(prior.canonical_form()),
+            Some(after.canonical_form()),
+        ),
+        nos_data::diff::ChangeKind::Moved { .. } => (5, None, None),
+    };
+    nos_compat::python_bridge::CdbChange {
+        keypath,
+        operation,
+        old_value,
+        new_value,
+    }
+}
+
+fn data_kicker_invocations(
+    kicker_config: &DataTree,
+    before: &DataTree,
+    after: &DataTree,
+    tid: String,
+) -> Vec<(i32, crate::kickers::KickerInvocation)> {
+    let configured = match crate::kickers::configured_data_kickers(kicker_config) {
+        Ok(configured) => configured,
+        Err(error) => {
+            tracing::warn!(error = %error, "cannot read configured data kickers");
+            return Vec::new();
+        }
+    };
+    let difference = match nos_data::diff::diff(before, after) {
+        Ok(difference) => difference,
+        Err(error) => {
+            tracing::warn!(error = %error, "cannot compare server configuration for kickers");
+            return Vec::new();
+        }
+    };
+    configured
+        .into_iter()
+        .filter_map(|kicker| {
+            match crate::kickers::data_kicker_transition(
+                &kicker,
+                before,
+                after,
+                difference.changes(),
+            ) {
+                Ok(Some(path)) => Some((
+                    kicker.priority,
+                    crate::kickers::data_invocation(&kicker, path, tid.clone()),
+                )),
+                Ok(None) => None,
+                Err(_) => {
+                    tracing::warn!(kicker_id = %kicker.id, "cannot evaluate data kicker");
+                    None
+                }
             }
         })
         .collect()
@@ -14191,6 +14297,146 @@ pub fn open_control_socket(path: &Path) -> Result<tokio::net::UnixListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nos_yang::context::FormatSource;
+
+    #[test]
+    fn operational_service_plan_changes_are_encoded_as_cdb_notifications() {
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module service-state-test { yang-version 1.1; namespace "urn:test:service-state"; prefix sst;
+                    container services { list service { key "name"; leaf name { type string; }
+                    container plan { config false; leaf status { type string; } } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("module added")
+                .compile()
+                .expect("schema compiled"),
+        );
+        let mut before = DataTree::new(Arc::clone(&schema));
+        before
+            .define_text(
+                &nos_data::path::DataPath::parse(
+                    "/service-state-test:services/service[name='vpn-a']/plan/status",
+                )
+                .expect("plan status path"),
+                "pending",
+            )
+            .expect("initial plan state written");
+        let mut after = DataTree::new(schema);
+        after
+            .define_text(
+                &nos_data::path::DataPath::parse(
+                    "/service-state-test:services/service[name='vpn-a']/plan/status",
+                )
+                .expect("plan status path"),
+                "ready",
+            )
+            .expect("updated plan state written");
+
+        let changes = cdb_changes_from_operational_trees(&before, &after)
+            .expect("operational tree diff succeeds");
+
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            changes[0].keypath,
+            "/service-state-test:services/service[name='vpn-a']/plan/status"
+        );
+        assert_eq!(changes[0].operation, 4);
+        assert_eq!(changes[0].old_value.as_deref(), Some("pending"));
+        assert_eq!(changes[0].new_value.as_deref(), Some("ready"));
+    }
+
+    #[test]
+    fn data_kicker_fires_for_a_server_written_operational_service_plan() {
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module nos-kickers { yang-version 1.1; namespace "urn:nos:kickers"; prefix nk;
+                    container kickers { list data-kicker { key "id";
+                    leaf id { type string; } leaf monitor { type string; }
+                    leaf trigger-expr { type string; } leaf trigger-type { type string; }
+                    leaf kick-node { type string; } leaf action-name { type string; }
+                    leaf priority { type int32; } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("kicker module added")
+                .add_module_text(
+                    r#"module service-state-test { yang-version 1.1; namespace "urn:test:service-state"; prefix sst;
+                    container services { list service { key "name"; leaf name { type string; }
+                    container plan { config false; leaf ready { type boolean; } } } } }"#,
+                    FormatSource::Yang,
+                )
+                .expect("service module added")
+                .compile()
+                .expect("schema compiled"),
+        );
+        let mut kicker_config = DataTree::new(Arc::clone(&schema));
+        for (path, value) in [
+            (
+                "/nos-kickers:kickers/data-kicker[id='plan-ready']/id",
+                "plan-ready",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='plan-ready']/monitor",
+                "/sst:services/sst:service/sst:plan/sst:ready",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='plan-ready']/trigger-expr",
+                "true()",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='plan-ready']/kick-node",
+                "/sst:services/sst:service",
+            ),
+            (
+                "/nos-kickers:kickers/data-kicker[id='plan-ready']/action-name",
+                "plan-ready-action",
+            ),
+        ] {
+            kicker_config
+                .define_text(
+                    &nos_data::path::DataPath::parse(path).expect("kicker path"),
+                    value,
+                )
+                .expect("kicker field written");
+        }
+        let state_path = nos_data::path::DataPath::parse(
+            "/service-state-test:services/service[name='vpn-a']/plan/ready",
+        )
+        .expect("operational service plan path");
+        let before = DataTree::new(Arc::clone(&schema));
+        let mut after = DataTree::new(schema);
+        after
+            .define_text(&state_path, "true")
+            .expect("server service plan state written");
+
+        assert_eq!(
+            crate::kickers::configured_data_kickers(&kicker_config)
+                .expect("configured kicker")
+                .len(),
+            1
+        );
+        let configured = crate::kickers::configured_data_kickers(&kicker_config)
+            .expect("configured kicker")
+            .remove(0);
+        let difference = nos_data::diff::diff(&before, &after).expect("operational diff");
+        assert!(
+            crate::kickers::data_kicker_transition(
+                &configured,
+                &before,
+                &after,
+                difference.changes()
+            )
+            .expect("operational kicker transition")
+            .is_some()
+        );
+        let invocations = data_kicker_invocations(&kicker_config, &before, &after, "t1".to_owned());
+
+        assert_eq!(invocations.len(), 1);
+        assert_eq!(invocations[0].1.kicker_id, "plan-ready");
+        assert_eq!(invocations[0].1.path, "/service-state-test:services");
+    }
 
     #[test]
     fn announced_modules_keep_their_namespace_when_matching_driver_roots() {
