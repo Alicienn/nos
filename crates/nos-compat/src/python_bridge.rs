@@ -827,6 +827,28 @@ pub trait ReadTransactionProvider: Send + Sync {
     >;
 }
 
+/// One writable transaction on the operational datastore exposed to Python MAAPI.
+pub trait OperationalWriteTransaction: Send + Sync {
+    /// Access used by the transaction's read and write RPCs.
+    fn access(&self) -> Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>;
+
+    /// Atomically applies the write buffer and publishes its operational changes.
+    fn apply<'a>(
+        &'a self,
+    ) -> nos_services::servicepoint::FutureCallback<'a, Result<(), CompatError>>;
+}
+
+/// Opens writable Python MAAPI transactions on operational data.
+pub trait OperationalWriteProvider: Send + Sync {
+    /// Opens a transaction with a private write buffer.
+    fn open_operational_write_transaction(
+        &self,
+    ) -> nos_services::servicepoint::FutureCallback<
+        '_,
+        Result<Arc<dyn OperationalWriteTransaction>, CompatError>,
+    >;
+}
+
 /// The bridge: launches, monitors, restarts and stops the Python VMs, and talks to them over gRPC.
 ///
 /// Abandoning the `PythonBridge` (`Drop`) stops all VMs of its process group: no
@@ -859,6 +881,7 @@ struct Internal {
     next: AtomicU64,
     directory: PathBuf,
     read_provider: Mutex<Option<Arc<dyn ReadTransactionProvider>>>,
+    operational_write_provider: Mutex<Option<Arc<dyn OperationalWriteProvider>>>,
 }
 
 struct VmInternal {
@@ -873,6 +896,7 @@ struct VmInternal {
     waiting: Mutex<BTreeMap<u64, oneshot::Sender<proto::ReponseRappel>>>,
     access: Mutex<BTreeMap<u64, Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>>>,
     maapi_transactions: Mutex<BTreeSet<u64>>,
+    operational_transactions: Mutex<BTreeMap<u64, Arc<dyn OperationalWriteTransaction>>>,
     deadlines: Mutex<BTreeMap<u64, tokio::time::Instant>>,
     semaphore: Semaphore,
     version_denied: Mutex<Option<u32>>,
@@ -1074,6 +1098,7 @@ impl PythonBridge {
                 next: AtomicU64::new(1),
                 directory: folder,
                 read_provider: Mutex::new(None),
+                operational_write_provider: Mutex::new(None),
             }),
         })
     }
@@ -1083,6 +1108,11 @@ impl PythonBridge {
     /// none is explicitly passed.
     pub fn set_read_provider(&self, provider: Arc<dyn ReadTransactionProvider>) {
         *lock(&self.inner.read_provider) = Some(provider);
+    }
+
+    /// Attaches the provider for writable operational MAAPI transactions.
+    pub fn set_operational_write_provider(&self, provider: Arc<dyn OperationalWriteProvider>) {
+        *lock(&self.inner.operational_write_provider) = Some(provider);
     }
 
     /// The bridge settings. Function written.
@@ -1175,6 +1205,7 @@ impl PythonBridge {
             waiting: Mutex::new(BTreeMap::new()),
             access: Mutex::new(BTreeMap::new()),
             maapi_transactions: Mutex::new(BTreeSet::new()),
+            operational_transactions: Mutex::new(BTreeMap::new()),
             deadlines: Mutex::new(BTreeMap::new()),
             semaphore: Semaphore::new(self.inner.config.max_simultaneous_callbacks as usize),
             version_denied: Mutex::new(None),
@@ -3067,6 +3098,59 @@ impl proto::server_server::Server for GrpcBridge {
             }
             return Err(Status::failed_precondition("unknown transaction"));
         }
+        let operational_write = matches!(
+            d.target.as_ref(),
+            Some(proto::ouvrir_transaction_demande::Target::Base(base))
+                if *base == proto::BaseDonnees::BaseOperational as i32
+        ) && d.mode == proto::ModeTransaction::ModeEcriture as i32;
+        if operational_write {
+            let provider = lock(&self.inner.operational_write_provider).clone();
+            if let Some(provider) = provider {
+                let timeout = self.inner.config.request_timeout;
+                match tokio::time::timeout(timeout, provider.open_operational_write_transaction())
+                    .await
+                {
+                    Ok(Ok(transaction)) => {
+                        let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
+                        lock(&self.vm.access).insert(id, transaction.access());
+                        lock(&self.vm.maapi_transactions).insert(id);
+                        lock(&self.vm.operational_transactions).insert(id, transaction);
+                        return Ok(Response::new(proto::OuvrirTransactionReponse {
+                            transaction: id,
+                            error: None,
+                        }));
+                    }
+                    Ok(Err(error)) => {
+                        return Ok(Response::new(proto::OuvrirTransactionReponse {
+                            transaction: 0,
+                            error: err(
+                                proto::CodeErreur::Internal,
+                                "OperationalTransaction",
+                                &error.to_string(),
+                            ),
+                        }));
+                    }
+                    Err(_) => {
+                        return Ok(Response::new(proto::OuvrirTransactionReponse {
+                            transaction: 0,
+                            error: err(
+                                proto::CodeErreur::Timeout,
+                                "DelaiDepasse",
+                                "open transaction exceeded its time limit",
+                            ),
+                        }));
+                    }
+                }
+            }
+            return Ok(Response::new(proto::OuvrirTransactionReponse {
+                transaction: 0,
+                error: err(
+                    proto::CodeErreur::NotSupported,
+                    "NonSupporte",
+                    "operational write transactions are not attached",
+                ),
+            }));
+        }
         let read_provider = if matches!(
             d.target,
             Some(proto::ouvrir_transaction_demande::Target::Base(_))
@@ -3126,6 +3210,7 @@ impl proto::server_server::Server for GrpcBridge {
             && lock(&self.vm.maapi_transactions).remove(&c.transaction)
         {
             lock(&self.vm.access).remove(&c.transaction);
+            lock(&self.vm.operational_transactions).remove(&c.transaction);
         }
         Ok(Response::new(proto::FermerTransactionReponse {
             error: None,
@@ -3446,6 +3531,50 @@ impl proto::server_server::Server for GrpcBridge {
         auth(&r, &self.vm)?;
         let d = r.into_inner();
         identity(&self.vm, d.context.as_ref())?;
+        let Some(context) = d.context.as_ref() else {
+            return Err(Status::invalid_argument("context missing"));
+        };
+        let transaction = lock(&self.vm.operational_transactions)
+            .get(&context.transaction)
+            .cloned();
+        if let Some(transaction) = transaction {
+            if d.parameters
+                .as_ref()
+                .is_some_and(|parameters| parameters.dry_run)
+            {
+                return Ok(Response::new(proto::AppliquerReponse {
+                    outcome: "dry-run".to_owned(),
+                    error: None,
+                }));
+            }
+            let timeout = request_timeout(
+                &self.vm,
+                context.transaction,
+                self.inner.config.request_timeout,
+            );
+            return match tokio::time::timeout(timeout, transaction.apply()).await {
+                Ok(Ok(())) => Ok(Response::new(proto::AppliquerReponse {
+                    outcome: "applied".to_owned(),
+                    error: None,
+                })),
+                Ok(Err(error)) => Ok(Response::new(proto::AppliquerReponse {
+                    outcome: String::new(),
+                    error: err(
+                        proto::CodeErreur::Data,
+                        "OperationalTransaction",
+                        &error.to_string(),
+                    ),
+                })),
+                Err(_) => Ok(Response::new(proto::AppliquerReponse {
+                    outcome: String::new(),
+                    error: err(
+                        proto::CodeErreur::Timeout,
+                        "DelaiDepasse",
+                        "request exceeded its time limit",
+                    ),
+                })),
+            };
+        }
         Ok(Response::new(proto::AppliquerReponse {
             outcome: String::new(),
             error: err(
@@ -3462,6 +3591,15 @@ impl proto::server_server::Server for GrpcBridge {
         auth(&r, &self.vm)?;
         let d = r.into_inner();
         identity(&self.vm, d.context.as_ref())?;
+        if let Some(context) = d.context.as_ref()
+            && lock(&self.vm.operational_transactions)
+                .remove(&context.transaction)
+                .is_some()
+        {
+            lock(&self.vm.maapi_transactions).remove(&context.transaction);
+            lock(&self.vm.access).remove(&context.transaction);
+            return Ok(Response::new(proto::AbandonnerReponse { error: None }));
+        }
         Ok(Response::new(proto::AbandonnerReponse {
             error: err(
                 proto::CodeErreur::NotSupported,
@@ -4418,6 +4556,7 @@ mod tests {
             waiting: Mutex::new(BTreeMap::new()),
             access: Mutex::new(BTreeMap::new()),
             maapi_transactions: Mutex::new(BTreeSet::new()),
+            operational_transactions: Mutex::new(BTreeMap::new()),
             deadlines: Mutex::new(BTreeMap::new()),
             semaphore: Semaphore::new(8),
             version_denied: Mutex::new(None),
@@ -4443,6 +4582,7 @@ mod tests {
             next: AtomicU64::new(0),
             directory: std::env::temp_dir(),
             read_provider: Mutex::new(None),
+            operational_write_provider: Mutex::new(None),
         });
         let bridge = PythonBridge {
             inner: inner.clone(),
