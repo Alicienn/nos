@@ -9771,6 +9771,11 @@ impl Server {
         let Ok(schema) = self.obtain_or_rebuild_schema(&record, profile) else {
             return;
         };
+        let notification = match crate::kickers::NotificationContent::decode(&schema, payload_json)
+        {
+            Ok(notification) => notification,
+            Err(_) => return,
+        };
         let Ok(config) = self.running_server_kicker_tree() else {
             tracing::warn!("cannot read configuration for notification kickers");
             return;
@@ -9785,14 +9790,7 @@ impl Server {
         let path = format!("/{module}:{name}");
         let invocations = configured
             .iter()
-            .filter(|kicker| {
-                crate::kickers::notification_root_matches(
-                    &schema,
-                    &kicker.selector_expr,
-                    module,
-                    name,
-                )
-            })
+            .filter(|kicker| notification.matches(&kicker.selector_expr))
             .map(|kicker| {
                 (
                     0,

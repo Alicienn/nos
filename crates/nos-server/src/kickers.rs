@@ -1,11 +1,16 @@
 //! Post-commit data kickers and equipment notification kickers.
 
 use nos_compat::python_bridge::{ActionParam, ActionRequest};
+use nos_data::codec_json::{JsonDecodingOptions, NodeOperation, decoder_notification_json};
 use nos_data::diff::{Change, ChangeKind};
 use nos_data::path::DataPath;
+use nos_data::path::{Predicate, Step};
 use nos_data::tree::DataTree;
 use nos_data::tree::NodeView;
 use nos_data::xpath::{Expression, Prefixes, XPathContext};
+use nos_yang::context::{ContextBuilder, FormatSource};
+use nos_yang::schema::{NodeKind, TypeKind};
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::future::Future;
 
@@ -58,16 +63,17 @@ pub struct NotificationKicker {
 
 /// Reads data-kicker entries from the running server configuration tree.
 pub fn configured_data_kickers(tree: &DataTree) -> Result<Vec<DataKicker>, String> {
-    let Some(root) =
-        tree.obtain(&DataPath::parse("/nos-kickers:kickers").map_err(|error| error.to_string())?)
-    else {
-        return Ok(Vec::new());
-    };
-    root.children()
-        .into_iter()
-        .filter(|node| node.name() == "data-kicker")
-        .map(|node| {
+    let mut seen = HashSet::new();
+    let mut kickers = Vec::new();
+    for root in kicker_roots(tree)? {
+        for node in root.children() {
+            if node.name() != "data-kicker" {
+                continue;
+            }
             let id = required_child(&node, "id")?;
+            if !seen.insert(id.clone()) {
+                continue;
+            }
             let trigger_type = match child_text(&node, "trigger-type").as_deref() {
                 None | Some("enter") => TriggerType::Enter,
                 Some("enter-and-leave") => TriggerType::EnterAndLeave,
@@ -80,7 +86,7 @@ pub fn configured_data_kickers(tree: &DataTree) -> Result<Vec<DataKicker>, Strin
                 .unwrap_or("0")
                 .parse::<i32>()
                 .map_err(|_| format!("invalid priority for kicker {id}"))?;
-            Ok(DataKicker {
+            kickers.push(DataKicker {
                 id,
                 monitor: required_child(&node, "monitor")?,
                 trigger_expr: required_child(&node, "trigger-expr")?,
@@ -93,31 +99,44 @@ pub fn configured_data_kickers(tree: &DataTree) -> Result<Vec<DataKicker>, Strin
                     .as_deref()
                     .unwrap_or("false")
                     == "true",
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    Ok(kickers)
 }
 
 /// Reads notification-kicker entries from the running server configuration tree.
 pub fn configured_notification_kickers(tree: &DataTree) -> Result<Vec<NotificationKicker>, String> {
-    let Some(root) =
-        tree.obtain(&DataPath::parse("/nos-kickers:kickers").map_err(|error| error.to_string())?)
-    else {
-        return Ok(Vec::new());
-    };
-    root.children()
-        .into_iter()
-        .filter(|node| node.name() == "notification-kicker")
-        .map(|node| {
-            Ok(NotificationKicker {
-                id: required_child(&node, "id")?,
+    let mut seen = HashSet::new();
+    let mut kickers = Vec::new();
+    for root in kicker_roots(tree)? {
+        for node in root.children() {
+            if node.name() != "notification-kicker" {
+                continue;
+            }
+            let id = required_child(&node, "id")?;
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            kickers.push(NotificationKicker {
+                id,
                 selector_expr: required_child(&node, "selector-expr")?,
                 kick_node: required_child(&node, "kick-node")?,
                 action_name: required_child(&node, "action-name")?,
                 variables: child_list(&node, "variable")?,
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    Ok(kickers)
+}
+
+fn kicker_roots(tree: &DataTree) -> Result<Vec<NodeView<'_>>, String> {
+    ["/nos-kickers:kickers", "/tailf-kicker:kickers"]
+        .into_iter()
+        .map(|path| DataPath::parse(path).map_err(|error| error.to_string()))
+        .map(|path| path.map(|path| tree.obtain(&path)))
+        .collect::<Result<Vec<_>, _>>()
+        .map(|roots| roots.into_iter().flatten().collect())
 }
 
 fn child_text(node: &NodeView<'_>, name: &str) -> Option<String> {
@@ -345,30 +364,234 @@ pub fn notification_invocation(
     }
 }
 
-/// Matches a root notification selection expression against a validated notification name.
-pub fn notification_root_matches(
-    schema: &nos_yang::context::YangContext,
-    selector_expr: &str,
-    module_name: &str,
-    notification_name: &str,
-) -> bool {
-    let prefixes = schema
-        .modules_ref()
-        .iter()
-        .fold(Prefixes::new(), |prefixes, module| {
-            prefixes.with(&module.path_prefix, &module.name)
-        });
-    if Expression::parse(selector_expr, &prefixes).is_err() {
-        return false;
+/// Decoded notification content prepared for selector evaluation.
+pub struct NotificationContent {
+    tree: DataTree,
+    prefixes: Prefixes,
+    module: String,
+    name: String,
+    context_path: DataPath,
+}
+
+impl NotificationContent {
+    /// Decodes and validates a notification JSON payload against its schema.
+    pub fn decode(
+        schema: &std::sync::Arc<nos_yang::context::YangContext>,
+        payload_json: &str,
+    ) -> Result<Self, String> {
+        let nodes = decoder_notification_json(
+            schema,
+            payload_json.as_bytes(),
+            &JsonDecodingOptions::default(),
+        )
+        .map_err(|error| error.to_string())?;
+        let (module, name) = notification_name(payload_json)
+            .ok_or_else(|| "invalid notification name".to_owned())?;
+        let prefixes = schema
+            .modules_ref()
+            .iter()
+            .fold(Prefixes::new(), |prefixes, module| {
+                prefixes.with(&module.path_prefix, &module.name)
+            });
+        let root = schema
+            .node(&format!("/{module}:{name}"))
+            .map_err(|error| error.to_string())?;
+        let module_info = schema
+            .module_ref(module)
+            .ok_or_else(|| "notification module is unavailable".to_owned())?;
+        let mut yang = format!(
+            "module {} {{ yang-version 1.1; namespace \"{}\"; prefix {}; container {} {{ config false;",
+            module_info.name,
+            module_info.namespace.replace('"', "\\\""),
+            module_info.path_prefix,
+            root.name(),
+        );
+        append_mirror_children(root.children_data(), &mut yang)?;
+        yang.push_str("} }");
+        let mirror_schema = std::sync::Arc::new(
+            ContextBuilder::new()
+                .add_module_text(&yang, FormatSource::Yang)
+                .map_err(|error| error.to_string())?
+                .compile()
+                .map_err(|error| error.to_string())?,
+        );
+        let mut tree = DataTree::new(std::sync::Arc::clone(&mirror_schema));
+        let root_path =
+            DataPath::parse(&format!("/{module}:{name}")).map_err(|error| error.to_string())?;
+        populate_notification_tree(schema, &mut tree, &root_path, &nodes)?;
+        Ok(Self {
+            tree,
+            prefixes,
+            module: module.to_owned(),
+            name: name.to_owned(),
+            context_path: root_path,
+        })
     }
-    let expression = selector_expr.trim();
-    let Some(last_step) = expression.rsplit('/').next() else {
-        return false;
-    };
-    let Some((prefix, local)) = last_step.split_once(':') else {
-        return false;
-    };
-    prefixes.module(prefix) == Some(module_name) && local == notification_name
+
+    /// Evaluates a selector against this notification and returns false for invalid selectors.
+    pub fn matches(&self, selector_expr: &str) -> bool {
+        let expression = selector_expr.trim();
+        let Some(path) = expression.strip_prefix('/') else {
+            return false;
+        };
+        let root_end = path.find(['/', '[']).unwrap_or(path.len());
+        let Some((prefix, local)) = path[..root_end].split_once(':') else {
+            return false;
+        };
+        if self.prefixes.module(prefix) != Some(self.module.as_str()) || local != self.name {
+            return false;
+        }
+        let rewritten = format!(".{}", &path[root_end..]);
+        let Ok(expression) = Expression::parse(&rewritten, &self.prefixes) else {
+            return false;
+        };
+        expression
+            .evaluate_boolean(&XPathContext::new(&self.tree, &self.context_path))
+            .unwrap_or(false)
+    }
+}
+
+/// Evaluates a notification selection expression against its decoded notification body.
+pub fn notification_selector_matches(
+    schema: &std::sync::Arc<nos_yang::context::YangContext>,
+    selector_expr: &str,
+    payload_json: &str,
+) -> bool {
+    NotificationContent::decode(schema, payload_json)
+        .is_ok_and(|notification| notification.matches(selector_expr))
+}
+
+fn append_mirror_children(
+    nodes: Vec<nos_yang::schema::NodeSchema<'_>>,
+    yang: &mut String,
+) -> Result<(), String> {
+    for node in nodes {
+        match node.kind() {
+            NodeKind::Leaf => {
+                let type_name = match node.leaf_type().map(|leaf_type| leaf_type.kind()) {
+                    Some(TypeKind::Boolean) => "boolean",
+                    Some(TypeKind::Int8) => "int8",
+                    Some(TypeKind::Int16) => "int16",
+                    Some(TypeKind::Int32) => "int32",
+                    Some(TypeKind::Int64) => "int64",
+                    Some(TypeKind::Uint8) => "uint8",
+                    Some(TypeKind::Uint16) => "uint16",
+                    Some(TypeKind::Uint32) => "uint32",
+                    Some(TypeKind::Uint64) => "uint64",
+                    Some(TypeKind::Decimal64 { digits }) => {
+                        yang.push_str(&format!(
+                            " leaf {} {{ type decimal64 {{ fraction-digits {}; }} }}",
+                            node.name(),
+                            digits
+                        ));
+                        continue;
+                    }
+                    _ => "string",
+                };
+                yang.push_str(&format!(" leaf {} {{ type {}; }}", node.name(), type_name));
+            }
+            NodeKind::LeavesList => {
+                yang.push_str(&format!(" leaf-list {} {{ type string; }}", node.name()));
+            }
+            NodeKind::Container { presence } => {
+                yang.push_str(&format!(" container {} {{", node.name()));
+                if presence {
+                    yang.push_str(" presence \"notification content\";");
+                }
+                append_mirror_children(node.children_data(), yang)?;
+                yang.push_str(" }");
+            }
+            NodeKind::List => {
+                let keys = node
+                    .keys()
+                    .iter()
+                    .map(|key| key.name())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let key_clause = if keys.is_empty() {
+                    String::new()
+                } else {
+                    format!(" key \"{keys}\";")
+                };
+                yang.push_str(&format!(" list {} {{{key_clause}", node.name()));
+                append_mirror_children(node.children_data(), yang)?;
+                yang.push_str(" }");
+            }
+            _ => return Err("unsupported notification content node".to_owned()),
+        }
+    }
+    Ok(())
+}
+
+fn populate_notification_tree(
+    schema: &nos_yang::context::YangContext,
+    tree: &mut DataTree,
+    parent: &DataPath,
+    nodes: &[NodeOperation],
+) -> Result<(), String> {
+    for operation in nodes {
+        let schema_node = schema
+            .node_by_id(operation_node_id(operation))
+            .ok_or_else(|| "notification contains an unknown schema node".to_owned())?;
+        let step = match operation {
+            NodeOperation::List { keys, .. } => {
+                let predicates = keys
+                    .iter()
+                    .map(|(id, value)| {
+                        schema
+                            .node_by_id(*id)
+                            .map(|key| (key.name().to_owned(), value.canonical_form()))
+                            .ok_or_else(|| "notification contains an unknown list key".to_owned())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Step::new_value(
+                    Some(schema_node.module()),
+                    schema_node.name(),
+                    Predicate::Keys(predicates),
+                )
+            }
+            NodeOperation::ListLeaf { value, .. } => Step::new_value(
+                Some(schema_node.module()),
+                schema_node.name(),
+                Predicate::DataValue(value.canonical_form()),
+            ),
+            _ => Step::simple(Some(schema_node.module()), schema_node.name()),
+        };
+        let path = parent.join(step);
+        match operation {
+            NodeOperation::Leaf { value, .. } | NodeOperation::ListLeaf { value, .. } => {
+                tree.define_text(&path, &value.canonical_form())
+                    .map_err(|error| error.to_string())?;
+            }
+            NodeOperation::Container { children, .. } => {
+                if matches!(schema_node.kind(), NodeKind::Container { presence: true }) {
+                    tree.create(&path).map_err(|error| error.to_string())?;
+                }
+                populate_notification_tree(schema, tree, &path, children)?;
+            }
+            NodeOperation::List { keys, children, .. } => {
+                for (key_id, value) in keys {
+                    let key = schema
+                        .node_by_id(*key_id)
+                        .ok_or_else(|| "notification contains an unknown list key".to_owned())?;
+                    let key_path = path.join(Step::simple(Some(key.module()), key.name()));
+                    tree.define_text(&key_path, &value.canonical_form())
+                        .map_err(|error| error.to_string())?;
+                }
+                populate_notification_tree(schema, tree, &path, children)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn operation_node_id(operation: &NodeOperation) -> nos_yang::context::SchemaNodeId {
+    match operation {
+        NodeOperation::Leaf { node, .. }
+        | NodeOperation::ListLeaf { node, .. }
+        | NodeOperation::Container { node, .. }
+        | NodeOperation::List { node, .. } => *node,
+    }
 }
 
 /// Extracts the validated top-level notification name from its single-member JSON object.
@@ -394,6 +617,7 @@ mod tests {
                 .add_module_text(
                     r#"module kicker-test { yang-version 1.1; namespace "urn:test:kicker"; prefix kt;
                     container root { leaf enabled { type boolean; } leaf state { type string; } }
+                    notification changed { leaf state { type string; } }
                     }"#,
                     FormatSource::Yang,
                 )
@@ -629,17 +853,54 @@ mod tests {
             notification_name(r#"{"kicker-test:changed":{"state":"up"}}"#),
             Some(("kicker-test", "changed"))
         );
-        assert!(notification_root_matches(
+        assert!(notification_selector_matches(
             &schema,
             "/kt:changed",
-            "kicker-test",
-            "changed"
+            r#"{"kicker-test:changed":{"state":"up"}}"#
         ));
-        assert!(!notification_root_matches(
+        assert!(!notification_selector_matches(
             &schema,
             "/kt:other",
-            "kicker-test",
-            "changed"
+            r#"{"kicker-test:changed":{"state":"up"}}"#
         ));
+    }
+
+    #[test]
+    fn notification_selector_evaluates_predicates_on_notification_content() {
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(
+                    r#"module notice-test { yang-version 1.1; namespace "urn:test:notice"; prefix nt;
+                    notification changed {
+                      leaf state { type string; }
+                      leaf severity { type string; }
+                      leaf enabled { type boolean; }
+                      leaf temperature { type decimal64 { fraction-digits 2; } }
+                      container details { presence "available"; leaf code { type uint16; } }
+                      list interface { key name; leaf name { type string; } leaf up { type boolean; } }
+                      leaf-list tags { type string; }
+                    }
+                    }"#,
+                    FormatSource::Yang,
+                )
+                .expect("module added")
+                .compile()
+                .expect("schema compiled"),
+        );
+        let payload = r#"{"notice-test:changed":{"state":"up","severity":"critical","enabled":true,"temperature":"1.25","details":{"code":42},"interface":[{"name":"xe0","up":true}],"tags":["edge","prod"]}}"#;
+        let notification =
+            NotificationContent::decode(&schema, payload).expect("notification decoded");
+        assert!(notification.matches("/nt:changed[severity = 'critical']"));
+        assert!(notification.matches("/nt:changed[enabled = 'true']"));
+        assert!(notification.matches("/nt:changed[temperature > 1.2]"));
+        assert!(notification.matches("/nt:changed[details/code = 42]"));
+        assert!(notification.matches("/nt:changed[interface[name = 'xe0']/up = 'true']"));
+        assert!(notification.matches("/nt:changed[tags = 'prod']"));
+        assert!(!notification.matches("/nt:changed[severity = 'warning']"));
+        assert!(!notification.matches("/nt:changed[state = 'down']"));
+        assert!(!notification.matches("relative-expression"));
+        assert!(!notification.matches("/unknown:changed"));
+        assert!(!notification.matches("/nt:other"));
+        assert!(!notification.matches("/nt:changed["));
     }
 }

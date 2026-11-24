@@ -240,12 +240,15 @@ pub fn build_with_ned_identities(
             }
         }
     }
-    let package_modules = schema
+    let mut package_modules: Vec<String> = schema
         .modules_ref()
         .iter()
         .filter(|module| module.implemented && !base.contains(&module.name))
         .map(|module| module.name.clone())
         .collect();
+    if schema.module_ref("tailf-kicker").is_some() {
+        package_modules.push("tailf-kicker".to_owned());
+    }
     Ok(ServerSchema {
         schema,
         refused,
@@ -258,6 +261,22 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::sync::Arc;
+
+    struct TemplateSchemas(Arc<YangContext>);
+
+    impl nos_services::template::evaluation::SchemasProvider for TemplateSchemas {
+        fn schema(&self, _device: &str) -> Option<Arc<YangContext>> {
+            Some(Arc::clone(&self.0))
+        }
+
+        fn profile(&self, _device: &str) -> Option<String> {
+            None
+        }
+
+        fn devices(&self) -> Vec<String> {
+            vec!["r1".to_owned()]
+        }
+    }
 
     #[test]
     fn build_with_ned_identities_loads_multiple_versions_and_projects_inventory() {
@@ -331,7 +350,14 @@ mod tests {
 
     #[test]
     fn server_schema_exposes_kicker_configuration_for_all_northbound_interfaces() {
-        let served = build(None, &[]).expect("server schema built");
+        let ncs = NcsModelSource::embedded();
+        let served = build(Some(&ncs), &[]).expect("server schema built");
+        assert!(
+            served
+                .package_modules
+                .iter()
+                .any(|module| module == "tailf-kicker")
+        );
         let module = served
             .schema
             .module_ref("nos-kickers")
@@ -353,5 +379,77 @@ mod tests {
         ] {
             assert!(text.contains(node), "missing kicker node {node}");
         }
+    }
+
+    #[test]
+    fn server_schema_decodes_kickers_written_with_compatibility_names() {
+        let ncs = NcsModelSource::embedded();
+        let served = build(Some(&ncs), &[]).expect("server schema built");
+        let tree = nos_data::codec_xml::decoder_xml(
+            &std::sync::Arc::new(served.schema),
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+              <kickers xmlns="http://tail-f.com/ns/kicker">
+                <data-kicker><id>from-template</id><monitor>/kt:root</monitor><trigger-expr>true()</trigger-expr><kick-node>/kt:root</kick-node><action-name>run-data</action-name></data-kicker>
+                <notification-kicker><id>from-notification</id><selector-expr>/nt:changed[severity='critical']</selector-expr><kick-node>/kt:root</kick-node><action-name>run-event</action-name></notification-kicker>
+              </kickers>
+              <kickers xmlns="urn:nos:kickers">
+                <data-kicker><id>from-template</id><monitor>/kt:root</monitor><trigger-expr>false()</trigger-expr><kick-node>/kt:root</kick-node><action-name>duplicate-data</action-name></data-kicker>
+                <notification-kicker><id>from-notification</id><selector-expr>/nt:changed</selector-expr><kick-node>/kt:root</kick-node><action-name>duplicate-event</action-name></notification-kicker>
+              </kickers>
+            </data>"#,
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .expect("compatibility kicker template decoded");
+
+        let data = crate::kickers::configured_data_kickers(&tree).expect("data kickers read");
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].id, "from-template");
+        assert_eq!(data[0].action_name, "duplicate-data");
+        let notification = crate::kickers::configured_notification_kickers(&tree)
+            .expect("notification kickers read");
+        assert_eq!(notification.len(), 1);
+        assert_eq!(notification[0].id, "from-notification");
+        assert_eq!(notification[0].action_name, "duplicate-event");
+    }
+
+    #[test]
+    fn package_template_can_create_compatibility_kickers() {
+        let ncs = NcsModelSource::embedded();
+        let served = build(Some(&ncs), &[]).expect("server schema built");
+        let schema = Arc::new(served.schema);
+        let data = nos_data::tree::DataTree::new(Arc::clone(&schema));
+        let template = nos_services::template::Template::parse(
+            "kicker-setup",
+            r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+              <devices><device><name>r1</name><config>
+                <kickers xmlns="http://tail-f.com/ns/kicker">
+                  <data-kicker><id>data-from-template</id><monitor>/kt:root</monitor><trigger-expr>true()</trigger-expr><kick-node>/kt:root</kick-node><action-name>run-data</action-name></data-kicker>
+                  <notification-kicker><id>event-from-template</id><selector-expr>/nt:changed[severity='critical']</selector-expr><kick-node>/kt:root</kick-node><action-name>run-event</action-name></notification-kicker>
+                </kickers>
+              </config></device></devices>
+            </config-template>"#,
+        )
+        .expect("template parsed");
+        let providers: Arc<dyn nos_services::template::evaluation::SchemasProvider> =
+            Arc::new(TemplateSchemas(Arc::clone(&schema)));
+        let context = nos_services::template::evaluation::TemplateContext::new(
+            &data,
+            nos_data::path::DataPath::root(),
+            providers,
+        );
+        let effects = template.apply(&context).expect("template applied");
+
+        assert!(effects.effects().iter().any(|effect| {
+            effect
+                .path
+                .to_string()
+                .starts_with("/tailf-kicker:kickers/data-kicker[id='data-from-template']")
+        }));
+        assert!(effects.effects().iter().any(|effect| {
+            effect
+                .path
+                .to_string()
+                .starts_with("/tailf-kicker:kickers/notification-kicker[id='event-from-template']")
+        }));
     }
 }

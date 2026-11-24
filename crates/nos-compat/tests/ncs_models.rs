@@ -451,6 +451,7 @@ fn replacement_folder_is_used_instead_of_embedded_models() {
             .map(|module| module.namespace),
         Some("urn:nos:test:replacement-common".to_owned())
     );
+    assert!(context.module("tailf-kicker").is_some());
 }
 
 // exigence: NSO-SERVICE-MODELE-06
@@ -964,5 +965,32 @@ fn folder_models_checked_in_order() {
     assert_eq!(
         r.as_ref().ok().and_then(NcsModelSource::folder),
         Some(d.path())
+    );
+}
+
+// exigence: BRIEF-TEST-1
+#[test]
+fn embedded_kicker_model_compiles_a_package_import_and_exposes_expected_paths() {
+    let package = r#"module kicker-package {
+      yang-version 1.1;
+      namespace "urn:nos:test:kicker-package";
+      prefix kp;
+      import tailf-kicker { prefix kicker; }
+      container service { leaf name { type string; } }
+    }"#;
+    let builder = NcsModelSource::embedded()
+        .add_to_builder(ContextBuilder::new())
+        .expect("compatibility models added");
+    let schema = builder
+        .add_module_text(package, FormatSource::Yang)
+        .expect("package module added")
+        .compile()
+        .expect("package compiles with kicker compatibility model");
+
+    assert!(schema.node("/tailf-kicker:kickers/data-kicker").is_ok());
+    assert!(
+        schema
+            .node("/tailf-kicker:kickers/notification-kicker")
+            .is_ok()
     );
 }
