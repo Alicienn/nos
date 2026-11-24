@@ -162,6 +162,7 @@ fn options() -> LsaOptions {
         author: "alice".to_owned(),
         message: "service commit".to_owned(),
         comment: String::new(),
+        services: Vec::new(),
     }
 }
 

@@ -342,6 +342,8 @@ pub struct LsaElement {
     pub author: String,
     /// Operator message or comment.
     pub message: String,
+    /// Service instance paths that produced this element.
+    pub services: Vec<String>,
     /// Deposit timestamp.
     pub created_at: Timestamp,
     /// Effective atomicity mode (`Atomic` or `NotAtomic`).
@@ -417,6 +419,8 @@ pub struct LsaOptions {
     pub message: String,
     /// Optional comment forwarded to lower `commit-queued`.
     pub comment: String,
+    /// Service instance paths that produced this element.
+    pub services: Vec<String>,
 }
 
 /// Global settings for [`LsaQueue`].
@@ -477,6 +481,8 @@ pub struct LsaCompletedElement {
     pub id: IdElement,
     /// Completion timestamp.
     pub finished_at: Timestamp,
+    /// Service instance paths that produced this element.
+    pub services: Vec<String>,
     /// Lower nodes that succeeded with their lower `item-id`.
     pub succeeded: BTreeMap<LowerNodeId, LowerItemId>,
     /// Lower nodes that failed with their device and sanitized reason.
@@ -521,6 +527,8 @@ pub struct LsaSummary {
     pub state: LsaState,
     /// Calling user identity.
     pub author: String,
+    /// Service instance paths that produced this element.
+    pub services: Vec<String>,
     /// `true` if mode is `Atomic`.
     pub atomic: bool,
     /// Older top elements blocking this element.
@@ -590,12 +598,14 @@ const COUNTER_KEY: &str = "compteur";
 /// Prefix of the element keys inside [`ELEMENT_SPACE`].
 const ELEMENT_PREFIX: &str = "element/";
 /// Magic and version of the durable element record.
-const RECORD_MAGIC: &[u8; 4] = b"LQ01";
+const RECORD_MAGIC: &[u8; 4] = b"LQ02";
+const LEGACY_RECORD_MAGIC: &[u8; 4] = b"LQ01";
 /// Prefix of the keys of the completed elements inside [`ELEMENT_SPACE`]: they stay readable (status,
 /// rollback) after a restart of the node.
 const DONE_PREFIX: &str = "done/";
 /// Magic and version of the durable record of a completed element.
-const DONE_MAGIC: &[u8; 4] = b"LD01";
+const DONE_MAGIC: &[u8; 4] = b"LD02";
+const LEGACY_DONE_MAGIC: &[u8; 4] = b"LD01";
 /// Author recorded in the top store for bookkeeping commits.
 const SYSTEM_AUTHOR: &str = "nos-txn";
 
@@ -609,6 +619,7 @@ enum Phase {
 }
 
 /// Runtime view of one lower node of an active element.
+#[derive(Clone)]
 struct NodeRt {
     change: LowerNodeChange,
     /// A call to this lower node is in flight (claimed by the scheduler, a deposit or a recovery).
@@ -625,6 +636,7 @@ struct Active {
     transaction: IdTransaction,
     author: String,
     message: String,
+    services: Vec<String>,
     comment: String,
     created_at: Timestamp,
     mode: Mode,
@@ -800,6 +812,7 @@ fn element_of(data: &Data, active: &Active) -> LsaElement {
         transaction: active.transaction,
         author: active.author.clone(),
         message: active.message.clone(),
+        services: active.services.clone(),
         created_at: active.created_at,
         mode: active.mode,
         error_option: active.error_option,
@@ -873,6 +886,15 @@ fn put_field(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), LsaError> {
     Ok(())
 }
 
+fn put_strings(out: &mut Vec<u8>, values: &[String]) -> Result<(), LsaError> {
+    let count = u32::try_from(values.len()).map_err(|_| invalid("too many service references"))?;
+    out.extend_from_slice(&count.to_le_bytes());
+    for value in values {
+        put_field(out, value.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn put_opt_u64(out: &mut Vec<u8>, value: Option<u64>) {
     match value {
         Some(v) => {
@@ -930,6 +952,7 @@ fn encode(active: &Active) -> Result<Vec<u8>, LsaError> {
     put_field(&mut b, active.author.as_bytes())?;
     put_field(&mut b, active.message.as_bytes())?;
     put_field(&mut b, active.comment.as_bytes())?;
+    put_strings(&mut b, &active.services)?;
     let n = u32::try_from(active.nodes.len()).map_err(|_| invalid("too many lower nodes"))?;
     b.extend_from_slice(&n.to_le_bytes());
     for (node, rt) in &active.nodes {
@@ -1049,6 +1072,18 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn read_strings(reader: &mut Reader<'_>) -> Result<Vec<String>, LsaError> {
+    let count = reader.u32()?;
+    if count > reader.remaining() / 4 {
+        return Err(corrupted("invalid string count"));
+    }
+    let mut values = Vec::new();
+    for _ in 0..count {
+        values.push(reader.text(65_536)?);
+    }
+    Ok(values)
+}
+
 fn state_from_tag(tag: u8) -> Result<Option<LowerItemState>, LsaError> {
     Ok(match tag {
         0 => None,
@@ -1069,7 +1104,8 @@ fn decode(bytes: &[u8]) -> Result<Active, LsaError> {
     if Sha256::digest(content).as_slice() != checksum {
         return Err(corrupted("checksum mismatch"));
     }
-    if content.get(..4) != Some(RECORD_MAGIC.as_slice()) {
+    let magic = content.get(..4);
+    if magic != Some(RECORD_MAGIC.as_slice()) && magic != Some(LEGACY_RECORD_MAGIC.as_slice()) {
         return Err(corrupted("unknown record version"));
     }
     let mut r = Reader {
@@ -1102,6 +1138,11 @@ fn decode(bytes: &[u8]) -> Result<Active, LsaError> {
     let author = r.text(4096)?;
     let message = r.text(65_536)?;
     let comment = r.text(65_536)?;
+    let services = if magic == Some(RECORD_MAGIC.as_slice()) {
+        read_strings(&mut r)?
+    } else {
+        Vec::new()
+    };
     let count = r.u32()?;
     if count > r.remaining() / 40 {
         return Err(corrupted("invalid node count"));
@@ -1192,6 +1233,7 @@ fn decode(bytes: &[u8]) -> Result<Active, LsaError> {
         transaction,
         author,
         message,
+        services,
         comment,
         created_at,
         mode,
@@ -1373,6 +1415,7 @@ fn encode_done(record: &LsaCompletedElement) -> Result<Vec<u8>, LsaError> {
     b.extend_from_slice(DONE_MAGIC);
     b.extend_from_slice(&record.id.0.to_le_bytes());
     b.extend_from_slice(&record.finished_at.0.to_le_bytes());
+    put_strings(&mut b, &record.services)?;
     b.extend_from_slice(&count(record.succeeded.len())?.to_le_bytes());
     for (node, item) in &record.succeeded {
         put_field(&mut b, node.as_str().as_bytes())?;
@@ -1431,7 +1474,8 @@ fn decode_done(bytes: &[u8]) -> Result<LsaCompletedElement, LsaError> {
     if Sha256::digest(content).as_slice() != checksum {
         return Err(corrupted("checksum mismatch"));
     }
-    if content.get(..4) != Some(DONE_MAGIC.as_slice()) {
+    let magic = content.get(..4);
+    if magic != Some(DONE_MAGIC.as_slice()) && magic != Some(LEGACY_DONE_MAGIC.as_slice()) {
         return Err(corrupted("unknown record version"));
     }
     let mut r = Reader {
@@ -1440,6 +1484,11 @@ fn decode_done(bytes: &[u8]) -> Result<LsaCompletedElement, LsaError> {
     };
     let id = IdElement(r.u64()?);
     let finished_at = Timestamp(r.u64()?);
+    let services = if magic == Some(DONE_MAGIC.as_slice()) {
+        read_strings(&mut r)?
+    } else {
+        Vec::new()
+    };
     let mut succeeded = BTreeMap::new();
     let n = r.u32()?;
     if n > r.remaining() / 12 {
@@ -1480,6 +1529,7 @@ fn decode_done(bytes: &[u8]) -> Result<LsaCompletedElement, LsaError> {
     Ok(LsaCompletedElement {
         id,
         finished_at,
+        services,
         succeeded,
         failed,
         rolled_back,
@@ -1759,6 +1809,7 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
         policy: ErrorOption,
         author: String,
         message: String,
+        services: Vec<String>,
         nodes: BTreeMap<LowerNodeId, LowerNodeChange>,
         annexes: Vec<TopAnnex>,
     }
@@ -1779,6 +1830,7 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
             policy: a.error_option,
             author: a.author.clone(),
             message: a.message.clone(),
+            services: a.services.clone(),
             annexes: a.top_annexes.clone(),
             nodes: a
                 .nodes
@@ -1877,6 +1929,7 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
     let record = LsaCompletedElement {
         id,
         finished_at: inner.now(),
+        services: snap.services.clone(),
         succeeded: succeeded.clone(),
         failed: failed.clone(),
         rolled_back: rolled_back.clone(),
@@ -2439,6 +2492,7 @@ impl LsaQueue {
                 let record = LsaCompletedElement {
                     id,
                     finished_at: inner.now(),
+                    services: options.services.clone(),
                     succeeded: BTreeMap::new(),
                     failed: BTreeMap::new(),
                     rolled_back: Vec::new(),
@@ -2503,6 +2557,7 @@ impl LsaQueue {
                 transaction: plan.transaction,
                 author: options.author.clone(),
                 message: options.message.clone(),
+                services: options.services.clone(),
                 comment: options.comment.clone(),
                 created_at: inner.now(),
                 mode,
@@ -2672,6 +2727,7 @@ impl LsaQueue {
                 id: a.id,
                 state: state_of(&d, a),
                 author: a.author.clone(),
+                services: a.services.clone(),
                 atomic: a.mode == Mode::Atomic,
                 waiting_for_top: blockers(&d.active, a.id, &a.nodes),
                 lower_nodes: a
@@ -2858,6 +2914,112 @@ impl LsaQueue {
         Ok(())
     }
 
+    /// Removes selected lower nodes from a queued element. Atomic elements are unchanged unless
+    /// every lower node is selected; selecting all nodes deletes the element.
+    pub fn prune(&self, id: IdElement, nodes: &[LowerNodeId]) -> Result<usize, LsaError> {
+        let selected = nodes
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut data = self.inner.data();
+        let item = data
+            .active
+            .get(&id)
+            .ok_or(LsaError::UnknownElement { id })?;
+        if item.phase == Phase::Running {
+            return Err(LsaError::ElementInProgress { id });
+        }
+        let total = item.nodes.len();
+        let count = item
+            .nodes
+            .keys()
+            .filter(|node| selected.contains(*node))
+            .count();
+        if count == 0 || (item.mode == Mode::Atomic && count != total) {
+            return Ok(0);
+        }
+        if count == total {
+            drop(data);
+            self.delete(id)?;
+            return Ok(count);
+        }
+        let item = data
+            .active
+            .get_mut(&id)
+            .ok_or(LsaError::UnknownElement { id })?;
+        let previous_nodes = item.nodes.clone();
+        item.nodes.retain(|node, _| !selected.contains(node));
+        let previous_bytes = item.bytes;
+        let encoded = match encode(item) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                item.nodes = previous_nodes;
+                return Err(error);
+            }
+        };
+        item.bytes = encoded.len();
+        if let Err(error) = persist(&self.inner, item) {
+            item.nodes = previous_nodes;
+            item.bytes = previous_bytes;
+            return Err(error);
+        }
+        let current_bytes = item.bytes;
+        let total_bytes = data
+            .bytes
+            .saturating_sub(previous_bytes)
+            .saturating_add(current_bytes);
+        data.bytes = total_bytes;
+        drop(data);
+        self.inner.touch();
+        Ok(count)
+    }
+
+    /// Deletes eligible elements that touch the requested lower nodes.
+    pub fn purge(&self, nodes: &[LowerNodeId]) -> Result<usize, LsaError> {
+        let selected = nodes
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        let ids = {
+            let data = self.inner.data();
+            data.active
+                .iter()
+                .filter_map(|(id, item)| {
+                    let touched = item
+                        .nodes
+                        .keys()
+                        .filter(|node| selected.contains(*node))
+                        .count();
+                    (item.phase != Phase::Running
+                        && touched > 0
+                        && (item.mode != Mode::Atomic || touched == item.nodes.len()))
+                    .then_some(*id)
+                })
+                .collect::<Vec<_>>()
+        };
+        let count = ids.len();
+        for id in ids {
+            self.delete(id)?;
+        }
+        Ok(count)
+    }
+
+    /// Deletes all elements that are not currently executing.
+    pub fn clear(&self) -> Result<usize, LsaError> {
+        let ids = {
+            let data = self.inner.data();
+            data.active
+                .iter()
+                .filter_map(|(id, item)| (item.phase != Phase::Running).then_some(*id))
+                .collect::<Vec<_>>()
+        };
+        let count = ids.len();
+        for id in ids {
+            self.delete(id)?;
+        }
+        Ok(count)
+    }
+
     /// Waits up to `timeout` for element `id` to complete (`Duration::ZERO` checks immediately).
     ///
     /// # Errors
@@ -2912,6 +3074,7 @@ impl LsaQueue {
         Ok(LsaWaitResult::Completed(LsaCompletedElement {
             id: IdElement(last),
             finished_at: self.inner.now(),
+            services: Vec::new(),
             succeeded: BTreeMap::new(),
             failed: BTreeMap::new(),
             rolled_back: Vec::new(),
@@ -2969,6 +3132,11 @@ impl LsaQueue {
             let record = LsaCompletedElement {
                 id: new_id,
                 finished_at: inner.now(),
+                services: d
+                    .done
+                    .get(&id)
+                    .map(|done| done.services.clone())
+                    .unwrap_or_default(),
                 succeeded: reverted.clone(),
                 failed: BTreeMap::new(),
                 rolled_back: Vec::new(),
@@ -3363,6 +3531,7 @@ mod tests {
             transaction: IdTransaction::from_value(77),
             author: "author".to_owned(),
             message: "message".to_owned(),
+            services: vec!["svc[a]".to_owned()],
             comment: "comment".to_owned(),
             created_at: Timestamp(1_000),
             mode: Mode::NotAtomic,
@@ -3503,6 +3672,7 @@ mod tests {
             author: "author".to_owned(),
             message: "message".to_owned(),
             comment: String::new(),
+            services: Vec::new(),
         };
         let empty = || LowerNodePlan {
             transaction: IdTransaction::new(),
@@ -3533,6 +3703,7 @@ mod tests {
         LsaCompletedElement {
             id: IdElement(id),
             finished_at: Timestamp(77),
+            services: vec!["svc[a]".to_owned()],
             succeeded: BTreeMap::from([(node("low-1"), LowerItemId(4))]),
             failed: BTreeMap::from([(
                 node("low-2"),
@@ -3612,6 +3783,7 @@ mod tests {
             author: "author".to_owned(),
             message: "message".to_owned(),
             comment: String::new(),
+            services: Vec::new(),
         };
         let mut ids = Vec::new();
         for _ in 0..3 {
@@ -3671,6 +3843,7 @@ mod tests {
             author: "author".to_owned(),
             message: "message".to_owned(),
             comment: String::new(),
+            services: Vec::new(),
         };
         let LsaDepositResult::AsyncSubmitted { id, lower_items } =
             queue.deposit(&Refusing, plan, options).await.unwrap()
@@ -3691,5 +3864,92 @@ mod tests {
             reopened.state(id),
             Some(LsaState::WaitingLower { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn lsa_queue_services_and_prune_purge_clear_survive_persistence() {
+        let store = Arc::new(Store::in_memory().unwrap());
+        let queue = LsaQueue::open(
+            Arc::clone(&store),
+            LsaSettings::default(),
+            Arc::new(NoAlarm),
+        )
+        .unwrap();
+        let node_a = LowerNodeId::new("low-a").unwrap();
+        let node_b = LowerNodeId::new("low-b").unwrap();
+        let payload = || LowerNodePayload {
+            base: None,
+            encoded_diff: vec![1],
+            payload_xml: "<config/>".to_owned(),
+            plan_fingerprint: PlanFingerprint::from_bytes([7; 32]),
+        };
+        let options = LsaOptions {
+            send: Dispatch::Asynchronous,
+            mode: Some(Mode::NotAtomic),
+            error_option: Some(ErrorOption::Continue),
+            sync_timeout: None,
+            author: "author".to_owned(),
+            message: "service commit".to_owned(),
+            comment: String::new(),
+            services: vec!["svc[a]".to_owned()],
+        };
+        let plan = LowerNodePlan {
+            transaction: IdTransaction::new(),
+            nodes: BTreeMap::from([(node_a.clone(), payload()), (node_b.clone(), payload())]),
+        };
+        let LsaDepositResult::AsyncSubmitted { id, .. } = queue
+            .deposit(&Refusing, plan, options.clone())
+            .await
+            .unwrap()
+        else {
+            panic!("asynchronous deposit expected");
+        };
+        {
+            let mut data = queue.inner.data();
+            let active = data.active.get_mut(&id).unwrap();
+            active.phase = Phase::Locked("operator lock".to_owned());
+            persist(&queue.inner, active).unwrap();
+        }
+        assert_eq!(
+            queue.detail(id).unwrap().unwrap().services,
+            options.services
+        );
+        assert_eq!(
+            queue.list(LsaFilter::default()).unwrap()[0].services,
+            options.services
+        );
+        assert_eq!(queue.prune(id, std::slice::from_ref(&node_a)).unwrap(), 1);
+        assert_eq!(queue.detail(id).unwrap().unwrap().nodes.len(), 1);
+        assert_eq!(queue.purge(std::slice::from_ref(&node_b)).unwrap(), 1);
+        assert_eq!(queue.state(id), None);
+
+        let LsaDepositResult::AsyncSubmitted { id: clear_id, .. } = queue
+            .deposit(
+                &Refusing,
+                LowerNodePlan {
+                    transaction: IdTransaction::new(),
+                    nodes: BTreeMap::from([(node_a, payload())]),
+                },
+                options,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("asynchronous deposit expected");
+        };
+        {
+            let mut data = queue.inner.data();
+            let active = data.active.get_mut(&clear_id).unwrap();
+            active.phase = Phase::Locked("operator lock".to_owned());
+            persist(&queue.inner, active).unwrap();
+        }
+        drop(queue);
+        let reopened = LsaQueue::open(store, LsaSettings::default(), Arc::new(NoAlarm)).unwrap();
+        assert_eq!(
+            reopened.detail(clear_id).unwrap().unwrap().services,
+            vec!["svc[a]"]
+        );
+        assert_eq!(reopened.clear().unwrap(), 1);
+        assert_eq!(reopened.state(clear_id), None);
     }
 }

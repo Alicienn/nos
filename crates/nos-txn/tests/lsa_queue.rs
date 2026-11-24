@@ -119,6 +119,7 @@ fn opts(send: Dispatch, error_option: ErrorOption) -> LsaOptions {
         author: token("author"),
         message: token("message"),
         comment: token("comment"),
+        services: Vec::new(),
     }
 }
 

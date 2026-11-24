@@ -11,6 +11,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use nos_compat::ncs_models::NcsModelSource;
 use nos_data::codec_xml::{DecodingOptions, decoder_edition_xml};
@@ -308,6 +309,7 @@ struct MixedBench {
     ops: OperationsNetconf,
     session: InfoSession,
     simulator: SimulatorHandle,
+    simulator_two: SimulatorHandle,
     _dir: TestDir,
 }
 
@@ -398,6 +400,17 @@ impl MixedBench {
             )),
             "initial config",
         )));
+        let mut sim_two = sim.clone();
+        sim_two.name = "sim-r2".to_owned();
+        let simulator_two = ok(Simulator::start(sim_two).await, "start second simulator");
+        sim.behaviors.outages.push(Failure {
+            trigger: Trigger::Content {
+                operation: "edit-config".to_owned(),
+                contains: "mixed-queue-r1".to_owned(),
+            },
+            effect: Effect::CutConnection,
+            repetition: Repetition::Once,
+        });
         let simulator = ok(Simulator::start(sim).await, "start simulator");
 
         let cfg = Configuration {
@@ -420,7 +433,11 @@ impl MixedBench {
         );
         let core = Arc::new(
             ServerCore::new(Arc::clone(&server), Arc::new(served.schema))
-                .with_package_modules(served.package_modules),
+                .with_package_modules(served.package_modules)
+                .with_commit_queue_settings(nos_txn::commit_queue::QueueSettings {
+                    new_attempt_timeout: Duration::from_millis(100),
+                    ..nos_txn::commit_queue::QueueSettings::default()
+                }),
         );
         let context = Arc::new(ListenersContext::new(
             Arc::clone(&core) as Arc<dyn Core>,
@@ -449,6 +466,7 @@ impl MixedBench {
         );
         let _ = cli.opening_bytes();
         let port = simulator.address().port();
+        let port_two = simulator_two.address().port();
         for line in [
             "configure".to_owned(),
             "devices device r1 address 127.0.0.1".to_owned(),
@@ -458,8 +476,20 @@ impl MixedBench {
             "commit".to_owned(),
             "devices device r1 ssh fetch-host-keys".to_owned(),
             "devices device r1 sync-from".to_owned(),
+            "devices device r2 address 127.0.0.1".to_owned(),
+            format!("devices device r2 port {port_two}"),
+            "devices device r2 profile mixed-sim".to_owned(),
+            "devices device r2 credentials CARGO_PKG_NAME CARGO_MANIFEST_DIR".to_owned(),
+            "commit".to_owned(),
+            "devices device r2 ssh fetch-host-keys".to_owned(),
+            "devices device r2 sync-from".to_owned(),
         ] {
-            let out = cli.receive_bytes(format!("{line}\r").as_bytes()).await;
+            let out = tokio::time::timeout(
+                Duration::from_secs(20),
+                cli.receive_bytes(format!("{line}\r").as_bytes()),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("CLI request timed out: {line}"));
             let text = String::from_utf8_lossy(&out.bytes).into_owned();
             assert!(!text.contains("Error"), "{line}: {text}");
         }
@@ -484,6 +514,7 @@ impl MixedBench {
             ops: OperationsNetconf::new_items(context),
             session,
             simulator,
+            simulator_two,
             _dir: dir,
         }
     }
@@ -500,6 +531,10 @@ impl MixedBench {
 
     fn device_running(&self) -> String {
         format!("{:?}", self.simulator.config(Datastore::Running))
+    }
+
+    fn device_two_running(&self) -> String {
+        format!("{:?}", self.simulator_two.config(Datastore::Running))
     }
 
     async fn server_running_xml(&self) -> String {
@@ -743,6 +778,122 @@ async fn mixed_service_and_device_overlap_candidate_visibility_and_failure_atomi
         !srv_after_fail.contains("svc-atomic"),
         "service instance must not be persisted after failed mixed commit: {srv_after_fail}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mixed_service_commit_splits_queue_enabled_devices_from_direct_devices() {
+    let bench = MixedBench::new("mixed-queue").await;
+    let id = bench.identity();
+
+    // Enable the queue for r1 only. The commit below targets both r1 and r2 through service
+    // instances in the same candidate transaction.
+    let cli_info = InfoSession {
+        id: 31,
+        identity: Identity::new_value(
+            "admin",
+            Method::Password,
+            IpAddr::from([127, 0, 0, 1]),
+            Listener::Cli,
+        )
+        .with_session(31),
+        opened_at: Timestamp(0),
+        rpc_received: 0,
+        rpc_in_error: 0,
+    };
+    let mut cli = SessionCli::new_value(
+        Arc::clone(&bench.context),
+        cli_info,
+        TerminalParameters::by_default(),
+    );
+    let _ = cli.opening_bytes();
+    for line in [
+        "configure",
+        "devices device r1 commit-queue enabled true",
+        "commit",
+    ] {
+        let out = cli.receive_bytes(format!("{line}\r").as_bytes()).await;
+        let text = String::from_utf8_lossy(&out.bytes).into_owned();
+        assert!(!text.contains("Error"), "{line}: {text}");
+    }
+
+    assert_rpc_ok(
+        &bench
+            .rpc(
+                r#"<edit-config><target><candidate/></target><config xmlns:mp="urn:test:mixed-pkg">
+                  <mp:dispatch-map><mp:entry><mp:router>edge1</mp:router><mp:device>r1</mp:device></mp:entry>
+                    <mp:entry><mp:router>edge2</mp:router><mp:device>r2</mp:device></mp:entry></mp:dispatch-map>
+                </config></edit-config>"#,
+            )
+            .await,
+    );
+    assert_rpc_ok(&bench.rpc("<commit/>").await);
+    let edit = ok(
+        decoder_edition_xml(
+            &bench.core.schema_server(),
+            br#"<config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+                        xmlns:ncs="http://tail-f.com/ns/ncs"
+                        xmlns:mp="urn:test:mixed-pkg">
+                  <ncs:services>
+                    <mp:vlan-svc><mp:name>mixed-queue-r1</mp:name><mp:router>edge1</mp:router><mp:vlan-id>701</mp:vlan-id></mp:vlan-svc>
+                    <mp:vlan-svc><mp:name>mixed-queue-r2</mp:name><mp:router>edge2</mp:router><mp:vlan-id>702</mp:vlan-id></mp:vlan-svc>
+                  </ncs:services>
+                </config>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode multi-device service edit",
+    );
+    ok(
+        bench
+            .core
+            .modify_candidate(
+                &id,
+                vec![NorthboundModification {
+                    device: None,
+                    target: ModificationTarget::Edition(edit),
+                }],
+            )
+            .await,
+        "stage multi-device service candidate",
+    );
+    let plan = ok(bench.core.prepare_candidate_plan(&id).await, "prepare plan");
+    let result = ok(
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            bench.core.apply_plan(
+                &id,
+                &plan,
+                &NorthCommitOptions::new_items("mixed queue commit"),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("mixed queue commit timed out")),
+        "mixed queue commit",
+    );
+    let item_id = some(result.queue_id, "queue item id");
+
+    let direct = bench.device_two_running();
+    assert!(direct.contains("702"), "r2 is sent directly: {direct}");
+    assert!(!bench.device_running().contains("701"));
+
+    let wait = <ServerCore as Core>::commit_queue_operation(
+        &bench.core,
+        &id,
+        nos_north::tls::CommitQueueOperation::Wait {
+            id: item_id,
+            timeout: Duration::from_secs(5),
+        },
+    );
+    let status = tokio::time::timeout(Duration::from_secs(6), wait)
+        .await
+        .expect("queue wait call must be bounded")
+        .expect("wait for queued device completion");
+    assert!(status.contains("completed"), "queued item status: {status}");
+    let queued = bench.device_running();
+    assert!(
+        queued.contains("701"),
+        "r1 is replayed after reconnect: {queued}"
+    );
+    assert!(bench.device_two_running().contains("702"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

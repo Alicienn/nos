@@ -29,7 +29,7 @@ use nos_north::netconf_server::operations::OperationsNetconf;
 use nos_north::netconf_server::session::{RpcProcessing, TerminalParameters};
 use nos_north::tls::{
     Authenticator, Core, Identity, InfoSession, Listener, ListenerLimits, ListenersContext, Method,
-    NorthCommitOptions,
+    NorthCommitOptions, QueuedCommitRequest,
 };
 use nos_server::assembly::{Server, ServerCore};
 use nos_server::config::{CommitQueueJ8, Configuration, LsaConfig, LsaRole};
@@ -945,5 +945,48 @@ async fn lsa_top_python_template_apply_dry_run_commit_and_naming() {
         "sibling RFS instance should remain on lower node: {lower_after_del}"
     );
 
+    bench.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lsa_queued_service_keeps_its_reference_until_completion() {
+    let bench = Bench::start("queue-service-reference").await;
+    let edit = bench
+        .edit(&cfs_xml("queued-service", 319, "mon-template"))
+        .await;
+    assert!(edit.contains("<ok/>"), "service edit failed: {edit}");
+    let item_id = tokio::time::timeout(
+        Duration::from_secs(20),
+        bench
+            .core
+            .commit_queued(&bench.session.identity, QueuedCommitRequest::default()),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("queued service commit timed out"))
+    .unwrap_or_else(|error| panic!("queued service commit failed: {error}"));
+    let top = bench
+        .server
+        .lsa_top()
+        .unwrap_or_else(|| panic!("top wiring absent"));
+    let item = top
+        .queue()
+        .detail(nos_txn::commit_queue::IdElement(item_id))
+        .unwrap_or_else(|error| panic!("queue item read failed: {error}"))
+        .unwrap_or_else(|| panic!("queued service item absent"));
+    let service_ref = item
+        .services
+        .first()
+        .expect("active queue element keeps its service reference");
+    let listed = <ServerCore as Core>::commit_queue_operation(
+        &bench.core,
+        &bench.session.identity,
+        nos_north::tls::CommitQueueOperation::List,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("top queue list failed: {error}"));
+    assert!(
+        listed.contains(service_ref),
+        "top queue list lost the service reference: {listed}"
+    );
     bench.stop().await;
 }
