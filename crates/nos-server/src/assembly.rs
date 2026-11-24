@@ -462,12 +462,34 @@ impl ServerCore {
         sources_yang: HashMap<(String, Option<String>), String>,
     ) -> Self {
         let store = Arc::clone(&server.store);
+        *server
+            .kicker_schema
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&schema_server));
+        if let Some(adapters) = server.adapters.as_ref() {
+            let weak_server = Arc::downgrade(&server);
+            adapters.event_sink.set_kicker_handler(Arc::new(
+                move |device, sequence, kind, payload| {
+                    let Some(server) = weak_server.upgrade() else {
+                        return;
+                    };
+                    let device = device.clone();
+                    let kind = kind.to_owned();
+                    let payload = payload.to_owned();
+                    tokio::spawn(async move {
+                        server
+                            .dispatch_notification_kickers(&device, sequence, &kind, &payload)
+                            .await;
+                    });
+                },
+            ));
+        }
         Self {
             server,
             schema_server,
             nacm_equipements: None,
             sources_yang,
-            package_modules: Vec::new(),
+            package_modules: vec!["nos-kickers".to_owned()],
             northbound_locks: Mutex::new(HashMap::new()),
             confirmations_session: Mutex::new(HashMap::new()),
             stop_progress: std::sync::atomic::AtomicBool::new(false),
@@ -512,6 +534,13 @@ impl ServerCore {
     /// NETCONF `<hello>`.
     pub fn with_package_modules(mut self, modules: Vec<String>) -> Self {
         self.package_modules = modules;
+        if !self
+            .package_modules
+            .iter()
+            .any(|module| module == "nos-kickers")
+        {
+            self.package_modules.push("nos-kickers".to_owned());
+        }
         self
     }
 
@@ -2541,6 +2570,7 @@ impl nos_north::tls::Core for ServerCore {
                     None
                 };
                 if let Some(bytes) = server_only_bytes {
+                    let kicker_before = self.server.running_server_kicker_tree().ok();
                     let _rollback_writes = self.rollback_annex_writes()?;
                     let annexes = [(SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes))];
                     let transaction = self
@@ -2556,6 +2586,16 @@ impl nos_north::tls::Core for ServerCore {
                             &identity.name,
                         )
                         .await?;
+                    if matches!(
+                        &report.outcome,
+                        nos_txn::transaction::TransactionResult::WasApplied { .. }
+                    ) && let Some(before) = kicker_before
+                        && let Ok(after) = self.server.running_server_kicker_tree()
+                    {
+                        self.server
+                            .dispatch_data_kickers(&after, &before, &after, report.id.to_string())
+                            .await;
+                    }
                     self.server_config_plans
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -6183,6 +6223,8 @@ pub struct Server {
     server_candidate_data: Mutex<Option<Vec<u8>>>,
     loader_j6: Mutex<Option<Arc<nos_compat::loader::Loader>>>,
     bridge_j6: Mutex<Option<Arc<nos_compat::python_bridge::PythonBridge>>>,
+    /// Northbound schema used to decode running kicker configuration after commits.
+    kicker_schema: Mutex<Option<Arc<YangContext>>>,
     /// LSA wiring of a top node (WP1018); `None` without an `lsa:` section or in the role lower.
     lsa_top: Mutex<Option<Arc<crate::lsa_wiring::TopWiring>>>,
     /// Lower nodes whose kept copy is behind: the two-stage queue changed them without writing the
@@ -6780,6 +6822,7 @@ impl Server {
             server_candidate_data: Mutex::new(None),
             loader_j6: Mutex::new(None),
             bridge_j6: Mutex::new(None),
+            kicker_schema: Mutex::new(None),
             lsa_top: Mutex::new(None),
             lsa_dirty: Mutex::new(BTreeMap::new()),
         })
@@ -7896,13 +7939,20 @@ impl Server {
         let schema = self
             .obtain_or_rebuild_schema(&eq, profile)
             .map_err(NorthError::Device)?;
+        let before_kickers = self
+            .store
+            .read_config(&plan.device, &schema)
+            .ok()
+            .flatten()
+            .map(|stored| stored.tree)
+            .unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
         let connector = NetconfConnector::per_profile(effective_profile);
         let options = OptionsApplication {
             fingerprint_expected: fingerprint,
             timestamp: now(),
             author: author.to_owned(),
             message: message.to_owned(),
-            schema,
+            schema: Arc::clone(&schema),
             settings,
             master_key: optional_master_key()?.map(Arc::new),
         };
@@ -7936,6 +7986,22 @@ impl Server {
             network_error,
             start.elapsed(),
         );
+        if outcome.as_ref().is_ok_and(|report| {
+            matches!(
+                &report.outcome,
+                nos_txn::application::ApplicationResult::Applied(_)
+            )
+        }) && let Ok(Some(after)) = self.store.read_config(&plan.device, &schema)
+            && let Ok(kicker_config) = self.running_server_kicker_tree()
+        {
+            self.dispatch_data_kickers(
+                &kicker_config,
+                &before_kickers,
+                &after.tree,
+                plan.id.to_string(),
+            )
+            .await;
+        }
         outcome
     }
 
@@ -9287,6 +9353,11 @@ impl Server {
         extra_annexes: &AnnexesService,
         candidate_targets: &[(DeviceId, DataTree)],
     ) -> Result<nos_north::commands::ServiceReport, NorthError> {
+        let kicker_before = if server_config_override.is_some() {
+            self.running_server_kicker_tree().ok()
+        } else {
+            None
+        };
         let (classic_groups, nano_requests) = self.partition_service_requests(requests)?;
         let candidate_map: BTreeMap<String, &DataTree> = candidate_targets
             .iter()
@@ -9625,10 +9696,178 @@ impl Server {
             nos_txn::transaction::TransactionResult::WasApplied { version } => Some(*version),
             _ => None,
         };
+        if version.is_some()
+            && let Ok(kicker_config) = self.running_server_kicker_tree()
+        {
+            if let Some(before) = kicker_before {
+                self.dispatch_data_kickers(
+                    &kicker_config,
+                    &before,
+                    &kicker_config,
+                    transaction.id().to_string(),
+                )
+                .await;
+            }
+            for (name, after) in &final_targets {
+                if let Some(before) = base_configs.get(name) {
+                    self.dispatch_data_kickers(
+                        &kicker_config,
+                        before,
+                        after,
+                        transaction.id().to_string(),
+                    )
+                    .await;
+                }
+            }
+        }
         Ok(nos_north::commands::ServiceReport {
             version,
             devices: report.devices,
         })
+    }
+
+    fn running_server_kicker_tree(&self) -> Result<DataTree, String> {
+        let schema = self
+            .kicker_schema
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| "northbound kicker schema is not attached".to_owned())?;
+        let mut tree = DataTree::new(schema.clone());
+        let Some(bytes) = self
+            .store
+            .read_annex(SERVER_CONFIG_ANNEX_KEY)
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(tree);
+        };
+        let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+        if !text.trim().is_empty() {
+            let envelope =
+                format!("<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{text}</data>");
+            tree = nos_data::codec_xml::decoder_xml(
+                &schema,
+                envelope.as_bytes(),
+                &nos_data::codec_xml::DecodingOptions::default(),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(tree)
+    }
+
+    async fn dispatch_notification_kickers(
+        &self,
+        device: &DeviceId,
+        sequence: u64,
+        _kind: &str,
+        payload_json: &str,
+    ) {
+        let Some((module, name)) = crate::kickers::notification_name(payload_json) else {
+            return;
+        };
+        let Ok((record, profile)) = self.device_and_profile(device) else {
+            return;
+        };
+        let Ok(schema) = self.obtain_or_rebuild_schema(&record, profile) else {
+            return;
+        };
+        let Ok(config) = self.running_server_kicker_tree() else {
+            tracing::warn!("cannot read configuration for notification kickers");
+            return;
+        };
+        let configured = match crate::kickers::configured_notification_kickers(&config) {
+            Ok(configured) => configured,
+            Err(_) => {
+                tracing::warn!("cannot read configured notification kickers");
+                return;
+            }
+        };
+        let path = format!("/{module}:{name}");
+        let invocations = configured
+            .iter()
+            .filter(|kicker| {
+                crate::kickers::notification_root_matches(
+                    &schema,
+                    &kicker.selector_expr,
+                    module,
+                    name,
+                )
+            })
+            .map(|kicker| {
+                (
+                    0,
+                    crate::kickers::notification_invocation(
+                        kicker,
+                        path.clone(),
+                        sequence.to_string(),
+                    ),
+                )
+            })
+            .collect();
+        let bridge = self
+            .bridge_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(bridge) = bridge {
+            crate::kickers::run_actions(&bridge, invocations).await;
+        } else if !invocations.is_empty() {
+            tracing::warn!(
+                "notification kicker actions are configured but no Python bridge is attached"
+            );
+        }
+    }
+
+    async fn dispatch_data_kickers(
+        &self,
+        kicker_config: &DataTree,
+        before: &DataTree,
+        after: &DataTree,
+        tid: String,
+    ) {
+        let configured = match crate::kickers::configured_data_kickers(kicker_config) {
+            Ok(configured) => configured,
+            Err(error) => {
+                tracing::warn!(error = %error, "cannot read configured data kickers");
+                return;
+            }
+        };
+        let difference = match nos_data::diff::diff(before, after) {
+            Ok(difference) => difference,
+            Err(error) => {
+                tracing::warn!(error = %error, "cannot compare server configuration for kickers");
+                return;
+            }
+        };
+        let mut invocations = Vec::new();
+        for kicker in configured {
+            match crate::kickers::data_kicker_transition(
+                &kicker,
+                before,
+                after,
+                difference.changes(),
+            ) {
+                Ok(Some(path)) => invocations.push((
+                    kicker.priority,
+                    crate::kickers::data_invocation(&kicker, path, tid.clone()),
+                )),
+                Ok(None) => {}
+                Err(_) => tracing::warn!(
+                    kicker_id = %kicker.id,
+                    "cannot evaluate data kicker"
+                ),
+            }
+        }
+        let bridge = self
+            .bridge_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(bridge) = bridge {
+            crate::kickers::run_actions(&bridge, invocations).await;
+        } else if !invocations.is_empty() {
+            tracing::warn!("data kicker actions are configured but no Python bridge is attached");
+        }
     }
 
     async fn apply_plan_service(
@@ -12618,6 +12857,7 @@ impl TransactionsEngine for Server {
 /// `adapters` section; without it, nothing here runs and nothing is created on disk.
 struct AdaptersRuntime {
     shared: Arc<AdaptersShared>,
+    event_sink: Arc<AdapterEventSink>,
     /// Keeps the metrics provider alive as long as the server (the registry holds it weakly).
     _measures: Arc<crate::observability::AdapterMeasureSource>,
 }
@@ -12797,7 +13037,21 @@ impl AlarmSink for AdapterAlarmSink {
 }
 
 /// Events and state changes: only their kind is journaled (the payload may hold configuration).
-struct AdapterEventSink;
+type AdapterNotificationHandler = Arc<dyn Fn(&DeviceId, u64, &str, &str) + Send + Sync>;
+
+#[derive(Default)]
+struct AdapterEventSink {
+    kicker_handler: Mutex<Option<AdapterNotificationHandler>>,
+}
+
+impl AdapterEventSink {
+    fn set_kicker_handler(&self, handler: AdapterNotificationHandler) {
+        *self
+            .kicker_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(handler);
+    }
+}
 
 impl EventSink for AdapterEventSink {
     fn emit_event(&self, device: &DeviceId, kind: &str, payload_json: &str) {
@@ -12807,6 +13061,18 @@ impl EventSink for AdapterEventSink {
             payload_bytes = payload_json.len(),
             "adapter notification"
         );
+    }
+
+    fn emit_notification(&self, device: &DeviceId, sequence: u64, kind: &str, payload_json: &str) {
+        self.emit_event(device, kind, payload_json);
+        let handler = self
+            .kicker_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(handler) = handler {
+            handler(device, sequence, kind, payload_json);
+        }
     }
 }
 
@@ -12838,12 +13104,13 @@ impl AdaptersRuntime {
     ) -> Result<Self> {
         let catalog = AdapterCatalog::scan(&config.directory)
             .map_err(|error| anyhow::anyhow!("adapters.directory: {error}"))?;
+        let event_sink = Arc::new(AdapterEventSink::default());
         let hub = NotificationHub::new(
             HubConfig::default(),
             Arc::new(AdapterAlarmSink {
                 table: Arc::clone(&alarms),
             }),
-            Arc::new(AdapterEventSink),
+            event_sink.clone(),
             Arc::new(AdapterResyncSink {
                 table: Arc::clone(&alarms),
             }),
@@ -12868,6 +13135,7 @@ impl AdaptersRuntime {
         crate::observability::register_adapter_measures(&measures);
         Ok(Self {
             shared,
+            event_sink,
             _measures: measures,
         })
     }

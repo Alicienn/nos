@@ -64,6 +64,7 @@ fn schema() -> R<Arc<YangContext>> {
 #[derive(Default)]
 struct Sinks {
     events: Mutex<Vec<(String, String)>>,
+    sequences: Mutex<Vec<u64>>,
     tx: Mutex<Option<mpsc::UnboundedSender<()>>>,
 }
 
@@ -77,6 +78,11 @@ impl EventSink for Sinks {
         if let Some(tx) = locked(&self.tx).as_ref() {
             let _ = tx.send(());
         }
+    }
+
+    fn emit_notification(&self, device: &DeviceId, sequence: u64, kind: &str, payload_json: &str) {
+        locked(&self.sequences).push(sequence);
+        self.emit_event(device, kind, payload_json);
     }
 }
 
@@ -254,6 +260,7 @@ async fn hub_accepts_a_yang_notification_payload_and_refuses_an_invalid_one() ->
     guard(rx.recv()).await?.ok_or("no event delivered")?;
     let events = locked(&sinks.events).clone();
     assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(*locked(&sinks.sequences), vec![4]);
     assert_eq!(events[0].0, "event");
     let delivered: serde_json::Value = serde_json::from_str(&events[0].1)?;
     assert_eq!(delivered, good);

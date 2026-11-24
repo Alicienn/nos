@@ -17,6 +17,47 @@ use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 /// Text of the `nos-server` module that every NOS node serves.
 const NOS_SERVER_MODULE: &str = "module nos-server { yang-version 1.1; namespace \"urn:nos:server\"; prefix ns; container system-state { config false; leaf status { type enumeration { enum running; } } leaf pending-confirmed-commits { type uint32; } } }";
 
+/// Project-owned model for post-commit and device-notification actions.
+const NOS_KICKERS_MODULE: &str = r#"module nos-kickers {
+  yang-version 1.1;
+  namespace "urn:nos:kickers";
+  prefix nk;
+
+  container kickers {
+    list data-kicker {
+      key "id";
+      leaf id { type string; }
+      leaf monitor { type string; mandatory true; }
+      leaf trigger-expr { type string; mandatory true; }
+      leaf trigger-type {
+        type enumeration { enum enter; enum enter-and-leave; }
+        default enter;
+      }
+      leaf kick-node { type string; mandatory true; }
+      leaf action-name { type string; mandatory true; }
+      list variable {
+        key "name";
+        leaf name { type string; }
+        leaf value { type string; mandatory true; }
+      }
+      leaf priority { type int32; default 0; }
+      leaf trigger-on-delete { type boolean; default false; }
+    }
+    list notification-kicker {
+      key "id";
+      leaf id { type string; }
+      leaf selector-expr { type string; mandatory true; }
+      leaf kick-node { type string; mandatory true; }
+      leaf action-name { type string; mandatory true; }
+      list variable {
+        key "name";
+        leaf name { type string; }
+        leaf value { type string; mandatory true; }
+      }
+    }
+  }
+}"#;
+
 /// The YANG files of one loaded package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageYang {
@@ -54,6 +95,7 @@ fn compile(
         builder = builder.add_module_text(module, FormatSource::Yang)?;
     }
     Ok(builder
+        .add_module_text(NOS_KICKERS_MODULE, FormatSource::Yang)?
         .add_module_text(NOS_SERVER_MODULE, FormatSource::Yang)?
         .compile()?)
 }
@@ -285,5 +327,31 @@ mod tests {
                 .as_deref(),
             Some("x-nc-2.0:x-nc-2.0")
         );
+    }
+
+    #[test]
+    fn server_schema_exposes_kicker_configuration_for_all_northbound_interfaces() {
+        let served = build(None, &[]).expect("server schema built");
+        let module = served
+            .schema
+            .module_ref("nos-kickers")
+            .expect("kicker model is served");
+        let text = served
+            .schema
+            .module_yang(&module.name)
+            .expect("kicker source is retained");
+        for node in [
+            "data-kicker",
+            "notification-kicker",
+            "monitor",
+            "trigger-expr",
+            "trigger-type",
+            "kick-node",
+            "action-name",
+            "selector-expr",
+            "trigger-on-delete",
+        ] {
+            assert!(text.contains(node), "missing kicker node {node}");
+        }
     }
 }
