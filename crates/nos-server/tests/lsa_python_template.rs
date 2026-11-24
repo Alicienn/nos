@@ -973,12 +973,20 @@ async fn lsa_queued_service_keeps_its_reference_until_completion() {
         .detail(nos_txn::commit_queue::IdElement(item_id))
         .unwrap_or_else(|error| panic!("queue item read failed: {error}"))
         .unwrap_or_else(|| panic!("queued service item absent"));
+    let service_ref = item
+        .services
+        .first()
+        .expect("active queue element keeps its service reference");
+    let listed = <ServerCore as Core>::commit_queue_operation(
+        &bench.core,
+        &bench.session.identity,
+        nos_north::tls::CommitQueueOperation::List,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("top queue list failed: {error}"));
     assert!(
-        item.services
-            .iter()
-            .any(|service| service == "py-vlan-cfs-sp"),
-        "active queue element lost its service reference: {:?}",
-        item.services
+        listed.contains(service_ref),
+        "top queue list lost the service reference: {listed}"
     );
     bench.stop().await;
 }

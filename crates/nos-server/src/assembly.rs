@@ -909,7 +909,7 @@ impl ServerCore {
                                 .map_err(|error| NorthError::Storage(Box::new(error)))
                         })
                         .collect::<Result<Vec<_>, _>>()?,
-                    Vec::new(),
+                    item.services,
                 )?;
             }
             for item in top.queue().completed(1_000).map_err(|error| {
@@ -935,7 +935,7 @@ impl ServerCore {
                         "failed"
                     },
                     devices,
-                    Vec::new(),
+                    item.services,
                 )?;
             }
         }
