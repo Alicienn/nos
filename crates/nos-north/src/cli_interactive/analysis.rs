@@ -17,7 +17,7 @@
 //! | configuration | `no <path>` | deletes |
 //! | configuration | `show [<path>]` | shows `candidate` |
 //! | configuration | `validate` | validates `candidate` |
-//! | configuration | `commit [confirmed [<seconds>]] [comment <t>] [label <t>] [dry-run]` | commits |
+//! | configuration | `commit [confirmed [<seconds>]] [comment <t>] [label <t>] [dry-run] [commit-queue async|sync [<seconds>]|bypass [error-option ...]]` | commits |
 //! | configuration | `abort` | abandons changes (`discard-changes`) |
 //! | configuration | `rollback configuration <n>` | prepares a rollback to version `n` |
 //! | configuration | `top`, `up`, `exit`, `end` | navigation and mode exit |
@@ -193,6 +193,8 @@ pub enum CliCommand {
         label: Option<String>,
         /// `dry-run`.
         without_effect: bool,
+        /// `commit-queue async|sync [seconds]|bypass` and its error policy.
+        commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
     },
     /// `abort`.
     Abandon,
@@ -1686,6 +1688,31 @@ fn complete_commit(complete: &[Token], path_prefix: &str) -> Vec<Proposal> {
     if matches!(complete[1].text.as_str(), "check" | "and-quit") {
         return vec![];
     }
+    if complete.len() == 2 && complete[1].text == "commit-queue" {
+        return prop_words(
+            ["async", "bypass", "sync"]
+                .into_iter()
+                .filter(|mode| mode.starts_with(path_prefix))
+                .map(str::to_owned)
+                .collect(),
+            "Commit queue dispatch mode",
+            ProposalKind::Command,
+        );
+    }
+    if complete.len() == 3
+        && complete[1].text == "commit-queue"
+        && matches!(complete[2].text.as_str(), "async" | "sync" | "bypass")
+    {
+        return prop_words(
+            ["error-option"]
+                .into_iter()
+                .filter(|option| option.starts_with(path_prefix))
+                .map(str::to_owned)
+                .collect(),
+            "Commit queue error policy",
+            ProposalKind::Command,
+        );
+    }
     let mut used = std::collections::HashSet::new();
     let mut i = 1;
     let mut after_confirmed = false;
@@ -1707,6 +1734,25 @@ fn complete_commit(complete: &[Token], path_prefix: &str) -> Vec<Proposal> {
                     i += 1;
                 } else if i == complete.len() {
                     after_confirmed = true;
+                }
+            }
+            "commit-queue" => {
+                if !used.insert("commit-queue") || i + 1 >= complete.len() {
+                    return vec![];
+                }
+                let mode = complete[i + 1].text.as_str();
+                if !matches!(mode, "async" | "sync" | "bypass") {
+                    return vec![];
+                }
+                i += 2;
+                if mode == "sync" && i < complete.len() && complete[i].text.parse::<u64>().is_ok() {
+                    i += 1;
+                }
+                if i < complete.len() && complete[i].text == "error-option" {
+                    if i + 1 >= complete.len() || !used.insert("error-option") {
+                        return vec![];
+                    }
+                    i += 2;
                 }
             }
             "comment" => {
@@ -2436,6 +2482,7 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
     let mut comment = None;
     let mut label = None;
     let mut without_effect = false;
+    let mut commit_queue = None;
     let mut seen_items = std::collections::HashSet::new();
     let mut i = 1;
     while i < ts.len() {
@@ -2465,6 +2512,49 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
                 without_effect = true;
                 i += 1;
             }
+            "commit-queue" if i + 1 < ts.len() => {
+                if !seen_items.insert("commit-queue") {
+                    return Err(error(ts[i].start, "commit option repeated", vec![]));
+                }
+                let dispatch = match ts[i + 1].text.as_str() {
+                    "async" => nos_txn::commit_queue::Dispatch::Asynchronous,
+                    "sync" => nos_txn::commit_queue::Dispatch::Synchronous,
+                    "bypass" => nos_txn::commit_queue::Dispatch::Bypass,
+                    _ => return Err(error(ts[i + 1].start, "invalid commit-queue mode", vec![])),
+                };
+                i += 2;
+                let timeout = if dispatch == nos_txn::commit_queue::Dispatch::Synchronous
+                    && i < ts.len()
+                    && let Ok(seconds) = ts[i].text.parse::<u64>()
+                {
+                    if seconds == 0 {
+                        return Err(error(ts[i].start, "commit-queue timeout is zero", vec![]));
+                    }
+                    i += 1;
+                    Some(std::time::Duration::from_secs(seconds))
+                } else {
+                    None
+                };
+                let mut error_option = None;
+                if i < ts.len() && ts[i].text == "error-option" {
+                    if !seen_items.insert("error-option") || i + 1 >= ts.len() {
+                        return Err(error(ts[i].start, "invalid error-option", vec![]));
+                    }
+                    error_option = Some(match ts[i + 1].text.as_str() {
+                        "continue-on-error" => nos_txn::commit_queue::ErrorOption::Continue,
+                        "rollback-on-error" => nos_txn::commit_queue::ErrorOption::Rollback,
+                        "stop-on-error" => nos_txn::commit_queue::ErrorOption::Stop,
+                        _ => return Err(error(ts[i + 1].start, "invalid error-option", vec![])),
+                    });
+                    i += 2;
+                }
+                commit_queue = Some(crate::tls::NorthCommitQueueOptions {
+                    dispatch,
+                    timeout,
+                    error_option,
+                    services: Vec::new(),
+                });
+            }
             "comment" | "label" if i + 1 < ts.len() => {
                 let key = ts[i].text.as_str();
                 if !seen_items.insert(key) {
@@ -2486,6 +2576,7 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
         comment,
         label,
         without_effect,
+        commit_queue,
     })
 }
 fn parse_show(
@@ -3248,6 +3339,22 @@ mod tests {
     fn no_before_action_is_refused() {
         // exigence: NSO-CLI-COMMANDE-10
         assert!(analysis("no top restart", &cfg()).is_err());
+    }
+
+    #[test]
+    fn commit_queue_modes_are_accepted() {
+        // compatibility target commit-queue supports asynchronous, synchronous, and bypass dispatch.
+        for command in [
+            "commit commit-queue async",
+            "commit commit-queue sync",
+            "commit commit-queue sync 5",
+            "commit commit-queue bypass",
+            "commit commit-queue async error-option continue-on-error",
+            "commit commit-queue async error-option rollback-on-error",
+            "commit commit-queue async error-option stop-on-error",
+        ] {
+            assert!(analysis(command, &cfg()).is_ok(), "{command}");
+        }
     }
 
     #[test]

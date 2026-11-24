@@ -61,6 +61,7 @@ fn element_terminated(id: u64) -> Result<TerminatedItem, NorthError> {
         when: Timestamp(1_700_000_000_000),
         succeeded_all: vec![device("r1")?, device("r2")?],
         failed_items: vec![(device("r3")?, "connection refused".to_owned())],
+        services: Vec::new(),
     })
 }
 
@@ -83,6 +84,7 @@ impl CommitQueueEngine for TestEngine {
                 transient_errors: Vec::new(),
                 atomic: true,
                 user: "alice".to_owned(),
+                services: vec!["/ncs:services/demo:svc[id='x']".to_owned()],
             },
             ItemSummary {
                 id: IdElement(13),
@@ -95,6 +97,7 @@ impl CommitQueueEngine for TestEngine {
                 transient_errors: Vec::new(),
                 atomic: false,
                 user: "bob".to_owned(),
+                services: Vec::new(),
             },
         ])
     }
@@ -113,6 +116,7 @@ impl CommitQueueEngine for TestEngine {
                 transient_errors: Vec::new(),
                 atomic: true,
                 user: "alice".to_owned(),
+                services: vec!["/ncs:services/demo:svc[id='x']".to_owned()],
             },
             option_error: ErrorOption::Continue,
             changes: vec![(device("r1")?, 3)],
@@ -346,6 +350,35 @@ fn cmd8_parse_queue_list_filters() {
             state: None,
             ..
         }))
+    ));
+}
+
+#[test]
+fn cmd8_nso_commit_queue_command_aliases() {
+    assert!(matches!(
+        parse_arguments_j8(&a(&["show", "devices", "commit-queue"])),
+        Ok(CommandJ8::QueueList(_))
+    ));
+    assert!(matches!(
+        parse_arguments_j8(&a(&[
+            "devices",
+            "commit-queue",
+            "queue-item",
+            "12",
+            "wait-until-completed"
+        ])),
+        Ok(CommandJ8::QueueWait(Some(IdElement(12)), None))
+    ));
+    assert!(matches!(
+        parse_arguments_j8(&a(&[
+            "devices",
+            "commit-queue",
+            "queue-item",
+            "12",
+            "prune",
+            "r1"
+        ])),
+        Ok(CommandJ8::QueuePrune(IdElement(12), devices)) if devices.len() == 1
     ));
 }
 

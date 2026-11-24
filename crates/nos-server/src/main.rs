@@ -525,11 +525,13 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     let schema = served.schema;
     let package_modules = served.package_modules;
+    let queue_settings = nos_server::lsa_wiring::commit_queue_settings(&j4.j8.commit_queue)?;
     let mut core = nos_server::assembly::ServerCore::with_sources(
         Arc::clone(&base),
         Arc::new(schema),
         sources_yang,
     )
+    .with_commit_queue_settings(queue_settings)
     .with_package_modules(package_modules);
     if let Some(valeur_nacm) = j4.j7.nacm.as_ref() {
         let nacm = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)

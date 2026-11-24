@@ -260,6 +260,8 @@ pub enum CommandJ8 {
     QueueUnlock(IdElement),
     /// Purges the items of the devices.
     QueuePurge(Vec<DeviceId>),
+    /// Prunes selected devices from one queue item.
+    QueuePrune(IdElement, Vec<DeviceId>),
     /// Empties the queue.
     QueueClear,
     /// Restarts an item.
@@ -329,6 +331,10 @@ pub trait CommitQueueEngine {
     }
     /// Purges the items of the given devices.
     fn queue_purge(&self, _devices: &[DeviceId]) -> Result<usize, NorthError> {
+        Err(error_j8())
+    }
+    /// Prunes selected devices from one item.
+    fn queue_prune(&self, _id: IdElement, _devices: &[DeviceId]) -> Result<usize, NorthError> {
         Err(error_j8())
     }
     /// Empties the queue.
@@ -462,6 +468,46 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
         return Err(usage());
     };
     match root {
+        "show" if args == ["show", "devices", "commit-queue"] => {
+            Ok(CommandJ8::QueueList(QueueFilter::default()))
+        }
+        "devices" if args.get(1).is_some_and(|arg| arg == "commit-queue") => {
+            let rest = &args[2..];
+            match rest {
+                [] => Ok(CommandJ8::QueueList(QueueFilter::default())),
+                [action] if action == "list" => Ok(CommandJ8::QueueList(QueueFilter::default())),
+                [item_word, id, action] if item_word == "queue-item" => {
+                    let id = parse_id(id)?;
+                    match action.as_str() {
+                        "lock" => Ok(CommandJ8::QueueLock(id)),
+                        "unlock" => Ok(CommandJ8::QueueUnlock(id)),
+                        "delete" => Ok(CommandJ8::QueueDelete(id)),
+                        "wait-until-completed" => Ok(CommandJ8::QueueWait(Some(id), None)),
+                        _ => Err(usage()),
+                    }
+                }
+                [item_word, id, action, names @ ..]
+                    if item_word == "queue-item" && action == "prune" && !names.is_empty() =>
+                {
+                    let devices = names
+                        .iter()
+                        .map(|name| parse_device(name))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(CommandJ8::QueuePrune(parse_id(id)?, devices))
+                }
+                [action] if action == "clear" => Ok(CommandJ8::QueueClear),
+                [action, names @ ..]
+                    if matches!(action.as_str(), "purge" | "prune") && !names.is_empty() =>
+                {
+                    let devices = names
+                        .iter()
+                        .map(|name| parse_device(name))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(CommandJ8::QueuePurge(devices))
+                }
+                _ => Err(usage()),
+            }
+        }
         "help" | "--help" | "-h" if args.len() == 1 => Ok(CommandJ8::Help),
         "queue" => {
             let Some(action) = args.get(1).map(String::as_str) else {
@@ -822,6 +868,10 @@ pub fn execute_j8(
             CommandJ8::QueuePurge(ids) => {
                 let n = engine.queue_purge(&ids)?;
                 let _ = writeln!(s, "{n} item(s) modified");
+            }
+            CommandJ8::QueuePrune(id, devices) => {
+                let n = engine.queue_prune(id, &devices)?;
+                let _ = writeln!(s, "{n} device change(s) pruned from item {id}");
             }
             CommandJ8::QueueClear => {
                 let n = engine.queue_clear()?;

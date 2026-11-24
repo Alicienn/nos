@@ -23,6 +23,15 @@ use super::*;
 use nos_north::commands::ServiceRequest;
 use nos_north::tls::{NorthPlan, NorthboundCommitResult};
 
+fn service_request_reference(request: &ServiceRequest) -> String {
+    match request {
+        ServiceRequest::Create { point, .. } => point.clone(),
+        ServiceRequest::Modify { point, key, .. }
+        | ServiceRequest::Delete { point, key }
+        | ServiceRequest::Redeploy { point, key } => format!("{point}[{key}]"),
+    }
+}
+
 /// What a service plan stands for: the requests and the text of their preview.
 #[derive(Clone)]
 pub(super) struct ServiceCommit {
@@ -720,6 +729,7 @@ impl ServerCore {
         if options.without_effect {
             return Ok(NorthboundCommitResult {
                 transaction: id,
+                queue_id: None,
                 version: None,
                 plan_text: Some(commit.text),
             });
@@ -730,6 +740,106 @@ impl ServerCore {
         }
         if let Some(label) = &options.label {
             message.push_str(&format!(" label {label}"));
+        }
+        let queue_settings = self
+            .queue_settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let global_default =
+            self.commit_queue_enabled_by_default(&[], queue_settings.activated_by_default)?;
+        let queue_requested = options
+            .commit_queue
+            .as_ref()
+            .is_some_and(|request| request.dispatch != nos_txn::commit_queue::Dispatch::Bypass)
+            || (options.commit_queue.is_none() && global_default);
+        if queue_requested {
+            let (service_plan, _, _, _, service_lock) = self
+                .server
+                .compute_service_batch_plan_with_context(
+                    &commit.requests,
+                    commit.server_config.as_deref(),
+                    Some(&self.schema_server),
+                    &commit.candidate_targets,
+                )
+                .await?;
+            let mut stored = nos_services::memory::plan_annexes(&service_plan)
+                .map_err(|error| NorthError::Service(Box::new(error)))?;
+            if let Some(bytes) = &commit.server_config {
+                stored.writes.push(nos_services::memory::MemoryAnnex {
+                    key: SERVER_CONFIG_ANNEX_KEY.to_owned(),
+                    bytes: bytes.clone(),
+                });
+            }
+            let cycle = CycleServices::new(
+                Arc::clone(&self.server.services_registry),
+                Arc::clone(&self.server.schemas_services) as Arc<dyn FournisseurSchemasService>,
+            );
+            let transaction = cycle
+                .schedule(
+                    &service_plan,
+                    self.server.as_ref(),
+                    &OptionsTransaction::new_items(&identity.name, &message),
+                    &stored,
+                )
+                .map_err(|error| NorthError::Service(Box::new(error)))?;
+            let mut queue_request =
+                options
+                    .commit_queue
+                    .clone()
+                    .unwrap_or(nos_north::tls::NorthCommitQueueOptions {
+                        dispatch: nos_txn::commit_queue::Dispatch::Asynchronous,
+                        timeout: None,
+                        error_option: None,
+                        services: Vec::new(),
+                    });
+            if !transaction.devices.is_empty() {
+                queue_request.services = commit
+                    .requests
+                    .iter()
+                    .map(service_request_reference)
+                    .collect();
+                let (queue_id, finished) = self
+                    .deposit_device_transaction(
+                        transaction,
+                        &identity.name,
+                        &message,
+                        queue_request,
+                    )
+                    .await?;
+                if let Some((device, reason)) =
+                    finished.as_ref().and_then(|item| item.failed_items.first())
+                {
+                    return Err(NorthError::CommitQueue(Box::new(
+                        nos_txn::errors::CommitQueueError::SendFailed {
+                            device: device.clone(),
+                            reason: reason.clone(),
+                        },
+                    )));
+                }
+                drop(service_lock);
+                self.service_plans
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+                if commit.candidate {
+                    self.clear_service_candidate();
+                    for (device, _) in &commit.candidate_targets {
+                        self.candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(device);
+                    }
+                    self.invalidate_candidate_plans();
+                }
+                return Ok(NorthboundCommitResult {
+                    transaction: id,
+                    queue_id: Some(queue_id),
+                    version: None,
+                    plan_text: None,
+                });
+            }
+            drop(service_lock);
         }
         let groups = self.service_groups(&commit.requests)?;
         let report = self
@@ -790,6 +900,7 @@ impl ServerCore {
         }
         Ok(NorthboundCommitResult {
             transaction: id,
+            queue_id: None,
             version,
             plan_text: None,
         })
