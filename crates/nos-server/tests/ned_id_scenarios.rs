@@ -779,6 +779,230 @@ async fn multi_ned_service_end_to_end_dry_run_commit_sync_from_and_check_sync() 
 }
 
 #[tokio::test]
+async fn first_use_actions_and_service_commit_connect_without_prior_session() {
+    let work = TempWorkDir::new("first-use-connection");
+    let profiles_dir = work.path().join("profiles");
+    std::fs::create_dir_all(&profiles_dir).expect("profiles dir");
+    std::fs::write(
+        profiles_dir.join("registre.yaml"),
+        "version_format: 1\nprofiles: {}\n",
+    )
+    .expect("empty profile registry");
+
+    let ned_packages = work.path().join("ned-packages");
+    write_ned_package(
+        &ned_packages,
+        "ned-v1",
+        "x-nc-1.0",
+        NED_NS_V1,
+        ROUTER_V1_YANG,
+    );
+    write_ned_package(
+        &ned_packages,
+        "ned-v2",
+        "x-nc-2.0",
+        NED_NS_V2,
+        ROUTER_V2_YANG,
+    );
+    let svc_packages = work.path().join("svc-packages");
+    write_service_package(&svc_packages);
+
+    let mut simulators = Vec::new();
+    for name in ["check", "compare", "commit", "v2"] {
+        let (capability, initial_config) = if name == "v2" {
+            (
+                "urn:example:x-router:2.0?module=x-router&revision=2026-01-01",
+                format!(
+                    r#"<data xmlns="{BASE_NS}"><system xmlns="urn:example:x-router:2.0"><host-name>{name}-init</host-name></system></data>"#
+                ),
+            )
+        } else {
+            (
+                "urn:example:x-router:1.0?module=x-router&revision=2025-01-01",
+                format!(
+                    r#"<data xmlns="{BASE_NS}"><router xmlns="urn:example:x-router:1.0"><hostname>{name}-init</hostname></router></data>"#
+                ),
+            )
+        };
+        simulators.push((
+            name,
+            start_router_simulator(
+                &format!("sim-first-use-{name}"),
+                capability,
+                &initial_config,
+                true,
+            )
+            .await,
+        ));
+    }
+
+    let configuration = Configuration {
+        data: work.path().join("data"),
+        cache_schemas: work.path().join("cache-schemas"),
+        profiles: profiles_dir,
+        ..Configuration::default()
+    };
+    let server = Arc::new(Server::open(&configuration).expect("open server"));
+    let loader = Arc::new(Loader::new(ConfigLoader {
+        state_directory: work.path().join("loader-state"),
+        ..ConfigLoader::default()
+    }));
+    loader
+        .do_load(&[ned_packages.clone(), svc_packages.clone()])
+        .await
+        .expect("load packages");
+    server.attach_loader_j6(loader);
+    let states = server
+        .load_package_services(&svc_packages)
+        .expect("load service package");
+    assert_eq!(states.len(), 1);
+    assert_eq!(
+        states[0].error, None,
+        "service package error: {:?}",
+        states[0]
+    );
+
+    let ncs = NcsModelSource::embedded();
+    let served = server_schema::build_with_ned_identities(
+        Some(&ncs),
+        &server.package_yang_files(),
+        &server.ned_identities(),
+    )
+    .expect("build server schema");
+    assert!(served.refused.is_empty(), "refused: {:?}", served.refused);
+    let core = Arc::new(
+        ServerCore::new(Arc::clone(&server), Arc::new(served.schema))
+            .with_package_modules(served.package_modules),
+    );
+    let core_dyn: Arc<dyn Core> = core.clone();
+    let context = Arc::new(ListenersContext::new(
+        core_dyn,
+        Arc::new(NoAuth),
+        ListenerLimits::default(),
+    ));
+
+    let mut commands = vec!["configure".to_owned()];
+    for (name, simulator) in &simulators {
+        commands.push(format!("devices device {name} address 127.0.0.1"));
+        commands.push(format!(
+            "devices device {name} port {}",
+            simulator.address().port()
+        ));
+        let ned_id = if *name == "v2" {
+            "x-nc-2.0:x-nc-2.0"
+        } else {
+            "x-nc-1.0:x-nc-1.0"
+        };
+        commands.push(format!(
+            "devices device {name} device-type netconf ned-id {ned_id}"
+        ));
+        commands.push(format!(
+            "devices device {name} credentials CARGO_PKG_NAME CARGO_MANIFEST_DIR"
+        ));
+    }
+    commands.push("commit".to_owned());
+    for name in ["check", "compare", "commit", "v2"] {
+        commands.push(format!("devices device {name} ssh fetch-host-keys"));
+    }
+    let cli_out = run_cli_lines(&context, &commands).await;
+    assert!(cli_out.contains("commit"), "device setup: {cli_out}");
+    assert!(simulators.iter().all(|(_, sim)| sim.log().is_empty()));
+
+    let action_out = run_cli_lines(
+        &context,
+        &[
+            "devices device check check-sync".to_owned(),
+            "devices device compare compare-config".to_owned(),
+            "devices device v2 check-sync".to_owned(),
+        ],
+    )
+    .await;
+    assert!(
+        action_out.contains("check") && action_out.contains("compare"),
+        "first-use actions: {action_out}"
+    );
+    for name in ["check", "compare", "v2"] {
+        let simulator = &simulators
+            .iter()
+            .find(|(device, _)| *device == name)
+            .unwrap()
+            .1;
+        assert!(
+            simulator.log().iter().any(|message| {
+                message.direction == Direction::Received && message.xml.contains("<hello")
+            }),
+            "{name} action did not open a session and receive the hello"
+        );
+    }
+
+    let session = InfoSession {
+        id: 21,
+        identity: Identity::new_value(
+            "operator",
+            Method::Password,
+            IpAddr::from([127, 0, 0, 1]),
+            Listener::Netconf,
+        )
+        .with_session(21),
+        opened_at: Timestamp(1),
+        rpc_received: 0,
+        rpc_in_error: 0,
+    };
+    let ops = OperationsNetconf::new_items(Arc::clone(&context));
+    let edit = r#"<edit-config><target><candidate/></target><config>
+        <services xmlns="http://tail-f.com/ns/ncs">
+          <link xmlns="urn:example:link-service">
+            <name>first-use-service</name><device>commit</device>
+            <iface-name>eth9</iface-name><description>first-use</description>
+          </link>
+        </services>
+      </config></edit-config>"#;
+    let edit_reply = send_netconf_rpc(&ops, &session, edit).await;
+    assert!(
+        edit_reply.contains("<ok"),
+        "service edit-config: {edit_reply}"
+    );
+    let plan = core
+        .prepare_candidate_plan(&session.identity)
+        .await
+        .expect("prepare first-use service commit");
+    let result = core
+        .apply_plan(
+            &session.identity,
+            &plan,
+            &NorthCommitOptions::new_items("first-use"),
+        )
+        .await
+        .expect("commit service to never-connected device");
+    assert!(result.plan_text.is_none());
+
+    let simulator = &simulators
+        .iter()
+        .find(|(device, _)| *device == "commit")
+        .unwrap()
+        .1;
+    let log = simulator.log();
+    assert!(
+        log.iter().any(|message| {
+            message.direction == Direction::Received && message.xml.contains("<hello")
+        }),
+        "commit did not open a session and receive the hello: {log:?}"
+    );
+    assert!(
+        log.iter().any(|message| {
+            message.direction == Direction::Received && message.xml.contains("<commit")
+        }),
+        "commit RPC was not sent after the first hello: {log:?}"
+    );
+    let running = simulator.config(Datastore::Running).serialize();
+    assert!(
+        running.contains("<name>eth9</name>")
+            && running.contains("<description>first-use</description>"),
+        "service configuration was not committed: {running}"
+    );
+}
+
+#[tokio::test]
 async fn implicit_netconf_profile_adapts_confirmed_commit_to_device_capabilities() {
     let work = TempWorkDir::new("implicit-profile-confirmed-commit");
     let profiles_dir = work.path().join("profiles");
