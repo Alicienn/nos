@@ -1,5 +1,5 @@
-//! compatibility target template engine conformance tests (`nos-services`):
-//! Covers every point of the compatibility target template & XPath specification.
+//! Independently authored template and XPath compatibility tests (`nos-services`).
+//! The project tests define the observable contract exercised here.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -836,7 +836,7 @@ fn empty_expression_ignored_and_string_forces_empty_and_list_key_type_checked() 
 }
 
 #[test]
-fn nso_xpath_extensions_inside_templates() {
+fn xpath_extensions_inside_templates() {
     let tree = build_view(&[
         ("/score[.='10']", "10"),
         ("/score[.='20']", "20"),

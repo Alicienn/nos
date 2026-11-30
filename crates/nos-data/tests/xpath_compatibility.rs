@@ -1,5 +1,5 @@
-//! compatibility target XPath conformance tests (`nos-data`):
-//! - NSO string-order relational comparisons (`'9' > '11'`, `number()`)
+//! Independently authored XPath compatibility tests (`nos-data`):
+//! - string-order relational comparisons (`'9' > '11'`, `number()`)
 //! - `deref`, `re-match`, `string-compare`, `compare`, `min`, `max`, `avg`,
 //!   `band`, `bor`, `bxor`, `bnot`, `sort-by` (with `tailf:secondary-index`)
 
@@ -157,7 +157,7 @@ fn eval(ctx: &XPathContext<'_>, expr: &str) -> XPathValue {
 }
 
 #[test]
-fn nso_extension_function_lists() {
+fn extension_function_lists() {
     assert_eq!(nso_core_functions().len(), 4);
     let mut names: Vec<&str> = nso_extension_functions()
         .into_iter()
