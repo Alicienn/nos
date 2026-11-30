@@ -3343,7 +3343,7 @@ mod tests {
 
     #[test]
     fn commit_queue_modes_are_accepted() {
-        // compatibility target commit-queue supports asynchronous, synchronous, and bypass dispatch.
+        // The project contract supports asynchronous, synchronous, and bypass dispatch.
         for command in [
             "commit commit-queue async",
             "commit commit-queue sync",

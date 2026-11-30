@@ -1,6 +1,6 @@
 """Error hierarchy and NSO/ConfD error code constants for the `ncs` Python API.
 
-Provides `ncs.error.Error` (with `confd_errno`) and standard `ERR_*` constants matching compatibility target."""
+Provides `ncs.error.Error` (with `confd_errno`) and the compatibility `ERR_*` constants."""
 
 __all__ = [
     "EOF",

@@ -1,0 +1,170 @@
+// Independently authored NOS interoperability declarations. Definitions are limited to the interoperability surface implemented by NOS.
+module tailf-common {
+  yang-version 1.1;
+  namespace "http://tail-f.com/yang/common";
+  prefix tailf;
+
+  organization "NOS project";
+  description
+    "Project-authored declarations for commonly used Tail-f YANG annotations and types.
+     These declarations enable schema compilation and do not implement Tail-f runtime behavior.";
+
+  // Common annotations used by NSO service and NED packages.
+  extension info { argument text; }
+  extension info-html { argument text; }
+  extension hidden { argument mode; }
+  extension callpoint { argument name; }
+  extension actionpoint { argument name; }
+  extension action { argument name; }
+  extension validate { argument name; }
+  extension link { argument target; }
+  extension alt-name { argument name; }
+  extension display-when { argument condition; }
+  extension display-groups { argument groups; }
+  extension sort-order { argument order; }
+  extension non-strict-leafref;
+  extension key-default { argument value; }
+  extension suppress-echo;
+  extension code-name { argument name; }
+  extension cdb-oper;
+  extension export { argument name; }
+  extension annotation-module { argument name; }
+  extension id { argument value; }
+  extension id-value { argument value; }
+  extension java-class-name { argument name; }
+  extension unique-selector { argument path; }
+  extension unique-leaf { argument name; }
+  extension opaque { argument value; }
+  extension secondary-index { argument name; }
+  extension index-leafs { argument value; }
+  extension display-default-order;
+  extension sort-priority { argument value; }
+
+  // SNMP and NED annotations commonly found in device models.
+  extension snmp-mib-module-name { argument name; }
+  extension snmp-name { argument name; }
+  extension snmp-oid { argument oid; }
+  extension snmp-index { argument index; }
+  extension snmp-row-status-column { argument name; }
+  extension snmp-delete-value { argument value; }
+  extension snmp-exclude-object;
+  extension snmp-lax-type-check;
+  extension snmp-ned-accessible-column;
+  extension snmp-ned-delete-before-create;
+  extension snmp-ned-modification-dependent { argument path; }
+  extension snmp-ned-recreate-when-modified;
+  extension snmp-ned-set-before-row-modification;
+  extension snmp-row-status;
+  extension snmp-type { argument type; }
+  extension snmp-trap-type { argument type; }
+  extension snmp-trap-var { argument name; }
+  extension snmp-notification { argument name; }
+  extension snmp-object { argument name; }
+  extension snmp-no-index;
+  extension snmp-set;
+  extension snmp-get;
+  extension snmp-oper;
+
+  // Frequently used CLI annotations. Flag-like statements intentionally have no argument.
+  extension cli-drop-node-name;
+  extension cli-compact-syntax;
+  extension cli-sequence-commands;
+  extension cli-incomplete-command;
+  extension cli-suppress-mode;
+  extension cli-flatten-container;
+  extension cli-hide-in-submode;
+  extension cli-allow-join-with-key;
+  extension cli-expose-key-name;
+  extension cli-show-no;
+  extension cli-full-command;
+  extension cli-diff-dependency { argument path; }
+  extension cli-remove-before-change;
+  extension cli-break-sequence-commands;
+  extension cli-optional-in-sequence;
+  extension cli-prefix-key;
+  extension cli-suppress-list-no;
+  extension cli-range-list-syntax;
+  extension cli-multi-value;
+  extension cli-multi-word-key;
+  extension cli-run-template { argument template; }
+  extension cli-preformatted;
+  extension cli-trim-default;
+
+  // Additional CLI declarations in the project's public compatibility contract.
+  extension cli-add-mode;
+  extension cli-allow-range;
+  extension cli-boolean-no;
+  extension cli-case-insensitive;
+  extension cli-column-stats;
+  extension cli-column-width { argument width; }
+  extension cli-custom-range { argument range; }
+  extension cli-custom-range-actionpoint { argument name; }
+  extension cli-custom-range-enumerator { argument name; }
+  extension cli-delete-when-empty;
+  extension cli-disallow-value { argument pattern; }
+  extension cli-display-empty-config;
+  extension cli-display-separated;
+  extension cli-embed-no-on-delete;
+  extension cli-enforce-table;
+  extension cli-exit-command { argument command; }
+  extension cli-explicit-exit;
+  extension cli-expose-ns-prefix;
+  extension cli-flat-list-syntax;
+  extension cli-full-no;
+  extension cli-full-show-path;
+  extension cli-ignore-modified;
+  extension cli-incomplete-no;
+  extension cli-incomplete-show-path;
+  extension cli-key-format { argument format; }
+  extension cli-list-syntax;
+  extension cli-mode-name { argument name; }
+  extension cli-mode-name-actionpoint { argument name; }
+  extension cli-multi-line-prompt { argument prompt; }
+  extension cli-no-key-completion;
+  extension cli-replace-all;
+  extension cli-run-template-enter { argument template; }
+  extension cli-show-long-obu-diffs;
+  extension cli-show-obu-comments;
+  extension cli-show-order-tag { argument tag; }
+  extension cli-show-order-taglist { argument tags; }
+  extension cli-short-no;
+  extension cli-suppress-key-abbreviation;
+  extension cli-suppress-key-sort;
+  extension cli-suppress-leafref-in-diff;
+  extension cli-suppress-no;
+  extension cli-suppress-quotes;
+  extension cli-suppress-range;
+  extension cli-suppress-show-conf-path;
+  extension cli-suppress-show-match;
+  extension cli-suppress-show-path;
+  extension cli-suppress-table;
+  extension cli-suppress-validation-warning-prompt;
+  extension cli-value-display-hint { argument hint; }
+
+  // Common compatibility typedefs. Their value spaces are intentionally conservative.
+  typedef ip-address-and-prefix-length {
+    type string;
+    description "IP address optionally followed by a prefix length.";
+  }
+  typedef ipv4-address-and-prefix-length {
+    type string;
+    description "IPv4 address optionally followed by a prefix length.";
+  }
+  typedef ipv6-address-and-prefix-length {
+    type string;
+    description "IPv6 address optionally followed by a prefix length.";
+  }
+  typedef hex-list { type string; }
+  typedef octet-list { type string; }
+  typedef size { type uint32; }
+  typedef aes-cfb-128-encrypted-string { type string; }
+  typedef aes-256-cfb-128-encrypted-string { type string; }
+  typedef des3-cbc-encrypted-string { type string; }
+  typedef md5-digest-string { type string; }
+  typedef sha-256-digest-string { type string; }
+  typedef sha-512-digest-string { type string; }
+  typedef node-instance-identifier {
+    type instance-identifier { require-instance false; }
+  }
+  typedef cli-template-string { type string; }
+}

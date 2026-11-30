@@ -1,6 +1,6 @@
 """Data providers, actions, validations and service operation constants for `ncs.dp`.
 
-Reproduces the public names and behaviors of `ncs.dp` for compatibility target compatibility."""
+Implements the public names and behaviors defined by the project's compatibility contract."""
 
 import inspect as _inspect
 import threading as _threading
@@ -27,7 +27,7 @@ __all__ = [
     "take_worker_socket",
 ]
 
-# Service modification operation constants (compatibility target).
+# Service modification operation constants defined by the project contract.
 NCS_SERVICE_CREATE = 0
 NCS_SERVICE_UPDATE = 1
 NCS_SERVICE_DELETE = 2

@@ -1,0 +1,44 @@
+// Independently authored NOS interoperability declarations. Definitions are limited to the interoperability surface implemented by NOS.
+module tailf-kicker {
+  yang-version 1.1;
+  namespace "http://tail-f.com/ns/kicker";
+  prefix kicker;
+
+  organization "NOS project";
+  description
+    "Project-authored configuration shape for data and notification actions.";
+
+  container kickers {
+    list data-kicker {
+      key "id";
+      leaf id { type string; }
+      leaf monitor { type string; mandatory true; }
+      leaf trigger-expr { type string; mandatory true; }
+      leaf trigger-type {
+        type enumeration { enum enter; enum enter-and-leave; }
+        default enter;
+      }
+      leaf kick-node { type string; mandatory true; }
+      leaf action-name { type string; mandatory true; }
+      list variable {
+        key "name";
+        leaf name { type string; }
+        leaf value { type string; mandatory true; }
+      }
+      leaf priority { type int32; default 0; }
+      leaf trigger-on-delete { type boolean; default false; }
+    }
+    list notification-kicker {
+      key "id";
+      leaf id { type string; }
+      leaf selector-expr { type string; mandatory true; }
+      leaf kick-node { type string; mandatory true; }
+      leaf action-name { type string; mandatory true; }
+      list variable {
+        key "name";
+        leaf name { type string; }
+        leaf value { type string; mandatory true; }
+      }
+    }
+  }
+}

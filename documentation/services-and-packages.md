@@ -36,7 +36,7 @@ sent.
 
 ## Packages
 
-A service package follows the format of compatibility target packages:
+A service package follows the format defined by the project's compatibility contract:
 
 ```text
 my-package/

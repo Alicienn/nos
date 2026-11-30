@@ -1,6 +1,6 @@
 //! Nano-services and reactive re-deploy (kickers) engine.
 //!
-//! Implements compatibility target nano-service semantics:
+//! Implements the project's public nano-service compatibility contract:
 //! - Plan outlines and service behavior trees parsed from YANG extensions ([`model`]);
 //! - Operational plan state, zombies, and CLI/data-tree rendering ([`plan`]);
 //! - Data kickers indexed by path prefix with trigger coalescing and anti-loop guards ([`kicker`]);

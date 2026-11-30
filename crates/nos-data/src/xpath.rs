@@ -1379,7 +1379,7 @@ impl<'a> XPathContext<'a> {
         self.string_comparison
     }
 
-    /// Registers all compatibility target XPath extension functions (`string-compare`, `compare`, `min`, `max`,
+    /// Registers the project's XPath compatibility extensions (`string-compare`, `compare`, `min`, `max`,
     /// `avg`, `band`, `bor`, `bxor`, `bnot`, `sort-by`) and enables NSO string-order relational
     /// comparisons.
     pub fn with_nso_extensions(mut self) -> XPathContext<'a> {
@@ -2982,7 +2982,7 @@ fn identity_from_text(
 }
 
 // ---------------------------------------------------------------------------------------------
-// compatibility target XPath extension functions
+// Project XPath compatibility extension functions
 // ---------------------------------------------------------------------------------------------
 
 /// The 4 core NSO XPath functions (`sort-by`, `compare`, `max`, `min`), exposed separately for
@@ -2996,7 +2996,7 @@ pub fn nso_core_functions() -> Vec<(&'static str, Arc<dyn XPathFunction>)> {
     ]
 }
 
-/// All compatibility target XPath extension functions: `string-compare`, `compare`, `min`, `max`, `avg`,
+/// Project XPath compatibility extensions: `string-compare`, `compare`, `min`, `max`, `avg`,
 /// `band`, `bor`, `bxor`, `bnot`, `sort-by`.
 pub fn nso_extension_functions() -> Vec<(&'static str, Arc<dyn XPathFunction>)> {
     vec![

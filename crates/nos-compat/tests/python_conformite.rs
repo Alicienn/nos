@@ -1,4 +1,4 @@
-//! End-to-end compatibility target Python API conformance tests against the project Rust `PythonBridge`
+//! End-to-end Python API compatibility tests against the project Rust `PythonBridge`.
 //! and real `nos-yang` / `nos-data` / `nos-services` (`ServicePointRegistry` + `SandboxAccess`).
 
 use std::collections::BTreeMap;

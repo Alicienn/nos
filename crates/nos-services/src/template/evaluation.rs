@@ -714,7 +714,7 @@ impl Template {
 
 /// The XPath functions specific to NSO provided by the engine: `sort-by`, `compare`, `max`, `min`
 /// (`NSO-TEMPLATE-FONCTION-03`, `-04`; rules in §3.5 of the proposal). Registered by
-/// `Template::apply` together with the full compatibility target extension set (`string-compare`, `avg`,
+/// `Template::apply` together with the project extension set (`string-compare`, `avg`,
 /// `band`, `bor`, `bxor`, `bnot`).
 ///
 /// ```no_run

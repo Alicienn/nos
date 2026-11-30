@@ -1,0 +1,437 @@
+// Independently authored NOS interoperability declarations. Definitions are limited to the interoperability surface implemented by NOS.
+module tailf-ncs {
+  yang-version 1.1;
+  namespace "http://tail-f.com/ns/ncs";
+  prefix ncs;
+
+  import tailf-common { prefix tailf; }
+  import tailf-ncs-ned { prefix ned; }
+
+  organization "NOS project";
+  description
+    "Project-authored schema surface for commonly used NSO service and device data.
+     Runtime operations beyond the explicitly supported servicepoint annotation are not implemented.";
+
+  extension servicepoint { argument name; }
+
+  // Nano-service plan outline and behavior tree extensions.
+  extension plan-outline { argument name; }
+  extension component-type { argument name; }
+  extension state { argument name; }
+  extension create;
+  extension delete;
+  extension nano-callback;
+  extension pre-condition;
+  extension all;
+  extension any;
+  extension monitor { argument path; }
+  extension trigger-expr { argument expr; }
+  extension trigger-on-delete;
+  extension post-action-node { argument path; }
+  extension action-name { argument name; }
+  extension result-expr { argument expr; }
+  extension sync;
+  extension service-behavior-tree { argument servicepoint; }
+  extension plan-outline-ref { argument name; }
+  extension selector;
+  extension create-component { argument name; }
+  extension component-type-ref { argument name; }
+  extension multiplier;
+  extension foreach { argument path; }
+  extension variable { argument name; }
+  extension value-expr { argument expr; }
+  extension when { argument expr; }
+  extension property { argument name; }
+  extension value { argument val; }
+  extension property-list;
+  extension description { argument text; }
+
+  // Nano-service plan identities.
+  identity plan-component-type {
+    description "Base identity for nano-service plan component types.";
+  }
+  identity self {
+    base plan-component-type;
+    description "Implicit component representing overall service readiness.";
+  }
+  identity plan-state {
+    description "Base identity for nano-service plan states.";
+  }
+  identity init {
+    base plan-state;
+    description "Initial state of every plan component.";
+  }
+  identity ready {
+    base plan-state;
+    description "Final ready state of a plan component.";
+  }
+
+  typedef plan-state-status-t {
+    type enumeration {
+      enum not-reached;
+      enum reached;
+      enum failed;
+    }
+    description "Execution status of a plan state.";
+  }
+
+  typedef post-action-status-t {
+    type enumeration {
+      enum not-reached;
+      enum create-init;
+      enum create-reached;
+      enum delete-init;
+      enum delete-reached;
+      enum failed;
+    }
+    description "Execution status of a state post-action.";
+  }
+
+  grouping nano-plan-data {
+    description "Operational plan state for a nano-service instance.";
+    container plan {
+      config false;
+      list component {
+        key "type name";
+        leaf type {
+          type identityref {
+            base plan-component-type;
+          }
+        }
+        leaf name {
+          type string;
+        }
+        leaf back-track {
+          type boolean;
+          default false;
+        }
+        leaf back-track-goal {
+          type identityref {
+            base plan-state;
+          }
+        }
+        list state {
+          key name;
+          leaf name {
+            type identityref {
+              base plan-state;
+            }
+          }
+          leaf status {
+            type plan-state-status-t;
+          }
+          leaf when {
+            type string;
+          }
+          leaf post-action-status {
+            type post-action-status-t;
+          }
+        }
+      }
+      leaf failed {
+        type empty;
+      }
+      container error-info {
+        leaf message {
+          type string;
+        }
+      }
+    }
+  }
+
+  identity ned-id { base ned:ned-id; }
+  identity netconf-ned-id { base ned:netconf-ned-id; }
+  identity lsa-netconf { base ned:lsa-netconf; }
+  identity cli-ned-id { base ned:cli-ned-id; }
+  identity generic-ned-id { base ned:generic-ned-id; }
+  identity snmp-ned-id { base ned:snmp-ned-id; }
+
+  typedef ned-id { type identityref { base ned-id; } }
+  typedef device-name { type string; }
+  typedef package-name { type string; }
+
+  grouping service-data {
+    container private {
+      config false;
+      description "Private service manager state; data is not writable by service packages.";
+      leaf owner { type string; }
+      leaf opaque { type string; }
+    }
+    container modified {
+      config false;
+      leaf-list device { type leafref { path "/ncs:devices/ncs:device/ncs:name"; } }
+      leaf-list service { type instance-identifier { require-instance false; } }
+    }
+    container directly-modified {
+      config false;
+      leaf-list device { type leafref { path "/ncs:devices/ncs:device/ncs:name"; } }
+      leaf-list service { type instance-identifier { require-instance false; } }
+    }
+    leaf-list device-list {
+      type leafref { path "/ncs:devices/ncs:device/ncs:name"; }
+    }
+    leaf-list used-by-customer-service {
+      type instance-identifier { require-instance false; }
+      config false;
+    }
+    container commit-queue {
+      config false;
+      list item {
+        key id;
+        leaf id { type string; }
+        leaf device { type leafref { path "/ncs:devices/ncs:device/ncs:name"; } }
+        leaf status { type string; }
+      }
+    }
+    container log {
+      config false;
+      list entry {
+        key id;
+        leaf id { type uint32; }
+        leaf message { type string; }
+        leaf time { type string; }
+      }
+    }
+  }
+
+  grouping ned-migration-input {
+    leaf new-ned-id {
+      type identityref { base ned:netconf-ned-id; }
+    }
+    leaf dry-run { type empty; }
+    leaf no-networking { type empty; }
+    leaf verbose { type empty; }
+  }
+
+  grouping ned-migration-output {
+    list modified-path {
+      key path;
+      leaf path { type string; }
+      leaf info { type string; }
+      leaf backward-compatible { type boolean; }
+      list affected-service {
+        key id;
+        leaf id { type string; }
+      }
+    }
+    leaf-list affected-services { type string; }
+    leaf-list affected-services-with-changes { type string; }
+    leaf info { type string; }
+  }
+
+  container services {
+    description "Augmentation point for service package data models.";
+  }
+
+  container devices {
+    container global-settings {
+      container commit-queue {
+        leaf enabled-by-default { type boolean; default false; }
+      }
+    }
+    list device {
+      key name;
+      leaf name { type device-name; }
+      leaf address { type string; }
+      container commit-queue {
+        leaf enabled { type boolean; default false; }
+      }
+      leaf port { type uint16; }
+      leaf authgroup { type string; }
+      container device-type {
+        presence "Select the device protocol type.";
+        choice protocol {
+          mandatory true;
+          case netconf {
+            container netconf {
+              presence "Use NETCONF to manage this device.";
+              leaf ned-id { type identityref { base ned:netconf-ned-id; } }
+            }
+          }
+          case cli {
+            container cli {
+              presence "Use a CLI NED to manage this device.";
+              leaf ned-id { type identityref { base ned:cli-ned-id; } }
+            }
+          }
+          case generic {
+            container generic {
+              presence "Use a generic NED to manage this device.";
+              leaf ned-id { type identityref { base ned:generic-ned-id; } }
+            }
+          }
+          case snmp {
+            container snmp {
+              presence "Use an SNMP NED to manage this device.";
+              leaf ned-id { type identityref { base ned:snmp-ned-id; } }
+            }
+          }
+        }
+      }
+      container state {
+        config false;
+        leaf admin-state { type string; }
+        leaf connect-result { type string; }
+        leaf ned-warning { type string; }
+      }
+      anydata config;
+      action migrate {
+        input { uses ned-migration-input; }
+        output { uses ned-migration-output; }
+      }
+    }
+    container commit-queue {
+      config false;
+      list queue-item {
+        key id;
+        leaf id { type uint64; }
+        leaf status {
+          type enumeration {
+            enum waiting;
+            enum executing;
+            enum completed;
+            enum failed;
+          }
+        }
+        leaf-list device {
+          type leafref { path "/ncs:devices/ncs:device/ncs:name"; }
+        }
+        leaf-list service { type string; }
+        action lock { }
+        action unlock { }
+        action delete { }
+        action prune {
+          input {
+            leaf-list device {
+              type leafref { path "/ncs:devices/ncs:device/ncs:name"; }
+            }
+          }
+        }
+        action wait-until-completed {
+          input { leaf timeout { type uint32 { range "1..86400"; } } }
+        }
+      }
+      action purge {
+        input {
+          leaf-list device {
+            type leafref { path "/ncs:devices/ncs:device/ncs:name"; }
+          }
+        }
+      }
+      action clear { }
+      action wait-until-empty {
+        input { leaf timeout { type uint32 { range "1..86400"; } } }
+      }
+    }
+    action migrate {
+      input {
+        leaf-list device {
+          type leafref { path "/ncs:devices/ncs:device/ncs:name"; }
+        }
+        leaf old-ned-id {
+          type identityref { base ned:netconf-ned-id; }
+          mandatory true;
+        }
+        uses ned-migration-input;
+      }
+      output {
+        list migrate-result {
+          key device;
+          leaf device {
+            type leafref { path "/ncs:devices/ncs:device/ncs:name"; }
+          }
+          leaf result { type boolean; }
+          leaf info { type string; }
+        }
+        uses ned-migration-output;
+      }
+    }
+    list device-group {
+      key name;
+      leaf name { type string; }
+      leaf description { type string; }
+      leaf-list device-name { type leafref { path "/ncs:devices/ncs:device/ncs:name"; } }
+    }
+    container authgroups {
+      list group {
+        key name;
+        leaf name { type string; }
+        leaf umap { type string; }
+        list user {
+          key name;
+          leaf name { type string; }
+          leaf remote-name { type string; }
+          leaf remote-password { type string; }
+          leaf remote-secondary-password { type string; }
+        }
+      }
+    }
+  }
+
+  container customers {
+    list customer {
+      key id;
+      leaf id { type string; }
+      leaf name { type string; }
+      leaf description { type string; }
+    }
+  }
+
+  container packages {
+    config false;
+    list package {
+      key name;
+      leaf name { type package-name; }
+      leaf directory { type string; }
+      leaf component { type string; }
+      leaf version { type string; }
+    }
+  }
+
+  container zombies {
+    config false;
+    description "Deleted nano-services awaiting back-track completion.";
+    list service {
+      key service-path;
+      leaf service-path { type string; }
+      leaf servicepoint { type string; }
+      uses nano-plan-data;
+      action re-deploy {
+        description "Re-evaluate back-tracking for this zombie service.";
+      }
+      action reactive-re-deploy {
+        description "Trigger a reactive re-deploy for this zombie service.";
+      }
+      action resurrect {
+        description "Restore this zombie service back to an active nano-service.";
+      }
+      action force-back-track {
+        description "Force back-tracking past blocked delete pre-conditions.";
+        input {
+          leaf back-tracking-goal {
+            type string;
+          }
+        }
+      }
+    }
+  }
+
+  container side-effect-queue {
+    config false;
+    description "Queue of post-actions scheduled after transaction commit.";
+    list queue-item {
+      key id;
+      leaf id { type uint64; }
+      leaf service-path { type string; }
+      leaf component-type { type string; }
+      leaf component-name { type string; }
+      leaf state { type string; }
+      leaf action-node { type string; }
+      leaf action-name { type string; }
+      leaf sync { type boolean; }
+      leaf status { type string; }
+      leaf error-message { type string; }
+      leaf attempts { type uint32; }
+    }
+  }
+}
