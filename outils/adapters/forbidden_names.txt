@@ -1,0 +1,4 @@
+# Names that must not appear in adapters/docs (checked by check_docs.py).
+# One name per line, matched as a whole word, case ignored. Lines starting with # are comments.
+# The orchestrator fills this list with project-level reserved identifiers.
+# Standard protocols (SNMP, TL1, REST, RESTCONF) are never listed.

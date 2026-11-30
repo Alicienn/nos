@@ -1,0 +1,73 @@
+# Agent scratch files
+.ai/scratch/
+
+# Parallel-agents harness: raw prompts + transcripts + runtime mirror (never commit or publish)
+agentwork/logs/
+agentwork/state/STATUS_MIRROR.json
+.agentwork-state/
+__pycache__/
+*.py[cod]
+.DS_Store
+target/
+
+# Worktrees des sous-agents (Claude Code)
+.claude/worktrees/
+
+.venv*/
+.venv*
+
+# Liste générée des tests en attente (§1.11 du catalogue)
+outils/ci/tests_en_attente.txt
+
+# Generated and local build artifacts
+*.jar
+*.fxs
+*.bin
+*.zip
+*.tar.gz
+*.tgz
+*.tar.xz
+fuzz/target/
+fuzz/artifacts/
+mutants.out*/
+.env
+*.pem
+*.key
+
+# fichiers bruts de couverture (llvm-cov)
+*.profraw
+
+# Captures de scénarios jamais commitées, où que pointe NOS_CAPTURES
+**/captures/
+
+# coverage.py (tests Python)
+.coverage
+.coverage.*
+
+# dossier de données par défaut du serveur (créé par des exemples de doc pendant les tests)
+nos-donnees/
+
+# Index and conversion notes of the local knowledge base: local only, never committed
+connaissances/index.md
+connaissances/couverture.md
+connaissances/couverture.json
+connaissances/rapport-conversion.md
+connaissances/journal-conversion.md
+
+# Internal agent notes (specs, reports, decisions, session notes): local only, never published
+/agentwork/packages/
+/agentwork/reports/
+/agentwork/propositions/
+/agentwork/state/
+/agentwork/logs/
+/agentwork/CATALOGUE.md
+/agentwork/CONTEXT.md
+/agentwork/CONTEXT-lite.md
+/BRIEF-AGENTS.md
+/LANCEMENT-ORCHESTRATEUR.md
+/.ai/session.md
+/.ai/decisions.md
+/.ai/plans/
+/.ai/notes/
+/.ai/drafts/
+/.ai/scratch/

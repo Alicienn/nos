@@ -1,0 +1,76 @@
+{
+  "permissions": {
+    "defaultMode": "acceptEdits",
+    "allow": [
+      "Read",
+      "Edit",
+      "Write",
+      "Glob",
+      "Grep",
+      "Bash(cargo:*)",
+      "Bash(git:*)",
+      "Bash(containerlab:*)",
+      "Bash(python3 outils/:*)",
+      "Bash(python3 -m pytest:*)",
+      "Bash(bash outils/:*)",
+      "Bash(outils/:*)",
+      "Bash(wsl -e bash -c:*)",
+      "Bash(wsl.exe -e bash -c:*)"
+    ],
+    "deny": [
+      "Bash(git reset --hard:*)",
+      "Bash(cargo install:*)",
+      "Bash(cargo publish:*)",
+      "Bash(sudo:*)",
+      "Bash(rm -rf:*)",
+      "Bash(wsl --terminate:*)",
+      "Bash(wsl.exe --terminate:*)",
+      "PowerShell(wsl --terminate:*)",
+      "PowerShell(wsl.exe --terminate:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git push --force-with-lease:*)",
+      "Bash(git push --delete:*)",
+      "Bash(git remote:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/outils/hooks/garde_bash.py\" || exit 2",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/outils/hooks/avant_commit.py\" || exit 2",
+            "timeout": 1800
+          }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/outils/hooks/garde_bash.py\" --powershell || exit 2",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/outils/hooks/garde_lecture.py\" || exit 2",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

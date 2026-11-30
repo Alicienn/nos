@@ -1,0 +1,443 @@
+# Intégration continue à chaque fusion (WP020). Contrôlé par outils/ci/verifier_workflows.py.
+# Voir outils/ci/README.md pour les tâches, les exécuteurs self-hosted à fournir et la façon de relancer.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Without debug info the workspace test build fits on a hosted runner (it exceeded the disk).
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  format-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: actions/cache@v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-lint-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-lint-${{ runner.os }}-
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  documentation:
+    # rustdoc sans avertissement (liens cassés, blocs mal formés).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: actions/cache@v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-doc-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-doc-${{ runner.os }}-
+      - name: Documentation (rustdoc, avertissements refusés)
+        run: cargo doc --workspace --no-deps
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: actions/cache@v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-tests-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-tests-${{ runner.os }}-
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ~/.nos-outils
+          key: outils-tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+      - name: Outils (versions fixes)
+        run: |
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Dépendances Python des adaptateurs (avant les tests Rust qui les lancent)
+        run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
+      - name: Tests du workspace (sans banc_*, sans les tests en attente)
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          outils/verif-rouge/tests_complets.sh --workspace
+      - name: Tests Python de nos-compat (à partir de J6)
+        if: hashFiles('crates/nos-compat/python/tests/**') != ''
+        run: |
+          pip install pytest==8.3.4 coverage==7.6.10 mutmut==3.2.0 grpcio==1.85.1 protobuf==7.36.2
+          outils/verif-rouge/tests_complets.sh --py crates/nos-compat/python/tests
+      - name: Tests de documentation
+        run: cargo test --workspace --doc
+
+  couverture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml, avec llvm-tools-preview)
+        run: rustup toolchain install
+      - uses: actions/cache@v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-cov-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-cov-${{ runner.os }}-
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ~/.nos-outils
+          key: outils-cov-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+      - name: Outils (versions fixes)
+        run: |
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
+          cargo install --locked --root "$HOME/.nos-outils" cargo-llvm-cov --version 0.6.16
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Dépendances Python des adaptateurs (avant les tests Rust qui les lancent)
+        run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
+      - name: Couverture des lignes (hors tests en attente)
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          filtre="$(python3 outils/ci/filtre_nextest.py)"
+          mkdir -p target
+          cargo llvm-cov nextest --workspace --json --summary-only --output-path target/couverture.json --no-tests=pass ${filtre:+-E "$filtre"}
+      - name: Seuils par crate (85 % cœur, 75 % autres)
+        run: python3 outils/ci/seuils.py couverture target/couverture.json
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: couverture
+          path: target/couverture.json
+          if-no-files-found: ignore
+
+  mutation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: actions/cache@v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-mut-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-mut-${{ runner.os }}-
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ~/.nos-outils
+          key: outils-mut-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+      - name: Outils (versions fixes)
+        run: |
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
+          cargo install --locked --root "$HOME/.nos-outils" cargo-mutants --version 25.0.1
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Dépendances Python des adaptateurs (avant les tests Rust qui les lancent)
+        run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
+      - name: Diff de la PR (ou du push)
+        id: diff
+        env:
+          EVENEMENT: ${{ github.event_name }}
+          BASE_PR: ${{ github.base_ref }}
+          AVANT_PUSH: ${{ github.event.before }}
+        run: |
+          mkdir -p target
+          if [ "$EVENEMENT" = "pull_request" ]; then base="origin/$BASE_PR"; else base="$AVANT_PUSH"; fi
+          git rev-parse --verify --quiet "$base^{commit}" > /dev/null || base="HEAD~1"
+          git diff "$base"...HEAD -- '*.rs' > target/pr.diff
+          if [ -s target/pr.diff ]; then echo "vide=false" >> "$GITHUB_OUTPUT"; else echo "vide=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Mutation des lignes modifiées
+        if: steps.diff.outputs.vide != 'true'
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          filtre="$(python3 outils/ci/filtre_nextest.py)"
+          # cargo mutants rend 2 (mutants manqués) ou 3 (délais) : c'est seuils.py qui juge, par crate.
+          cargo mutants --in-diff target/pr.diff --test-tool=nextest --output target/mutants --workspace -- --no-tests=pass ${filtre:+-E "$filtre"} || statut=$?
+          case "${statut:-0}" in 0|2|3) ;; *) echo "cargo mutants a échoué (code ${statut})"; exit 1 ;; esac
+          if [ ! -f target/mutants/mutants.out/outcomes.json ]; then echo "Aucun mutant testé (aucun changement de code Rust) : rien à mesurer."; exit 0; fi
+          python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mutation
+          path: target/mutants/mutants.out
+          if-no-files-found: ignore
+
+  fuzz-court:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+      # La chaîne nightly (version datée fixe) n'est installée que pour cette tâche.
+      - name: Chaîne Rust datée (cette tâche seulement)
+        run: rustup toolchain install nightly-2026-10-01 --profile minimal
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ~/.nos-outils
+          key: outils-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+      - name: Outils (versions fixes)
+        run: |
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          cargo install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
+      - name: Compilation des cibles
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          cargo +nightly-2026-10-01 fuzz build
+      - name: 60 s par cible (corpus dans target/fuzz-corpus)
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          statut=0
+          for f in fuzz/fuzz_targets/*.rs; do
+            cible="$(basename "$f" .rs)"
+            mkdir -p "target/fuzz-corpus/$cible"
+            cargo +nightly-2026-10-01 fuzz run "$cible" "target/fuzz-corpus/$cible" -- -max_total_time=60 || { echo "ECHEC fuzz : $cible"; statut=1; }
+          done
+          exit "$statut"
+      - uses: actions/upload-artifact@v4.6.2
+        if: failure()
+        with:
+          name: fuzz-plantages
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
+  python:
+    # À partir de J6 : sans fichier Python modifié dans crates/nos-compat/python/ncs, la tâche ne mesure rien.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Outils Python (versions fixes)
+        run: pip install pytest==8.3.4 coverage==7.6.10 mutmut==3.2.0 grpcio==1.85.1 protobuf==7.36.2
+      - name: Couverture et mutation des fichiers Python modifiés (seuils de nos-compat)
+        env:
+          EVENEMENT: ${{ github.event_name }}
+          BASE_PR: ${{ github.base_ref }}
+          AVANT_PUSH: ${{ github.event.before }}
+        run: |
+          if [ "$EVENEMENT" = "pull_request" ]; then base="origin/$BASE_PR"; else base="$AVANT_PUSH"; fi
+          git rev-parse --verify --quiet "$base^{commit}" > /dev/null || base="HEAD~1"
+          fichiers="$(git diff --name-only --diff-filter=AM "$base"...HEAD -- 'crates/nos-compat/python/ncs/*.py' ':(exclude)crates/nos-compat/python/ncs/_proto/*')"
+          if [ -z "$fichiers" ]; then echo "Aucun fichier Python modifié."; exit 0; fi
+          seuil_couverture="$(python3 outils/ci/seuils.py seuil couverture nos-compat)"
+          seuil_mutation="$(python3 outils/ci/seuils.py seuil mutation nos-compat)"
+          python3 -m coverage run --branch --source=crates/nos-compat/python/ncs -m pytest -q crates/nos-compat/python/tests
+          python3 -m coverage report --include="$(echo $fichiers | tr ' ' ',')" --fail-under="$seuil_couverture"
+          python3 outils/verif-rouge/mutation_python.py --seuil "$seuil_mutation" --tests crates/nos-compat/python/tests $fichiers
+
+  outils:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - name: Dépendances système
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ~/.nos-outils
+          key: outils-out-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+      - name: Outils (versions fixes)
+        run: |
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.12"
+      - run: pip install pytest==8.3.4 pyyaml==6.0.2 markitdown==0.1.2 pdfminer.six==20240706
+      - name: Tests des outils
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          python3 -m pytest -q outils
+      - name: Publication checks
+        run: python3 outils/juridique/verifier_proprete.py
+      - name: Réglages des agents
+        run: python3 outils/hooks/verifier_settings.py
+      - name: Fichiers d'exigences
+        run: python3 outils/exigences/valider.py connaissances/exigences
+      - name: Exigences extraites à jour
+        run: python3 outils/exigences/extraire.py --verifier
+
+  tracabilite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.12"
+      # Ne bloque que sur une erreur (citation, spec ou fichier d'exigences : code 1 avec --toutes) ; le blocage
+      # par jalon appartient au WP d'intégration du jalon.
+      - name: Rapport de traçabilité
+        run: |
+          mkdir -p target
+          python3 outils/tracabilite/rapport.py --toutes --sortie target/tracabilite.md
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: tracabilite
+          path: target/tracabilite.md
+          if-no-files-found: ignore
+
+  scenarios-verifier:
+    # Contrôle statique des scénarios de jalon ; sauté tant que tests/end-to-end est vide.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - name: Dépendances système
+        if: hashFiles('tests/end-to-end/**') != ''
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        if: hashFiles('tests/end-to-end/**') != ''
+        run: rustup toolchain install
+      - uses: actions/cache@v4.2.3
+        if: hashFiles('tests/end-to-end/**') != ''
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-scn-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-scn-${{ runner.os }}-
+      - name: Vérification statique des scénarios
+        if: hashFiles('tests/end-to-end/**') != ''
+        run: cargo run -p nos-testkit --bin nos-scenario -- --verify tests/end-to-end
+
+  mesures-petit:
+    # Exécuteur dédié et stable : sans lui les mesures ne seraient pas comparables.
+    # Jamais pour une PR venant d'un dépôt tiers.
+    runs-on: [self-hosted, linux, mesures]
+    timeout-minutes: 30
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
+      - name: Place disque du runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      - name: Chaîne Rust du dépôt (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Construction de nos-bench
+        run: cargo build --release -p nos-testkit --bin nos-bench
+      # Code 1 : recul de plus de 5 % ; code 3 : référence incompatible (autre machine ou autre profile).
+      - name: Mesures petit volume
+        run: |
+          export PATH="$PWD/target/release:$PATH"
+          nos-bench --small --machine nos-mesures-1
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mesures-petit
+          path: bench/resultats/local
+          if-no-files-found: ignore

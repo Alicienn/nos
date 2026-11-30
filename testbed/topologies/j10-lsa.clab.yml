@@ -1,0 +1,123 @@
+# J10 LSA testbed: one top node, two lower nodes, two simulators under each lower node.
+# Images are imposed by the operator through variables (fixed tags, never latest).
+# Certificates, host keys, data directories and credentials are generated in testbed/run/j10/
+# by the scenario operator.
+#
+#   nos-top  -> nos-low-1 -> sim-a1, sim-a2
+#            -> nos-low-2 -> sim-b1, sim-b2
+#
+# Only the management network carries traffic: the top node reaches the lower nodes over
+# NETCONF on SSH, the lower nodes reach their simulators the same way.
+name: nos-testbed-j10
+
+mgmt:
+  network: nos-testbed-j10
+  ipv4-subnet: 172.31.252.0/24
+
+topology:
+  nodes:
+    nos-top:
+      kind: linux
+      image: ${NOS_J10_NOS_IMAGE}
+      mgmt-ipv4: 172.31.252.2
+      # The key files are copied by the entry script into a directory the server owns (mode 0600).
+      entrypoint: /bin/sh
+      cmd: /opt/nos/entree-noeud.sh
+      env:
+        NOS_J10_TLS: /run/nos-tls
+        NOS_J10_LOWER_USER: ${NOS_J10_LOWER_USER}
+        NOS_J10_LOWER_PASSWORD: ${NOS_J10_LOWER_PASSWORD}
+      binds:
+        - ../run/j10/nos-top:/run/nos-tls:ro
+        - ../run/j10/nos-top/data:/var/lib/nos
+        - ../scripts/j10/entree-noeud.sh:/opt/nos/entree-noeud.sh:ro
+        - ../config/j10-top.yaml:/etc/nos/config.yaml:ro
+        - ../configs/lsa/lsa.yaml:/etc/nos/lsa.yaml:ro
+        - ../configs/lsa/packages-top:/opt/nos/paquets:ro
+        - ${NOS_J10_PROFILES}:/opt/nos/profils:ro
+
+    nos-low-1:
+      kind: linux
+      image: ${NOS_J10_NOS_IMAGE}
+      mgmt-ipv4: 172.31.252.3
+      # The key files are copied by the entry script into a directory the server owns (mode 0600).
+      entrypoint: /bin/sh
+      cmd: /opt/nos/entree-noeud.sh
+      env:
+        NOS_J10_TLS: /run/nos-tls
+        NOS_J10_SIM_USER: ${NOS_J10_SIM_USER}
+        NOS_J10_SIM_PASSWORD: ${NOS_J10_SIM_PASSWORD}
+      binds:
+        - ../run/j10/nos-low-1:/run/nos-tls:ro
+        - ../run/j10/nos-low-1/data:/var/lib/nos
+        - ../scripts/j10/entree-noeud.sh:/opt/nos/entree-noeud.sh:ro
+        - ../config/j10-lower-1.yaml:/etc/nos/config.yaml:ro
+        - ../configs/lsa/packages-lower:/opt/nos/paquets:ro
+        - ${NOS_J10_PROFILES}:/opt/nos/profils:ro
+
+    nos-low-2:
+      kind: linux
+      image: ${NOS_J10_NOS_IMAGE}
+      mgmt-ipv4: 172.31.252.4
+      # The key files are copied by the entry script into a directory the server owns (mode 0600).
+      entrypoint: /bin/sh
+      cmd: /opt/nos/entree-noeud.sh
+      env:
+        NOS_J10_TLS: /run/nos-tls
+        NOS_J10_SIM_USER: ${NOS_J10_SIM_USER}
+        NOS_J10_SIM_PASSWORD: ${NOS_J10_SIM_PASSWORD}
+      binds:
+        - ../run/j10/nos-low-2:/run/nos-tls:ro
+        - ../run/j10/nos-low-2/data:/var/lib/nos
+        - ../scripts/j10/entree-noeud.sh:/opt/nos/entree-noeud.sh:ro
+        - ../config/j10-lower-2.yaml:/etc/nos/config.yaml:ro
+        - ../configs/lsa/packages-lower:/opt/nos/paquets:ro
+        - ${NOS_J10_PROFILES}:/opt/nos/profils:ro
+
+    sim-a1:
+      kind: linux
+      image: ${NOS_BENCH_SIM_IMAGE}
+      mgmt-ipv4: 172.31.252.11
+      env:
+        NOS_SIM_UTILISATEUR: ${NOS_J10_SIM_USER}
+        NOS_SIM_MOT_DE_PASSE: ${NOS_J10_SIM_PASSWORD}
+      binds:
+        - ../run/j10/sim-a1/hote.cle:/keys/hote.cle:ro
+        - ../configs/lsa/sim/example-device-vlan.yang:/models/example-device-vlan.yang:ro
+      cmd: --listen 0.0.0.0:830 --name sim-a1 --host-key /keys/hote.cle --module /models/example-device-vlan.yang
+
+    sim-a2:
+      kind: linux
+      image: ${NOS_BENCH_SIM_IMAGE}
+      mgmt-ipv4: 172.31.252.12
+      env:
+        NOS_SIM_UTILISATEUR: ${NOS_J10_SIM_USER}
+        NOS_SIM_MOT_DE_PASSE: ${NOS_J10_SIM_PASSWORD}
+      binds:
+        - ../run/j10/sim-a2/hote.cle:/keys/hote.cle:ro
+        - ../configs/lsa/sim/example-device-vlan.yang:/models/example-device-vlan.yang:ro
+      cmd: --listen 0.0.0.0:830 --name sim-a2 --host-key /keys/hote.cle --module /models/example-device-vlan.yang
+
+    sim-b1:
+      kind: linux
+      image: ${NOS_BENCH_SIM_IMAGE}
+      mgmt-ipv4: 172.31.252.13
+      env:
+        NOS_SIM_UTILISATEUR: ${NOS_J10_SIM_USER}
+        NOS_SIM_MOT_DE_PASSE: ${NOS_J10_SIM_PASSWORD}
+      binds:
+        - ../run/j10/sim-b1/hote.cle:/keys/hote.cle:ro
+        - ../configs/lsa/sim/example-device-vlan.yang:/models/example-device-vlan.yang:ro
+      cmd: --listen 0.0.0.0:830 --name sim-b1 --host-key /keys/hote.cle --module /models/example-device-vlan.yang
+
+    sim-b2:
+      kind: linux
+      image: ${NOS_BENCH_SIM_IMAGE}
+      mgmt-ipv4: 172.31.252.14
+      env:
+        NOS_SIM_UTILISATEUR: ${NOS_J10_SIM_USER}
+        NOS_SIM_MOT_DE_PASSE: ${NOS_J10_SIM_PASSWORD}
+      binds:
+        - ../run/j10/sim-b2/hote.cle:/keys/hote.cle:ro
+        - ../configs/lsa/sim/example-device-vlan.yang:/models/example-device-vlan.yang:ro
+      cmd: --listen 0.0.0.0:830 --name sim-b2 --host-key /keys/hote.cle --module /models/example-device-vlan.yang

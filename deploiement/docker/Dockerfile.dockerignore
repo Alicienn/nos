@@ -1,0 +1,21 @@
+target/
+.git/
+.claude/
+agentwork/
+connaissances/
+docs/
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*secret*
+**/*mot-de-passe*
+**/*mot_de_passe*
+**/*password*
+**/*credential*
+**/id_rsa*
+**/id_ed25519*
+# Rust source files are code, not secrets: re-include them even when their name matches a pattern above.
+!crates/**/src/**/*.rs
