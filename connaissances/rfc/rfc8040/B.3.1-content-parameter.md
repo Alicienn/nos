@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.3.1"
 titre: "\"content\" Parameter"
 pages: [123, 126]
-
 ---
 
 <!-- page: 123 -->

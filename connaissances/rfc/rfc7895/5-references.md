@@ -5,7 +5,6 @@ rfc: 7895
 section: "5"
 titre: "References"
 pages: [12, 12]
-
 ---
 
 <!-- page: 12 -->

@@ -5,7 +5,6 @@ rfc: 6243
 section: "A.3.3"
 titre: "<with-defaults> = 'trim'"
 pages: [24, 25]
-
 ---
 
 <!-- page: 24 -->

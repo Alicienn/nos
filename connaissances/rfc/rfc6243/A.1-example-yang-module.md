@@ -5,7 +5,6 @@ rfc: 6243
 section: "A.1"
 titre: "Example YANG Module"
 pages: [20, 21]
-
 ---
 
 <!-- page: 20 -->

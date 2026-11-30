@@ -5,7 +5,6 @@ rfc: 6020
 section: "8"
 titre: "Constraints"
 pages: [108, 108]
-
 ---
 
 <!-- page: 108 -->

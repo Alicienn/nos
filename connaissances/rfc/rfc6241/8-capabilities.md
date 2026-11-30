@@ -5,7 +5,6 @@ rfc: 6241
 section: "8"
 titre: "Capabilities"
 pages: [51, 51]
-
 ---
 
 <!-- page: 51 -->

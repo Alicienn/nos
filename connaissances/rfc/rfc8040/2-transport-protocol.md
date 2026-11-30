@@ -5,7 +5,6 @@ rfc: 8040
 section: "2"
 titre: "Transport Protocol"
 pages: [15, 15]
-
 ---
 
 <!-- page: 15 -->

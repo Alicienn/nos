@@ -5,7 +5,6 @@ rfc: 6241
 section: "F"
 titre: "Changes from RFC 4741"
 pages: [112, 113]
-
 ---
 
 <!-- page: 112 -->

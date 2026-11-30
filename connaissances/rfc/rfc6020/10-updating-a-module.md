@@ -5,7 +5,6 @@ rfc: 6020
 section: "10"
 titre: "Updating a Module"
 pages: [135, 137]
-
 ---
 
 <!-- page: 135 -->

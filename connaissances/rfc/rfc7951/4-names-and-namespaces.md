@@ -5,7 +5,6 @@ rfc: 7951
 section: "4"
 titre: "Names and Namespaces"
 pages: [5, 7]
-
 ---
 
 <!-- page: 5 -->

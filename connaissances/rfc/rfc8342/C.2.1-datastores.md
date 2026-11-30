@@ -5,7 +5,6 @@ rfc: 8342
 section: "C.2.1"
 titre: "Datastores"
 pages: [38, 38]
-
 ---
 
 <!-- page: 38 -->

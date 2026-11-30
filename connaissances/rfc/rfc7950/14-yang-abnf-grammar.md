@@ -5,7 +5,6 @@ rfc: 7950
 section: "14"
 titre: "YANG ABNF Grammar"
 pages: [184, 210]
-
 ---
 
 <!-- page: 184 -->

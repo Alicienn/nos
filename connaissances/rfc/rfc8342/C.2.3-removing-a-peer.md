@@ -5,7 +5,6 @@ rfc: 8342
 section: "C.2.3"
 titre: "Removing a Peer"
 pages: [39, 40]
-
 ---
 
 <!-- page: 39 -->

@@ -5,7 +5,6 @@ rfc: 6241
 section: "E.1.5"
 titre: "Testing the New Configuration"
 pages: [109, 109]
-
 ---
 
 <!-- page: 109 -->

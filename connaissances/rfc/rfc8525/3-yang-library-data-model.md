@@ -5,7 +5,6 @@ rfc: 8525
 section: "3"
 titre: "YANG Library Data Model"
 pages: [6, 8]
-
 ---
 
 <!-- page: 6 -->

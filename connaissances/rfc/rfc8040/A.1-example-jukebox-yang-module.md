@@ -5,7 +5,6 @@ rfc: 8040
 section: "A.1"
 titre: "\"example-jukebox\" YANG Module"
 pages: [106, 111]
-
 ---
 
 <!-- page: 106 -->

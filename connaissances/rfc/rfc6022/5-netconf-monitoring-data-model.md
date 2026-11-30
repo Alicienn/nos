@@ -5,7 +5,6 @@ rfc: 6022
 section: "5"
 titre: "NETCONF Monitoring Data Model"
 pages: [13, 25]
-
 ---
 
 <!-- page: 13 -->

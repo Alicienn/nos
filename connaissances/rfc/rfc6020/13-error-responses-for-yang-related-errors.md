@@ -5,7 +5,6 @@ rfc: 6020
 section: "13"
 titre: "Error Responses for YANG Related Errors"
 pages: [165, 165]
-
 ---
 
 <!-- page: 165 -->

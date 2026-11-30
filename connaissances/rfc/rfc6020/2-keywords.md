@@ -5,7 +5,6 @@ rfc: 6020
 section: "2"
 titre: "Keywords"
 pages: [8, 8]
-
 ---
 
 <!-- page: 8 -->

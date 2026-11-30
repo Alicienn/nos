@@ -5,7 +5,6 @@ rfc: 8641
 section: "A.2"
 titre: "Failure Notifications"
 pages: [57, 58]
-
 ---
 
 <!-- page: 57 -->

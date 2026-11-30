@@ -5,7 +5,6 @@ rfc: 7895
 section: "4"
 titre: "Security Considerations"
 pages: [11, 12]
-
 ---
 
 <!-- page: 11 -->

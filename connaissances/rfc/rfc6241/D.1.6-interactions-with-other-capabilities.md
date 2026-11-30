@@ -5,7 +5,6 @@ rfc: 6241
 section: "D.1.6"
 titre: "Interactions with Other Capabilities"
 pages: [105, 105]
-
 ---
 
 <!-- page: 105 -->

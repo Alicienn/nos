@@ -5,7 +5,6 @@ rfc: 6241
 section: "D.1"
 titre: "capability-name (template)"
 pages: [105, 105]
-
 ---
 
 <!-- page: 105 -->

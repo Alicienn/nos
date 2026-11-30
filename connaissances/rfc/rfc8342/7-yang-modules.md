@@ -5,7 +5,6 @@ rfc: 8342
 section: "7"
 titre: "YANG Modules"
 pages: [20, 26]
-
 ---
 
 <!-- page: 20 -->

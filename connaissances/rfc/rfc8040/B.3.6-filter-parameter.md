@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.3.6"
 titre: "\"filter\" Parameter"
 pages: [134, 134]
-
 ---
 
 <!-- page: 134 -->

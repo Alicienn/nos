@@ -5,7 +5,6 @@ rfc: 8639
 section: "6"
 titre: "Implementation Considerations"
 pages: [66, 67]
-
 ---
 
 <!-- page: 66 -->

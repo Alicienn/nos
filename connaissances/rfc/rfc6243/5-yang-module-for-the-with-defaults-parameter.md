@@ -5,7 +5,6 @@ rfc: 6243
 section: "5"
 titre: "YANG Module for the <with-defaults> Parameter"
 pages: [13, 16]
-
 ---
 
 <!-- page: 13 -->

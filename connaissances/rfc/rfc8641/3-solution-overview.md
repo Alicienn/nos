@@ -5,7 +5,6 @@ rfc: 8641
 section: "3"
 titre: "Solution Overview"
 pages: [6, 6]
-
 ---
 
 <!-- page: 6 -->

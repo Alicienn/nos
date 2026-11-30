@@ -5,7 +5,6 @@ rfc: 7950
 section: "7"
 titre: "YANG Statements"
 pages: [55, 55]
-
 ---
 
 <!-- page: 55 -->

@@ -5,7 +5,6 @@ rfc: 8639
 section: "A"
 titre: "Example Configured Transport Augmentation"
 pages: [75, 77]
-
 ---
 
 <!-- page: 75 -->

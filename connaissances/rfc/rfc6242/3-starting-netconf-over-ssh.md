@@ -5,7 +5,6 @@ rfc: 6242
 section: "3"
 titre: "Starting NETCONF over SSH"
 pages: [2, 3]
-
 ---
 
 <!-- page: 2 -->

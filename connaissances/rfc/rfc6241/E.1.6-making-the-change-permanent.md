@@ -5,7 +5,6 @@ rfc: 6241
 section: "E.1.6"
 titre: "Making the Change Permanent"
 pages: [109, 110]
-
 ---
 
 <!-- page: 109 -->

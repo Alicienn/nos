@@ -5,7 +5,6 @@ rfc: 8342
 section: "2"
 titre: "Objectives"
 pages: [4, 4]
-
 ---
 
 <!-- page: 4 -->

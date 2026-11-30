@@ -5,7 +5,6 @@ rfc: 6022
 section: "4"
 titre: "Examples"
 pages: [9, 9]
-
 ---
 
 <!-- page: 9 -->

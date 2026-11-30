@@ -5,7 +5,6 @@ rfc: 7951
 section: "3"
 titre: "Properties of the JSON Encoding"
 pages: [4, 4]
-
 ---
 
 <!-- page: 4 -->

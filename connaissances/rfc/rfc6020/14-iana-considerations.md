@@ -5,7 +5,6 @@ rfc: 6020
 section: "14"
 titre: "IANA Considerations"
 pages: [167, 168]
-
 ---
 
 <!-- page: 167 -->

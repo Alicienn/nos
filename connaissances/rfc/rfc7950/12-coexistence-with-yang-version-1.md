@@ -5,7 +5,6 @@ rfc: 7950
 section: "12"
 titre: "Coexistence with YANG Version 1"
 pages: [179, 179]
-
 ---
 
 <!-- page: 179 -->

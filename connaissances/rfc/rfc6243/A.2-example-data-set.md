@@ -5,7 +5,6 @@ rfc: 6243
 section: "A.2"
 titre: "Example Data Set"
 pages: [21, 22]
-
 ---
 
 <!-- page: 21 -->

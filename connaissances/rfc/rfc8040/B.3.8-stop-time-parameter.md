@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.3.8"
 titre: "\"stop-time\" Parameter"
 pages: [135, 135]
-
 ---
 
 <!-- page: 135 -->

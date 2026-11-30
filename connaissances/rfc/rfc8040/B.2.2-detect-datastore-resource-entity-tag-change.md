@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.2.2"
 titre: "Detect Datastore Resource Entity-Tag Change"
 pages: [119, 120]
-
 ---
 
 <!-- page: 119 -->

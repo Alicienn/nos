@@ -5,7 +5,6 @@ rfc: 8525
 section: "C"
 titre: "Example YANG Library Instance for an Advanced Server"
 pages: [27, 32]
-
 ---
 
 <!-- page: 27 -->

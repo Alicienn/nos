@@ -5,7 +5,6 @@ rfc: 6020
 section: "9"
 titre: "Built-In Types"
 pages: [111, 111]
-
 ---
 
 <!-- page: 111 -->

@@ -5,7 +5,6 @@ rfc: 6020
 section: "11"
 titre: "YIN"
 pages: [137, 137]
-
 ---
 
 <!-- page: 137 -->

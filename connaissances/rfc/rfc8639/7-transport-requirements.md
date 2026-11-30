@@ -5,7 +5,6 @@ rfc: 8639
 section: "7"
 titre: "Transport Requirements"
 pages: [67, 68]
-
 ---
 
 <!-- page: 67 -->

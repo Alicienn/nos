@@ -5,7 +5,6 @@ rfc: 8342
 section: "5"
 titre: "Architectural Model of Datastores"
 pages: [11, 11]
-
 ---
 
 <!-- page: 11 -->

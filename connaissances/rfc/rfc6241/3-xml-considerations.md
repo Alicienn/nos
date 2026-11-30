@@ -5,7 +5,6 @@ rfc: 6241
 section: "3"
 titre: "XML Considerations"
 pages: [13, 13]
-
 ---
 
 <!-- page: 13 -->

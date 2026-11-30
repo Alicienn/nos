@@ -5,7 +5,6 @@ rfc: 6241
 section: "7"
 titre: "Protocol Operations"
 pages: [35, 35]
-
 ---
 
 <!-- page: 35 -->

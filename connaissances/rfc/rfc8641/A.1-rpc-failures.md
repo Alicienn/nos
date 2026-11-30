@@ -5,7 +5,6 @@ rfc: 8641
 section: "A.1"
 titre: "RPC Failures"
 pages: [56, 57]
-
 ---
 
 <!-- page: 56 -->

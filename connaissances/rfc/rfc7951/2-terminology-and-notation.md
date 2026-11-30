@@ -5,7 +5,6 @@ rfc: 7951
 section: "2"
 titre: "Terminology and Notation"
 pages: [3, 4]
-
 ---
 
 <!-- page: 3 -->

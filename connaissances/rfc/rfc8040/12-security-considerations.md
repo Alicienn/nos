@@ -5,7 +5,6 @@ rfc: 8040
 section: "12"
 titre: "Security Considerations"
 pages: [99, 100]
-
 ---
 
 <!-- page: 99 -->

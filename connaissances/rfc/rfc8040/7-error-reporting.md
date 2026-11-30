@@ -5,7 +5,6 @@ rfc: 8040
 section: "7"
 titre: "Error Reporting"
 pages: [73, 74]
-
 ---
 
 <!-- page: 73 -->

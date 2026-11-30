@@ -5,7 +5,6 @@ rfc: 7950
 section: "9"
 titre: "Built-In Types"
 pages: [141, 141]
-
 ---
 
 <!-- page: 141 -->

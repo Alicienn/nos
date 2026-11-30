@@ -5,7 +5,6 @@ rfc: 8342
 section: "A.1"
 titre: "Define Which YANG Modules Can Be Used in the Datastore"
 pages: [31, 31]
-
 ---
 
 <!-- page: 31 -->

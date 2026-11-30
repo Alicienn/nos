@@ -5,7 +5,6 @@ rfc: 6241
 section: "E.1.7"
 titre: "Releasing the Configuration Lock"
 pages: [110, 110]
-
 ---
 
 <!-- page: 110 -->

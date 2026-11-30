@@ -5,7 +5,6 @@ rfc: 6020
 section: "5"
 titre: "Language Concepts"
 pages: [25, 25]
-
 ---
 
 <!-- page: 25 -->

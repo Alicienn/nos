@@ -5,7 +5,6 @@ rfc: 8040
 section: "8"
 titre: "RESTCONF Module"
 pages: [79, 85]
-
 ---
 
 <!-- page: 79 -->

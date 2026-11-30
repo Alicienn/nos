@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.1.2"
 titre: "Retrieve the Server Module Information"
 pages: [114, 116]
-
 ---
 
 <!-- page: 114 -->

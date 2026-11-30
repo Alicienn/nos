@@ -5,7 +5,6 @@ rfc: 7950
 section: "13"
 titre: "YIN"
 pages: [179, 179]
-
 ---
 
 <!-- page: 179 -->

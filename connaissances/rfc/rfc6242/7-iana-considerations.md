@@ -5,7 +5,6 @@ rfc: 6242
 section: "7"
 titre: "IANA Considerations"
 pages: [9, 9]
-
 ---
 
 <!-- page: 9 -->

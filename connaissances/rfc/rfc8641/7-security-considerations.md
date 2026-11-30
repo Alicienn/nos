@@ -5,7 +5,6 @@ rfc: 8641
 section: "7"
 titre: "Security Considerations"
 pages: [51, 53]
-
 ---
 
 <!-- page: 51 -->

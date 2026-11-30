@@ -5,7 +5,6 @@ rfc: 8342
 section: "A.2"
 titre: "Define Which Subset of YANG-Modeled Data Applies"
 pages: [31, 31]
-
 ---
 
 <!-- page: 31 -->

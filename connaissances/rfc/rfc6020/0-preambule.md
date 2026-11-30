@@ -5,7 +5,6 @@ rfc: 6020
 section: "0"
 titre: "Préambule"
 pages: [1, 7]
-
 ---
 
 <!-- page: 1 -->

@@ -5,7 +5,6 @@ rfc: 8525
 section: "4"
 titre: "YANG Library YANG Module"
 pages: [8, 20]
-
 ---
 
 <!-- page: 8 -->

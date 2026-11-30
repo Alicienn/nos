@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.3.7"
 titre: "\"start-time\" Parameter"
 pages: [134, 134]
-
 ---
 
 <!-- page: 134 -->

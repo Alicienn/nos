@@ -5,7 +5,6 @@ rfc: 8341
 section: "3"
 titre: "NETCONF Access Control Model (NACM)"
 pages: [10, 10]
-
 ---
 
 <!-- page: 10 -->

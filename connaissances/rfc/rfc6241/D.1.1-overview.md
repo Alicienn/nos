@@ -5,7 +5,6 @@ rfc: 6241
 section: "D.1.1"
 titre: "Overview"
 pages: [105, 105]
-
 ---
 
 <!-- page: 105 -->

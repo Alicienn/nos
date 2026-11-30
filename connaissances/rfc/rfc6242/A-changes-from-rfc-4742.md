@@ -5,7 +5,6 @@ rfc: 6242
 section: "A"
 titre: "Changes from RFC 4742"
 pages: [11, 11]
-
 ---
 
 <!-- page: 11 -->

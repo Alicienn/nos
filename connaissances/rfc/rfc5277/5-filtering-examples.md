@@ -5,7 +5,6 @@ rfc: 5277
 section: "5"
 titre: "Filtering Examples"
 pages: [26, 28]
-
 ---
 
 <!-- page: 26 -->

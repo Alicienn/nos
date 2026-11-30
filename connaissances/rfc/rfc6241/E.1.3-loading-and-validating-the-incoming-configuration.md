@@ -5,7 +5,6 @@ rfc: 6241
 section: "E.1.3"
 titre: "Loading and Validating the Incoming Configuration"
 pages: [108, 108]
-
 ---
 
 <!-- page: 108 -->

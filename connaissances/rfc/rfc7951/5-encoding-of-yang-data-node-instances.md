@@ -5,7 +5,6 @@ rfc: 7951
 section: "5"
 titre: "Encoding of YANG Data Node Instances"
 pages: [7, 7]
-
 ---
 
 <!-- page: 7 -->

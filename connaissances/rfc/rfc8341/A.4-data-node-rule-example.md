@@ -5,7 +5,6 @@ rfc: 8341
 section: "A.4"
 titre: "Data Node Rule Example"
 pages: [55, 57]
-
 ---
 
 <!-- page: 55 -->

@@ -5,7 +5,6 @@ rfc: 7950
 section: "18"
 titre: "References"
 pages: [214, 214]
-
 ---
 
 <!-- page: 214 -->

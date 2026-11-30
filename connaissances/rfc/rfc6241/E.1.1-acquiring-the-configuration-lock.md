@@ -5,7 +5,6 @@ rfc: 6241
 section: "E.1.1"
 titre: "Acquiring the Configuration Lock"
 pages: [106, 107]
-
 ---
 
 <!-- page: 106 -->

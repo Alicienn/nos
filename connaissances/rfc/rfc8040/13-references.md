@@ -5,7 +5,6 @@ rfc: 8040
 section: "13"
 titre: "References"
 pages: [100, 100]
-
 ---
 
 <!-- page: 100 -->

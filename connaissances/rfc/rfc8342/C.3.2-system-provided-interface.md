@@ -5,7 +5,6 @@ rfc: 8342
 section: "C.3.2"
 titre: "System-Provided Interface"
 pages: [42, 44]
-
 ---
 
 <!-- page: 42 -->

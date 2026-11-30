@@ -5,7 +5,6 @@ rfc: 8342
 section: "A.3"
 titre: "Define How Data Is Actualized"
 pages: [31, 31]
-
 ---
 
 <!-- page: 31 -->

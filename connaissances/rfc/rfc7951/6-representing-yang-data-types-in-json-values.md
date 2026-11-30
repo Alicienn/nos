@@ -5,7 +5,6 @@ rfc: 7951
 section: "6"
 titre: "Representing YANG Data Types in JSON Values"
 pages: [11, 11]
-
 ---
 
 <!-- page: 11 -->

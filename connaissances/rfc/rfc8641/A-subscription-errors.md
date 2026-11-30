@@ -5,7 +5,6 @@ rfc: 8641
 section: "A"
 titre: "Subscription Errors"
 pages: [56, 56]
-
 ---
 
 <!-- page: 56 -->

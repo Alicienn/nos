@@ -5,7 +5,6 @@ rfc: 7950
 section: "6"
 titre: "YANG Syntax"
 pages: [44, 44]
-
 ---
 
 <!-- page: 44 -->

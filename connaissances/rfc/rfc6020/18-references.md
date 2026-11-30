@@ -5,7 +5,6 @@ rfc: 6020
 section: "18"
 titre: "References"
 pages: [171, 171]
-
 ---
 
 <!-- page: 171 -->

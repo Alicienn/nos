@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.2.1"
 titre: "Create New Data Resources"
 pages: [118, 119]
-
 ---
 
 <!-- page: 118 -->

@@ -5,7 +5,6 @@ rfc: 8641
 section: "8"
 titre: "References"
 pages: [53, 53]
-
 ---
 
 <!-- page: 53 -->

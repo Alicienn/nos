@@ -5,7 +5,6 @@ rfc: 6020
 section: "16"
 titre: "Contributors"
 pages: [171, 171]
-
 ---
 
 <!-- page: 171 -->

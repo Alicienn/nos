@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.1.1"
 titre: "Retrieve the Top-Level API Resource"
 pages: [112, 114]
-
 ---
 
 <!-- page: 112 -->

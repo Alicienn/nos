@@ -5,7 +5,6 @@ rfc: 7950
 section: "2"
 titre: "Key Words"
 pages: [12, 12]
-
 ---
 
 <!-- page: 12 -->

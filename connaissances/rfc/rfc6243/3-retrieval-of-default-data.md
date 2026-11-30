@@ -5,7 +5,6 @@ rfc: 6243
 section: "3"
 titre: "Retrieval of Default Data"
 pages: [9, 9]
-
 ---
 
 <!-- page: 9 -->

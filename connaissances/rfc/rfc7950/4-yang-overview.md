@@ -5,7 +5,6 @@ rfc: 7950
 section: "4"
 titre: "YANG Overview"
 pages: [16, 16]
-
 ---
 
 <!-- page: 16 -->

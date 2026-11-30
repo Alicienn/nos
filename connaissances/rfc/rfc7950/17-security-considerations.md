@@ -5,7 +5,6 @@ rfc: 7950
 section: "17"
 titre: "Security Considerations"
 pages: [213, 213]
-
 ---
 
 <!-- page: 213 -->

@@ -5,7 +5,6 @@ rfc: 8341
 section: "A.2"
 titre: "Module Rule Example"
 pages: [51, 52]
-
 ---
 
 <!-- page: 51 -->

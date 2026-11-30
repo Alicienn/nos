@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.3.9"
 titre: "\"with-defaults\" Parameter"
 pages: [135, 137]
-
 ---
 
 <!-- page: 135 -->

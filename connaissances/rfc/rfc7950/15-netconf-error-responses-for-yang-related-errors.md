@@ -5,7 +5,6 @@ rfc: 7950
 section: "15"
 titre: "NETCONF Error Responses for YANG-Related Errors"
 pages: [211, 211]
-
 ---
 
 <!-- page: 211 -->

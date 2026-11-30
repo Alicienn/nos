@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.2"
 titre: "Data Resource and Datastore Resource Examples"
 pages: [118, 118]
-
 ---
 
 <!-- page: 118 -->

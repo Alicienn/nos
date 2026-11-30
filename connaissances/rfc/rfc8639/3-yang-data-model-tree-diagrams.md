@@ -5,7 +5,6 @@ rfc: 8639
 section: "3"
 titre: "YANG Data Model Tree Diagrams"
 pages: [34, 34]
-
 ---
 
 <!-- page: 34 -->

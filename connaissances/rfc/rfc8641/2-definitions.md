@@ -5,7 +5,6 @@ rfc: 8641
 section: "2"
 titre: "Definitions"
 pages: [4, 5]
-
 ---
 
 <!-- page: 4 -->

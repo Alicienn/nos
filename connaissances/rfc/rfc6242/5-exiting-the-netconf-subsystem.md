@@ -5,7 +5,6 @@ rfc: 6242
 section: "5"
 titre: "Exiting the NETCONF Subsystem"
 pages: [8, 8]
-
 ---
 
 <!-- page: 8 -->

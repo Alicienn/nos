@@ -5,7 +5,6 @@ rfc: 8342
 section: "C.1"
 titre: "System Example"
 pages: [34, 36]
-
 ---
 
 <!-- page: 34 -->

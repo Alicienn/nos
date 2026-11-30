@@ -3,7 +3,7 @@
 Chaque RFC de [`docs/rfc/index.md`](../../docs/rfc/index.md) est découpée en une fiche par section numérotée
 (`rfc<n>/<section>-<slug>.md`), plus une fiche `0-preambule` (page de titre, résumé, table des matières).
 L'en-tête d'une fiche donne la RFC, le numéro de section, le titre et les pages RFC. Le découpage est produit
-par `outils/connaissances/decouper_rfc.py` (WP005) ; les fiches ne sont jamais retouchées à la main. Le
+par `outils/rfc/decouper_rfc.py` (WP005) ; les fiches ne sont jamais retouchées à la main. Le
 manifeste `manifeste.json` déclare les sources et le nombre de pages ; `couverture.py --sources rfc` prouve que
 chaque page est rattachée à une fiche.
 

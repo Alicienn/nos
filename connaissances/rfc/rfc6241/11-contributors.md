@@ -5,7 +5,6 @@ rfc: 6241
 section: "11"
 titre: "Contributors"
 pages: [73, 73]
-
 ---
 
 <!-- page: 73 -->

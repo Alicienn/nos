@@ -5,7 +5,6 @@ rfc: 6241
 section: "4"
 titre: "RPC Model"
 pages: [13, 13]
-
 ---
 
 <!-- page: 13 -->

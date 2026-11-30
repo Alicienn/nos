@@ -5,7 +5,6 @@ rfc: 7950
 section: "10"
 titre: "XPath Functions"
 pages: [170, 170]
-
 ---
 
 <!-- page: 170 -->

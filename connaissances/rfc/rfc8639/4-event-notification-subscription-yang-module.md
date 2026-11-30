@@ -5,7 +5,6 @@ rfc: 8639
 section: "4"
 titre: "Event Notification Subscription YANG Module"
 pages: [37, 65]
-
 ---
 
 <!-- page: 37 -->

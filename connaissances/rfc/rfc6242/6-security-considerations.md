@@ -5,7 +5,6 @@ rfc: 6242
 section: "6"
 titre: "Security Considerations"
 pages: [8, 9]
-
 ---
 
 <!-- page: 8 -->

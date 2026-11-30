@@ -5,7 +5,6 @@ rfc: 8342
 section: "C"
 titre: "Example Data"
 pages: [33, 33]
-
 ---
 
 <!-- page: 33 -->

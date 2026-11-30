@@ -5,7 +5,6 @@ rfc: 6241
 section: "D.1.5"
 titre: "Modifications to Existing Operations"
 pages: [105, 105]
-
 ---
 
 <!-- page: 105 -->

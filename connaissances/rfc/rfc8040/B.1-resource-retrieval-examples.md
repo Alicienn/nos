@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.1"
 titre: "Resource Retrieval Examples"
 pages: [112, 112]
-
 ---
 
 <!-- page: 112 -->

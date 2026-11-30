@@ -5,7 +5,6 @@ rfc: 6243
 section: "A.3.1"
 titre: "<with-defaults> = 'report-all'"
 pages: [22, 23]
-
 ---
 
 <!-- page: 22 -->

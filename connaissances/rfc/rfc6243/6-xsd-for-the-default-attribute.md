@@ -5,7 +5,6 @@ rfc: 6243
 section: "6"
 titre: "XSD for the 'default' Attribute"
 pages: [17, 18]
-
 ---
 
 <!-- page: 17 -->

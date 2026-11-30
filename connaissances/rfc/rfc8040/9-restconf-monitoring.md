@@ -5,7 +5,6 @@ rfc: 8040
 section: "9"
 titre: "RESTCONF Monitoring"
 pages: [85, 85]
-
 ---
 
 <!-- page: 85 -->

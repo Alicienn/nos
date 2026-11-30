@@ -5,7 +5,6 @@ rfc: 6243
 section: "A.3.2"
 titre: "<with-defaults> = 'report-all-tagged'"
 pages: [23, 24]
-
 ---
 
 <!-- page: 23 -->

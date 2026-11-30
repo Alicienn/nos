@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.2.3"
 titre: "Edit a Datastore Resource"
 pages: [121, 121]
-
 ---
 
 <!-- page: 121 -->

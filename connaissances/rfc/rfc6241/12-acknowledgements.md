@@ -5,7 +5,6 @@ rfc: 6241
 section: "12"
 titre: "Acknowledgements"
 pages: [73, 73]
-
 ---
 
 <!-- page: 73 -->

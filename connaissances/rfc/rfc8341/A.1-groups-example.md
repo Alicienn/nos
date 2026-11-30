@@ -5,7 +5,6 @@ rfc: 8341
 section: "A.1"
 titre: "<groups> Example"
 pages: [50, 50]
-
 ---
 
 <!-- page: 50 -->

@@ -5,7 +5,6 @@ rfc: 8639
 section: "2"
 titre: "Solution"
 pages: [8, 8]
-
 ---
 
 <!-- page: 8 -->

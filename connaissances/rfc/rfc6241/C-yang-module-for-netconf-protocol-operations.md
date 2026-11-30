@@ -5,7 +5,6 @@ rfc: 6241
 section: "C"
 titre: "YANG Module for NETCONF Protocol Operations"
 pages: [85, 104]
-
 ---
 
 <!-- page: 85 -->

@@ -5,7 +5,6 @@ rfc: 8040
 section: "5"
 titre: "Messages"
 pages: [60, 60]
-
 ---
 
 <!-- page: 60 -->

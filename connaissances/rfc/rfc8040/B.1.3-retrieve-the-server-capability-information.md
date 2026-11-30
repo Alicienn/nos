@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.1.3"
 titre: "Retrieve the Server Capability Information"
 pages: [117, 117]
-
 ---
 
 <!-- page: 117 -->

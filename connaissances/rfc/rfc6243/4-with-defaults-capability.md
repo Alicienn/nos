@@ -5,7 +5,6 @@ rfc: 6243
 section: "4"
 titre: "With-defaults Capability"
 pages: [10, 10]
-
 ---
 
 <!-- page: 10 -->

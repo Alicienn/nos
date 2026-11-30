@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.2.5"
 titre: "Edit a Data Resource"
 pages: [122, 122]
-
 ---
 
 <!-- page: 122 -->

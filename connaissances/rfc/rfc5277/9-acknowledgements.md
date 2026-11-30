@@ -5,7 +5,6 @@ rfc: 5277
 section: "9"
 titre: "Acknowledgements"
 pages: [33, 33]
-
 ---
 
 <!-- page: 33 -->

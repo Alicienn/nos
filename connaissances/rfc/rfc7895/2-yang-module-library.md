@@ -5,7 +5,6 @@ rfc: 7895
 section: "2"
 titre: "YANG Module Library"
 pages: [4, 4]
-
 ---
 
 <!-- page: 4 -->

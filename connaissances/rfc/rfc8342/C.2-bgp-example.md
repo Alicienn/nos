@@ -5,7 +5,6 @@ rfc: 8342
 section: "C.2"
 titre: "BGP Example"
 pages: [37, 38]
-
 ---
 
 <!-- page: 37 -->

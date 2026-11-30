@@ -5,7 +5,6 @@ rfc: 6241
 section: "E"
 titre: "Configuring Multiple Devices with NETCONF"
 pages: [106, 106]
-
 ---
 
 <!-- page: 106 -->

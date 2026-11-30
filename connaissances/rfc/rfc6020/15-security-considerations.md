@@ -5,7 +5,6 @@ rfc: 6020
 section: "15"
 titre: "Security Considerations"
 pages: [170, 170]
-
 ---
 
 <!-- page: 170 -->

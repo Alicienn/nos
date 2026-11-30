@@ -5,7 +5,6 @@ rfc: 6243
 section: "A.3.4"
 titre: "<with-defaults> = 'explicit'"
 pages: [25, 26]
-
 ---
 
 <!-- page: 25 -->

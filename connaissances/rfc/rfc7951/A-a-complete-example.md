@@ -5,7 +5,6 @@ rfc: 7951
 section: "A"
 titre: "A Complete Example"
 pages: [18, 20]
-
 ---
 
 <!-- page: 18 -->

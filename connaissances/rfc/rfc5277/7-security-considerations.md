@@ -5,7 +5,6 @@ rfc: 5277
 section: "7"
 titre: "Security Considerations"
 pages: [31, 32]
-
 ---
 
 <!-- page: 31 -->

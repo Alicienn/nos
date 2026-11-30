@@ -5,7 +5,6 @@ rfc: 8341
 section: "A.3"
 titre: "Protocol Operation Rule Example"
 pages: [53, 54]
-
 ---
 
 <!-- page: 53 -->

@@ -5,7 +5,6 @@ rfc: 6241
 section: "E.1"
 titre: "Operations on Individual Devices"
 pages: [106, 106]
-
 ---
 
 <!-- page: 106 -->

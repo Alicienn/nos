@@ -5,7 +5,6 @@ rfc: 8040
 section: "3"
 titre: "Resources"
 pages: [17, 17]
-
 ---
 
 <!-- page: 17 -->

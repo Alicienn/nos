@@ -5,7 +5,6 @@ rfc: 8342
 section: "4"
 titre: "Background"
 pages: [8, 8]
-
 ---
 
 <!-- page: 8 -->

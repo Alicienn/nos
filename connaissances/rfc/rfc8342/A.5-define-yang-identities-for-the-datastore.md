@@ -5,7 +5,6 @@ rfc: 8342
 section: "A.5"
 titre: "Define YANG Identities for the Datastore"
 pages: [32, 32]
-
 ---
 
 <!-- page: 32 -->

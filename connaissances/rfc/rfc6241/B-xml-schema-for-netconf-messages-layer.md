@@ -5,7 +5,6 @@ rfc: 6241
 section: "B"
 titre: "XML Schema for NETCONF Messages Layer"
 pages: [80, 85]
-
 ---
 
 <!-- page: 80 -->

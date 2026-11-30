@@ -5,7 +5,6 @@ rfc: 6243
 section: "A.3"
 titre: "Protocol Operation Examples"
 pages: [22, 22]
-
 ---
 
 <!-- page: 22 -->

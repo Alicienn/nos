@@ -5,7 +5,6 @@ rfc: 8342
 section: "C.2.2"
 titre: "Adding a Peer"
 pages: [38, 38]
-
 ---
 
 <!-- page: 38 -->

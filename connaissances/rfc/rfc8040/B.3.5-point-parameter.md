@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.3.5"
 titre: "\"point\" Parameter"
 pages: [133, 133]
-
 ---
 
 <!-- page: 133 -->

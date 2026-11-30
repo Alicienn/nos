@@ -5,7 +5,6 @@ rfc: 8341
 section: "A.5"
 titre: "Notification Rule Example"
 pages: [57, 58]
-
 ---
 
 <!-- page: 57 -->

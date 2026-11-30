@@ -5,7 +5,6 @@ rfc: 8341
 section: "2"
 titre: "Access Control Design Objectives"
 pages: [7, 7]
-
 ---
 
 <!-- page: 7 -->

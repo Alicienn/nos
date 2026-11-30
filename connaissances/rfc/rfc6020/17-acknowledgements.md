@@ -5,7 +5,6 @@ rfc: 6020
 section: "17"
 titre: "Acknowledgements"
 pages: [171, 171]
-
 ---
 
 <!-- page: 171 -->

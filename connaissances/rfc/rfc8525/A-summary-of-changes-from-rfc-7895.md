@@ -5,7 +5,6 @@ rfc: 8525
 section: "A"
 titre: "Summary of Changes from RFC 7895"
 pages: [25, 25]
-
 ---
 
 <!-- page: 25 -->

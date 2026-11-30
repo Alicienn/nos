@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.3.4"
 titre: "\"insert\" Parameter"
 pages: [132, 132]
-
 ---
 
 <!-- page: 132 -->

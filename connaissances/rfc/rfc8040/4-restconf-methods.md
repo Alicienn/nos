@@ -5,7 +5,6 @@ rfc: 8040
 section: "4"
 titre: "RESTCONF Methods"
 pages: [42, 43]
-
 ---
 
 <!-- page: 42 -->

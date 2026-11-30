@@ -5,7 +5,6 @@ rfc: 8639
 section: "9"
 titre: "References"
 pages: [72, 72]
-
 ---
 
 <!-- page: 72 -->

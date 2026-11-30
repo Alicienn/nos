@@ -5,7 +5,6 @@ rfc: 6241
 section: "E.1.4"
 titre: "Changing the Running Configuration"
 pages: [108, 109]
-
 ---
 
 <!-- page: 108 -->

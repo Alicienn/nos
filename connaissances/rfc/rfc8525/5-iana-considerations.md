@@ -5,7 +5,6 @@ rfc: 8525
 section: "5"
 titre: "IANA Considerations"
 pages: [20, 20]
-
 ---
 
 <!-- page: 20 -->

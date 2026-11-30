@@ -5,7 +5,6 @@ rfc: 8342
 section: "A.4"
 titre: "Define Which Protocols Can Be Used"
 pages: [31, 31]
-
 ---
 
 <!-- page: 31 -->

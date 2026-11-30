@@ -5,7 +5,6 @@ rfc: 6242
 section: "1"
 titre: "Introduction"
 pages: [2, 2]
-
 ---
 
 <!-- page: 2 -->

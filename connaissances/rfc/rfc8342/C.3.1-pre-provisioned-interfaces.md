@@ -5,7 +5,6 @@ rfc: 8342
 section: "C.3.1"
 titre: "Pre-provisioned Interfaces"
 pages: [41, 41]
-
 ---
 
 <!-- page: 41 -->

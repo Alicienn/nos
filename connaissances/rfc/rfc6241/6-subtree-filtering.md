@@ -5,7 +5,6 @@ rfc: 6241
 section: "6"
 titre: "Subtree Filtering"
 pages: [20, 20]
-
 ---
 
 <!-- page: 20 -->

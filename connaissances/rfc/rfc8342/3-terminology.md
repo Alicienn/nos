@@ -5,7 +5,6 @@ rfc: 8342
 section: "3"
 titre: "Terminology"
 pages: [5, 7]
-
 ---
 
 <!-- page: 5 -->

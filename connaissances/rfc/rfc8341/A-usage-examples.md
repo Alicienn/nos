@@ -5,7 +5,6 @@ rfc: 8341
 section: "A"
 titre: "Usage Examples"
 pages: [50, 50]
-
 ---
 
 <!-- page: 50 -->

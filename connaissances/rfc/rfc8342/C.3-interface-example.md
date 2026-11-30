@@ -5,7 +5,6 @@ rfc: 8342
 section: "C.3"
 titre: "Interface Example"
 pages: [40, 40]
-
 ---
 
 <!-- page: 40 -->

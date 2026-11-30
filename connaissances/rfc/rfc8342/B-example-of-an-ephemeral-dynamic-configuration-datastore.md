@@ -5,7 +5,6 @@ rfc: 8342
 section: "B"
 titre: "Example of an Ephemeral Dynamic Configuration Datastore"
 pages: [32, 33]
-
 ---
 
 <!-- page: 32 -->

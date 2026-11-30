@@ -5,7 +5,6 @@ rfc: 6243
 section: "2"
 titre: "Default-Handling Basic Modes"
 pages: [6, 6]
-
 ---
 
 <!-- page: 6 -->

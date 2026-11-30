@@ -5,7 +5,6 @@ rfc: 8040
 section: "6"
 titre: "Notifications"
 pages: [66, 66]
-
 ---
 
 <!-- page: 66 -->

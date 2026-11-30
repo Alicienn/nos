@@ -5,7 +5,6 @@ rfc: 6243
 section: "10"
 titre: "Normative References"
 pages: [19, 19]
-
 ---
 
 <!-- page: 19 -->

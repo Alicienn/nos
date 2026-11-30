@@ -5,7 +5,6 @@ rfc: 8342
 section: "C.2.2.1"
 titre: "<operational>"
 pages: [38, 39]
-
 ---
 
 <!-- page: 38 -->

@@ -5,7 +5,6 @@ rfc: 8040
 section: "B"
 titre: "RESTCONF Message Examples"
 pages: [112, 112]
-
 ---
 
 <!-- page: 112 -->

@@ -5,7 +5,6 @@ rfc: 6241
 section: "A"
 titre: "NETCONF Error List"
 pages: [76, 80]
-
 ---
 
 <!-- page: 76 -->

@@ -5,7 +5,6 @@ rfc: 7951
 section: "7"
 titre: "I-JSON Compliance"
 pages: [15, 15]
-
 ---
 
 <!-- page: 15 -->

@@ -5,7 +5,6 @@ rfc: 7950
 section: "11"
 titre: "Updating a Module"
 pages: [176, 178]
-
 ---
 
 <!-- page: 176 -->

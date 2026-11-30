@@ -5,7 +5,6 @@ rfc: 6242
 section: "2"
 titre: "Requirements Terminology"
 pages: [2, 2]
-
 ---
 
 <!-- page: 2 -->

@@ -5,7 +5,6 @@ rfc: 5277
 section: "10"
 titre: "Normative References"
 pages: [33, 35]
-
 ---
 
 <!-- page: 33 -->

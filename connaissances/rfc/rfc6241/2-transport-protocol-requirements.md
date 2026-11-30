@@ -5,7 +5,6 @@ rfc: 6241
 section: "2"
 titre: "Transport Protocol Requirements"
 pages: [11, 11]
-
 ---
 
 <!-- page: 11 -->

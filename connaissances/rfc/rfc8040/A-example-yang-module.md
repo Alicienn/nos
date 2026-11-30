@@ -5,7 +5,6 @@ rfc: 8040
 section: "A"
 titre: "Example YANG Module"
 pages: [105, 105]
-
 ---
 
 <!-- page: 105 -->

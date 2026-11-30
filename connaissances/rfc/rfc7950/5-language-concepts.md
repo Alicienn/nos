@@ -5,7 +5,6 @@ rfc: 7950
 section: "5"
 titre: "Language Concepts"
 pages: [32, 32]
-
 ---
 
 <!-- page: 32 -->

@@ -5,7 +5,6 @@ rfc: 6241
 section: "E.1.2"
 titre: "Checkpointing the Running Configuration"
 pages: [107, 107]
-
 ---
 
 <!-- page: 107 -->

@@ -5,7 +5,6 @@ rfc: 6241
 section: "E.2"
 titre: "Operations on Multiple Devices"
 pages: [111, 111]
-
 ---
 
 <!-- page: 111 -->

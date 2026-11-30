@@ -5,7 +5,6 @@ rfc: 6241
 section: "5"
 titre: "Configuration Model"
 pages: [19, 19]
-
 ---
 
 <!-- page: 19 -->

@@ -5,7 +5,6 @@ rfc: 5277
 section: "4"
 titre: "XML Schema for Event Notifications"
 pages: [22, 25]
-
 ---
 
 <!-- page: 22 -->

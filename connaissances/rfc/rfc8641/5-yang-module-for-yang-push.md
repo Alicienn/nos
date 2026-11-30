@@ -5,7 +5,6 @@ rfc: 8641
 section: "5"
 titre: "YANG Module for YANG-Push"
 pages: [34, 50]
-
 ---
 
 <!-- page: 34 -->

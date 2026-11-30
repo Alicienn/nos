@@ -5,7 +5,6 @@ rfc: 8040
 section: "B.3.3"
 titre: "\"fields\" Parameter"
 pages: [130, 131]
-
 ---
 
 <!-- page: 130 -->
