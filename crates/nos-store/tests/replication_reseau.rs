@@ -116,11 +116,20 @@ where
 }
 
 async fn bench(size: usize) -> Result<Bench, Box<dyn Error>> {
-    let pairs = (1..=size)
-        .map(|id| {
+    // Keep every ephemeral port reserved until the complete topology has been
+    // assembled. Releasing each listener immediately lets the OS return the
+    // same port twice, which makes a node appear among its own peers.
+    let mut reservations = (0..size)
+        .map(|_| TcpListener::bind("127.0.0.1:0"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pairs = reservations
+        .iter()
+        .enumerate()
+        .map(|(index, listener)| {
+            let id = index + 1;
             Ok(PairConfigure {
                 id: id as u64,
-                address: free_address()?,
+                address: listener.local_addr()?.to_string(),
                 name: format!("n{id}"),
             })
         })
@@ -131,6 +140,9 @@ async fn bench(size: usize) -> Result<Bench, Box<dyn Error>> {
         stores.push(Arc::new(Store::in_memory()?));
     }
     for index in 0..size {
+        // Release only the address that the next server is about to bind;
+        // later nodes remain protected from concurrent tests.
+        drop(reservations.remove(0));
         let id = index as u64 + 1;
         let config_node = config(
             id,
