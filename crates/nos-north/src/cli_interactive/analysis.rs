@@ -17,7 +17,7 @@
 //! | configuration | `no <path>` | deletes |
 //! | configuration | `show [<path>]` | shows `candidate` |
 //! | configuration | `validate` | validates `candidate` |
-//! | configuration | `commit [confirmed [<seconds>]] [comment <t>] [label <t>] [dry-run] [commit-queue async|sync [<seconds>]|bypass [error-option ...]]` | commits |
+//! | configuration | `commit [confirmed SECONDS] [comment TEXT] [label TEXT] [dry-run] [commit-queue async|sync SECONDS|bypass [error-option ...]]` | commits |
 //! | configuration | `abort` | abandons changes (`discard-changes`) |
 //! | configuration | `rollback configuration <n>` | prepares a rollback to version `n` |
 //! | configuration | `top`, `up`, `exit`, `end` | navigation and mode exit |

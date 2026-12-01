@@ -1644,14 +1644,21 @@ impl PythonBridge {
                 },
             });
         }
-        let result = tokio::time::timeout_at(deadline, or).await;
+        // The Python worker also arms its own timer at this deadline. When both the timer's
+        // response and the deadline become ready before this task is polled again, the deadline
+        // must win: accepting the response would turn an expired action into a false success.
+        let result = tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => None,
+            response = or => Some(response),
+        };
         if tx != 0 {
             lock(&vm.access).remove(&tx);
             lock(&vm.deadlines).remove(&tx);
         }
         drop(permit);
         match result {
-            Err(_) => {
+            None => {
                 // Notify the VM so `cb_abort(uinfo)` runs before reporting timeout.
                 let abort_msg = proto::MessageServeur {
                     id_demande: self.inner.next.fetch_add(1, Ordering::Relaxed),
@@ -1681,12 +1688,12 @@ impl PythonBridge {
                     timeout_ms: millis(timeout) as u64,
                 })
             }
-            Ok(Err(_)) => Err(CompatError::VmDead {
+            Some(Err(_)) => Err(CompatError::VmDead {
                 vm: vm_name,
                 code: None,
                 signal: None,
             }),
-            Ok(Ok(rep)) => match rep.outcome {
+            Some(Ok(rep)) => match rep.outcome {
                 Some(proto::reponse_rappel::Outcome::Success(s)) => Ok(ActionResult {
                     outputs: s
                         .outputs
