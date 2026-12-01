@@ -4,10 +4,6 @@ An **open source** network configuration orchestrator (Apache 2.0), written in *
 several vendors with NETCONF, RESTCONF, gNMI and YANG, and it is compatible with NSO package formats and APIs: an existing
 service package (YANG, XML templates, Python) must run without change.
 
-> **Project state: under development, before v1.0.** Milestones J1 to J7 are integrated and their automated
-> tests pass locally. Milestone J8 (scale) is in progress. Milestone J9 (code base in English) is validated,
-> J10 (layered architecture) is accepted, and J11 (generic southbound adapters) is integrated. Compatibility support for the documented package formats and APIs is implemented in the project. The detail is in [CHANGELOG.md](CHANGELOG.md).
-
 ## What the server does
 
 - **Plan, then apply.** Each change first produces a plan: the exact list of what will be sent to each device.
