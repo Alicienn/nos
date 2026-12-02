@@ -13,6 +13,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 WORKFLOWS = os.path.join(REPO_ROOT, ".github", "workflows")
 SCRIPT = os.path.join(HERE, "verifier_workflows.py")
+SELF_HOSTED_GUARD = (
+    "    if: vars.MESURES_RUNNER_ENABLED == 'true' && "
+    "(github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository)\n"
+)
 
 
 def check_workflows(folder):
@@ -203,8 +208,7 @@ def test_workflow_permissions(tmp_path):
 
 # exigence: BRIEF-SEC-4
 def test_workflow_self_hosted_without_fork_guard(tmp_path):
-    guard = "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n"
-    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(guard, "")})
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(SELF_HOSTED_GUARD, "")})
     code, output = check_workflows(d)
     assert code == 1
     assert "self-hosted" in output and "mesures-petit" in output
@@ -343,10 +347,8 @@ def test_safe_expression_in_a_run_line_accepted_and_env_accepted(tmp_path):
 
 # exigence: BRIEF-SEC-4
 def test_self_hosted_condition_of_the_job_not_of_a_step(tmp_path):
-    guard = "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n"
-
     def step_only(t):
-        t = t.replace(guard, "")
+        t = t.replace(SELF_HOSTED_GUARD, "")
         return t.replace(
             "      - name: Mesures petit volume\n",
             "      - name: Mesures petit volume\n        if: github.event.pull_request.head.repo.full_name == github.repository\n",
@@ -356,11 +358,22 @@ def test_self_hosted_condition_of_the_job_not_of_a_step(tmp_path):
     code, output = check_workflows(d)
     assert code == 1 and "self-hosted" in output
 
-    d2 = copy_workflows(tmp_path / "b", **{"ci.yml": lambda t: t.replace(guard, "    if: github.event_name == 'push'\n")})
+    d2 = copy_workflows(
+        tmp_path / "b",
+        **{"ci.yml": lambda t: t.replace(SELF_HOSTED_GUARD, "    if: github.event_name == 'push'\n")},
+    )
     code, output = check_workflows(d2)
     assert code == 1 and "self-hosted" in output
 
-    d3 = copy_workflows(tmp_path / "c", **{"ci.yml": lambda t: t.replace(guard, "    if: github.event.pull_request.head.repo.full_name == github.repository\n")})
+    d3 = copy_workflows(
+        tmp_path / "c",
+        **{
+            "ci.yml": lambda t: t.replace(
+                SELF_HOSTED_GUARD,
+                "    if: github.event.pull_request.head.repo.full_name == github.repository\n",
+            )
+        },
+    )
     code, output = check_workflows(d3)
     assert code == 1 and "self-hosted" in output  # would block pushes
 
