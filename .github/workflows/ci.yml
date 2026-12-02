@@ -415,10 +415,11 @@ jobs:
 
   mesures-petit:
     # Exécuteur dédié et stable : sans lui les mesures ne seraient pas comparables.
+    # Tâche opt-in : un dépôt sans cet exécuteur ne doit pas attendre 24 heures.
     # Jamais pour une PR venant d'un dépôt tiers.
     runs-on: [self-hosted, linux, mesures]
     timeout-minutes: 30
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: vars.MESURES_RUNNER_ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@v4.2.2
         with:

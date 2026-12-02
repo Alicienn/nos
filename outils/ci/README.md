@@ -25,7 +25,7 @@ apply the per-crate thresholds and check the workflows themselves.
 | `outils` | GitHub | tests of `outils/`, publication checks, agent settings, requirements |
 | `tracabilite` | GitHub | traceability report published as an artifact (blocks only on a citation error) |
 | `scenarios-verifier` | GitHub | `nos-scenario --verifier tests/end-to-end` (skipped while the folder is empty) |
-| `mesures-petit` | **self-hosted** `[self-hosted, linux, mesures]` | `nos-bench --small --machine nos-mesures-1`; code 1 = regression of more than 5 %, code 3 = incompatible reference |
+| `mesures-petit` | **self-hosted** `[self-hosted, linux, mesures]`, opt-in avec `MESURES_RUNNER_ENABLED=true` | `nos-bench --small --machine nos-mesures-1`; code 1 = regression of more than 5 %, code 3 = incompatible reference |
 
 ## Jobs of `nuit.yml`
 
@@ -74,6 +74,10 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 
 Repository secrets (night only, read through `env:`; no secret in `ci.yml` or `release.yml`, which only use
 `GITHUB_TOKEN`): `NOS_SIM_UTILISATEUR`, `NOS_SIM_MOT_DE_PASSE` (`j0-sim` topology). Only the listed simulator credentials are used by the nightly topology workflow.
+
+Repository variable: set `MESURES_RUNNER_ENABLED` to `true` only while the runner labelled
+`self-hosted, linux, mesures` is registered and online. If the variable is absent or has another value,
+`mesures-petit` is skipped so that an unavailable private runner cannot leave the public CI pending.
 
 Repository setting: require approval before running the workflows of PRs from outside contributors; never
 attach a self-hosted runner to a public repository without this rule.
