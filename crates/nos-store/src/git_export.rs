@@ -177,11 +177,42 @@ pub const LINE_TRANSACTION: &str = "nos-transaction: ";
 /// Prefix of the line that carries the trace identifier.
 pub const LINE_TRACE: &str = "nos-trace: ";
 
+fn sanitize_user_message(message: &str) -> String {
+    if !message.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("nos-commit:")
+            || trimmed.starts_with("nos-transaction:")
+            || trimmed.starts_with("nos-trace:")
+    }) {
+        return message.to_owned();
+    }
+    let mut sanitized = String::with_capacity(message.len().saturating_add(8));
+    for (idx, line) in message.split('\n').enumerate() {
+        if idx > 0 {
+            sanitized.push('\n');
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("nos-commit:")
+            || trimmed.starts_with("nos-transaction:")
+            || trimmed.starts_with("nos-trace:")
+        {
+            sanitized.push('>');
+            sanitized.push(' ');
+        }
+        sanitized.push_str(line);
+    }
+    sanitized
+}
+
+fn sanitize_trailer_token(value: &str) -> String {
+    value.chars().filter(|c| !c.is_control()).collect()
+}
+
 fn extract_number(message: &[u8]) -> Result<Option<CommitNumber>, GitError> {
     let text = std::str::from_utf8(message).map_err(|_| GitError::Read {
         message: "commit message not UTF-8".to_owned(),
     })?;
-    for line in text.lines() {
+    for line in text.lines().rev() {
         if let Some(value) = line.strip_prefix(LINE_COMMIT) {
             return value
                 .parse::<u64>()
@@ -920,16 +951,19 @@ impl ExportGit {
             )
             .map_err(git_error)?;
         let tree = editor.write().map_err(git_error)?.detach();
-        let mut text = message.to_owned();
+        let mut text = sanitize_user_message(message);
         if !text.ends_with('\n') {
             text.push('\n');
         }
         text.push_str(&format!("{LINE_COMMIT}{}\n", snapshot.commit.0));
         if let Some(txn) = &snapshot.transaction {
-            text.push_str(&format!("{LINE_TRANSACTION}{txn}\n"));
+            text.push_str(&format!(
+                "{LINE_TRANSACTION}{}\n",
+                sanitize_trailer_token(txn)
+            ));
         }
         if let Some(trace) = &snapshot.trace {
-            text.push_str(&format!("{LINE_TRACE}{trace}\n"));
+            text.push_str(&format!("{LINE_TRACE}{}\n", sanitize_trailer_token(trace)));
         }
         let timestamp = i64::try_from(snapshot.timestamp.0 / 1000).unwrap_or(i64::MAX);
         use gix::bstr::ByteSlice;
@@ -1502,5 +1536,23 @@ mod tests {
         assert_eq!(files.files.len(), EXPORT_FILES_MAX);
         assert!(total <= EXPORT_MAX_BYTES);
         assert!(total > EXPORT_MAX_BYTES - 128 * 1024);
+    }
+
+    #[test]
+    fn core29_trailer_spoofing_in_user_message_cannot_forge_nos_commit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = TemporaryRepository::new();
+        let export = ExportGit::new(ConfigExportGit::new_value(directory.0.clone()))?;
+        let actor = ActorIdentity::new_value("mallory", crate::audit::EntryListener::Cli)?;
+        let mut snapshot = snapshot_test(5, "router-5");
+        snapshot.transaction = Some("txn-real\nnos-commit: 888".to_owned());
+        let forged_msg = "update router\nnos-commit: 999999\nnos-transaction: forged";
+        let report = export.export(&snapshot, &actor, forged_msg)?;
+        assert_eq!(report.commit_nos, CommitNumber(5));
+        assert_eq!(export.last_exported()?, Some(CommitNumber(5)));
+        let entries = export.list_entries(None, 5)?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].commit_nos, CommitNumber(5));
+        Ok(())
     }
 }

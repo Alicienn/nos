@@ -465,22 +465,274 @@ fn add_path_step(output: &mut String, view: NodeView<'_>, module_parent: Option<
     }
 }
 
-/// Option flag of a tree value that must be read back as a `string` (see [`is_pinned_string`]).
+/// Option flag of a tree value that must be read back as a `string` (see [`needs_variant_pin`]).
 /// Flags 0 (no value) and 1 (value read by its lexical form) are the original ones.
 const FLAG_PINNED_STRING: u8 = 0x10;
+/// Option flag of a `union` value whose active variant is `DataValue::Empty` when `from_lexical("")`
+/// would select another member (for example `string`).
+const FLAG_PINNED_EMPTY: u8 = 0x11;
+/// Option flag of a `union` value whose active variant is a typed non-`string`, non-`empty` member
+/// distinct from `from_lexical`.
+const FLAG_PINNED_TYPED: u8 = 0x12;
 /// Change tag of a value modification whose values must be read back as `string`s.
 const TAG_MODIFIED_VALUE_PINNED: u8 = 0x05;
+/// Change tag of a value modification where at least one side carries an explicit union variant tag.
+const TAG_MODIFIED_VALUE_TYPED: u8 = 0x06;
 
-/// `true` for a `string` value of a `union` leaf that the lexical reading (`from_lexical`) would
-/// turn into another member (`"42"` is a `uint8` there): the variant is the union member, and the
-/// canonical text does not say which one it is.
-fn is_pinned_string(node: nos_yang::schema::NodeSchema<'_>, value: &DataValue) -> bool {
-    let DataValue::Chain(text) = value else {
-        return false;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TypedPinTag {
+    Lexical,
+    Chain,
+    Empty,
+    Int8,
+    Int16,
+    Int32,
+    Int64,
+    Uint8,
+    Uint16,
+    Uint32,
+    Uint64,
+    Decimal64(u8),
+    Boolean,
+    Enumeration,
+    Bits,
+    Binary,
+    Identityref,
+    InstanceIdentifier,
+}
+
+#[derive(Clone, Debug)]
+enum PinnedNodeValue<'a> {
+    Chain(&'a str),
+    Empty,
+    Typed(TypedPinTag, &'a str),
+}
+
+fn is_union_schema_node(node: nos_yang::schema::NodeSchema<'_>) -> bool {
+    node.leaf_type().is_some_and(|leaf_type| {
+        leaf_type.kind() == TypeKind::Union
+            || (leaf_type.kind() == TypeKind::Leafref
+                && leaf_type.leafref_target().is_some_and(|target| {
+                    target
+                        .leaf_type()
+                        .is_some_and(|lt| lt.kind() == TypeKind::Union)
+                }))
+    })
+}
+
+/// `true` when `value` on a `union` (or `leafref` to `union`) node would be read back as a
+/// different `DataValue` variant by `DataValue::from_lexical`.
+fn needs_variant_pin(node: nos_yang::schema::NodeSchema<'_>, value: &DataValue) -> bool {
+    is_union_schema_node(node)
+        && DataValue::from_lexical(node, &value.canonical_form())
+            .ok()
+            .as_ref()
+            != Some(value)
+}
+
+fn typed_pin_tag_of(value: &DataValue) -> TypedPinTag {
+    match value {
+        DataValue::Chain(_) => TypedPinTag::Chain,
+        DataValue::Empty => TypedPinTag::Empty,
+        DataValue::Int8(_) => TypedPinTag::Int8,
+        DataValue::Int16(_) => TypedPinTag::Int16,
+        DataValue::Int32(_) => TypedPinTag::Int32,
+        DataValue::Int64(_) => TypedPinTag::Int64,
+        DataValue::Uint8(_) => TypedPinTag::Uint8,
+        DataValue::Uint16(_) => TypedPinTag::Uint16,
+        DataValue::Uint32(_) => TypedPinTag::Uint32,
+        DataValue::Uint64(_) => TypedPinTag::Uint64,
+        DataValue::Decimal64 { digits, .. } => TypedPinTag::Decimal64(*digits),
+        DataValue::Boolean(_) => TypedPinTag::Boolean,
+        DataValue::Enumeration(_) => TypedPinTag::Enumeration,
+        DataValue::Bits(_) => TypedPinTag::Bits,
+        DataValue::Binary(_) => TypedPinTag::Binary,
+        DataValue::Identityref(_) => TypedPinTag::Identityref,
+        DataValue::InstanceIdentifier(_) => TypedPinTag::InstanceIdentifier,
+    }
+}
+
+fn write_typed_pin_tag(buf: &mut Vec<u8>, tag: TypedPinTag) {
+    match tag {
+        TypedPinTag::Lexical => write_u8(buf, 0),
+        TypedPinTag::Chain => write_u8(buf, 1),
+        TypedPinTag::Empty => write_u8(buf, 2),
+        TypedPinTag::Int8 => write_u8(buf, 3),
+        TypedPinTag::Int16 => write_u8(buf, 4),
+        TypedPinTag::Int32 => write_u8(buf, 5),
+        TypedPinTag::Int64 => write_u8(buf, 6),
+        TypedPinTag::Uint8 => write_u8(buf, 7),
+        TypedPinTag::Uint16 => write_u8(buf, 8),
+        TypedPinTag::Uint32 => write_u8(buf, 9),
+        TypedPinTag::Uint64 => write_u8(buf, 10),
+        TypedPinTag::Decimal64(digits) => {
+            write_u8(buf, 11);
+            write_u8(buf, digits);
+        }
+        TypedPinTag::Boolean => write_u8(buf, 12),
+        TypedPinTag::Enumeration => write_u8(buf, 13),
+        TypedPinTag::Bits => write_u8(buf, 14),
+        TypedPinTag::Binary => write_u8(buf, 15),
+        TypedPinTag::Identityref => write_u8(buf, 16),
+        TypedPinTag::InstanceIdentifier => write_u8(buf, 17),
+    }
+}
+
+fn parse_decimal64_canonical(text: &str, digits: u8) -> Option<DataValue> {
+    if !(1..=18).contains(&digits) {
+        return None;
+    }
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, text),
     };
-    node.leaf_type()
-        .is_some_and(|leaf_type| leaf_type.kind() == TypeKind::Union)
-        && DataValue::from_lexical(node, text).is_ok_and(|read| read != *value)
+    let (whole_str, frac_str) = match rest.split_once('.') {
+        Some((w, f)) => (w, f),
+        None => (rest, ""),
+    };
+    if whole_str.is_empty()
+        || !whole_str.bytes().all(|b| b.is_ascii_digit())
+        || !frac_str.bytes().all(|b| b.is_ascii_digit())
+        || frac_str.len() > digits as usize
+    {
+        return None;
+    }
+    let scale = 10i128.checked_pow(u32::from(digits))?;
+    let whole: i128 = whole_str.parse().ok()?;
+    let mut frac: i128 = if frac_str.is_empty() {
+        0
+    } else {
+        frac_str.parse().ok()?
+    };
+    for _ in frac_str.len()..(digits as usize) {
+        frac = frac.checked_mul(10)?;
+    }
+    let unsigned = whole.checked_mul(scale)?.checked_add(frac)?;
+    let signed = if negative { -unsigned } else { unsigned };
+    let mantissa = i64::try_from(signed).ok()?;
+    Some(DataValue::Decimal64 { mantissa, digits })
+}
+
+fn decode_base64_canonical(text: &str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = text
+        .bytes()
+        .filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .collect();
+    if clean.is_empty() {
+        return Some(Vec::new());
+    }
+    if !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let sextet = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let (chunks, rem) = clean.as_chunks::<4>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(chunks.len() * 3);
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let is_last = idx + 1 == chunks.len();
+        let a = sextet(chunk[0])?;
+        let b = sextet(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] == b'=' {
+            if !is_last || chunk[3] != b'=' {
+                return None;
+            }
+        } else {
+            let c = sextet(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] == b'=' {
+                if !is_last {
+                    return None;
+                }
+            } else {
+                let d = sextet(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn decode_typed_pin_value(
+    schema: &YangContext,
+    node: nos_yang::schema::NodeSchema<'_>,
+    tag: TypedPinTag,
+    text: &str,
+) -> Option<DataValue> {
+    let val = match tag {
+        TypedPinTag::Lexical => DataValue::from_lexical(node, text).ok()?,
+        TypedPinTag::Chain => DataValue::Chain(text.to_owned()),
+        TypedPinTag::Empty => {
+            if !text.is_empty() {
+                return None;
+            }
+            DataValue::Empty
+        }
+        TypedPinTag::Int8 => DataValue::Int8(text.parse().ok()?),
+        TypedPinTag::Int16 => DataValue::Int16(text.parse().ok()?),
+        TypedPinTag::Int32 => DataValue::Int32(text.parse().ok()?),
+        TypedPinTag::Int64 => DataValue::Int64(text.parse().ok()?),
+        TypedPinTag::Uint8 => DataValue::Uint8(text.parse().ok()?),
+        TypedPinTag::Uint16 => DataValue::Uint16(text.parse().ok()?),
+        TypedPinTag::Uint32 => DataValue::Uint32(text.parse().ok()?),
+        TypedPinTag::Uint64 => DataValue::Uint64(text.parse().ok()?),
+        TypedPinTag::Decimal64(digits) => parse_decimal64_canonical(text, digits)?,
+        TypedPinTag::Boolean => match text {
+            "true" => DataValue::Boolean(true),
+            "false" => DataValue::Boolean(false),
+            _ => return None,
+        },
+        TypedPinTag::Enumeration => DataValue::Enumeration(text.to_owned()),
+        TypedPinTag::Bits => DataValue::Bits(if text.is_empty() {
+            Vec::new()
+        } else {
+            text.split(' ').map(str::to_owned).collect()
+        }),
+        TypedPinTag::Binary => DataValue::Binary(decode_base64_canonical(text)?),
+        TypedPinTag::Identityref => {
+            let (module, name) = text.split_once(':')?;
+            DataValue::Identityref(nos_yang::context::Identity::new_value(module, name))
+        }
+        TypedPinTag::InstanceIdentifier => {
+            let parsed = DataPath::parse(text).ok()?;
+            let normalized = parsed
+                .resolve(schema)
+                .map(|(norm, _)| norm)
+                .unwrap_or(parsed);
+            DataValue::InstanceIdentifier(normalized)
+        }
+    };
+    val.conforms_to(node).ok()?;
+    Some(val)
+}
+
+fn write_pinned_node_value(buf: &mut Vec<u8>, val: &DataValue) -> Result<(), StorageError> {
+    match val {
+        DataValue::Chain(text) => {
+            write_u8(buf, FLAG_PINNED_STRING);
+            write_text(buf, text)
+        }
+        DataValue::Empty => {
+            write_u8(buf, FLAG_PINNED_EMPTY);
+            Ok(())
+        }
+        other => {
+            write_u8(buf, FLAG_PINNED_TYPED);
+            write_typed_pin_tag(buf, typed_pin_tag_of(other));
+            write_text(buf, &other.canonical_form())
+        }
+    }
 }
 
 fn encode_node_view(
@@ -494,16 +746,21 @@ fn encode_node_view(
     add_path_step(path, view, module_parent);
 
     let kind = view.schema().kind();
+    let pinned_val = view
+        .value()
+        .filter(|val| needs_variant_pin(view.schema(), val));
     let skip = match kind {
         NodeKind::Container { presence } => !presence,
-        NodeKind::Leaf => view.schema().is_key(),
+        NodeKind::Leaf => view.schema().is_key() && pinned_val.is_none(),
         _ => false,
     };
 
     if !skip {
         *counter += 1;
         write_text(buf, path)?;
-        if matches!(kind, NodeKind::Leaf) {
+        if let Some(val) = pinned_val {
+            write_pinned_node_value(buf, val)?;
+        } else if matches!(kind, NodeKind::Leaf) {
             let is_empty = view
                 .schema()
                 .leaf_type()
@@ -511,16 +768,7 @@ fn encode_node_view(
             if is_empty {
                 write_u8(buf, 0);
             } else if let Some(val) = view.value() {
-                // A union leaf can hold the string form of a text that another member would
-                // read as a number: the canonical text alone would lose that member.
-                write_u8(
-                    buf,
-                    if is_pinned_string(view.schema(), val) {
-                        FLAG_PINNED_STRING
-                    } else {
-                        1
-                    },
-                );
+                write_u8(buf, 1);
                 write_text(buf, &val.canonical_form())?;
             } else {
                 write_u8(buf, 0);
@@ -690,6 +938,36 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn read_typed_pin_tag(&mut self) -> Result<TypedPinTag, StorageError> {
+        match self.read_u8()? {
+            0 => Ok(TypedPinTag::Lexical),
+            1 => Ok(TypedPinTag::Chain),
+            2 => Ok(TypedPinTag::Empty),
+            3 => Ok(TypedPinTag::Int8),
+            4 => Ok(TypedPinTag::Int16),
+            5 => Ok(TypedPinTag::Int32),
+            6 => Ok(TypedPinTag::Int64),
+            7 => Ok(TypedPinTag::Uint8),
+            8 => Ok(TypedPinTag::Uint16),
+            9 => Ok(TypedPinTag::Uint32),
+            10 => Ok(TypedPinTag::Uint64),
+            11 => {
+                let digits = self.read_u8()?;
+                if !(1..=18).contains(&digits) {
+                    return Err(self.corrupted("invalid decimal64 digits"));
+                }
+                Ok(TypedPinTag::Decimal64(digits))
+            }
+            12 => Ok(TypedPinTag::Boolean),
+            13 => Ok(TypedPinTag::Enumeration),
+            14 => Ok(TypedPinTag::Bits),
+            15 => Ok(TypedPinTag::Binary),
+            16 => Ok(TypedPinTag::Identityref),
+            17 => Ok(TypedPinTag::InstanceIdentifier),
+            _ => Err(self.corrupted("unknown typed union pin tag")),
+        }
+    }
+
     fn read_position(&mut self) -> Result<Position, StorageError> {
         let tag = self.read_u8()?;
         match tag {
@@ -732,19 +1010,35 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Value of a tree node: option flag 0 (none), 1 (lexical text) or [`FLAG_PINNED_STRING`]
-    /// (text of a `string` member of a union, remembered in `pinned` to be set after the build).
+    /// Value of a tree node: option flag 0 (none), 1 (lexical text), [`FLAG_PINNED_STRING`],
+    /// [`FLAG_PINNED_EMPTY`], or [`FLAG_PINNED_TYPED`].
     fn read_node_value(
         &mut self,
         route: &'a str,
-        pinned: &mut Vec<(&'a str, &'a str)>,
+        pinned: &mut Vec<(&'a str, PinnedNodeValue<'a>)>,
     ) -> Result<Option<&'a str>, StorageError> {
         match self.read_u8()? {
             0 => Ok(None),
             1 => self.read_text().map(Some),
             FLAG_PINNED_STRING => {
                 let text = self.read_text()?;
-                pinned.push((route, text));
+                pinned.push((route, PinnedNodeValue::Chain(text)));
+                Ok(Some(text))
+            }
+            FLAG_PINNED_EMPTY => {
+                pinned.push((route, PinnedNodeValue::Empty));
+                Ok(Some(""))
+            }
+            FLAG_PINNED_TYPED => {
+                let tag = self.read_typed_pin_tag()?;
+                if matches!(
+                    tag,
+                    TypedPinTag::Lexical | TypedPinTag::Chain | TypedPinTag::Empty
+                ) {
+                    return Err(self.corrupted("non-canonical typed union pin tag"));
+                }
+                let text = self.read_text()?;
+                pinned.push((route, PinnedNodeValue::Typed(tag, text)));
                 Ok(Some(text))
             }
             _ => Err(self.corrupted("invalid option tag")),
@@ -773,7 +1067,7 @@ impl<'a> Reader<'a> {
                     .map_err(StorageError::Data)?;
             }
         }
-        apply_pinned_strings(&mut tree_temp, &pinned)?;
+        apply_pinned_values(&mut tree_temp, &pinned, self.table, &self.key)?;
         tree_temp
             .sub_tree(expected_path)
             .ok_or_else(|| self.corrupted("subtree absent at the given path"))
@@ -830,24 +1124,39 @@ impl<'a> Reader<'a> {
                         former_position,
                     }
                 }
-                0x03 | TAG_MODIFIED_VALUE_PINNED => {
-                    let (pinned_prior, pinned_after) = if tag_kind == TAG_MODIFIED_VALUE_PINNED {
-                        (self.read_pinned_flag()?, self.read_pinned_flag()?)
+                0x03 | TAG_MODIFIED_VALUE_PINNED | TAG_MODIFIED_VALUE_TYPED => {
+                    let (tag_prior, tag_after) = if tag_kind == TAG_MODIFIED_VALUE_PINNED {
+                        (
+                            if self.read_pinned_flag()? {
+                                TypedPinTag::Chain
+                            } else {
+                                TypedPinTag::Lexical
+                            },
+                            if self.read_pinned_flag()? {
+                                TypedPinTag::Chain
+                            } else {
+                                TypedPinTag::Lexical
+                            },
+                        )
+                    } else if tag_kind == TAG_MODIFIED_VALUE_TYPED {
+                        (self.read_typed_pin_tag()?, self.read_typed_pin_tag()?)
                     } else {
-                        (false, false)
+                        (TypedPinTag::Lexical, TypedPinTag::Lexical)
                     };
                     let before_text = self.read_text()?;
                     let after_txt = self.read_text()?;
                     let (_, node) = path.resolve(&schema).map_err(StorageError::Data)?;
-                    let read = |text: &str, pinned: bool| {
-                        if pinned {
-                            Ok(DataValue::Chain(text.to_owned()))
-                        } else {
-                            DataValue::from_lexical(node, text).map_err(StorageError::Data)
+                    let read = |text: &str, tag: TypedPinTag| -> Result<DataValue, StorageError> {
+                        match tag {
+                            TypedPinTag::Lexical => {
+                                DataValue::from_lexical(node, text).map_err(StorageError::Data)
+                            }
+                            other => decode_typed_pin_value(&schema, node, other, text)
+                                .ok_or_else(|| self.corrupted("invalid pinned union value")),
                         }
                     };
-                    let prior = read(before_text, pinned_prior)?;
-                    let after = read(after_txt, pinned_after)?;
+                    let prior = read(before_text, tag_prior)?;
+                    let after = read(after_txt, tag_after)?;
                     ChangeKind::ModifiedValue { prior, after }
                 }
                 0x04 => {
@@ -1092,21 +1401,43 @@ fn encode_internal_entry(
                             }
                         }
                         ChangeKind::ModifiedValue { prior, after } => {
-                            let pinned = c
+                            let (pin_prior, pin_after) = c
                                 .path
                                 .resolve(difference.schema())
                                 .ok()
                                 .map(|(_, node)| {
-                                    (is_pinned_string(node, prior), is_pinned_string(node, after))
+                                    (
+                                        needs_variant_pin(node, prior),
+                                        needs_variant_pin(node, after),
+                                    )
                                 })
-                                .filter(|(a, b)| *a || *b);
-                            match pinned {
-                                None => write_u8(&mut block_config, 0x03),
-                                Some((pinned_prior, pinned_after)) => {
-                                    write_u8(&mut block_config, TAG_MODIFIED_VALUE_PINNED);
-                                    write_u8(&mut block_config, u8::from(pinned_prior));
-                                    write_u8(&mut block_config, u8::from(pinned_after));
-                                }
+                                .unwrap_or((false, false));
+                            if !pin_prior && !pin_after {
+                                write_u8(&mut block_config, 0x03);
+                            } else if (!pin_prior || matches!(prior, DataValue::Chain(_)))
+                                && (!pin_after || matches!(after, DataValue::Chain(_)))
+                            {
+                                write_u8(&mut block_config, TAG_MODIFIED_VALUE_PINNED);
+                                write_u8(&mut block_config, u8::from(pin_prior));
+                                write_u8(&mut block_config, u8::from(pin_after));
+                            } else {
+                                write_u8(&mut block_config, TAG_MODIFIED_VALUE_TYPED);
+                                write_typed_pin_tag(
+                                    &mut block_config,
+                                    if pin_prior {
+                                        typed_pin_tag_of(prior)
+                                    } else {
+                                        TypedPinTag::Lexical
+                                    },
+                                );
+                                write_typed_pin_tag(
+                                    &mut block_config,
+                                    if pin_after {
+                                        typed_pin_tag_of(after)
+                                    } else {
+                                        TypedPinTag::Lexical
+                                    },
+                                );
                             }
                             write_text(&mut block_config, &prior.canonical_form())?;
                             write_text(&mut block_config, &after.canonical_form())?;
@@ -1503,13 +1834,31 @@ fn decode_summary_with(bytes: &[u8], check_crc: bool) -> Result<CommitSummary, S
     })
 }
 
-/// Sets the `string` variant of the union leaves whose value was written with
-/// [`FLAG_PINNED_STRING`] (the lexical reading chose another member of the union).
-fn apply_pinned_strings(tree: &mut DataTree, pinned: &[(&str, &str)]) -> Result<(), StorageError> {
-    for (route, text) in pinned {
+/// Sets the explicit union variant of nodes whose value was written with [`FLAG_PINNED_STRING`],
+/// [`FLAG_PINNED_EMPTY`], or [`FLAG_PINNED_TYPED`].
+fn apply_pinned_values(
+    tree: &mut DataTree,
+    pinned: &[(&str, PinnedNodeValue<'_>)],
+    table: &'static str,
+    key: &str,
+) -> Result<(), StorageError> {
+    for (route, pinned_val) in pinned {
         let path = DataPath::parse(route).map_err(StorageError::Data)?;
-        tree.define_leaf(&path, DataValue::Chain((*text).to_owned()))
-            .map_err(StorageError::Data)?;
+        let (_, node) = path.resolve(tree.schema()).map_err(StorageError::Data)?;
+        let value = match pinned_val {
+            PinnedNodeValue::Chain(text) => DataValue::Chain((*text).to_owned()),
+            PinnedNodeValue::Empty => DataValue::Empty,
+            PinnedNodeValue::Typed(tag, text) => {
+                decode_typed_pin_value(tree.schema(), node, *tag, text).ok_or_else(|| {
+                    StorageError::Corrupted {
+                        table: table.to_owned(),
+                        key: key.to_owned(),
+                        reason: "invalid typed union value".to_owned(),
+                    }
+                })?
+            }
+        };
+        tree.define_leaf(&path, value).map_err(StorageError::Data)?;
     }
     Ok(())
 }
@@ -1590,7 +1939,7 @@ pub fn decode_tree(bytes: &[u8], schema: &Arc<YangContext>) -> Result<DataTree, 
                 .map_err(StorageError::Data)?;
         }
     }
-    apply_pinned_strings(&mut tree, &pinned)?;
+    apply_pinned_values(&mut tree, &pinned, "arbre", "")?;
 
     if reader.remaining() != 0 {
         return Err(reader.corrupted("residual bytes at end of tree"));
@@ -3044,5 +3393,154 @@ mod tests {
             Err(StorageError::Corrupted { reason, .. })
                 if reason.contains("residual bytes at end of body")
         ));
+    }
+
+    #[test]
+    fn carb03_union_empty_and_string_variants_round_trip() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let yang = r#"
+module fmt-union-ext {
+  yang-version 1.1;
+  namespace "urn:nos:test:fmtunionext";
+  prefix fue;
+  container root {
+    leaf u-emp {
+      type union {
+        type empty;
+        type string;
+      }
+    }
+    leaf u-str-first {
+      type union {
+        type string;
+        type empty;
+      }
+    }
+    leaf u-num {
+      type union {
+        type uint8;
+        type string;
+      }
+    }
+  }
+}
+"#;
+        let schema = Arc::new(
+            nos_yang::context::ContextBuilder::new()
+                .add_module_text(yang, nos_yang::context::FormatSource::Yang)?
+                .compile()?,
+        );
+        let p_emp = DataPath::parse("/fmt-union-ext:root/u-emp")?;
+        let p_str_first = DataPath::parse("/fmt-union-ext:root/u-str-first")?;
+        let p_num = DataPath::parse("/fmt-union-ext:root/u-num")?;
+
+        let mut tree = DataTree::new(Arc::clone(&schema));
+        tree.define_leaf(&p_emp, DataValue::Chain(String::new()))?;
+        tree.define_leaf(&p_str_first, DataValue::Empty)?;
+        tree.define_leaf(&p_num, DataValue::Chain("42".to_owned()))?;
+
+        // Tree round-trip preserves Chain("") vs Empty in both union member orders, plus Chain("42") vs Uint8(42).
+        let encoded = encode_tree(&tree)?;
+        let decoded = decode_tree(&encoded, &schema)?;
+        assert_eq!(
+            decoded.obtain(&p_emp).and_then(|v| v.value()),
+            Some(&DataValue::Chain(String::new()))
+        );
+        assert_eq!(
+            decoded.obtain(&p_str_first).and_then(|v| v.value()),
+            Some(&DataValue::Empty)
+        );
+        assert_eq!(
+            decoded.obtain(&p_num).and_then(|v| v.value()),
+            Some(&DataValue::Chain("42".to_owned()))
+        );
+
+        // Diff/LogEntry round-trip (initial Creation + subsequent ModifiedValue to Empty / Chain("")) preserves variants.
+        let base_tree = DataTree::new(Arc::clone(&schema));
+        let d1 = nos_data::diff::diff(&base_tree, &tree)?;
+        let r1 = DeviceId::new("r1")?;
+        let log_entry = LogEntry {
+            index: 1,
+            term: 0,
+            commit: RecordedCommit {
+                author: "alice".to_owned(),
+                message: "union variants".to_owned(),
+                timestamp: Timestamp(1),
+                changes: vec![RecordedChange::Config {
+                    device: r1.clone(),
+                    base: None,
+                    fingerprint_schema: schema.fingerprint(),
+                    difference: d1,
+                }],
+            },
+        };
+        let log_bytes = encode_entry(&log_entry)?;
+        let decoded_entry = decode_entry(&log_bytes, &schema)?;
+        let mut replayed = DataTree::new(Arc::clone(&schema));
+        if let Some(RecordedChange::Config { difference, .. }) =
+            decoded_entry.commit.changes.first()
+        {
+            nos_data::diff::apply(&mut replayed, difference)?;
+        }
+        assert_eq!(
+            replayed.obtain(&p_emp).and_then(|v| v.value()),
+            Some(&DataValue::Chain(String::new()))
+        );
+        assert_eq!(
+            replayed.obtain(&p_str_first).and_then(|v| v.value()),
+            Some(&DataValue::Empty)
+        );
+
+        // Modify u-emp from Chain("") to Empty and u-str-first from Empty to Chain("") via Difference::from_changes!
+        let d2 = Difference::from_changes(
+            Arc::clone(&schema),
+            vec![
+                Change {
+                    path: p_emp.clone(),
+                    kind: ChangeKind::ModifiedValue {
+                        prior: DataValue::Chain(String::new()),
+                        after: DataValue::Empty,
+                    },
+                },
+                Change {
+                    path: p_str_first.clone(),
+                    kind: ChangeKind::ModifiedValue {
+                        prior: DataValue::Empty,
+                        after: DataValue::Chain(String::new()),
+                    },
+                },
+            ],
+        )?;
+        let log_entry2 = LogEntry {
+            index: 2,
+            term: 0,
+            commit: RecordedCommit {
+                author: "alice".to_owned(),
+                message: "swap empty and chain".to_owned(),
+                timestamp: Timestamp(2),
+                changes: vec![RecordedChange::Config {
+                    device: r1,
+                    base: Some(CommitNumber(1)),
+                    fingerprint_schema: schema.fingerprint(),
+                    difference: d2,
+                }],
+            },
+        };
+        let log_bytes2 = encode_entry(&log_entry2)?;
+        let decoded_entry2 = decode_entry(&log_bytes2, &schema)?;
+        if let Some(RecordedChange::Config { difference, .. }) =
+            decoded_entry2.commit.changes.first()
+        {
+            nos_data::diff::apply(&mut replayed, difference)?;
+        }
+        assert_eq!(
+            replayed.obtain(&p_emp).and_then(|v| v.value()),
+            Some(&DataValue::Empty)
+        );
+        assert_eq!(
+            replayed.obtain(&p_str_first).and_then(|v| v.value()),
+            Some(&DataValue::Chain(String::new()))
+        );
+        Ok(())
     }
 }

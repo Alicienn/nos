@@ -208,6 +208,42 @@ pub fn fingerprint_tree(tree: &DataTree, path: &DataPath) -> Option<BranchFinger
         Some(())
     }
 
+    fn is_union_or_leafref_union(schema: nos_yang::schema::NodeSchema<'_>) -> bool {
+        use nos_yang::schema::TypeKind;
+        schema.leaf_type().is_some_and(|t| {
+            t.kind() == TypeKind::Union
+                || (t.kind() == TypeKind::Leafref
+                    && t.leafref_target().is_some_and(|target| {
+                        target
+                            .leaf_type()
+                            .is_some_and(|lt| lt.kind() == TypeKind::Union)
+                    }))
+        })
+    }
+
+    fn data_value_variant_tag(value: &nos_data::value::DataValue) -> (u8, Option<u8>) {
+        use nos_data::value::DataValue;
+        match value {
+            DataValue::Int8(_) => (1, None),
+            DataValue::Int16(_) => (2, None),
+            DataValue::Int32(_) => (3, None),
+            DataValue::Int64(_) => (4, None),
+            DataValue::Uint8(_) => (5, None),
+            DataValue::Uint16(_) => (6, None),
+            DataValue::Uint32(_) => (7, None),
+            DataValue::Uint64(_) => (8, None),
+            DataValue::Decimal64 { digits, .. } => (9, Some(*digits)),
+            DataValue::Chain(_) => (10, None),
+            DataValue::Boolean(_) => (11, None),
+            DataValue::Enumeration(_) => (12, None),
+            DataValue::Bits(_) => (13, None),
+            DataValue::Binary(_) => (14, None),
+            DataValue::Identityref(_) => (15, None),
+            DataValue::Empty => (16, None),
+            DataValue::InstanceIdentifier(_) => (17, None),
+        }
+    }
+
     fn fingerprint_node(node: nos_data::tree::NodeView<'_>) -> Option<BranchFingerprint> {
         let label = match node.schema().kind() {
             NodeKind::Container { .. } => 0x01,
@@ -217,10 +253,21 @@ pub fn fingerprint_tree(tree: &DataTree, path: &DataPath) -> Option<BranchFinger
             _ => return None,
         };
         let name = format!("{}:{}", node.module(), node.name());
-        let value = if matches!(label, 0x03 | 0x04) {
-            node.value().map(|v| v.canonical_form()).unwrap_or_default()
+        let (value, non_default_union_variant) = if matches!(label, 0x03 | 0x04) {
+            match node.value() {
+                Some(v) => {
+                    let canonical = v.canonical_form();
+                    let extra = is_union_or_leafref_union(node.schema())
+                        && nos_data::value::DataValue::from_lexical(node.schema(), &canonical)
+                            .ok()
+                            .as_ref()
+                            != Some(v);
+                    (canonical, extra.then(|| data_value_variant_tag(v)))
+                }
+                None => (String::new(), None),
+            }
         } else {
-            String::new()
+            (String::new(), None)
         };
         let children = node.children();
         let count = u32::try_from(children.len()).ok()?;
@@ -229,6 +276,12 @@ pub fn fingerprint_tree(tree: &DataTree, path: &DataPath) -> Option<BranchFinger
         hasher.update([label]);
         add_size(&mut hasher, name.as_bytes())?;
         add_size(&mut hasher, value.as_bytes())?;
+        if let Some((tag, extra_byte)) = non_default_union_variant {
+            hasher.update([0xFF, tag]);
+            if let Some(d) = extra_byte {
+                hasher.update([d]);
+            }
+        }
         hasher.update(count.to_be_bytes());
         for child in children {
             hasher.update(fingerprint_node(child)?.0);
@@ -432,5 +485,60 @@ mod tests {
     #[test]
     fn fingerprint_text_rejects_invalid_length() {
         assert!("abc".parse::<BranchFingerprint>().is_err());
+    }
+
+    #[test]
+    fn carbon_core03_fingerprint_distinguishes_union_variants()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nos_data::value::DataValue;
+        use nos_yang::context::{ContextBuilder, FormatSource};
+
+        let yang = r#"
+module fp-union-test {
+  yang-version 1.1;
+  namespace "urn:nos:test:fpunion";
+  prefix fpu;
+  container c {
+    leaf u-num {
+      type union {
+        type uint8;
+        type string;
+      }
+    }
+    leaf u-emp {
+      type union {
+        type empty;
+        type string;
+      }
+    }
+  }
+}
+"#;
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang, FormatSource::Yang)?
+                .compile()?,
+        );
+        let p_num = DataPath::parse("/fp-union-test:c/u-num")?;
+        let p_emp = DataPath::parse("/fp-union-test:c/u-emp")?;
+
+        let mut t_u8 = DataTree::new(Arc::clone(&schema));
+        t_u8.define_leaf(&p_num, DataValue::Uint8(42))?;
+        let mut t_str = DataTree::new(Arc::clone(&schema));
+        t_str.define_leaf(&p_num, DataValue::Chain("42".to_owned()))?;
+        assert_ne!(
+            fingerprint_tree(&t_u8, &DataPath::root()),
+            fingerprint_tree(&t_str, &DataPath::root())
+        );
+
+        let mut t_emp = DataTree::new(Arc::clone(&schema));
+        t_emp.define_leaf(&p_emp, DataValue::Empty)?;
+        let mut t_emp_str = DataTree::new(Arc::clone(&schema));
+        t_emp_str.define_leaf(&p_emp, DataValue::Chain(String::new()))?;
+        assert_ne!(
+            fingerprint_tree(&t_emp, &DataPath::root()),
+            fingerprint_tree(&t_emp_str, &DataPath::root())
+        );
+        Ok(())
     }
 }

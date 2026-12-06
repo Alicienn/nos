@@ -944,45 +944,14 @@ impl Snapshot<'_> {
                 .map_err(|e| StorageError::Engine {
                     message: format!("access to log table for time search: {e}"),
                 })?;
-        let bound = filter
+        let upper_inclusive = filter
             .prior
-            .map(|n| n.0.min(last.0.saturating_add(1)))
-            .unwrap_or(last.0.saturating_add(1));
-        // With a device, the versions table lists exactly the commits that touched it: no need
-        // to walk the whole journal.
-        let numbers: Vec<u64> = if let Some(device) = &filter.device {
-            let table_versions =
-                self.transaction_read()
-                    .open_table(TABLE_VERSIONS)
-                    .map_err(|e| StorageError::Engine {
-                        message: format!("access to versions table: {e}"),
-                    })?;
-            if bound <= 1 {
-                Vec::new()
-            } else {
-                let range = table_versions
-                    .range((device.as_str(), 1)..=(device.as_str(), bound - 1))
-                    .map_err(|e| StorageError::Corrupted {
-                        table: "versions".to_owned(),
-                        key: device.to_string(),
-                        reason: e.to_string(),
-                    })?;
-                let mut numbers = Vec::new();
-                for item in range.rev() {
-                    let (key, _) = item.map_err(|e| StorageError::Corrupted {
-                        table: "versions".to_owned(),
-                        key: device.to_string(),
-                        reason: e.to_string(),
-                    })?;
-                    numbers.push(key.value().1);
-                }
-                numbers
-            }
-        } else {
-            (1..bound).rev().collect()
-        };
+            .map_or(last.0, |n| n.0.saturating_sub(1).min(last.0));
+        if upper_inclusive < 1 {
+            return Ok(Vec::new());
+        }
         let mut outcome = Vec::new();
-        for number_value in numbers {
+        let mut push_if_matching = |number_value: u64| -> Result<bool, StorageError> {
             let entry = table
                 .get(number_value)
                 .map_err(|e| StorageError::Corrupted {
@@ -1012,11 +981,43 @@ impl Snapshot<'_> {
                     .is_some_and(|e| !header.devices.contains(e))
                 || filter.author.as_ref().is_some_and(|a| &header.author != a)
             {
-                continue;
+                return Ok(false);
             }
             outcome.push(decode_summary(entry.value())?);
-            if filter.limit.is_some_and(|lim| outcome.len() >= lim) {
-                break;
+            Ok(filter.limit.is_some_and(|lim| outcome.len() >= lim))
+        };
+
+        // With a device, the versions table lists exactly the commits that touched it: no need
+        // to walk the whole journal.
+        if let Some(device) = &filter.device {
+            let table_versions =
+                self.transaction_read()
+                    .open_table(TABLE_VERSIONS)
+                    .map_err(|e| StorageError::Engine {
+                        message: format!("access to versions table: {e}"),
+                    })?;
+            let range = table_versions
+                .range((device.as_str(), 1)..=(device.as_str(), upper_inclusive))
+                .map_err(|e| StorageError::Corrupted {
+                    table: "versions".to_owned(),
+                    key: device.to_string(),
+                    reason: e.to_string(),
+                })?;
+            for item in range.rev() {
+                let (key, _) = item.map_err(|e| StorageError::Corrupted {
+                    table: "versions".to_owned(),
+                    key: device.to_string(),
+                    reason: e.to_string(),
+                })?;
+                if push_if_matching(key.value().1)? {
+                    break;
+                }
+            }
+        } else {
+            for number_value in (1..=upper_inclusive).rev() {
+                if push_if_matching(number_value)? {
+                    break;
+                }
             }
         }
         Ok(outcome)
@@ -1126,8 +1127,8 @@ impl Snapshot<'_> {
                 let Some(detail) = self.detail_commit(summary.number_value, schemas)? else {
                     continue;
                 };
+                let mut wiped_prior_config = false;
                 let mut schema_config = None;
-                let mut removes = false;
                 let mut touched_path = false;
                 for change in &detail.changes {
                     match change {
@@ -1143,39 +1144,59 @@ impl Snapshot<'_> {
                                         || path.steps().starts_with(touch.steps())
                                 });
                             schema_config = Some(Arc::clone(difference.schema()));
-                            // Changes apply in order: a config written after a removal means
-                            // the device exists again at the end of the commit.
-                            removes = false;
                         }
                         RecordedChange::Record {
                             device: equipement_changement,
-                            record,
-                        } if equipement_changement == device => removes = record.is_none(),
+                            record: None,
+                        } if equipement_changement == device => {
+                            wiped_prior_config = true;
+                            schema_config = None;
+                            touched_path = false;
+                        }
                         _ => {}
                     }
                 }
-                // A change to a sibling path does not need to re-read both versions.
-                if schema_config.is_some() && !touched_path {
+                let removes = wiped_prior_config && schema_config.is_none();
+                // Without a prior wipe, a record-only update or a change confined to sibling paths
+                // does not need to re-read both versions.
+                if !wiped_prior_config
+                    && (schema_config.is_some() && !touched_path || schema_config.is_none())
+                {
                     continue;
                 }
 
-                let schema = if let Some(schema) = schema_config {
-                    schema
-                } else if removes && summary.number_value.0 > 1 {
-                    let Some(fingerprint) = self.fingerprint_schema_version(
+                let schema_before_opt = if summary.number_value.0 > 1 {
+                    match self.fingerprint_schema_version(
                         device,
                         CommitNumber(summary.number_value.0 - 1),
-                    )?
-                    else {
+                    )? {
+                        Some(fingerprint) => Some(
+                            schemas
+                                .schema(fingerprint)
+                                .ok_or(StorageError::SchemaAbsent { fingerprint })?,
+                        ),
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+
+                let schema = if let Some(schema) = schema_config {
+                    schema
+                } else if removes {
+                    let Some(schema_before) = schema_before_opt.clone() else {
                         continue;
                     };
-                    schemas
-                        .schema(fingerprint)
-                        .ok_or(StorageError::SchemaAbsent { fingerprint })?
+                    schema_before
                 } else {
                     continue;
                 };
-                if !path.is_root() && path.resolve(&schema).is_err() {
+                if !path.is_root()
+                    && path.resolve(&schema).is_err()
+                    && schema_before_opt
+                        .as_ref()
+                        .is_none_or(|sb| path.resolve(sb).is_err())
+                {
                     // The path may belong to a later (or earlier) schema revision: this commit
                     // cannot say anything about it, so it is skipped instead of aborting the
                     // whole history. If no commit ever knew the path, that is reported below.
@@ -1191,12 +1212,7 @@ impl Snapshot<'_> {
                 resolved_once = true;
                 let before_tree = if summary.number_value.0 <= 1 {
                     Some(DataTree::new(Arc::clone(&schema)))
-                } else if let Some(fingerprint) = self
-                    .fingerprint_schema_version(device, CommitNumber(summary.number_value.0 - 1))?
-                {
-                    let schema_before = schemas
-                        .schema(fingerprint)
-                        .ok_or(StorageError::SchemaAbsent { fingerprint })?;
+                } else if let Some(schema_before) = schema_before_opt {
                     self.read_version(
                         device,
                         CommitNumber(summary.number_value.0 - 1),
@@ -1462,10 +1478,17 @@ fn fingerprint_change_log(
                         key: summary.number_value.to_string(),
                         reason: "invalid config block".to_owned(),
                     })?;
-                    let mut p = usize::from(block.first() == Some(&1));
-                    if block.first() == Some(&1) {
-                        p += 8;
-                    }
+                    let mut p = match block.first() {
+                        Some(0) => 1usize,
+                        Some(1) => 9usize,
+                        _ => {
+                            return Err(StorageError::Corrupted {
+                                table: "journal".to_owned(),
+                                key: summary.number_value.to_string(),
+                                reason: "invalid config base option".to_owned(),
+                            });
+                        }
+                    };
                     let len =
                         read_u32_body(block, &mut p).ok_or_else(|| StorageError::Corrupted {
                             table: "journal".to_owned(),
@@ -2635,5 +2658,143 @@ module t-unit-perf {
             .expect("commit present");
         assert!(detail.changes.is_empty());
         assert_eq!(store.log(&LogFilter::default()).expect("journal").len(), 1);
+    }
+
+    #[test]
+    fn core12_versions_between_lazy_limit_and_corrupted_last_index()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store = Store::in_memory()?;
+        let r1 = DeviceId::new("r1")?;
+        for i in 1..=20_u64 {
+            store.validate_commit(NewCommit {
+                author: "alice".to_owned(),
+                message: format!("c{i}"),
+                timestamp: Timestamp(i * 10),
+                changes: vec![DeviceChange::Record {
+                    device: r1.clone(),
+                    record: Some(vec![i as u8]),
+                }],
+            })?;
+        }
+        let page = store.versions_between(&TimeFilter {
+            limit: Some(3),
+            ..TimeFilter::default()
+        })?;
+        assert_eq!(page.len(), 3);
+        assert_eq!(page[0].number_value, CommitNumber(20));
+        assert_eq!(page[2].number_value, CommitNumber(18));
+        Ok(())
+    }
+
+    #[test]
+    fn core26_history_path_detects_deletion_with_other_device_and_recreation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = test_ctx();
+        let store = Store::in_memory()?;
+        let r1 = DeviceId::new("r1")?;
+        let r2 = DeviceId::new("r2")?;
+        let leaf = DataPath::parse("/t-unit-histo:systeme/nom-hote")?;
+
+        let mut t1 = DataTree::new(Arc::clone(&ctx));
+        t1.define_text(&leaf, "host-1")?;
+        let d1 = diff(&DataTree::new(Arc::clone(&ctx)), &t1)?;
+
+        // Commit 1: create r1 with config, and r2 record.
+        store.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "c1".to_owned(),
+            timestamp: Timestamp(100),
+            changes: vec![
+                DeviceChange::Record {
+                    device: r1.clone(),
+                    record: Some(b"f1".to_vec()),
+                },
+                DeviceChange::Config {
+                    device: r1.clone(),
+                    base: None,
+                    difference: d1.clone(),
+                },
+                DeviceChange::Record {
+                    device: r2.clone(),
+                    record: Some(b"f2".to_vec()),
+                },
+            ],
+        })?;
+
+        // Commit 2: [Config(r2), Record(r1, None)] -> must record Deletion on r1's leaf!
+        store.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "c2".to_owned(),
+            timestamp: Timestamp(200),
+            changes: vec![
+                DeviceChange::Config {
+                    device: r2.clone(),
+                    base: None,
+                    difference: d1.clone(),
+                },
+                DeviceChange::Record {
+                    device: r1.clone(),
+                    record: None,
+                },
+            ],
+        })?;
+
+        // Commit 3: re-add r1 and its config.
+        store.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "c3".to_owned(),
+            timestamp: Timestamp(300),
+            changes: vec![
+                DeviceChange::Record {
+                    device: r1.clone(),
+                    record: Some(b"f1b".to_vec()),
+                },
+                DeviceChange::Config {
+                    device: r1.clone(),
+                    base: None,
+                    difference: d1,
+                },
+            ],
+        })?;
+
+        // Commit 4: [Record(r1, None), Record(r1, Some)] -> wipes r1's config, must record Deletion!
+        store.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "c4".to_owned(),
+            timestamp: Timestamp(400),
+            changes: vec![
+                DeviceChange::Record {
+                    device: r1.clone(),
+                    record: None,
+                },
+                DeviceChange::Record {
+                    device: r1.clone(),
+                    record: Some(b"f1c".to_vec()),
+                },
+            ],
+        })?;
+
+        let hist = store.history_path(&r1, &leaf, &TimeFilter::default(), &ctx)?;
+        let summary: Vec<(u64, ChangeNature)> = hist
+            .iter()
+            .map(|c| (c.commit.number_value.0, c.nature))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (4, ChangeNature::Deletion),
+                (3, ChangeNature::Creation),
+                (2, ChangeNature::Deletion),
+                (1, ChangeNature::Creation),
+            ]
+        );
+
+        // CORE-33(c): non-snapshot delta entry in TABLE_VERSIONS (tag 0) returns exact schema fingerprint.
+        let view = store.reading()?;
+        assert_eq!(
+            view.fingerprint_schema_version(&r1, CommitNumber(3))?,
+            Some(ctx.fingerprint())
+        );
+        Ok(())
     }
 }

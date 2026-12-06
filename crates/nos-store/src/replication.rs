@@ -239,7 +239,7 @@ struct ClusterState {
     term: u64,
     index: u64,
     log: Vec<ReplicatedEntry>,
-    writes: Arc<tokio::sync::Mutex<()>>,
+    writes: Arc<Mutex<()>>,
 }
 
 type SharedCluster = Arc<Mutex<ClusterState>>;
@@ -358,51 +358,94 @@ impl Cluster {
             name: config.cluster_name.clone(),
         };
         let local = identity(&config, store)?;
-        let history_log = {
-            let mut state = lock(&shared_flag);
+        let writes = {
+            let state = lock(&shared_flag);
             if !state.members.iter().any(|p| p.id == config.node_id)
                 && !state.members.iter().any(|p| p.address == config.address)
             {
                 return Err(StorageError::UnknownCluster);
             }
-            state.nodes.insert(config.node_id, Arc::downgrade(&local));
-            if !state.members.iter().any(|p| p.id == config.node_id) {
-                state.members.push(pair_local.clone());
-            }
-            if state.leader.is_none() {
-                state.leader = Some(config.node_id);
-                state.term = state.term.saturating_add(1);
-            }
-            state.log.clone()
+            Arc::clone(&state.writes)
         };
-        for (index, entry) in history_log.iter().enumerate() {
+        let server = network::RaftServer::start(
+            &config.address,
+            config.certificates,
+            config.node_id,
+            config.cluster_name,
+            Arc::new(Self {
+                shared_flag: shared_flag.clone(),
+                local: local.clone(),
+            }),
+        )
+        .await?;
+        let catchup_shared = Arc::clone(&shared_flag);
+        let catchup_local = Arc::clone(&local);
+        let catchup_address = config.address.clone();
+        let node_id = config.node_id;
+        let catchup_res = tokio::task::spawn_blocking(move || -> Result<(), StorageError> {
+            let _write_guard = lock(&writes);
+            let history_log = {
+                let state = lock(&catchup_shared);
+                if !state.members.iter().any(|p| p.id == node_id)
+                    && !state.members.iter().any(|p| p.address == catchup_address)
+                {
+                    return Err(StorageError::UnknownCluster);
+                }
+                state.log.clone()
+            };
             let machine = StateMachine::new_with_offset(
-                local.store.clone(),
+                catchup_local.store.clone(),
                 Arc::new(NoSchema),
-                local.offset,
+                catchup_local.offset,
             );
-            machine.apply(index as u64, entry)?;
-        }
-        lock(registry()).insert(config.address.clone(), Arc::downgrade(&shared_flag));
-        *lock(&local.server) = Some(
-            network::RaftServer::start(
-                &config.address,
-                config.certificates,
-                config.node_id,
-                config.cluster_name,
-                Arc::new(Self {
-                    shared_flag: shared_flag.clone(),
-                    local: local.clone(),
-                }),
-            )
-            .await?,
-        );
-        let gateway: Arc<dyn GatewayWrite> = Arc::new(Gateway {
-            cluster: Arc::downgrade(&shared_flag),
-            local: Arc::downgrade(&local),
+            let mut active_read_only = false;
+            let mut active_protocol = 1u16;
+            for (index, entry) in history_log.iter().enumerate() {
+                machine.apply(index as u64, entry)?;
+                if let ReplicatedEntry::ReadOnly(v) = entry {
+                    active_read_only = *v;
+                }
+                if let ReplicatedEntry::ProtocolActivation(v) = entry {
+                    active_protocol = *v;
+                }
+            }
+            *lock(&catchup_local.read_only) = active_read_only;
+            *lock(&catchup_local.protocol) = active_protocol;
+            let gateway: Arc<dyn GatewayWrite> = Arc::new(Gateway {
+                cluster: Arc::downgrade(&catchup_shared),
+                local: Arc::downgrade(&catchup_local),
+            });
+            catchup_local.store.attach_replication(gateway)?;
+            {
+                let mut state = lock(&catchup_shared);
+                state.nodes.insert(node_id, Arc::downgrade(&catchup_local));
+                if !state.members.iter().any(|p| p.id == node_id) {
+                    state.members.push(pair_local);
+                    state.members.sort_by_key(|p| p.id);
+                }
+                if state.leader.is_none() {
+                    state.leader = Some(node_id);
+                    state.term = state.term.saturating_add(1);
+                }
+            }
+            lock(registry()).insert(catchup_address, Arc::downgrade(&catchup_shared));
+            Ok(())
+        })
+        .await
+        .map_err(|_| StorageError::Engine {
+            message: "catch-up task stopped abnormally".to_owned(),
         });
-        local.store.attach_replication(gateway)?;
-        Ok(Self { shared_flag, local })
+        match catchup_res {
+            Ok(Ok(())) => {
+                *lock(&local.server) = Some(server);
+                Ok(Self { shared_flag, local })
+            }
+            Ok(Err(err)) | Err(err) => {
+                local.store.disconnect_replication();
+                let _ = server.stop().await;
+                Err(err)
+            }
+        }
     }
     /// Adds a new node as learner, then as voter after catch-up.
     pub async fn add_node(&self, pair: PairConfigure) -> Result<(), StorageError> {
@@ -492,8 +535,10 @@ impl Cluster {
                 let reachable = n.is_some();
                 let delay = n
                     .as_ref()
-                    .and_then(|n| n.store.last_commit().ok().flatten())
-                    .map_or(s.index, |c| s.index.saturating_sub(c.0));
+                    .and_then(|n| n.store.last_commit().ok().flatten().map(|c| (c, n.offset)))
+                    .map_or(s.index, |(c, offset)| {
+                        s.index.saturating_sub(c.0.saturating_sub(offset))
+                    });
                 NodeStatus {
                     id: p.id,
                     address: p.address.clone(),
@@ -619,10 +664,9 @@ impl Cluster {
     }
 
     async fn propose_internal(&self, writing: ReplicatedWrite) -> Result<IndexValid, StorageError> {
-        if *lock(&self.local.read_only) || self.local.store.is_read_only() {
-            return Err(StorageError::ReadOnly);
-        }
-        let (index, number_value) = self.apply_to_all(ReplicatedEntry::Write(writing)).await?;
+        let (index, number_value) = self
+            .apply_to_all(ReplicatedEntry::Write(writing), true)
+            .await?;
         Ok(IndexValid {
             index_raft: index,
             commit_number: number_value,
@@ -630,89 +674,184 @@ impl Cluster {
     }
 
     async fn propose_entry(&self, entry: ReplicatedEntry) -> Result<CommitNumber, StorageError> {
-        let (_, number_value) = self.apply_to_all(entry).await?;
+        let (_, number_value) = self.apply_to_all(entry, false).await?;
         Ok(number_value)
     }
 
     async fn apply_to_all(
         &self,
         entry: ReplicatedEntry,
+        check_read_only: bool,
     ) -> Result<(u64, CommitNumber), StorageError> {
         let shared_flag = Arc::clone(&self.shared_flag);
-        let gate = {
-            let s = lock(&shared_flag);
-            Arc::clone(&s.writes)
-        };
-        let _write_guard = gate.lock().await;
-        let (nodes, index, members) = {
-            let s = lock(&self.shared_flag);
-            if s.leader != Some(self.local.id) {
-                return Err(StorageError::LeaderStep {
-                    known_leader: s.leader.and_then(|id| {
-                        s.members
-                            .iter()
-                            .find(|p| p.id == id)
-                            .map(|p| p.address.clone())
-                    }),
-                });
-            }
-            let nodes = s
-                .nodes
-                .values()
-                .filter_map(Weak::upgrade)
-                .collect::<Vec<_>>();
-            if nodes.len() < s.members.len() / 2 + 1 {
-                return Err(StorageError::QuorumLost);
-            }
-            (nodes, s.index, s.members.len())
-        };
-        let mut number_value = None;
-        let mut applications = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            let entry = entry.clone();
-            applications.push(tokio::task::spawn_blocking(move || {
-                let machine = StateMachine::new_with_offset(
-                    node.store.clone(),
-                    Arc::new(NoSchema),
-                    node.offset,
-                );
-                machine.apply(index, &entry)?;
-                let number_value = node
-                    .store
-                    .last_commit()?
-                    .unwrap_or(CommitNumber(index.saturating_add(1)));
-                Ok::<_, StorageError>((node, number_value))
-            }));
+        let local = Arc::clone(&self.local);
+        tokio::task::spawn_blocking(move || {
+            replicate_sync(&shared_flag, &local, entry, check_read_only)
+        })
+        .await
+        .map_err(|_| StorageError::QuorumLost)?
+    }
+}
+
+fn replicate_sync(
+    shared_flag: &SharedCluster,
+    local: &Arc<NodeInternal>,
+    entry: ReplicatedEntry,
+    check_read_only: bool,
+) -> Result<(u64, CommitNumber), StorageError> {
+    let writes = Arc::clone(&lock(shared_flag).writes);
+    let _write_guard = lock(&writes);
+
+    if check_read_only && (*lock(&local.read_only) || local.store.is_read_only()) {
+        return Err(StorageError::ReadOnly);
+    }
+
+    let (mut nodes, index, members_len) = {
+        let s = lock(shared_flag);
+        if s.leader != Some(local.id) {
+            return Err(StorageError::LeaderStep {
+                known_leader: s.leader.and_then(|id| {
+                    s.members
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map(|p| p.address.clone())
+                }),
+            });
         }
-        let mut replicas = Vec::with_capacity(applications.len());
-        for application in applications {
-            let (node, n) = application.await.map_err(|_| StorageError::QuorumLost)??;
-            if node.id == self.local.id || number_value.is_none() {
-                number_value = Some(n);
-            }
-            replicas.push(node);
-        }
-        for node in replicas {
-            if let ReplicatedEntry::ReadOnly(v) = &entry {
-                *lock(&node.read_only) = *v;
-                let _ = node.events.send(ClusterEvent::ReadOnly(*v));
-            }
-            if let ReplicatedEntry::ProtocolActivation(v) = &entry {
-                *lock(&node.protocol) = *v;
-                let _ = node.events.send(ClusterEvent::ActiveProtocol(*v));
-            }
-        }
-        let mut s = lock(&self.shared_flag);
-        if s.index != index || s.members.len() != members {
+        let nodes = s
+            .nodes
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect::<Vec<_>>();
+        let quorum = s.members.len() / 2 + 1;
+        if nodes.len() < quorum || !nodes.iter().any(|n| n.id == local.id) {
             return Err(StorageError::QuorumLost);
         }
+        (nodes, s.index, s.members.len())
+    };
+    nodes.sort_by_key(|n| n.id);
+    let quorum = members_len / 2 + 1;
+
+    let writing = match &entry {
+        ReplicatedEntry::Write(e) => e.clone(),
+        other => ReplicatedWrite {
+            commit: crate::engine::NewCommit {
+                author: "raft".to_owned(),
+                message: format!("raft : {}", log::entry_kind(other)),
+                timestamp: crate::engine::Timestamp(0),
+                changes: Vec::new(),
+            },
+            auxiliaries: Vec::new(),
+            audit: Vec::new(),
+        },
+    };
+
+    // Phase 1: validate and stage on every live node before committing any redb transaction.
+    // Dropping `staged` on error aborts every uncommitted WriteTransaction cleanly.
+    let mut staged = Vec::with_capacity(nodes.len());
+    for node in &nodes {
+        let number_value = index
+            .checked_add(node.offset)
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| StorageError::Corrupted {
+                table: "raft_journal".to_owned(),
+                key: "entry".to_owned(),
+                reason: "applied index overflow".to_owned(),
+            })?;
+        if let ReplicatedEntry::Scope { version_min, .. } = &entry {
+            let active = *lock(&node.protocol);
+            if *version_min > active {
+                return Err(StorageError::ProtocolVersion {
+                    local: active,
+                    remote: *version_min,
+                });
+            }
+        }
+        if let ReplicatedEntry::ProtocolActivation(v) = &entry {
+            let active = *lock(&node.protocol);
+            if *v < active {
+                return Err(StorageError::ProtocolVersion {
+                    local: active,
+                    remote: *v,
+                });
+            }
+        }
+        let s_tx = node
+            .store
+            .stage_replicated_entry(CommitNumber(number_value), &writing)?;
+        staged.push((Arc::clone(node), s_tx));
+    }
+
+    // Double-check cluster membership did not change concurrently before committing.
+    {
+        let s = lock(shared_flag);
+        if s.leader != Some(local.id) || s.index != index || s.members.len() != members_len {
+            return Err(StorageError::QuorumLost);
+        }
+    }
+
+    // Phase 2: commit staged transactions. Any node failing OS commit is deactivated and evicted.
+    let mut committed_nodes = Vec::with_capacity(staged.len());
+    let mut failed_nodes = Vec::new();
+    let mut local_commit = None;
+    let mut local_err = None;
+    for (node, s_tx) in staged {
+        match s_tx.commit() {
+            Ok((_, c)) => {
+                if node.id == local.id {
+                    local_commit = Some(c);
+                }
+                committed_nodes.push(node);
+            }
+            Err(err) => {
+                if node.id == local.id {
+                    local_err = Some(err);
+                }
+                failed_nodes.push((node, DeactivationCause::StorageError));
+            }
+        }
+    }
+
+    for node in &committed_nodes {
+        if let ReplicatedEntry::ReadOnly(v) = &entry {
+            node.store.define_read_only(*v);
+            *lock(&node.read_only) = *v;
+            let _ = node.events.send(ClusterEvent::ReadOnly(*v));
+        }
+        if let ReplicatedEntry::ProtocolActivation(v) = &entry {
+            *lock(&node.protocol) = *v;
+            let _ = node.events.send(ClusterEvent::ActiveProtocol(*v));
+        }
+    }
+
+    let mut s = lock(shared_flag);
+    for (failed, reason) in &failed_nodes {
+        s.nodes.remove(&failed.id);
+        let _ = failed
+            .events
+            .send(ClusterEvent::NodeDeactivated { reason: *reason });
+    }
+
+    if committed_nodes.len() >= quorum {
         s.log.push(entry);
         s.index = index.saturating_add(1);
-        Ok((
-            index,
-            number_value.unwrap_or(CommitNumber(index.saturating_add(1))),
-        ))
+    } else {
+        // Fewer than quorum nodes committed; deactivate any outlier so it cannot diverge later.
+        for outlier in &committed_nodes {
+            s.nodes.remove(&outlier.id);
+            let _ = outlier.events.send(ClusterEvent::NodeDeactivated {
+                reason: DeactivationCause::StorageError,
+            });
+        }
+        return Err(local_err.unwrap_or(StorageError::QuorumLost));
     }
+    drop(s);
+
+    if let Some(err) = local_err {
+        return Err(err);
+    }
+    let commit = local_commit.ok_or(StorageError::QuorumLost)?;
+    Ok((index, commit))
 }
 
 struct Gateway {
@@ -729,44 +868,221 @@ impl GatewayWrite for Gateway {
     fn propose(&self, writing: ReplicatedWrite) -> Result<CommitNumber, StorageError> {
         let cluster = self.cluster.upgrade().ok_or(StorageError::QuorumLost)?;
         let local = self.local.upgrade().ok_or(StorageError::QuorumLost)?;
-        let s = lock(&cluster);
-        if s.leader != Some(local.id) {
-            return Err(StorageError::LeaderStep {
-                known_leader: s.leader.and_then(|id| {
-                    s.members
-                        .iter()
-                        .find(|p| p.id == id)
-                        .map(|p| p.address.clone())
-                }),
+        let (_, commit) = replicate_sync(&cluster, &local, ReplicatedEntry::Write(writing), true)?;
+        Ok(commit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::{
+        ActorIdentity, AuditEvent, AuditLog, ConfigAudit, EntryListener, EventKind,
+    };
+    use crate::engine::{DeviceChange, DeviceId, NewCommit, Timestamp};
+
+    fn test_certs() -> Result<NodeCertificates, Box<dyn std::error::Error>> {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        let mut ca_params = CertificateParams::default();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate()?;
+        let ca = ca_params.self_signed(&ca_key)?;
+        let issuer = Issuer::from_params(&ca_params, &ca_key);
+        let node_key = KeyPair::generate()?;
+        let cert =
+            CertificateParams::new(vec!["localhost".to_owned()])?.signed_by(&node_key, &issuer)?;
+        Ok(NodeCertificates::from_pem(
+            ca.pem().as_bytes(),
+            cert.pem().as_bytes(),
+            node_key.serialize_pem().as_bytes(),
+        )?)
+    }
+
+    #[tokio::test]
+    async fn core02_core03_gateway_replicates_annexes_audit_readonly_and_rolls_back_partial_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let certs = test_certs()?;
+        let mut listeners = Vec::new();
+        let mut pairs = Vec::new();
+        for id in 1..=3_u64 {
+            let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let addr = l.local_addr()?.to_string();
+            listeners.push(l);
+            pairs.push(PairConfigure {
+                id,
+                address: addr,
+                name: format!("unit-n{id}"),
             });
         }
-        drop(s);
-        let mut s = lock(&cluster);
-        let nodes = s
-            .nodes
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect::<Vec<_>>();
-        if nodes.len() < s.members.len() / 2 + 1 {
-            return Err(StorageError::QuorumLost);
+        let mut stores = Vec::new();
+        for _ in 0..3 {
+            stores.push(Arc::new(Store::in_memory()?));
         }
-        let index = s.index;
-        let entry = ReplicatedEntry::Write(writing);
-        let mut outcome = None;
-        for n in nodes {
-            let machine =
-                StateMachine::new_with_offset(n.store.clone(), Arc::new(NoSchema), n.offset);
-            machine.apply(index, &entry)?;
-            let commit = n
-                .store
-                .last_commit()?
-                .unwrap_or(CommitNumber(index.saturating_add(1)));
-            if n.id == local.id {
-                outcome = Some(commit)
-            }
+        let mut clusters = Vec::new();
+        for idx in 0..3 {
+            drop(listeners.remove(0));
+            let id = idx as u64 + 1;
+            let cfg = ConfigCluster {
+                cluster_name: "unit-core03".to_owned(),
+                node_id: id,
+                address: pairs[idx].address.clone(),
+                pairs: pairs.iter().filter(|p| p.id != id).cloned().collect(),
+                certificates: certs.clone(),
+                folder_raft: None,
+                timeouts: RaftTimeouts::default(),
+                log_bytes_cap: None,
+            };
+            let c = if idx == 0 {
+                Cluster::create(cfg, Arc::clone(&stores[idx])).await?
+            } else {
+                Cluster::start(cfg, Arc::clone(&stores[idx])).await?
+            };
+            clusters.push(c);
         }
-        s.log.push(entry);
-        s.index = index.saturating_add(1);
-        outcome.ok_or(StorageError::QuorumLost)
+
+        // 1. CORE-02: TransactionWrite with DeviceChange::Annex + AuditLog on leader replicates to all 3 stores.
+        let leader_store = Arc::clone(&stores[0]);
+        let gw = clusters[0].gateway();
+        {
+            let leader_clone = Arc::clone(&leader_store);
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let mut tx = leader_clone.writing().map_err(|e| e.to_string())?;
+                tx.add(DeviceChange::Annex {
+                    key: "service_memoire/test1".to_owned(),
+                    bytes: Some(b"replicated-bytes".to_vec()),
+                })
+                .map_err(|e| e.to_string())?;
+                tx.validate("alice".to_owned(), "annex via tx".to_owned(), Timestamp(10))
+                    .map_err(|e| e.to_string())?;
+
+                let audit = AuditLog::open(Arc::clone(&leader_clone), ConfigAudit::default())
+                    .map_err(|e| e.to_string())?;
+                let actor = ActorIdentity::new_value("alice", EntryListener::Cli)
+                    .map_err(|e| e.to_string())?;
+                audit
+                    .record(&AuditEvent::new(Timestamp(20), actor, EventKind::Action))
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await??;
+        }
+        for s in &stores {
+            assert_eq!(
+                s.read_annex("service_memoire/test1")?,
+                Some(b"replicated-bytes".to_vec())
+            );
+            let audit = AuditLog::open(Arc::clone(s), ConfigAudit::default())?;
+            let proof = audit.verify_chain(None)?;
+            assert_eq!(proof.count, 1);
+        }
+
+        // 2. CORE-03(a): Gateway::propose directly enforces read_only.
+        clusters[0].define_read_only(true).await?;
+        let ro_res = gw.propose(ReplicatedWrite {
+            commit: NewCommit {
+                author: "alice".to_owned(),
+                message: "blocked".to_owned(),
+                timestamp: Timestamp(30),
+                changes: Vec::new(),
+            },
+            auxiliaries: Vec::new(),
+            audit: Vec::new(),
+        });
+        assert!(matches!(ro_res, Err(StorageError::ReadOnly)));
+        clusters[0].define_read_only(false).await?;
+
+        // 3. CORE-03(b): Partial failure on one follower rolls back all staged nodes cleanly (no split-brain).
+        let before_commits: Vec<Option<CommitNumber>> = stores
+            .iter()
+            .map(|s| s.last_commit())
+            .collect::<Result<_, _>>()?;
+        // Inject a divergent local commit on follower 2 (bypassing replication).
+        stores[2].disconnect_replication();
+        stores[2].validate_commit(NewCommit {
+            author: "local".to_owned(),
+            message: "divergent".to_owned(),
+            timestamp: Timestamp(40),
+            changes: vec![DeviceChange::Record {
+                device: DeviceId::new("div")?,
+                record: Some(b"x".to_vec()),
+            }],
+        })?;
+        // Follower 2 now has last_commit == before + 1; propose on leader tries to stage before + 1
+        // and wait: AlreadyApplied on follower 2 would succeed unless we make follower 2 have a gap (before + 2)!
+        stores[2].validate_commit(NewCommit {
+            author: "local".to_owned(),
+            message: "divergent-2".to_owned(),
+            timestamp: Timestamp(41),
+            changes: Vec::new(),
+        })?;
+        // Or test a conflicting Config change where follower 1 lacks a device record:
+        // Wait: stores[2] has last_commit = before + 2, so wait: let's test missing device record on follower 1!
+        stores[1].disconnect_replication();
+        // Put record ONLY on stores[0] and stores[2], NOT on stores[1], at matching commit numbers:
+        // Actually even simpler: stop follower 2 so quorum (stores[0] + stores[1]) is used, and put `r-div` record ONLY on stores[0], while stores[1] has an empty commit at the same commit number!
+        let c2 = clusters.remove(2);
+        c2.stop().await?;
+        stores[0].disconnect_replication();
+        let r_div = DeviceId::new("r-div")?;
+        stores[0].validate_commit(NewCommit {
+            author: "local".to_owned(),
+            message: "has-record".to_owned(),
+            timestamp: Timestamp(50),
+            changes: vec![DeviceChange::Record {
+                device: r_div.clone(),
+                record: Some(b"present".to_vec()),
+            }],
+        })?;
+        stores[1].validate_commit(NewCommit {
+            author: "local".to_owned(),
+            message: "no-record".to_owned(),
+            timestamp: Timestamp(50),
+            changes: Vec::new(),
+        })?;
+        stores[0].attach_replication(clusters[0].gateway())?;
+        stores[1].attach_replication(clusters[1].gateway())?;
+        // Advance s.index by 1 to match the manual commit on stores[0] and stores[1].
+        {
+            let mut st = lock(&clusters[0].shared_flag);
+            st.index = st.index.saturating_add(1);
+            st.log.push(ReplicatedEntry::Empty);
+        }
+
+        let snap0 = stores[0].last_commit()?;
+        let snap1 = stores[1].last_commit()?;
+        assert_eq!(snap0, snap1);
+
+        // Now propose a Config change on `r-div`: stores[0] has `r-div` (would succeed!), stores[1] does NOT (UnknownDevice!).
+        // Phase 1 must abort stores[0]'s staged transaction so NEITHER store advances!
+        let partial_err = clusters[0]
+            .propose(ReplicatedWrite {
+                commit: NewCommit {
+                    author: "alice".to_owned(),
+                    message: "config on r-div".to_owned(),
+                    timestamp: Timestamp(60),
+                    changes: vec![DeviceChange::Config {
+                        device: r_div,
+                        base: None,
+                        difference: nos_data::diff::Difference::empty(Arc::new(
+                            nos_yang::context::ContextBuilder::new().compile()?,
+                        )),
+                    }],
+                },
+                auxiliaries: Vec::new(),
+                audit: Vec::new(),
+            })
+            .await;
+        assert!(matches!(
+            partial_err,
+            Err(StorageError::UnknownDevice { .. })
+        ));
+        assert_eq!(stores[0].last_commit()?, snap0);
+        assert_eq!(stores[1].last_commit()?, snap1);
+        let _ = before_commits;
+
+        for c in clusters {
+            c.stop().await?;
+        }
+        Ok(())
     }
 }

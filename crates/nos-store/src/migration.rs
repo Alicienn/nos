@@ -22,6 +22,12 @@ const AUTHOR: &str = "migration";
 const DEVICE_CAP: usize = 1_000_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedRename {
+    de: String,
+    to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Persistence {
     version: u8,
     old: String,
@@ -33,6 +39,8 @@ struct Persistence {
     migrated_devices: u64,
     status: String,
     batch_size: usize,
+    #[serde(default)]
+    renames: Vec<PersistedRename>,
 }
 
 fn error(message: impl Into<String>) -> StorageError {
@@ -141,6 +149,7 @@ fn segment_schema(segment: &str) -> &str {
 #[derive(Default)]
 struct CacheSchema<'a> {
     target: HashMap<String, Option<NodeSchema<'a>>>,
+    has_mandatory_leaves: Option<bool>,
 }
 
 fn cached_node<'a>(
@@ -198,8 +207,61 @@ fn convert<'a>(
             removed_entries = removed_entries.saturating_add(1);
             continue;
         };
-        if target_node.kind() != NodeKind::Leaf {
-            continue;
+        match target_node.kind() {
+            NodeKind::Container { presence: true } => {
+                if explicit_values.contains(&text) {
+                    output.create(&target_route)?;
+                }
+                continue;
+            }
+            NodeKind::LeavesList => {
+                if !explicit_values.contains(&text) {
+                    continue;
+                }
+                let Some(value_text) = value else {
+                    continue;
+                };
+                match DataValue::from_lexical(target_node, &value_text) {
+                    Ok(typed_val) => {
+                        let canonical = typed_val.canonical_form();
+                        let normalized_route = match target_route.parent() {
+                            Some(parent_path) => parent_path.join(nos_data::path::Step::new_value(
+                                Some(target_node.module()),
+                                target_node.name(),
+                                nos_data::path::Predicate::DataValue(canonical),
+                            )),
+                            None => target_route.clone(),
+                        };
+                        if target_node
+                            .leaf_type()
+                            .is_some_and(|t| t.kind() == TypeKind::InstanceIdentifier)
+                        {
+                            output.define_text(&normalized_route, &value_text)?;
+                        } else if let Some(orig_val) = view.value()
+                            && orig_val.conforms_to(target_node).is_ok()
+                        {
+                            if output
+                                .define_leaf(&normalized_route, orig_val.clone())
+                                .is_err()
+                            {
+                                output.create(&normalized_route)?;
+                            }
+                        } else {
+                            output.create(&normalized_route)?;
+                        }
+                    }
+                    Err(_) => {
+                        problems.push(MigrationProblem {
+                            device: device.clone(),
+                            path: target_route,
+                            kind: ProblemKind::ValueOutOfType { value: value_text },
+                        });
+                    }
+                }
+                continue;
+            }
+            NodeKind::Leaf => {}
+            _ => continue,
         }
         let Some(value) = value else { continue };
         let source_node = view.schema();
@@ -215,14 +277,20 @@ fn convert<'a>(
             value
         };
         match DataValue::from_lexical(target_node, &value_text) {
-            Ok(value) => {
+            Ok(parsed_value) => {
                 if target_node
                     .leaf_type()
                     .is_some_and(|leaf_type| leaf_type.kind() == TypeKind::InstanceIdentifier)
                 {
                     output.define_text(&target_route, &value_text)?;
+                } else if is_explicit
+                    && let Some(orig_val) = view.value()
+                    && !matches!(orig_val, DataValue::InstanceIdentifier(_))
+                    && orig_val.conforms_to(target_node).is_ok()
+                {
+                    output.define_leaf(&target_route, orig_val.clone())?;
                 } else {
-                    output.define_leaf(&target_route, value)?;
+                    output.define_leaf(&target_route, parsed_value)?;
                 }
             }
             Err(_) => {
@@ -234,24 +302,95 @@ fn convert<'a>(
             }
         }
     }
-    // Any mandatory leaf that is absent and has no default blocks the migration.
-    for root in target.roots() {
-        let mut stack = vec![root];
-        while let Some(n) = stack.pop() {
-            if n.kind() == NodeKind::Leaf && n.mandatory() && n.defaults().is_empty() {
-                let p = n.schema_path();
-                if !complete
-                    .browse()
-                    .any(|(x, _)| x.to_string().ends_with(&p[p.rfind('/').unwrap_or(0)..]))
-                {
-                    problems.push(MigrationProblem {
-                        device: device.clone(),
-                        path: path(&p)?,
-                        kind: ProblemKind::MandatoryWithoutDefault,
-                    });
+    // Any mandatory leaf that is absent in the converted tree and has no default blocks the migration.
+    let has_mandatory = *cache.has_mandatory_leaves.get_or_insert_with(|| {
+        for root in target.roots() {
+            let mut stack = vec![root];
+            while let Some(n) = stack.pop() {
+                if n.kind() == NodeKind::Leaf && n.mandatory() && n.defaults().is_empty() {
+                    return true;
                 }
+                stack.extend(n.children_data());
             }
-            stack.extend(n.children_data());
+        }
+        false
+    });
+    if has_mandatory {
+        let mut instances_by_id: HashMap<nos_yang::context::SchemaNodeId, Vec<DataPath>> =
+            HashMap::new();
+        for (p_inst, v_inst) in output.browse() {
+            instances_by_id
+                .entry(v_inst.schema().id())
+                .or_default()
+                .push(p_inst);
+        }
+        for root in target.roots() {
+            let mut stack = vec![root];
+            while let Some(n) = stack.pop() {
+                if n.kind() == NodeKind::Leaf && n.mandatory() && n.defaults().is_empty() {
+                    let p = n.schema_path();
+                    let mut scope_ancestor = None;
+                    let mut inside_optional_case = None;
+                    let mut cur = n.parent();
+                    while let Some(anc) = cur {
+                        match anc.kind() {
+                            NodeKind::List | NodeKind::Container { presence: true } => {
+                                scope_ancestor = Some(anc);
+                                break;
+                            }
+                            NodeKind::Case
+                                if anc.parent().is_none_or(|ch| !ch.mandatory())
+                                    && inside_optional_case.is_none() =>
+                            {
+                                inside_optional_case = Some(anc);
+                            }
+                            _ => {}
+                        }
+                        cur = anc.parent();
+                    }
+                    let leaf_instances = instances_by_id
+                        .get(&n.id())
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let case_is_active = |prefix_steps: &[nos_data::path::Step]| -> bool {
+                        let Some(case_node) = inside_optional_case else {
+                            return true;
+                        };
+                        let mut case_stack = case_node.children_data();
+                        while let Some(cn) = case_stack.pop() {
+                            if instances_by_id.get(&cn.id()).is_some_and(|paths| {
+                                paths.iter().any(|cp| cp.steps().starts_with(prefix_steps))
+                            }) {
+                                return true;
+                            }
+                            case_stack.extend(cn.children_data());
+                        }
+                        false
+                    };
+                    let missing = match scope_ancestor {
+                        None => case_is_active(&[]) && leaf_instances.is_empty(),
+                        Some(anc) => instances_by_id
+                            .get(&anc.id())
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[])
+                            .iter()
+                            .any(|anc_path| {
+                                case_is_active(anc_path.steps())
+                                    && !leaf_instances
+                                        .iter()
+                                        .any(|lp| lp.steps().starts_with(anc_path.steps()))
+                            }),
+                    };
+                    if missing {
+                        problems.push(MigrationProblem {
+                            device: device.clone(),
+                            path: path(&p)?,
+                            kind: ProblemKind::MandatoryWithoutDefault,
+                        });
+                    }
+                }
+                stack.extend(n.children_data());
+            }
         }
     }
     let lists: Vec<String> = output
@@ -699,6 +838,15 @@ impl Migration {
             migrated_devices: 0,
             status: if n == 0 { "terminee" } else { "cours" }.into(),
             batch_size: options.devices_per_batch,
+            renames: self
+                .plan
+                .renames
+                .iter()
+                .map(|r| PersistedRename {
+                    de: r.de.to_string(),
+                    to: r.to.to_string(),
+                })
+                .collect(),
         };
         if n != 0 {
             persist(&self.store, Vec::new(), &p, None)?;
@@ -721,6 +869,12 @@ impl Migration {
         let Some(config) = config else {
             return Ok(Vec::new());
         };
+        let source_schema = if config.fingerprint_schema == self.new.fingerprint() {
+            Arc::clone(&self.new)
+        } else {
+            Arc::clone(&self.old)
+        };
+        let expected_base = config.version;
         let tree = if config.fingerprint_schema == self.new.fingerprint() {
             config.tree
         } else {
@@ -729,6 +883,11 @@ impl Migration {
         let record = self.store.read_record(id)?;
         let empty = DataTree::new(Arc::clone(&self.new));
         Ok(vec![
+            DeviceChange::Config {
+                device: id.clone(),
+                base: Some(expected_base),
+                difference: nos_data::diff::Difference::empty(source_schema),
+            },
             DeviceChange::Record {
                 device: id.clone(),
                 record: None,
@@ -847,16 +1006,31 @@ impl Migration {
         new: Arc<YangContext>,
     ) -> Result<Self, StorageError> {
         let p = do_load(&store)?;
+        if p.old != old.fingerprint().to_string() || p.new != new.fingerprint().to_string() {
+            return Err(error(
+                "persisted migration schema fingerprints differ from the provided contexts",
+            ));
+        }
         let ids = p
             .ids
             .iter()
             .map(|s| DeviceId::new(s))
             .collect::<Result<Vec<_>, _>>()?;
+        let renames = p
+            .renames
+            .iter()
+            .map(|r| {
+                Ok(Rename {
+                    de: path(&r.de)?,
+                    to: path(&r.to)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
         let plan = PlanMigration::new(
             old.fingerprint(),
             new.fingerprint(),
             MigrationScope::Devices(ids.clone()),
-            Vec::new(),
+            renames,
         )?;
         let mut migration = Self::prepare(Arc::clone(&store), old, new, plan)?;
         migration.ids = ids;
@@ -891,6 +1065,27 @@ impl Migration {
                 return Ok(());
             }
 
+            let inverse_renames: Vec<Rename> = if !p.renames.is_empty() {
+                p.renames
+                    .iter()
+                    .map(|r| {
+                        Ok(Rename {
+                            de: path(&r.to)?,
+                            to: path(&r.de)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, StorageError>>()?
+            } else {
+                self.plan
+                    .renames
+                    .iter()
+                    .map(|r| Rename {
+                        de: r.to.clone(),
+                        to: r.de.clone(),
+                    })
+                    .collect()
+            };
+
             let start = p.cursor.saturating_sub(p.batch_size);
             let mut changes = Vec::new();
             let mut cache = CacheSchema::default();
@@ -900,12 +1095,19 @@ impl Migration {
                 let Some(c) = self.store.read_config(&id, &self.new)? else {
                     continue;
                 };
-                let (tree, _, problems) = convert(&c.tree, &self.old, &[], &id, &mut cache)?;
+                let expected_base = c.version;
+                let (tree, _, problems) =
+                    convert(&c.tree, &self.old, &inverse_renames, &id, &mut cache)?;
                 if !problems.is_empty() {
                     return Err(StorageError::MigrationIncompatible { problems });
                 }
                 let empty = DataTree::new(Arc::clone(&self.old));
                 let record = self.store.read_record(&id)?;
+                changes.push(DeviceChange::Config {
+                    device: id.clone(),
+                    base: Some(expected_base),
+                    difference: nos_data::diff::Difference::empty(Arc::clone(&self.new)),
+                });
                 changes.push(DeviceChange::Record {
                     device: id.clone(),
                     record: None,
@@ -927,7 +1129,11 @@ impl Migration {
             if p.cursor == 0 {
                 p.status = "annulee".into();
             }
-            persist(&self.store, changes, &p, Some(auxiliary.version))?;
+            match persist(&self.store, changes, &p, Some(auxiliary.version)) {
+                Ok(_) => {}
+                Err(StorageError::BaseObsolete { .. }) => continue,
+                Err(e) => return Err(e),
+            }
             if p.cursor == 0 {
                 return Ok(());
             }
@@ -968,7 +1174,9 @@ impl Migration {
 
 #[cfg(test)]
 mod tests {
-    use super::OptionsMigration;
+    use super::*;
+    use crate::engine::{NewCommit, Timestamp};
+    use nos_yang::context::{ContextBuilder, FormatSource};
 
     #[test]
     fn options_migration_refused_batch_out_of_limits() {
@@ -977,5 +1185,176 @@ mod tests {
             ..OptionsMigration::default()
         };
         assert!(options.verify().is_err());
+    }
+
+    #[test]
+    fn core14_migration_preserves_presence_leaflist_renames_on_resume_and_mandatory_scope()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let y_old = r#"
+module mig-c14 {
+  yang-version 1.1;
+  namespace "urn:nos:test:migc14";
+  prefix mc;
+  revision 2026-01-01;
+  container root {
+    container flag {
+      presence "enabled";
+    }
+    leaf-list tags {
+      type string;
+    }
+    leaf old-name {
+      type string;
+    }
+    container other {
+      leaf id {
+        type string;
+      }
+    }
+  }
+}
+"#;
+        let y_new = r#"
+module mig-c14 {
+  yang-version 1.1;
+  namespace "urn:nos:test:migc14";
+  prefix mc;
+  revision 2026-02-01;
+  container root {
+    container flag {
+      presence "enabled";
+    }
+    leaf-list tags {
+      type string;
+    }
+    leaf new-name {
+      type string;
+    }
+    container other {
+      leaf id {
+        type string;
+      }
+    }
+    container must-box {
+      presence "optional box";
+      leaf id {
+        type string;
+        mandatory true;
+      }
+    }
+  }
+}
+"#;
+        let old_ctx = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(y_old, FormatSource::Yang)?
+                .compile()?,
+        );
+        let new_ctx = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(y_new, FormatSource::Yang)?
+                .compile()?,
+        );
+        let store = Arc::new(Store::in_memory()?);
+        let r1 = DeviceId::new("r1")?;
+        let r2 = DeviceId::new("r2")?;
+
+        for dev in [&r1, &r2] {
+            let mut t = DataTree::new(Arc::clone(&old_ctx));
+            t.create(&DataPath::parse("/mig-c14:root/flag")?)?;
+            t.create(&DataPath::parse("/mig-c14:root/tags[.='alpha']")?)?;
+            t.create(&DataPath::parse("/mig-c14:root/tags[.='beta']")?)?;
+            t.define_text(&DataPath::parse("/mig-c14:root/old-name")?, "router")?;
+            t.define_text(&DataPath::parse("/mig-c14:root/other/id")?, "other-id")?;
+            let d = diff(&DataTree::new(Arc::clone(&old_ctx)), &t)?;
+            store.validate_commit(NewCommit {
+                author: "alice".to_owned(),
+                message: "init".to_owned(),
+                timestamp: Timestamp(1),
+                changes: vec![
+                    DeviceChange::Record {
+                        device: dev.clone(),
+                        record: Some(b"rec".to_vec()),
+                    },
+                    DeviceChange::Config {
+                        device: dev.clone(),
+                        base: None,
+                        difference: d,
+                    },
+                ],
+            })?;
+        }
+
+        let plan = PlanMigration::new(
+            old_ctx.fingerprint(),
+            new_ctx.fingerprint(),
+            MigrationScope::Devices(vec![r1.clone(), r2.clone()]),
+            vec![Rename {
+                de: DataPath::parse("/mig-c14:root/old-name")?,
+                to: DataPath::parse("/mig-c14:root/new-name")?,
+            }],
+        )?;
+        let mig = Migration::prepare(
+            Arc::clone(&store),
+            Arc::clone(&old_ctx),
+            Arc::clone(&new_ctx),
+            plan,
+        )?;
+        mig.launch(OptionsMigration {
+            devices_per_batch: 1,
+            ..OptionsMigration::default()
+        })?;
+        // Migrate first device (r1), then resume with fresh Migration handle to verify persisted renames!
+        let st1 = mig.execute_batch()?;
+        assert!(matches!(st1, MigrationState::InProgress { .. }));
+
+        // Resume with wrong schema is rejected.
+        assert!(matches!(
+            Migration::resume(
+                Arc::clone(&store),
+                Arc::clone(&new_ctx),
+                Arc::clone(&old_ctx)
+            ),
+            Err(StorageError::Engine { .. })
+        ));
+
+        let resumed = Migration::resume(
+            Arc::clone(&store),
+            Arc::clone(&old_ctx),
+            Arc::clone(&new_ctx),
+        )?;
+        let st2 = resumed.execute_batch()?;
+        assert_eq!(st2, MigrationState::Terminated);
+
+        // Check empty presence container, leaf-list, and renamed leaf on r2 (migrated AFTER resume!).
+        let cfg_r2 = store
+            .read_config(&r2, &new_ctx)?
+            .ok_or("r2 migrated config missing")?;
+        assert!(
+            cfg_r2
+                .tree
+                .obtain(&DataPath::parse("/mig-c14:root/flag")?)
+                .is_some()
+        );
+        assert!(
+            cfg_r2
+                .tree
+                .obtain(&DataPath::parse("/mig-c14:root/tags[.='alpha']")?)
+                .is_some()
+        );
+        assert!(
+            cfg_r2
+                .tree
+                .obtain(&DataPath::parse("/mig-c14:root/tags[.='beta']")?)
+                .is_some()
+        );
+        assert_eq!(
+            cfg_r2
+                .tree
+                .obtain(&DataPath::parse("/mig-c14:root/new-name")?)
+                .and_then(|v| v.value()),
+            Some(&DataValue::Chain("router".to_owned()))
+        );
+        Ok(())
     }
 }

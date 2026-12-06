@@ -540,6 +540,7 @@ pub struct Store {
     db: Arc<redb::Database>,
     options: StoreOptions,
     lock: Arc<WriterLock>,
+    audit_lock: Mutex<()>,
     to_reopen: Arc<AtomicBool>,
     gateway: Mutex<Option<Arc<dyn GatewayWrite>>>,
     read_only: AtomicBool,
@@ -794,8 +795,14 @@ fn verify_existing_base(
     Ok((false, interval_recorded))
 }
 
+pub(crate) type RawLogSnapshot = (Vec<(u64, Vec<u8>)>, Option<CommitNumber>);
+
 impl Store {
-    pub(crate) fn read_raw_log(&self) -> Result<Vec<(u64, Vec<u8>)>, StorageError> {
+    pub(crate) fn lock_audit(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.audit_lock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn read_raw_log_snapshot(&self) -> Result<RawLogSnapshot, StorageError> {
         let view = self.reading()?;
         let table = view
             .rx
@@ -829,7 +836,8 @@ impl Store {
             }
             lines.push((key.value(), value.value().to_vec()));
         }
-        Ok(lines)
+        let last = view.last_commit()?;
+        Ok((lines, last))
     }
 
     /// Opens the file (creates it if it does not exist; the parent folder must exist) and checks
@@ -940,6 +948,7 @@ impl Store {
             db: Arc::new(db),
             options,
             lock: Arc::new(WriterLock::new()),
+            audit_lock: Mutex::new(()),
             to_reopen: Arc::new(AtomicBool::new(false)),
             gateway: Mutex::new(None),
             read_only: AtomicBool::new(false),
@@ -971,6 +980,7 @@ impl Store {
             db: Arc::new(db),
             options,
             lock: Arc::new(WriterLock::new()),
+            audit_lock: Mutex::new(()),
             to_reopen: Arc::new(AtomicBool::new(false)),
             gateway: Mutex::new(None),
             read_only: AtomicBool::new(false),
@@ -1049,10 +1059,11 @@ impl Store {
         validate_space(space)?;
         validate_key(key)?;
         let complete_key = format!("{space}/{key}");
-        let Some(bytes) = self.read_annex(&complete_key)? else {
+        let view = self.reading()?;
+        let Some(bytes) = view.read_annex(&complete_key)? else {
             return Ok(None);
         };
-        let version = self
+        let version = view
             .commit_number_annex(&complete_key)?
             .map(|n| n.0)
             .unwrap_or(0);
@@ -1077,19 +1088,82 @@ impl Store {
             return Ok(Vec::new());
         }
         let full_prefix = format!("{space}/{path_prefix}");
+        let view = self.reading()?;
         let mut outcome = Vec::new();
-        for key in self.annex_keys(&full_prefix)? {
+        for key in view.annex_keys(&full_prefix)? {
             let Some((_, suffix)) = key.split_once('/') else {
                 continue;
             };
-            if let Some(value) = self.read_auxiliary(space, suffix)? {
-                outcome.push((suffix.to_owned(), value));
+            validate_key(suffix)?;
+            if let Some(bytes) = view.read_annex(&key)? {
+                let version = view.commit_number_annex(&key)?.map(|n| n.0).unwrap_or(0);
+                outcome.push((suffix.to_owned(), AuxiliaryValue { bytes, version }));
                 if limit.is_some_and(|n| outcome.len() >= n) {
                     break;
                 }
             }
         }
         Ok(outcome)
+    }
+
+    pub(crate) fn stage_replicated_entry(
+        &self,
+        number_value: CommitNumber,
+        writing: &ReplicatedWrite,
+    ) -> Result<StagedReplication<'_>, StorageError> {
+        if number_value.0 == 0 {
+            return Err(StorageError::Engine {
+                message: "gap in replicated commits: expected 1, received 0".to_owned(),
+            });
+        }
+        let last = self.last_commit()?;
+        if last.is_some_and(|d| d >= number_value) {
+            return Ok(StagedReplication(StagedReplicationInner::AlreadyApplied(
+                last.unwrap_or(number_value),
+            )));
+        }
+        let mut tx = self.writing_internal(true)?;
+        if tx.number_value > number_value {
+            return Ok(StagedReplication(StagedReplicationInner::AlreadyApplied(
+                CommitNumber(tx.number_value.0.saturating_sub(1)),
+            )));
+        }
+        if tx.number_value != number_value {
+            return Err(StorageError::Engine {
+                message: format!(
+                    "gap in replicated commits: expected {}, received {}",
+                    tx.number_value.0, number_value.0
+                ),
+            });
+        }
+        for change in writing.commit.changes.clone() {
+            tx.add(change)?;
+        }
+        for operation in writing.auxiliaries.clone() {
+            tx.add_to(operation)?;
+        }
+        tx.add_audit(&writing.audit, &BTreeMap::new())?;
+        let guard = tx._guard.take();
+        let prepare = tx.prepare(
+            writing.commit.author.clone(),
+            writing.commit.message.clone(),
+            writing.commit.timestamp,
+        )?;
+        if prepare.number_value != number_value {
+            return Err(StorageError::Engine {
+                message: "replicated commit number inconsistent".to_owned(),
+            });
+        }
+        let write_tx = self.db.begin_write().map_err(|e| StorageError::Engine {
+            message: format!("cannot open the write transaction: {e}"),
+        })?;
+        prepare.apply_in_write_tx(self, &write_tx)?;
+        Ok(StagedReplication(StagedReplicationInner::Prepared {
+            store: self,
+            _guard: guard,
+            write_tx: Box::new(write_tx),
+            number_value,
+        }))
     }
 
     /// Applies a replicated entry at the given commit number, idempotently.
@@ -1280,6 +1354,12 @@ impl Store {
         if self.is_read_only() {
             return Err(StorageError::ReadOnly);
         }
+        if commit.author.is_empty() {
+            return Err(StorageError::InvalidIdentifier {
+                value: commit.author,
+                reason: "the commit author cannot be empty".to_owned(),
+            });
+        }
         if let Some(gateway) = self
             .gateway
             .lock()
@@ -1290,12 +1370,6 @@ impl Store {
                 commit,
                 auxiliaries: Vec::new(),
                 audit: Vec::new(),
-            });
-        }
-        if commit.author.is_empty() {
-            return Err(StorageError::InvalidIdentifier {
-                value: commit.author,
-                reason: "the commit author cannot be empty".to_owned(),
             });
         }
         let mut tx = self.writing()?;
@@ -1350,6 +1424,7 @@ impl Store {
             store: self,
             _guard: Some(guard),
             number_value,
+            raw_changes: Vec::new(),
             changes: Vec::new(),
             modified_records: BTreeMap::new(),
             modified_configs: BTreeMap::new(),
@@ -2683,6 +2758,38 @@ fn validate_write_tx(store: &Store, write_tx: redb::WriteTransaction) -> Result<
     }
 }
 
+pub(crate) struct StagedReplication<'a>(StagedReplicationInner<'a>);
+
+enum StagedReplicationInner<'a> {
+    AlreadyApplied(CommitNumber),
+    Prepared {
+        store: &'a Store,
+        _guard: Option<WriterGuard<'a>>,
+        write_tx: Box<redb::WriteTransaction>,
+        number_value: CommitNumber,
+    },
+}
+
+impl StagedReplication<'_> {
+    pub(crate) fn commit(self) -> Result<(ApplicationResult, CommitNumber), StorageError> {
+        match self.0 {
+            StagedReplicationInner::AlreadyApplied(n) => {
+                Ok((ApplicationResult::AlreadyApplicable, n))
+            }
+            StagedReplicationInner::Prepared {
+                store,
+                _guard,
+                write_tx,
+                number_value,
+            } => {
+                validate_write_tx(store, *write_tx)?;
+                drop(_guard);
+                Ok((ApplicationResult::WasApplied, number_value))
+            }
+        }
+    }
+}
+
 /// Explicit write transaction: several calls, a
 /// single commit, same guarantee as [`Store::validate_commit`].
 ///
@@ -2706,6 +2813,7 @@ pub struct TransactionWrite<'a> {
     store: &'a Store,
     _guard: Option<WriterGuard<'a>>,
     number_value: CommitNumber,
+    raw_changes: Vec<DeviceChange>,
     changes: Vec<RecordedChange>,
     modified_records: BTreeMap<DeviceId, Option<Vec<u8>>>,
     modified_configs: BTreeMap<DeviceId, Option<ConfigStored>>,
@@ -2723,6 +2831,7 @@ impl TransactionWrite<'_> {
             store,
             _guard: None,
             number_value,
+            raw_changes: Vec::new(),
             changes: Vec::new(),
             modified_records: BTreeMap::new(),
             modified_configs: BTreeMap::new(),
@@ -2921,7 +3030,9 @@ impl TransactionWrite<'_> {
     /// # Ok(()) }
     /// ```
     pub fn add(&mut self, change: DeviceChange) -> Result<(), StorageError> {
-        self.add_with_overlay(change, None)
+        self.add_with_overlay(change.clone(), None)?;
+        self.raw_changes.push(change);
+        Ok(())
     }
 
     fn add_with_overlay(
@@ -3012,7 +3123,54 @@ impl TransactionWrite<'_> {
                 } else if let Some(c_opt) = overlay.and_then(|o| o.configs.get(&device)) {
                     c_opt.clone()
                 } else {
-                    self.store.read_config(&device, difference.schema())?
+                    let view = self.store.reading()?;
+                    let table_configs =
+                        view.transaction_read()
+                            .open_table(TABLE_CONFIGS)
+                            .map_err(|e| StorageError::Corrupted {
+                                table: "configs".to_owned(),
+                                key: device.to_string(),
+                                reason: e.to_string(),
+                            })?;
+                    let raw = table_configs.get(device.as_str()).map_err(|e| {
+                        StorageError::Corrupted {
+                            table: "configs".to_owned(),
+                            key: device.to_string(),
+                            reason: e.to_string(),
+                        }
+                    })?;
+                    match raw {
+                        None => None,
+                        Some(val) => {
+                            let bytes = val.value();
+                            match crate::format::decoder_config(&device, bytes, difference.schema())
+                            {
+                                Ok(cfg) => Some(cfg),
+                                Err(StorageError::SchemaIncompatible {
+                                    stored, requested, ..
+                                }) => {
+                                    if let Some(ver_bytes) = bytes.get(6..14) {
+                                        let mut arr = [0u8; 8];
+                                        arr.copy_from_slice(ver_bytes);
+                                        let present = Some(CommitNumber(u64::from_le_bytes(arr)));
+                                        if base != present {
+                                            return Err(StorageError::BaseObsolete {
+                                                device: device.clone(),
+                                                expected_value: base,
+                                                present,
+                                            });
+                                        }
+                                    }
+                                    return Err(StorageError::SchemaIncompatible {
+                                        device,
+                                        stored,
+                                        requested,
+                                    });
+                                }
+                                Err(other) => return Err(other),
+                            }
+                        }
+                    }
                 };
 
                 let current_version = config_current.as_ref().map(|c| c.version);
@@ -3115,26 +3273,7 @@ impl TransactionWrite<'_> {
                         reason: "the commit author cannot be empty".to_owned(),
                     });
                 }
-                let changes = self
-                    .changes
-                    .iter()
-                    .map(|c| match c {
-                        RecordedChange::Record { device, record } => DeviceChange::Record {
-                            device: device.clone(),
-                            record: record.clone(),
-                        },
-                        RecordedChange::Config {
-                            device,
-                            base,
-                            difference,
-                            ..
-                        } => DeviceChange::Config {
-                            device: device.clone(),
-                            base: *base,
-                            difference: difference.clone(),
-                        },
-                    })
-                    .collect();
+                let changes = std::mem::take(&mut self.raw_changes);
                 let secondary_number = std::mem::take(&mut self.secondary_number);
                 // Releases the writer lock before waiting for the quorum and the replicated application.
                 let _ = self._guard.take();
@@ -4053,6 +4192,7 @@ mod tests {
             db: m.db,
             options: opt,
             lock: m.lock,
+            audit_lock: Mutex::new(()),
             to_reopen: m.to_reopen,
             gateway: Mutex::new(None),
             read_only: AtomicBool::new(false),
@@ -4838,6 +4978,7 @@ mod tests {
             db: Arc::new(db),
             options: opt,
             lock: Arc::new(WriterLock::new()),
+            audit_lock: Mutex::new(()),
             to_reopen: Arc::new(AtomicBool::new(false)),
             gateway: Mutex::new(None),
             read_only: AtomicBool::new(false),
@@ -5188,5 +5329,136 @@ mod tests {
             .expect("list by user");
         assert_eq!(by_user.len(), 1);
         assert_eq!(by_user[0].index, 1);
+    }
+
+    #[test]
+    fn core25_read_auxiliary_and_list_items_consistent_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store = Store::in_memory()?;
+        store.validate_commit_with(
+            NewCommit {
+                author: "alice".to_owned(),
+                message: "aux1".to_owned(),
+                timestamp: Timestamp(1),
+                changes: Vec::new(),
+            },
+            vec![
+                Operation {
+                    space: "svc".to_owned(),
+                    key: "k1".to_owned(),
+                    value: Some(b"v1".to_vec()),
+                    expected_version: None,
+                },
+                Operation {
+                    space: "svc".to_owned(),
+                    key: "k2".to_owned(),
+                    value: Some(b"v2".to_vec()),
+                    expected_version: None,
+                },
+            ],
+        )?;
+        let v = store.read_auxiliary("svc", "k1")?.ok_or("k1 missing")?;
+        assert_eq!(v.bytes, b"v1".to_vec());
+        assert_eq!(v.version, 1);
+        let items = store.list_items("svc", "k", Some(1))?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "k1");
+        assert_eq!(items[0].1.version, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn core33a_add_config_prioritizes_base_obsolete_over_schema_incompatible()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nos_yang::context::{ContextBuilder, FormatSource};
+
+        let yang1 = r#"
+module eng-prio-v1 {
+  yang-version 1.1;
+  namespace "urn:nos:test:engpriov1";
+  prefix ep1;
+  leaf host { type string; }
+}
+"#;
+        let yang2 = r#"
+module eng-prio-v2 {
+  yang-version 1.1;
+  namespace "urn:nos:test:engpriov2";
+  prefix ep2;
+  leaf host { type uint32; }
+}
+"#;
+        let s1 = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang1, FormatSource::Yang)?
+                .compile()?,
+        );
+        let s2 = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang2, FormatSource::Yang)?
+                .compile()?,
+        );
+        let store = Store::in_memory()?;
+        let r1 = DeviceId::new("r1")?;
+
+        let mut tree1 = DataTree::new(Arc::clone(&s1));
+        tree1.define_text(
+            &nos_data::path::DataPath::parse("/eng-prio-v1:host")?,
+            "pe1",
+        )?;
+        let d1 = nos_data::diff::diff(&DataTree::new(Arc::clone(&s1)), &tree1)?;
+        store.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "init".to_owned(),
+            timestamp: Timestamp(1),
+            changes: vec![
+                DeviceChange::Record {
+                    device: r1.clone(),
+                    record: Some(b"rec".to_vec()),
+                },
+                DeviceChange::Config {
+                    device: r1.clone(),
+                    base: None,
+                    difference: d1,
+                },
+            ],
+        })?;
+
+        // Both wrong base (Some(99) != Some(1)) and wrong schema (s2 != s1): BaseObsolete wins!
+        let stale_err = store.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "stale".to_owned(),
+            timestamp: Timestamp(2),
+            changes: vec![DeviceChange::Config {
+                device: r1.clone(),
+                base: Some(CommitNumber(99)),
+                difference: nos_data::diff::Difference::empty(Arc::clone(&s2)),
+            }],
+        });
+        assert!(matches!(
+            stale_err,
+            Err(StorageError::BaseObsolete {
+                expected_value: Some(CommitNumber(99)),
+                present: Some(CommitNumber(1)),
+                ..
+            })
+        ));
+
+        // Matching base (Some(1)) with wrong schema (s2 != s1): SchemaIncompatible!
+        let schema_err = store.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "wrong schema".to_owned(),
+            timestamp: Timestamp(3),
+            changes: vec![DeviceChange::Config {
+                device: r1,
+                base: Some(CommitNumber(1)),
+                difference: nos_data::diff::Difference::empty(s2),
+            }],
+        });
+        assert!(matches!(
+            schema_err,
+            Err(StorageError::SchemaIncompatible { .. })
+        ));
+        Ok(())
     }
 }

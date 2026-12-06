@@ -273,6 +273,8 @@ impl PrepareReturn {
                 }
             }
             if !branches.is_empty() {
+                branches.sort();
+                branches.dedup();
                 return Err(StorageError::VersionConflict {
                     device: returned.device.clone(),
                     expected_value: returned.current_version,
@@ -915,5 +917,100 @@ mod tests {
             store.prepare_annex_return(CommitNumber(9), &["svc/"], &schema),
             Err(crate::errors::StorageError::UnknownCommit { .. })
         ));
+    }
+
+    #[test]
+    fn core33b_verify_freshness_sorts_and_deduplicates_conflicting_branches()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nos_data::path::DataPath;
+
+        let yang = r#"
+module ret-sort {
+  yang-version 1.1;
+  namespace "urn:nos:test:retsort";
+  prefix rs;
+  container root {
+    list item {
+      key k;
+      leaf k { type string; }
+      leaf v { type string; }
+    }
+  }
+}
+"#;
+        let schema = Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang, FormatSource::Yang)?
+                .compile()?,
+        );
+        let store = Store::in_memory()?;
+        let r1 = DeviceId::new("r1")?;
+        let p_z = DataPath::parse("/ret-sort:root/item[k='z']")?;
+        let p_a = DataPath::parse("/ret-sort:root/item[k='a']")?;
+
+        let mut t1 = DataTree::new(Arc::clone(&schema));
+        t1.create(&p_z)?;
+        t1.create(&p_a)?;
+        store.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "v1".to_owned(),
+            timestamp: Timestamp(1),
+            changes: vec![
+                DeviceChange::Record {
+                    device: r1.clone(),
+                    record: Some(b"rec".to_vec()),
+                },
+                DeviceChange::Config {
+                    device: r1.clone(),
+                    base: None,
+                    difference: diff(&DataTree::new(Arc::clone(&schema)), &t1)?,
+                },
+            ],
+        })?;
+
+        let p_z_v = DataPath::parse("/ret-sort:root/item[k='z']/v")?;
+        let p_a_v = DataPath::parse("/ret-sort:root/item[k='a']/v")?;
+        let mut t2 = t1.clone();
+        t2.define_text(&p_z_v, "1")?;
+        t2.define_text(&p_a_v, "1")?;
+        store.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "v2".to_owned(),
+            timestamp: Timestamp(2),
+            changes: vec![DeviceChange::Config {
+                device: r1.clone(),
+                base: Some(CommitNumber(1)),
+                difference: diff(&t1, &t2)?,
+            }],
+        })?;
+
+        let prepared = store.prepare_return(CommitNumber(1), &super::ReturnScope::All, &schema)?;
+
+        // Concurrent modification touches both items.
+        let mut t3 = t2.clone();
+        t3.define_text(&p_z_v, "2")?;
+        t3.define_text(&p_a_v, "2")?;
+        store.validate_commit(NewCommit {
+            author: "bob".to_owned(),
+            message: "v3".to_owned(),
+            timestamp: Timestamp(3),
+            changes: vec![DeviceChange::Config {
+                device: r1,
+                base: Some(CommitNumber(2)),
+                difference: diff(&t2, &t3)?,
+            }],
+        })?;
+
+        match prepared.verify_freshness(&store, &schema) {
+            Err(crate::errors::StorageError::VersionConflict { branches, .. }) => {
+                let mut sorted = branches.clone();
+                sorted.sort();
+                sorted.dedup();
+                assert_eq!(branches, sorted);
+                assert!(!branches.is_empty());
+            }
+            other => return Err(format!("expected VersionConflict, got {other:?}").into()),
+        }
+        Ok(())
     }
 }

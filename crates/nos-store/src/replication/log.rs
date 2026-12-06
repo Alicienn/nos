@@ -108,14 +108,24 @@ pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, Stora
                 term: 0,
                 commit: crate::format::RecordedCommit::from_commit(&e.commit),
             };
-            let annexes = e
-                .auxiliaries
-                .iter()
-                .map(|op| crate::format::RecordedAnnex {
+            let mut commit_annex_positions = Vec::new();
+            let mut annexes = Vec::new();
+            for (pos, change) in e.commit.changes.iter().enumerate() {
+                if let DeviceChange::Annex { key, bytes } = change {
+                    crate::engine::validate_annex_key(key)?;
+                    commit_annex_positions.push(pos);
+                    annexes.push(crate::format::RecordedAnnex {
+                        key: key.clone(),
+                        bytes: bytes.clone(),
+                    });
+                }
+            }
+            for op in &e.auxiliaries {
+                annexes.push(crate::format::RecordedAnnex {
                     key: format!("{}/{}", op.space, op.key),
                     bytes: op.value.clone(),
-                })
-                .collect::<Vec<_>>();
+                });
+            }
             let log = crate::format::encode_entry_with_annexes(&entry, &annexes)?;
             write_bytes(&mut body, &log)?;
             write_u32(&mut body, e.auxiliaries.len())?;
@@ -139,6 +149,13 @@ pub fn encode_replicated_entry(entry: &ReplicatedEntry) -> Result<Vec<u8>, Stora
                     });
                 }
                 write_bytes(&mut body, &raw)?;
+            }
+            if !commit_annex_positions.is_empty() {
+                body.push(0xA2);
+                write_u32(&mut body, commit_annex_positions.len())?;
+                for pos in commit_annex_positions {
+                    write_u32(&mut body, pos)?;
+                }
             }
         }
         ReplicatedEntry::ProtocolActivation(v) => {
@@ -250,17 +267,8 @@ pub fn decode_replicated_entry(
                     expected_version: l.option_u64()?,
                 });
             }
-            if auxiliaries.len() != annexes.len() {
+            if annexes.len() < auxiliaries.len() {
                 return Err(corrupted("number of auxiliary annexes inconsistent"));
-            }
-            for (op, annex) in auxiliaries.iter_mut().zip(annexes) {
-                let Some((space, key)) = annex.key.split_once('/') else {
-                    return Err(corrupted("invalid auxiliary key"));
-                };
-                if op.space != space || op.key != key {
-                    return Err(corrupted("auxiliary key inconsistent with the annex"));
-                }
-                op.value = annex.bytes;
             }
             let audit_count = l.u32()? as usize;
             if audit_count > crate::audit::BATCH_MAX || audit_count > l.remaining() / 4 {
@@ -282,7 +290,85 @@ pub fn decode_replicated_entry(
                 }
                 audit.push(audit_entry);
             }
-            let changes = convert_changes(j.commit.changes);
+            let commit_annex_positions = if l.remaining() > 0 {
+                let marker = l.u8()?;
+                if marker != 0xA2 {
+                    return Err(corrupted("extra bytes after the entry"));
+                }
+                let m = l.u32()? as usize;
+                if m == 0 || m > l.remaining() / 4 {
+                    return Err(corrupted(
+                        "number of commit annexes exceeds remaining bytes",
+                    ));
+                }
+                if annexes.len()
+                    != m.checked_add(auxiliaries.len())
+                        .ok_or_else(|| corrupted("annex count overflow"))?
+                {
+                    return Err(corrupted("number of auxiliary annexes inconsistent"));
+                }
+                let total_changes = j
+                    .commit
+                    .changes
+                    .len()
+                    .checked_add(m)
+                    .ok_or_else(|| corrupted("change count overflow"))?;
+                let mut positions = Vec::with_capacity(m);
+                let mut prev: Option<usize> = None;
+                for _ in 0..m {
+                    let pos = l.u32()? as usize;
+                    if pos >= total_changes || prev.is_some_and(|p| pos <= p) {
+                        return Err(corrupted("invalid commit annex position"));
+                    }
+                    prev = Some(pos);
+                    positions.push(pos);
+                }
+                positions
+            } else {
+                if annexes.len() != auxiliaries.len() {
+                    return Err(corrupted("number of auxiliary annexes inconsistent"));
+                }
+                Vec::new()
+            };
+            let m = commit_annex_positions.len();
+            for (op, annex) in auxiliaries.iter_mut().zip(&annexes[m..]) {
+                let Some((space, key)) = annex.key.split_once('/') else {
+                    return Err(corrupted("invalid auxiliary key"));
+                };
+                if op.space != space || op.key != key {
+                    return Err(corrupted("auxiliary key inconsistent with the annex"));
+                }
+                op.value = annex.bytes.clone();
+            }
+            let changes = if m == 0 {
+                convert_changes(j.commit.changes)
+            } else {
+                let mut dev_iter = convert_changes(j.commit.changes).into_iter();
+                let mut annex_iter = annexes.into_iter().take(m);
+                let total_changes = dev_iter.len() + m;
+                let mut out = Vec::with_capacity(total_changes);
+                let mut annex_cursor = 0usize;
+                for idx in 0..total_changes {
+                    if annex_cursor < m && commit_annex_positions[annex_cursor] == idx {
+                        let annex = annex_iter
+                            .next()
+                            .ok_or_else(|| corrupted("missing commit annex"))?;
+                        crate::engine::validate_annex_key(&annex.key)
+                            .map_err(|_| corrupted("invalid annex key"))?;
+                        out.push(DeviceChange::Annex {
+                            key: annex.key,
+                            bytes: annex.bytes,
+                        });
+                        annex_cursor += 1;
+                    } else {
+                        let dev = dev_iter
+                            .next()
+                            .ok_or_else(|| corrupted("missing device change"))?;
+                        out.push(dev);
+                    }
+                }
+                out
+            };
             ReplicatedEntry::Write(ReplicatedWrite {
                 commit: NewCommit {
                     author: j.commit.author,
@@ -421,34 +507,59 @@ impl RaftLog {
                 .map_err(|e| err_engine(e.to_string()))?;
             if let Some(v) = mt.get("purge").map_err(|e| err_engine(e.to_string()))? {
                 let b = v.value();
-                if b.len() == 8 {
-                    state.purge = Some(u64::from_le_bytes(
-                        b.try_into()
-                            .map_err(|_| corrupted("invalid purge metadata"))?,
-                    ));
+                if b.len() != 8 {
+                    return Err(StorageError::Corrupted {
+                        table: "raft_meta".to_owned(),
+                        key: "purge".to_owned(),
+                        reason: "invalid purge metadata".to_owned(),
+                    });
                 }
+                let raw_purge = u64::from_le_bytes(
+                    b.try_into()
+                        .map_err(|_| corrupted("invalid purge metadata"))?,
+                );
+                if let Some((&first_idx, _)) = state.entries.first_key_value()
+                    && first_idx <= raw_purge
+                {
+                    return Err(StorageError::Corrupted {
+                        table: "raft_meta".to_owned(),
+                        key: "purge".to_owned(),
+                        reason: "entries present at or below purged index".to_owned(),
+                    });
+                }
+                state.purge = Some(raw_purge);
             }
             let vt = tx
                 .open_table(TABLE_RAFT_VOTE)
                 .map_err(|e| err_engine(e.to_string()))?;
             if let Some(v) = vt.get("vote").map_err(|e| err_engine(e.to_string()))? {
                 let b = v.value();
-                if b.len() == 17 {
-                    let term = u64::from_le_bytes(
-                        b[..8].try_into().map_err(|_| corrupted("invalid vote"))?,
-                    );
-                    let candidate_short = u64::from_le_bytes(
-                        b[9..17].try_into().map_err(|_| corrupted("invalid vote"))?,
-                    );
-                    state.vote = Some(PersistentVote {
-                        term,
-                        candidate: if b[8] == 1 {
-                            Some(candidate_short)
-                        } else {
-                            None
-                        },
+                if b.len() != 17 || (b[8] != 0 && b[8] != 1) {
+                    return Err(StorageError::Corrupted {
+                        table: "raft_vote".to_owned(),
+                        key: "vote".to_owned(),
+                        reason: "invalid persistent vote".to_owned(),
                     });
                 }
+                let term =
+                    u64::from_le_bytes(b[..8].try_into().map_err(|_| corrupted("invalid vote"))?);
+                let candidate_short =
+                    u64::from_le_bytes(b[9..17].try_into().map_err(|_| corrupted("invalid vote"))?);
+                if b[8] == 0 && candidate_short != 0 {
+                    return Err(StorageError::Corrupted {
+                        table: "raft_vote".to_owned(),
+                        key: "vote".to_owned(),
+                        reason: "invalid persistent vote".to_owned(),
+                    });
+                }
+                state.vote = Some(PersistentVote {
+                    term,
+                    candidate: if b[8] == 1 {
+                        Some(candidate_short)
+                    } else {
+                        None
+                    },
+                });
             }
         }
         Ok(Self {
@@ -528,6 +639,9 @@ impl RaftLog {
     }
     /// Reads the half-open range `[start, end)` in ascending order.
     pub fn read(&self, start: u64, end: u64) -> Result<Vec<RaftLogEntry>, StorageError> {
+        if start >= end {
+            return Ok(Vec::new());
+        }
         let s = self.data.lock().unwrap_or_else(|p| p.into_inner());
         Ok(s.entries
             .range(start..end)
@@ -647,7 +761,7 @@ fn corrupted(reason: &str) -> StorageError {
         reason: reason.to_owned(),
     }
 }
-fn entry_kind(entry: &ReplicatedEntry) -> &'static str {
+pub(crate) fn entry_kind(entry: &ReplicatedEntry) -> &'static str {
     match entry {
         ReplicatedEntry::Empty => "empty",
         ReplicatedEntry::Join { .. } => "join",
@@ -915,18 +1029,16 @@ impl StateMachine {
                     reason: "gap in the stream indexes".to_owned(),
                 });
             }
-            let mut auxiliaries = Vec::with_capacity(annexes.len());
+            let mut changes = convert_changes(entry.commit.changes);
             for a in annexes {
-                let Some((space, key)) = a.key.split_once('/') else {
-                    return Err(StorageError::SnapshotInvalid {
-                        reason: "auxiliary key without a space".to_owned(),
-                    });
-                };
-                auxiliaries.push(Operation {
-                    space: space.to_owned(),
-                    key: key.to_owned(),
-                    value: a.bytes,
-                    expected_version: None,
+                crate::engine::validate_annex_key(&a.key).map_err(|e| {
+                    StorageError::SnapshotInvalid {
+                        reason: e.to_string(),
+                    }
+                })?;
+                changes.push(DeviceChange::Annex {
+                    key: a.key,
+                    bytes: a.bytes,
                 });
             }
             decoded_items.push(ReplicatedWrite {
@@ -934,13 +1046,20 @@ impl StateMachine {
                     author: entry.commit.author,
                     message: entry.commit.message,
                     timestamp: entry.commit.timestamp,
-                    changes: convert_changes(entry.commit.changes),
+                    changes,
                 },
-                auxiliaries,
+                auxiliaries: Vec::new(),
                 audit: Vec::new(),
             });
         }
-        let local = self.store.read_raw_log()?;
+        let (local, local_last) = self.store.read_raw_log_snapshot()?;
+        if local_last.map_or(0, |n| n.0) != local.len() as u64 {
+            return Err(StorageError::Corrupted {
+                table: "journal".to_owned(),
+                key: "dernier_index".to_owned(),
+                reason: "inconsistent local log length".to_owned(),
+            });
+        }
         if local.len() > records.len()
             || local
                 .iter()
@@ -988,10 +1107,23 @@ impl SnapshotBuilder {
     }
     /// Builds the stream up to the last applied commit, without gaps.
     pub fn build(&self) -> Result<SnapshotFlow, StorageError> {
+        let (raw_log, last_opt) = self.store.read_raw_log_snapshot()?;
+        let last = last_opt.map_or(0, |n| n.0);
+        if raw_log.len() as u64 != last {
+            return Err(StorageError::Corrupted {
+                table: "journal".to_owned(),
+                key: "dernier_index".to_owned(),
+                reason: format!(
+                    "raw log count {} differs from dernier_index {}",
+                    raw_log.len(),
+                    last
+                ),
+            });
+        }
         let mut chunks = Vec::new();
         let mut current = Vec::new();
         let mut counter = 0usize;
-        for (_, bytes) in self.store.read_raw_log()? {
+        for (_, bytes) in raw_log {
             let size = bytes.len().saturating_add(4);
             if !current.is_empty()
                 && (counter >= 1000 || current.len().saturating_add(size) > 8 * 1024 * 1024)
@@ -1009,7 +1141,6 @@ impl SnapshotBuilder {
         if !current.is_empty() {
             chunks.push(current);
         }
-        let last = self.store.last_commit()?.map_or(0, |n| n.0);
         Ok(SnapshotFlow {
             version_format: crate::format::VERSION_FORMAT,
             offset: self.offset,
@@ -1454,5 +1585,192 @@ mod tests {
             machine.install_snapshot(flow_invalid),
             Err(StorageError::SnapshotInvalid { .. })
         ));
+    }
+
+    #[test]
+    fn core02_encode_decode_replicated_write_preserves_commit_annexes_and_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let r1 = crate::engine::DeviceId::new("r1")?;
+        let actor =
+            crate::audit::ActorIdentity::new_value("alice", crate::audit::EntryListener::Cli)?;
+        let ev = crate::audit::AuditEvent::new(
+            crate::engine::Timestamp(10),
+            actor,
+            crate::audit::EventKind::Action,
+        );
+        let mut ae = crate::audit::AuditEntry {
+            index: 1,
+            event: ev,
+            fingerprint_previous: crate::audit::Fingerprint::ZERO,
+            fingerprint: crate::audit::Fingerprint::ZERO,
+        };
+        ae.fingerprint = ae.fingerprint_expected(&crate::audit::Fingerprint::ZERO)?;
+
+        let write = ReplicatedEntry::Write(ReplicatedWrite {
+            commit: NewCommit {
+                author: "alice".to_owned(),
+                message: "mixed annex + record".to_owned(),
+                timestamp: crate::engine::Timestamp(42),
+                changes: vec![
+                    DeviceChange::Annex {
+                        key: "racine_sans_slash".to_owned(),
+                        bytes: Some(b"a0".to_vec()),
+                    },
+                    DeviceChange::Record {
+                        device: r1,
+                        record: Some(b"rec1".to_vec()),
+                    },
+                    DeviceChange::Annex {
+                        key: "service_memoire//l3vpn:vpn[name='v1']".to_owned(),
+                        bytes: None,
+                    },
+                ],
+            },
+            auxiliaries: vec![Operation {
+                space: "file".to_owned(),
+                key: "cursor".to_owned(),
+                value: Some(b"9".to_vec()),
+                expected_version: Some(1),
+            }],
+            audit: vec![ae],
+        });
+
+        let raw = encode_replicated_entry(&write)?;
+        let schema = context();
+        let decoded = decode_replicated_entry(&raw, &schema)?;
+        let ReplicatedEntry::Write(w) = decoded else {
+            return Err("expected Write variant".into());
+        };
+        assert_eq!(w.commit.changes.len(), 3);
+        assert!(matches!(
+            &w.commit.changes[0],
+            DeviceChange::Annex { key, bytes: Some(b) }
+                if key == "racine_sans_slash" && b == b"a0"
+        ));
+        assert!(matches!(&w.commit.changes[1], DeviceChange::Record { .. }));
+        assert!(matches!(
+            &w.commit.changes[2],
+            DeviceChange::Annex { key, bytes: None }
+                if key == "service_memoire//l3vpn:vpn[name='v1']"
+        ));
+        assert_eq!(w.auxiliaries.len(), 1);
+        assert_eq!(w.auxiliaries[0].space, "file");
+        assert_eq!(w.auxiliaries[0].key, "cursor");
+        assert_eq!(w.auxiliaries[0].value, Some(b"9".to_vec()));
+        assert_eq!(w.audit.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn core15_snapshot_build_and_install_supports_root_annex_keys()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = Arc::new(Store::in_memory()?);
+        source.validate_commit(NewCommit {
+            author: "alice".to_owned(),
+            message: "root annex".to_owned(),
+            timestamp: crate::engine::Timestamp(1),
+            changes: vec![
+                DeviceChange::Annex {
+                    key: "annexe_sans_slash".to_owned(),
+                    bytes: Some(b"payload".to_vec()),
+                },
+                DeviceChange::Annex {
+                    key: "espace.complexe:1/cle".to_owned(),
+                    bytes: Some(b"v2".to_vec()),
+                },
+            ],
+        })?;
+        let flow = SnapshotBuilder::new(Arc::clone(&source), 0).build()?;
+        assert_eq!(flow.last_applied, CommitNumber(1));
+
+        let target = Arc::new(Store::in_memory()?);
+        let schema = context();
+        StateMachine::new_value(
+            Arc::clone(&target),
+            Arc::new(schema) as Arc<dyn SchemasProvider>,
+        )
+        .install_snapshot(flow)?;
+        assert_eq!(
+            target.read_annex("annexe_sans_slash")?,
+            Some(b"payload".to_vec())
+        );
+        assert_eq!(
+            target.read_annex("espace.complexe:1/cle")?,
+            Some(b"v2".to_vec())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn core30_raft_log_rejects_corrupted_vote_and_purge_and_inverted_read()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mem = RaftLog::in_memory(LogOptions::default());
+        let load = encode_replicated_entry(&ReplicatedEntry::Empty)?;
+        mem.add(&[RaftLogEntry {
+            index: 1,
+            term: 1,
+            load,
+        }])?;
+        assert!(mem.read(10, 2)?.is_empty());
+        assert!(mem.read(5, 5)?.is_empty());
+
+        let vote_path = std::env::temp_dir().join(format!(
+            "nos-core30-vote-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        {
+            let log = RaftLog::open(&vote_path, LogOptions::default())?;
+            log.record_vote(PersistentVote {
+                term: 4,
+                candidate: Some(2),
+            })?;
+        }
+        {
+            let db = redb::Database::open(&vote_path)?;
+            let tx = db.begin_write()?;
+            {
+                let mut vt = tx.open_table(TABLE_RAFT_VOTE)?;
+                vt.insert("vote", &[1u8, 2, 3, 4, 5][..])?;
+            }
+            tx.commit()?;
+        }
+        let vote_reopen = RaftLog::open(&vote_path, LogOptions::default());
+        let _ = std::fs::remove_file(&vote_path);
+        assert!(matches!(
+            vote_reopen,
+            Err(StorageError::Corrupted { ref table, ref key, .. })
+                if table == "raft_vote" && key == "vote"
+        ));
+
+        let purge_path = std::env::temp_dir().join(format!(
+            "nos-core30-purge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        {
+            let _ = RaftLog::open(&purge_path, LogOptions::default())?;
+        }
+        {
+            let db = redb::Database::open(&purge_path)?;
+            let tx = db.begin_write()?;
+            {
+                let mut mt = tx.open_table(TABLE_RAFT_META)?;
+                mt.insert("purge", &[9u8, 9, 9][..])?;
+            }
+            tx.commit()?;
+        }
+        let purge_reopen = RaftLog::open(&purge_path, LogOptions::default());
+        let _ = std::fs::remove_file(&purge_path);
+        assert!(matches!(
+            purge_reopen,
+            Err(StorageError::Corrupted { ref table, ref key, .. })
+                if table == "raft_meta" && key == "purge"
+        ));
+        Ok(())
     }
 }

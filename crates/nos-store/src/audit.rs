@@ -379,6 +379,7 @@ fn decode_header(b: &[u8]) -> Result<(u64, Fingerprint, u64), AuditError> {
     let i = read_u64(b, &mut p)?;
     let mut h = [0; 32];
     h.copy_from_slice(&b[8..40]);
+    p = 40;
     let n = read_u64(b, &mut p)?;
     Ok((i, Fingerprint(h), n))
 }
@@ -587,8 +588,10 @@ fn corresponds(e: &AuditEntry, f: &AuditFilter) -> bool {
             .as_ref()
             .is_none_or(|x| evnt.paths.iter().any(|c| c.path.starts_with(x)))
 }
-fn load_anchor(m: &Store) -> Result<Option<IntegrityAnchor>, AuditError> {
-    let Some(b) = m.read_annex(ANNEX_ANCHOR_KEY).map_err(read_error)? else {
+fn load_anchor_view(
+    view: &crate::engine::Snapshot<'_>,
+) -> Result<Option<IntegrityAnchor>, AuditError> {
+    let Some(b) = view.read_annex(ANNEX_ANCHOR_KEY).map_err(read_error)? else {
         return Ok(None);
     };
     if b.len() != 48 {
@@ -1142,16 +1145,43 @@ impl MaskingRules {
 /// assert_eq!(t, "user admin password ***\nmtu 1500");
 /// ```
 pub fn mask_text(text: &str, rules: &MaskingRules) -> String {
+    let lowered_keywords: Vec<String> = rules.keywords.iter().map(|m| m.to_lowercase()).collect();
     text.lines()
         .map(|line| {
-            let lower = line.to_lowercase();
-            let found = rules
-                .keywords
+            let mut lower = String::with_capacity(line.len());
+            let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(line.len());
+            for (orig_start, ch) in line.char_indices() {
+                let orig_end = orig_start + ch.len_utf8();
+                for lc in ch.to_lowercase() {
+                    lower.push(lc);
+                }
+                spans.push((lower.len(), orig_start, orig_end));
+            }
+            let found = lowered_keywords
                 .iter()
-                .filter_map(|m| lower.find(&m.to_lowercase()).map(|i| (i, m.len())))
-                .min_by_key(|(i, _)| *i);
+                .filter_map(|kw| {
+                    let low_pos = lower.find(kw.as_str())?;
+                    if kw.is_empty() {
+                        let orig = spans
+                            .iter()
+                            .find(|(low_end, _, _)| *low_end > low_pos)
+                            .map_or(line.len(), |(_, s, _)| *s);
+                        return Some((orig, orig));
+                    }
+                    let low_end = low_pos.saturating_add(kw.len());
+                    let orig_start = spans
+                        .iter()
+                        .find(|(end, _, _)| *end > low_pos)
+                        .map_or(line.len(), |(_, s, _)| *s);
+                    let orig_end = spans
+                        .iter()
+                        .find(|(end, _, _)| *end >= low_end)
+                        .map_or(line.len(), |(_, _, e)| *e);
+                    Some((orig_start, orig_end))
+                })
+                .min_by_key(|(start, end)| (*start, *end));
             match found {
-                Some((i, n)) => format!("{} ***", line.get(..i.saturating_add(n)).unwrap_or("")),
+                Some((_, orig_end)) => format!("{} ***", line.get(..orig_end).unwrap_or("")),
                 None => line.to_owned(),
             }
         })
@@ -1335,6 +1365,7 @@ impl AuditLog {
                 maximum: AUDIT_BATCH_MAX_BYTES,
             });
         }
+        let _audit_guard = self._store.lock_audit();
         let mut tx = self._store.writing().map_err(write_failure)?;
         let current = self
             ._store
@@ -1453,6 +1484,7 @@ impl AuditLog {
                 maximum: AUDIT_BATCH_MAX_BYTES,
             });
         }
+        let _audit_guard = self._store.lock_audit();
         let mut tx = self._store.writing().map_err(write_failure)?;
         let current = self
             ._store
@@ -1632,44 +1664,55 @@ impl AuditLog {
     /// # Ok(()) }
     /// ```
     pub fn verify_chain(&self, since: Option<u64>) -> Result<IntegrityProof, AuditError> {
-        let anchor = load_anchor(&self._store)?;
-        let (head, fingerprint_head, _) = match self
-            ._store
-            .read_annex(ANNEX_HEADER_KEY)
-            .map_err(read_error)?
+        let view = self._store.reading().map_err(read_error)?;
+        let anchor = load_anchor_view(&view)?;
+        let (head, fingerprint_head, _) =
+            match view.read_annex(ANNEX_HEADER_KEY).map_err(read_error)? {
+                Some(b) => decode_header(&b)?,
+                None => (0, Fingerprint::ZERO, 0),
+            };
+        if let Some(requested) = since
+            && (requested == 0
+                || requested > head
+                || anchor.is_some_and(|a| requested <= a.index_purge))
         {
-            Some(b) => decode_header(&b)?,
-            None => (0, Fingerprint::ZERO, 0),
-        };
+            return Err(AuditError::AbsentEntry { index: requested });
+        }
         let start =
             since.unwrap_or_else(|| anchor.map(|a| a.index_purge.saturating_add(1)).unwrap_or(1));
         let mut previous = if start == 1 {
             Fingerprint::ZERO
-        } else if let Some(a) = anchor {
+        } else if let Some(a) = anchor.filter(|a| start == a.index_purge.saturating_add(1)) {
             a.fingerprint_last_purged
         } else {
-            let raw = self
-                ._store
-                .read_annex(&annex_entry_key(start.saturating_sub(1)))
+            let prev_idx = start.saturating_sub(1);
+            let raw = view
+                .read_annex(&annex_entry_key(prev_idx))
                 .map_err(read_error)?
-                .ok_or(AuditError::AbsentEntry {
-                    index: start.saturating_sub(1),
-                })?;
-            decode_entry(&raw)?.fingerprint
+                .ok_or(AuditError::AbsentEntry { index: prev_idx })?;
+            let prev_entry = decode_entry(&raw).map_err(|_| AuditError::AlteredChain {
+                index: prev_idx,
+                reason: "unreadable entry".to_owned(),
+            })?;
+            if prev_entry.index != prev_idx {
+                return Err(AuditError::AlteredChain {
+                    index: prev_idx,
+                    reason: "inconsistent index".to_owned(),
+                });
+            }
+            prev_entry.fingerprint
         };
         let mut first = 0;
         let mut last = 0;
         let mut count = 0;
         for idx in start..=head {
             let key = annex_entry_key(idx);
-            let raw = self
-                ._store
-                .read_annex(&key)
-                .map_err(read_error)?
-                .ok_or_else(|| AuditError::AlteredChain {
+            let raw = view.read_annex(&key).map_err(read_error)?.ok_or_else(|| {
+                AuditError::AlteredChain {
                     index: idx,
                     reason: "entry absent".to_owned(),
-                })?;
+                }
+            })?;
             let e = decode_entry(&raw).map_err(|_| AuditError::AlteredChain {
                 index: idx,
                 reason: "unreadable entry".to_owned(),
@@ -1717,21 +1760,40 @@ impl AuditLog {
     /// # Ok(()) }
     /// ```
     pub fn verify_entry(&self, index: &u64) -> Result<IntegrityProof, AuditError> {
-        let raw = self
-            ._store
+        let view = self._store.reading().map_err(read_error)?;
+        let anchor = load_anchor_view(&view)?;
+        if *index == 0 || anchor.is_some_and(|a| *index <= a.index_purge) {
+            return Err(AuditError::AbsentEntry { index: *index });
+        }
+        let raw = view
             .read_annex(&annex_entry_key(*index))
             .map_err(read_error)?
             .ok_or(AuditError::AbsentEntry { index: *index })?;
         let e = decode_entry(&raw)?;
-        let prev = if *index == 1 {
-            Fingerprint::ZERO
+        if e.index != *index {
+            return Err(AuditError::AlteredChain {
+                index: *index,
+                reason: "inconsistent index".to_owned(),
+            });
+        }
+        let (prev, used_anchor) = if *index == 1 {
+            (Fingerprint::ZERO, None)
+        } else if let Some(a) = anchor.filter(|a| *index == a.index_purge.saturating_add(1)) {
+            (a.fingerprint_last_purged, Some(a))
         } else {
-            let r = self
-                ._store
-                .read_annex(&annex_entry_key(index - 1))
+            let prev_idx = index.saturating_sub(1);
+            let r = view
+                .read_annex(&annex_entry_key(prev_idx))
                 .map_err(read_error)?
-                .ok_or(AuditError::AbsentEntry { index: index - 1 })?;
-            decode_entry(&r)?.fingerprint
+                .ok_or(AuditError::AbsentEntry { index: prev_idx })?;
+            let prev_entry = decode_entry(&r)?;
+            if prev_entry.index != prev_idx {
+                return Err(AuditError::AlteredChain {
+                    index: prev_idx,
+                    reason: "inconsistent index".to_owned(),
+                });
+            }
+            (prev_entry.fingerprint, None)
         };
         if e.fingerprint_previous != prev || e.fingerprint_expected(&prev)? != e.fingerprint {
             return Err(AuditError::AlteredChain {
@@ -1744,7 +1806,7 @@ impl AuditLog {
             last_index: *index,
             count: 1,
             fingerprint_head: e.fingerprint,
-            anchor: None,
+            anchor: used_anchor,
         })
     }
 
@@ -1767,53 +1829,60 @@ impl AuditLog {
         instant: Timestamp,
         actor: &ActorIdentity,
     ) -> Result<u64, AuditError> {
-        let mut after = None;
+        let event = AuditEvent::new(instant, actor.clone(), EventKind::Purge);
+        let mut prepared = prepare_events(std::slice::from_ref(&event), &self._config)?;
+        let _audit_guard = self._store.lock_audit();
+        let mut tx = self._store.writing().map_err(write_failure)?;
+        let view = self._store.reading().map_err(read_error)?;
+        let old_anchor = load_anchor_view(&view)?;
+        let start_idx = old_anchor
+            .map(|a| a.index_purge.saturating_add(1))
+            .unwrap_or(1);
+        let head = view.read_annex(ANNEX_HEADER_KEY).map_err(read_error)?;
+        let (mut index, mut previous, mut bytes) = match head {
+            Some(raw) => decode_header(&raw)?,
+            None => return Ok(0),
+        };
+        if index < start_idx {
+            return Ok(0);
+        }
         let mut last: Option<(u64, Timestamp, Fingerprint)> = None;
         let mut count = 0u64;
-        loop {
-            let mut filter = AuditFilter::page(self._config.page_max);
-            filter.after_index = after;
-            let page = self.list_entries(&filter)?;
-            if page.is_empty() {
+        let mut purged_bytes = 0u64;
+        let mut affected_user_blocks = std::collections::BTreeSet::new();
+        for idx in start_idx..=index {
+            let Some(raw) = view.read_annex(&annex_entry_key(idx)).map_err(read_error)? else {
+                return Err(format_error("entry absent"));
+            };
+            let e = decode_entry(&raw)?;
+            if e.event.timestamp >= instant {
                 break;
             }
-            let mut stopping = false;
-            for e in &page {
-                if e.event.timestamp >= instant {
-                    stopping = true;
-                    break;
-                }
-                last = Some((e.index, e.event.timestamp, e.fingerprint));
-                count = count.saturating_add(1);
-                after = Some(e.index);
-            }
-            if stopping || page.len() < self._config.page_max {
-                break;
-            }
+            last = Some((e.index, e.event.timestamp, e.fingerprint));
+            count = count.saturating_add(1);
+            purged_bytes = purged_bytes.saturating_add(raw.len() as u64);
+            affected_user_blocks.insert(user_index_key(&e.event.actor.user, e.index));
         }
         let Some((index_purge, timestamp, fingerprint)) = last else {
             return Ok(0);
         };
+        for purged_idx in start_idx..=index_purge {
+            tx.add(crate::engine::DeviceChange::Annex {
+                key: annex_entry_key(purged_idx),
+                bytes: None,
+            })
+            .map_err(write_failure)?;
+        }
+        bytes = bytes.saturating_sub(purged_bytes);
         let anchor = IntegrityAnchor {
             index_purge,
             timestamp,
             fingerprint_last_purged: fingerprint,
         };
-        let mut b = Vec::new();
+        let mut b = Vec::with_capacity(48);
         b.extend_from_slice(&anchor.index_purge.to_le_bytes());
         b.extend_from_slice(&anchor.timestamp.0.to_le_bytes());
         b.extend_from_slice(anchor.fingerprint_last_purged.bytes());
-        let event = AuditEvent::new(instant, actor.clone(), EventKind::Purge);
-        let mut prepared = prepare_events(std::slice::from_ref(&event), &self._config)?;
-        let mut tx = self._store.writing().map_err(write_failure)?;
-        let head = self
-            ._store
-            .read_annex(ANNEX_HEADER_KEY)
-            .map_err(read_error)?;
-        let (mut index, mut previous, mut bytes) = match head {
-            Some(raw) => decode_header(&raw)?,
-            None => (0, Fingerprint::ZERO, 0),
-        };
         tx.add(crate::engine::DeviceChange::Annex {
             key: ANNEX_ANCHOR_KEY.to_owned(),
             bytes: Some(b),
@@ -1837,15 +1906,26 @@ impl AuditLog {
             bytes: Some(raw),
         })
         .map_err(write_failure)?;
-        let index_key = user_index_key(&actor.user, index);
-        let mut indices = read_user_index(&self._store, &index_key)?;
-        indices.push((index, index_copy));
-        let index_raw = encoder_index(&indices)?;
-        tx.add(crate::engine::DeviceChange::Annex {
-            key: index_key,
-            bytes: Some(index_raw),
-        })
-        .map_err(write_failure)?;
+
+        let purge_user_key = user_index_key(&actor.user, index);
+        affected_user_blocks.insert(purge_user_key.clone());
+        for u_key in affected_user_blocks {
+            let mut indices = decoder_index(view.read_annex(&u_key).map_err(read_error)?)?;
+            indices.retain(|(i, _)| *i > index_purge);
+            if u_key == purge_user_key {
+                indices.push((index, index_copy.clone()));
+            }
+            let updated_bytes = if indices.is_empty() {
+                None
+            } else {
+                Some(encoder_index(&indices)?)
+            };
+            tx.add(crate::engine::DeviceChange::Annex {
+                key: u_key,
+                bytes: updated_bytes,
+            })
+            .map_err(write_failure)?;
+        }
         tx.add(crate::engine::DeviceChange::Annex {
             key: ANNEX_HEADER_KEY.to_owned(),
             bytes: Some(encode_header(index, previous, bytes)),
@@ -1876,14 +1956,16 @@ impl AuditLog {
                 reason: "user limit out of bounds".to_owned(),
             });
         }
-        let keys = self
-            ._store
-            .annex_keys("audit/entree/")
-            .map_err(read_error)?;
+        let view = self._store.reading().map_err(read_error)?;
+        let index_anchor = load_anchor_view(&view)?.map_or(0, |a| a.index_purge);
+        let keys = view.annex_keys("audit/entree/").map_err(read_error)?;
         let mut users = std::collections::BTreeSet::new();
         for k in keys {
-            if let Some(raw) = self._store.read_annex(&k).map_err(read_error)? {
-                users.insert(decode_entry(&raw)?.event.actor.user);
+            if let Some(raw) = view.read_annex(&k).map_err(read_error)? {
+                let entry = decode_entry(&raw)?;
+                if entry.index > index_anchor {
+                    users.insert(entry.event.actor.user);
+                }
             }
         }
         Ok(users
@@ -2009,6 +2091,132 @@ mod tests {
         println!("PERF audit page user=robot entries=100000 page=100 duration={duration:?}");
         assert_eq!(page.len(), 100);
         assert!(duration < std::time::Duration::from_millis(200));
+        Ok(())
+    }
+
+    #[test]
+    fn core01_decode_header_reads_bytes_at_offset_40() -> Result<(), Box<dyn std::error::Error>> {
+        let fp = Fingerprint::from_bytes([0x5a; 32]);
+        let expected_bytes = 0x0102_0304_0506_0708_u64;
+        let encoded = encode_header(19, fp, expected_bytes);
+        let (idx, decoded_fp, decoded_bytes) = decode_header(&encoded)?;
+        assert_eq!(idx, 19);
+        assert_eq!(decoded_fp, fp);
+        assert_eq!(decoded_bytes, expected_bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn core27_mask_text_unicode_case_expansion_no_offset_shift() {
+        let rules = MaskingRules::by_default();
+        // 'İ' (U+0130, 2 UTF-8 bytes) lowercases to "i\u{307}" (3 UTF-8 bytes).
+        let input = "İİİİ password secretvalue\nİ token tok99";
+        let masked = mask_text(input, &rules);
+        assert_eq!(masked, "İİİİ password ***\nİ token ***");
+        assert!(!masked.contains("secretvalue"));
+        assert!(!masked.contains("tok99"));
+    }
+
+    #[test]
+    fn core13_verify_chain_since_above_purge_plus_one_and_entry_zero()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(Store::in_memory()?);
+        let log = AuditLog::open(Arc::clone(&store), ConfigAudit::default())?;
+        for ts in 1..=6_u64 {
+            let actor = ActorIdentity::new_value("alice", EntryListener::Cli)?;
+            let ev = AuditEvent::new(Timestamp(ts * 100), actor, EventKind::Action);
+            log.record(&ev)?;
+        }
+
+        assert!(matches!(
+            log.verify_entry(&0),
+            Err(AuditError::AbsentEntry { index: 0 })
+        ));
+        assert!(matches!(
+            log.verify_chain(Some(0)),
+            Err(AuditError::AbsentEntry { index: 0 })
+        ));
+
+        // Purge entries 1 and 2 (timestamps 100, 200 < 250); appends purge event at index 7.
+        let admin = ActorIdentity::new_value("admin", EntryListener::Cli)?;
+        let purged = log.purge_before(Timestamp(250), &admin)?;
+        assert_eq!(purged, 2);
+
+        // Entry 3 (index_purge + 1) validates against ANNEX_ANCHOR_KEY.
+        log.verify_entry(&3)?;
+        let proof = log.verify_chain(Some(4))?;
+        assert_eq!(proof.first_index, 4);
+        assert_eq!(proof.last_index, 7);
+        assert_eq!(proof.count, 4);
+
+        // Tamper with entry 3's fingerprint so entry 4's fingerprint_previous no longer matches entry 3.
+        let Some(mut raw3) = store.read_annex(&annex_entry_key(3))? else {
+            return Err("entry 3 missing".into());
+        };
+        let last_pos = raw3.len().saturating_sub(1);
+        raw3[last_pos] ^= 0xff;
+        store.validate_commit(crate::engine::NewCommit {
+            author: "test".to_owned(),
+            message: "tamper entry 3".to_owned(),
+            timestamp: Timestamp(999),
+            changes: vec![crate::engine::DeviceChange::Annex {
+                key: annex_entry_key(3),
+                bytes: Some(raw3),
+            }],
+        })?;
+
+        // `verify_chain(Some(4))` must verify against entry 3 (not anchor 2) and detect corruption.
+        assert!(log.verify_chain(Some(4)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn core28_purge_before_deletes_annexes_updates_user_index_and_header_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(Store::in_memory()?);
+        let log = AuditLog::open(Arc::clone(&store), ConfigAudit::default())?;
+
+        let alice = ActorIdentity::new_value("alice", EntryListener::Cli)?;
+        log.record(&AuditEvent::new(
+            Timestamp(10),
+            alice,
+            EventKind::Connection,
+        ))?;
+        let bob = ActorIdentity::new_value("bob", EntryListener::Cli)?;
+        log.record(&AuditEvent::new(
+            Timestamp(20),
+            bob.clone(),
+            EventKind::Action,
+        ))?;
+
+        let raw_entry_2 = store
+            .read_annex(&annex_entry_key(2))?
+            .ok_or("entry 2 missing")?;
+        let removed = log.purge_before(Timestamp(15), &bob)?;
+        assert_eq!(removed, 1);
+
+        // Purged entry annex and empty user index block are removed.
+        assert!(store.read_annex(&annex_entry_key(1))?.is_none());
+        assert!(
+            store
+                .read_annex(&user_index_block_key("alice", 0))?
+                .is_none()
+        );
+        assert_eq!(log.users(None, 10)?, vec!["bob".to_owned()]);
+
+        // Header bytes reflects only remaining unpurged entries (entry 2 + purge entry 3).
+        let raw_entry_3 = store
+            .read_annex(&annex_entry_key(3))?
+            .ok_or("entry 3 missing")?;
+        let header_raw = store
+            .read_annex(ANNEX_HEADER_KEY)?
+            .ok_or("header missing")?;
+        let (head_idx, _, remaining_bytes) = decode_header(&header_raw)?;
+        assert_eq!(head_idx, 3);
+        assert_eq!(
+            remaining_bytes,
+            (raw_entry_2.len() + raw_entry_3.len()) as u64
+        );
         Ok(())
     }
 }

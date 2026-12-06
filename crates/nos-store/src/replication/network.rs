@@ -138,11 +138,16 @@ impl proto::transport_raft_server::TransportRaft for ServiceRaft {
                 "cluster or peer identity refused",
             ));
         }
-        let version = negotiate_protocol(
-            PROTOCOL_MAX,
-            u16::try_from(request.version_max).unwrap_or(u16::MAX),
-        )
-        .map_err(|_| Status::failed_precondition("no common protocol version"))?;
+        let remote_min = u16::try_from(request.version_min).unwrap_or(u16::MAX);
+        let remote_max = u16::try_from(request.version_max).unwrap_or(u16::MAX);
+        if remote_min > remote_max {
+            return Err(Status::failed_precondition("no common protocol version"));
+        }
+        let version = negotiate_protocol(PROTOCOL_MAX, remote_max)
+            .map_err(|_| Status::failed_precondition("no common protocol version"))?;
+        if version < remote_min {
+            return Err(Status::failed_precondition("no common protocol version"));
+        }
         Ok(Response::new(proto::BonjourResponse {
             cluster_name: self.cluster_name.clone(),
             node_id: self.node_id,
@@ -260,5 +265,58 @@ mod tests {
     #[test]
     fn refuse_empty_pem_certificates() {
         assert!(NodeCertificates::from_pem(b"", b"", b"").is_err());
+    }
+
+    #[tokio::test]
+    async fn core33d_hello_checks_remote_version_min() -> Result<(), Box<dyn std::error::Error>> {
+        use proto::transport_raft_server::TransportRaft;
+
+        let svc = ServiceRaft {
+            cluster_name: "c1".to_owned(),
+            node_id: 1,
+        };
+        // Peer requiring version_min = 2 > PROTOCOL_MAX (1) must be rejected.
+        let too_high = svc
+            .hello(Request::new(proto::BonjourRequest {
+                cluster_name: "c1".to_owned(),
+                node_id: 2,
+                version_min: 2,
+                version_max: 2,
+            }))
+            .await;
+        assert!(
+            too_high
+                .as_ref()
+                .is_err_and(|s| s.code() == tonic::Code::FailedPrecondition)
+        );
+
+        // Inverted range version_min > version_max must be rejected.
+        let inverted = svc
+            .hello(Request::new(proto::BonjourRequest {
+                cluster_name: "c1".to_owned(),
+                node_id: 2,
+                version_min: 3,
+                version_max: 1,
+            }))
+            .await;
+        assert!(
+            inverted
+                .as_ref()
+                .is_err_and(|s| s.code() == tonic::Code::FailedPrecondition)
+        );
+
+        // Overlapping range [1, 3] negotiates 1.
+        let ok_resp = svc
+            .hello(Request::new(proto::BonjourRequest {
+                cluster_name: "c1".to_owned(),
+                node_id: 2,
+                version_min: 1,
+                version_max: 3,
+            }))
+            .await?
+            .into_inner();
+        assert_eq!(ok_resp.version_min, 1);
+        assert_eq!(ok_resp.version_max, 1);
+        Ok(())
     }
 }
