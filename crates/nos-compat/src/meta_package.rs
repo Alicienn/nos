@@ -257,7 +257,11 @@ pub fn compare_versions(a: &str, b: &str) -> Result<Ordering, CompatError> {
 /// # Ok(()) }
 /// ```
 pub fn validate_package_name(name: &str) -> Result<(), CompatError> {
-    if name.is_empty() || name.len() > PACKAGE_NAME_LENGTH_MAX {
+    if name.is_empty()
+        || name.len() > PACKAGE_NAME_LENGTH_MAX
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\', '\0'])
+    {
         Err(CompatError::InvalidPackageName {
             name: name.to_owned(),
         })
@@ -1772,5 +1776,18 @@ mod tests {
         let outcome = read_meta(&xml, Path::new("measure/package-meta-data.xml"));
         println!("reading meta 1 MiB: {:?}", start.elapsed());
         assert!(outcome.is_ok());
+    }
+
+    #[test]
+    fn validate_package_name_rejects_dot_dotdot_and_separators() {
+        for forbidden in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+            assert!(
+                validate_package_name(forbidden).is_err(),
+                "expected rejection for {forbidden:?}"
+            );
+        }
+        assert!(parse_archive_name(".-1.0.tar").is_err());
+        assert!(parse_archive_name("..-1.0.tar").is_err());
+        assert!(validate_package_name("valid-pkg_1.0").is_ok());
     }
 }

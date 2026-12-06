@@ -992,7 +992,7 @@ fn expand_toks(
                     };
                     values.insert(key.to_owned(), unquote(val));
                 }
-                let mut text = d.body.clone();
+                let mut resolved = BTreeMap::new();
                 for (key, default) in &d.parameters {
                     let value =
                         values
@@ -1003,12 +1003,13 @@ fn expand_toks(
                                 macro_name: name.clone(),
                                 parameter: key.clone(),
                             })?;
-                    text = replace_param(&text, key, &value);
+                    resolved.insert(key.as_str(), value);
                 }
                 if !values.is_empty() {
                     let (key, val) = values.into_iter().next().unwrap_or_default();
                     return Err(attrerr(n, s, at, &key, &val));
                 }
+                let text = replace_params(&d.body, &resolved);
                 let same_file = d.position.file == n;
                 if same_file {
                     let definition_offset =
@@ -1142,8 +1143,15 @@ fn rebase_element_positions(tokens: &mut [Tok], call: usize) {
         }
     }
 }
-fn replace_param(src: &str, k: &str, v: &str) -> String {
-    let mut out = String::new();
+#[cfg(test)]
+fn replace_param(src: &str, name: &str, value: &str) -> String {
+    let mut map = BTreeMap::new();
+    map.insert(name, value.to_owned());
+    replace_params(src, &map)
+}
+
+fn replace_params(src: &str, params: &BTreeMap<&str, String>) -> String {
+    let mut out = String::with_capacity(src.len());
     let mut it = src.char_indices().peekable();
     while let Some((i, c)) = it.next() {
         if c == '$' {
@@ -1158,7 +1166,7 @@ fn replace_param(src: &str, k: &str, v: &str) -> String {
                 }
             }
             let name = &src[st..end];
-            if name == k {
+            if let Some(v) = params.get(name) {
                 out.push_str(v);
             } else {
                 out.push('$');
@@ -1722,7 +1730,7 @@ fn parse_instruction_block(
             otherwise: None,
             position: p,
         },
-        "elif" | "else" | "end" | "endmacro" => {
+        "elif" | "else" | "end" | "endmacro" | "elif-ned-id" | "elif-ned-id-match" => {
             return Err(TemplateError::UnexpectedInstruction {
                 position: p,
                 name: kind.into(),
@@ -1783,7 +1791,7 @@ fn parse_instruction_block(
             loop {
                 if let Some(Tok::Pi(x, ep)) = ts.get(j) {
                     let (k, a) = pi_parts(x);
-                    if k == "elif" {
+                    if k == "elif" && otherwise.is_none() {
                         let e = instruction_expr(
                             a,
                             ep + x.find(a).unwrap_or(0) + 2,
@@ -1804,7 +1812,8 @@ fn parse_instruction_block(
                                 depth: depth + 1,
                                 opening: Some(*at),
                             },
-                        )?;
+                        )
+                        .map_err(|err| remap_unclosed(err, kind))?;
                         branches.push((
                             vec![ValueSegment::Expression {
                                 text: e.text,
@@ -1815,7 +1824,7 @@ fn parse_instruction_block(
                         j = q;
                         continue;
                     }
-                    if k == "else" {
+                    if k == "else" && otherwise.is_none() {
                         if !a.is_empty() {
                             return Err(exprerr(n, s, *ep + 1, a, "else takes no argument"));
                         }
@@ -1831,16 +1840,14 @@ fn parse_instruction_block(
                                 depth: depth + 1,
                                 opening: Some(*at),
                             },
-                        )?;
+                        )
+                        .map_err(|err| remap_unclosed(err, kind))?;
                         otherwise = Some(b);
                         j = q;
+                        continue;
                     }
                 }
-                // Consume exactly the one `end` closing this instruction (an adjacent
-                // `end` belongs to the enclosing instruction).
-                if matches!(ts.get(j), Some(Tok::Pi(end, _)) if pi_parts(end).0 == "end") {
-                    j += 1;
-                }
+                j = consume_closing_end(ts, j, n, s, *at, kind)?;
                 break;
             }
             (
@@ -1856,34 +1863,36 @@ fn parse_instruction_block(
             expression,
             position,
             ..
-        } => (
-            vec![NodeTemplate::Instruction(InstructionTemplate::ForEach {
-                expression,
-                body,
-                position,
-            })],
-            next + usize::from(
-                matches!(ts.get(next), Some(Tok::Pi(end, _)) if pi_parts(end).0 == "end"),
-            ),
-        ),
+        } => {
+            let after_end = consume_closing_end(ts, next, n, s, *at, kind)?;
+            (
+                vec![NodeTemplate::Instruction(InstructionTemplate::ForEach {
+                    expression,
+                    body,
+                    position,
+                })],
+                after_end,
+            )
+        }
         InstructionTemplate::For {
             initialization,
             condition,
             step,
             position,
             ..
-        } => (
-            vec![NodeTemplate::Instruction(InstructionTemplate::For {
-                initialization,
-                condition,
-                step,
-                body,
-                position,
-            })],
-            next + usize::from(
-                matches!(ts.get(next), Some(Tok::Pi(end, _)) if pi_parts(end).0 == "end"),
-            ),
-        ),
+        } => {
+            let after_end = consume_closing_end(ts, next, n, s, *at, kind)?;
+            (
+                vec![NodeTemplate::Instruction(InstructionTemplate::For {
+                    initialization,
+                    condition,
+                    step,
+                    body,
+                    position,
+                })],
+                after_end,
+            )
+        }
         InstructionTemplate::IfNedId {
             mut branches,
             mut otherwise,
@@ -1893,10 +1902,12 @@ fn parse_instruction_block(
             let mut j = next;
             loop {
                 if let Some(Tok::Pi(raw, ep)) = ts.get(j) {
-                    let (kind, args) = pi_parts(raw);
-                    if matches!(kind, "elif-ned-id" | "elif-ned-id-match") {
-                        let is_pattern = kind.ends_with("match");
-                        let kind = if is_pattern {
+                    let (clause_kind, args) = pi_parts(raw);
+                    if matches!(clause_kind, "elif-ned-id" | "elif-ned-id-match")
+                        && otherwise.is_none()
+                    {
+                        let is_pattern = clause_kind.ends_with("match");
+                        let ned_kind = if is_pattern {
                             NedIdKind::Pattern
                         } else {
                             NedIdKind::Credentials
@@ -1914,12 +1925,13 @@ fn parse_instruction_block(
                                 depth: depth + 1,
                                 opening: Some(*at),
                             },
-                        )?;
-                        branches.push((kind, condition, branch_body));
+                        )
+                        .map_err(|err| remap_unclosed(err, kind))?;
+                        branches.push((ned_kind, condition, branch_body));
                         j = q;
                         continue;
                     }
-                    if kind == "else" {
+                    if clause_kind == "else" && otherwise.is_none() {
                         if !args.is_empty() {
                             return Err(exprerr(n, s, *ep, args, "else takes no argument"));
                         }
@@ -1935,14 +1947,14 @@ fn parse_instruction_block(
                                 depth: depth + 1,
                                 opening: Some(*at),
                             },
-                        )?;
+                        )
+                        .map_err(|err| remap_unclosed(err, kind))?;
                         otherwise = Some(branch_body);
                         j = q;
+                        continue;
                     }
                 }
-                if matches!(ts.get(j), Some(Tok::Pi(end, _)) if pi_parts(end).0 == "end") {
-                    j += 1;
-                }
+                j = consume_closing_end(ts, j, n, s, *at, kind)?;
                 break;
             }
             (
@@ -1958,6 +1970,39 @@ fn parse_instruction_block(
     };
     let _ = opened;
     Ok(out)
+}
+
+fn remap_unclosed(error: TemplateError, instruction: &str) -> TemplateError {
+    match error {
+        TemplateError::InstructionNotClosed { position, .. } => {
+            TemplateError::InstructionNotClosed {
+                position,
+                instruction: instruction.into(),
+            }
+        }
+        other => other,
+    }
+}
+
+fn consume_closing_end(
+    ts: &[Tok],
+    index: usize,
+    n: &str,
+    s: &str,
+    opening_at: usize,
+    instruction: &str,
+) -> Result<usize, TemplateError> {
+    match ts.get(index) {
+        Some(Tok::Pi(raw, _)) if pi_parts(raw).0 == "end" => Ok(index + 1),
+        Some(Tok::Pi(raw, ep)) => Err(TemplateError::UnexpectedInstruction {
+            position: pos(n, s, *ep),
+            name: pi_parts(raw).0.to_owned(),
+        }),
+        _ => Err(TemplateError::InstructionNotClosed {
+            position: pos(n, s, opening_at),
+            instruction: instruction.to_owned(),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -2412,5 +2457,31 @@ mod tests {
     fn reader_xml_refuses_doctype() {
         let error = validate_xml("t.xml", "<!DOCTYPE a><a/>");
         assert!(matches!(error, Err(TemplateError::XmlInvalid { .. })));
+    }
+
+    #[test]
+    fn expand_macro_substitutes_parameters_simultaneously() {
+        let src = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+          <?macro swap a b?><v xmlns="urn:t">{$a}-{$b}</v><?endmacro?>
+          <devices><device><name>r1</name><config><?expand swap a="$b" b="lit"?></config></device></devices>
+        </config-template>"#;
+        let parsed = Template::parse("swap.xml", src);
+        assert!(parsed.is_ok(), "macro swap should parse: {parsed:?}");
+        if let Ok(tpl) = parsed {
+            assert!(tpl.dependencies().iter().any(|d| d.contains("$b")));
+        }
+    }
+
+    #[test]
+    fn else_and_elif_rejected_inside_foreach_and_for() {
+        let bad_foreach = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+          <devices><device><name>r1</name><config><?foreach {/x}?><?else?><?end?></config></device></devices>
+        </config-template>"#;
+        assert!(Template::parse("bad_foreach.xml", bad_foreach).is_err());
+
+        let bad_for = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+          <devices><device><name>r1</name><config><?for i=0; {$i < 2}; i={$i + 1}?><?elif {true()}?><?end?></config></device></devices>
+        </config-template>"#;
+        assert!(Template::parse("bad_for.xml", bad_for).is_err());
     }
 }

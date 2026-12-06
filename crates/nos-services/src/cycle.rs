@@ -33,7 +33,6 @@ use crate::memory::{
     AnnexesService, DevicesState, IdInstance, MemoryStorage, ServiceFreshness, ServiceMemory,
 };
 use crate::servicepoint::{Implementation, ServicePointRegistry};
-use crate::template::OperationTemplate;
 use crate::template::evaluation::{
     DeviceEffect, SchemasProvider, TemplateContext, TemplateDebugEvent, TemplateLimits,
 };
@@ -172,6 +171,8 @@ pub struct PlanService {
     data_instances: BTreeMap<IdInstance, String>,
     properties: BTreeMap<IdInstance, crate::servicepoint::Properties>,
     template_traces: Vec<(String, Vec<TemplateDebugEvent>)>,
+    collateral_memory_instances: BTreeSet<IdInstance>,
+    modified_data: Option<DataTree>,
 }
 
 impl PlanService {
@@ -197,7 +198,31 @@ impl PlanService {
             data_instances,
             properties: BTreeMap::new(),
             template_traces: Vec::new(),
+            collateral_memory_instances: BTreeSet::new(),
+            modified_data: None,
         }
+    }
+
+    pub(crate) fn with_modified_data(mut self, data: Option<DataTree>) -> PlanService {
+        self.modified_data = data;
+        self
+    }
+
+    /// Updated server/service `DataTree` when callbacks mutated data outside device configs.
+    pub fn data_after(&self) -> Option<&DataTree> {
+        self.modified_data.as_ref()
+    }
+
+    pub(crate) fn with_collateral_memory_instances(
+        mut self,
+        instances: BTreeSet<IdInstance>,
+    ) -> PlanService {
+        self.collateral_memory_instances = instances;
+        self
+    }
+
+    pub(crate) fn collateral_memory_instances(&self) -> &BTreeSet<IdInstance> {
+        &self.collateral_memory_instances
     }
 
     /// Attaches template debug traces collected during `compute` (`commit dry-run | debug template`).
@@ -543,38 +568,7 @@ impl CycleServices {
     }
 
     fn point_schema(&self, data: &DataTree, instance: &IdInstance) -> Result<String, ServiceError> {
-        let path = instance.path()?;
-        let Some(first_one) = path.steps().first() else {
-            return Err(ServiceError::UnknownServicePoint {
-                point: instance.text().to_owned(),
-            });
-        };
-        let Some(mut previous_module) = first_one.module.as_deref() else {
-            return Err(ServiceError::UnknownServicePoint {
-                point: instance.text().to_owned(),
-            });
-        };
-        let mut schema_path = String::new();
-        for (index, step) in path.steps().iter().enumerate() {
-            let module = step.module.as_deref().unwrap_or(previous_module);
-            schema_path.push('/');
-            if index == 0 || module != previous_module {
-                schema_path.push_str(module);
-                schema_path.push(':');
-            }
-            schema_path.push_str(&step.name);
-            previous_module = module;
-        }
-        let schema = data
-            .schema()
-            .node(&schema_path)
-            .ok()
-            .and_then(|node| node.service_point())
-            .filter(|point| !point.is_empty())
-            .ok_or_else(|| ServiceError::UnknownServicePoint {
-                point: instance.text().to_owned(),
-            })?;
-        Ok(schema)
+        point_schema_of_instance(data, instance)
     }
 
     /// Computes the request (FASTMAP, proposal §5.2). **Pure**: writes nothing, connects to nothing,
@@ -667,16 +661,27 @@ impl CycleServices {
         // (`tags="nocreate"` / `"create"`, redeploy and `exists` tests depend on it). A device the
         // caller has no copy for is created empty on first use (`initialize_config`); only devices
         // a plan touches end up in the difference, so untouched copies cost no write.
+        let max_total_ops = operations.len().saturating_add(self.limits.depth.max(64));
         let mut configs = entry.configs.clone();
         let mut memory = entry.memory.clone();
-        let mut data_instances = BTreeMap::new();
+        let mut work_data: Option<DataTree> = None;
+        let mut data_instances: BTreeMap<IdInstance, String> = BTreeMap::new();
         let mut properties_set = BTreeMap::new();
         let mut template_traces = Vec::new();
         let mut touched_devices = BTreeSet::new();
         let mut leaves_written = BTreeSet::new();
-        for operation in &operations {
+        let mut collateral_candidates = BTreeSet::new();
+        let mut op_index = 0usize;
+        while op_index < operations.len() {
+            if operations.len() > max_total_ops {
+                return Err(ServiceError::LimitExceeded {
+                    limit: crate::errors::TemplateLimit::Depth,
+                });
+            }
+            let operation = operations[op_index].clone();
+            op_index += 1;
             let instance = operation.instance();
-            match operation {
+            match &operation {
                 OperationService::Delete { .. } => {
                     prepare_instance_configs(
                         &memory,
@@ -686,7 +691,8 @@ impl CycleServices {
                         &mut touched_devices,
                         &self._schemas,
                     )?;
-                    memory.inverse(instance, &mut configs)?;
+                    let (_, collateral) = memory.inverse_with_collateral(instance, &mut configs)?;
+                    collateral_candidates.extend(collateral);
                 }
                 OperationService::Create { point, .. } | OperationService::Modify { point, .. } => {
                     if matches!(operation, OperationService::Modify { .. }) {
@@ -698,15 +704,21 @@ impl CycleServices {
                             &mut touched_devices,
                             &self._schemas,
                         )?;
-                        memory.inverse(instance, &mut configs)?;
+                        let (_, collateral) =
+                            memory.inverse_with_collateral(instance, &mut configs)?;
+                        collateral_candidates.extend(collateral);
                     }
                     let path = instance.path()?;
                     let implementation = self._registry.obtain(point)?;
-                    let context =
-                        TemplateContext::new(entry.data, path.clone(), Arc::clone(&self._schemas))
-                            .with_configs(&configs)
-                            .with_limits(self.limits)
-                            .with_trace(self.trace);
+                    let current_data = work_data.as_ref().unwrap_or(entry.data);
+                    let context = TemplateContext::new(
+                        current_data,
+                        path.clone(),
+                        Arc::clone(&self._schemas),
+                    )
+                    .with_configs(&configs)
+                    .with_limits(self.limits)
+                    .with_trace(self.trace);
                     let effects = match implementation {
                         Implementation::OnlyTemplate(template) => {
                             let applied =
@@ -750,14 +762,53 @@ impl CycleServices {
                     for effect in effects.effects_after_memory() {
                         apply_effect_out_of_memory(effect, &mut configs)?;
                     }
-                    let data = entry.data.extract(&[path]);
+                    if let Some(mutated) = effects.modified_data() {
+                        let stacked = discover_stacked_service_ops(
+                            current_data,
+                            mutated,
+                            instance,
+                            &memory,
+                            &self._registry,
+                        )?;
+                        for stacked_op in stacked {
+                            if !operations[op_index..]
+                                .iter()
+                                .any(|pending| pending.instance() == stacked_op.instance())
+                            {
+                                operations.push(stacked_op);
+                            }
+                        }
+                        for (existing_inst, existing_xml) in &mut data_instances {
+                            if existing_inst != instance
+                                && let Ok(existing_path) = existing_inst.path()
+                                && mutated.obtain(&existing_path).is_some()
+                            {
+                                let refreshed =
+                                    mutated.extract(std::slice::from_ref(&existing_path));
+                                *existing_xml =
+                                    encoder_xml(&refreshed, &EncodingOptions::default());
+                            }
+                        }
+                        work_data = Some(mutated.clone());
+                    }
+                    let latest_data = work_data.as_ref().unwrap_or(entry.data);
+                    let extracted = latest_data.extract(std::slice::from_ref(&path));
                     data_instances.insert(
                         instance.clone(),
-                        encoder_xml(&data, &EncodingOptions::default()),
+                        encoder_xml(&extracted, &EncodingOptions::default()),
                     );
                 }
             }
         }
+        operations.sort_by(|a, b| a.instance().cmp(b.instance()));
+        operations.dedup_by(|b, a| {
+            if a.instance() == b.instance() {
+                *a = b.clone();
+                true
+            } else {
+                false
+            }
+        });
 
         let mut differences = BTreeMap::new();
         let mut targets = BTreeMap::new();
@@ -786,21 +837,40 @@ impl CycleServices {
             }
         }
         let warnings = warnings_write(&leaves_written, &memory)?;
-        let mut memory_modified = false;
-        for operation in &operations {
-            let instance = operation.instance();
+        let op_instances: BTreeSet<IdInstance> =
+            operations.iter().map(|o| o.instance().clone()).collect();
+        let mut collateral_memory_instances = BTreeSet::new();
+        for candidate in collateral_candidates {
+            if op_instances.contains(&candidate) || !memory.contains(&candidate) {
+                continue;
+            }
             let prior = entry
                 .memory
-                .contains(instance)
-                .then(|| entry.memory.instance_bytes(instance))
+                .contains(&candidate)
+                .then(|| entry.memory.instance_bytes(&candidate))
                 .transpose()?;
-            let after = memory
-                .contains(instance)
-                .then(|| memory.instance_bytes(instance))
-                .transpose()?;
-            if prior != after {
-                memory_modified = true;
-                break;
+            let after = memory.instance_bytes(&candidate)?;
+            if prior.as_ref() != Some(&after) {
+                collateral_memory_instances.insert(candidate);
+            }
+        }
+        let mut memory_modified = !collateral_memory_instances.is_empty();
+        if !memory_modified {
+            for operation in &operations {
+                let instance = operation.instance();
+                let prior = entry
+                    .memory
+                    .contains(instance)
+                    .then(|| entry.memory.instance_bytes(instance))
+                    .transpose()?;
+                let after = memory
+                    .contains(instance)
+                    .then(|| memory.instance_bytes(instance))
+                    .transpose()?;
+                if prior != after {
+                    memory_modified = true;
+                    break;
+                }
             }
         }
         Ok(PlanService::from_parts(
@@ -813,7 +883,9 @@ impl CycleServices {
             data_instances,
         )
         .with_properties(properties_set)
-        .with_template_traces(template_traces))
+        .with_template_traces(template_traces)
+        .with_collateral_memory_instances(collateral_memory_instances)
+        .with_modified_data(work_data))
     }
 
     /// Builds the `Transaction` of the plan: one `ModificationTarget::Wanted` per device of
@@ -980,20 +1052,137 @@ impl CycleServices {
 
     /// Lets the callbacks keep what they computed for the instances of an applied plan
     /// (`compute` itself is a dry run and keeps nothing).
-    fn notify_committed(&self, plan: &PlanService) {
+    pub(crate) fn notify_committed(&self, plan: &PlanService) {
         for operation in plan.operations() {
             match operation {
                 OperationService::Create { instance, point }
                 | OperationService::Modify { instance, point } => {
-                    self._registry
-                        .notify_committed(Some(point), instance, false);
+                    self._registry.notify_committed_with_properties(
+                        Some(point),
+                        instance,
+                        false,
+                        Some(plan.properties().get(instance)),
+                    );
                 }
                 OperationService::Delete { instance } => {
-                    self._registry.notify_committed(None, instance, true);
+                    self._registry
+                        .notify_committed_with_properties(None, instance, true, None);
                 }
             }
         }
     }
+}
+
+fn collect_service_instances_in_view(
+    view: nos_data::tree::NodeView<'_>,
+    registry: &crate::servicepoint::ServicePointRegistry,
+    found: &mut BTreeMap<IdInstance, String>,
+) {
+    if let Some(point) = view.schema().service_point()
+        && registry.obtain(&point).is_ok()
+    {
+        found.insert(IdInstance::from_path(&view.path()), point);
+        return;
+    }
+    for child in view.children() {
+        collect_service_instances_in_view(child, registry, found);
+    }
+}
+
+fn discover_stacked_service_ops(
+    before: &DataTree,
+    after: &DataTree,
+    current_instance: &IdInstance,
+    memory: &ServiceMemory,
+    registry: &crate::servicepoint::ServicePointRegistry,
+) -> Result<Vec<OperationService>, ServiceError> {
+    let delta = diff(before, after).map_err(|e| ServiceError::Data(Box::new(e)))?;
+    if delta.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut touched_services = BTreeMap::<IdInstance, String>::new();
+    for change in delta.changes() {
+        for depth in 1..=change.path.steps().len() {
+            let prefix =
+                nos_data::path::DataPath::from_steps(change.path.steps()[..depth].to_vec());
+            let id = IdInstance::from_path(&prefix);
+            if &id == current_instance {
+                break;
+            }
+            if let Ok(point) = point_schema_of_instance(after, &id)
+                && registry.obtain(&point).is_ok()
+            {
+                touched_services.insert(id, point);
+                break;
+            }
+        }
+        match &change.kind {
+            nos_data::diff::ChangeKind::Created { content, .. } => {
+                collect_service_instances_in_view(content.view(), registry, &mut touched_services);
+            }
+            nos_data::diff::ChangeKind::Deleted { old, .. } => {
+                collect_service_instances_in_view(old.view(), registry, &mut touched_services);
+            }
+            _ => {}
+        }
+    }
+    touched_services.remove(current_instance);
+    let mut ops = Vec::with_capacity(touched_services.len());
+    for (sub_inst, point) in touched_services {
+        let sub_path = sub_inst.path()?;
+        if after.obtain(&sub_path).is_some() {
+            if memory.contains(&sub_inst) {
+                ops.push(OperationService::Modify {
+                    instance: sub_inst,
+                    point,
+                });
+            } else {
+                ops.push(OperationService::Create {
+                    instance: sub_inst,
+                    point,
+                });
+            }
+        } else if memory.contains(&sub_inst) {
+            ops.push(OperationService::Delete { instance: sub_inst });
+        }
+    }
+    Ok(ops)
+}
+
+pub(crate) fn point_schema_of_instance(
+    data: &DataTree,
+    instance: &IdInstance,
+) -> Result<String, ServiceError> {
+    let path = instance.path()?;
+    let Some(first_one) = path.steps().first() else {
+        return Err(ServiceError::UnknownServicePoint {
+            point: instance.text().to_owned(),
+        });
+    };
+    let Some(mut previous_module) = first_one.module.as_deref() else {
+        return Err(ServiceError::UnknownServicePoint {
+            point: instance.text().to_owned(),
+        });
+    };
+    let mut schema_path = String::new();
+    for (index, step) in path.steps().iter().enumerate() {
+        let module = step.module.as_deref().unwrap_or(previous_module);
+        schema_path.push('/');
+        if index == 0 || module != previous_module {
+            schema_path.push_str(module);
+            schema_path.push(':');
+        }
+        schema_path.push_str(&step.name);
+        previous_module = module;
+    }
+    data.schema()
+        .node(&schema_path)
+        .ok()
+        .and_then(|node| node.service_point())
+        .filter(|point| !point.is_empty())
+        .ok_or_else(|| ServiceError::UnknownServicePoint {
+            point: instance.text().to_owned(),
+        })
 }
 
 fn apply_effect_out_of_memory(
@@ -1005,28 +1194,7 @@ fn apply_effect_out_of_memory(
             device: effect.device.clone(),
         });
     };
-    match effect.operation {
-        OperationTemplate::Deletion => {
-            config
-                .delete(&effect.path)
-                .map_err(|e| ServiceError::Data(Box::new(e)))?;
-        }
-        OperationTemplate::Creation
-        | OperationTemplate::WithoutCreation
-        | OperationTemplate::Merge
-        | OperationTemplate::Replacement => {
-            if let Some(value) = &effect.value {
-                config
-                    .define_leaf(&effect.path, value.clone())
-                    .map_err(|e| ServiceError::Data(Box::new(e)))?;
-            } else {
-                config
-                    .create(&effect.path)
-                    .map_err(|e| ServiceError::Data(Box::new(e)))?;
-            }
-        }
-    }
-    Ok(())
+    crate::memory::apply_effect(config, effect)
 }
 
 fn add_annexes(transaction: &mut Transaction, annexes: &AnnexesService) {

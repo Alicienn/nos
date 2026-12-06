@@ -211,13 +211,25 @@ impl NcsModelSource {
     /// ```
     pub fn add_to_builder(&self, builder: ContextBuilder) -> Result<ContextBuilder, CompatError> {
         if let Some(folder) = &self.folder {
-            let builder = builder.add_file(&folder.join("tailf-common.yang"))?;
-            return Ok(builder
-                .add_file(&folder.join("tailf-ncs.yang"))?
-                .add_module_text(
-                    include_str!("../yang/ncs/ncs-kicker-compat.yang"),
+            let mut builder = builder.add_file(&folder.join("tailf-common.yang"))?;
+            let ned_file = folder.join("tailf-ncs-ned.yang");
+            if ned_file.is_file() {
+                builder = builder.add_file(&ned_file)?;
+            } else {
+                builder = builder.add_module_text(
+                    include_str!("../yang/ncs/ncs-ned-compat.yang"),
                     FormatSource::Yang,
-                )?);
+                )?;
+            }
+            builder = builder.add_file(&folder.join("tailf-ncs.yang"))?;
+            let kicker_file = folder.join("tailf-kicker.yang");
+            if kicker_file.is_file() {
+                return Ok(builder.add_file(&kicker_file)?);
+            }
+            return Ok(builder.add_module_text(
+                include_str!("../yang/ncs/ncs-kicker-compat.yang"),
+                FormatSource::Yang,
+            )?);
         }
         let mut builder = builder;
         for (_, model) in EMBEDDED_YANG_MODELS {

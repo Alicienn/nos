@@ -867,12 +867,12 @@ class Case(Node):
         self._schema_path = parent._schema_path.rstrip("/") + "/" + _schema_name(cs_case, parent._module)
         self._path = parent._path
 
-    def __getattr__(self, name):
-        if name.startswith("_"):
-            raise AttributeError(name)
+    def _lookup_child(self, name):
         module = None
         local = name
-        if "__" in name:
+        if ":" in name:
+            module, local = name.split(":", 1)
+        elif "__" in name:
             module, local = name.split("__", 1)
         dashed = local.replace("_", "-")
         candidates = [dashed, local] if dashed != local else [local]
@@ -884,15 +884,33 @@ class Case(Node):
                 )
             except AttributeError:
                 continue
-            return self._make_child(child, found_module)
+            cache_key = (found_module, actual)
+            if cache_key not in self._children:
+                node = self._make_child(child, found_module)
+                node._module = found_module
+                node._path = _child_path(self, actual, found_module)
+                node._schema_path = self._schema_path.rstrip("/") + "/" + actual
+                node._prefixes = _merge_prefixes(self._prefixes, child)
+                self._children[cache_key] = node
+            return self._children[cache_key]
         raise AttributeError("%s n'a pas d'attribut %r" % (self._path, name))
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        node = self._lookup_child(name)
+        if isinstance(node, Choice):
+            return node.get_value()
+        if isinstance(node, Leaf) and _base_yang_type(node._cs_node) != "empty":
+            return node.get_value()
+        return node
 
 
 _SCHEMA_CACHE = {}
 _SCHEMA_CACHE_LOCK = threading.RLock()
 _SCHEMA_CACHE_GENERATION = None
-_SEGMENT = re.compile(r"^([^/{\[]+)(\{.*\}|\[.*\])?$")
-_PREDICATE = re.compile(r"""\[([^=\]]+)=(?:'([^']*)'|"([^"]*)")\]""")
+_SEGMENT = re.compile(r"^([^/{\[]+)(\{.*\}|\[.*\])?$", re.DOTALL)
+_PREDICATE = re.compile(r"""\[([^=\]]+)=\s*(?:'([^']*)'|"((?:\\.|[^"\\])*)")\s*\]""", re.DOTALL)
 
 
 def _generation(backend):
@@ -1150,15 +1168,86 @@ def _output_name(node, name_type):
     return yang_name.replace("-", "_") if name_type == NODE_NAME_PY_SHORT else yang_name
 
 
+def _unescape_double_quoted(text):
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "n":
+                out.append("\n")
+            elif nxt == "t":
+                out.append("\t")
+            elif nxt == "r":
+                out.append("\r")
+            else:
+                out.append(nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _parse_brace_keys(raw):
+    keys = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        while i < n and raw[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if raw[i] == '"':
+            i += 1
+            buf = []
+            while i < n:
+                ch = raw[i]
+                if ch == "\\" and i + 1 < n:
+                    buf.append(ch)
+                    buf.append(raw[i + 1])
+                    i += 2
+                    continue
+                if ch == '"':
+                    i += 1
+                    break
+                buf.append(ch)
+                i += 1
+            keys.append(_unescape_double_quoted("".join(buf)))
+        elif raw[i] == "'":
+            i += 1
+            start = i
+            while i < n and raw[i] != "'":
+                i += 1
+            keys.append(raw[start:i])
+            if i < n:
+                i += 1
+        else:
+            start = i
+            while i < n and not raw[i].isspace():
+                i += 1
+            keys.append(raw[start:i])
+    return tuple(keys)
+
+
 def _split_path_segments(path):
     """Splits a keypath or XPath on `/` outside `{...}`, `[...]`, and quotes."""
     segments = []
     cur = []
     depth = 0
     quote = None
+    escaped = False
     for ch in str(path):
         if quote is not None:
             cur.append(ch)
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and quote == '"':
+                escaped = True
+                continue
             if ch == quote:
                 quote = None
             continue
@@ -1187,21 +1276,18 @@ def _navigate_segment(node, segment):
     if not match:
         raise Error("invalid path segment: " + segment)
     name, key_text = match.groups()
-    local = name.split(":", 1)[-1].replace("-", "_")
-    attribute = name.split(":", 1)[0] + "__" + local if ":" in name else local
-    child = getattr(node, attribute)
+    child = node._lookup_child(name)
     if key_text is not None:
         if not isinstance(child, List):
             raise Error("the node is not a list: " + name)
         if key_text.startswith("{"):
-            raw = key_text[1:-1]
-            values = re.findall(r'"([^"]*)"|([^ ]+)', raw)
-            keys = tuple(a or b for a, b in values)
+            keys = _parse_brace_keys(key_text[1:-1])
         else:
             pairs = []
             by_name = {}
-            for k, v_sq, v_dq in _PREDICATE.findall(key_text):
-                val = v_sq if v_sq != "" or ("'" + v_sq + "'") in key_text else v_dq
+            for m in _PREDICATE.finditer(key_text):
+                k = m.group(1)
+                val = m.group(2) if m.group(2) is not None else _unescape_double_quoted(m.group(3) or "")
                 k_local = k.strip().split(":", 1)[-1]
                 pairs.append(val)
                 by_name[k_local] = val

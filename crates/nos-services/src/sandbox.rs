@@ -252,7 +252,11 @@ impl Sandbox {
         for (id, target) in plan.targets() {
             self.configs.insert(id.clone(), target.clone());
         }
+        if let Some(updated_data) = plan.data_after() {
+            self.data = Some(updated_data.clone());
+        }
         self.memory = plan.memory_after().clone();
+        cycle.notify_committed(&plan);
         Ok(SandboxResult { plan })
     }
 

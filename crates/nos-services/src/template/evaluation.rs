@@ -342,6 +342,8 @@ pub struct Effects {
     debug_trace: Vec<TemplateDebugEvent>,
     /// Opaque properties a callback wants kept with the instance (see `with_properties`).
     properties: Option<Vec<(String, String)>>,
+    /// Updated server/service `DataTree` when an external callback mutated data outside device configs.
+    modified_data: Option<DataTree>,
 }
 
 impl std::fmt::Debug for DeviceEffect {
@@ -377,7 +379,19 @@ impl Effects {
             trace: Vec::new(),
             debug_trace: Vec::new(),
             properties: None,
+            modified_data: None,
         }
+    }
+
+    /// Attaches the modified server/service `DataTree` produced by an external callback.
+    pub(crate) fn with_modified_data(mut self, data: DataTree) -> Effects {
+        self.modified_data = Some(data);
+        self
+    }
+
+    /// Modified server/service `DataTree` produced by an external callback, if any.
+    pub(crate) fn modified_data(&self) -> Option<&DataTree> {
+        self.modified_data.as_ref()
     }
 
     /// Properties to keep with the instance: the plan writes them in an annex, in the same commit
@@ -624,6 +638,11 @@ impl<'a> TemplateContext<'a> {
     /// Value of a variable given by `with_variable`. Function written.
     pub fn variable(&self, name: &str) -> Option<&str> {
         self.variables.get(name).map(String::as_str)
+    }
+
+    /// Full variable map bound on this context.
+    pub(crate) fn variables_map(&self) -> &BTreeMap<String, String> {
+        &self.variables
     }
 
     /// Given device configs, if any. Function written.
@@ -1127,44 +1146,53 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         pos: &PositionTemplate,
         depth: usize,
     ) -> Result<(), TemplateError> {
-        let mut device_name = None;
-        for child in children {
-            if let NodeTemplate::Element { name, children, .. } = child
-                && name == "name"
-            {
-                for text in children {
-                    if let NodeTemplate::Text { segments, position } = text {
-                        device_name = self.evaluate_value(segments, position)?;
-                        break;
-                    }
+        self.with_leading_context_pis(children, depth, |this, rest| {
+            let mut device_name = None;
+            for child in rest {
+                if let NodeTemplate::Element {
+                    name,
+                    children: name_children,
+                    ..
+                } = child
+                    && name == "name"
+                {
+                    this.with_leading_context_pis(name_children, depth + 1, |inner, name_rest| {
+                        for text in name_rest {
+                            if let NodeTemplate::Text { segments, position } = text {
+                                device_name = inner.evaluate_value(segments, position)?;
+                                break;
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    break;
                 }
-                break;
             }
-        }
-        let device_name = device_name.unwrap_or_default();
-        if self.context.schemas.schema(&device_name).is_none() {
-            if attrs.operation == Some(OperationTemplate::WithoutCreation) {
-                self.push_debug(TemplateDebugEvent::ElementSkipped {
+            let device_name = device_name.unwrap_or_default();
+            if this.context.schemas.schema(&device_name).is_none() {
+                if attrs.operation == Some(OperationTemplate::WithoutCreation) {
+                    this.push_debug(TemplateDebugEvent::ElementSkipped {
+                        position: pos.clone(),
+                        device: Some(device_name),
+                        element: "device".into(),
+                        reason: "nocreate on unknown device".into(),
+                    });
+                    return Ok(());
+                }
+                return Err(TemplateError::UnknownDevice {
                     position: pos.clone(),
-                    device: Some(device_name),
-                    element: "device".into(),
-                    reason: "nocreate on unknown device".into(),
+                    device: device_name,
                 });
-                return Ok(());
             }
-            return Err(TemplateError::UnknownDevice {
-                position: pos.clone(),
-                device: device_name,
-            });
-        }
-        let old = self.device.replace(device_name.clone());
-        let old_mode = self.operation_mode;
-        let op = attrs.operation.unwrap_or(self.operation_mode);
-        self.operation_mode = child_operation_mode(attrs, op);
-        let result = self.evaluate_sequence(children, Scope::Device, depth + 1);
-        self.operation_mode = old_mode;
-        self.device = old;
-        result
+            let old = this.device.replace(device_name);
+            let old_mode = this.operation_mode;
+            let op = attrs.operation.unwrap_or(this.operation_mode);
+            this.operation_mode = child_operation_mode(attrs, op);
+            let result = this.evaluate_sequence(rest, Scope::Device, depth + 1);
+            this.operation_mode = old_mode;
+            this.device = old;
+            result
+        })
     }
 
     fn evaluate_config_item(
@@ -1225,7 +1253,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         }
         if op == OperationTemplate::Creation
             && !is_list
-            && self.exists_config(&device, &output_path)
+            && self.exists_config_for_create(&device, &output_path)
         {
             return Err(TemplateError::ExistingCreation {
                 position: pos.clone(),
@@ -1538,7 +1566,7 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             let pred = Predicate::Keys(values.clone());
             let step = Step::new_value(Some(module), name, pred);
             let path = append_step(&self.target, step);
-            if op == OperationTemplate::Creation && self.exists_config(&device, &path) {
+            if op == OperationTemplate::Creation && self.exists_config_for_create(&device, &path) {
                 return Err(TemplateError::ExistingCreation {
                     position: pos.clone(),
                     path,
@@ -2366,12 +2394,26 @@ impl<'a, 'b> Evaluation<'a, 'b> {
         Ok(())
     }
     fn exists_config(&self, dev: &str, path: &DataPath) -> bool {
+        self.exists_config_with(dev, path, false)
+    }
+
+    /// Existence check for `tags="create"`: a strict `replace` ancestor already emitted in
+    /// this template wipes the previous children, so they no longer count as existing
+    /// (`SVC-10`). `nocreate` keeps the original-config view (locked contract).
+    fn exists_config_for_create(&self, dev: &str, path: &DataPath) -> bool {
+        self.exists_config_with(dev, path, true)
+    }
+
+    fn exists_config_with(&self, dev: &str, path: &DataPath, replace_resets: bool) -> bool {
         let exact = self.index_effects.get(&(dev.to_owned(), path.clone()));
         let mut reset: Option<usize> = None;
         for depth in 0..path.steps().len() {
             let ancestor = DataPath::from_steps(path.steps()[..=depth].to_vec());
             if let Some((serial, operation)) = self.index_effects.get(&(dev.to_owned(), ancestor))
-                && *operation == OperationTemplate::Deletion
+                && (*operation == OperationTemplate::Deletion
+                    || (replace_resets
+                        && depth + 1 < path.steps().len()
+                        && *operation == OperationTemplate::Replacement))
             {
                 reset = Some(reset.map_or(*serial, |previous| previous.max(*serial)));
             }
@@ -2919,10 +2961,23 @@ fn qualify_predicates_not_qualified(expression: &str, path_prefix: &str) -> Stri
 fn remove_predicates(path: &str) -> String {
     let mut output = String::with_capacity(path.len());
     let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
     for c in path.chars() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if q == '"' && c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
         match c {
             '[' => depth = depth.saturating_add(1),
             ']' => depth = depth.saturating_sub(1),
+            '\'' | '"' if depth > 0 => quote = Some(c),
             _ if depth == 0 => output.push(c),
             _ => {}
         }
@@ -3218,5 +3273,54 @@ mod tests {
         assert!(
             matches!(result, Err(TemplateError::AbsentVariable { name, .. }) if name == "absente")
         );
+    }
+
+    #[test]
+    fn replacement_resets_exists_config_and_remove_predicates_handles_quotes_and_leading_set() {
+        // SVC-11: brackets inside quoted literals are not treated as predicate closers.
+        assert_eq!(
+            remove_predicates("/d:item[name='a]b']/d:value"),
+            "/d:item/d:value"
+        );
+        assert_eq!(
+            remove_predicates(r#"/d:item[name="x]y"]/d:value"#),
+            "/d:item/d:value"
+        );
+
+        // SVC-10: child tags="create" under an ancestor tags="replace" succeeds even when pre-populated in config.
+        let f = fixture();
+        let dev_schema = compile(&[
+            r#"module dev { yang-version 1.1; namespace "urn:test:device"; prefix d;
+                list item { key name; leaf name { type string; } leaf value { type string; } }
+                leaf-list label { type string; } leaf value { type string; } }"#,
+        ]);
+        let mut dev_tree = DataTree::new(dev_schema);
+        if let Ok(existing_path) = DataPath::parse("/dev:item[name='k1']/value") {
+            assert!(dev_tree.define_text(&existing_path, "old").is_ok());
+        }
+        let configs = BTreeMap::from([("r1".to_owned(), dev_tree)]);
+        let tpl_replace = template(
+            r#"<item xmlns="urn:test:device" tags="replace"><name>k1</name><value tags="create">new</value></item>"#,
+        );
+        let res = apply(&f, &tpl_replace, Some(&configs));
+        assert!(res.is_ok(), "create under replace must succeed: {res:?}");
+
+        // SVC-16: leading <?set?> inside <device> before <name> is visible to <name>.
+        let src_set = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+            <devices><device><?set DEV=r1?><name>{$DEV}</name><config><value xmlns="urn:test:device">ok</value></config></device></devices>
+        </config-template>"#;
+        let parsed = Template::parse("set_dev.xml", src_set);
+        assert!(parsed.is_ok());
+        if let Ok(tpl) = parsed {
+            let applied = apply(&f, &tpl, None);
+            assert!(
+                applied.is_ok(),
+                "leading <?set?> before <name> failed: {applied:?}"
+            );
+            if let Ok(effects) = applied {
+                assert_eq!(effects.effects().len(), 1);
+                assert_eq!(effects.effects()[0].device, "r1");
+            }
+        }
     }
 }

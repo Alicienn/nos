@@ -73,6 +73,18 @@ pub trait ServiceCallback: Send + Sync {
     fn instance_committed(&self, instance: &crate::memory::IdInstance, removed: bool) {
         let _ = (instance, removed);
     }
+
+    /// Variant of [`Self::instance_committed`] carrying the exact properties captured in the
+    /// committed [`crate::cycle::PlanService`] so concurrent dry-runs cannot clobber them.
+    fn instance_committed_with_properties(
+        &self,
+        instance: &crate::memory::IdInstance,
+        removed: bool,
+        plan_properties: Option<Option<&Properties>>,
+    ) {
+        let _ = plan_properties;
+        self.instance_committed(instance, removed);
+    }
 }
 
 /// Implementation of a service point.
@@ -448,6 +460,16 @@ impl ServicePointRegistry {
         instance: &crate::memory::IdInstance,
         removed: bool,
     ) {
+        self.notify_committed_with_properties(point, instance, removed, None);
+    }
+
+    pub(crate) fn notify_committed_with_properties(
+        &self,
+        point: Option<&str>,
+        instance: &crate::memory::IdInstance,
+        removed: bool,
+        plan_properties: Option<Option<&Properties>>,
+    ) {
         let callbacks: Vec<Arc<dyn ServiceCallback>> = self
             .points
             .read()
@@ -460,7 +482,7 @@ impl ServicePointRegistry {
             })
             .collect();
         for callback in callbacks {
-            callback.instance_committed(instance, removed);
+            callback.instance_committed_with_properties(instance, removed, plan_properties);
         }
     }
 
@@ -847,6 +869,12 @@ pub struct NodeDescription {
     /// `true`: configuration data; `false`: state data (`config false`).
     pub config: bool,
 }
+
+/// Flag for [`TemplateParameters::flags`]: apply template effects directly to device configs
+/// without recording them in FASTMAP service memory (out-of-memory / unshared write).
+pub const TEMPLATE_FLAG_UNSHARED: u32 = 1 << 0;
+/// Flag for [`TemplateParameters::flags`]: suppress template evaluation errors.
+pub const TEMPLATE_FLAG_SUPPRESS_ERRORS: u32 = 1 << 1;
 
 /// Request to apply a template from a callback (`Template.apply`, `NSO-PYAPI-TEMPLATE-02`).
 ///
@@ -1372,27 +1400,53 @@ impl ServiceCallback for ExternalCallbackAdapter {
                 if capabilities.pre_modification {
                     self.callback.pre_modification(ctx_mod()).await?;
                 }
-                let effects_pre = sandbox
+                let (effects_pre, unshared_pre) = sandbox
                     .lock()
-                    .map(|mut b| std::mem::take(&mut b.effects))
+                    .map(|mut b| {
+                        (
+                            std::mem::take(&mut b.effects),
+                            std::mem::take(&mut b.unshared_effects),
+                        )
+                    })
                     .unwrap_or_default();
                 let outcome = self.callback.create(ctx).await?;
-                let effects_create = sandbox
+                let (effects_create, unshared_create) = sandbox
                     .lock()
-                    .map(|mut b| std::mem::take(&mut b.effects))
+                    .map(|mut b| {
+                        (
+                            std::mem::take(&mut b.effects),
+                            std::mem::take(&mut b.unshared_effects),
+                        )
+                    })
                     .unwrap_or_default();
                 if capabilities.post_modification {
                     self.callback.post_modification(ctx_mod()).await?;
                 }
-                let effects_post = sandbox
+                let (mut effects_post, unshared_post, final_data) = sandbox
                     .lock()
-                    .map(|mut b| std::mem::take(&mut b.effects))
+                    .map(|mut b| {
+                        (
+                            std::mem::take(&mut b.effects),
+                            std::mem::take(&mut b.unshared_effects),
+                            Some(b.data.clone()),
+                        )
+                    })
                     .unwrap_or_default();
-                Ok::<_, ExternalCallbackError>((outcome, effects_pre, effects_create, effects_post))
+                let mut effects_pre = effects_pre;
+                effects_pre.extend(unshared_pre);
+                effects_post.extend(unshared_create);
+                effects_post.extend(unshared_post);
+                Ok::<_, ExternalCallbackError>((
+                    outcome,
+                    effects_pre,
+                    effects_create,
+                    effects_post,
+                    final_data,
+                ))
             })
         });
         match outcome {
-            Ok((outcome, effects_pre, effects_create, effects_post)) => {
+            Ok((outcome, effects_pre, effects_create, effects_post, final_data)) => {
                 if outcome.properties.len() > PROPERTIES_MAX {
                     return Err(ServiceError::CallbackFailed {
                         point: self.point.clone(),
@@ -1408,8 +1462,13 @@ impl ServiceCallback for ExternalCallbackAdapter {
                 if let Ok(mut pending) = self.pending_properties.lock() {
                     pending.insert(service_path, staged.clone());
                 }
-                let effects = Effects::new(effects_create)
+                let mut effects = Effects::new(effects_create)
                     .with_out_of_memory_effects(effects_pre, effects_post);
+                if let Some(modified_data) = final_data
+                    && &modified_data != context.data()
+                {
+                    effects = effects.with_modified_data(modified_data);
+                }
                 // Written with the instance, in the same commit (plan annex).
                 Ok(if staged.is_empty() {
                     effects
@@ -1430,6 +1489,15 @@ impl ServiceCallback for ExternalCallbackAdapter {
     }
 
     fn instance_committed(&self, instance: &crate::memory::IdInstance, removed: bool) {
+        self.instance_committed_with_properties(instance, removed, None);
+    }
+
+    fn instance_committed_with_properties(
+        &self,
+        instance: &crate::memory::IdInstance,
+        removed: bool,
+        plan_properties: Option<Option<&Properties>>,
+    ) {
         let service_path = instance.text().to_owned();
         let staged = self
             .pending_properties
@@ -1439,6 +1507,8 @@ impl ServiceCallback for ExternalCallbackAdapter {
         if let Ok(mut properties) = self.properties.lock() {
             if removed {
                 properties.remove(&service_path);
+            } else if let Some(from_plan) = plan_properties {
+                properties.insert(service_path, from_plan.cloned().unwrap_or_default());
             } else if let Some(staged) = staged {
                 properties.insert(service_path, staged);
             }
@@ -1453,7 +1523,9 @@ struct SandboxWrites {
     schemas: Arc<dyn SchemasProvider>,
     limits: crate::template::evaluation::TemplateLimits,
     templates: Arc<RwLock<TemplateCatalog>>,
+    base_variables: BTreeMap<String, String>,
     effects: Vec<DeviceEffect>,
+    unshared_effects: Vec<DeviceEffect>,
     read_only: bool,
     operational_only: bool,
 }
@@ -1467,7 +1539,9 @@ impl SandboxWrites {
             schemas: Arc::clone(ctx.schemas()),
             limits: ctx.limits(),
             templates,
+            base_variables: ctx.variables_map().clone(),
             effects: Vec::new(),
+            unshared_effects: Vec::new(),
             read_only: false,
             operational_only: false,
         }
@@ -1486,11 +1560,19 @@ pub(crate) struct SandboxDrain {
 }
 
 impl SandboxDrain {
-    /// Extracts all device effects recorded in the write buffer.
-    pub(crate) fn take_effects(&self) -> Vec<DeviceEffect> {
+    /// Extracts all device effects (shared and unshared) and the final sandbox `DataTree`.
+    pub(crate) fn take_effects_and_data(
+        &self,
+    ) -> (Vec<DeviceEffect>, Vec<DeviceEffect>, Option<DataTree>) {
         self.state
             .lock()
-            .map(|mut s| std::mem::take(&mut s.effects))
+            .map(|mut s| {
+                (
+                    std::mem::take(&mut s.effects),
+                    std::mem::take(&mut s.unshared_effects),
+                    Some(s.data.clone()),
+                )
+            })
             .unwrap_or_default()
     }
 }
@@ -1521,7 +1603,9 @@ pub fn create_read_only_sandbox(
         schemas,
         limits: crate::template::evaluation::TemplateLimits::default(),
         templates: Arc::new(RwLock::new(TemplateCatalog::default())),
+        base_variables: BTreeMap::new(),
         effects: Vec::new(),
+        unshared_effects: Vec::new(),
         read_only: true,
         operational_only: false,
     }));
@@ -1559,7 +1643,9 @@ pub fn create_operational_sandbox(
         schemas,
         limits: crate::template::evaluation::TemplateLimits::default(),
         templates: Arc::new(RwLock::new(TemplateCatalog::default())),
+        base_variables: BTreeMap::new(),
         effects: Vec::new(),
+        unshared_effects: Vec::new(),
         read_only: false,
         operational_only: true,
     }));
@@ -1580,17 +1666,21 @@ fn path_error(text: &str, reason: &str) -> ServiceError {
 }
 
 fn require_operational_path(sandbox: &SandboxWrites, path: &DataPath) -> Result<(), ServiceError> {
-    if sandbox.operational_only
-        && sandbox
+    if sandbox.operational_only {
+        let schema_path = schema_path_of(path);
+        let is_config = sandbox
             .data
             .schema()
-            .node(&path.to_string())
-            .is_ok_and(|node| node.is_config())
-    {
-        return Err(path_error(
-            &path.to_string(),
-            "operational transaction cannot modify configuration data",
-        ));
+            .node(&schema_path)
+            .ok()
+            .or_else(|| resolve_schema_node(sandbox.data.schema(), &schema_path))
+            .is_some_and(|node| node.is_config());
+        if is_config {
+            return Err(path_error(
+                &path.to_string(),
+                "operational transaction cannot modify configuration data",
+            ));
+        }
     }
     Ok(())
 }
@@ -1604,6 +1694,7 @@ fn parse_path(text: &str) -> Result<DataPath, ServiceError> {
 
 /// Template variables arrive as XPath expressions already formatted by the client: the string
 /// literal `'pe0'` stands for the text `pe0`. Any other expression (number, name) is kept as is.
+#[cfg(test)]
 fn variable_text(raw: &str) -> String {
     let text = raw.trim();
     let bytes = text.as_bytes();
@@ -1615,6 +1706,57 @@ fn variable_text(raw: &str) -> String {
         return text[1..text.len() - 1].to_owned();
     }
     raw.to_owned()
+}
+
+fn evaluate_template_variable(
+    data: &DataTree,
+    context_path: &DataPath,
+    service_path: &DataPath,
+    prefixes: &nos_data::xpath::Prefixes,
+    current_vars: &BTreeMap<String, String>,
+    template_name: &str,
+    raw: &str,
+) -> Result<String, ServiceError> {
+    let text = raw.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2
+        && matches!(bytes[0], b'\'' | b'"')
+        && bytes[bytes.len() - 1] == bytes[0]
+        && !text[1..text.len() - 1].contains(char::from(bytes[0]))
+    {
+        return Ok(text[1..text.len() - 1].to_owned());
+    }
+    let pos = PositionTemplate::new_value(template_name, 1, 1);
+    let expr = nos_data::xpath::Expression::parse(text, prefixes).map_err(|error| {
+        ServiceError::Template(Box::new(TemplateError::ExpressionXPath {
+            position: pos.clone(),
+            error: Box::new(error),
+        }))
+    })?;
+    let mut xpath_ctx = nos_data::xpath::XPathContext::new(data, context_path)
+        .with_string_comparison(true)
+        .with_nso_extensions();
+    if !service_path.is_root() {
+        xpath_ctx = xpath_ctx.with_variable(
+            "SERVICE",
+            nos_data::xpath::XPathValue::Nodes(vec![service_path.clone()]),
+        );
+    }
+    for (k, v) in current_vars {
+        xpath_ctx = xpath_ctx.with_variable(k, nos_data::xpath::XPathValue::Chain(v.clone()));
+    }
+    let val = expr.evaluate(&xpath_ctx).map_err(|error| {
+        ServiceError::Template(Box::new(TemplateError::ExpressionXPath {
+            position: pos.clone(),
+            error: Box::new(error),
+        }))
+    })?;
+    val.as_chain(&xpath_ctx).map_err(|error| {
+        ServiceError::Template(Box::new(TemplateError::ExpressionXPath {
+            position: pos,
+            error: Box::new(error),
+        }))
+    })
 }
 
 /// Splits a key path on the `/` that are not inside `[..]`, `{..}` or quotes.
@@ -1859,12 +2001,26 @@ fn extract_device_key(rest: &str) -> Option<String> {
             return None;
         }
         let v = v.trim();
-        let unquoted = v
-            .strip_prefix('\'')
-            .and_then(|s| s.strip_suffix('\''))
-            .or_else(|| v.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
-            .unwrap_or(v);
-        return Some(unquoted.to_owned());
+        if let Some(inner) = v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+            return Some(inner.to_owned());
+        }
+        if let Some(inner) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            let mut out = String::with_capacity(inner.len());
+            let mut chars = inner.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    match chars.next()? {
+                        'n' => out.push('\n'),
+                        't' => out.push('\t'),
+                        other => out.push(other),
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            return Some(out);
+        }
+        return Some(v.to_owned());
     }
     None
 }
@@ -2070,6 +2226,7 @@ fn describe_schema_node(n: nos_yang::schema::NodeSchema<'_>) -> NodeDescription 
 fn effects_from_template(
     sandbox: &mut SandboxWrites,
     effects: Effects,
+    unshared: bool,
 ) -> Result<(), ServiceError> {
     for effect in effects.effects() {
         if !sandbox.configs.contains_key(&effect.device) {
@@ -2087,28 +2244,12 @@ fn effects_from_template(
                 device: effect.device.clone(),
             }
         })?;
-        match effect.operation {
-            OperationTemplate::Deletion => {
-                config
-                    .delete(&effect.path)
-                    .map_err(|e| ServiceError::Data(Box::new(e)))?;
-            }
-            OperationTemplate::Creation
-            | OperationTemplate::WithoutCreation
-            | OperationTemplate::Merge
-            | OperationTemplate::Replacement => {
-                if let Some(value) = &effect.value {
-                    config
-                        .define_leaf(&effect.path, value.clone())
-                        .map_err(|e| ServiceError::Data(Box::new(e)))?;
-                } else {
-                    config
-                        .create(&effect.path)
-                        .map_err(|e| ServiceError::Data(Box::new(e)))?;
-                }
-            }
+        crate::memory::apply_effect(config, effect)?;
+        if unshared {
+            sandbox.unshared_effects.push(effect.clone());
+        } else {
+            sandbox.effects.push(effect.clone());
         }
-        sandbox.effects.push(effect.clone());
     }
     Ok(())
 }
@@ -2266,6 +2407,17 @@ fn list_tree_keys(
     }
 }
 
+fn escape_yang_type_token(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | ',' | '=') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn format_yang_type(leaf_type: &nos_yang::schema::LeafType<'_>) -> String {
     use nos_yang::schema::TypeKind;
     match leaf_type.kind() {
@@ -2293,7 +2445,7 @@ fn format_yang_type(leaf_type: &nos_yang::schema::LeafType<'_>) -> String {
             } else {
                 let encoded = enums
                     .into_iter()
-                    .map(|(name, value)| format!("{name}={value}"))
+                    .map(|(name, value)| format!("{}={value}", escape_yang_type_token(&name)))
                     .collect::<Vec<_>>()
                     .join(",");
                 format!("enumeration:{encoded}")
@@ -2306,7 +2458,7 @@ fn format_yang_type(leaf_type: &nos_yang::schema::LeafType<'_>) -> String {
             } else {
                 let encoded = bits
                     .into_iter()
-                    .map(|(name, position)| format!("{name}={position}"))
+                    .map(|(name, position)| format!("{}={position}", escape_yang_type_token(&name)))
                     .collect::<Vec<_>>()
                     .join(",");
                 format!("bits:{encoded}")
@@ -2328,12 +2480,6 @@ impl ServiceTransactionAccess for SandboxAccess {
             match split_device_config_path(path)? {
                 Some(DeviceConfigTarget::Root { .. }) => Ok(None),
                 Some(DeviceConfigTarget::SubPath { device, suffix }) => {
-                    if sandbox.operational_only {
-                        return Err(path_error(
-                            path,
-                            "operational transaction cannot modify device configuration",
-                        ));
-                    }
                     let (schema, c) = device_subpath(&device, &suffix, &sandbox.schemas)?;
                     if let Some(config) = sandbox.configs.get(&device) {
                         return Ok(config
@@ -2379,6 +2525,12 @@ impl ServiceTransactionAccess for SandboxAccess {
                     ));
                 }
                 Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    if sandbox.operational_only {
+                        return Err(path_error(
+                            path,
+                            "operational transaction cannot modify device configuration",
+                        ));
+                    }
                     let (schema, c) = device_subpath(&device, &suffix, &sandbox.schemas)?;
                     if !sandbox.configs.contains_key(&device) {
                         sandbox
@@ -2557,6 +2709,12 @@ impl ServiceTransactionAccess for SandboxAccess {
             match split_device_config_path(path)? {
                 Some(DeviceConfigTarget::Root { .. }) => Ok(KeyBatch::default()),
                 Some(DeviceConfigTarget::SubPath { device, suffix }) => {
+                    if sandbox.operational_only {
+                        return Err(path_error(
+                            path,
+                            "operational transaction cannot modify device configuration",
+                        ));
+                    }
                     let (schema, c) = device_subpath(&device, &suffix, &sandbox.schemas)?;
                     if let Some(tree) = sandbox.configs.get(&device) {
                         Ok(list_tree_keys(tree, &c, since, batch_size))
@@ -2681,39 +2839,100 @@ impl ServiceTransactionAccess for SandboxAccess {
                     "templates are not supported in operational transactions",
                 ));
             }
+            let known_flags = TEMPLATE_FLAG_UNSHARED | TEMPLATE_FLAG_SUPPRESS_ERRORS;
+            if p.flags & !known_flags != 0 {
+                return Err(path_error(
+                    &p.name,
+                    &format!("unsupported template flags: {:#x}", p.flags),
+                ));
+            }
+            let unshared = (p.flags & TEMPLATE_FLAG_UNSHARED) != 0;
+            let suppress_errors = (p.flags & TEMPLATE_FLAG_SUPPRESS_ERRORS) != 0;
             let t = {
                 let templates = b
                     .templates
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                templates
-                    .resolve(&p.name)
-                    .ok_or_else(|| ServiceError::UnknownTemplate {
-                        name: p.name.clone(),
-                        known: templates.known_names_for(&p.name),
-                    })?
+                match templates.resolve(&p.name) {
+                    Some(found) => found,
+                    None if suppress_errors => return Ok(()),
+                    None => {
+                        return Err(ServiceError::UnknownTemplate {
+                            name: p.name.clone(),
+                            known: templates.known_names_for(&p.name),
+                        });
+                    }
+                }
             };
             // The context node of `Template.apply`: the service node unless the client names another.
             let path = match &p.context_path {
                 Some(text) => {
-                    let context_path = parse_data_path(text, b.data.schema())?;
+                    let context_path = match parse_data_path(text, b.data.schema()) {
+                        Ok(parsed) => parsed,
+                        Err(_) if suppress_errors => return Ok(()),
+                        Err(err) => return Err(err),
+                    };
                     if b.data.obtain(&context_path).is_none() {
+                        if suppress_errors {
+                            return Ok(());
+                        }
                         return Err(path_error(text, "context node not found"));
                     }
                     context_path
                 }
                 None => b.instance.clone(),
             };
+            let xpath_prefixes = crate::nano::model::build_schema_prefixes(
+                b.data.schema(),
+                path.last_step().and_then(|s| s.module.as_deref()),
+            );
+            let mut current_vars = b.base_variables.clone();
+            for (n, v) in &p.variables {
+                match evaluate_template_variable(
+                    &b.data,
+                    &path,
+                    &b.instance,
+                    &xpath_prefixes,
+                    &current_vars,
+                    &p.name,
+                    v,
+                ) {
+                    Ok(resolved) => {
+                        current_vars.insert(n.clone(), resolved);
+                    }
+                    Err(_) if suppress_errors => return Ok(()),
+                    Err(err) => return Err(err),
+                }
+            }
             let mut ctx = TemplateContext::new(&b.data, path, Arc::clone(&b.schemas))
                 .with_configs(&b.configs)
                 .with_limits(b.limits);
-            for (n, v) in &p.variables {
-                ctx = ctx.with_variable(n, &variable_text(v));
+            for (n, v) in &current_vars {
+                ctx = ctx.with_variable(n, v);
             }
-            let effects = t
-                .apply(&ctx)
-                .map_err(|e| ServiceError::Template(Box::new(e)))?;
-            effects_from_template(&mut b, effects)
+            let effects = match t.apply(&ctx) {
+                Ok(eff) => eff,
+                Err(_) if suppress_errors => return Ok(()),
+                Err(e) => return Err(ServiceError::Template(Box::new(e))),
+            };
+            if suppress_errors {
+                let mut trial_configs = b.configs.clone();
+                for effect in effects.effects() {
+                    if !trial_configs.contains_key(&effect.device) {
+                        let Some(schema) = b.schemas.schema(&effect.device) else {
+                            return Ok(());
+                        };
+                        trial_configs.insert(effect.device.clone(), DataTree::new(schema));
+                    }
+                    let Some(cfg) = trial_configs.get_mut(&effect.device) else {
+                        return Ok(());
+                    };
+                    if crate::memory::apply_effect(cfg, effect).is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+            effects_from_template(&mut b, effects, unshared)
         })
     }
     fn validate<'a>(&'a self) -> FutureCallback<'a, Result<Vec<String>, ServiceError>> {
@@ -3657,6 +3876,111 @@ mod tests {
                 })
                 .await
                 .is_err()
+            );
+        });
+    }
+
+    #[test]
+    fn operational_sandbox_and_escape_helpers_behave_securely() {
+        // CARB-09: escaped quotes and backslashes in device key extraction.
+        assert_eq!(
+            super::extract_device_key(r#"[name="pe\"0\\a"]"#).as_deref(),
+            Some(r#"pe"0\a"#)
+        );
+        assert_eq!(
+            super::extract_device_key(r#"{"pe\"1\\b"}"#).as_deref(),
+            Some(r#"pe"1\b"#)
+        );
+
+        // CARB-07: XPath concat(...) and string expressions in template variables.
+        let Ok(empty_ctx) = ContextBuilder::new().compile() else {
+            panic!("empty schema");
+        };
+        let empty_tree = DataTree::new(Arc::new(empty_ctx));
+        let eval_concat = super::evaluate_template_variable(
+            &empty_tree,
+            &DataPath::root(),
+            &DataPath::root(),
+            &nos_data::xpath::Prefixes::new(),
+            &BTreeMap::new(),
+            "tpl",
+            r#"concat('a', "'", 'b"c')"#,
+        );
+        assert_eq!(eval_concat.ok().as_deref(), Some("a'b\"c"));
+
+        // SVC-02: operational sandbox rejects config=true writes (even with predicates) and allows config=false writes.
+        let Ok(srv_ctx) = ContextBuilder::new()
+            .add_module_text(
+                r#"module op-test {
+                    yang-version 1.1;
+                    namespace "urn:op-test";
+                    prefix ot;
+                    list item {
+                        key id;
+                        leaf id { type string; }
+                        leaf cfg-leaf { type string; }
+                        leaf state-leaf { type string; config false; }
+                    }
+                }"#,
+                FormatSource::Yang,
+            )
+            .and_then(ContextBuilder::compile)
+        else {
+            panic!("op-test schema");
+        };
+        let srv_schema = Arc::new(srv_ctx);
+        let mut srv_data = DataTree::new(Arc::clone(&srv_schema));
+        if let Ok(p) = DataPath::parse("/op-test:item[id='k1']/cfg-leaf") {
+            assert!(srv_data.define_text(&p, "init").is_ok());
+        }
+        let provider: Arc<dyn SchemasProvider> = Arc::new(SchemasTest(Arc::clone(&srv_schema)));
+        let (op_access, _drain) =
+            super::create_operational_sandbox(srv_data, DevicesState::new(), provider);
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            panic!("tokio runtime");
+        };
+        rt.block_on(async {
+            // Reading config leaf in operational sandbox remains allowed.
+            assert_eq!(
+                op_access
+                    .read("/op-test:item{k1}/cfg-leaf")
+                    .await
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+                Some("init")
+            );
+            // Writing config=true leaf (both {k1} and [id='k1']) MUST be rejected!
+            assert!(
+                op_access
+                    .write("/op-test:item{k1}/cfg-leaf", "bad")
+                    .await
+                    .is_err()
+            );
+            assert!(
+                op_access
+                    .write("/op-test:item[id='k1']/cfg-leaf", "bad")
+                    .await
+                    .is_err()
+            );
+            // Writing config=false leaf succeeds!
+            assert!(
+                op_access
+                    .write("/op-test:item{k1}/state-leaf", "oper-ok")
+                    .await
+                    .is_ok()
+            );
+            assert_eq!(
+                op_access
+                    .read("/op-test:item{k1}/state-leaf")
+                    .await
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+                Some("oper-ok")
             );
         });
     }

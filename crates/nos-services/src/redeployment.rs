@@ -174,6 +174,7 @@ fn compare_changes(
     real_values: &DevicesState,
 ) -> ServiceSyncState {
     let mut drifts = Vec::new();
+    let mut seen_drifts = std::collections::BTreeSet::new();
     for modification in modifications {
         let expected = if modification.operation == crate::template::OperationTemplate::Deletion {
             None
@@ -193,6 +194,7 @@ fn compare_changes(
                 .map_or_else(String::new, |value| value.canonical_form())
         });
         if expected != found {
+            seen_drifts.insert((modification.device.clone(), modification.path.clone()));
             drifts.push(ServiceDrift {
                 device: modification.device.clone(),
                 path: modification.path.clone(),
@@ -201,11 +203,82 @@ fn compare_changes(
             });
         }
     }
+    for modification in modifications {
+        if modification.operation != crate::template::OperationTemplate::Replacement {
+            continue;
+        }
+        let Some(root_view) = real_values
+            .get(&modification.device)
+            .and_then(|tree| tree.obtain(&modification.path))
+        else {
+            continue;
+        };
+        let mut allowed_paths = std::collections::BTreeSet::new();
+        allowed_paths.insert(modification.path.clone());
+        for other in modifications {
+            if other.device == modification.device
+                && other.operation != crate::template::OperationTemplate::Deletion
+                && other.path.steps().starts_with(modification.path.steps())
+            {
+                for depth in modification.path.depth()..=other.path.depth() {
+                    allowed_paths
+                        .insert(DataPath::from_steps(other.path.steps()[..depth].to_vec()));
+                }
+            }
+        }
+        collect_unexpected_replacement_children(
+            &modification.device,
+            root_view,
+            &allowed_paths,
+            &mut seen_drifts,
+            &mut drifts,
+        );
+    }
     drifts.sort_by(|a, b| (&a.device, &a.path).cmp(&(&b.device, &b.path)));
     if drifts.is_empty() {
         ServiceSyncState::Synced
     } else {
         ServiceSyncState::NotSynced { drifts }
+    }
+}
+
+fn collect_unexpected_replacement_children(
+    device: &str,
+    view: nos_data::tree::NodeView<'_>,
+    allowed_paths: &std::collections::BTreeSet<DataPath>,
+    seen_drifts: &mut std::collections::BTreeSet<(String, DataPath)>,
+    drifts: &mut Vec<ServiceDrift>,
+) {
+    for child in view.children() {
+        let child_path = child.path();
+        if child.schema().is_key()
+            && child_path
+                .parent()
+                .is_some_and(|parent| allowed_paths.contains(&parent))
+        {
+            continue;
+        }
+        if allowed_paths.contains(&child_path) {
+            collect_unexpected_replacement_children(
+                device,
+                child,
+                allowed_paths,
+                seen_drifts,
+                drifts,
+            );
+        } else if seen_drifts.insert((device.to_owned(), child_path.clone())) {
+            let found = Some(
+                child
+                    .value()
+                    .map_or_else(String::new, |value| value.canonical_form()),
+            );
+            drifts.push(ServiceDrift {
+                device: device.to_owned(),
+                path: child_path,
+                expected: None,
+                found,
+            });
+        }
     }
 }
 
@@ -386,5 +459,78 @@ mod tests {
             );
             assert_eq!(sync, ServiceSyncState::Synced);
         }
+    }
+
+    #[test]
+    fn verify_sync_detects_out_of_band_child_under_replacement() {
+        use crate::template::evaluation::{DeviceEffect, Effects};
+        use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+        use nos_data::value::DataValue;
+
+        let Ok(compiled) = ContextBuilder::new()
+            .add_module_text(
+                "module rep { yang-version 1.1; namespace \"urn:rep\"; prefix r; container box { presence \"p\"; leaf a { type string; } leaf extra { type string; } } }",
+                nos_yang::context::FormatSource::Yang,
+            )
+            .and_then(ContextBuilder::compile)
+        else {
+            panic!("rep schema must compile");
+        };
+        let schema = Arc::new(compiled);
+        let Ok(config) = decoder_xml(
+            &schema,
+            b"<box xmlns=\"urn:rep\"/>",
+            &DecodingOptions::default(),
+        ) else {
+            panic!("config xml must decode");
+        };
+        let mut configs = DevicesState::new();
+        configs.insert("r1".to_owned(), config);
+        let (Ok(box_path), Ok(a_path), Ok(extra_path), Ok(inst_path)) = (
+            DataPath::parse("/rep:box"),
+            DataPath::parse("/rep:box/a"),
+            DataPath::parse("/rep:box/extra"),
+            DataPath::parse("/svc:item[name='s1']"),
+        ) else {
+            panic!("paths must parse");
+        };
+        let instance = IdInstance::from_path(&inst_path);
+        let mut memory = ServiceMemory::new_value();
+        let effects = Effects::new(vec![
+            DeviceEffect {
+                device: "r1".to_owned(),
+                path: box_path,
+                operation: OperationTemplate::Replacement,
+                value: None,
+                insertion: None,
+            },
+            DeviceEffect {
+                device: "r1".to_owned(),
+                path: a_path,
+                operation: OperationTemplate::Merge,
+                value: Some(DataValue::Chain("v1".to_owned())),
+                insertion: None,
+            },
+        ]);
+        let recorded = memory.record(&instance, &mut configs, &effects);
+        assert!(recorded.is_ok(), "record failed: {recorded:?}");
+
+        let mut drifted = configs.clone();
+        if let Some(tree) = drifted.get_mut("r1") {
+            assert!(tree.define_text(&extra_path, "oob").is_ok());
+        }
+        let Ok(empty_ctx) = ContextBuilder::new().compile() else {
+            panic!("empty context must compile");
+        };
+        let data = DataTree::new(Arc::new(empty_ctx));
+        let entry = CycleEntry {
+            data: &data,
+            configs: &configs,
+            memory: &memory,
+            operations: &[],
+        };
+        let cycle = CycleServices::new(Arc::new(ServicePointRegistry::new()), Arc::new(NoSchema));
+        let res = verify_sync(&cycle, &entry, &drifted, &instance);
+        assert!(matches!(res, Ok(ServiceSyncState::NotSynced { .. })));
     }
 }

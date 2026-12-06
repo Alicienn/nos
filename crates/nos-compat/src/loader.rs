@@ -1558,6 +1558,7 @@ type SchemaFingerprints = BTreeMap<(String, String), u64>;
 /// ```
 pub struct Loader {
     config: ConfigLoader,
+    op_lock: tokio::sync::Mutex<()>,
     ned_to_profile: std::sync::RwLock<BTreeMap<crate::meta_package::NedIdentity, String>>,
     paths: std::sync::RwLock<Vec<PathBuf>>,
     current: std::sync::RwLock<Option<std::sync::Arc<PackageSet>>>,
@@ -1577,6 +1578,7 @@ impl Loader {
     pub fn new(config: ConfigLoader) -> Loader {
         Loader {
             config,
+            op_lock: tokio::sync::Mutex::new(()),
             ned_to_profile: std::sync::RwLock::new(BTreeMap::new()),
             paths: std::sync::RwLock::new(Vec::new()),
             current: std::sync::RwLock::new(None),
@@ -1608,8 +1610,8 @@ impl Loader {
             if let Some(q) = &p.package {
                 for f in q.yang_models() {
                     if let Some(name) = f.file_stem() {
-                        let path = f.to_string_lossy();
-                        if let Some(fingerprint) = index_content.get(path.as_ref()) {
+                        let path = relative_package_key(q.folder(), f);
+                        if let Some(fingerprint) = index_content.get(path.as_str()) {
                             schemas.insert(
                                 (p.state.name.clone(), name.to_string_lossy().into_owned()),
                                 *fingerprint,
@@ -1697,6 +1699,7 @@ impl Loader {
         &self,
         paths: &[PathBuf],
     ) -> Result<std::sync::Arc<PackageSet>, CompatError> {
+        let _guard = self.op_lock.lock().await;
         let prepare = self.prepare(paths, false, &mut Vec::new())?;
         self.save_content(&prepare)?;
         *self
@@ -1707,6 +1710,7 @@ impl Loader {
             .current
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prepare.clone());
+        cleanup_stale_snapshots(&self.config.state_directory, std::slice::from_ref(&prepare));
         Ok(prepare)
     }
 
@@ -1742,6 +1746,7 @@ impl Loader {
     /// # Ok(()) }
     /// ```
     pub async fn reload(&self, options: &ReloadOptions) -> Result<ReloadReport, CompatError> {
+        let _guard = self.op_lock.lock().await;
         let paths = self
             .paths
             .read()
@@ -1869,8 +1874,14 @@ impl Loader {
         *self
             .current
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(new);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::clone(&new));
         snapshots.preserve = true;
+        if std::sync::Arc::strong_count(&old) == 1 {
+            drop(old);
+            cleanup_stale_snapshots(&self.config.state_directory, std::slice::from_ref(&new));
+        } else {
+            cleanup_stale_snapshots(&self.config.state_directory, &[old, new]);
+        }
         Ok(report)
     }
 
@@ -2015,7 +2026,13 @@ fn load_error(path: &Path, error: CompatError) -> LoadedPackage {
 }
 
 fn verify_package_bounds(dir: &Path, yang_limit: u64) -> Result<(), CompatError> {
-    for rel in ["package-meta-data.xml", "src/yang", "templates", "python"] {
+    for rel in [
+        "package-meta-data.xml",
+        "src",
+        "src/yang",
+        "templates",
+        "python",
+    ] {
         let p = dir.join(rel);
         let md = match fs::symlink_metadata(&p) {
             Ok(v) => v,
@@ -2265,6 +2282,7 @@ fn validate_package_yang(
 
 fn package_yang_search_dirs(
     all_items: &[(String, crate::meta_package::MetaPackage, Package)],
+    valid: &[bool],
     package_indices: &std::collections::HashMap<&str, usize>,
     package_index: usize,
 ) -> Vec<PathBuf> {
@@ -2273,7 +2291,7 @@ fn package_yang_search_dirs(
     let mut directories = Vec::new();
     let mut seen_directories = std::collections::HashSet::new();
     while let Some(index) = pending.pop() {
-        if !visited.insert(index) {
+        if !visited.insert(index) || !valid.get(index).copied().unwrap_or(false) {
             continue;
         }
         let Some((_, metadata, package)) = all_items.get(index) else {
@@ -2295,20 +2313,78 @@ fn package_yang_search_dirs(
     directories
 }
 
+type CompiledContextOutcome = (
+    Option<std::sync::Arc<nos_yang::context::YangContext>>,
+    Vec<(String, CompatError)>,
+);
+
 fn compile_context(
     ncs: &Option<PathBuf>,
     active_items: &[(String, crate::meta_package::MetaPackage, Package)],
-) -> Result<Option<std::sync::Arc<nos_yang::context::YangContext>>, CompatError> {
+) -> Result<CompiledContextOutcome, CompatError> {
     if active_items.is_empty() {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
-    let mut c = yang_context_builder(ncs)?;
-    for (_, _, p) in active_items {
-        for y in p.yang_models() {
-            c = c.add_file(y)?;
+    let build_for = |subset: &[(String, crate::meta_package::MetaPackage, Package)]|
+     -> Result<nos_yang::context::YangContext, CompatError> {
+        let mut c = yang_context_builder(ncs)?;
+        let mut seen_dirs = std::collections::HashSet::new();
+        for (_, _, p) in subset {
+            for y in p.yang_models() {
+                if let Some(dir) = y.parent()
+                    && seen_dirs.insert(dir.to_path_buf())
+                {
+                    c = c.search_path(dir);
+                }
+            }
+        }
+        for (_, _, p) in subset {
+            for y in p.yang_models() {
+                c = c.add_file(y)?;
+            }
+        }
+        Ok(c.compile()?)
+    };
+    if let Ok(compiled) = build_for(active_items) {
+        return Ok((Some(std::sync::Arc::new(compiled)), Vec::new()));
+    }
+    // Validate base NCS context alone so a genuinely broken NCS model override still surfaces.
+    let _ = yang_context_builder(ncs)?.compile()?;
+    let mut kept = Vec::with_capacity(active_items.len());
+    let mut demoted = Vec::new();
+    let mut failed_names = std::collections::HashSet::new();
+    let mut last_ctx = None;
+    for item in active_items {
+        if let Some(dep) = item
+            .1
+            .required_packages
+            .iter()
+            .find(|d| failed_names.contains(&d.name))
+        {
+            failed_names.insert(item.0.clone());
+            demoted.push((
+                item.0.clone(),
+                CompatError::MissingDependency {
+                    package: item.0.clone(),
+                    required: dep.name.clone(),
+                },
+            ));
+            continue;
+        }
+        let mut candidate = kept.clone();
+        candidate.push(item.clone());
+        match build_for(&candidate) {
+            Ok(ctx) => {
+                kept = candidate;
+                last_ctx = Some(std::sync::Arc::new(ctx));
+            }
+            Err(err) => {
+                failed_names.insert(item.0.clone());
+                demoted.push((item.0.clone(), err));
+            }
         }
     }
-    Ok(Some(std::sync::Arc::new(c.compile()?)))
+    Ok((last_ctx, demoted))
 }
 
 fn compile_ned_schema(
@@ -2348,18 +2424,8 @@ fn ned_schema_builder(
     } else {
         crate::ncs_models::NcsModelSource::from_environment()?
     };
-    let custom_ned_module = source
-        .as_ref()
-        .and_then(|source| source.folder())
-        .map(Path::to_path_buf);
     if let Some(source) = source {
         builder = source.add_to_builder(builder)?;
-    }
-    if custom_ned_module.is_some_and(|folder| !folder.join("tailf-ncs-ned.yang").is_file()) {
-        builder = builder.add_module_text(
-            crate::ncs_models::EMBEDDED_YANG_MODELS[1].1,
-            nos_yang::context::FormatSource::Yang,
-        )?;
     }
     for model in package.yang_models() {
         builder = builder.add_file(model)?;
@@ -2632,27 +2698,74 @@ fn compare_sets(
     Ok(r)
 }
 
+fn relative_package_key(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn cleanup_stale_snapshots(state_directory: &Path, active_sets: &[std::sync::Arc<PackageSet>]) {
+    let base = state_directory.join("paquets");
+    let Ok(pkg_entries) = fs::read_dir(&base) else {
+        return;
+    };
+    let mut kept_dirs = Vec::new();
+    for set in active_sets {
+        for loaded in &set.packages {
+            kept_dirs.push(loaded.state.origin.clone());
+            if let Some(pkg) = &loaded.package {
+                kept_dirs.push(pkg.folder().to_path_buf());
+            }
+        }
+    }
+    for pkg_entry in pkg_entries.flatten() {
+        let pkg_dir = pkg_entry.path();
+        if !pkg_dir.is_dir() {
+            continue;
+        }
+        let Ok(children) = fs::read_dir(&pkg_dir) else {
+            continue;
+        };
+        for child in children.flatten() {
+            let child_path = child.path();
+            let is_snapshot = child_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(".snapshot-"));
+            if !is_snapshot {
+                continue;
+            }
+            let still_used = kept_dirs.iter().any(|k| k.starts_with(&child_path));
+            if !still_used {
+                let _ = fs::remove_dir_all(&child_path);
+            }
+        }
+    }
+}
+
 fn fingerprint_package(p: &LoadedPackage) -> Result<PackageContent, CompatError> {
     let mut v = Vec::new();
     if let Some(q) = &p.package {
-        let descriptor = q.folder().join(DESCRIPTOR_FILE);
+        let root = q.folder();
+        let descriptor = root.join(DESCRIPTOR_FILE);
         v.push((
-            descriptor.to_string_lossy().into_owned(),
+            relative_package_key(root, &descriptor),
             fingerprint_file(&descriptor)?,
         ));
         for f in q.yang_models() {
-            v.push((f.to_string_lossy().into_owned(), fingerprint_file(f)?));
+            v.push((relative_package_key(root, f), fingerprint_file(f)?));
         }
         for t in q.templates() {
             v.push((
-                t.file().to_string_lossy().into_owned(),
+                relative_package_key(root, t.file()),
                 fingerprint_file(t.file())?,
             ));
         }
-        let py = q.folder().join("python");
+        let py = root.join("python");
         let mut count = 0;
         browse_files(&py, &mut count, &mut |f| {
-            v.push((f.to_string_lossy().into_owned(), fingerprint_file(f)?));
+            v.push((relative_package_key(root, f), fingerprint_file(f)?));
             Ok(())
         })?;
     }
@@ -2918,6 +3031,7 @@ impl Loader {
         }
         order.extend(order_end);
         let mut active_items = Vec::new();
+        let mut failed_packages = std::collections::HashSet::<String>::new();
         for n in order {
             let Some(meta_lue) = metas.get(&n) else {
                 continue;
@@ -2980,6 +3094,13 @@ impl Loader {
                             });
                             break;
                         }
+                    }
+                    if failed_packages.contains(&d.name) {
+                        e = Some(CompatError::MissingDependency {
+                            package: n.clone(),
+                            required: d.name.clone(),
+                        });
+                        break;
                     }
                 }
             }
@@ -3081,6 +3202,9 @@ impl Loader {
             } else {
                 None
             };
+            if e.is_some() {
+                failed_packages.insert(n.clone());
+            }
             let state = PackageState {
                 name: n.clone(),
                 version: m.version.to_string(),
@@ -3116,7 +3240,28 @@ impl Loader {
             .map(|(index, item)| (item.0.as_str(), index))
             .collect();
         for (index, item) in active_items.iter().enumerate() {
-            let search_dirs = package_yang_search_dirs(&active_items, &package_indices, index);
+            if let Some(dep) = item.1.required_packages.iter().find(|d| {
+                failed_packages.contains(&d.name)
+                    || package_indices
+                        .get(d.name.as_str())
+                        .is_some_and(|&di| !valid[di])
+            }) {
+                let error = CompatError::MissingDependency {
+                    package: item.0.clone(),
+                    required: dep.name.clone(),
+                };
+                if let Some(loaded) = loads.iter_mut().find(|loaded| loaded.state.name == item.0) {
+                    loaded.state.status = PackageStatus::Error;
+                    loaded.state.error = Some(error);
+                    loaded.package = None;
+                    loaded.state.vm = None;
+                }
+                valid[index] = false;
+                failed_packages.insert(item.0.clone());
+                continue;
+            }
+            let search_dirs =
+                package_yang_search_dirs(&active_items, &valid, &package_indices, index);
             let validation = validate_package_yang(&self.config.ncs_models, &search_dirs, item);
             match validation {
                 Ok(()) => {}
@@ -3130,6 +3275,7 @@ impl Loader {
                         loaded.state.vm = None;
                     }
                     valid[index] = false;
+                    failed_packages.insert(item.0.clone());
                 }
             }
         }
@@ -3139,7 +3285,16 @@ impl Loader {
                 .enumerate()
                 .filter_map(|(index, item)| valid[index].then_some(item)),
         );
-        let context = compile_context(&self.config.ncs_models, &accepted)?;
+        let (context, demoted) = compile_context(&self.config.ncs_models, &accepted)?;
+        for (pkg_name, err) in demoted {
+            failed_packages.insert(pkg_name.clone());
+            if let Some(loaded) = loads.iter_mut().find(|l| l.state.name == pkg_name) {
+                loaded.state.status = PackageStatus::Error;
+                loaded.state.error = Some(err);
+                loaded.package = None;
+                loaded.state.vm = None;
+            }
+        }
         loads.sort_by_key(|a| a.state.status == PackageStatus::Error);
         let mut ned_schemas = BTreeMap::new();
         for loaded in &mut loads {
@@ -3188,12 +3343,45 @@ impl Loader {
             if let Some(error) = package_error {
                 loaded.state.status = PackageStatus::Error;
                 loaded.state.error = Some(error.clone());
+                loaded.package = None;
+                loaded.state.vm = None;
+                failed_packages.insert(loaded.state.name.clone());
                 if let Some(component) = loaded.state.components.iter_mut().find(|component| {
                     matches!(component.kind, crate::meta_package::ComponentKind::Ned(_))
                 }) {
                     component.status = ComponentStatus::NotSupported;
                     component.error = Some(error);
                 }
+            }
+        }
+        loop {
+            let mut cascaded = false;
+            for loaded in &mut loads {
+                if loaded.state.status != PackageStatus::Active {
+                    continue;
+                }
+                let Some(meta) = loaded.meta.as_ref() else {
+                    continue;
+                };
+                if let Some(dep) = meta
+                    .required_packages
+                    .iter()
+                    .find(|d| failed_packages.contains(&d.name))
+                {
+                    let dep_name = dep.name.clone();
+                    loaded.state.status = PackageStatus::Error;
+                    loaded.state.error = Some(CompatError::MissingDependency {
+                        package: loaded.state.name.clone(),
+                        required: dep_name,
+                    });
+                    loaded.package = None;
+                    loaded.state.vm = None;
+                    failed_packages.insert(loaded.state.name.clone());
+                    cascaded = true;
+                }
+            }
+            if !cascaded {
+                break;
             }
         }
         loads.sort_by_key(|package| package.state.status == PackageStatus::Error);

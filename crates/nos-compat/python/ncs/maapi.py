@@ -185,8 +185,13 @@ class Key(object):
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAGIC-09. See sheet `ncs.maapi`, class `Key`."""
         def _format(value):
             texte = str(value)
-            if any(c.isspace() for c in texte) or "{" in texte or "}" in texte:
-                return '"' + texte + '"'
+            if (
+                texte == ""
+                or any(c.isspace() for c in texte)
+                or any(c in '{}[]"\\/' for c in texte)
+            ):
+                escaped = texte.replace("\\", "\\\\").replace('"', '\\"')
+                return '"' + escaped + '"'
             return texte
         return "{" + " ".join(_format(v) for v in self.key) + "}"
 
@@ -638,12 +643,14 @@ class Transaction(object):
         """Creates the element only if it does not exist; no error otherwise.
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_create`."""
+        self._require_write()
         return self.maapi.safe_create(self.th, path)
 
     def safe_delete(self, path):
         """Deletes the element only if it exists; no error otherwise.
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_delete`."""
+        self._require_write()
         return self.maapi.safe_delete(self.th, path)
 
     def safe_get_elem(self, path):
@@ -656,6 +663,7 @@ class Transaction(object):
         """Applies template `name` to the given path (variables: `ncs.template.Variables`).
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.apply_template`."""
+        self._require_write()
         return self.maapi.apply_template(self.th, name, path, vars, flags)
 
     def copy_tree(self, from_path, to_path):
@@ -685,6 +693,7 @@ class Transaction(object):
 
     def shared_apply_template(self, name, path, vars=None, flags=0):
         """FASTMAP reference-counted variant of `apply_template` for service code."""
+        self._require_write()
         return self.maapi.shared_apply_template(self.th, name, path, vars, flags)
 
     def shared_copy_tree(self, from_path, to_path, flags=0):
@@ -780,16 +789,22 @@ class Transaction(object):
         """Exit from the `with` block: calls `finish()` without masking the exception.
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, class `Transaction`."""
-        try:
-            if exc_type is not None and self._is_open and not self._applied_one:
+        if exc_type is not None and self._is_open and not self._applied_one:
+            try:
+                self.abort()
+            except Exception:
                 try:
-                    self.abort()
-                except Exception:
                     self.finish()
-            else:
+                except Exception:
+                    pass
+        elif exc_type is not None:
+            try:
                 self.finish()
-        finally:
-            return False
+            except Exception:
+                pass
+        else:
+            self.finish()
+        return False
 
     def hide_group(self, group_name):
         """Hides a hiding group.
@@ -878,11 +893,22 @@ class Maapi(object):
         """Ends the current session and closes the connection.
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-02. See sheet `ncs.maapi`, method `Maapi.close`."""
+        first_exc = None
         for transaction in list(getattr(self, "_transactions", ())):
-            transaction.finish()
-        for session in list(self._sessions):
-            session.close()
+            try:
+                transaction.finish()
+            except Exception as exc:
+                if first_exc is None:
+                    first_exc = exc
+        for session in list(getattr(self, "_sessions", ())):
+            try:
+                session.close()
+            except Exception as exc:
+                if first_exc is None:
+                    first_exc = exc
         self._closed = True
+        if first_exc is not None:
+            raise first_exc
 
     def start_user_session(self, user, context, groups=[], src_ip="127.0.0.1", src_port=0, proto=1, vendor=None, product=None, version=None, client_id=None, path="/tmp/nso/nso-ipc"):
         """Opens a user session (`OuvrirSession` call); returns its identifier.
@@ -1000,6 +1026,7 @@ class Maapi(object):
         """Creates the element only if it does not exist.
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_create`."""
+        self._require_write(th)
         if not self.exists(th, path):
             return self.create(th, path)
         return None
@@ -1008,6 +1035,7 @@ class Maapi(object):
         """Deletes the item only if it exists.
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-07. See sheet `ncs.maapi`, method `Maapi.safe_delete`."""
+        self._require_write(th)
         if self.exists(th, path):
             return self.delete(th, path)
         return None
@@ -1034,6 +1062,7 @@ class Maapi(object):
         `vars` is a `ncs.template.Variables`; `flags` is passed through as is (direction to be observed).
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.apply_template`."""
+        self._require_write(th)
         variables = [] if vars is None else vars
         properties = [_problem.Propriete(name=str(name), value=str(value)) for name, value in variables]
         return _rpc("ApplyTemplate", "AppliquerTemplateDemande", th,
@@ -1126,6 +1155,7 @@ class Maapi(object):
         """Variant of `apply_template` for service code (FASTMAP reference counting).
 
         Status: J6 (WP613). Requirement: NSO-PYAPI-MAAPI-09. See sheet `ncs.maapi`, method `Maapi.shared_apply_template`."""
+        self._require_write(th)
         return self.apply_template(th, name, path, vars, flags)
 
     def shared_create(self, th, path, flags=0):

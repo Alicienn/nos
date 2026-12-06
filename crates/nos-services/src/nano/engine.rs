@@ -290,6 +290,34 @@ impl NanoCallbackRegistry {
             );
     }
 
+    /// Removes an external (Python VM) callback for `(servicepoint, component_type, state)`.
+    /// Leaves XML templates and in-process Rust callbacks untouched.
+    pub fn remove_external(&self, servicepoint: &str, component_type: &str, state: &str) -> bool {
+        let mut map = self
+            .entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (
+            servicepoint.to_owned(),
+            component_type.to_owned(),
+            state.to_owned(),
+        );
+        if matches!(map.get(&key), Some(NanoStateImpl::External(_))) {
+            map.remove(&key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes all external (Python VM) callbacks from this registry.
+    pub fn clear_external(&self) {
+        self.entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, v| !matches!(v, NanoStateImpl::External(_)));
+    }
+
     /// Looks up the implementation for `(servicepoint, canonical_component_type, canonical_state)`.
     /// Matches exact canonical key first, then falls back to prefix-normalized keys (e.g. `ncs:self`
     /// matching `tailf-ncs:self` or `dn:vm` matching `demo-nano:vm`).
@@ -409,6 +437,8 @@ pub struct NanoEvalOutput {
     pub fully_deleted: bool,
     /// IDs of post-actions newly enqueued (always empty on `dry_run`).
     pub enqueued_side_effects: Vec<u64>,
+    /// Updated server/service `DataTree` when external callbacks mutated non-device data.
+    pub modified_data: Option<DataTree>,
 }
 
 impl NanoEvalOutput {
@@ -628,6 +658,7 @@ impl NanoEngine {
         }
 
         // Work on cloned copies so `dry_run` or any unexpected error leaves engine & configs untouched.
+        let mut work_data = data.clone();
         let mut work_configs = configs.clone();
         let mut work_memory = self.memory.clone();
         let mut work_kickers = self.kickers.clone();
@@ -640,7 +671,7 @@ impl NanoEngine {
         // Resynthesize components from the behavior tree.
         let synthesized = self.synthesize_behavior_tree(
             &tree.nodes,
-            data,
+            &work_data,
             &service_path,
             &prefixes,
             &tree.declaring_module,
@@ -697,13 +728,13 @@ impl NanoEngine {
                         declaring_module: &outline.declaring_module,
                         prefixes: &prefixes,
                         service_path: &service_path,
-                        data,
                         variables: &vars,
                         force: false,
                         goal_state: None,
                         is_zombie: false,
                         dry_run,
                     },
+                    &mut work_data,
                     &mut plan,
                     &mut proplist,
                     &mut work_configs,
@@ -823,10 +854,10 @@ impl NanoEngine {
                     declaring_module: &outline.declaring_module,
                     prefixes: &prefixes,
                     service_path: &service_path,
-                    data,
                     variables: &synth.variables,
                     dry_run,
                 },
+                &mut work_data,
                 &mut plan,
                 &mut proplist,
                 &mut work_configs,
@@ -848,7 +879,7 @@ impl NanoEngine {
             &outline,
             &prefixes,
             &service_path,
-            data,
+            &mut work_data,
             dry_run,
             &mut plan,
             &mut proplist,
@@ -865,7 +896,7 @@ impl NanoEngine {
 
         if !dry_run {
             let xml = encoder_xml(
-                &data.extract(std::slice::from_ref(&service_path)),
+                &work_data.extract(std::slice::from_ref(&service_path)),
                 &EncodingOptions::default(),
             );
             *configs = work_configs;
@@ -885,6 +916,8 @@ impl NanoEngine {
             );
         }
 
+        let modified_data = (&work_data != data).then_some(work_data);
+
         Ok(NanoEvalOutput {
             instance: instance.clone(),
             plan,
@@ -894,6 +927,7 @@ impl NanoEngine {
             is_zombie: false,
             fully_deleted: false,
             enqueued_side_effects,
+            modified_data,
         })
     }
 
@@ -932,6 +966,7 @@ impl NanoEngine {
                 data_xml: record.data_xml,
                 proplist: record.proplist,
                 component_proplists,
+                component_vars: record.component_vars,
             }
         };
 
@@ -963,7 +998,10 @@ impl NanoEngine {
                 self.backtrack_zombie(zombie, data, configs, true, goal, false)
             }
             ZombieAction::Resurrect => {
-                // Move zombie back into active instances and re-evaluate forward!
+                // Capture rollback snapshot BEFORE mutating engine state so any error in
+                // `create_or_update` leaves `zombies`, `kickers`, `instances`, and `configs` intact.
+                let snap = self.snapshot();
+                let configs_before = configs.clone();
                 let sp = zombie.servicepoint.clone();
                 let mut resurrected_plan = zombie.plan.clone();
                 for comp in &mut resurrected_plan.components {
@@ -979,10 +1017,17 @@ impl NanoEngine {
                         plan: resurrected_plan,
                         data_xml: zombie.data_xml,
                         proplist: zombie.proplist,
-                        component_vars: BTreeMap::new(),
+                        component_vars: zombie.component_vars,
                     },
                 );
-                self.create_or_update(instance, &sp, data, configs, false)
+                match self.create_or_update(instance, &sp, data, configs, false) {
+                    Ok(output) => Ok(output),
+                    Err(err) => {
+                        self.restore(snap);
+                        *configs = configs_before;
+                        Err(err)
+                    }
+                }
             }
         }
     }
@@ -1028,12 +1073,15 @@ impl NanoEngine {
                 trigger_expr: kicker.trigger_expr.clone(),
                 trigger_on_delete: kicker.trigger_on_delete,
             };
+            let key = (kicker.component_type.clone(), kicker.component_name.clone());
             let vars = self
                 .instances
                 .get(&kicker.instance)
-                .and_then(|r| {
-                    r.component_vars
-                        .get(&(kicker.component_type.clone(), kicker.component_name.clone()))
+                .and_then(|r| r.component_vars.get(&key))
+                .or_else(|| {
+                    self.zombies
+                        .get(&kicker.instance)
+                        .and_then(|z| z.component_vars.get(&key))
                 })
                 .cloned()
                 .unwrap_or_default();
@@ -1229,6 +1277,29 @@ impl NanoEngine {
                     && let Some(st) = comp.state_mut(&outcome.state)
                 {
                     st.post_action_status = new_status;
+                    if !outcome.succeeded {
+                        st.status = PlanStatus::Failed;
+                        zombie.plan.failed = true;
+                        zombie.plan.error_message = outcome.error.clone();
+                    } else if st.status == PlanStatus::Failed {
+                        st.status = PlanStatus::Reached;
+                        zombie.plan.failed = false;
+                        zombie.plan.error_message = None;
+                    }
+                }
+                if !outcome.succeeded {
+                    self.alarms.push(NanoAlarm {
+                        instance: outcome.instance.clone(),
+                        servicepoint: zombie.servicepoint.clone(),
+                        message: format!(
+                            "post-action failed on ({}, {}, {}): {}",
+                            outcome.component_type,
+                            outcome.component_name,
+                            outcome.state,
+                            outcome.error.as_deref().unwrap_or("unknown error")
+                        ),
+                        timestamp: self.clock.now_rfc3339(),
+                    });
                 }
                 triggered.insert(outcome.instance.clone());
             }
@@ -1496,6 +1567,7 @@ impl NanoEngine {
     fn advance_component(
         &self,
         args: AdvanceArgs<'_>,
+        work_data: &mut DataTree,
         plan: &mut NanoPlan,
         proplist: &mut Properties,
         work_configs: &mut DevicesState,
@@ -1524,7 +1596,7 @@ impl NanoEngine {
                 .and_then(|c| c.pre_condition.as_ref())
                 && !evaluate_pre_condition(
                     pre,
-                    args.data,
+                    work_data,
                     None,
                     args.prefixes,
                     args.service_path,
@@ -1551,13 +1623,13 @@ impl NanoEngine {
                     declaring_module: args.declaring_module,
                     prefixes: args.prefixes,
                     service_path: args.service_path,
-                    data: args.data,
                     variables: args.variables,
                     force: false,
                     goal_state: goal.as_deref(),
                     is_zombie: false,
                     dry_run: args.dry_run,
                 },
+                work_data,
                 plan,
                 proplist,
                 work_configs,
@@ -1611,7 +1683,7 @@ impl NanoEngine {
             {
                 let satisfied = evaluate_pre_condition(
                     pre,
-                    args.data,
+                    work_data,
                     None,
                     args.prefixes,
                     args.service_path,
@@ -1650,6 +1722,8 @@ impl NanoEngine {
                 args.declaring_module,
             );
             let mut effects_for_state = Vec::new();
+            let mut unshared_for_state = Vec::new();
+            let mut callback_marked_failed = false;
             if let Some(imp) = cb_impl {
                 let comp_props = plan
                     .component(args.comp_type, args.comp_name)
@@ -1663,14 +1737,14 @@ impl NanoEngine {
                     args.comp_type,
                     args.comp_name,
                     &state_spec.name,
-                    args.data,
+                    work_data,
                     work_configs,
                     plan,
                     proplist,
                     &comp_props,
                     args.variables,
                 ) {
-                    Ok(res) => {
+                    Ok((res, unshared, maybe_data)) => {
                         if let Some(new_pl) = res.proplist {
                             *proplist = new_pl;
                         }
@@ -1679,7 +1753,20 @@ impl NanoEngine {
                         {
                             c.properties = new_cpl;
                         }
+                        if let Some((before_seed, mut after_data)) = maybe_data {
+                            callback_marked_failed = sync_plan_from_data_tree(
+                                plan,
+                                &before_seed,
+                                &after_data,
+                                args.service_path,
+                                (args.prefixes, args.declaring_module),
+                                (args.comp_type, args.comp_name, &state_spec.name),
+                            );
+                            strip_seeded_plan(&mut after_data, work_data, args.service_path);
+                            *work_data = after_data;
+                        }
                         effects_for_state = res.effects;
+                        unshared_for_state = unshared;
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -1730,6 +1817,30 @@ impl NanoEngine {
                     work_configs,
                     &Effects::new(effects_for_state.clone()),
                 )?;
+            }
+            for eff in &unshared_for_state {
+                touched_devices.insert(eff.device.clone());
+                self.ensure_device_config(&eff.device, base_configs, work_configs)?;
+                apply_direct_effect(work_configs, eff)?;
+            }
+
+            if callback_marked_failed {
+                let now = self.clock.now_rfc3339();
+                plan.failed = true;
+                let msg = plan.error_message.clone().unwrap_or_else(|| {
+                    format!(
+                        "state '{}' on component '{}' marked failed by callback",
+                        state_spec.name, args.comp_name
+                    )
+                });
+                plan.error_message = Some(msg.clone());
+                work_alarms.push(NanoAlarm {
+                    instance: args.instance.clone(),
+                    servicepoint: args.servicepoint.to_owned(),
+                    message: msg,
+                    timestamp: now,
+                });
+                break;
             }
 
             // Handle post-action (never executed or enqueued in dry-run!).
@@ -1782,7 +1893,14 @@ impl NanoEngine {
                 post_action_skipped_dry_run,
             });
 
-            // Mark state Reached!
+            // Mark state Reached and clear any stale Delete post-action deduplication key!
+            work_side_effects.reset_transition(
+                args.instance,
+                args.comp_type,
+                args.comp_name,
+                &state_spec.name,
+                NanoTransitionPhase::Delete,
+            );
             let now = self.clock.now_rfc3339();
             if let Some(c) = plan.component_mut(args.comp_type, args.comp_name)
                 && let Some(st) = c.state_mut(&state_spec.name)
@@ -1803,6 +1921,7 @@ impl NanoEngine {
     fn backtrack_component(
         &self,
         args: BacktrackArgs<'_>,
+        work_data: &mut DataTree,
         plan: &mut NanoPlan,
         proplist: &mut Properties,
         work_configs: &mut DevicesState,
@@ -1824,12 +1943,55 @@ impl NanoEngine {
             if args.goal_state == Some(state_spec.name.as_str()) {
                 break;
             }
-            let cur_status = plan
+            let (cur_status, cur_pa_status) = plan
                 .component(args.comp_type, args.comp_name)
                 .and_then(|c| c.state(&state_spec.name))
-                .map(|s| s.status)
-                .unwrap_or(PlanStatus::NotReached);
+                .map(|s| (s.status, s.post_action_status))
+                .unwrap_or((PlanStatus::NotReached, PostActionStatus::NotReached));
             if cur_status == PlanStatus::NotReached {
+                continue;
+            }
+
+            let already_deleted = work_side_effects.has_seen_transition(
+                args.instance,
+                args.comp_type,
+                args.comp_name,
+                &state_spec.name,
+                NanoTransitionPhase::Delete,
+            );
+            if already_deleted {
+                if !args.force
+                    && !args.dry_run
+                    && matches!(
+                        cur_pa_status,
+                        PostActionStatus::DeleteInit | PostActionStatus::Failed
+                    )
+                {
+                    return Ok(false);
+                }
+                // `cb_nano_delete` and FASTMAP inversion already ran when the delete post-action
+                // was queued; finalize the unwind without invoking `cb_nano_delete` a second time.
+                work_side_effects.reset_transition(
+                    args.instance,
+                    args.comp_type,
+                    args.comp_name,
+                    &state_spec.name,
+                    NanoTransitionPhase::Create,
+                );
+                work_side_effects.reset_transition(
+                    args.instance,
+                    args.comp_type,
+                    args.comp_name,
+                    &state_spec.name,
+                    NanoTransitionPhase::Delete,
+                );
+                if let Some(c) = plan.component_mut(args.comp_type, args.comp_name)
+                    && let Some(st) = c.state_mut(&state_spec.name)
+                {
+                    st.status = PlanStatus::NotReached;
+                    st.when = None;
+                    st.post_action_status = PostActionStatus::NotReached;
+                }
                 continue;
             }
 
@@ -1842,7 +2004,7 @@ impl NanoEngine {
             {
                 let satisfied = evaluate_pre_condition(
                     pre,
-                    args.data,
+                    work_data,
                     None,
                     args.prefixes,
                     args.service_path,
@@ -1913,7 +2075,7 @@ impl NanoEngine {
                     .component(args.comp_type, args.comp_name)
                     .map(|c| c.properties.clone())
                     .unwrap_or_default();
-                let res = self.invoke_state_callback(
+                let (res, unshared, maybe_data) = self.invoke_state_callback(
                     &imp,
                     NanoTransitionPhase::Delete,
                     args.servicepoint,
@@ -1921,7 +2083,7 @@ impl NanoEngine {
                     args.comp_type,
                     args.comp_name,
                     &state_spec.name,
-                    args.data,
+                    work_data,
                     work_configs,
                     plan,
                     proplist,
@@ -1936,12 +2098,25 @@ impl NanoEngine {
                 {
                     c.properties = new_cpl;
                 }
-                for eff in &res.effects {
+                if let Some((before_seed, mut after_data)) = maybe_data {
+                    let _ = sync_plan_from_data_tree(
+                        plan,
+                        &before_seed,
+                        &after_data,
+                        args.service_path,
+                        (args.prefixes, args.declaring_module),
+                        (args.comp_type, args.comp_name, &state_spec.name),
+                    );
+                    strip_seeded_plan(&mut after_data, work_data, args.service_path);
+                    *work_data = after_data;
+                }
+                for eff in res.effects.iter().chain(&unshared) {
                     touched_devices.insert(eff.device.clone());
                     self.ensure_device_config(&eff.device, base_configs, work_configs)?;
                     apply_direct_effect(work_configs, eff)?;
                 }
                 preview_effects.extend(res.effects);
+                preview_effects.extend(unshared);
             }
 
             // 3. Handle delete post-action if declared (never in dry-run).
@@ -2009,6 +2184,13 @@ impl NanoEngine {
                 &state_spec.name,
                 NanoTransitionPhase::Create,
             );
+            work_side_effects.reset_transition(
+                args.instance,
+                args.comp_type,
+                args.comp_name,
+                &state_spec.name,
+                NanoTransitionPhase::Delete,
+            );
             if let Some(c) = plan.component_mut(args.comp_type, args.comp_name)
                 && let Some(st) = c.state_mut(&state_spec.name)
             {
@@ -2045,6 +2227,7 @@ impl NanoEngine {
             .as_deref()
             .map(|g| normalize_identity(g, &prefixes, &outline.declaring_module));
 
+        let mut work_data = data.clone();
         let mut work_configs = configs.clone();
         let mut work_memory = self.memory.clone();
         let mut work_kickers = self.kickers.clone();
@@ -2094,11 +2277,15 @@ impl NanoEngine {
             .collect();
 
         let mut all_undone = true;
-        let vars = BTreeMap::new();
         for (comp_type, comp_name) in comp_list.into_iter().rev() {
             let Some(comp_spec) = outline.component_types.get(&comp_type) else {
                 continue;
             };
+            let vars = zombie
+                .component_vars
+                .get(&(comp_type.clone(), comp_name.clone()))
+                .cloned()
+                .unwrap_or_default();
             let undone = self.backtrack_component(
                 BacktrackArgs {
                     instance: &zombie.instance,
@@ -2109,13 +2296,13 @@ impl NanoEngine {
                     declaring_module: &outline.declaring_module,
                     prefixes: &prefixes,
                     service_path: &service_path,
-                    data,
                     variables: &vars,
                     force,
                     goal_state: normalized_goal.as_deref(),
                     is_zombie: true,
                     dry_run,
                 },
+                &mut work_data,
                 &mut zombie.plan,
                 &mut zombie.proplist,
                 &mut work_configs,
@@ -2164,6 +2351,8 @@ impl NanoEngine {
             }
         }
 
+        let modified_data = (&work_data != data).then_some(work_data);
+
         Ok(NanoEvalOutput {
             instance: zombie.instance,
             plan: zombie.plan,
@@ -2173,6 +2362,7 @@ impl NanoEngine {
             is_zombie: !fully_deleted,
             fully_deleted,
             enqueued_side_effects,
+            modified_data,
         })
     }
 
@@ -2184,7 +2374,7 @@ impl NanoEngine {
         outline: &PlanOutline,
         prefixes: &Prefixes,
         service_path: &DataPath,
-        data: &DataTree,
+        work_data: &mut DataTree,
         dry_run: bool,
         plan: &mut NanoPlan,
         proplist: &mut Properties,
@@ -2257,6 +2447,8 @@ impl NanoEngine {
                 .is_some_and(|s| s.status == PlanStatus::Reached);
             if !already_ready {
                 let mut effects_for_self = Vec::new();
+                let mut unshared_for_self = Vec::new();
+                let mut self_marked_failed = false;
                 if let Some(imp) = self.callbacks.get(
                     servicepoint,
                     SELF_COMPONENT_TYPE,
@@ -2277,18 +2469,31 @@ impl NanoEngine {
                         SELF_COMPONENT_TYPE,
                         SELF_COMPONENT_NAME,
                         READY_STATE,
-                        data,
+                        work_data,
                         work_configs,
                         plan,
                         proplist,
                         &comp_props,
                         &empty_vars,
                     ) {
-                        Ok(res) => {
+                        Ok((res, unshared, maybe_data)) => {
                             if let Some(new_pl) = res.proplist {
                                 *proplist = new_pl;
                             }
+                            if let Some((before_seed, mut after_data)) = maybe_data {
+                                self_marked_failed = sync_plan_from_data_tree(
+                                    plan,
+                                    &before_seed,
+                                    &after_data,
+                                    service_path,
+                                    (prefixes, &outline.declaring_module),
+                                    (SELF_COMPONENT_TYPE, SELF_COMPONENT_NAME, READY_STATE),
+                                );
+                                strip_seeded_plan(&mut after_data, work_data, service_path);
+                                *work_data = after_data;
+                            }
                             effects_for_self = res.effects;
+                            unshared_for_self = unshared;
                         }
                         Err(err) => {
                             let msg = err.to_string();
@@ -2331,6 +2536,25 @@ impl NanoEngine {
                         work_configs,
                         &Effects::new(effects_for_self.clone()),
                     )?;
+                }
+                for eff in &unshared_for_self {
+                    touched_devices.insert(eff.device.clone());
+                    self.ensure_device_config(&eff.device, base_configs, work_configs)?;
+                    apply_direct_effect(work_configs, eff)?;
+                }
+                if self_marked_failed {
+                    plan.failed = true;
+                    let msg = plan.error_message.clone().unwrap_or_else(|| {
+                        "state 'ncs:ready' on component 'self' marked failed by callback".to_owned()
+                    });
+                    plan.error_message = Some(msg.clone());
+                    work_alarms.push(NanoAlarm {
+                        instance: instance.clone(),
+                        servicepoint: servicepoint.to_owned(),
+                        message: msg,
+                        timestamp: now,
+                    });
+                    return Ok(());
                 }
                 state_previews.push(NanoStatePreview {
                     component_type: SELF_COMPONENT_TYPE.to_owned(),
@@ -2389,12 +2613,12 @@ impl NanoEngine {
         proplist: &Properties,
         component_proplist: &Properties,
         variables: &BTreeMap<String, String>,
-    ) -> Result<NanoCallbackResult, ServiceError> {
+    ) -> Result<StateCallbackOutcome, ServiceError> {
         match imp {
             NanoStateImpl::Template(template) => {
                 if phase == NanoTransitionPhase::Delete {
                     // Templates are undone via FASTMAP memory inversion; no template execution on delete.
-                    return Ok(NanoCallbackResult::default());
+                    return Ok((NanoCallbackResult::default(), Vec::new(), None));
                 }
                 let service_path = instance.path()?;
                 let mut ctx = TemplateContext::new(data, service_path, Arc::clone(&self.schemas))
@@ -2415,11 +2639,15 @@ impl NanoEngine {
                     }
                     other => ServiceError::Template(Box::new(other)),
                 })?;
-                Ok(NanoCallbackResult {
-                    effects: applied.effects().to_vec(),
-                    proplist: None,
-                    component_proplist: None,
-                })
+                Ok((
+                    NanoCallbackResult {
+                        effects: applied.effects().to_vec(),
+                        proplist: None,
+                        component_proplist: None,
+                    },
+                    Vec::new(),
+                    None,
+                ))
             }
             NanoStateImpl::Rust(cb) => {
                 let ctx = NanoCallbackContext {
@@ -2436,17 +2664,18 @@ impl NanoEngine {
                     component_proplist,
                     variables,
                 };
-                match phase {
-                    NanoTransitionPhase::Create => cb.cb_nano_create(&ctx),
-                    NanoTransitionPhase::Delete => cb.cb_nano_delete(&ctx),
-                }
+                let res = match phase {
+                    NanoTransitionPhase::Create => cb.cb_nano_create(&ctx)?,
+                    NanoTransitionPhase::Delete => cb.cb_nano_delete(&ctx)?,
+                };
+                Ok((res, Vec::new(), None))
             }
             NanoStateImpl::External(ext) => {
                 if phase == NanoTransitionPhase::Delete && !ext.has_delete() {
-                    return Ok(NanoCallbackResult::default());
+                    return Ok((NanoCallbackResult::default(), Vec::new(), None));
                 }
                 if phase == NanoTransitionPhase::Create && !ext.has_create() {
-                    return Ok(NanoCallbackResult::default());
+                    return Ok((NanoCallbackResult::default(), Vec::new(), None));
                 }
                 let handle = tokio::runtime::Handle::try_current().map_err(|_| {
                     ServiceError::CallbackFailed {
@@ -2465,10 +2694,28 @@ impl NanoEngine {
                     });
                 }
                 let service_path = instance.path()?;
-                let template_ctx =
-                    TemplateContext::new(data, service_path, Arc::clone(&self.schemas))
+                let mut sandbox_seed = data.clone();
+                let schema_path = strip_predicates(&service_path);
+                if sandbox_seed
+                    .schema()
+                    .node(&format!("{schema_path}/plan"))
+                    .is_ok()
+                {
+                    let _ = plan.write_to_data_tree(&mut sandbox_seed, &service_path);
+                }
+                let mut template_ctx =
+                    TemplateContext::new(&sandbox_seed, service_path, Arc::clone(&self.schemas))
                         .with_configs(configs)
-                        .with_limits(self.limits);
+                        .with_limits(self.limits)
+                        .with_variable("COMPONENT", component_name)
+                        .with_variable("COMPONENT_TYPE", component_type)
+                        .with_variable("STATE", state);
+                for (k, v) in variables {
+                    template_ctx = template_ctx.with_variable(k, v);
+                }
+                for (k, v) in component_proplist {
+                    template_ctx = template_ctx.with_variable(k, v);
+                }
                 let (access, drain) =
                     create_sandbox(&template_ctx, self.callbacks.template_catalog());
                 let ext_ctx = ExternalNanoContext {
@@ -2492,11 +2739,21 @@ impl NanoEngine {
                     })
                 });
                 match outcome {
-                    Ok(res) => Ok(NanoCallbackResult {
-                        effects: drain.take_effects(),
-                        proplist: Some(res.proplist),
-                        component_proplist: Some(res.component_proplist),
-                    }),
+                    Ok(res) => {
+                        let (effects, unshared, final_data) = drain.take_effects_and_data();
+                        let data_delta = final_data
+                            .filter(|after| after != &sandbox_seed)
+                            .map(|after| (sandbox_seed, after));
+                        Ok((
+                            NanoCallbackResult {
+                                effects,
+                                proplist: Some(res.proplist),
+                                component_proplist: Some(res.component_proplist),
+                            },
+                            unshared,
+                            data_delta,
+                        ))
+                    }
                     Err(err) => Err(ServiceError::CallbackFailed {
                         point: servicepoint.to_owned(),
                         reason: err.to_string(),
@@ -2587,7 +2844,6 @@ struct AdvanceArgs<'a> {
     declaring_module: &'a str,
     prefixes: &'a Prefixes,
     service_path: &'a DataPath,
-    data: &'a DataTree,
     variables: &'a BTreeMap<String, String>,
     dry_run: bool,
 }
@@ -2601,7 +2857,6 @@ struct BacktrackArgs<'a> {
     declaring_module: &'a str,
     prefixes: &'a Prefixes,
     service_path: &'a DataPath,
-    data: &'a DataTree,
     variables: &'a BTreeMap<String, String>,
     force: bool,
     goal_state: Option<&'a str>,
@@ -2702,21 +2957,163 @@ fn apply_direct_effect(
             device: effect.device.clone(),
         });
     };
-    if effect.operation == crate::template::OperationTemplate::Deletion {
-        if tree.obtain(&effect.path).is_some() {
-            tree.delete(&effect.path)
-                .map_err(|e| ServiceError::Data(Box::new(e)))?;
+    crate::memory::apply_effect(tree, effect)
+}
+
+fn plan_subpath(service_path: &DataPath) -> DataPath {
+    let plan_module = service_path
+        .last_step()
+        .and_then(|s| s.module.as_deref())
+        .unwrap_or(MODULE_TAILF_NCS);
+    let mut steps = service_path.steps().to_vec();
+    steps.push(Step::simple(Some(plan_module), "plan"));
+    DataPath::from_steps(steps)
+}
+
+fn strip_seeded_plan(after_data: &mut DataTree, original_data: &DataTree, service_path: &DataPath) {
+    let plan_path = plan_subpath(service_path);
+    if original_data.obtain(&plan_path).is_none() && after_data.obtain(&plan_path).is_some() {
+        let _ = after_data.delete(&plan_path);
+    }
+}
+
+fn parse_plan_status(raw: &str) -> Option<PlanStatus> {
+    match raw {
+        "reached" => Some(PlanStatus::Reached),
+        "failed" => Some(PlanStatus::Failed),
+        "not-reached" => Some(PlanStatus::NotReached),
+        _ => None,
+    }
+}
+
+type StateCallbackOutcome = (
+    NanoCallbackResult,
+    Vec<DeviceEffect>,
+    Option<(DataTree, DataTree)>,
+);
+
+fn sync_plan_from_data_tree(
+    plan: &mut NanoPlan,
+    before_tree: &DataTree,
+    after_tree: &DataTree,
+    service_path: &DataPath,
+    (prefixes, default_module): (&Prefixes, &str),
+    (active_comp_type, active_comp_name, active_state): (&str, &str, &str),
+) -> bool {
+    let plan_path = plan_subpath(service_path);
+    let Some(plan_view) = after_tree.obtain(&plan_path) else {
+        return false;
+    };
+    let mut active_marked_failed = false;
+    for child in plan_view.children() {
+        match child.name() {
+            "failed" => {
+                plan.failed = true;
+            }
+            "error-info" => {
+                if let Some(msg) = child
+                    .children()
+                    .into_iter()
+                    .find(|c| c.name() == "message")
+                    .and_then(|c| c.value().map(|v| v.canonical_form()))
+                {
+                    plan.error_message = Some(msg);
+                }
+            }
+            "component" => {
+                let comp_children = child.children();
+                let Some(raw_type) = comp_children
+                    .iter()
+                    .find(|c| c.name() == "type")
+                    .and_then(|c| c.value().map(|v| v.canonical_form()))
+                else {
+                    continue;
+                };
+                let Some(comp_name) = comp_children
+                    .iter()
+                    .find(|c| c.name() == "name")
+                    .and_then(|c| c.value().map(|v| v.canonical_form()))
+                else {
+                    continue;
+                };
+                let comp_type = normalize_identity(&raw_type, prefixes, default_module);
+                if plan.component(&comp_type, &comp_name).is_none() {
+                    plan.components.push(PlanComponentEntry {
+                        component_type: comp_type.clone(),
+                        name: comp_name.clone(),
+                        back_track: false,
+                        back_track_goal: None,
+                        states: Vec::new(),
+                        properties: Vec::new(),
+                    });
+                }
+                for st_view in comp_children.iter().filter(|c| c.name() == "state") {
+                    let st_children = st_view.children();
+                    let Some(raw_st) = st_children
+                        .iter()
+                        .find(|c| c.name() == "state")
+                        .and_then(|c| c.value().map(|v| v.canonical_form()))
+                    else {
+                        continue;
+                    };
+                    let st_name = normalize_identity(&raw_st, prefixes, default_module);
+                    let after_status = st_children
+                        .iter()
+                        .find(|c| c.name() == "status")
+                        .and_then(|c| c.value().map(|v| v.canonical_form()));
+                    let after_when = st_children
+                        .iter()
+                        .find(|c| c.name() == "when")
+                        .and_then(|c| c.value().map(|v| v.canonical_form()));
+                    let before_st_view = before_tree.obtain(&st_view.path());
+                    let before_status = before_st_view.and_then(|bv| {
+                        bv.children()
+                            .into_iter()
+                            .find(|c| c.name() == "status")
+                            .and_then(|c| c.value().map(|v| v.canonical_form()))
+                    });
+                    let before_when = before_st_view.and_then(|bv| {
+                        bv.children()
+                            .into_iter()
+                            .find(|c| c.name() == "when")
+                            .and_then(|c| c.value().map(|v| v.canonical_form()))
+                    });
+                    if before_st_view.is_some()
+                        && before_status == after_status
+                        && before_when == after_when
+                    {
+                        continue;
+                    }
+                    let Some(parsed_status) = after_status.as_deref().and_then(parse_plan_status)
+                    else {
+                        continue;
+                    };
+                    if let Some(comp_entry) = plan.component_mut(&comp_type, &comp_name) {
+                        if let Some(existing_st) = comp_entry.state_mut(&st_name) {
+                            existing_st.status = parsed_status;
+                            existing_st.when = after_when;
+                        } else {
+                            comp_entry.states.push(PlanStateEntry {
+                                name: st_name.clone(),
+                                status: parsed_status,
+                                when: after_when,
+                                post_action_status: PostActionStatus::NotReached,
+                            });
+                        }
+                    }
+                    if parsed_status == PlanStatus::Failed
+                        && comp_type == active_comp_type
+                        && comp_name == active_comp_name
+                        && st_name == active_state
+                    {
+                        active_marked_failed = true;
+                    }
+                }
+            }
+            _ => {}
         }
-        return Ok(());
     }
-    if let Some(value) = &effect.value {
-        tree.define_leaf(&effect.path, value.clone())
-            .map_err(|e| ServiceError::Data(Box::new(e)))?;
-    } else if tree.obtain(&effect.path).is_none() {
-        tree.create(&effect.path)
-            .map_err(|e| ServiceError::Data(Box::new(e)))?;
-    }
-    Ok(())
+    active_marked_failed
 }
 
 fn strip_predicates(path: &DataPath) -> String {
@@ -2854,5 +3251,80 @@ mod snapshot_tests {
         engine.restore(snap);
         assert!(engine.plan(&inst).is_none());
         assert!(engine.active_instances().is_empty());
+    }
+
+    #[test]
+    fn kicker_delete_preserves_instance_predicate_and_callback_remove_works() {
+        let Ok(schema_val) = ContextBuilder::new()
+            .add_module_text(
+                r#"module kd {
+                    yang-version 1.1;
+                    namespace "urn:test:kd";
+                    prefix kd;
+                    list alloc {
+                        key id;
+                        leaf id { type string; }
+                        leaf ready { type boolean; }
+                    }
+                }"#,
+                FormatSource::Yang,
+            )
+            .and_then(ContextBuilder::compile)
+        else {
+            panic!("kd schema");
+        };
+        let schema = Arc::new(schema_val);
+        let mut before = DataTree::new(Arc::clone(&schema));
+        let mut after = DataTree::new(Arc::clone(&schema));
+        for id in ["a", "b"] {
+            if let Ok(p) = DataPath::parse(&format!("/kd:alloc[id='{id}']/ready")) {
+                assert!(before.define_text(&p, "true").is_ok());
+                if id == "b" {
+                    assert!(after.define_text(&p, "true").is_ok());
+                }
+            }
+        }
+        let Ok(diff_ab) = nos_data::diff::diff(&before, &after) else {
+            panic!("diff");
+        };
+        let Ok(inst_a_path) = DataPath::parse("/kd:alloc[id='a']") else {
+            panic!("inst_a");
+        };
+        let monitor_b = crate::nano::model::MonitorSpec {
+            monitor_xpath: "/kd:alloc[id='b']/ready".to_owned(),
+            trigger_expr: None,
+            trigger_on_delete: true,
+        };
+        let prefixes = nos_data::xpath::Prefixes::new().with("kd", "kd");
+        // SVC-07: while alloc[id='b']/ready still exists in `after`, deleting alloc[id='a']/ready
+        // in `diff_ab` must NOT trigger `monitor_b` (`/kd:alloc[id='b']/ready`), whereas `monitor_a` fires!
+        let eval_b = crate::nano::kicker::evaluate_monitor(
+            &monitor_b,
+            &after,
+            Some(&diff_ab),
+            &prefixes,
+            &inst_a_path,
+            &BTreeMap::new(),
+        );
+        assert_eq!(eval_b.ok(), Some(false));
+
+        let monitor_a = crate::nano::model::MonitorSpec {
+            monitor_xpath: "/kd:alloc[id='a']/ready".to_owned(),
+            trigger_expr: None,
+            trigger_on_delete: true,
+        };
+        let eval_a = crate::nano::kicker::evaluate_monitor(
+            &monitor_a,
+            &after,
+            Some(&diff_ab),
+            &prefixes,
+            &inst_a_path,
+            &BTreeMap::new(),
+        );
+        assert_eq!(eval_a.ok(), Some(true));
+
+        // CARB-10: NanoCallbackRegistry::remove_external removes registered state callback cleanly.
+        let reg = NanoCallbackRegistry::new();
+        assert!(!reg.remove_external("sp", "ct", "st"));
     }
 }

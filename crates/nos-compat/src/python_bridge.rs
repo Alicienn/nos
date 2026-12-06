@@ -889,8 +889,10 @@ struct VmInternal {
     token: Mutex<String>,
     socket: PathBuf,
     child: Mutex<Option<Child>>,
+    server_shutdown: Mutex<Option<oneshot::Sender<()>>>,
     outputs: Mutex<Option<mpsc::Sender<Result<proto::MessageServeur, Status>>>>,
     waiting: Mutex<BTreeMap<u64, oneshot::Sender<proto::ReponseRappel>>>,
+    timed_out_requests: Mutex<std::collections::VecDeque<u64>>,
     access: Mutex<BTreeMap<u64, Arc<dyn nos_services::servicepoint::ServiceTransactionAccess>>>,
     maapi_transactions: Mutex<BTreeSet<u64>>,
     operational_transactions: Mutex<BTreeMap<u64, Arc<dyn OperationalWriteTransaction>>>,
@@ -1198,8 +1200,10 @@ impl PythonBridge {
             token: Mutex::new(token()),
             socket: socket.clone(),
             child: Mutex::new(None),
+            server_shutdown: Mutex::new(None),
             outputs: Mutex::new(None),
             waiting: Mutex::new(BTreeMap::new()),
+            timed_out_requests: Mutex::new(std::collections::VecDeque::new()),
             access: Mutex::new(BTreeMap::new()),
             maapi_transactions: Mutex::new(BTreeSet::new()),
             operational_transactions: Mutex::new(BTreeMap::new()),
@@ -1213,21 +1217,42 @@ impl PythonBridge {
                 dropped_lines: 0,
             })),
         });
-        {
+        let replaced_old = {
             let mut vms = lock(&self.inner.vms);
-            // A VM stopped on purpose (`WasHalted`) may be replaced: this is how a reload relaunches it.
-            if vms
-                .get(&name)
-                .is_some_and(|old| lock(&old.state).status != VmStatus::WasHalted)
-            {
-                return Err(CompatError::VmAlreadyLaunched { vm: name });
-            }
+            // A VM stopped on purpose (`WasHalted`) or permanently failed (`InFailure`) may be replaced.
+            let had_old = if let Some(old) = vms.get(&name) {
+                let old_status = lock(&old.state).status;
+                if !matches!(old_status, VmStatus::WasHalted | VmStatus::InFailure) {
+                    return Err(CompatError::VmAlreadyLaunched { vm: name });
+                }
+                old.stopped_voluntarily.store(true, Ordering::SeqCst);
+                if let Some(tx) = lock(&old.server_shutdown).take() {
+                    let _ = tx.send(());
+                }
+                true
+            } else {
+                false
+            };
             vms.insert(name.clone(), vm.clone());
+            had_old
+        };
+        if replaced_old {
+            purge_vm_registrations(&self.inner, &IdVm::new(&name));
         }
         match start_process(&self.inner, &vm).await {
             Ok(()) => {
                 launch_supervisor(self.inner.clone(), vm);
                 Ok(IdVm::new(&name))
+            }
+            Err(e @ CompatError::ProtocolVersion { .. }) => {
+                let mut state = lock(&vm.state);
+                state.status = VmStatus::InFailure;
+                state.last_error = Some(VmError {
+                    class_name: "VersionProtocole".into(),
+                    message: e.to_string(),
+                    trace: String::new(),
+                });
+                Err(e)
             }
             Err(e) => {
                 lock(&vm.state).last_error = Some(VmError {
@@ -1281,6 +1306,7 @@ impl PythonBridge {
                 .await;
         }
         stop_process(&self.inner, &vm, self.inner.config.stop_timeout).await;
+        purge_vm_registrations(&self.inner, id);
         lock(&vm.state).status = VmStatus::WasHalted;
         let _ = fs::remove_file(&vm.socket);
         Ok(())
@@ -1321,6 +1347,8 @@ impl PythonBridge {
             let _cycle = vm.cycle_process.lock().await;
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             stop_process(&self.inner, &vm, remaining).await;
+            let vm_id = lock(&vm.state).id.clone();
+            purge_vm_registrations(&self.inner, &vm_id);
             lock(&vm.state).status = VmStatus::WasHalted;
         }
     }
@@ -1679,7 +1707,9 @@ impl PythonBridge {
                     .stop_timeout
                     .min(Duration::from_millis(250));
                 tokio::time::sleep(grace).await;
-                lock(&vm.waiting).remove(&req_id);
+                if lock(&vm.waiting).remove(&req_id).is_some() {
+                    record_timed_out_request(&vm, req_id);
+                }
                 let mut counters = lock(&self.inner.counters);
                 counters.exceeded_timeouts = counters.exceeded_timeouts.saturating_add(1);
                 Err(CompatError::TimeoutExceeded {
@@ -1836,7 +1866,9 @@ impl PythonBridge {
         drop(permit);
         match result {
             Err(_) => {
-                lock(&vm.waiting).remove(&req_id);
+                if lock(&vm.waiting).remove(&req_id).is_some() {
+                    record_timed_out_request(&vm, req_id);
+                }
                 Err(CompatError::TimeoutExceeded {
                     vm: vm_name,
                     call: "request".into(),
@@ -1942,8 +1974,27 @@ impl Drop for PythonBridge {
             vm.stopped_voluntarily.store(true, Ordering::SeqCst);
             let child = lock(&vm.child).take();
             if let Some(mut child) = child {
-                kill_group(child.id());
-                let _ = child.wait();
+                let pid = child.id();
+                kill_group(pid);
+                let _ = child.kill();
+                for attempt in 0..50 {
+                    if child.try_wait().map(|s| s.is_some()).unwrap_or(true) {
+                        break;
+                    }
+                    if attempt == 10 {
+                        kill_group(pid);
+                        let _ = child.kill();
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if child.try_wait().map(|s| s.is_none()).unwrap_or(false) {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+            }
+            if let Some(tx) = lock(&vm.server_shutdown).take() {
+                let _ = tx.send(());
             }
             notify_vm_dead(&vm, "bridge abandoned");
             lock(&vm.state).status = VmStatus::WasHalted;
@@ -1956,12 +2007,241 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn purge_vm_registrations(inner: &Internal, vm_id: &IdVm) {
+    lock(&inner.points).retain(|_, p| &p.vm != vm_id);
+    lock(&inner.actions).retain(|_, a| &a.vm != vm_id);
+    lock(&inner.validations).retain(|_, v| &v.vm != vm_id);
+    lock(&inner.nano_services).retain(|_, n| &n.vm != vm_id);
+    lock(&inner.cdb_subscribers).retain(|s| &s.vm != vm_id);
+}
+
+fn record_timed_out_request(vm: &VmInternal, req_id: u64) {
+    let mut queue = lock(&vm.timed_out_requests);
+    while queue.len() >= 256 {
+        queue.pop_front();
+    }
+    queue.push_back(req_id);
+}
+
+fn take_timed_out_request(vm: &VmInternal, req_id: u64) -> bool {
+    let mut queue = lock(&vm.timed_out_requests);
+    if let Some(pos) = queue.iter().position(|&id| id == req_id) {
+        queue.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedCdbStep {
+    module: Option<String>,
+    local: String,
+    keys: Option<Vec<String>>,
+}
+
+fn canonicalize_cdb_module(module: &str) -> String {
+    if module == "ncs" {
+        "tailf-ncs".to_owned()
+    } else {
+        module.to_owned()
+    }
+}
+
+fn parse_cdb_braced_keys(inner: &str) -> Option<Vec<String>> {
+    let mut vals = Vec::new();
+    let mut chars = inner.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        let Some(&first) = chars.peek() else {
+            return Some(vals);
+        };
+        let mut val = String::new();
+        if first == '"' || first == '\'' {
+            chars.next();
+            loop {
+                match chars.next()? {
+                    '\\' if first == '"' => match chars.next()? {
+                        'n' => val.push('\n'),
+                        't' => val.push('\t'),
+                        other => val.push(other),
+                    },
+                    c if c == first => break,
+                    c => val.push(c),
+                }
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                val.push(c);
+                chars.next();
+            }
+        }
+        vals.push(val);
+    }
+}
+
+fn parse_cdb_bracket_keys(mut rest: &str) -> Option<Vec<String>> {
+    let mut vals = Vec::new();
+    while !rest.is_empty() {
+        let after_open = rest.strip_prefix('[')?;
+        let mut quote = None::<char>;
+        let mut escaped = false;
+        let mut close_idx = None;
+        for (i, c) in after_open.char_indices() {
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' && q == '"' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+            } else if c == '\'' || c == '"' {
+                quote = Some(c);
+            } else if c == ']' {
+                close_idx = Some(i);
+                break;
+            }
+        }
+        let close = close_idx?;
+        let pred = &after_open[..close];
+        rest = after_open[close + 1..].trim_start();
+        let (_, raw_val) = pred.split_once('=')?;
+        let v = raw_val.trim();
+        if let Some(inner) = v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+            vals.push(inner.to_owned());
+        } else if let Some(inner) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            let mut out = String::with_capacity(inner.len());
+            let mut chars = inner.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    match chars.next()? {
+                        'n' => out.push('\n'),
+                        't' => out.push('\t'),
+                        other => out.push(other),
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            vals.push(out);
+        } else {
+            vals.push(v.to_owned());
+        }
+    }
+    Some(vals)
+}
+
+fn parse_cdb_path_steps(path: &str) -> Option<Vec<ParsedCdbStep>> {
+    let trimmed = path.trim();
+    if trimmed == "/" {
+        return Some(Vec::new());
+    }
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let mut raw_steps = Vec::new();
+    let mut depth = 0usize;
+    let mut quote = None::<char>;
+    let mut escaped = false;
+    let mut start = 1usize;
+    for (idx, ch) in trimmed.char_indices().skip(1) {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' && q == '"' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth = depth.saturating_sub(1),
+            '/' if depth == 0 => {
+                if idx > start {
+                    raw_steps.push(&trimmed[start..idx]);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() || depth != 0 {
+        return None;
+    }
+    if start < trimmed.len() {
+        raw_steps.push(&trimmed[start..]);
+    }
+    let mut parsed = Vec::with_capacity(raw_steps.len());
+    let mut inherited_mod: Option<String> = None;
+    for step in raw_steps {
+        let name_end = step.find(['[', '{']).unwrap_or(step.len());
+        let head = &step[..name_end];
+        let tail = step[name_end..].trim();
+        let (module, local) = match head.split_once(':') {
+            Some((m, l)) => {
+                let canon = canonicalize_cdb_module(m);
+                inherited_mod = Some(canon.clone());
+                (Some(canon), l.to_owned())
+            }
+            None => (inherited_mod.clone(), head.to_owned()),
+        };
+        let keys = if tail.is_empty() {
+            None
+        } else if let Some(inner) = tail.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            Some(parse_cdb_braced_keys(inner)?)
+        } else if tail.starts_with('[') {
+            Some(parse_cdb_bracket_keys(tail)?)
+        } else {
+            return None;
+        };
+        parsed.push(ParsedCdbStep {
+            module,
+            local,
+            keys,
+        });
+    }
+    Some(parsed)
+}
+
 fn cdb_paths_intersect(subscription: &str, changed: &str) -> bool {
+    if let (Some(sub_steps), Some(chg_steps)) = (
+        parse_cdb_path_steps(subscription),
+        parse_cdb_path_steps(changed),
+    ) {
+        for (a, b) in sub_steps.iter().zip(chg_steps.iter()) {
+            if a.local != b.local {
+                return false;
+            }
+            if let (Some(ma), Some(mb)) = (&a.module, &b.module)
+                && ma != mb
+            {
+                return false;
+            }
+            if let (Some(ka), Some(kb)) = (&a.keys, &b.keys)
+                && ka != kb
+            {
+                return false;
+            }
+        }
+        return true;
+    }
     let inside = |parent: &str, child: &str| {
         child == parent
-            || child
-                .strip_prefix(parent)
-                .is_some_and(|tail| parent == "/" || tail.starts_with('/') || tail.starts_with('{'))
+            || child.strip_prefix(parent).is_some_and(|tail| {
+                parent == "/"
+                    || tail.starts_with('/')
+                    || tail.starts_with('{')
+                    || tail.starts_with('[')
+            })
     };
     inside(subscription, changed) || inside(changed, subscription)
 }
@@ -2163,6 +2443,11 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
         stop_process(i, vm, Duration::ZERO).await;
         return Err(CompatError::BridgeStopped);
     }
+    if let Some(prev_shutdown) = lock(&vm.server_shutdown).take() {
+        let _ = prev_shutdown.send(());
+    }
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    *lock(&vm.server_shutdown) = Some(shutdown_tx);
     let i2 = i.clone();
     let vm2 = vm.clone();
     tokio::spawn(async move {
@@ -2178,7 +2463,9 @@ async fn start_process(i: &Arc<Internal>, vm: &Arc<VmInternal>) -> Result<(), Co
                     .max_decoding_message_size(i2.config.max_message_size)
                     .max_encoding_message_size(i2.config.max_message_size),
             )
-            .serve_with_incoming(incoming)
+            .serve_with_incoming_shutdown(incoming, async move {
+                let _ = shutdown_rx.await;
+            })
             .await
         {
             let message = sanitize_line(&e.to_string(), ERROR_MESSAGE_LENGTH_MAX);
@@ -2397,7 +2684,10 @@ fn notify_vm_dead(vm: &VmInternal, message: &str) {
             })),
         });
     }
+    lock(&vm.timed_out_requests).clear();
     lock(&vm.access).clear();
+    lock(&vm.maapi_transactions).clear();
+    lock(&vm.operational_transactions).clear();
     lock(&vm.deadlines).clear();
 }
 async fn stop_process(i: &Arc<Internal>, vm: &Arc<VmInternal>, timeout: Duration) {
@@ -2436,6 +2726,9 @@ async fn stop_process(i: &Arc<Internal>, vm: &Arc<VmInternal>, timeout: Duration
             let _ = child.kill();
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+    if let Some(tx) = lock(&vm.server_shutdown).take() {
+        let _ = tx.send(());
     }
     notify_vm_dead(vm, "bridge stopped");
     let _ = fs::remove_file(&vm.socket);
@@ -2491,17 +2784,9 @@ fn launch_supervisor(i: Arc<Internal>, vm: Arc<VmInternal>) {
                 // The cause recorded before death (protocol fault, timeout) takes precedence over the exit code.
                 let cause = lock(&vm.cause_death).take();
                 lock(&vm.state).last_error = Some(cause.unwrap_or(error));
-                let pending = std::mem::take(&mut *lock(&vm.waiting));
-                for (_, tx) in pending {
-                    let _ = tx.send(proto::ReponseRappel {
-                        id_demande: 0,
-                        outcome: Some(proto::reponse_rappel::Outcome::Error(proto::ErreurPont {
-                            code: proto::CodeErreur::Internal as i32,
-                            class_name: "VmMorte".into(),
-                            message: "Python process stopped".into(),
-                            trace: String::new(),
-                        })),
-                    });
+                notify_vm_dead(&vm, "Python process stopped");
+                if let Some(tx) = lock(&vm.server_shutdown).take() {
+                    let _ = tx.send(());
                 }
                 if failures >= policy.max_failures() {
                     define_status_if_active(&vm, VmStatus::InFailure);
@@ -2537,6 +2822,15 @@ fn launch_supervisor(i: Arc<Internal>, vm: Arc<VmInternal>) {
                     Ok(()) => {
                         failures = 0;
                     }
+                    Err(e @ CompatError::ProtocolVersion { .. }) => {
+                        lock(&vm.state).last_error = Some(VmError {
+                            class_name: "VersionProtocole".into(),
+                            message: e.to_string(),
+                            trace: String::new(),
+                        });
+                        define_status_if_active(&vm, VmStatus::InFailure);
+                        break;
+                    }
                     Err(e) => {
                         lock(&vm.state).last_error = Some(VmError {
                             class_name: "VmDemarrage".into(),
@@ -2569,6 +2863,15 @@ fn launch_supervisor(i: Arc<Internal>, vm: Arc<VmInternal>) {
                 match start_process(&i, &vm).await {
                     Ok(()) => {
                         failures = 0;
+                    }
+                    Err(e @ CompatError::ProtocolVersion { .. }) => {
+                        lock(&vm.state).last_error = Some(VmError {
+                            class_name: "VersionProtocole".into(),
+                            message: e.to_string(),
+                            trace: String::new(),
+                        });
+                        define_status_if_active(&vm, VmStatus::InFailure);
+                        break;
                     }
                     Err(e) => {
                         lock(&vm.state).last_error = Some(VmError {
@@ -2756,6 +3059,7 @@ impl proto::server_server::Server for GrpcBridge {
         }
         state.status = VmStatus::Ready;
         state.packages = d.packages;
+        drop(state);
         let components = self
             .vm
             .definition
@@ -2811,6 +3115,7 @@ impl proto::server_server::Server for GrpcBridge {
             _ => return Err(Status::permission_denied("VM identity refused")),
         }
         let (tx, rx) = mpsc::channel(64);
+        let stream_pid = lock(&self.vm.child).as_ref().map(Child::id);
         *lock(&self.vm.outputs) = Some(tx.clone());
         let inner = self.inner.clone();
         let vm = self.vm.clone();
@@ -2821,6 +3126,12 @@ impl proto::server_server::Server for GrpcBridge {
                     Some(proto::message_vm::Body::Response(rep)) => {
                         if let Some(waiter) = lock(&vm.waiting).remove(&rep.id_demande) {
                             let _ = waiter.send(rep);
+                        } else if take_timed_out_request(&vm, rep.id_demande) {
+                            tracing::debug!(
+                                target: "nos_compat::python",
+                                id_demande = rep.id_demande,
+                                "ignoring late response for already timed-out request"
+                            );
                         } else {
                             fault = Some("reply to an unknown or already received request");
                             break;
@@ -2832,7 +3143,16 @@ impl proto::server_server::Server for GrpcBridge {
                     }
                 }
             }
-            if !inner.stopped.load(Ordering::SeqCst) {
+            let still_current = {
+                let mut out = lock(&vm.outputs);
+                if out.as_ref().is_some_and(|cur| cur.same_channel(&tx)) {
+                    *out = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if still_current && !inner.stopped.load(Ordering::SeqCst) {
                 // A protocol fault is the cause of death; a plain end of stream leaves the
                 // supervisor to say why the process exited (code, signal).
                 if let Some(reason) = fault {
@@ -2845,11 +3165,12 @@ impl proto::server_server::Server for GrpcBridge {
                         },
                     );
                 }
-                if let Some(pid) = lock(&vm.child).as_ref().map(Child::id) {
+                if let Some(pid) = lock(&vm.child).as_ref().map(Child::id)
+                    && (stream_pid.is_none() || stream_pid == Some(pid))
+                {
                     kill_group(pid);
                 }
             }
-            *lock(&vm.outputs) = None;
         });
         Ok(Response::new(
             tonic::codegen::tokio_stream::wrappers::ReceiverStream::new(rx),
@@ -3621,11 +3942,23 @@ impl proto::server_server::Server for GrpcBridge {
         identity(&self.vm, d.context.as_ref())?;
         field(&d.component, 128)?;
         if authorize_log(&self.vm.log_limiter, self.inner.config.max_log_throughput) {
-            let message = sanitize_line(&d.message, self.inner.config.max_log_line_size);
+            let secret = lock(&self.vm.token).clone();
+            let raw_component = redact_vm_token(&d.component, &secret);
+            let raw_message = redact_vm_token(&d.message, &secret);
+            let component = sanitize_line(&raw_component, 128);
+            let message = sanitize_line(&raw_message, self.inner.config.max_log_line_size);
             let vm_name = lock(&self.vm.state).id.name().to_owned();
-            tracing::info!(target:"nos_compat::python",vm=%vm_name,component=%format!("paquet:{}",d.component),message=%message);
+            tracing::info!(target:"nos_compat::python",vm=%vm_name,component=%format!("paquet:{component}"),message=%message);
         }
         Ok(Response::new(proto::JournalReponse {}))
+    }
+}
+
+fn redact_vm_token(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(secret, "***")
     }
 }
 
@@ -3639,6 +3972,63 @@ fn field(s: &str, max: usize) -> Result<(), RpcError> {
         Ok(())
     }
 }
+fn split_unescaped(raw: &str, sep: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == sep {
+            parts.push(&raw[start..idx]);
+            start = idx + ch.len_utf8();
+        }
+    }
+    parts.push(&raw[start..]);
+    parts
+}
+
+fn split_once_unescaped(raw: &str, sep: char) -> Option<(&str, &str)> {
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == sep {
+            return Some((&raw[..idx], &raw[idx + ch.len_utf8()..]));
+        }
+    }
+    None
+}
+
+fn unescape_yang_type_token(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            } else {
+                out.push('\\');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn node_proto(
     n: nos_services::servicepoint::NodeDescription,
     prefixes: BTreeMap<String, String>,
@@ -3648,24 +4038,24 @@ fn node_proto(
     let mut enums = Vec::new();
     let mut bits = Vec::new();
     let type_yang = if let Some(rest) = raw_type.strip_prefix("enumeration:") {
-        for entry in rest.split(',') {
-            if let Some((name, val)) = entry.split_once('=')
+        for entry in split_unescaped(rest, ',') {
+            if let Some((name, val)) = split_once_unescaped(entry, '=')
                 && let Ok(value) = val.parse::<i32>()
             {
                 enums.push(proto::EnumItem {
-                    name: name.to_owned(),
+                    name: unescape_yang_type_token(name),
                     value,
                 });
             }
         }
         "enumeration".to_owned()
     } else if let Some(rest) = raw_type.strip_prefix("bits:") {
-        for entry in rest.split(',') {
-            if let Some((name, pos)) = entry.split_once('=')
+        for entry in split_unescaped(rest, ',') {
+            if let Some((name, pos)) = split_once_unescaped(entry, '=')
                 && let Ok(position) = pos.parse::<u32>()
             {
                 bits.push(proto::BitItem {
-                    name: name.to_owned(),
+                    name: unescape_yang_type_token(name),
                     position,
                 });
             }
@@ -3794,7 +4184,7 @@ impl nos_services::nano::ExternalNanoCallback for BridgeNanoCallback {
 
     fn has_create(&self) -> bool {
         find_recorded_nano(&self.inner, &self.point, &self.componenttype, &self.state)
-            .is_none_or(|n| n.has_create)
+            .is_some_and(|n| n.has_create)
     }
 
     fn has_delete(&self) -> bool {
@@ -4556,8 +4946,10 @@ mod tests {
             token: Mutex::new(token.clone()),
             socket: std::env::temp_dir().join("nos622-vm-course.sock"),
             child: Mutex::new(None),
+            server_shutdown: Mutex::new(None),
             outputs: Mutex::new(None),
             waiting: Mutex::new(BTreeMap::new()),
+            timed_out_requests: Mutex::new(std::collections::VecDeque::new()),
             access: Mutex::new(BTreeMap::new()),
             maapi_transactions: Mutex::new(BTreeSet::new()),
             operational_transactions: Mutex::new(BTreeMap::new()),
@@ -4699,5 +5091,79 @@ mod tests {
         assert!(cdb_paths_intersect("/m:root/item{key='a'}", "/m:root/item"));
         assert!(!cdb_paths_intersect("/m:root/item", "/m:root/items"));
         assert!(!cdb_paths_intersect("/m:root/item", "/m:root/other"));
+        // CARB-10: XPath predicates [k='v'] / [k="v"] and ncs/tailf-ncs prefix equivalence.
+        assert!(cdb_paths_intersect(
+            "/m:root/item{a}",
+            "/m:root/item[name='a']/leaf"
+        ));
+        assert!(!cdb_paths_intersect(
+            "/m:root/item{a}",
+            "/m:root/item[name='b']/leaf"
+        ));
+        assert!(cdb_paths_intersect(
+            "/ncs:devices/device{pe0}",
+            "/tailf-ncs:devices/device[name=\"pe0\"]/config/x"
+        ));
+    }
+
+    #[test]
+    fn enum_escaping_and_token_masking_and_unregistered_nano_create() {
+        // CARB-12(2): enumeration names containing `,`, `=`, and `\` round-trip through NodeDescription -> proto::Noeud.
+        let desc = nos_services::servicepoint::NodeDescription {
+            name: "mode".to_owned(),
+            namespace: "urn:test".to_owned(),
+            kind: nos_services::servicepoint::NodeKind::Leaf,
+            type_yang: Some(r#"enumeration:a\,b=1,c\=d=2,e\\f=3"#.to_owned()),
+            keys: Vec::new(),
+            children: Vec::new(),
+            presence: false,
+            config: true,
+        };
+        let proto_node = node_proto(desc, BTreeMap::new());
+        assert_eq!(proto_node.type_yang, "enumeration");
+        assert_eq!(proto_node.enums.len(), 3);
+        assert_eq!(proto_node.enums[0].name, "a,b");
+        assert_eq!(proto_node.enums[0].value, 1);
+        assert_eq!(proto_node.enums[1].name, "c=d");
+        assert_eq!(proto_node.enums[1].value, 2);
+        assert_eq!(proto_node.enums[2].name, r#"e\f"#);
+        assert_eq!(proto_node.enums[2].value, 3);
+
+        // CMP-03: VM secret token masked and control chars sanitized.
+        let secret = "deadbeef".repeat(8);
+        let masked = sanitize_line(
+            &redact_vm_token(&format!("comp\nwith-{secret}"), &secret),
+            256,
+        );
+        assert!(!masked.contains(&secret));
+        assert!(!masked.contains('\n'));
+        assert!(masked.contains("***"));
+
+        // CARB-10: BridgeNanoCallback::has_create returns false when nano triple is absent.
+        let inner = Arc::new(Internal {
+            config: ConfigBridge::default(),
+            stopped: AtomicBool::new(false),
+            vms: Mutex::new(BTreeMap::new()),
+            points: Mutex::new(BTreeMap::new()),
+            actions: Mutex::new(BTreeMap::new()),
+            validations: Mutex::new(BTreeMap::new()),
+            nano_services: Mutex::new(BTreeMap::new()),
+            cdb_subscribers: Mutex::new(Vec::new()),
+            counters: Mutex::new(BridgeCounters::default()),
+            next: AtomicU64::new(0),
+            directory: std::env::temp_dir(),
+            read_provider: Mutex::new(None),
+            operational_write_provider: Mutex::new(None),
+        });
+        let cb = BridgeNanoCallback {
+            inner,
+            point: "sp".to_owned(),
+            componenttype: "ct".to_owned(),
+            state: "st".to_owned(),
+        };
+        assert!(
+            !nos_services::nano::engine::ExternalNanoCallback::has_create(&cb),
+            "unregistered nano triple must report has_create == false"
+        );
     }
 }

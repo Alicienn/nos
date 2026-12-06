@@ -171,5 +171,59 @@ class TwoPhaseSubscriber(Subscriber):
         super().__init__(app=app, log=log, host=host, port=port, name=name or "", path=path)
 
 
+def _normalize_cdb_prefix(prefix):
+    if not prefix:
+        return None
+    if prefix in ("ncs", "tailf-ncs"):
+        return "ncs"
+    return prefix
+
+
+def _parse_cdb_steps(path):
+    from ncs.maagic import _PREDICATE, _SEGMENT, _parse_brace_keys, _split_path_segments, _unescape_double_quoted
+
+    raw = str(path).strip()
+    if not raw or raw == "/":
+        return []
+    steps = []
+    for seg in _split_path_segments(raw):
+        match = _SEGMENT.match(seg)
+        if not match:
+            steps.append((None, seg, None))
+            continue
+        name, key_text = match.groups()
+        if ":" in name:
+            pref, local = name.split(":", 1)
+            norm_pref = _normalize_cdb_prefix(pref)
+        else:
+            norm_pref, local = None, name
+        keys = None
+        if key_text is not None:
+            if key_text.startswith("{"):
+                keys = _parse_brace_keys(key_text[1:-1])
+            else:
+                vals = []
+                for m in _PREDICATE.finditer(key_text):
+                    vals.append(
+                        m.group(2) if m.group(2) is not None else _unescape_double_quoted(m.group(3) or "")
+                    )
+                keys = tuple(vals)
+        steps.append((norm_pref, local, keys))
+    return steps
+
+
 def _path_matches(subscription, changed):
-    return changed == subscription or changed.startswith(subscription.rstrip("/") + "/") or changed.startswith(subscription.rstrip("/") + "{")
+    sub_steps = _parse_cdb_steps(subscription)
+    if not sub_steps:
+        return str(changed).startswith("/")
+    chg_steps = _parse_cdb_steps(changed)
+    if len(sub_steps) > len(chg_steps):
+        return False
+    for (s_pref, s_local, s_keys), (c_pref, c_local, c_keys) in zip(sub_steps, chg_steps):
+        if s_local != c_local:
+            return False
+        if s_pref is not None and c_pref is not None and s_pref != c_pref:
+            return False
+        if s_keys is not None and s_keys != c_keys:
+            return False
+    return True

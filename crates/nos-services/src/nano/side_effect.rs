@@ -191,6 +191,19 @@ impl SideEffectQueue {
         Some(id)
     }
 
+    /// Whether a transition post-action has already been queued or executed since the last reset.
+    pub(crate) fn has_seen_transition(
+        &self,
+        instance: &IdInstance,
+        component_type: &str,
+        component_name: &str,
+        state: &str,
+        phase: NanoTransitionPhase,
+    ) -> bool {
+        let key = SideEffectKey::new(instance, component_type, component_name, state, phase);
+        self.executed_or_queued.contains(&key)
+    }
+
     /// Clears the run-once record for a state when it is back-tracked so a future re-reach
     /// can execute the post-action again.
     pub fn reset_transition(

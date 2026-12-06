@@ -316,6 +316,8 @@ pub struct ZombieService {
     pub proplist: Properties,
     /// Per-component opaque properties keyed by `(component_type, component_name)`.
     pub component_proplists: BTreeMap<(String, String), Properties>,
+    /// Per-component behavior-tree variables keyed by `(component_type, component_name)`.
+    pub component_vars: BTreeMap<(String, String), BTreeMap<String, String>>,
 }
 
 /// Management action invoked on a zombie service.

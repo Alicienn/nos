@@ -105,15 +105,15 @@ pub fn evaluate_monitor(
             return Ok(true);
         }
         if let Some(diff) = difference {
-            let deleted: BTreeSet<DataPath> = diff
+            let deleted: Vec<&DataPath> = diff
                 .changes()
                 .iter()
                 .filter(|c| matches!(c.kind, ChangeKind::Deleted { .. }))
-                .map(|c| normalize_local_path(&c.path))
+                .map(|c| &c.path)
                 .collect();
             if nodes
                 .iter()
-                .any(|n| deleted.contains(&normalize_local_path(n)))
+                .any(|n| deleted.iter().any(|del| del.is_prefix_of(n)))
             {
                 return Ok(true);
             }

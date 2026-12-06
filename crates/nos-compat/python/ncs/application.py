@@ -178,11 +178,23 @@ def _start_vm():
 
     pool = _futures.ThreadPoolExecutor(max_workers=max(1, min(int(hello.max_simultaneous_callbacks or 8), 64)),
                                        thread_name_prefix="ncs-rappel")
-    callbacks_in_progress = []
+    callbacks_in_progress = set()
+    callbacks_lock = _threading.Lock()
+    cdb_dispatch_lock = _threading.Lock()
     close = _threading.Event()
     services_lock = _threading.RLock()
     active_actions = {}
     active_actions_lock = _threading.RLock()
+
+    def _submit_callback(fn, message):
+        fut = pool.submit(fn, message)
+        with callbacks_lock:
+            callbacks_in_progress.add(fut)
+        def _cleanup(done_fut):
+            with callbacks_lock:
+                callbacks_in_progress.discard(done_fut)
+        fut.add_done_callback(_cleanup)
+        return fut
 
     def _trigger_abort(req_id, point, uinfo):
         entry = None
@@ -355,25 +367,38 @@ def _start_vm():
 
     def process_cdb_changes(message):
         from ncs import MOP_CREATED, MOP_DELETED, MOP_MODIFIED, MOP_VALUE_SET
-        changes = []
-        for change in message.cdb_changes.changes:
-            operation = {1: MOP_CREATED, 2: MOP_DELETED, 3: MOP_MODIFIED, 4: MOP_VALUE_SET}.get(change.operation)
-            if operation is None:
-                continue
-            changes.append((change.keypath, operation,
-                            change.old_value if change.has_old_value else None,
-                            change.new_value if change.has_new_value else None))
-        ordered = sorted(_VM_SUBSCRIBERS,
-                         key=lambda sub: min((r["priority"] for r in sub._registrations), default=0))
-        transaction = message.cdb_changes.context.transaction if message.cdb_changes.HasField("context") else 0
-        for subscriber in ordered:
-            if (subscriber.subtype == 4) != message.cdb_changes.operational:
-                continue
-            subscriber._dispatch(changes, transaction=transaction)
-        outgoing.put(_problem.MessageVm(response=_problem.ReponseRappel(
-            id_demande=message.id_demande,
-            success=_problem.SuccesRappel(),
-        )))
+        try:
+            with cdb_dispatch_lock:
+                changes = []
+                for change in message.cdb_changes.changes:
+                    operation = {1: MOP_CREATED, 2: MOP_DELETED, 3: MOP_MODIFIED, 4: MOP_VALUE_SET}.get(change.operation)
+                    if operation is None:
+                        continue
+                    changes.append((change.keypath, operation,
+                                    change.old_value if change.has_old_value else None,
+                                    change.new_value if change.has_new_value else None))
+                ordered = sorted(_VM_SUBSCRIBERS,
+                                 key=lambda sub: min((r["priority"] for r in sub._registrations), default=0))
+                transaction = message.cdb_changes.context.transaction if message.cdb_changes.HasField("context") else 0
+                for subscriber in ordered:
+                    if (subscriber.subtype == 4) != message.cdb_changes.operational:
+                        continue
+                    subscriber._dispatch(changes, transaction=transaction)
+            reply = _problem.ReponseRappel(
+                id_demande=message.id_demande,
+                success=_problem.SuccesRappel(),
+            )
+        except BaseException as exc:
+            reply = _problem.ReponseRappel(
+                id_demande=message.id_demande,
+                error=_problem.ErreurPont(
+                    code=_problem.CODE_ERREUR_EXCEPTION,
+                    class_name=exc.__class__.__module__ + "." + exc.__class__.__qualname__,
+                    message=str(exc),
+                    trace=_traceback.format_exc(),
+                ),
+            )
+        outgoing.put(_problem.MessageVm(response=reply))
 
     def process_nano(message):
         from ncs.dp import TransCtx
@@ -480,11 +505,11 @@ def _start_vm():
                 close.set()
                 break
             if kind in ("create", "modification"):
-                callbacks_in_progress.append(pool.submit(process_service, message))
+                _submit_callback(process_service, message)
             elif kind == "nano":
-                callbacks_in_progress.append(pool.submit(process_nano, message))
+                _submit_callback(process_nano, message)
             elif kind == "action":
-                callbacks_in_progress.append(pool.submit(process_action, message))
+                _submit_callback(process_action, message)
             elif kind == "abort_action":
                 from ncs.dp import UserInfo
                 ab = message.abort_action
@@ -495,16 +520,18 @@ def _start_vm():
                     daemon=True,
                 ).start()
             elif kind == "validation":
-                callbacks_in_progress.append(pool.submit(process_validation, message))
+                _submit_callback(process_validation, message)
             elif kind == "cdb_changes":
-                process_cdb_changes(message)
+                _submit_callback(process_cdb_changes, message)
     except BaseException as exc:
         setup_error = exc
     finally:
         close.set()
         if parent_stopped.is_set() and reference_flow:
             reference_flow[0].cancel()
-        _futures.wait(callbacks_in_progress, timeout=max(0, min(hello.delai_arret_ms, 30000)) / 1000.0)
+        with callbacks_lock:
+            pending_callbacks = list(callbacks_in_progress)
+        _futures.wait(pending_callbacks, timeout=max(0, min(hello.delai_arret_ms, 30000)) / 1000.0)
         pool.shutdown(wait=False, cancel_futures=True)
         _stop_services(services)
         _stop_services(nano_services)
@@ -1041,11 +1068,11 @@ class PlanComponent(object):
     def _state_path(self, state_name):
         if self._base_path is None:
             return None
-        return "%s/component{%s %s}/state{%s}" % (
+        from ncs.maapi import Key
+        return "%s/component%s/state%s" % (
             self._base_path,
-            self.type,
-            self.name,
-            state_name,
+            Key((self.type, self.name)),
+            Key(state_name),
         )
 
     def _sync_to_backend(self, state_name, status, when=None):
@@ -1107,8 +1134,9 @@ def get_device(node, name):
         root = get_root(node._backend)
         return root.devices.device[name]
     if isinstance(node, Transaction):
+        from ncs.maapi import Key
         _invalidate_schema_generation(node)
-        return get_node(node, "/ncs:devices/device{%s}" % str(name))
+        return get_node(node, "/ncs:devices/device" + str(Key(name)))
     raise TypeError("get_device : node doit être une racine maagic ou une transaction")
 
 

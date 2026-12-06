@@ -177,29 +177,7 @@ impl RecalculationEngine {
                 });
                 continue;
             }
-            let mut schema_path = String::new();
-            let mut point = None;
-            for step in path.steps() {
-                schema_path.push('/');
-                if let Some(module) = &step.module {
-                    schema_path.push_str(module);
-                    schema_path.push(':');
-                }
-                schema_path.push_str(&step.name);
-                point = entry
-                    .data
-                    .schema()
-                    .node(&schema_path)
-                    .ok()
-                    .and_then(|node| node.service_point())
-                    .filter(|point| !point.is_empty());
-                if point.is_some() {
-                    break;
-                }
-            }
-            let point = point.ok_or_else(|| ServiceError::UnknownServicePoint {
-                point: instance.text().to_owned(),
-            })?;
+            let point = crate::cycle::point_schema_of_instance(entry.data, instance)?;
             operations.push(OperationService::Modify {
                 instance: instance.clone(),
                 point,
