@@ -1323,38 +1323,47 @@ impl CliBackend {
         }
         .ok_or_else(|| validation(name, "unknown or stale prepared transaction"))?;
 
-        let fallback_inverse = build_cli_plan(device.plugin.as_ref(), &difference, &device.rules)
-            .ok()
-            .and_then(|plan| {
-                if plan.commands.is_empty() {
-                    Some(Vec::new())
-                } else {
-                    device
-                        .plugin
-                        .paired_inverse_commands(&difference, &plan.commands)
-                        .ok()
-                        .map(|pairs| {
-                            let mut lines = plan.enter;
-                            lines.extend(pairs.into_iter().map(|(_, inv)| inv));
-                            lines.extend(plan.validate);
-                            lines.extend(plan.exit);
-                            lines
-                        })
-                }
-            });
-
         let plugin = Arc::clone(&device.plugin);
         let work_diff = difference.clone();
         let device_name = name.to_owned();
+        let cursor_sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cursor_out = Arc::clone(&cursor_sent);
         let result = device
             .run(true, move |session| {
-                apply_with_return(plugin.as_ref(), session, &work_diff, &device_name)
+                let res = apply_with_return(plugin.as_ref(), session, &work_diff, &device_name);
+                cursor_out.store(session.cursor_plan(), Ordering::Relaxed);
+                res
             })
             .await;
         let report = match result {
             Ok(report) => report,
             Err(error) => {
                 if error.effect() != AdapterEffect::Unchanged {
+                    let cursor = cursor_sent.load(Ordering::Relaxed);
+                    let fallback_inverse =
+                        build_cli_plan(device.plugin.as_ref(), &difference, &device.rules)
+                            .ok()
+                            .and_then(|plan| {
+                                let command_parts = cursor
+                                    .saturating_sub(plan.enter.len())
+                                    .min(plan.commands.len());
+                                if command_parts == 0 {
+                                    Some(Vec::new())
+                                } else {
+                                    let sent_commands = &plan.commands[..command_parts];
+                                    device
+                                        .plugin
+                                        .paired_inverse_commands(&difference, sent_commands)
+                                        .ok()
+                                        .map(|pairs| {
+                                            let mut lines = plan.enter;
+                                            lines.extend(pairs.into_iter().map(|(_, inv)| inv));
+                                            lines.extend(plan.validate);
+                                            lines.extend(plan.exit);
+                                            lines
+                                        })
+                                }
+                            });
                     let mut book = lock(&device.book);
                     let seq = book.next();
                     let revert_token = format!("cli-rv-{seq}");
@@ -1394,6 +1403,7 @@ impl CliBackend {
         };
         let revert_token = {
             let mut book = lock(&device.book);
+            book.tx_reverts.remove(transaction_id);
             let seq = book.next();
             let revert_token = format!("cli-rv-{seq}");
             evict(&mut book.reverts, |r| r.seq);
@@ -1406,11 +1416,6 @@ impl CliBackend {
                     lines: inverse,
                 },
             );
-            if book.tx_reverts.len() >= MAX_KEPT {
-                book.tx_reverts.clear();
-            }
-            book.tx_reverts
-                .insert(transaction_id.to_owned(), revert_token.clone());
             revert_token
         };
         Ok(CommitOutcome {
@@ -1886,6 +1891,233 @@ mod tests {
             assert!(cleaned.contains("Banner line 0"));
             assert!(cleaned.contains("Banner line 31"));
             assert!(cleaned.trim_end().ends_with("router-01#"));
+        }
+    }
+
+    #[tokio::test]
+    async fn south01_cli_rejects_empty_revert_after_success_and_bounds_failed_commit_undo() {
+        use super::*;
+        use std::collections::VecDeque;
+
+        struct ScriptedCliTransport {
+            replies: VecDeque<Result<Vec<u8>, ConnectionError>>,
+        }
+        impl TransportCli for ScriptedCliTransport {
+            fn write(&mut self, _bytes: &[u8]) -> Result<(), ConnectionError> {
+                Ok(())
+            }
+            fn read(&mut self, _timeout: Duration) -> Result<Vec<u8>, ConnectionError> {
+                self.replies
+                    .pop_front()
+                    .unwrap_or(Err(ConnectionError::ClosedSession))
+            }
+        }
+
+        let yang = r#"
+            module m {
+                yang-version 1.1;
+                namespace "urn:test:cli";
+                prefix m;
+                container sys {
+                    leaf host { type string; }
+                    leaf motd { type string; }
+                }
+            }
+        "#;
+        let decl = r#"
+name: test-cli
+prompts: { user: '^\S+>\s?$', privileged: '^\S+#\s?$', config: '^\S+#\s?$' }
+modes: { enter_config: ["configure terminal"], exit_config: ["end"], validate: [], commit: [], abort: [] }
+errors: ['^% Invalid']
+ignore: []
+command_timeout_ms: 5000
+show:
+  - path: /m:sys/host
+    command: "show running-config"
+    parser: { type: regex_lines, pattern: '^hostname (?P<h>\S+)$', leaf: host }
+config:
+  - path: /m:sys/host
+    create: ["hostname {value}"]
+    delete: ["no hostname"]
+    inverse: { create: ["no hostname {value}"], delete: ["hostname {value}"] }
+    depends_on: []
+  - path: /m:sys/motd
+    create: ["banner {value}"]
+    delete: ["no banner"]
+    inverse: { create: ["no banner {value}"], delete: ["banner {value}"] }
+    depends_on: ["/m:sys/host"]
+leaves: {}
+"#;
+        let b_res = ContextBuilder::new().add_module_text(yang, FormatSource::Yang);
+        assert!(b_res.is_ok());
+        let Ok(builder) = b_res else {
+            return;
+        };
+        let c_res = builder.compile();
+        assert!(c_res.is_ok());
+        let Ok(compiled) = c_res else {
+            return;
+        };
+        let context = Arc::new(compiled);
+        let modules = vec![ModuleYang {
+            name: "m".into(),
+            revision: None,
+            text: yang.into(),
+        }];
+        let p_res = GenericCliPlugin::from_yaml(decl, modules);
+        assert!(p_res.is_ok());
+        let Ok(plugin) = p_res else {
+            return;
+        };
+        let capabilities = plugin.capabilities();
+        let rules = plugin
+            .declaration()
+            .session_rules()
+            .with_capabilities(&capabilities);
+
+        let backend_res = CliBackend::new();
+        assert!(backend_res.is_ok());
+        let Ok(backend) = backend_res else {
+            return;
+        };
+        let link = Arc::new(Link {
+            device: "sw1".into(),
+            host: "127.0.0.1".into(),
+            port: 22,
+            wire: Wire::Telnet,
+            allow_telnet: true,
+            user: "u".into(),
+            password: Secret::new("p".into()),
+            enable: None,
+            fingerprint: None,
+        });
+
+        // 1) Partial failed commit: `configure terminal` succeeds, command 1 (`hostname r2`) fails
+        //    on transport close AND rollback fails -> effect Uncertain.
+        //    Command 2 (`banner hi`) was NEVER sent, so `no banner` must NOT appear in fallback undo!
+        let first_cmd_fails = SupervisedCliSession::new_value(
+            Box::new(ScriptedCliTransport {
+                replies: VecDeque::from([
+                    Ok(b"router#".to_vec()),             // resynchronize()
+                    Ok(b"router#".to_vec()),             // configure terminal
+                    Err(ConnectionError::ClosedSession), // command 1 (`hostname r2`) fails; command 2 (`banner hi`) NEVER sent!
+                ]),
+            }),
+            rules.clone(),
+        );
+        let dev = Arc::new(Device {
+            name: "sw1".into(),
+            plugin: Arc::new(plugin),
+            context: Arc::clone(&context),
+            link,
+            rules: rules.clone(),
+            capabilities,
+            secrets: Vec::new(),
+            actions: BTreeMap::new(),
+            slot: tokio::sync::Mutex::new(Some(first_cmd_fails)),
+            revert_lock: tokio::sync::Mutex::new(()),
+            book: Mutex::new(Book::default()),
+        });
+        lock(&backend.devices).insert("sw1".into(), Arc::clone(&dev));
+
+        let empty_tree = DataTree::new(Arc::clone(&context));
+        let mut desired_tree = DataTree::new(Arc::clone(&context));
+        let ph = DataPath::parse("/m:sys/host");
+        let pm = DataPath::parse("/m:sys/motd");
+        assert!(ph.is_ok() && pm.is_ok());
+        let (Ok(ph), Ok(pm)) = (ph, pm) else {
+            return;
+        };
+        assert!(desired_tree.define_text(&ph, "r2").is_ok());
+        assert!(desired_tree.define_text(&pm, "hi").is_ok());
+        let diff_res = diff(&empty_tree, &desired_tree);
+        assert!(diff_res.is_ok());
+        let Ok(two_diff) = diff_res else {
+            return;
+        };
+        {
+            let mut book = lock(&dev.book);
+            book.prepared.insert(
+                "tx-first-fail".into(),
+                Prepared {
+                    seq: 1,
+                    token: "tok-2".into(),
+                    diff: two_diff,
+                },
+            );
+        }
+        let fail_res_2 = backend.do_commit("sw1", "tx-first-fail", "tok-2").await;
+        assert!(fail_res_2.is_err());
+        {
+            let book = lock(&dev.book);
+            let mapped = book.tx_reverts.get("tx-first-fail").cloned();
+            assert!(mapped.is_some());
+            if let Some(rv_tok) = mapped {
+                let lines = book
+                    .reverts
+                    .get(&rv_tok)
+                    .and_then(|r| r.lines.clone())
+                    .unwrap_or_default();
+                assert!(
+                    lines.iter().any(|l| l == "no hostname r2"),
+                    "sent command 1 must be in fallback undo: {lines:?}"
+                );
+                assert!(
+                    !lines.iter().any(|l| l.contains("banner")),
+                    "unsent command 2 must NEVER be in fallback undo: {lines:?}"
+                );
+            }
+        }
+
+        // 2) Succeeded commit: `revert` with `revert_token = ""` MUST be rejected!
+        let mut one_tree = DataTree::new(Arc::clone(&context));
+        assert!(one_tree.define_text(&ph, "r3").is_ok());
+        let one_diff_res = diff(&empty_tree, &one_tree);
+        assert!(one_diff_res.is_ok());
+        let Ok(one_diff) = one_diff_res else {
+            return;
+        };
+        let ok_session = SupervisedCliSession::new_value(
+            Box::new(ScriptedCliTransport {
+                replies: VecDeque::from([
+                    Ok(b"router#".to_vec()), // resynchronize()
+                    Ok(b"router#".to_vec()), // configure terminal
+                    Ok(b"router#".to_vec()), // hostname r3
+                    Ok(b"router#".to_vec()), // end
+                    Ok(b"router#".to_vec()), // resynchronize() for real revert
+                    Ok(b"router#".to_vec()), // configure terminal (revert)
+                    Ok(b"router#".to_vec()), // no hostname (revert)
+                    Ok(b"router#".to_vec()), // end (revert)
+                ]),
+            }),
+            rules,
+        );
+        *dev.slot.lock().await = Some(ok_session);
+        {
+            let mut book = lock(&dev.book);
+            book.prepared.insert(
+                "tx-ok".into(),
+                Prepared {
+                    seq: 3,
+                    token: "tok-ok".into(),
+                    diff: one_diff,
+                },
+            );
+        }
+        let ok_commit = backend.do_commit("sw1", "tx-ok", "tok-ok").await;
+        assert!(ok_commit.is_ok());
+        if let Ok(committed) = ok_commit {
+            // Empty revert_token MUST fail after succeeded commit!
+            let spoof = backend.do_revert("sw1", "tx-ok", "").await;
+            assert!(
+                matches!(spoof, Err(AdapterError::RevertFailed { .. })),
+                "empty revert_token must be rejected after succeeded commit"
+            );
+            // Real revert_token succeeds!
+            let genuine = backend
+                .do_revert("sw1", "tx-ok", &committed.revert_token)
+                .await;
+            assert!(genuine.is_ok());
         }
     }
 }

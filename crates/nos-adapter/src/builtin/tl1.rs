@@ -2916,6 +2916,7 @@ impl Tl1Backend {
         let count = steps.len();
         let revert_token = {
             let mut book = lock(&device.book);
+            book.tx_reverts.remove(transaction_id);
             let seq = book.next();
             let revert_token = format!("tl1-rv-{seq}");
             evict(&mut book.reverts, |r| r.seq);
@@ -2929,11 +2930,6 @@ impl Tl1Backend {
                     done: count == 0,
                 },
             );
-            if book.tx_reverts.len() >= MAX_KEPT {
-                book.tx_reverts.clear();
-            }
-            book.tx_reverts
-                .insert(transaction_id.to_owned(), revert_token.clone());
             revert_token
         };
         Ok(CommitOutcome {

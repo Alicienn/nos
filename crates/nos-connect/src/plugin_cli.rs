@@ -987,6 +987,11 @@ impl SupervisedCliSession {
         self.usable = false;
         Err(plugin_error("", "resynchronization without prompt"))
     }
+
+    /// Number of lines of the imposed plan actually sent so far (`enter` + `commands` + `validate` + `exit`).
+    pub fn cursor_plan(&self) -> usize {
+        self.cursor_plan
+    }
 }
 
 impl std::fmt::Debug for SupervisedCliSession {

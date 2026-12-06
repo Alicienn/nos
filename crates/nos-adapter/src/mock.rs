@@ -816,8 +816,10 @@ impl Inner {
             device.prepared.remove(&request.transaction_id);
             device.config = next;
             let revert_token = if rollback == v1::RollbackStrategy::None {
+                device.tx_reverts.remove(&request.transaction_id);
                 String::new()
             } else {
+                device.tx_reverts.remove(&request.transaction_id);
                 let revert_token = self.new_token();
                 device.reverts.insert(
                     revert_token.clone(),
@@ -827,9 +829,6 @@ impl Inner {
                         done: false,
                     },
                 );
-                device
-                    .tx_reverts
-                    .insert(request.transaction_id.clone(), revert_token.clone());
                 revert_token
             };
             Ok((revert_token, steps))

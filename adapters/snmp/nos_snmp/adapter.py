@@ -247,14 +247,13 @@ class SnmpAdapter(Adapter):
             count, revert_token = await writer.apply_plan(found.session, plan)
         except AdapterFault as exc:
             if exc.effect != FaultEffect.UNCHANGED:
-                fallback = writer.encode_revert(writer.undo_sequence(list(plan.varbinds)))
+                reached = getattr(exc, "reached_varbinds", [])
+                fallback = writer.encode_revert(writer.undo_sequence(list(reached)))
                 self._tx_reverts[(device, transaction_id)] = fallback
                 while len(self._tx_reverts) > MAX_REVERTED:
                     self._tx_reverts.popitem(last=False)
             raise
-        self._tx_reverts[(device, transaction_id)] = revert_token
-        while len(self._tx_reverts) > MAX_REVERTED:
-            self._tx_reverts.popitem(last=False)
+        self._tx_reverts.pop((device, transaction_id), None)
         return CommitResult(revert_token=revert_token, steps_applied=count)
 
     async def abort(self, device: str, transaction_id: str, token: str) -> None:
@@ -266,7 +265,12 @@ class SnmpAdapter(Adapter):
     async def revert(self, device: str, transaction_id: str, revert_token: str) -> None:
         """Write the previous values back; a token already reverted is a success and sends nothing."""
         found = self._device(device)
-        effective_token = revert_token or self._tx_reverts.get((device, transaction_id), "")
+        if revert_token == "":
+            effective_token = self._tx_reverts.get((device, transaction_id), "")
+            if not effective_token:
+                raise ValidationFailed("the revert token is not valid")
+        else:
+            effective_token = revert_token
         key = (device, hashlib.sha256(f"{transaction_id}|{effective_token}".encode("utf-8", "replace")).hexdigest())
         if key in self._reverted:
             return

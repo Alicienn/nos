@@ -614,6 +614,7 @@ class RestAdapter(Adapter):
         if dev.rollback == "none":
             fault.effect = FaultEffect.MODIFIED if applied else (FaultEffect.UNCERTAIN if unknown else FaultEffect.UNCHANGED)
             return
+        upto = failed + (1 if unknown else 0)
         clean = True
         for index in ([failed] if unknown else []) + list(reversed(applied)):
             if not await self._run_undo(dev, plan.undo[index]):
@@ -622,7 +623,7 @@ class RestAdapter(Adapter):
             fault.effect = FaultEffect.UNCHANGED
         else:
             fault.effect = FaultEffect.MODIFIED if applied else FaultEffect.UNCERTAIN
-            _remember(dev.reverts, transaction_id, _Reverts(secrets.token_hex(16), list(plan.undo)), MAX_REVERTS)
+            _remember(dev.reverts, transaction_id, _Reverts("", list(plan.undo[:upto])), MAX_REVERTS)
 
     async def abort(self, device: str, transaction_id: str, token: str) -> None:
         """Drop the plan."""
@@ -637,7 +638,7 @@ class RestAdapter(Adapter):
         if dev.rollback == "none":
             raise NotSupported("the mapping declares rollback none: nothing can be undone")
         record = dev.reverts.get(transaction_id)
-        if record is None or (revert_token != "" and not secrets.compare_digest(record.token, str(revert_token))):
+        if record is None or not secrets.compare_digest(record.token, str(revert_token)):
             raise ValidationFailed("the revert token is unknown")
         if record.done:
             return

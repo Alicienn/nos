@@ -690,15 +690,21 @@ impl AdapterBackend for GrpcBackend {
             };
             let mut client = self.client.clone();
             let response = self.invoke(Rpc::Commit, client.commit(request)).await?;
-            if !response.revert_token.is_empty() && response.revert_token.len() <= MAX_TOKEN_BYTES {
-                let mut map = locked(&self.tx_reverts);
-                if map.len() >= MAX_REVERT_HINTS {
-                    map.clear();
+            if response.fault.is_some() {
+                if !response.revert_token.is_empty()
+                    && response.revert_token.len() <= MAX_TOKEN_BYTES
+                {
+                    let mut map = locked(&self.tx_reverts);
+                    if map.len() >= MAX_REVERT_HINTS {
+                        map.clear();
+                    }
+                    map.insert(
+                        (device.to_owned(), transaction_id.to_owned()),
+                        response.revert_token.clone(),
+                    );
                 }
-                map.insert(
-                    (device.to_owned(), transaction_id.to_owned()),
-                    response.revert_token.clone(),
-                );
+            } else {
+                locked(&self.tx_reverts).remove(&(device.to_owned(), transaction_id.to_owned()));
             }
             self.check_fault(Rpc::Commit, device, response.fault)?;
             check_len("revert token", response.revert_token.len(), MAX_TOKEN_BYTES)?;
@@ -1151,6 +1157,88 @@ fail_points:
             Some("user-v2"),
             "reconnect after NOT_CONNECTED must re-resolve rotated CredentialRefs"
         );
+        mock.stop().await;
+    }
+
+    #[tokio::test]
+    async fn south01_mock_and_grpc_reject_empty_revert_token_after_succeeded_commit() {
+        use crate::backend::{Change, ChangeOp};
+
+        let script_yaml = r#"
+capabilities:
+  adapter_name: mock
+  adapter_version: "1.0.0"
+  rollback: INVERSE_COMMANDS
+devices:
+  r1:
+    config: {}
+"#;
+        let script_res: Result<MockScript, _> = yaml_serde::from_str(script_yaml);
+        assert!(script_res.is_ok());
+        let Ok(script) = script_res else {
+            return;
+        };
+        let sock_dir = std::env::temp_dir();
+        let token = "22".repeat(32);
+        let mock_res = MockAdapter::spawn_in_process(&sock_dir, &token, script).await;
+        assert!(mock_res.is_ok());
+        let Ok(mock) = mock_res else {
+            return;
+        };
+        let cfg = GrpcClientConfig {
+            socket_path: mock.socket_path().to_path_buf(),
+            token,
+            max_message_bytes: crate::protocol::MAX_MESSAGE_BYTES,
+            deadlines: RPC_DEADLINES,
+            notification_buffer: 32,
+        };
+        let backend_res = GrpcBackend::connect(cfg).await;
+        assert!(backend_res.is_ok());
+        let Ok(backend) = backend_res else {
+            mock.stop().await;
+            return;
+        };
+        let target = ConnectionTarget {
+            device: "r1".into(),
+            address: "10.0.0.1".into(),
+            port: 830,
+            settings_json: "{}".into(),
+            host_fingerprint: None,
+        };
+        assert!(
+            AdapterBackend::connect(&backend, &target, &Credentials::with_username("admin"))
+                .await
+                .is_ok()
+        );
+        let changes = [Change {
+            path: "/m:top/a".into(),
+            op: ChangeOp::Create,
+            value_json: "\"hello\"".into(),
+            order: 0,
+        }];
+        let prep_res = backend.prepare("r1", "tx-ok", &changes, None, false).await;
+        assert!(prep_res.is_ok());
+        let Ok(prep) = prep_res else {
+            mock.stop().await;
+            return;
+        };
+        let commit_res = backend.commit("r1", "tx-ok", &prep.token).await;
+        assert!(commit_res.is_ok());
+        if let Ok(committed) = commit_res {
+            // Empty revert_token MUST be rejected after a succeeded commit!
+            let spoof = backend.revert("r1", "tx-ok", "").await;
+            assert!(
+                spoof.is_err(),
+                "empty revert_token must not bypass token check after a succeeded commit"
+            );
+            // Real revert_token restores config cleanly.
+            assert!(
+                backend
+                    .revert("r1", "tx-ok", &committed.revert_token)
+                    .await
+                    .is_ok()
+            );
+        }
         mock.stop().await;
     }
 }

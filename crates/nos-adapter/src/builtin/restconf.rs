@@ -1107,6 +1107,7 @@ impl RestconfBackend {
         let revert_token = self.next_id("rv");
         if prepared.edits.is_empty() {
             let mut transactions = lock(&device.transactions);
+            transactions.tx_reverts.remove(transaction_id);
             transactions.committed.insert(
                 revert_token.clone(),
                 Committed {
@@ -1115,12 +1116,6 @@ impl RestconfBackend {
                     reverted: false,
                 },
             );
-            if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
-                transactions.tx_reverts.clear();
-            }
-            transactions
-                .tx_reverts
-                .insert(transaction_id.to_owned(), revert_token.clone());
             return Ok(CommitOutcome {
                 revert_token,
                 steps_applied: 0,
@@ -1138,21 +1133,21 @@ impl RestconfBackend {
             }
         }
 
-        let commit_res: Result<u32, AdapterError> = if prepared.patch {
+        let commit_res: Result<u32, (AdapterError, Vec<Undo>)> = if prepared.patch {
             let document = patch_document(&prepared.edits).map_err(|e| map_error(name, e, true))?;
             device
                 .client
                 .yang_patch("", &document, prepared.base_etag.as_deref())
                 .await
                 .map(|_| 1)
-                .map_err(|e| map_error(name, e, true))
+                .map_err(|e| (map_error(name, e, true), undo_of(&prepared.edits)))
         } else {
             self.commit_sequence(name, &device, &prepared).await
         };
 
         let steps_applied = match commit_res {
             Ok(steps) => steps,
-            Err(error) => {
+            Err((error, partial_undo)) => {
                 if error.effect() != AdapterEffect::Unchanged {
                     let mut transactions = lock(&device.transactions);
                     if transactions.committed.len() >= MAX_KEPT_TRANSACTIONS {
@@ -1161,7 +1156,7 @@ impl RestconfBackend {
                     transactions.committed.insert(
                         revert_token.clone(),
                         Committed {
-                            undo: undo_of(&prepared.edits),
+                            undo: partial_undo,
                             in_progress: false,
                             reverted: false,
                         },
@@ -1178,6 +1173,7 @@ impl RestconfBackend {
         };
 
         let mut transactions = lock(&device.transactions);
+        transactions.tx_reverts.remove(transaction_id);
         if transactions.committed.len() >= MAX_KEPT_TRANSACTIONS {
             transactions.committed.retain(|_, c| !c.reverted);
         }
@@ -1189,25 +1185,20 @@ impl RestconfBackend {
                 reverted: false,
             },
         );
-        if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
-            transactions.tx_reverts.clear();
-        }
-        transactions
-            .tx_reverts
-            .insert(transaction_id.to_owned(), revert_token.clone());
         Ok(CommitOutcome {
             revert_token,
             steps_applied,
         })
     }
 
-    /// Sends the edits one by one; a failure undoes the requests already applied.
+    /// Sends the edits one by one; a failure undoes the requests already applied and returns
+    /// `(error, bounded_undo)` containing only `undo_of(&prepared.edits[..upto])` if recovery fails.
     async fn commit_sequence(
         &self,
         name: &str,
         device: &Device,
         prepared: &Prepared,
-    ) -> Result<u32, AdapterError> {
+    ) -> Result<u32, (AdapterError, Vec<Undo>)> {
         let mut etag = prepared.base_etag.clone();
         let guarded = etag.is_some();
         let total = prepared.edits.len();
@@ -1259,24 +1250,21 @@ impl RestconfBackend {
                         applied
                     };
                     if upto == 0 {
-                        return Err(mapped);
+                        return Err((mapped, Vec::new()));
                     }
-                    let undo: Vec<Undo> = prepared
-                        .edits
-                        .iter()
-                        .take(upto)
-                        .rev()
-                        .map(|e| e.undo.clone())
-                        .collect();
+                    let undo = undo_of(&prepared.edits[..upto]);
                     return match run_undo(&device.client, &undo).await {
-                        Ok(()) => Err(with_effect(mapped, AdapterEffect::Unchanged)),
-                        Err(undo_error) => Err(AdapterError::Internal {
-                            message: format!(
-                                "the commit failed and its undo failed too: {}",
-                                sanitize(&undo_error.to_string(), 256)
-                            ),
-                            effect: AdapterEffect::Modified,
-                        }),
+                        Ok(()) => Err((with_effect(mapped, AdapterEffect::Unchanged), Vec::new())),
+                        Err(undo_error) => Err((
+                            AdapterError::Internal {
+                                message: format!(
+                                    "the commit failed and its undo failed too: {}",
+                                    sanitize(&undo_error.to_string(), 256)
+                                ),
+                                effect: AdapterEffect::Modified,
+                            },
+                            undo,
+                        )),
                     };
                 }
             }
@@ -1644,4 +1632,158 @@ impl AdapterBackend for RestconfBackend {
 /// Factory called by [`crate::builtin::create`] for `BuiltinKind::Restconf`.
 pub fn create() -> Result<Arc<dyn AdapterBackend>, AdapterError> {
     Ok(Arc::new(RestconfBackend::new()?))
+}
+
+#[cfg(test)]
+mod south_audit_tests {
+    use super::*;
+    use nos_connect::restconf_client::RestconfTls;
+    use nos_testkit::sim_restconf::{SimRestconf, SimRestconfConfig, SimulatedFailure};
+
+    #[tokio::test]
+    async fn south01_restconf_rejects_empty_revert_after_success_and_bounds_failed_sequence_undo() {
+        let sim_res = SimRestconf::start(SimRestconfConfig {
+            initial_data: json!({ "m:top": {} }),
+            ..SimRestconfConfig::default()
+        })
+        .await;
+        assert!(sim_res.is_ok());
+        let Ok(sim) = sim_res else {
+            return;
+        };
+
+        let cfg = RestconfConfig {
+            device: "rc1".into(),
+            base_url: format!("https://localhost:{}", sim.address().port()),
+            tls: RestconfTls::PinnedSha256 {
+                fingerprint_sha256: sim.fingerprint_sha256().to_owned(),
+            },
+            auth: RestconfAuth::None,
+            timeout: Duration::from_secs(5),
+            max_body_bytes: RESTCONF_MAX_BODY_BYTES,
+        };
+        let client_res = RestconfClient::connect(cfg).await;
+        assert!(client_res.is_ok());
+        let Ok(mut client) = client_res else {
+            sim.stop().await;
+            return;
+        };
+        assert!(client.set_root("/restconf").is_ok());
+
+        let backend_res = RestconfBackend::new();
+        assert!(backend_res.is_ok());
+        let Ok(backend) = backend_res else {
+            sim.stop().await;
+            return;
+        };
+        let dev = Arc::new(Device {
+            client,
+            yang_patch: false,
+            stream: "NETCONF".into(),
+            revert_lock: tokio::sync::Mutex::new(()),
+            transactions: Mutex::new(Transactions::default()),
+        });
+        lock(&backend.devices).insert("rc1".into(), Arc::clone(&dev));
+
+        // 1) Succeeded commit: `do_revert("rc1", "tx-ok", "")` MUST fail!
+        {
+            let mut txs = lock(&dev.transactions);
+            txs.prepared.insert(
+                "tx-ok".into(),
+                Prepared {
+                    token: "tok-ok".into(),
+                    edits: vec![Edit {
+                        op: EditOp::Create,
+                        resource: "m:top/a".into(),
+                        body: Some(r#"{"m:a":"1"}"#.into()),
+                        sensitive: false,
+                        undo: Undo::Delete("m:top/a".into()),
+                    }],
+                    patch: false,
+                    base_etag: None,
+                },
+            );
+        }
+        let ok_res = backend.do_commit("rc1", "tx-ok", "tok-ok").await;
+        assert!(ok_res.is_ok());
+        if let Ok(committed) = ok_res {
+            let spoof = backend.do_revert("rc1", "tx-ok", "").await;
+            assert!(
+                matches!(spoof, Err(AdapterError::RevertFailed { .. })),
+                "empty revert_token must be rejected after succeeded RESTCONF commit"
+            );
+            let genuine = backend
+                .do_revert("rc1", "tx-ok", &committed.revert_token)
+                .await;
+            assert!(genuine.is_ok());
+        }
+
+        // 2) Failed sequence at edit #0 of 3 (`ConnectionCut` -> `Uncertain`, `upto = 1`) with
+        //    failed inline undo (`ConnectionCut` -> `Modified`): recorded undo MUST contain ONLY
+        //    edit #0 (`m:top/a`) and NEVER never-sent edits #1 (`m:top/b`) or #2 (`m:top/c`)!
+        sim.inject(SimulatedFailure::ConnectionCut).await;
+        sim.inject(SimulatedFailure::ConnectionCut).await;
+        {
+            let mut txs = lock(&dev.transactions);
+            txs.prepared.insert(
+                "tx-part".into(),
+                Prepared {
+                    token: "tok-part".into(),
+                    edits: vec![
+                        Edit {
+                            op: EditOp::Create,
+                            resource: "m:top/a".into(),
+                            body: Some(r#"{"m:a":"1"}"#.into()),
+                            sensitive: false,
+                            undo: Undo::Delete("m:top/a".into()),
+                        },
+                        Edit {
+                            op: EditOp::Create,
+                            resource: "m:top/b".into(),
+                            body: Some(r#"{"m:b":"2"}"#.into()),
+                            sensitive: false,
+                            undo: Undo::Delete("m:top/b".into()),
+                        },
+                        Edit {
+                            op: EditOp::Create,
+                            resource: "m:top/c".into(),
+                            body: Some(r#"{"m:c":"3"}"#.into()),
+                            sensitive: false,
+                            undo: Undo::Delete("m:top/c".into()),
+                        },
+                    ],
+                    patch: false,
+                    base_etag: None,
+                },
+            );
+        }
+        let part_res = backend.do_commit("rc1", "tx-part", "tok-part").await;
+        assert!(part_res.is_err());
+        {
+            let txs = lock(&dev.transactions);
+            let rv_key = txs.tx_reverts.get("tx-part").cloned();
+            assert!(rv_key.is_some());
+            if let Some(key) = rv_key
+                && let Some(entry) = txs.committed.get(&key)
+            {
+                let targets: Vec<&str> = entry
+                    .undo
+                    .iter()
+                    .map(|u| match u {
+                        Undo::Delete(r) | Undo::Put { resource: r, .. } => r.as_str(),
+                    })
+                    .collect();
+                assert_eq!(
+                    targets,
+                    vec!["m:top/a"],
+                    "never-sent edits b and c must NOT be in partial undo: {targets:?}"
+                );
+            }
+        }
+        // Compensating revert with `revert_token = ""` succeeds on failed-commit recovery.
+        let recovered = backend.do_revert("rc1", "tx-part", "").await;
+        assert!(recovered.is_ok());
+
+        sim.stop().await;
+    }
 }

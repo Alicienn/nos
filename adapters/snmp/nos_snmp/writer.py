@@ -731,12 +731,17 @@ async def apply_plan(session: SnmpSession, plan: SetPlan) -> tuple[int, str]:
         try:
             reply = await _send(session, chunk)
         except Timeout:
-            raise await _after_timeout(session, plan, chunk, applied) from None
+            timed_out = await _after_timeout(session, plan, chunk, applied)
+            timed_out.reached_varbinds = list(applied) + list(chunk)  # type: ignore[attr-defined]
+            raise timed_out from None
         except AdapterFault as exc:
             exc.effect = await _unwind(session, applied)
+            exc.reached_varbinds = list(applied)  # type: ignore[attr-defined]
             raise
         if reply.status != 0:
-            raise RejectedByDevice(_refusal(chunk, reply), effect=await _unwind(session, applied))
+            refused = RejectedByDevice(_refusal(chunk, reply), effect=await _unwind(session, applied))
+            refused.reached_varbinds = list(applied)  # type: ignore[attr-defined]
+            raise refused
         applied.extend(chunk)
     return len(applied), encode_revert(undo_sequence(applied))
 

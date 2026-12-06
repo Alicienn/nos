@@ -972,6 +972,7 @@ impl GnmiBackend {
         let revert_token = self.next_id("rv");
         if prepared.plan.is_empty() {
             let mut transactions = lock(&device.transactions);
+            transactions.tx_reverts.remove(transaction_id);
             transactions.committed.insert(
                 revert_token.clone(),
                 Committed {
@@ -980,12 +981,6 @@ impl GnmiBackend {
                     reverted: false,
                 },
             );
-            if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
-                transactions.tx_reverts.clear();
-            }
-            transactions
-                .tx_reverts
-                .insert(transaction_id.to_owned(), revert_token.clone());
             return Ok(CommitOutcome {
                 revert_token,
                 steps_applied: 0,
@@ -1031,6 +1026,7 @@ impl GnmiBackend {
         }
         let steps_applied = u32::try_from(prepared.plan.operation_count()).unwrap_or(u32::MAX);
         let mut transactions = lock(&device.transactions);
+        transactions.tx_reverts.remove(transaction_id);
         if transactions.committed.len() >= MAX_KEPT_TRANSACTIONS {
             transactions.committed.retain(|_, c| !c.reverted);
         }
@@ -1042,12 +1038,6 @@ impl GnmiBackend {
                 reverted: false,
             },
         );
-        if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
-            transactions.tx_reverts.clear();
-        }
-        transactions
-            .tx_reverts
-            .insert(transaction_id.to_owned(), revert_token.clone());
         Ok(CommitOutcome {
             revert_token,
             steps_applied,
