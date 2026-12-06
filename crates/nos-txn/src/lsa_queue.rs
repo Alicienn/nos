@@ -1963,11 +1963,24 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
         rollback_failed: rollback_failed.clone(),
     };
     // Service memory/data annexes describe the whole service instance across all touched lower
-    // nodes; never delete or overwrite them when any lower node failed (`Active::top_annexes`).
+    // nodes. When a lower node failed, a removal is never applied (CARB-01: the devices that kept
+    // the change still carry the service), but the content written for the instance is kept, so
+    // that the top node remembers a service that a `continue` / not-atomic element left on the
+    // devices that accepted it (D19) and can delete it from them later.
+    let kept_annexes: Vec<TopAnnex>;
     let effective_annexes: &[TopAnnex] = if failed.is_empty() {
         &snap.annexes
-    } else {
+    } else if groups.is_empty() {
+        // Nothing accepted is recorded (rollback policy, or every lower node failed).
         &[]
+    } else {
+        kept_annexes = snap
+            .annexes
+            .iter()
+            .filter(|(_, bytes)| bytes.is_some())
+            .cloned()
+            .collect();
+        &kept_annexes
     };
     let written = write_top_store(
         inner,
