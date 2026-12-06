@@ -272,17 +272,34 @@ pub struct ExtractionUri {
 /// assert!(e.device.is_some());
 /// # Ok(()) }
 /// ```
+fn is_devices_segment(segment: &str) -> bool {
+    matches!(segment, "ncs:devices" | "tailf-ncs:devices")
+}
+
+fn strip_device_segment(segment: &str) -> Option<&str> {
+    segment
+        .strip_prefix("device=")
+        .or_else(|| segment.strip_prefix("ncs:device="))
+        .or_else(|| segment.strip_prefix("tailf-ncs:device="))
+}
+
+fn is_config_segment(segment: &str) -> bool {
+    matches!(segment, "config" | "ncs:config" | "tailf-ncs:config")
+}
+
+/// Extracts any `/ncs:devices/device=<id>/config` or `/tailf-ncs:devices/device=<id>/config`
+/// target and its device-local remainder from a `/restconf/data/...` URI.
 pub fn extract_device(uri: &str) -> Result<ExtractionUri, NorthError> {
     let entry_path = uri.split('?').next().unwrap_or_default();
     let segments = entry_path.strip_prefix("/restconf/data/").unwrap_or("");
     let parts: Vec<&str> = segments.split('/').collect();
-    if parts.first() == Some(&"ncs:devices") {
+    if parts.first().copied().is_some_and(is_devices_segment) {
         for i in 0..parts.len().saturating_sub(2) {
-            if parts[i] == "ncs:devices"
-                && parts[i + 1].starts_with("device=")
-                && parts[i + 2] == "config"
+            if is_devices_segment(parts[i])
+                && let Some(raw_id) = strip_device_segment(parts[i + 1])
+                && is_config_segment(parts[i + 2])
             {
-                let id_text = decode_percent(parts[i + 1].strip_prefix("device=").unwrap_or(""))?;
+                let id_text = decode_percent(raw_id)?;
                 let id = DeviceId::new(&id_text)
                     .map_err(|_| protocol(ErrorLabel::InvalidValue, "invalid device identifier"))?;
                 let remains = parts.get(i + 3..).unwrap_or_default().join("/");
@@ -1451,19 +1468,10 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
         Ok(p) => p,
         Err(e) => return error_response(&e, SituationHttp::General, format_accept(request)),
     };
-    if let Some(response) = authorize_base_uri(context, request) {
-        return response;
-    }
     let (schema, target, path) = match target_and_schema(context, request).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    if let Err(e) = context
-        .core
-        .authorize(&request.identity, AccessAction::Write, &target)
-    {
-        return error_response(&e, SituationHttp::General, format_accept(request));
-    }
     if request.body.len() > context.limits.message_max_size {
         return error_response(
             &NorthError::Limit {
@@ -1546,6 +1554,7 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
             format,
         );
     }
+    let before_create = running.clone();
     let before_insertion = parameters.insertion.as_ref().map(|_| running.clone());
     if let Err(e) = merge_tree(&mut running, &decoded) {
         return error_response(&data_error(e, false), SituationHttp::General, format);
@@ -1554,6 +1563,17 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
         (parameters.insertion.as_ref(), before_insertion.as_ref())
         && let Err(e) = position_insertion(prior, &mut running, &parent, position, &schema, None)
     {
+        return error_response(&e, SituationHttp::General, format);
+    }
+    if let Err(e) = authorize_tree_mutation(
+        context,
+        &request.identity,
+        &target,
+        &schema,
+        (&before_create, &running),
+        Some(&decoded),
+        crate::nacm::AccessType::Create,
+    ) {
         return error_response(&e, SituationHttp::General, format);
     }
     execute_write(
@@ -1606,9 +1626,6 @@ pub async fn modify(context: &ListenersContext, request: &RestconfRequest) -> Re
 /// # }
 /// ```
 pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> RestconfResponse {
-    if let Some(response) = authorize_base_uri(context, request) {
-        return response;
-    }
     let (schema, target, path) = match target_and_schema(context, request).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -1622,12 +1639,6 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
             SituationHttp::General,
             format_accept(request),
         );
-    }
-    if let Err(e) = context
-        .core
-        .authorize(&request.identity, AccessAction::Write, &target)
-    {
-        return error_response(&e, SituationHttp::General, format_accept(request));
     }
     if path
         .steps()
@@ -1653,7 +1664,17 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
     }
     let (mut running, version_base) = match read_write_target(context, request, &target).await {
         Ok(Some(v)) => v,
-        Ok(None) => return absent(request),
+        Ok(None) => {
+            if let Err(e) = context.core.authorize_crud(
+                &request.identity,
+                crate::nacm::AccessType::Delete,
+                &target,
+                Some(&schema),
+            ) {
+                return error_response(&e, SituationHttp::General, format_accept(request));
+            }
+            return absent(request);
+        }
         Err(e) => return error_response(&e, SituationHttp::General, format_accept(request)),
     };
     if a_preconditions(request)
@@ -1661,9 +1682,31 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
     {
         return rep;
     }
+    let before_delete = running.clone();
     match running.delete(&path) {
         Ok(true) => {}
-        _ => return absent(request),
+        _ => {
+            if let Err(e) = context.core.authorize_crud(
+                &request.identity,
+                crate::nacm::AccessType::Delete,
+                &target,
+                Some(&schema),
+            ) {
+                return error_response(&e, SituationHttp::General, format_accept(request));
+            }
+            return absent(request);
+        }
+    }
+    if let Err(e) = authorize_tree_mutation(
+        context,
+        &request.identity,
+        &target,
+        &schema,
+        (&before_delete, &running),
+        None,
+        crate::nacm::AccessType::Delete,
+    ) {
+        return error_response(&e, SituationHttp::General, format_accept(request));
     }
     execute_write(
         context,
@@ -2045,7 +2088,18 @@ fn uri_to_path(uri: &str, schema: &YangContext) -> Result<DataPath, NorthError> 
             .map_or((segment, None), |(n, v)| (n, Some(v)));
         let name = decode_percent(name)?;
         let (module, local) = match name.split_once(':') {
-            Some((m, n)) => (Some(m.to_owned()), n.to_owned()),
+            Some((m, n)) => {
+                let resolved = if schema.module_ref(m).is_none() {
+                    match m {
+                        "ncs" if schema.module_ref("tailf-ncs").is_some() => "tailf-ncs",
+                        "tailf-ncs" if schema.module_ref("ncs").is_some() => "ncs",
+                        other => other,
+                    }
+                } else {
+                    m
+                };
+                (Some(resolved.to_owned()), n.to_owned())
+            }
             None => (path.steps().last().and_then(|e| e.module.clone()), name),
         };
         let schema_parent = DataPath::from_steps(
@@ -2209,19 +2263,10 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
         Ok(p) => p,
         Err(e) => return error_response(&e, SituationHttp::General, format_accept(req)),
     };
-    if let Some(response) = authorize_base_uri(ctx, req) {
-        return response;
-    }
     let (schema, target, resource) = match target_and_schema(ctx, req).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    if let Err(e) = ctx
-        .core
-        .authorize(&req.identity, AccessAction::Write, &target)
-    {
-        return error_response(&e, SituationHttp::General, format_accept(req));
-    }
     if req.body.is_empty() {
         return error_response(
             &protocol(
@@ -2321,15 +2366,19 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
     } else {
         None
     };
-    if let Err(e) = ctx
-        .core
-        .authorize(&req.identity, AccessAction::Write, &target)
-    {
-        return error_response(&e, SituationHttp::General, format);
-    }
     let (mut tree, version_base) = match read_write_target(ctx, req, &target).await {
         Ok(Some(v)) => v,
-        Ok(None) => return absent(req),
+        Ok(None) => {
+            if let Err(e) = ctx.core.authorize_crud(
+                &req.identity,
+                crate::nacm::AccessType::Update,
+                &target,
+                Some(&schema),
+            ) {
+                return error_response(&e, SituationHttp::General, format);
+            }
+            return absent(req);
+        }
         Err(e) => return error_response(&e, SituationHttp::General, format),
     };
     if a_preconditions(req)
@@ -2349,8 +2398,17 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
             .parent()
             .is_some_and(|parent| tree.obtain(&parent).is_some());
     if merge && !existed && !patch_missing_ned_id_on_existing_device {
+        if let Err(e) = ctx.core.authorize_crud(
+            &req.identity,
+            crate::nacm::AccessType::Update,
+            &target,
+            Some(&schema),
+        ) {
+            return error_response(&e, SituationHttp::General, format);
+        }
         return absent(req);
     }
+    let before_mutation = tree.clone();
     let before_write = parameters.insertion.as_ref().map(|_| tree.clone());
     if let Err(e) = apply_body_write(&mut tree, &desired, &resource, merge) {
         return error_response(&data_error(e, false), SituationHttp::General, format);
@@ -2367,6 +2425,22 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
             Some(&resource),
         )
     {
+        return error_response(&e, SituationHttp::General, format);
+    }
+    let fallback_access = if existed {
+        crate::nacm::AccessType::Update
+    } else {
+        crate::nacm::AccessType::Create
+    };
+    if let Err(e) = authorize_tree_mutation(
+        ctx,
+        &req.identity,
+        &target,
+        &schema,
+        (&before_mutation, &tree),
+        Some(&desired),
+        fallback_access,
+    ) {
         return error_response(&e, SituationHttp::General, format);
     }
     let status = if merge || existed { 204 } else { 201 };
@@ -2386,10 +2460,6 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
         format,
     )
     .await
-}
-
-fn authorize_base_uri(ctx: &ListenersContext, req: &RestconfRequest) -> Option<RestconfResponse> {
-    authorize_uri(ctx, req, AccessAction::Write)
 }
 
 fn authorize_uri(
@@ -2709,7 +2779,7 @@ async fn read_write_target(
 ) -> Result<Option<(nos_data::tree::DataTree, String)>, NorthError> {
     let (version, _) = version_http(ctx, &req.identity).await?;
     ctx.core
-        .read_config(
+        .read_config_for_write(
             &req.identity,
             Datastore::Running,
             &write_read_target(target),
@@ -2726,9 +2796,30 @@ async fn target_and_schema(
     let extraction = extract_device(&req.uri)
         .map_err(|e| error_response(&e, SituationHttp::General, format_accept(req)))?;
     if let Some((id, remains)) = extraction.device {
-        let schema = ctx.core.schema_device(&id).await.map_err(|e| {
-            error_response(&e, SituationHttp::AbsentTargetResource, format_accept(req))
-        })?;
+        let schema = match ctx.core.schema_device(&id).await {
+            Ok(schema) => schema,
+            Err(e) => {
+                if let Err(auth_err) = ctx.core.authorize(
+                    &req.identity,
+                    AccessAction::Write,
+                    &NorthboundTarget::Device {
+                        id: id.clone(),
+                        path: DataPath::root(),
+                    },
+                ) {
+                    return Err(error_response(
+                        &auth_err,
+                        SituationHttp::General,
+                        format_accept(req),
+                    ));
+                }
+                return Err(error_response(
+                    &e,
+                    SituationHttp::AbsentTargetResource,
+                    format_accept(req),
+                ));
+            }
+        };
         let path = uri_to_path(&remains, &schema)
             .map_err(|e| error_response(&e, SituationHttp::General, format_accept(req)))?;
         Ok((
@@ -3634,6 +3725,88 @@ fn dry_run_response(
     response
 }
 
+fn collect_subtree_crud_checks(
+    view: nos_data::tree::NodeView<'_>,
+    access: crate::nacm::AccessType,
+    out: &mut Vec<(DataPath, crate::nacm::AccessType)>,
+) {
+    let children = view.children();
+    let is_enclosing_np_container = matches!(
+        view.schema().kind(),
+        nos_yang::schema::NodeKind::Container { presence: false }
+    ) && !children.is_empty();
+    if !is_enclosing_np_container && !view.schema().is_key() {
+        out.push((view.path().clone(), access));
+    }
+    for child in children {
+        collect_subtree_crud_checks(child, access, out);
+    }
+}
+
+fn authorize_tree_mutation(
+    ctx: &ListenersContext,
+    identity: &Identity,
+    base_target: &NorthboundTarget,
+    schema: &YangContext,
+    trees: (&nos_data::tree::DataTree, &nos_data::tree::DataTree),
+    desired: Option<&nos_data::tree::DataTree>,
+    fallback_access: crate::nacm::AccessType,
+) -> Result<(), NorthError> {
+    let (before, after) = trees;
+    let diff = nos_data::diff::diff(before, after).map_err(|e| data_error(e, false))?;
+    let mut checks: Vec<(DataPath, crate::nacm::AccessType)> = Vec::new();
+    for change in diff.changes() {
+        match &change.kind {
+            nos_data::diff::ChangeKind::Created { content, .. } => {
+                collect_subtree_crud_checks(
+                    content.view(),
+                    crate::nacm::AccessType::Create,
+                    &mut checks,
+                );
+            }
+            nos_data::diff::ChangeKind::Deleted { old, .. } => {
+                collect_subtree_crud_checks(
+                    old.view(),
+                    crate::nacm::AccessType::Delete,
+                    &mut checks,
+                );
+            }
+            nos_data::diff::ChangeKind::ModifiedValue { .. }
+            | nos_data::diff::ChangeKind::Moved { .. } => {
+                checks.push((change.path.clone(), crate::nacm::AccessType::Update));
+            }
+        }
+    }
+    if checks.is_empty()
+        && let Some(desired) = desired
+    {
+        for (path, view) in desired.browse() {
+            let is_enclosing_np_container = matches!(
+                view.schema().kind(),
+                nos_yang::schema::NodeKind::Container { presence: false }
+            ) && !view.children().is_empty();
+            if !is_enclosing_np_container && !view.schema().is_key() {
+                checks.push((path, fallback_access));
+            }
+        }
+    }
+    if checks.is_empty() {
+        checks.push((base_target.path().clone(), fallback_access));
+    }
+    for (path, access) in checks {
+        let check_target = match base_target {
+            NorthboundTarget::Server(_) => NorthboundTarget::Server(path),
+            NorthboundTarget::Device { id, .. } => NorthboundTarget::Device {
+                id: id.clone(),
+                path,
+            },
+        };
+        ctx.core
+            .authorize_crud(identity, access, &check_target, Some(schema))?;
+    }
+    Ok(())
+}
+
 async fn execute_write(
     ctx: &ListenersContext,
     req: &RestconfRequest,
@@ -3644,12 +3817,6 @@ async fn execute_write(
     format: BodyFormat,
 ) -> RestconfResponse {
     let (desired, version_base) = base;
-    if let Err(e) = ctx
-        .core
-        .authorize(&req.identity, AccessAction::Write, &target)
-    {
-        return error_response(&e, SituationHttp::General, format);
-    }
     match ctx.core.confirmation_state().await {
         Ok(Some(_)) => {
             return error_response(

@@ -14,10 +14,9 @@ services:
       - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-1/config.yaml:/etc/nos/config.yaml:ro"
       - nos-1-data:/var/lib/nos
     ports:
-      - "18888:8888"
-      - "1830:830"
-      - "12024:2024"
-      - "19464:9464"
+      - "127.0.0.1:18888:8888"
+      - "127.0.0.1:1830:830"
+      - "127.0.0.1:12024:2024"
     networks: [nos-prive]
 
   nos-2:
@@ -33,10 +32,9 @@ services:
       - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-2/config.yaml:/etc/nos/config.yaml:ro"
       - nos-2-data:/var/lib/nos
     ports:
-      - "28888:8888"
-      - "2830:830"
-      - "22024:2024"
-      - "29464:9464"
+      - "127.0.0.1:28888:8888"
+      - "127.0.0.1:2830:830"
+      - "127.0.0.1:22024:2024"
     networks: [nos-prive]
 
   nos-3:
@@ -52,10 +50,9 @@ services:
       - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-3/config.yaml:/etc/nos/config.yaml:ro"
       - nos-3-data:/var/lib/nos
     ports:
-      - "38888:8888"
-      - "3830:830"
-      - "32024:2024"
-      - "39464:9464"
+      - "127.0.0.1:38888:8888"
+      - "127.0.0.1:3830:830"
+      - "127.0.0.1:32024:2024"
     networks: [nos-prive]
 
 networks:

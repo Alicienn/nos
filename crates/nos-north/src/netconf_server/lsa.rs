@@ -4,8 +4,8 @@
 
 use crate::errors::{ErrorLabel, ErrorType, NorthError};
 use crate::tls::{
-    AccessAction, Core, Identity, LsaAction, LsaDeviceResult, LsaDeviceStatus, LsaErrorOption,
-    QueueItemState, QueueItemStatus, QueuedCommitRequest,
+    Core, Identity, LsaAction, LsaDeviceResult, LsaDeviceStatus, LsaErrorOption, QueueItemState,
+    QueueItemStatus, QueuedCommitRequest,
 };
 
 /// XML namespace of the module.
@@ -204,17 +204,6 @@ pub(super) enum LsaRpc {
     },
 }
 
-impl LsaRpc {
-    /// The access to authorize before any call to the core.
-    pub(super) fn access(&self) -> AccessAction {
-        match self {
-            LsaRpc::CommitQueued(_) | LsaRpc::QueueItemRollback(_) => AccessAction::Write,
-            LsaRpc::QueueItemStatus(_) => AccessAction::Read,
-            LsaRpc::DevicesAction { action, .. } => action.access(),
-        }
-    }
-}
-
 fn error(label: ErrorLabel, message: &str) -> NorthError {
     NorthError::Protocol {
         error_type: ErrorType::Rpc,
@@ -396,8 +385,21 @@ pub(super) async fn execute(
 }
 
 #[cfg(test)]
+impl LsaRpc {
+    pub(super) fn access(&self) -> crate::tls::AccessAction {
+        use crate::tls::AccessAction;
+        match self {
+            LsaRpc::CommitQueued(_) | LsaRpc::QueueItemRollback(_) => AccessAction::Write,
+            LsaRpc::QueueItemStatus(_) => AccessAction::Read,
+            LsaRpc::DevicesAction { action, .. } => action.access(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tls::AccessAction;
 
     fn field(name: &str, text: &str) -> (String, String) {
         (name.to_owned(), text.to_owned())

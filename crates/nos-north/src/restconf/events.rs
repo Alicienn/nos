@@ -55,6 +55,34 @@ pub fn discover_flow(state: &ServerState) -> Result<Vec<NorthEventsFlow>, Restco
     ])
 }
 
+fn split_sse_lines(content: &str) -> Vec<&str> {
+    let bytes = content.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut idx = 0;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'\r' => {
+                lines.push(&content[start..idx]);
+                if bytes.get(idx + 1) == Some(&b'\n') {
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+                start = idx;
+            }
+            b'\n' => {
+                lines.push(&content[start..idx]);
+                idx += 1;
+                start = idx;
+            }
+            _ => idx += 1,
+        }
+    }
+    lines.push(&content[start..]);
+    lines
+}
+
 /// Encodes the content of a complete RESTCONF notification as an SSE block, without `id`/`event` fields.
 ///
 /// The output must keep the `ietf-restconf:notification`, `eventTime` envelope at the first level
@@ -67,11 +95,12 @@ pub fn encoder_sse(event: &NorthEvent) -> Result<String, RestconfEventError> {
     if content.len() > limit {
         return Err(RestconfEventError::SizeExceeded { maximum: limit });
     }
-    let lines = content.bytes().filter(|byte| *byte == b'\n').count() + 1;
-    let output_size = content
-        .len()
+    let segments = split_sse_lines(content);
+    let payload_bytes: usize = segments.iter().map(|line| line.len()).sum();
+    let output_size = payload_bytes
         .checked_add(
-            lines
+            segments
+                .len()
                 .checked_mul(7)
                 .ok_or(RestconfEventError::SizeExceeded { maximum: limit })?,
         )
@@ -81,7 +110,7 @@ pub fn encoder_sse(event: &NorthEvent) -> Result<String, RestconfEventError> {
         return Err(RestconfEventError::SizeExceeded { maximum: limit });
     }
     let mut output = String::with_capacity(output_size);
-    for line in content.split('\n') {
+    for line in segments {
         output.push_str("data: ");
         output.push_str(line);
         output.push('\n');
@@ -124,6 +153,17 @@ mod tests {
             discover_flow(&state),
             Err(RestconfEventError::Unavailable)
         ));
+    }
+
+    // exigence: RFC8040-6.4-MUST-1
+    #[test]
+    fn sse_lines_split_on_crlf_lf_and_bare_cr() {
+        assert_eq!(
+            super::split_sse_lines("a\r\nb\nc\rd"),
+            vec!["a", "b", "c", "d"]
+        );
+        assert_eq!(super::split_sse_lines("only"), vec!["only"]);
+        assert_eq!(super::split_sse_lines("x\r"), vec!["x", ""]);
     }
 
     // exigence: RFC8040-6.4-MUST-1

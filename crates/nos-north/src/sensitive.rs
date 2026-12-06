@@ -22,6 +22,22 @@ pub const MASK: &str = "********";
 /// // The predicate works on a schema node; see `mask_tree` for a complete example.
 /// assert_eq!(nos_north::sensitive::MASK, "********");
 /// ```
+fn has_extension_in_ancestors(node: &NodeSchema<'_>, pairs: &[(&str, &str)]) -> bool {
+    let mut current = Some(*node);
+    while let Some(item) = current {
+        if pairs
+            .iter()
+            .any(|(module, name)| item.extension(module, name).is_some())
+        {
+            return true;
+        }
+        current = item.parent();
+    }
+    false
+}
+
+/// `true` for a leaf or leaf-list the model marks as sensitive (directly or inherited from an
+/// ancestor container or list).
 pub fn is_sensitive(node: &NodeSchema<'_>) -> bool {
     if !matches!(node.kind(), NodeKind::Leaf | NodeKind::LeavesList) {
         return false;
@@ -35,12 +51,15 @@ pub fn is_sensitive(node: &NodeSchema<'_>) -> bool {
                 || name.contains("digest-string")
         });
     typed
-        || node.extension("nacm", "default-deny-all").is_some()
-        || node
-            .extension("ietf-netconf-acm", "default-deny-all")
-            .is_some()
-        || node.extension("tailf", "suppress-echo").is_some()
-        || node.extension("tailf-common", "suppress-echo").is_some()
+        || has_extension_in_ancestors(
+            node,
+            &[
+                ("nacm", "default-deny-all"),
+                ("ietf-netconf-acm", "default-deny-all"),
+                ("tailf", "suppress-echo"),
+                ("tailf-common", "suppress-echo"),
+            ],
+        )
 }
 
 /// Removes every sensitive leaf from a tree read for a client.
@@ -195,5 +214,61 @@ mod tests {
     fn empty_secret_is_ignored() {
         let secrets: BTreeSet<String> = [String::new()].into_iter().collect();
         assert_eq!(mask_values("keep".to_owned(), secrets), "keep");
+    }
+
+    #[test]
+    fn inherited_container_extensions_mark_descendant_leaves_sensitive() {
+        use nos_yang::context::{ContextBuilder, FormatSource};
+        let acm = "module ietf-netconf-acm { yang-version 1.1; namespace \"urn:ietf:params:xml:ns:yang:ietf-netconf-acm\"; prefix nacm; extension default-deny-all; }";
+        let tailf = "module tailf-common { yang-version 1.1; namespace \"http://tail-f.com/yang/common\"; prefix tailf; extension suppress-echo { argument value; } }";
+        let model = "module m { yang-version 1.1; namespace \"urn:m\"; prefix m; import ietf-netconf-acm { prefix nacm; } import tailf-common { prefix tailf; }
+            container authgroups {
+              nacm:default-deny-all;
+              list group {
+                key name;
+                leaf name { type string; }
+                leaf remote-password { type string; }
+              }
+            }
+            container quiet {
+              tailf:suppress-echo \"true\";
+              leaf token { type string; }
+            }
+            container open {
+              leaf public { type string; }
+            } }";
+        let compiled = match ContextBuilder::new()
+            .add_module_text(acm, FormatSource::Yang)
+            .and_then(|b| b.add_module_text(tailf, FormatSource::Yang))
+            .and_then(|b| b.add_module_text(model, FormatSource::Yang))
+            .and_then(ContextBuilder::compile)
+        {
+            Ok(c) => std::sync::Arc::new(c),
+            Err(e) => panic!("schema compile failed: {e}"),
+        };
+        let mut tree = DataTree::new(compiled);
+        for (p, v) in [
+            ("/m:authgroups/group[name='g1']/remote-password", "s3cr3t"),
+            ("/m:quiet/token", "tok123"),
+            ("/m:open/public", "hello"),
+        ] {
+            let Ok(path) = DataPath::parse(p) else {
+                panic!("invalid path {p}");
+            };
+            assert!(tree.define_text(&path, v).is_ok());
+        }
+        let masked = mask_tree(tree);
+        let Ok(pw_path) = DataPath::parse("/m:authgroups/group[name='g1']/remote-password") else {
+            panic!("invalid pw_path");
+        };
+        let Ok(tok_path) = DataPath::parse("/m:quiet/token") else {
+            panic!("invalid tok_path");
+        };
+        let Ok(pub_path) = DataPath::parse("/m:open/public") else {
+            panic!("invalid pub_path");
+        };
+        assert!(masked.obtain(&pw_path).is_none());
+        assert!(masked.obtain(&tok_path).is_none());
+        assert!(masked.obtain(&pub_path).is_some());
     }
 }

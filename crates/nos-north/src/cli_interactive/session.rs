@@ -1841,7 +1841,7 @@ impl SessionCli {
         let prior = self
             .listeners_context
             .core
-            .read_config(
+            .read_config_for_write(
                 &self.info.identity,
                 Datastore::Candidate,
                 &root,
@@ -1997,6 +1997,9 @@ impl SessionCli {
                 Err(error) => return (format!("Error: {error}\r\n"), false),
             };
         }
+        if let Err(error) = self.authorize_cli_edition(&edition, device.as_ref()) {
+            return (format!("Error: {}\r\n", rendered_error(&error)), false);
+        }
         let modification = NorthboundModification {
             device,
             target: ModificationTarget::Edition(edition),
@@ -2132,6 +2135,9 @@ impl SessionCli {
                     Ok(edition) => edition,
                     Err(error) => return (format!("Error: {error}\r\n"), false),
                 };
+            }
+            if let Err(error) = self.authorize_cli_edition(&edition, device.as_ref()) {
+                return (format!("Error: {}\r\n", rendered_error(&error)), false);
             }
             let modification = NorthboundModification {
                 device,
@@ -2568,6 +2574,9 @@ impl SessionCli {
                 Err(error) => return (format!("Error: {error}\r\n"), false),
             };
         }
+        if let Err(error) = self.authorize_cli_edition(&edition, target_device.as_ref()) {
+            return (format!("Error: {}\r\n", rendered_error(&error)), false);
+        }
         let modification = NorthboundModification {
             device: target_device,
             target: ModificationTarget::Edition(edition),
@@ -3000,9 +3009,11 @@ impl SessionCli {
                 )
             }
             Ok(CliCommand::Back(steps)) => self.rollback_configuration(steps.0).await,
+            Ok(CliCommand::Action { target, arguments }) => {
+                self.execute_cli_action(target, arguments).await
+            }
             Ok(CliCommand::Show { .. }) => self.display(line).await,
             Ok(CliCommand::Empty) => (String::new(), false),
-            Ok(_) => ("Command not supported.\r\n".to_owned(), false),
             Err(e) => (format!("Error: {}\r\n", e.message), false),
         }
     }
@@ -3120,7 +3131,7 @@ impl SessionCli {
         let lu = self
             .listeners_context
             .core
-            .read_config(
+            .read_config_for_write(
                 &self.info.identity,
                 Datastore::Candidate,
                 &root,
@@ -3130,11 +3141,39 @@ impl SessionCli {
         let mut tree = match lu {
             Ok(Some(a)) => a,
             Ok(None) if target.device().is_some() => {
+                if self
+                    .listeners_context
+                    .core
+                    .authorize(
+                        &self.info.identity,
+                        crate::tls::AccessAction::Write,
+                        &target,
+                    )
+                    .is_err()
+                {
+                    return ("Error: access denied\r\n".to_owned(), false);
+                }
                 return ("Error: device configuration missing\r\n".to_owned(), false);
             }
             Ok(None) => nos_data::tree::DataTree::new(self.listeners_context.core.schema_server()),
             Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
+        let crud_access = if deletion {
+            crate::nacm::AccessType::Delete
+        } else if tree.obtain(target.path()).is_some() {
+            crate::nacm::AccessType::Update
+        } else {
+            crate::nacm::AccessType::Create
+        };
+        if let Err(e) = self.listeners_context.core.authorize_crud(
+            &self.info.identity,
+            crud_access,
+            &target,
+            Some(tree.schema()),
+        ) {
+            return (format!("Error: {}\r\n", rendered_error(&e)), false);
+        }
+        let before_cli_modify = tree.clone();
         let mut schema_path = target.path().steps().to_vec();
         if let Some(last) = schema_path.last_mut() {
             last.predicate = nos_data::path::Predicate::NoneValue;
@@ -3164,6 +3203,11 @@ impl SessionCli {
         };
         if let Err(e) = outcome {
             return (format!("Error: {e}\r\n"), false);
+        }
+        if deletion
+            && let Err(e) = self.authorize_cli_diff(&before_cli_modify, &tree, target.device())
+        {
+            return (format!("Error: {}\r\n", rendered_error(&e)), false);
         }
         let operation = if deletion {
             OperationKind::Erasure
@@ -3220,7 +3264,7 @@ impl SessionCli {
         match self
             .listeners_context
             .core
-            .read_config(
+            .read_config_for_write(
                 &self.info.identity,
                 Datastore::Candidate,
                 &root,
@@ -3243,10 +3287,22 @@ impl SessionCli {
         let edition = match nos_data::diff::diff(prior, &tree) {
             // Nothing changes (`revert` of a node already equal, `move` without
             // effect): nothing is sent and `candidate` is not marked modified.
-            Ok(difference) if difference.is_empty() => return (String::new(), false),
+            Ok(difference) if difference.is_empty() => {
+                if let Err(e) = self.listeners_context.core.authorize(
+                    &self.info.identity,
+                    crate::tls::AccessAction::Write,
+                    target,
+                ) {
+                    return (format!("Error: {}\r\n", rendered_error(&e)), false);
+                }
+                return (String::new(), false);
+            }
             Ok(difference) => difference.in_revision(nos_data::merge::Deletion::Delete),
             Err(e) => return (format!("Error: {e}\r\n"), false),
         };
+        if let Err(e) = self.authorize_cli_diff(prior, &tree, target.device()) {
+            return (format!("Error: {}\r\n", rendered_error(&e)), false);
+        }
         let modification = NorthboundModification {
             device: target.device().cloned(),
             target: ModificationTarget::Edition(edition),
@@ -3296,7 +3352,7 @@ impl SessionCli {
         let candidate = self
             .listeners_context
             .core
-            .read_config(
+            .read_config_for_write(
                 &self.info.identity,
                 Datastore::Candidate,
                 &root,
@@ -3306,7 +3362,7 @@ impl SessionCli {
         let running = self
             .listeners_context
             .core
-            .read_config(
+            .read_config_for_write(
                 &self.info.identity,
                 Datastore::Running,
                 &root,
@@ -3721,6 +3777,11 @@ impl SessionCli {
             return ("Error: invalid commit number\r\n".to_owned(), false);
         };
         let core = &self.listeners_context.core;
+        let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        if let Err(e) = core.authorize(&self.info.identity, crate::tls::AccessAction::Write, &root)
+        {
+            return (format!("Error: {}\r\n", rendered_error(&e)), false);
+        }
         let log = match core
             .history_log(&self.info.identity, count.saturating_add(1))
             .await
@@ -3744,6 +3805,171 @@ impl SessionCli {
                     false,
                 )
             }
+            Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
+        }
+    }
+
+    fn authorize_cli_diff(
+        &self,
+        before: &nos_data::tree::DataTree,
+        after: &nos_data::tree::DataTree,
+        device: Option<&nos_store::engine::DeviceId>,
+    ) -> Result<(), crate::errors::NorthError> {
+        let diff = nos_data::diff::diff(before, after)
+            .map_err(|e| crate::errors::NorthError::Data(Box::new(e)))?;
+        let mut checks = Vec::new();
+        for change in diff.changes() {
+            match &change.kind {
+                nos_data::diff::ChangeKind::Created { content, .. } => {
+                    collect_cli_subtree_checks(
+                        content.view(),
+                        crate::nacm::AccessType::Create,
+                        &mut checks,
+                    );
+                }
+                nos_data::diff::ChangeKind::Deleted { old, .. } => {
+                    collect_cli_subtree_checks(
+                        old.view(),
+                        crate::nacm::AccessType::Delete,
+                        &mut checks,
+                    );
+                }
+                nos_data::diff::ChangeKind::ModifiedValue { .. }
+                | nos_data::diff::ChangeKind::Moved { .. } => {
+                    checks.push((change.path.clone(), crate::nacm::AccessType::Update));
+                }
+            }
+        }
+        for (path, access) in checks {
+            let target = match device {
+                Some(id) => crate::tls::NorthboundTarget::Device {
+                    id: id.clone(),
+                    path,
+                },
+                None => crate::tls::NorthboundTarget::Server(path),
+            };
+            self.listeners_context.core.authorize_crud(
+                &self.info.identity,
+                access,
+                &target,
+                Some(after.schema()),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn authorize_cli_edition(
+        &self,
+        edition: &Edition,
+        device: Option<&nos_store::engine::DeviceId>,
+    ) -> Result<(), crate::errors::NorthError> {
+        let empty = nos_data::tree::DataTree::new(edition.schema.clone());
+        let mut after = empty.clone();
+        if nos_data::merge::apply_edition(
+            &mut after,
+            edition,
+            nos_data::merge::DefaultOperation::Merge,
+        )
+        .is_ok()
+        {
+            self.authorize_cli_diff(&empty, &after, device)?;
+        }
+        let mut explicit = Vec::new();
+        for root in &edition.roots {
+            collect_cli_edition_explicit_paths(
+                &edition.schema,
+                &nos_data::path::DataPath::root(),
+                root,
+                &mut explicit,
+            );
+        }
+        for (path, access) in explicit {
+            let target = match device {
+                Some(id) => crate::tls::NorthboundTarget::Device {
+                    id: id.clone(),
+                    path,
+                },
+                None => crate::tls::NorthboundTarget::Server(path),
+            };
+            self.listeners_context.core.authorize_crud(
+                &self.info.identity,
+                access,
+                &target,
+                Some(&edition.schema),
+            )?;
+        }
+        Ok(())
+    }
+
+    async fn execute_cli_action(
+        &self,
+        target: crate::tls::NorthboundTarget,
+        arguments: Vec<(String, String)>,
+    ) -> (String, bool) {
+        let core = &self.listeners_context.core;
+        if let Err(e) = core.authorize(
+            &self.info.identity,
+            crate::tls::AccessAction::Execution,
+            &target,
+        ) {
+            return (format!("Error: {}\r\n", rendered_error(&e)), false);
+        }
+        let schema = match target.device() {
+            Some(id) => match core.schema_device(id).await {
+                Ok(s) => s,
+                Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
+            },
+            None => core.schema_server(),
+        };
+        let schema_path =
+            target
+                .path()
+                .steps()
+                .iter()
+                .enumerate()
+                .fold(String::new(), |mut acc, (idx, step)| {
+                    acc.push('/');
+                    if let Some(m) = step.module.as_deref()
+                        && (idx == 0 || target.path().steps()[idx - 1].module.as_deref() != Some(m))
+                    {
+                        acc.push_str(m);
+                        acc.push(':');
+                    }
+                    acc.push_str(&step.name);
+                    acc
+                });
+        let Ok(node) = schema.node(&schema_path) else {
+            return ("Error: unknown action\r\n".to_owned(), false);
+        };
+        let mut params = serde_json::Map::new();
+        for (k, v) in arguments {
+            params.insert(k, serde_json::Value::String(v));
+        }
+        let document = serde_json::to_vec(&serde_json::json!({
+            format!("{}:input", node.module()): serde_json::Value::Object(params)
+        }))
+        .unwrap_or_default();
+        let entry = match nos_data::codec_json::decoder_operation_json(
+            &schema,
+            &document,
+            &nos_data::codec_json::JsonDecodingContext::OperationEntry(target.path().clone()),
+            &nos_data::codec_json::JsonDecodingOptions::default(),
+        ) {
+            Ok(input) => input,
+            Err(e) => return (format!("Error: {e}\r\n"), false),
+        };
+        match core
+            .execute_operation(&self.info.identity, target.device(), entry)
+            .await
+        {
+            Ok(Some(out)) => match nos_data::codec_json::encoder_operation_json(
+                &out,
+                &JsonEncodingOptions::default(),
+            ) {
+                Ok(text) => (format!("{}\r\n", text.replace('\n', "\r\n")), false),
+                Err(e) => (format!("Error: {e}\r\n"), false),
+            },
+            Ok(None) => (String::new(), false),
             Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
         }
     }
@@ -4096,6 +4322,49 @@ impl SessionCli {
         }
         text.push_str("\r\n");
         (text, false)
+    }
+}
+
+fn collect_cli_subtree_checks(
+    view: nos_data::tree::NodeView<'_>,
+    access: crate::nacm::AccessType,
+    out: &mut Vec<(nos_data::path::DataPath, crate::nacm::AccessType)>,
+) {
+    let children = view.children();
+    let is_enclosing_np_container = matches!(
+        view.schema().kind(),
+        NodeKind::Container { presence: false }
+    ) && !children.is_empty();
+    if !is_enclosing_np_container && !view.schema().is_key() {
+        out.push((view.path().clone(), access));
+    }
+    for child in children {
+        collect_cli_subtree_checks(child, access, out);
+    }
+}
+
+fn collect_cli_edition_explicit_paths(
+    schema: &nos_yang::context::YangContext,
+    _parent: &nos_data::path::DataPath,
+    node: &nos_data::merge::NodeEdition,
+    out: &mut Vec<(nos_data::path::DataPath, crate::nacm::AccessType)>,
+) {
+    let Ok((_, node_schema)) = node.path.resolve(schema) else {
+        return;
+    };
+    let path = &node.path;
+    if !node_schema.is_key()
+        && let Some(op) = node.operation
+    {
+        let access = match op {
+            OperationKind::Creation => crate::nacm::AccessType::Create,
+            OperationKind::Erasure | OperationKind::Removal => crate::nacm::AccessType::Delete,
+            OperationKind::Replacement | OperationKind::Merge => crate::nacm::AccessType::Update,
+        };
+        out.push((path.clone(), access));
+    }
+    for child in &node.children {
+        collect_cli_edition_explicit_paths(schema, path, child, out);
     }
 }
 

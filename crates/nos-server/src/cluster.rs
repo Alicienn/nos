@@ -371,11 +371,20 @@ impl ClusterNode {
         .map_err(|_| ClusterError::QuorumLost)?
         .map_err(Into::into)
     }
-    /// Stops the leader tasks then the Raft engine.
-    pub async fn stop(self) -> Result<(), ClusterError> {
+    /// Stops the watcher, leader tasks, and Raft engine without requiring unique ownership of `self`.
+    pub async fn stop_shared(&self) -> Result<(), ClusterError> {
         self.state
             .stopped
             .store(true, std::sync::atomic::Ordering::Release);
+        let watcher = self
+            .watcher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = watcher {
+            task.abort();
+            let _ = task.await;
+        }
         transition_follower(&self.state, None).await;
         self.state.store.disconnect_replication();
         let engine = self
@@ -390,12 +399,12 @@ impl ClusterNode {
                 .await
                 .map_err(|_| ClusterError::QuorumLost)??;
         }
-        if let Ok(mut guard) = self.watcher.lock()
-            && let Some(task) = guard.take()
-        {
-            task.abort();
-        }
         Ok(())
+    }
+
+    /// Stops the leader tasks then the Raft engine.
+    pub async fn stop(self) -> Result<(), ClusterError> {
+        self.stop_shared().await
     }
 }
 

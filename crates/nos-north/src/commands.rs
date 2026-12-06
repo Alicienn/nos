@@ -3015,11 +3015,25 @@ async fn exec_compare_config<M: Engine, S: Write + ?Sized, E: Write + ?Sized>(
                 ExitCode::Drift
             }
             SyncState::InPhase => {
-                let _ = write!(output, "{}", report.text());
+                let mut secrets = std::collections::BTreeSet::new();
+                crate::sensitive::difference_secrets(
+                    &report.difference,
+                    report.difference.schema(),
+                    &mut secrets,
+                );
+                let text = crate::sensitive::mask_values(report.text(), secrets);
+                let _ = write!(output, "{text}");
                 ExitCode::Success
             }
             SyncState::Drift => {
-                let _ = write!(output, "{}", report.text());
+                let mut secrets = std::collections::BTreeSet::new();
+                crate::sensitive::difference_secrets(
+                    &report.difference,
+                    report.difference.schema(),
+                    &mut secrets,
+                );
+                let text = crate::sensitive::mask_values(report.text(), secrets);
+                let _ = write!(output, "{text}");
                 ExitCode::Drift
             }
         },

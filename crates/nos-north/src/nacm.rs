@@ -363,31 +363,31 @@ impl NacmEngine {
         }
         let access = request.access;
         let group_present = |group: &str| {
-            session.groups.iter().any(|g| g == group)
+            group == "*"
+                || session.groups.iter().any(|g| g == group)
                 || self.rules.active_external_groups
                     && session.transport_groups.iter().any(|g| g == group)
         };
-        let has_groups = self.rules.lists.iter().any(|list| {
-            list.users.iter().any(|u| u == &session.user)
+        let list_matches_session = |list: &NacmRuleList| {
+            (list.users.is_empty() && list.groups.is_empty() && list.external_groups.is_empty())
+                || list.users.iter().any(|u| u == "*" || u == &session.user)
                 || list.groups.iter().any(|g| group_present(g))
                 || (self.rules.active_external_groups
                     && list.external_groups.iter().any(|g| group_present(g)))
-        });
+        };
+        let has_groups = self.rules.lists.iter().any(list_matches_session);
         if !has_groups {
             return Ok(self.default_operation(access, request));
         }
         for list in &self.rules.lists {
-            if !list.users.iter().any(|u| u == &session.user)
-                && !list.groups.iter().any(|g| group_present(g))
-                && !(self.rules.active_external_groups
-                    && list.external_groups.iter().any(|g| group_present(g)))
-            {
+            if !list_matches_session(list) {
                 continue;
             }
             for rule in &list.rules {
                 let module = rule.module == "*" || rule.module == request.module;
                 let operation = rule.path.as_deref().is_none_or(|p| {
-                    p == request.path_or_operation
+                    (p == "/" && request.path_or_operation.starts_with('/'))
+                        || p == request.path_or_operation
                         || request
                             .path_or_operation
                             .strip_prefix(p)
@@ -465,14 +465,15 @@ impl NacmEngine {
         }
         let mut authorized_list = Vec::new();
         for (path, view) in tree.browse() {
+            let (default_deny_all, default_deny_write) = schema_default_deny(&view.schema());
             let request = NacmRequest {
                 module: view.module().to_owned(),
                 path_or_operation: path.to_string(),
                 access: AccessType::Read,
-                default_deny_all: false,
+                default_deny_all,
                 command_tokenized: None,
                 rule_type: Some(NacmRuleType::NodeData),
-                default_deny_write: false,
+                default_deny_write,
                 close_session: false,
                 protected_operation: false,
                 module_announcement: true,
@@ -515,6 +516,35 @@ impl NacmEngine {
         }
         outcome
     }
+}
+
+/// Computes RFC 8341 `(default-deny-all, default-deny-write)` inherited from `node` or any
+/// ancestor schema node.
+pub fn schema_default_deny(node: &nos_yang::schema::NodeSchema<'_>) -> (bool, bool) {
+    let mut deny_all = false;
+    let mut deny_write = false;
+    let mut current = Some(*node);
+    while let Some(item) = current {
+        if item.extension("nacm", "default-deny-all").is_some()
+            || item
+                .extension("ietf-netconf-acm", "default-deny-all")
+                .is_some()
+        {
+            deny_all = true;
+        }
+        if item.extension("nacm", "default-deny-write").is_some()
+            || item
+                .extension("ietf-netconf-acm", "default-deny-write")
+                .is_some()
+        {
+            deny_write = true;
+        }
+        if deny_all && deny_write {
+            break;
+        }
+        current = item.parent();
+    }
+    (deny_all, deny_write)
 }
 
 #[cfg(test)]
@@ -761,5 +791,118 @@ module nacm-bench {
         assert!(filter.obtain(&secret_rejected).is_none());
         assert!(filter.size() < tree.size());
         eprintln!("filtering 2,000 entries: {duration:?}");
+    }
+
+    #[test]
+    fn wildcard_groups_empty_groups_root_path_and_inherited_default_deny_work() {
+        let acm = r#"
+module ietf-netconf-acm {
+  yang-version 1.1;
+  namespace "urn:ietf:params:xml:ns:yang:ietf-netconf-acm";
+  prefix nacm;
+  extension default-deny-all;
+  extension default-deny-write;
+}
+"#;
+        let model = r#"
+module m {
+  yang-version 1.1;
+  namespace "urn:m";
+  prefix m;
+  import ietf-netconf-acm { prefix nacm; }
+  container vault {
+    nacm:default-deny-all;
+    leaf secret { type string; }
+  }
+  container pub {
+    leaf info { type string; }
+  }
+}
+"#;
+        let schema = match ContextBuilder::new()
+            .add_module_text(acm, FormatSource::Yang)
+            .and_then(|b| b.add_module_text(model, FormatSource::Yang))
+            .and_then(ContextBuilder::compile)
+        {
+            Ok(s) => Arc::new(s),
+            Err(e) => panic!("schema compile: {e}"),
+        };
+        let mut tree = DataTree::new(Arc::clone(&schema));
+        let Ok(secret_path) = DataPath::parse("/m:vault/secret") else {
+            panic!("secret path");
+        };
+        let Ok(info_path) = DataPath::parse("/m:pub/info") else {
+            panic!("info path");
+        };
+        assert!(tree.define_text(&secret_path, "topsecret").is_ok());
+        assert!(tree.define_text(&info_path, "open").is_ok());
+
+        let mut rules = configuration();
+        rules.reading_default = DecisionNacm::Permitted;
+        let Ok(engine_default) = NacmEngine::do_load(rules.clone(), None) else {
+            panic!("engine load");
+        };
+        let anon = SessionNacm::authenticated("anon".to_owned(), Vec::new());
+        let Ok(filtered) = engine_default.filter_read(&anon, &tree) else {
+            panic!("filter_read");
+        };
+        assert!(filtered.obtain(&info_path).is_some());
+        assert!(filtered.obtain(&secret_path).is_none());
+
+        // Wildcard groups `["*"]` + `path: "/"` permit rule overrides inherited default-deny-all.
+        rules.lists.push(NacmRuleList {
+            groups: vec!["*".to_owned()],
+            rules: vec![NacmRule {
+                name: "allow-root".to_owned(),
+                module: "*".to_owned(),
+                path: Some("/".to_owned()),
+                rpc: None,
+                access: vec![AccessType::Read],
+                all_access: false,
+                groups: vec!["*".to_owned()],
+                command: None,
+                decision: DecisionNacm::Permitted,
+                rule_type: Some(NacmRuleType::NodeData),
+            }],
+            users: Vec::new(),
+            external_groups: Vec::new(),
+        });
+        let Ok(engine_star) = NacmEngine::do_load(rules, None) else {
+            panic!("engine_star");
+        };
+        let Ok(filtered_star) = engine_star.filter_read(&anon, &tree) else {
+            panic!("filter_read star");
+        };
+        assert!(filtered_star.obtain(&secret_path).is_some());
+
+        // Empty `groups: vec![]` rule-list applies to ungrouped sessions as well.
+        let mut rules_empty = configuration();
+        rules_empty.lists.push(NacmRuleList {
+            groups: Vec::new(),
+            rules: vec![NacmRule {
+                name: "allow-info".to_owned(),
+                module: "*".to_owned(),
+                path: Some("/m:pub/info".to_owned()),
+                rpc: None,
+                access: vec![AccessType::Update],
+                all_access: false,
+                groups: Vec::new(),
+                command: None,
+                decision: DecisionNacm::Permitted,
+                rule_type: Some(NacmRuleType::NodeData),
+            }],
+            users: Vec::new(),
+            external_groups: Vec::new(),
+        });
+        let Ok(engine_empty) = NacmEngine::do_load(rules_empty, None) else {
+            panic!("engine_empty");
+        };
+        let mut req = request(AccessType::Update, "/m:pub/info");
+        req.module = "m".to_owned();
+        req.rule_type = Some(NacmRuleType::NodeData);
+        assert_eq!(
+            engine_empty.authorize_operation(&anon, &req),
+            Ok(DecisionNacm::Permitted)
+        );
     }
 }

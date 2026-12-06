@@ -2230,27 +2230,40 @@ impl OperationsNetconf {
         op: &OperationNetconf,
     ) -> Result<String, NorthError> {
         let core = &self.context.core;
-        let action = match op {
+        let target_access = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        match op {
             OperationNetconf::Get { .. }
             | OperationNetconf::GetConfig { .. }
-            | OperationNetconf::GetSchema { .. } => crate::tls::AccessAction::Read,
+            | OperationNetconf::GetSchema { .. } => {
+                core.authorize(identity, crate::tls::AccessAction::Read, &target_access)
+                    .map_err(|_| access_denial())?;
+            }
+            OperationNetconf::DeleteConfig => {
+                core.authorize(identity, crate::tls::AccessAction::Write, &target_access)
+                    .map_err(|_| access_denial())?;
+            }
             OperationNetconf::EditConfig { .. }
             | OperationNetconf::CopyConfig { .. }
-            | OperationNetconf::DeleteConfig
             | OperationNetconf::Commit { .. }
             | OperationNetconf::DiscardChanges
             | OperationNetconf::Lock(_)
             | OperationNetconf::Unlock(_)
-            | OperationNetconf::CancelCommit { .. }
-            | OperationNetconf::Validate(_) => crate::tls::AccessAction::Write,
-            OperationNetconf::KillSession(_) | OperationNetconf::Yang { .. } => {
-                crate::tls::AccessAction::Execution
+            | OperationNetconf::CancelCommit { .. } => {
+                core.authorize_may_write(identity, &target_access)
+                    .map_err(|_| access_denial())?;
+            }
+            OperationNetconf::Validate(_)
+            | OperationNetconf::KillSession(_)
+            | OperationNetconf::Yang { .. } => {
+                core.authorize(
+                    identity,
+                    crate::tls::AccessAction::Execution,
+                    &target_access,
+                )
+                .map_err(|_| access_denial())?;
             }
             OperationNetconf::CloseSession => return Ok("<ok/>".into()),
-        };
-        let target_access = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
-        core.authorize(identity, action, &target_access)
-            .map_err(|_| access_denial())?;
+        }
         match op {
             OperationNetconf::Get { with_defaults, .. }
             | OperationNetconf::GetConfig {
@@ -2264,7 +2277,20 @@ impl OperationsNetconf {
                     _ => None,
                 } && filter_monitoring(f)
                 {
-                    return Ok(self.monitoring_response(f));
+                    let monitoring_path = if f.contains("<sessions") {
+                        "/ietf-netconf-monitoring:netconf-state/sessions"
+                    } else if f.contains("<schemas") {
+                        "/ietf-netconf-monitoring:netconf-state/schemas"
+                    } else if f.contains("<capabilities") {
+                        "/ietf-netconf-monitoring:netconf-state/capabilities"
+                    } else {
+                        "/ietf-netconf-monitoring:netconf-state"
+                    };
+                    let monitoring_target = DataPath::parse(monitoring_path)
+                        .map(crate::tls::NorthboundTarget::Server)
+                        .unwrap_or_else(|_| target_access.clone());
+                    core.authorize(identity, crate::tls::AccessAction::Read, &monitoring_target)?;
+                    return Ok(self.monitoring_response(identity, f));
                 }
                 let ds = match op {
                     OperationNetconf::GetConfig { source, .. } => *source,
@@ -2656,13 +2682,22 @@ impl OperationsNetconf {
                                 vec![],
                             )
                         })?;
-                        let schema = core.schema_device(&id).await?;
                         let device_target = crate::tls::NorthboundTarget::Device {
                             id: id.clone(),
                             path: DataPath::root(),
                         };
-                        core.authorize(identity, crate::tls::AccessAction::Write, &device_target)
-                            .map_err(|_| access_denial())?;
+                        let schema = match core.schema_device(&id).await {
+                            Ok(schema) => schema,
+                            Err(err) => {
+                                core.authorize(
+                                    identity,
+                                    crate::tls::AccessAction::Write,
+                                    &device_target,
+                                )
+                                .map_err(|_| access_denial())?;
+                                return Err(err);
+                            }
+                        };
                         if default_operation == "none"
                             && !cfg.children.iter().any(contains_operation)
                         {
@@ -2775,6 +2810,8 @@ impl OperationsNetconf {
                 if modifications.is_empty() {
                     return Ok("<ok/>".into());
                 }
+                authorize_netconf_modifications(core.as_ref(), identity, *target, &modifications)
+                    .await?;
                 if test_option == "test-only" {
                     let _ = core.prepare_plan(identity, modifications).await?;
                     return Ok("<ok/>".into());
@@ -2902,7 +2939,7 @@ impl OperationsNetconf {
                 core.authorize(identity, crate::tls::AccessAction::Read, &northbound_target)
                     .map_err(|_| access_denial())?;
                 let tree = core
-                    .read_config(
+                    .read_config_for_write(
                         identity,
                         *source,
                         &northbound_target,
@@ -2917,6 +2954,16 @@ impl OperationsNetconf {
                             vec![],
                         )
                     })?;
+                let target_before = core
+                    .read_config_for_write(
+                        identity,
+                        *target,
+                        &northbound_target,
+                        crate::tls::ReadVersion::Current,
+                    )
+                    .await?
+                    .unwrap_or_else(|| nos_data::tree::DataTree::new(tree.schema().clone()));
+                authorize_netconf_copy(core.as_ref(), identity, &target_before, &tree)?;
                 let modification = NorthboundModification {
                     device: None,
                     target: ModificationTarget::Wanted(tree),
@@ -2935,6 +2982,29 @@ impl OperationsNetconf {
                 Ok("<ok/>".into())
             }
             OperationNetconf::CancelCommit { persist_id } => {
+                if persist_id.is_none()
+                    && let Some(state) = core.confirmation_state().await?
+                {
+                    if state.persist.is_some() {
+                        return Err(protocol(
+                            ErrorLabel::InvalidValue,
+                            "persist-id required to cancel a persistent confirmed commit",
+                            None,
+                            vec![],
+                        ));
+                    }
+                    if state.user != identity.name {
+                        return Err(NorthError::Protocol {
+                            error_type: ErrorType::Application,
+                            label: ErrorLabel::OperationFailed,
+                            path: None,
+                            message: "only the session of the confirmed commit can cancel it"
+                                .to_owned(),
+                            app_tag: None,
+                            info: Vec::new(),
+                        });
+                    }
+                }
                 core.cancel_confirmation(identity, persist_id.as_deref())
                     .await?;
                 Ok("<ok/>".into())
@@ -3012,13 +3082,74 @@ impl OperationsNetconf {
             ));
         };
         let core = &self.context.core;
-        let target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
-        core.authorize(identity, rpc.access(), &target)
+        let rpc_target = DataPath::parse(&format!("/{}:{name}", lsa::MODULE))
+            .map(crate::tls::NorthboundTarget::Server)
+            .unwrap_or_else(|_| {
+                crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root())
+            });
+        core.authorize(identity, crate::tls::AccessAction::Execution, &rpc_target)
             .map_err(|_| access_denial())?;
+        match &rpc {
+            lsa::LsaRpc::DevicesAction { action, devices } => {
+                if devices.is_empty() {
+                    let inv = core.list_devices().await?;
+                    if inv.is_empty() {
+                        let root =
+                            crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+                        core.authorize(identity, action.access(), &root)
+                            .map_err(|_| access_denial())?;
+                    } else if !inv.iter().any(|id| {
+                        let dev_target = crate::tls::NorthboundTarget::Device {
+                            id: id.clone(),
+                            path: DataPath::root(),
+                        };
+                        core.authorize(identity, action.access(), &dev_target)
+                            .is_ok()
+                    }) {
+                        return Err(access_denial());
+                    }
+                } else {
+                    for raw_dev in devices {
+                        if let Ok(id) = nos_store::engine::DeviceId::new(raw_dev) {
+                            let dev_target = crate::tls::NorthboundTarget::Device {
+                                id,
+                                path: DataPath::root(),
+                            };
+                            core.authorize(identity, action.access(), &dev_target)
+                                .map_err(|_| access_denial())?;
+                        }
+                    }
+                }
+            }
+            lsa::LsaRpc::QueueItemStatus(_) => {
+                let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+                core.authorize(identity, crate::tls::AccessAction::Read, &root)
+                    .map_err(|_| access_denial())?;
+            }
+            lsa::LsaRpc::QueueItemRollback(_) => {
+                let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+                core.authorize(identity, crate::tls::AccessAction::Write, &root)
+                    .map_err(|_| access_denial())?;
+            }
+            lsa::LsaRpc::CommitQueued(_) => {
+                let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+                core.authorize_may_write(identity, &root)
+                    .map_err(|_| access_denial())?;
+            }
+        }
         lsa::execute(core.as_ref(), identity, rpc).await
     }
 
-    fn monitoring_response(&self, filter: &str) -> String {
+    fn monitoring_response(&self, identity: &crate::tls::Identity, filter: &str) -> String {
+        let core = &self.context.core;
+        let can_read = |sub: &str| -> bool {
+            DataPath::parse(sub)
+                .map(crate::tls::NorthboundTarget::Server)
+                .is_ok_and(|t| {
+                    core.authorize(identity, crate::tls::AccessAction::Read, &t)
+                        .is_ok()
+                })
+        };
         let ns = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
         let root_without_selection = filter.trim().is_empty()
             || (filter.contains("<netconf-state")
@@ -3027,23 +3158,31 @@ impl OperationsNetconf {
                 && !filter.contains("<schemas")
                 && !filter.contains("<get-schema"));
         if root_without_selection {
-            let caps = capabilities_announced("0")
-                .into_iter()
-                .map(|c| format!("<capability>{}</capability>", escape(&c)))
-                .collect::<String>();
-            let mut schemas = self.listed_schemas();
-            for (name, rev) in [
-                ("ietf-netconf-monitoring", "2010-10-04"),
-                ("ietf-netconf-with-defaults", "2011-06-01"),
-            ] {
-                if !schemas.contains(&format!("<identifier>{name}</identifier>")) {
-                    schemas.push_str(&format!("<schema><identifier>{name}</identifier><version>{rev}</version><format>yang</format><namespace>urn:ietf:params:xml:ns:yang:{name}</namespace><location>NETCONF</location></schema>"));
-                }
+            let mut inner = String::new();
+            if can_read("/ietf-netconf-monitoring:netconf-state/capabilities") {
+                let caps = capabilities_announced("0")
+                    .into_iter()
+                    .map(|c| format!("<capability>{}</capability>", escape(&c)))
+                    .collect::<String>();
+                inner.push_str(&format!("<capabilities>{caps}</capabilities>"));
             }
-            let sessions=self.context.sessions.list_entries().into_iter().map(|s|format!("<session><session-id>{}</session-id><username>{}</username><source-host>{}</source-host><in-rpcs>{}</in-rpcs><in-bad-rpcs>{}</in-bad-rpcs></session>",s.id,escape(&s.identity.name),s.identity.address,s.rpc_received,s.rpc_in_error)).collect::<String>();
-            return format!(
-                "<data><netconf-state xmlns=\"{ns}\"><capabilities>{caps}</capabilities><schemas>{schemas}</schemas><sessions>{sessions}</sessions></netconf-state></data>"
-            );
+            if can_read("/ietf-netconf-monitoring:netconf-state/schemas") {
+                let mut schemas = self.listed_schemas();
+                for (name, rev) in [
+                    ("ietf-netconf-monitoring", "2010-10-04"),
+                    ("ietf-netconf-with-defaults", "2011-06-01"),
+                ] {
+                    if !schemas.contains(&format!("<identifier>{name}</identifier>")) {
+                        schemas.push_str(&format!("<schema><identifier>{name}</identifier><version>{rev}</version><format>yang</format><namespace>urn:ietf:params:xml:ns:yang:{name}</namespace><location>NETCONF</location></schema>"));
+                    }
+                }
+                inner.push_str(&format!("<schemas>{schemas}</schemas>"));
+            }
+            if can_read("/ietf-netconf-monitoring:netconf-state/sessions") {
+                let sessions=self.context.sessions.list_entries().into_iter().map(|s|format!("<session><session-id>{}</session-id><username>{}</username><source-host>{}</source-host><in-rpcs>{}</in-rpcs><in-bad-rpcs>{}</in-bad-rpcs></session>",s.id,escape(&s.identity.name),s.identity.address,s.rpc_received,s.rpc_in_error)).collect::<String>();
+                inner.push_str(&format!("<sessions>{sessions}</sessions>"));
+            }
+            return format!("<data><netconf-state xmlns=\"{ns}\">{inner}</netconf-state></data>");
         }
         if filter.contains("<sessions") {
             let sessions=self.context.sessions.list_entries().into_iter().map(|s|format!("<session><session-id>{}</session-id><username>{}</username><source-host>{}</source-host><in-rpcs>{}</in-rpcs><in-bad-rpcs>{}</in-bad-rpcs></session>",s.id,escape(&s.identity.name),s.identity.address,s.rpc_received,s.rpc_in_error)).collect::<String>();
@@ -3076,6 +3215,258 @@ impl OperationsNetconf {
         }
         format!("<data><netconf-state xmlns=\"{ns}\"/></data>")
     }
+}
+
+fn collect_netconf_subtree_checks(
+    view: nos_data::tree::NodeView<'_>,
+    access: crate::nacm::AccessType,
+    out: &mut Vec<(DataPath, crate::nacm::AccessType)>,
+) {
+    let children = view.children();
+    let is_enclosing_np_container = matches!(
+        view.schema().kind(),
+        nos_yang::schema::NodeKind::Container { presence: false }
+    ) && !children.is_empty();
+    if !is_enclosing_np_container && !view.schema().is_key() {
+        out.push((view.path().clone(), access));
+    }
+    for child in children {
+        collect_netconf_subtree_checks(child, access, out);
+    }
+}
+
+fn collect_edition_node_checks(
+    schema: &nos_yang::context::YangContext,
+    base_tree: Option<&nos_data::tree::DataTree>,
+    _parent: &DataPath,
+    node: &nos_data::merge::NodeEdition,
+    out: &mut Vec<(DataPath, crate::nacm::AccessType)>,
+) {
+    let Ok((_, node_schema)) = node.path.resolve(schema) else {
+        return;
+    };
+    let path = &node.path;
+    let non_key_children: Vec<_> = node
+        .children
+        .iter()
+        .filter(|child| child.path.resolve(schema).is_ok_and(|(_, cs)| !cs.is_key()))
+        .collect();
+    let is_enclosing_np_container = matches!(
+        node_schema.kind(),
+        nos_yang::schema::NodeKind::Container { presence: false }
+    ) && !non_key_children.is_empty()
+        && node.operation.is_none();
+    if !node_schema.is_key()
+        && !is_enclosing_np_container
+        && (node.operation.is_some() || node.value.is_some() || non_key_children.is_empty())
+    {
+        let existed = base_tree.is_some_and(|t| t.obtain(path).is_some());
+        let access = match node.operation {
+            Some(nos_data::merge::OperationKind::Creation) => crate::nacm::AccessType::Create,
+            Some(
+                nos_data::merge::OperationKind::Erasure | nos_data::merge::OperationKind::Removal,
+            ) => crate::nacm::AccessType::Delete,
+            Some(
+                nos_data::merge::OperationKind::Replacement | nos_data::merge::OperationKind::Merge,
+            )
+            | None => {
+                if existed {
+                    crate::nacm::AccessType::Update
+                } else {
+                    crate::nacm::AccessType::Create
+                }
+            }
+        };
+        out.push((path.clone(), access));
+    }
+    for child in non_key_children {
+        collect_edition_node_checks(schema, base_tree, path, child, out);
+    }
+}
+
+async fn authorize_netconf_modifications(
+    core: &dyn crate::tls::Core,
+    identity: &crate::tls::Identity,
+    datastore: Datastore,
+    modifications: &[NorthboundModification],
+) -> Result<(), NorthError> {
+    for modification in modifications {
+        let base_target = match &modification.device {
+            Some(id) => crate::tls::NorthboundTarget::Device {
+                id: id.clone(),
+                path: DataPath::root(),
+            },
+            None => crate::tls::NorthboundTarget::Server(DataPath::root()),
+        };
+        // The base only refines the checks (create vs update, diff of a `Wanted` tree): when it
+        // cannot be read (unknown device, projection outside the served schema), the explicit
+        // edit paths are still authorized and the core reports the real error afterwards.
+        let base_tree = core
+            .read_config_for_write(
+                identity,
+                datastore,
+                &base_target,
+                crate::tls::ReadVersion::Current,
+            )
+            .await
+            .ok()
+            .flatten();
+        match &modification.target {
+            ModificationTarget::Edition(ed) => {
+                let mut checks = Vec::new();
+                for root in &ed.roots {
+                    collect_edition_node_checks(
+                        &ed.schema,
+                        base_tree.as_ref(),
+                        &DataPath::root(),
+                        root,
+                        &mut checks,
+                    );
+                }
+                if checks.is_empty() {
+                    checks.push((DataPath::root(), crate::nacm::AccessType::Update));
+                }
+                for (path, access) in checks {
+                    let target = match &modification.device {
+                        Some(id) => crate::tls::NorthboundTarget::Device {
+                            id: id.clone(),
+                            path,
+                        },
+                        None => crate::tls::NorthboundTarget::Server(path),
+                    };
+                    core.authorize_crud(identity, access, &target, Some(&ed.schema))
+                        .map_err(|_| access_denial())?;
+                }
+                if let Some(prior) = base_tree {
+                    let mut after = prior.clone();
+                    if nos_data::merge::apply_edition(
+                        &mut after,
+                        ed,
+                        nos_data::merge::DefaultOperation::Merge,
+                    )
+                    .is_ok()
+                        && let Ok(diff) = nos_data::diff::diff(&prior, &after)
+                    {
+                        let mut diff_checks = Vec::new();
+                        for change in diff.changes() {
+                            match &change.kind {
+                                nos_data::diff::ChangeKind::Created { content, .. } => {
+                                    collect_netconf_subtree_checks(
+                                        content.view(),
+                                        crate::nacm::AccessType::Create,
+                                        &mut diff_checks,
+                                    );
+                                }
+                                nos_data::diff::ChangeKind::Deleted { old, .. } => {
+                                    collect_netconf_subtree_checks(
+                                        old.view(),
+                                        crate::nacm::AccessType::Delete,
+                                        &mut diff_checks,
+                                    );
+                                }
+                                nos_data::diff::ChangeKind::ModifiedValue { .. }
+                                | nos_data::diff::ChangeKind::Moved { .. } => {
+                                    diff_checks.push((
+                                        change.path.clone(),
+                                        crate::nacm::AccessType::Update,
+                                    ));
+                                }
+                            }
+                        }
+                        for (path, access) in diff_checks {
+                            let target = match &modification.device {
+                                Some(id) => crate::tls::NorthboundTarget::Device {
+                                    id: id.clone(),
+                                    path,
+                                },
+                                None => crate::tls::NorthboundTarget::Server(path),
+                            };
+                            core.authorize_crud(identity, access, &target, Some(&ed.schema))
+                                .map_err(|_| access_denial())?;
+                        }
+                    }
+                }
+            }
+            ModificationTarget::Wanted(wanted) => {
+                let prior = base_tree
+                    .unwrap_or_else(|| nos_data::tree::DataTree::new(wanted.schema().clone()));
+                authorize_netconf_copy_target(
+                    core,
+                    identity,
+                    modification.device.as_ref(),
+                    &prior,
+                    wanted,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn authorize_netconf_copy(
+    core: &dyn crate::tls::Core,
+    identity: &crate::tls::Identity,
+    before: &nos_data::tree::DataTree,
+    after: &nos_data::tree::DataTree,
+) -> Result<(), NorthError> {
+    authorize_netconf_copy_target(core, identity, None, before, after)
+}
+
+fn authorize_netconf_copy_target(
+    core: &dyn crate::tls::Core,
+    identity: &crate::tls::Identity,
+    device: Option<&nos_store::engine::DeviceId>,
+    before: &nos_data::tree::DataTree,
+    after: &nos_data::tree::DataTree,
+) -> Result<(), NorthError> {
+    let diff = nos_data::diff::diff(before, after).map_err(|e| NorthError::Data(Box::new(e)))?;
+    let mut checks = Vec::new();
+    for change in diff.changes() {
+        match &change.kind {
+            nos_data::diff::ChangeKind::Created { content, .. } => {
+                collect_netconf_subtree_checks(
+                    content.view(),
+                    crate::nacm::AccessType::Create,
+                    &mut checks,
+                );
+            }
+            nos_data::diff::ChangeKind::Deleted { old, .. } => {
+                collect_netconf_subtree_checks(
+                    old.view(),
+                    crate::nacm::AccessType::Delete,
+                    &mut checks,
+                );
+            }
+            nos_data::diff::ChangeKind::ModifiedValue { .. }
+            | nos_data::diff::ChangeKind::Moved { .. } => {
+                checks.push((change.path.clone(), crate::nacm::AccessType::Update));
+            }
+        }
+    }
+    if checks.is_empty() {
+        let root = match device {
+            Some(id) => crate::tls::NorthboundTarget::Device {
+                id: id.clone(),
+                path: DataPath::root(),
+            },
+            None => crate::tls::NorthboundTarget::Server(DataPath::root()),
+        };
+        return core
+            .authorize(identity, crate::tls::AccessAction::Write, &root)
+            .map_err(|_| access_denial());
+    }
+    for (path, access) in checks {
+        let target = match device {
+            Some(id) => crate::tls::NorthboundTarget::Device {
+                id: id.clone(),
+                path,
+            },
+            None => crate::tls::NorthboundTarget::Server(path),
+        };
+        core.authorize_crud(identity, access, &target, Some(after.schema()))
+            .map_err(|_| access_denial())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

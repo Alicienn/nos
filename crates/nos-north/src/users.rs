@@ -57,6 +57,9 @@ use crate::tls::{Authenticator, CertificateNameRule, Identity, Listener, Method}
 /// Maximum number of characters in a user name.
 pub const NAME_MAX: usize = 64;
 
+/// Maximum number of SSH public keys per user account.
+pub const PUBLIC_KEYS_MAX: usize = 256;
+
 /// Maximum number of bytes in a password.
 pub const PASSWORD_MAX: usize = 1_024;
 
@@ -102,9 +105,11 @@ pub fn validate_name(name: &str) -> Result<(), NorthError> {
     }
     if !name
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | ':'))
     {
-        return denial("allowed characters: letters, digits, dot, underscore, dash");
+        return denial(
+            "allowed characters: letters, digits, dot, underscore, dash, at-sign, colon",
+        );
     }
     Ok(())
 }
@@ -273,7 +278,7 @@ impl UserBase {
                 .get("cles")
                 .and_then(serde_json::Value::as_array)
                 .ok_or_else(|| io_reason(path, "corrupted keys in the database"))?;
-            if json_keys.len() > 256 {
+            if json_keys.len() > PUBLIC_KEYS_MAX {
                 return Err(io_reason(path, "too many keys in the database"));
             }
             let mut keys = Vec::new();
@@ -496,6 +501,11 @@ impl UserBase {
                 name: name.to_owned(),
             })?;
             if !u.keys.iter().any(|c| equal_key(c, &canonical_form)) {
+                if u.keys.len() >= PUBLIC_KEYS_MAX {
+                    return Err(NorthError::Usage {
+                        message: "maximum of 256 SSH public keys per user reached".to_owned(),
+                    });
+                }
                 u.keys.push(canonical_form);
             }
             Ok(())
@@ -1142,6 +1152,14 @@ mod tests {
     fn valid_name_bounded() {
         assert!(validate_name("admin").is_ok());
         assert!(validate_name("-admin").is_err());
+    }
+
+    // NORTH-12: rfc822Name and IPv6 SAN identities are valid user names.
+    #[test]
+    fn certificate_san_style_names_are_accepted() {
+        assert!(validate_name("alice@example.com").is_ok());
+        assert!(validate_name("2001:db8::1").is_ok());
+        assert!(validate_name("a/b").is_err());
     }
     #[test]
     fn comparison_constant_recognizes_equality() {

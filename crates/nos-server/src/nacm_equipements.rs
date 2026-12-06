@@ -94,12 +94,13 @@ impl NacmEquipements {
                 rules.push(parse_rule(valeur_regle, index)?);
             }
         }
-        let data_restricted = data_read_default == DecisionNacm::Refused
-            || data_write_default == DecisionNacm::Refused
-            || data_exec_default == DecisionNacm::Refused
-            || rules
-                .iter()
-                .any(|rule| rule.rule_type == Some(NacmRuleType::NodeData));
+        let data_restricted = active
+            && (data_read_default == DecisionNacm::Refused
+                || data_write_default == DecisionNacm::Refused
+                || data_exec_default == DecisionNacm::Refused
+                || rules
+                    .iter()
+                    .any(|rule| rule.rule_type == Some(NacmRuleType::NodeData)));
         let mut groups = root
             .get("groups")
             .and_then(yaml_serde::Value::as_mapping)
@@ -339,18 +340,203 @@ impl NacmEquipements {
         }
     }
 
-    fn data_request(path: String, module: String, access: AccessType) -> NacmRequest {
+    fn data_request_with_schema(
+        path: String,
+        module: String,
+        access: AccessType,
+        default_deny_all: bool,
+        default_deny_write: bool,
+    ) -> NacmRequest {
         NacmRequest {
             module,
             path_or_operation: path,
             access,
-            default_deny_all: false,
+            default_deny_all,
             command_tokenized: None,
             rule_type: Some(NacmRuleType::NodeData),
-            default_deny_write: false,
+            default_deny_write,
             close_session: false,
             protected_operation: false,
             module_announcement: true,
+        }
+    }
+
+    fn data_request(path: String, module: String, access: AccessType) -> NacmRequest {
+        Self::data_request_with_schema(path, module, access, false, false)
+    }
+
+    /// Whether NACM enforcement is active (`enable_nacm: true`).
+    pub fn is_active(&self) -> bool {
+        self.engine.rules().active
+    }
+
+    fn user_matches_rule(&self, identity: &Identity, rule: &NacmRule) -> bool {
+        if rule.groups.is_empty() {
+            return true;
+        }
+        let user_groups = self.groupes_utilisateur.get(&identity.name);
+        rule.groups.iter().any(|g| {
+            g == "*"
+                || g == "__nacm_all_users__"
+                || user_groups.is_some_and(|ug| ug.iter().any(|item| item == g))
+        })
+    }
+
+    fn rule_covers_write(rule: &NacmRule) -> bool {
+        rule.all_access
+            || rule.access.iter().any(|a| {
+                matches!(
+                    a,
+                    AccessType::Create | AccessType::Update | AccessType::Delete
+                )
+            })
+    }
+
+    /// `true` when `identity` has unrestricted write rights across the entire data tree.
+    pub fn has_unrestricted_write(&self, identity: &Identity) -> bool {
+        if !self.engine.rules().active || !self.data_restricted || self.is_admin(identity) {
+            return true;
+        }
+        if self.data_engine.rules().default_write != DecisionNacm::Permitted {
+            return false;
+        }
+        !self
+            .data_engine
+            .rules()
+            .lists
+            .iter()
+            .flat_map(|list| list.rules.iter())
+            .any(|rule| {
+                rule.decision == DecisionNacm::Refused
+                    && Self::rule_covers_write(rule)
+                    && self.user_matches_rule(identity, rule)
+            })
+    }
+
+    /// `true` when `identity` may write at least one node at or beneath `target` (used before
+    /// computing fine-grained edit/diff node authorizations).
+    pub fn may_write_any_descendant(&self, identity: &Identity, target: &NorthboundTarget) -> bool {
+        if self.has_unrestricted_write(identity) {
+            return true;
+        }
+        if (!target.path().is_root() || target.device().is_some())
+            && self
+                .authorize_data(identity, nos_north::tls::AccessAction::Write, target)
+                .is_ok()
+        {
+            return true;
+        }
+        let target_prefix = if target.path().is_root() && target.device().is_none() {
+            String::new()
+        } else {
+            Self::data_location(target).0
+        };
+        self.data_engine
+            .rules()
+            .lists
+            .iter()
+            .flat_map(|list| list.rules.iter())
+            .any(|rule| {
+                if rule.decision != DecisionNacm::Permitted
+                    || !Self::rule_covers_write(rule)
+                    || !self.user_matches_rule(identity, rule)
+                {
+                    return false;
+                }
+                match rule.path.as_deref() {
+                    None | Some("/") => true,
+                    Some(_rule_path) if target_prefix.is_empty() => true,
+                    Some(rule_path) => {
+                        rule_path == target_prefix
+                            || target_prefix
+                                .strip_prefix(rule_path)
+                                .is_some_and(|r| r.starts_with('/') || r.starts_with('['))
+                            || rule_path
+                                .strip_prefix(&target_prefix)
+                                .is_some_and(|r| r.starts_with('/') || r.starts_with('['))
+                    }
+                }
+            })
+    }
+
+    /// Whether `identity` belongs to the `admins` group.
+    pub fn is_admin_user(&self, identity: &Identity) -> bool {
+        self.is_admin(identity)
+    }
+
+    /// Authorizes a specific CRUD operation (`Create`, `Update`, or `Delete`) on one data path.
+    pub fn authorize_node_change(
+        &self,
+        identity: &Identity,
+        device: Option<&nos_store::engine::DeviceId>,
+        path: &nos_data::path::DataPath,
+        access: AccessType,
+        schema: Option<&nos_yang::context::YangContext>,
+    ) -> Result<(), NorthError> {
+        if !self.engine.rules().active || self.is_admin(identity) {
+            return Ok(());
+        }
+        if path.is_root() && device.is_none() {
+            return if self.has_unrestricted_write(identity) {
+                Ok(())
+            } else {
+                Err(denied())
+            };
+        }
+        let target = match device {
+            Some(id) => NorthboundTarget::Device {
+                id: id.clone(),
+                path: path.clone(),
+            },
+            None => NorthboundTarget::Server(path.clone()),
+        };
+        let (location, module) = Self::data_location(&target);
+        let (deny_all, deny_write) = schema
+            .and_then(|ctx| path.resolve(ctx).ok())
+            .map(|(_, node)| nos_north::nacm::schema_default_deny(&node))
+            .unwrap_or((false, false));
+        let session = self.data_session(identity);
+        let request =
+            Self::data_request_with_schema(location, module, access, deny_all, deny_write);
+        match self.data_engine.authorize_operation(&session, &request) {
+            Ok(DecisionNacm::Permitted) => Ok(()),
+            _ => Err(denied()),
+        }
+    }
+
+    /// Authorizes a YANG RPC / protocol operation by module and RPC name.
+    pub fn authorize_rpc(
+        &self,
+        identity: &Identity,
+        module: &str,
+        rpc_name: &str,
+        protected_operation: bool,
+    ) -> Result<(), NorthError> {
+        if !self.engine.rules().active || self.is_admin(identity) {
+            return Ok(());
+        }
+        let mut groups = self
+            .groupes_utilisateur
+            .get(&identity.name)
+            .cloned()
+            .unwrap_or_default();
+        groups.push("__nacm_all_users__".to_owned());
+        let session = SessionNacm::authenticated(identity.name.clone(), groups);
+        let request = NacmRequest {
+            module: module.to_owned(),
+            path_or_operation: rpc_name.to_owned(),
+            access: AccessType::Exec,
+            default_deny_all: false,
+            command_tokenized: None,
+            rule_type: Some(NacmRuleType::ProtocolOperation),
+            default_deny_write: false,
+            close_session: rpc_name == "close-session",
+            protected_operation,
+            module_announcement: true,
+        };
+        match self.engine.authorize_operation(&session, &request) {
+            Ok(DecisionNacm::Permitted) => Ok(()),
+            _ => Err(denied()),
         }
     }
 
@@ -363,18 +549,38 @@ impl NacmEquipements {
         target: &NorthboundTarget,
     ) -> Result<(), NorthError> {
         use nos_north::tls::AccessAction;
+        if !self.engine.rules().active {
+            return Ok(());
+        }
         let accesses: &[AccessType] = match action {
             AccessAction::Read => &[AccessType::Read],
             AccessAction::Write => &[AccessType::Create, AccessType::Update, AccessType::Delete],
             AccessAction::Execution => &[AccessType::Exec],
         };
         if target.path().is_root() && target.device().is_none() {
-            // The root cannot be matched by a rule: reading is filtered node by node, and writing
-            // it all needs unrestricted data rights.
-            if action == AccessAction::Read || !self.data_restricted || self.is_admin(identity) {
-                return Ok(());
-            }
-            return Err(denied());
+            // The root cannot be matched by a path rule: reading is filtered node by node,
+            // protocol execution follows `exec_default`, and writing the entire root requires
+            // unrestricted write rights (sub-path writes check actual modified paths).
+            return match action {
+                AccessAction::Read => Ok(()),
+                AccessAction::Execution => {
+                    if !self.data_restricted
+                        || self.is_admin(identity)
+                        || self.data_engine.rules().exec_default == DecisionNacm::Permitted
+                    {
+                        Ok(())
+                    } else {
+                        Err(denied())
+                    }
+                }
+                AccessAction::Write => {
+                    if self.has_unrestricted_write(identity) {
+                        Ok(())
+                    } else {
+                        Err(denied())
+                    }
+                }
+            };
         }
         let session = self.data_session(identity);
         let (path, module) = Self::data_location(target);
@@ -395,7 +601,7 @@ impl NacmEquipements {
         target: &NorthboundTarget,
         tree: DataTree,
     ) -> DataTree {
-        if !self.data_restricted || self.is_admin(identity) {
+        if !self.engine.rules().active || self.is_admin(identity) {
             return tree;
         }
         let session = self.data_session(identity);
@@ -409,7 +615,14 @@ impl NacmEquipements {
                 Some(id) => (device_node_path(id, &path), "tailf-ncs".to_owned()),
                 None => (path.to_string(), view.module().to_owned()),
             };
-            let request = Self::data_request(text, module, AccessType::Read);
+            let (deny_all, deny_write) = nos_north::nacm::schema_default_deny(&view.schema());
+            let request = Self::data_request_with_schema(
+                text,
+                module,
+                AccessType::Read,
+                deny_all,
+                deny_write,
+            );
             if matches!(
                 self.data_engine.authorize_operation(&session, &request),
                 Ok(DecisionNacm::Permitted)
@@ -907,6 +1120,63 @@ rules: [{name: block, groups: [readers], command: [devices, device, '*', generat
         );
         assert!(
             nacm.authorize_data(&identity("alice"), AccessAction::Write, &device)
+                .is_err()
+        );
+    }
+
+    // NORTH-04: `enable_nacm: false` disables every data and node-change check.
+    #[test]
+    fn disabled_nacm_permits_node_changes_and_reads() {
+        let Ok(nacm) = NacmEquipements::from_yaml(&yaml(
+            "enable_nacm: false\ndata_write_default: deny\ndata_read_default: deny\n",
+        )) else {
+            panic!("valid policy");
+        };
+        let Ok(path) = nos_data::path::DataPath::parse("/tailf-ncs:devices") else {
+            panic!("valid path");
+        };
+        assert!(!nacm.is_active());
+        assert!(
+            nacm.authorize_node_change(&identity("alice"), None, &path, AccessType::Delete, None)
+                .is_ok()
+        );
+        assert!(nacm.may_write_any_descendant(
+            &identity("alice"),
+            &NorthboundTarget::Server(nos_data::path::DataPath::root())
+        ));
+    }
+
+    // NORTH-04: a non-admin with a permit rule on a sub-path may write beneath the root, but
+    // only the permitted sub-path.
+    #[test]
+    fn sub_path_permit_allows_descendant_writes_only() {
+        let Ok(nacm) = NacmEquipements::from_yaml(&yaml(
+            "data_write_default: deny\ngroups: {ops: [alice]}\nrules:\n  - {name: ops-devices, groups: [ops], path: /tailf-ncs:devices, access: '*', action: permit}\n",
+        )) else {
+            panic!("valid policy");
+        };
+        let root = NorthboundTarget::Server(nos_data::path::DataPath::root());
+        assert!(nacm.may_write_any_descendant(&identity("alice"), &root));
+        assert!(!nacm.may_write_any_descendant(&identity("bob"), &root));
+        let Ok(allowed) = nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']")
+        else {
+            panic!("valid path");
+        };
+        let Ok(other) = nos_data::path::DataPath::parse("/tailf-ncs:services") else {
+            panic!("valid path");
+        };
+        assert!(
+            nacm.authorize_node_change(
+                &identity("alice"),
+                None,
+                &allowed,
+                AccessType::Update,
+                None
+            )
+            .is_ok()
+        );
+        assert!(
+            nacm.authorize_node_change(&identity("alice"), None, &other, AccessType::Update, None)
                 .is_err()
         );
     }

@@ -581,6 +581,10 @@ impl NetconfLowerClient {
         request: &LowerCommitRequest,
     ) -> Result<LowerItemId, CallFailure> {
         let mut session = self.session(node).await?;
+        if let Err(err) = self.timed(session.lock(IdDatastore::Candidate)).await {
+            Self::finish(session).await;
+            return Err(err);
+        }
         let outcome = async {
             self.timed(session.edit_config(
                 IdDatastore::Candidate,
@@ -592,9 +596,12 @@ impl NetconfLowerClient {
             parse_item_id(&reply)
         }
         .await;
-        if outcome.is_err() && session.is_usable() {
-            // Leave no half-written candidate behind: the next submission starts clean.
-            let _ = self.timed(session.discard_changes()).await;
+        if session.is_usable() {
+            if outcome.is_err() {
+                // Leave no half-written candidate behind: the next submission starts clean.
+                let _ = self.timed(session.discard_changes()).await;
+            }
+            let _ = self.timed(session.unlock(IdDatastore::Candidate)).await;
         }
         Self::finish(session).await;
         outcome

@@ -382,12 +382,20 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let cluster_node = if let Some(cluster) = &j4.j8.cluster {
         let authority = read_pem_j8(&cluster.authority)?;
         let certificate = read_pem_j8(&cluster.certificate)?;
-        let key = read_pem_j8(&cluster.key)?;
-        let certificates = nos_store::replication::network::NodeCertificates::from_pem(
+        let mut key = nos_north::tls::read_private_key_secure(&cluster.key).map_err(|e| {
+            anyhow::anyhow!(
+                "cluster TLS private key rejected ({}): {e}",
+                cluster.key.display()
+            )
+        })?;
+        let certificates_result = nos_store::replication::network::NodeCertificates::from_pem(
             &authority,
             &certificate,
             &key,
-        )?;
+        );
+        key.fill(0);
+        std::hint::black_box(&key);
+        let certificates = certificates_result?;
         let folder_raft = j4.base.data.join("raft");
         let config_cluster = nos_store::replication::ConfigCluster {
             cluster_name: cluster.name.clone(),
@@ -661,10 +669,8 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         base.detach_lsa_top();
     }
     if let Some(node) = cluster_node {
-        Arc::try_unwrap(node)
-            .map_err(|_| anyhow::anyhow!("the Raft node is still referenced at shutdown"))?
-            .stop()
-            .await?;
+        node.stop_shared().await?;
+        drop(node);
     }
     tracing::info!("clean shutdown completed");
     Ok(())
@@ -1042,8 +1048,20 @@ fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
         }
         let authority = read_bounded_tls_file(&cluster.authority, "authority")?;
         let certificate = read_bounded_tls_file(&cluster.certificate, "certificate")?;
-        let key = read_bounded_tls_file(&cluster.key, "key")?;
-        nos_store::replication::network::NodeCertificates::from_pem(&authority, &certificate, &key)
+        let mut key = nos_north::tls::read_private_key_secure(&cluster.key).map_err(|e| {
+            anyhow::anyhow!(
+                "cluster TLS private key rejected ({}): {e}",
+                cluster.key.display()
+            )
+        })?;
+        let check_result = nos_store::replication::network::NodeCertificates::from_pem(
+            &authority,
+            &certificate,
+            &key,
+        );
+        key.fill(0);
+        std::hint::black_box(&key);
+        check_result
             .map_err(|_| anyhow::anyhow!("invalid cluster TLS certificate, key or authority"))?;
     }
     Ok(())

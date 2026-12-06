@@ -72,14 +72,20 @@ pub async fn execute_action(
     ) {
         return error_response(&e, SituationHttp::General, format_output(request));
     }
-    // The `ncs:devices/device` actions are declared and executed on the server schema.
-    execute_authorized(
-        context,
-        request,
-        operation_target,
-        context.core.schema_server(),
-    )
-    .await
+    let schema = match &operation_target {
+        NorthboundTarget::Server(_) => context.core.schema_server(),
+        NorthboundTarget::Device { id, .. } => match context.core.schema_device(id).await {
+            Ok(schema) => schema,
+            Err(e) => {
+                return error_response(
+                    &e,
+                    SituationHttp::AbsentTargetResource,
+                    format_output(request),
+                );
+            }
+        },
+    };
+    execute_authorized(context, request, operation_target, schema).await
 }
 
 fn server_action_target(target: &NorthboundTarget) -> Option<NorthboundTarget> {
@@ -89,7 +95,7 @@ fn server_action_target(target: &NorthboundTarget) -> Option<NorthboundTarget> {
     let step = path
         .steps()
         .iter()
-        .find(|e| e.module.as_deref() == Some("ncs") && e.name == "device")?;
+        .find(|e| matches!(e.module.as_deref(), Some("ncs" | "tailf-ncs")) && e.name == "device")?;
     let Predicate::Keys(keys) = &step.predicate else {
         return None;
     };

@@ -1424,7 +1424,7 @@ impl ServerCore {
             .until
             .saturating_duration_since(std::time::Instant::now());
         Some(nos_north::tls::NorthConfirmationState {
-            persist: Some(token.clone()),
+            persist: entry.session.is_none().then(|| token.clone()),
             seconds_remaining: remaining.as_secs().saturating_add(1),
             user: entry.user.clone(),
         })
@@ -1438,39 +1438,99 @@ impl ServerCore {
             .is_empty()
     }
 
-    /// Removes the waiting commit named by `persist_id`, or else the one of this session.
-    fn take_service_confirmation(
+    /// Validates `persist_id` / session ownership against any waiting service confirmation and
+    /// removes the matching entry when authorized (RFC 6241 §8.4.4.1).
+    fn resolve_service_confirmation(
         &self,
         identity: &nos_north::tls::Identity,
         persist_id: Option<&str>,
-    ) -> Option<ServiceConfirmation> {
+    ) -> Result<Option<ServiceConfirmation>, NorthError> {
         let mut confirmations = self
             .service_confirmations
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let token = match persist_id {
-            Some(token) => token.to_owned(),
-            None => confirmations
-                .iter()
-                .find(|(_, entry)| entry.session.is_some() && entry.session == identity.session)
-                .map(|(token, _)| token.clone())?,
-        };
-        confirmations.remove(&token)
+        if confirmations.is_empty() {
+            return Ok(None);
+        }
+        match persist_id {
+            Some(given) => {
+                if let Some(entry) = confirmations.get(given) {
+                    if entry.session.is_some() {
+                        return Err(NorthError::Protocol {
+                            error_type: nos_north::errors::ErrorType::Protocol,
+                            label: nos_north::errors::ErrorLabel::InvalidValue,
+                            path: None,
+                            message: "the confirmed commit has no persist".to_owned(),
+                            app_tag: None,
+                            info: Vec::new(),
+                        });
+                    }
+                    return Ok(confirmations.remove(given));
+                }
+                let message = if confirmations.values().all(|entry| entry.session.is_some()) {
+                    "the confirmed commit has no persist"
+                } else {
+                    "persist-id incorrect"
+                };
+                Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Protocol,
+                    label: nos_north::errors::ErrorLabel::InvalidValue,
+                    path: None,
+                    message: message.to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            }
+            None => {
+                let token = confirmations
+                    .iter()
+                    .find(|(_, entry)| {
+                        entry.session.is_some()
+                            && entry.session == identity.session
+                            && entry.user == identity.name
+                    })
+                    .map(|(token, _)| token.clone());
+                if let Some(token) = token {
+                    return Ok(confirmations.remove(&token));
+                }
+                if confirmations.values().any(|entry| entry.session.is_none()) {
+                    return Err(NorthError::Protocol {
+                        error_type: nos_north::errors::ErrorType::Protocol,
+                        label: nos_north::errors::ErrorLabel::InvalidValue,
+                        path: None,
+                        message:
+                            "persist-id required to confirm or cancel a persistent confirmed commit"
+                                .to_owned(),
+                        app_tag: None,
+                        info: Vec::new(),
+                    });
+                }
+                Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::OperationFailed,
+                    path: None,
+                    message: "only the session of the confirmed commit can confirm or cancel it"
+                        .to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            }
+        }
     }
 
-    /// `commit` that confirms a confirmed commit of services. `true`: it was one.
+    /// `commit` that confirms a confirmed commit of services. `Ok(true)`: it was one.
     pub(super) fn confirm_service(
         &self,
         identity: &nos_north::tls::Identity,
         persist_id: Option<&str>,
-    ) -> bool {
-        match self.take_service_confirmation(identity, persist_id) {
+    ) -> Result<bool, NorthError> {
+        match self.resolve_service_confirmation(identity, persist_id)? {
             Some(entry) => {
                 entry.timer.abort();
                 forget_confirmation(&self.server, &entry.token);
-                true
+                Ok(true)
             }
-            None => false,
+            None => Ok(false),
         }
     }
 
@@ -1481,7 +1541,7 @@ impl ServerCore {
         identity: &nos_north::tls::Identity,
         persist_id: Option<&str>,
     ) -> Result<bool, NorthError> {
-        let Some(entry) = self.take_service_confirmation(identity, persist_id) else {
+        let Some(entry) = self.resolve_service_confirmation(identity, persist_id)? else {
             return Ok(false);
         };
         entry.timer.abort();

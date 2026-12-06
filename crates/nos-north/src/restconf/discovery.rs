@@ -53,6 +53,7 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
             || path.starts_with("/restconf/data/ietf-yang-library:")
             || path == "/restconf/data/ietf-restconf-monitoring:restconf-state"
             || path == "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities"
+            || path == "/restconf/data/ietf-restconf-monitoring:restconf-state/streams"
         {
             return RestconfResponse {
                 status: 204,
@@ -81,11 +82,18 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
     let head = request.method == HttpMethod::Head;
     let protected = path == "/restconf/data/ietf-yang-library:yang-library"
         || path == "/restconf/data/ietf-yang-library:modules-state"
+        || path == "/restconf/data/ietf-restconf-monitoring:restconf-state/streams"
         || path == "/restconf/data"
         || path == "/restconf/data/"
         || path.starts_with("/restconf/yang/");
     if protected {
-        let target = NorthboundTarget::Server(DataPath::root());
+        let target = if path == "/restconf/data/ietf-restconf-monitoring:restconf-state/streams" {
+            DataPath::parse("/ietf-restconf-monitoring:restconf-state/streams")
+                .map(NorthboundTarget::Server)
+                .unwrap_or_else(|_| NorthboundTarget::Server(DataPath::root()))
+        } else {
+            NorthboundTarget::Server(DataPath::root())
+        };
         if let Err(e) = context
             .core
             .authorize(&request.identity, AccessAction::Read, &target)
@@ -136,13 +144,30 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
                 head,
             )
         }
+        "/restconf/data/ietf-restconf-monitoring:restconf-state/streams" => value_response(
+            json!({"ietf-restconf-monitoring:streams": streams_restconf()}),
+            format_output(request),
+            head,
+        ),
         "/restconf/data/ietf-restconf-monitoring:restconf-state" => {
             let caps: Vec<Value> = capabilities_restconf()
                 .into_iter()
                 .map(Value::String)
                 .collect();
+            let streams_target =
+                DataPath::parse("/ietf-restconf-monitoring:restconf-state/streams")
+                    .map(NorthboundTarget::Server)
+                    .unwrap_or_else(|_| NorthboundTarget::Server(DataPath::root()));
+            let mut state = json!({"capabilities": {"capability": caps}});
+            if context
+                .core
+                .authorize(&request.identity, AccessAction::Read, &streams_target)
+                .is_ok()
+            {
+                state["streams"] = streams_restconf();
+            }
             value_response(
-                json!({"ietf-restconf-monitoring:restconf-state":{"capabilities":{"capability":caps}}}),
+                json!({"ietf-restconf-monitoring:restconf-state": state}),
                 format_output(request),
                 head,
             )
@@ -213,6 +238,29 @@ pub fn capabilities_restconf() -> Vec<String> {
     .into_iter()
     .map(str::to_owned)
     .collect()
+}
+
+fn streams_restconf() -> Value {
+    let entries: Vec<Value> = [
+        ("NETCONF", "Default NETCONF event stream"),
+        ("alarms", "Device and service alarm notifications"),
+        ("audit", "Server audit notifications"),
+    ]
+    .into_iter()
+    .map(|(name, description)| {
+        let location = format!("/restconf/streams/{name}");
+        json!({
+            "name": name,
+            "description": description,
+            "replay-support": false,
+            "access": [
+                {"encoding": "xml", "location": location},
+                {"encoding": "json", "location": location},
+            ]
+        })
+    })
+    .collect();
+    json!({"stream": entries})
 }
 
 async fn serve_schema(

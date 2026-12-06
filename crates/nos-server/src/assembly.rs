@@ -641,6 +641,996 @@ impl ServerCore {
         nos_north::sensitive::mask_tree(tree)
     }
 
+    fn observe_nacm_listener(&self, identity: &nos_north::tls::Identity) {
+        crate::observability::observe_nacm_denial(match identity.listener {
+            nos_north::tls::Listener::Restconf => "restconf",
+            nos_north::tls::Listener::Netconf => "netconf",
+            nos_north::tls::Listener::JsonRpc => "jsonrpc",
+            nos_north::tls::Listener::Cli => "cli",
+        });
+    }
+
+    fn authorize_single_node_change(
+        &self,
+        identity: &nos_north::tls::Identity,
+        device: Option<&DeviceId>,
+        path: &nos_data::path::DataPath,
+        access: nos_north::nacm::AccessType,
+        schema: &YangContext,
+    ) -> Result<(), NorthError> {
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(());
+        };
+        nacm.authorize_node_change(identity, device, path, access, Some(schema))
+            .inspect_err(|_| self.observe_nacm_listener(identity))
+    }
+
+    fn authorize_diff_changes(
+        &self,
+        identity: &nos_north::tls::Identity,
+        device: Option<&DeviceId>,
+        before: &DataTree,
+        after: &DataTree,
+    ) -> Result<bool, NorthError> {
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(false);
+        };
+        if !nacm.is_active() || nacm.is_admin_user(identity) {
+            return Ok(false);
+        }
+        let schema = after.schema();
+        let difference =
+            nos_data::diff::diff(before, after).map_err(|e| NorthError::Data(Box::new(e)))?;
+        if difference.is_empty() {
+            return Ok(false);
+        }
+        fn collect_subtree(
+            view: nos_data::tree::NodeView<'_>,
+            access: nos_north::nacm::AccessType,
+            out: &mut Vec<(nos_data::path::DataPath, nos_north::nacm::AccessType)>,
+        ) {
+            let children = view.children();
+            let is_np = matches!(
+                view.schema().kind(),
+                nos_yang::schema::NodeKind::Container { presence: false }
+            ) && !children.is_empty();
+            if !is_np && !view.schema().is_key() {
+                out.push((view.path().clone(), access));
+            }
+            for child in children {
+                collect_subtree(child, access, out);
+            }
+        }
+        let mut checks = Vec::new();
+        for change in difference.changes() {
+            match &change.kind {
+                nos_data::diff::ChangeKind::Created { content, .. } => {
+                    collect_subtree(
+                        content.view(),
+                        nos_north::nacm::AccessType::Create,
+                        &mut checks,
+                    );
+                }
+                nos_data::diff::ChangeKind::Deleted { old, .. } => {
+                    collect_subtree(old.view(), nos_north::nacm::AccessType::Delete, &mut checks);
+                }
+                nos_data::diff::ChangeKind::ModifiedValue { .. }
+                | nos_data::diff::ChangeKind::Moved { .. } => {
+                    checks.push((change.path.clone(), nos_north::nacm::AccessType::Update));
+                }
+            }
+        }
+        for (path, access) in checks {
+            self.authorize_single_node_change(identity, device, &path, access, schema)?;
+        }
+        Ok(true)
+    }
+
+    fn collect_edition_checks(
+        schema: &YangContext,
+        base_tree: Option<&DataTree>,
+        _parent: &nos_data::path::DataPath,
+        node: &nos_data::merge::NodeEdition,
+        out: &mut Vec<(nos_data::path::DataPath, nos_north::nacm::AccessType)>,
+    ) {
+        let Ok((_, node_schema)) = node.path.resolve(schema) else {
+            return;
+        };
+        let path = &node.path;
+        let non_key_children: Vec<_> = node
+            .children
+            .iter()
+            .filter(|child| child.path.resolve(schema).is_ok_and(|(_, cs)| !cs.is_key()))
+            .collect();
+        let is_enclosing_np = matches!(
+            node_schema.kind(),
+            nos_yang::schema::NodeKind::Container { presence: false }
+        ) && !non_key_children.is_empty()
+            && node.operation.is_none();
+        if !node_schema.is_key()
+            && !is_enclosing_np
+            && (node.operation.is_some() || node.value.is_some() || non_key_children.is_empty())
+        {
+            let existed = base_tree.is_some_and(|t| t.obtain(path).is_some());
+            let access = match node.operation {
+                Some(nos_data::merge::OperationKind::Creation) => {
+                    nos_north::nacm::AccessType::Create
+                }
+                Some(
+                    nos_data::merge::OperationKind::Erasure
+                    | nos_data::merge::OperationKind::Removal,
+                ) => nos_north::nacm::AccessType::Delete,
+                Some(
+                    nos_data::merge::OperationKind::Replacement
+                    | nos_data::merge::OperationKind::Merge,
+                )
+                | None => {
+                    if existed {
+                        nos_north::nacm::AccessType::Update
+                    } else {
+                        nos_north::nacm::AccessType::Create
+                    }
+                }
+            };
+            out.push((path.clone(), access));
+        }
+        for child in non_key_children {
+            Self::collect_edition_checks(schema, base_tree, path, child, out);
+        }
+    }
+
+    async fn authorize_modifications(
+        &self,
+        identity: &nos_north::tls::Identity,
+        datastore: nos_north::tls::Datastore,
+        modifications: &[nos_north::tls::NorthboundModification],
+    ) -> Result<(), NorthError> {
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(());
+        };
+        if !nacm.is_active() || nacm.is_admin_user(identity) {
+            return Ok(());
+        }
+        for modification in modifications {
+            let target = match &modification.device {
+                Some(id) => nos_north::tls::NorthboundTarget::Device {
+                    id: id.clone(),
+                    path: nos_data::path::DataPath::root(),
+                },
+                None => nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+            };
+            let base_tree = match self
+                .read_config_unmasked(datastore, &target, nos_north::tls::ReadVersion::Current)
+                .await
+            {
+                Ok(tree) => tree,
+                Err(_) => {
+                    if !nacm.may_write_any_descendant(identity, &target) {
+                        self.observe_nacm_listener(identity);
+                        return Err(NorthError::Protocol {
+                            error_type: nos_north::errors::ErrorType::Application,
+                            label: nos_north::errors::ErrorLabel::AccessDenied,
+                            path: None,
+                            message: "access denied".to_owned(),
+                            app_tag: None,
+                            info: Vec::new(),
+                        });
+                    }
+                    None
+                }
+            };
+            match &modification.target {
+                ModificationTarget::Edition(ed) => {
+                    let mut checks = Vec::new();
+                    for root in &ed.roots {
+                        Self::collect_edition_checks(
+                            &ed.schema,
+                            base_tree.as_ref(),
+                            &nos_data::path::DataPath::root(),
+                            root,
+                            &mut checks,
+                        );
+                    }
+                    for (path, access) in &checks {
+                        self.authorize_single_node_change(
+                            identity,
+                            modification.device.as_ref(),
+                            path,
+                            *access,
+                            &ed.schema,
+                        )?;
+                    }
+                    if let Some(prior) = base_tree {
+                        let converted = if ed.fingerprint_schema() == prior.fingerprint_schema() {
+                            ed.clone()
+                        } else {
+                            nos_data::merge::Edition {
+                                schema: Arc::clone(prior.schema()),
+                                roots: ed.roots.clone(),
+                            }
+                        };
+                        let mut after = prior.clone();
+                        if nos_data::merge::apply_edition(
+                            &mut after,
+                            &converted,
+                            nos_data::merge::DefaultOperation::Merge,
+                        )
+                        .is_ok()
+                        {
+                            let _ = self.authorize_diff_changes(
+                                identity,
+                                modification.device.as_ref(),
+                                &prior,
+                                &after,
+                            )?;
+                        }
+                    }
+                }
+                ModificationTarget::Wanted(wanted) => {
+                    let prior =
+                        base_tree.unwrap_or_else(|| DataTree::new(Arc::clone(wanted.schema())));
+                    let changed = self.authorize_diff_changes(
+                        identity,
+                        modification.device.as_ref(),
+                        &prior,
+                        wanted,
+                    )?;
+                    if !changed && !nacm.may_write_any_descendant(identity, &target) {
+                        self.observe_nacm_listener(identity);
+                        return Err(NorthError::Protocol {
+                            error_type: nos_north::errors::ErrorType::Application,
+                            label: nos_north::errors::ErrorLabel::AccessDenied,
+                            path: None,
+                            message: "access denied".to_owned(),
+                            app_tag: None,
+                            info: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn authorize_candidate_commit(
+        &self,
+        identity: &nos_north::tls::Identity,
+    ) -> Result<(), NorthError> {
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(());
+        };
+        if !nacm.is_active() || nacm.is_admin_user(identity) {
+            return Ok(());
+        }
+        let candidates: Vec<(DeviceId, DataTree)> = self
+            .candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, state)| (id.clone(), state.tree.clone()))
+            .collect();
+        for (id, tree) in &candidates {
+            let prior = self
+                .server
+                .read_config(id, None)
+                .await?
+                .unwrap_or_else(|| DataTree::new(Arc::clone(tree.schema())));
+            let _ = self.authorize_diff_changes(identity, Some(id), &prior, tree)?;
+        }
+        let server_candidate = self
+            .server_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|s| s.tree.clone());
+        if let Some(after) = server_candidate {
+            let before = self.running_server_config_tree()?;
+            let _ = self.authorize_diff_changes(identity, None, &before, &after)?;
+        }
+        let service_candidate = self
+            .service_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(after) = service_candidate {
+            let mut before = DataTree::new(Arc::clone(&self.schema_server));
+            self.add_service_data(&mut before, false)?;
+            let _ = self.authorize_diff_changes(identity, None, &before, &after)?;
+        }
+        let has_rollback_annexes = !self
+            .rollback_annexes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty();
+        if has_rollback_annexes {
+            nos_north::tls::Core::authorize(
+                self,
+                identity,
+                nos_north::tls::AccessAction::Write,
+                &nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+            )?;
+        }
+        Ok(())
+    }
+
+    async fn authorize_rollback(
+        &self,
+        identity: &nos_north::tls::Identity,
+        prepared: &nos_store::returned::PrepareReturn,
+        has_annexes: bool,
+    ) -> Result<(), NorthError> {
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(());
+        };
+        if !nacm.is_active() || nacm.is_admin_user(identity) {
+            return Ok(());
+        }
+        for rollback in &prepared.devices {
+            let prior = self
+                .server
+                .read_config(&rollback.device, None)
+                .await?
+                .unwrap_or_else(|| DataTree::new(Arc::clone(rollback.target.schema())));
+            let _ = self.authorize_diff_changes(
+                identity,
+                Some(&rollback.device),
+                &prior,
+                &rollback.target,
+            )?;
+        }
+        if has_annexes {
+            nos_north::tls::Core::authorize(
+                self,
+                identity,
+                nos_north::tls::AccessAction::Write,
+                &nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn authorize_lsa_device_target(
+        &self,
+        identity: &nos_north::tls::Identity,
+        id: &DeviceId,
+        action: nos_north::tls::LsaAction,
+    ) -> Result<(), NorthError> {
+        if let Some(nacm) = &self.nacm_equipements {
+            let dev_req = match action {
+                nos_north::tls::LsaAction::SyncFrom => {
+                    nos_north::tls::DeviceRequest::SyncFrom(id.clone())
+                }
+                nos_north::tls::LsaAction::CheckSync => {
+                    nos_north::tls::DeviceRequest::CheckSync(id.clone())
+                }
+                nos_north::tls::LsaAction::CompareConfig => {
+                    nos_north::tls::DeviceRequest::CompareConfig(id.clone())
+                }
+            };
+            nacm.authorize(identity, &dev_req)
+                .inspect_err(|_| self.observe_nacm_listener(identity))?;
+        }
+        let target = nos_north::tls::NorthboundTarget::Device {
+            id: id.clone(),
+            path: nos_data::path::DataPath::root(),
+        };
+        nos_north::tls::Core::authorize(self, identity, action.access(), &target)
+    }
+
+    async fn sanitized_drift_report(
+        &self,
+        identity: &nos_north::tls::Identity,
+        id: &DeviceId,
+        report: DriftReport,
+    ) -> Result<DriftReport, NorthError> {
+        if report.difference.is_empty() {
+            return Ok(report);
+        }
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(report);
+        };
+        if !nacm.is_active() || nacm.is_admin_user(identity) {
+            return Ok(report);
+        }
+        let schema = Arc::clone(report.difference.schema());
+        let stored = self
+            .server
+            .read_config(id, None)
+            .await?
+            .unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
+        let defaults_mode = self
+            .server
+            .device_and_profile(id)
+            .ok()
+            .and_then(|(eq, profile)| {
+                if adapter_settings(profile).is_some() {
+                    Some(adapter_effective_settings(profile).defaults_mode)
+                } else {
+                    self.server
+                        .profile_for_device(&eq, profile)
+                        .ok()
+                        .and_then(|eff| eq.offline_settings(&eff).ok())
+                        .map(|s| s.defaults_mode)
+                }
+            })
+            .unwrap_or(nos_data::defaults::DefaultMode::Reduce);
+        let norm_stored = if defaults_mode == nos_data::defaults::DefaultMode::Explicit {
+            nos_data::defaults::explicit_form(&stored)
+        } else {
+            nos_data::defaults::reduced_form(&stored)
+        };
+        let mut norm_live = norm_stored.clone();
+        if nos_data::diff::apply(&mut norm_live, &report.difference).is_err() {
+            let mut raw_live = stored.clone();
+            if nos_data::diff::apply(&mut raw_live, &report.difference).is_err() {
+                return Ok(DriftReport {
+                    state: report.state,
+                    difference: nos_data::diff::Difference::empty(schema),
+                    version_reference: report.version_reference,
+                });
+            }
+            let target = nos_north::tls::NorthboundTarget::Device {
+                id: id.clone(),
+                path: nos_data::path::DataPath::root(),
+            };
+            let f_stored = nacm.filter_read(identity, &target, stored);
+            let f_live = nacm.filter_read(identity, &target, raw_live);
+            let difference = nos_data::diff::diff(&f_stored, &f_live)
+                .map_err(|e| NorthError::Data(Box::new(e)))?;
+            return Ok(DriftReport {
+                state: report.state,
+                difference,
+                version_reference: report.version_reference,
+            });
+        }
+        let target = nos_north::tls::NorthboundTarget::Device {
+            id: id.clone(),
+            path: nos_data::path::DataPath::root(),
+        };
+        let filtered_stored = nacm.filter_read(identity, &target, norm_stored);
+        let filtered_live = nacm.filter_read(identity, &target, norm_live);
+        let difference = nos_data::diff::diff(&filtered_stored, &filtered_live)
+            .map_err(|e| NorthError::Data(Box::new(e)))?;
+        Ok(DriftReport {
+            state: report.state,
+            difference,
+            version_reference: report.version_reference,
+        })
+    }
+
+    async fn sanitized_drift_text(
+        &self,
+        identity: &nos_north::tls::Identity,
+        id: &DeviceId,
+        report: &DriftReport,
+    ) -> Result<String, NorthError> {
+        let filtered = self
+            .sanitized_drift_report(identity, id, report.clone())
+            .await?;
+        let mut secrets = BTreeSet::new();
+        nos_north::sensitive::difference_secrets(
+            &filtered.difference,
+            filtered.difference.schema(),
+            &mut secrets,
+        );
+        Ok(nos_north::sensitive::mask_values(filtered.text(), secrets))
+    }
+
+    async fn validate_northbound_confirmation(
+        &self,
+        identity: &nos_north::tls::Identity,
+        persist_id: Option<&str>,
+    ) -> Result<Option<u32>, NorthError> {
+        let states = self.server.transaction_states().await?;
+        let waiting: Vec<_> = states
+            .into_iter()
+            .filter(|s| matches!(s.state, nos_txn::confirmed::ConfirmationState::Waiting))
+            .collect();
+        if waiting.is_empty() {
+            return Ok(None);
+        }
+        let session_map = self
+            .confirmations_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match persist_id {
+            Some(given) => {
+                if let Some(found) = waiting.iter().find(|s| s.brand.token == given) {
+                    if session_map.values().any(|(id, _)| *id == found.brand.id) {
+                        return Err(NorthError::Protocol {
+                            error_type: nos_north::errors::ErrorType::Protocol,
+                            label: nos_north::errors::ErrorLabel::InvalidValue,
+                            path: None,
+                            message: "the confirmed commit has no persist".to_owned(),
+                            app_tag: None,
+                            info: Vec::new(),
+                        });
+                    }
+                    return Ok(None);
+                }
+                let all_session_bound = waiting
+                    .iter()
+                    .all(|s| session_map.values().any(|(id, _)| *id == s.brand.id));
+                let message = if all_session_bound {
+                    "the confirmed commit has no persist"
+                } else {
+                    "persist-id incorrect"
+                };
+                Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Protocol,
+                    label: nos_north::errors::ErrorLabel::InvalidValue,
+                    path: None,
+                    message: message.to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            }
+            None => {
+                // A caller without a session (RESTCONF, internal) keeps the historical behaviour:
+                // its confirmed commits are not session-bound.
+                let Some(caller_slot) = identity.session else {
+                    return Ok(None);
+                };
+                if let Some((tx_id, owner_user)) = session_map.get(&caller_slot)
+                    && owner_user == &identity.name
+                    && waiting.iter().any(|s| s.brand.id == *tx_id)
+                {
+                    return Ok(Some(caller_slot));
+                }
+                let has_persistent = waiting
+                    .iter()
+                    .any(|s| !session_map.values().any(|(id, _)| *id == s.brand.id));
+                if has_persistent {
+                    return Err(NorthError::Protocol {
+                        error_type: nos_north::errors::ErrorType::Protocol,
+                        label: nos_north::errors::ErrorLabel::InvalidValue,
+                        path: None,
+                        message:
+                            "persist-id required to confirm or cancel a persistent confirmed commit"
+                                .to_owned(),
+                        app_tag: None,
+                        info: Vec::new(),
+                    });
+                }
+                Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::OperationFailed,
+                    path: None,
+                    message: "only the session of the confirmed commit can confirm or cancel it"
+                        .to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            }
+        }
+    }
+
+    async fn execute_adapter_action(
+        &self,
+        device: Option<&DeviceId>,
+        entry: &nos_data::codec_json::OperationTree,
+    ) -> Result<Option<Option<nos_data::codec_json::OperationTree>>, NorthError> {
+        let Some(dev_id) = device else {
+            return Ok(None);
+        };
+        let (eq, profile) = self
+            .server
+            .device_and_profile(dev_id)
+            .map_err(NorthError::Device)?;
+        let Some(adapter) = self
+            .server
+            .adapter_of(&eq, profile)
+            .map_err(NorthError::Device)?
+        else {
+            return Ok(None);
+        };
+        let schema_path = nos_data::path::DataPath::from_steps(
+            entry
+                .operation
+                .steps()
+                .iter()
+                .map(|s| {
+                    nos_data::path::Step::new_value(
+                        s.module.as_deref(),
+                        &s.name,
+                        nos_data::path::Predicate::NoneValue,
+                    )
+                })
+                .collect(),
+        );
+        let Ok(op_node) = adapter.schema.node(&schema_path.to_string()) else {
+            return Ok(None);
+        };
+        if !matches!(
+            op_node.kind(),
+            nos_yang::schema::NodeKind::Rpc | nos_yang::schema::NodeKind::Action
+        ) {
+            return Ok(None);
+        }
+        let backend = self.server.adapter_backend(&adapter, dev_id).await?;
+        let input_json = if entry.nodes.is_empty() {
+            "{}".to_owned()
+        } else {
+            nos_data::codec_json::encoder_operation_json(
+                entry,
+                &nos_data::codec_json::JsonEncodingOptions::default(),
+            )
+            .map_err(|e| NorthError::Data(Box::new(e)))?
+        };
+        let path_str = entry.operation.to_string();
+        let output_json = backend
+            .action(dev_id.as_str(), &path_str, &input_json)
+            .await
+            .map_err(|err| self.server.adapter_failed(&adapter, dev_id, err))?;
+        let trimmed = output_json.trim();
+        let has_output_schema = op_node
+            .children()
+            .into_iter()
+            .any(|n| n.kind() == nos_yang::schema::NodeKind::Output);
+        if trimmed.is_empty() || trimmed == "{}" || !has_output_schema {
+            return Ok(Some(None));
+        }
+        let decode_opts = nos_data::codec_json::JsonDecodingOptions {
+            scope: nos_data::validation::Scope::All,
+            ..nos_data::codec_json::JsonDecodingOptions::default()
+        };
+        let ctx =
+            nos_data::codec_json::JsonDecodingContext::OperationOutput(entry.operation.clone());
+        match nos_data::codec_json::decoder_operation_json(
+            &entry.schema,
+            trimmed.as_bytes(),
+            &ctx,
+            &decode_opts,
+        ) {
+            Ok(out_tree) => Ok(Some(Some(out_tree))),
+            Err(_) => {
+                let wrapped = format!(r#"{{"{}:output":{trimmed}}}"#, op_node.module());
+                let out_tree = nos_data::codec_json::decoder_operation_json(
+                    &entry.schema,
+                    wrapped.as_bytes(),
+                    &ctx,
+                    &decode_opts,
+                )
+                .map_err(|e| NorthError::Data(Box::new(e)))?;
+                Ok(Some(Some(out_tree)))
+            }
+        }
+    }
+
+    async fn execute_python_action(
+        &self,
+        identity: &nos_north::tls::Identity,
+        entry: &nos_data::codec_json::OperationTree,
+    ) -> Result<Option<Option<nos_data::codec_json::OperationTree>>, NorthError> {
+        let Some(bridge) = self
+            .server
+            .bridge_j6
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Ok(None);
+        };
+        let schema_path = nos_data::path::DataPath::from_steps(
+            entry
+                .operation
+                .steps()
+                .iter()
+                .map(|s| {
+                    nos_data::path::Step::new_value(
+                        s.module.as_deref(),
+                        &s.name,
+                        nos_data::path::Predicate::NoneValue,
+                    )
+                })
+                .collect(),
+        );
+        let Ok(op_node) = entry.schema.node(&schema_path.to_string()) else {
+            return Ok(None);
+        };
+        let Some(point) = op_node
+            .extensions()
+            .into_iter()
+            .find(|ext| ext.name() == "actionpoint")
+            .and_then(|ext| ext.argument().map(str::to_owned))
+        else {
+            return Ok(None);
+        };
+        fn flatten_inputs(
+            schema: &YangContext,
+            prefix: &str,
+            nodes: &[nos_data::codec_json::NodeOperation],
+            out: &mut Vec<nos_compat::python_bridge::ActionParam>,
+        ) {
+            let mut idx = 0usize;
+            while idx < nodes.len() {
+                match &nodes[idx] {
+                    nos_data::codec_json::NodeOperation::Leaf { node, value } => {
+                        if let Some(ns) = schema.node_by_id(*node) {
+                            let rel = if prefix.is_empty() {
+                                ns.name().to_owned()
+                            } else {
+                                format!("{prefix}/{}", ns.name())
+                            };
+                            out.push(nos_compat::python_bridge::ActionParam::leaf(
+                                rel,
+                                value.canonical_form(),
+                            ));
+                        }
+                        idx += 1;
+                    }
+                    nos_data::codec_json::NodeOperation::ListLeaf { node, value } => {
+                        let mut values = vec![value.canonical_form()];
+                        let mut next = idx + 1;
+                        while next < nodes.len() {
+                            if let nos_data::codec_json::NodeOperation::ListLeaf {
+                                node: other,
+                                value: other_val,
+                            } = &nodes[next]
+                                && other == node
+                            {
+                                values.push(other_val.canonical_form());
+                                next += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Some(ns) = schema.node_by_id(*node) {
+                            let rel = if prefix.is_empty() {
+                                ns.name().to_owned()
+                            } else {
+                                format!("{prefix}/{}", ns.name())
+                            };
+                            out.push(nos_compat::python_bridge::ActionParam::leaf_list(
+                                rel, values,
+                            ));
+                        }
+                        idx = next;
+                    }
+                    nos_data::codec_json::NodeOperation::Container { node, children } => {
+                        if let Some(ns) = schema.node_by_id(*node) {
+                            let sub = if prefix.is_empty() {
+                                ns.name().to_owned()
+                            } else {
+                                format!("{prefix}/{}", ns.name())
+                            };
+                            flatten_inputs(schema, &sub, children, out);
+                        }
+                        idx += 1;
+                    }
+                    nos_data::codec_json::NodeOperation::List {
+                        node,
+                        keys,
+                        children,
+                    } => {
+                        if let Some(ns) = schema.node_by_id(*node) {
+                            let mut preds = String::new();
+                            for (k_id, k_val) in keys {
+                                if let Some(ks) = schema.node_by_id(*k_id) {
+                                    preds.push_str(&format!(
+                                        "[{}='{}']",
+                                        ks.name(),
+                                        k_val.canonical_form()
+                                    ));
+                                }
+                            }
+                            let base = format!("{}{preds}", ns.name());
+                            let sub = if prefix.is_empty() {
+                                base
+                            } else {
+                                format!("{prefix}/{base}")
+                            };
+                            flatten_inputs(schema, &sub, children, out);
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+        }
+        let mut inputs = Vec::new();
+        flatten_inputs(&entry.schema, "", &entry.nodes, &mut inputs);
+        let steps = entry.operation.steps();
+        let keypath = if steps.len() <= 1 {
+            "/".to_owned()
+        } else {
+            nos_data::path::DataPath::from_steps(steps[..steps.len() - 1].to_vec()).to_string()
+        };
+        let req = nos_compat::python_bridge::ActionRequest {
+            point,
+            name: op_node.name().to_owned(),
+            keypath,
+            username: identity.name.clone(),
+            usid: u64::from(identity.session.unwrap_or(0)),
+            user_context: identity.listener.name().to_owned(),
+            inputs,
+            access: None,
+            traceparent: None,
+            timeout: None,
+        };
+        let action_res = bridge
+            .invoke_action(req)
+            .await
+            .map_err(|err| NorthError::Protocol {
+                error_type: nos_north::errors::ErrorType::Application,
+                label: nos_north::errors::ErrorLabel::OperationFailed,
+                path: None,
+                message: format!("Python action failed: {err}"),
+                app_tag: None,
+                info: Vec::new(),
+            })?;
+        let Some(output_schema) = op_node
+            .children()
+            .into_iter()
+            .find(|n| n.kind() == nos_yang::schema::NodeKind::Output)
+        else {
+            return Ok(Some(None));
+        };
+        if action_res.outputs.is_empty() {
+            return Ok(Some(None));
+        }
+        fn insert_output_param(
+            parent_schema: nos_yang::schema::NodeSchema<'_>,
+            segments: &[&str],
+            param: &nos_compat::python_bridge::ActionParam,
+            nodes: &mut Vec<nos_data::codec_json::NodeOperation>,
+        ) -> Result<(), NorthError> {
+            let Some((&head, tail)) = segments.split_first() else {
+                return Ok(());
+            };
+            let local = head
+                .split_once('[')
+                .map_or(head, |(name, _)| name)
+                .rsplit_once(':')
+                .map_or(head.split_once('[').map_or(head, |(n, _)| n), |(_, n)| n);
+            let Some(child) = parent_schema
+                .children_data()
+                .into_iter()
+                .find(|c| c.name() == local)
+            else {
+                return Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::OperationFailed,
+                    path: None,
+                    message: format!("unknown Python action output field '{local}'"),
+                    app_tag: None,
+                    info: Vec::new(),
+                });
+            };
+            if tail.is_empty() {
+                if param.is_leaf_list {
+                    for item in &param.values {
+                        let dv = nos_data::value::DataValue::from_lexical(child, item)
+                            .map_err(|e| NorthError::Data(Box::new(e)))?;
+                        nodes.push(nos_data::codec_json::NodeOperation::ListLeaf {
+                            node: child.id(),
+                            value: dv,
+                        });
+                    }
+                } else if let Some(val_str) = &param.value {
+                    let dv = nos_data::value::DataValue::from_lexical(child, val_str)
+                        .map_err(|e| NorthError::Data(Box::new(e)))?;
+                    nodes.push(nos_data::codec_json::NodeOperation::Leaf {
+                        node: child.id(),
+                        value: dv,
+                    });
+                }
+                return Ok(());
+            }
+            if matches!(child.kind(), nos_yang::schema::NodeKind::Container { .. }) {
+                let pos = nodes.iter().position(|n| {
+                    matches!(
+                        n,
+                        nos_data::codec_json::NodeOperation::Container { node, .. } if *node == child.id()
+                    )
+                });
+                let idx = match pos {
+                    Some(i) => i,
+                    None => {
+                        nodes.push(nos_data::codec_json::NodeOperation::Container {
+                            node: child.id(),
+                            children: Vec::new(),
+                        });
+                        nodes.len() - 1
+                    }
+                };
+                if let nos_data::codec_json::NodeOperation::Container { children, .. } =
+                    &mut nodes[idx]
+                {
+                    insert_output_param(child, tail, param, children)?;
+                }
+            }
+            Ok(())
+        }
+        let mut out_nodes = Vec::new();
+        for param in &action_res.outputs {
+            let trimmed = param.path.trim_matches('/');
+            if trimmed.is_empty() {
+                continue;
+            }
+            let segments: Vec<&str> = trimmed.split('/').collect();
+            insert_output_param(output_schema, &segments, param, &mut out_nodes)?;
+        }
+        Ok(Some(Some(nos_data::codec_json::OperationTree {
+            schema: Arc::clone(&entry.schema),
+            operation: entry.operation.clone(),
+            direction: nos_data::codec_json::OperationDirection::Output,
+            nodes: out_nodes,
+        })))
+    }
+
+    async fn read_config_unmasked(
+        &self,
+        datastore: nos_north::tls::Datastore,
+        target: &nos_north::tls::NorthboundTarget,
+        version: nos_north::tls::ReadVersion,
+    ) -> Result<Option<DataTree>, NorthError> {
+        if datastore == nos_north::tls::Datastore::Candidate {
+            match target {
+                nos_north::tls::NorthboundTarget::Device { id, .. } => {
+                    let state = self.load_candidate(id).await?;
+                    return Ok(Some(state.tree));
+                }
+                nos_north::tls::NorthboundTarget::Server(_) => {
+                    let mut tree = DataTree::new(Arc::clone(&self.schema_server));
+                    for device in self.server.list_devices().await? {
+                        let existing = self
+                            .candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .get(&device.id)
+                            .map(|state| state.tree.clone());
+                        let device_tree = match existing {
+                            Some(tree) => tree,
+                            None => match self.server.read_config(&device.id, None).await {
+                                Ok(Some(tree)) => tree,
+                                Ok(None) | Err(_) => continue,
+                            },
+                        };
+                        for (path, node) in device_tree.browse() {
+                            if let Some(value) = node.value()
+                                && self
+                                    .schema_server
+                                    .node(&path.to_string())
+                                    .is_ok_and(|schema| schema.is_config())
+                            {
+                                tree.define_text(&path, &value.canonical_form())
+                                    .map_err(|e| NorthError::Data(Box::new(e)))?;
+                            }
+                        }
+                    }
+                    self.add_server_config(&mut tree, true)?;
+                    self.add_service_data(&mut tree, true)?;
+                    if devices_projection::asks_for_devices(target) {
+                        self.add_devices_container(&mut tree, target, true).await?;
+                    }
+                    self.add_commit_queue_data(&mut tree).await?;
+                    return Ok(Some(tree));
+                }
+            }
+        }
+        let nos_north::tls::NorthboundTarget::Device { id, .. } = target else {
+            let mut tree = self.read_server_tree().await?;
+            if devices_projection::asks_for_devices(target) {
+                self.add_devices_container(&mut tree, target, false).await?;
+            }
+            return Ok(Some(tree));
+        };
+        match version {
+            nos_north::tls::ReadVersion::Current => self.server.read_config(id, None).await,
+            nos_north::tls::ReadVersion::Commit(number_value) => {
+                self.server.read_config(id, Some(number_value)).await
+            }
+            nos_north::tls::ReadVersion::Instant(instant) => {
+                let schema = self.server.models(id).await?;
+                self.server
+                    .store
+                    .read_version_a(id, instant, &schema)
+                    .map_err(|e| NorthError::Storage(Box::new(e)))
+            }
+        }
+    }
+
     /// The committed server-level configuration snapshot.
     fn running_server_config_tree(&self) -> Result<DataTree, NorthError> {
         let Some(bytes) = self
@@ -2089,79 +3079,24 @@ impl nos_north::tls::Core for ServerCore {
         let author = identity.clone();
         let target = target.clone();
         Box::pin(async move {
-            let outcome = async {
-                if datastore == nos_north::tls::Datastore::Candidate {
-                    match &target {
-                        nos_north::tls::NorthboundTarget::Device { id, .. } => {
-                            let state = self.load_candidate(id).await?;
-                            return Ok(Some(state.tree));
-                        }
-                        nos_north::tls::NorthboundTarget::Server(_) => {
-                            let mut tree = DataTree::new(Arc::clone(&self.schema_server));
-                            for device in self.server.list_devices().await? {
-                                let existing = self
-                                    .candidate
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner)
-                                    .get(&device.id)
-                                    .map(|state| state.tree.clone());
-                                let device_tree = match existing {
-                                    Some(tree) => tree,
-                                    None => match self.server.read_config(&device.id, None).await {
-                                        Ok(Some(tree)) => tree,
-                                        Ok(None) | Err(_) => continue,
-                                    },
-                                };
-                                for (path, node) in device_tree.browse() {
-                                    if let Some(value) = node.value()
-                                        && self
-                                            .schema_server
-                                            .node(&path.to_string())
-                                            .is_ok_and(|schema| schema.is_config())
-                                    {
-                                        tree.define_text(&path, &value.canonical_form())
-                                            .map_err(|e| NorthError::Data(Box::new(e)))?;
-                                    }
-                                }
-                            }
-                            self.add_server_config(&mut tree, true)?;
-                            self.add_service_data(&mut tree, true)?;
-                            if devices_projection::asks_for_devices(&target) {
-                                self.add_devices_container(&mut tree, &target, true).await?;
-                            }
-                            self.add_commit_queue_data(&mut tree).await?;
-                            return Ok(Some(tree));
-                        }
-                    }
-                }
-                let nos_north::tls::NorthboundTarget::Device { id, .. } = &target else {
-                    let mut tree = self.read_server_tree().await?;
-                    if devices_projection::asks_for_devices(&target) {
-                        self.add_devices_container(&mut tree, &target, false)
-                            .await?;
-                    }
-                    return Ok(Some(tree));
-                };
-                match version {
-                    nos_north::tls::ReadVersion::Current => self.server.read_config(id, None).await,
-                    nos_north::tls::ReadVersion::Commit(number_value) => {
-                        self.server.read_config(id, Some(number_value)).await
-                    }
-                    nos_north::tls::ReadVersion::Instant(instant) => {
-                        let schema = self.server.models(id).await?;
-                        self.server
-                            .store
-                            .read_version_a(id, instant, &schema)
-                            .map_err(|e| NorthError::Storage(Box::new(e)))
-                    }
-                }
-            }
-            .await;
-            let outcome =
-                outcome.map(|tree| tree.map(|tree| self.guard_read(&author, &target, tree)));
+            let outcome = self
+                .read_config_unmasked(datastore, &target, version)
+                .await
+                .map(|tree| tree.map(|tree| self.guard_read(&author, &target, tree)));
             observe_listener_call(&author, &outcome, start, None);
             outcome
         })
+    }
+
+    fn read_config_for_write(
+        &self,
+        _identity: &nos_north::tls::Identity,
+        datastore: nos_north::tls::Datastore,
+        target: &nos_north::tls::NorthboundTarget,
+        version: nos_north::tls::ReadVersion,
+    ) -> nos_north::tls::FutureCore<'_, Option<DataTree>> {
+        let target = target.clone();
+        Box::pin(async move { self.read_config_unmasked(datastore, &target, version).await })
     }
 
     fn read_state(
@@ -2231,6 +3166,12 @@ impl nos_north::tls::Core for ServerCore {
                         message: "missing modification".to_owned(),
                     });
                 }
+                self.authorize_modifications(
+                    &identity,
+                    nos_north::tls::Datastore::Running,
+                    &modifications,
+                )
+                .await?;
                 if modifications.len() == 1
                     && modifications[0].device.is_none()
                 {
@@ -2360,6 +3301,7 @@ impl nos_north::tls::Core for ServerCore {
             self.keep_cluster_write()?;
             let _cycle = self.candidate_cycle.lock().await;
             self.verify_candidate_lock(&identity)?;
+            self.authorize_candidate_commit(&identity).await?;
             let candidates = self
                 .candidate
                 .lock()
@@ -3070,6 +4012,12 @@ impl nos_north::tls::Core for ServerCore {
             if modifications.is_empty() {
                 return Ok(());
             }
+            self.authorize_modifications(
+                &identity,
+                nos_north::tls::Datastore::Candidate,
+                &modifications,
+            )
+            .await?;
             let mut candidates = self
                 .candidate
                 .lock()
@@ -3467,14 +4415,23 @@ impl nos_north::tls::Core for ServerCore {
                 return Ok(Some(state));
             }
             let states = self.server.transaction_states().await?;
+            let session_bound: BTreeSet<nos_txn::tracked::IdTransaction> = self
+                .confirmations_session
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .map(|(id, _)| *id)
+                .collect();
             let now = now().0;
             Ok(states.into_iter().find_map(|state| {
                 if !matches!(state.state, nos_txn::confirmed::ConfirmationState::Waiting) {
                     return None;
                 }
                 let remaining_ms = state.brand.until.0.saturating_sub(now);
+                let persist =
+                    (!session_bound.contains(&state.brand.id)).then_some(state.brand.token);
                 Some(nos_north::tls::NorthConfirmationState {
-                    persist: Some(state.brand.token),
+                    persist,
                     seconds_remaining: remaining_ms.saturating_add(999) / 1000,
                     user: state.author,
                 })
@@ -3491,9 +4448,12 @@ impl nos_north::tls::Core for ServerCore {
         let persist_id = persist_id.map(str::to_owned);
         Box::pin(async move {
             self.keep_cluster_write()?;
-            if self.confirm_service(&identity, persist_id.as_deref()) {
+            if self.confirm_service(&identity, persist_id.as_deref())? {
                 return Ok(());
             }
+            let session_slot = self
+                .validate_northbound_confirmation(&identity, persist_id.as_deref())
+                .await?;
             self.server
                 .confirm_transaction(
                     None,
@@ -3502,11 +4462,11 @@ impl nos_north::tls::Core for ServerCore {
                     &identity.name,
                 )
                 .await?;
-            if let Some(session) = identity.session {
+            if let Some(slot) = session_slot.or(identity.session) {
                 self.confirmations_session
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&session);
+                    .remove(&slot);
             }
             Ok(())
         })
@@ -3527,6 +4487,9 @@ impl nos_north::tls::Core for ServerCore {
             {
                 return Ok(());
             }
+            let session_slot = self
+                .validate_northbound_confirmation(&identity, persist_id.as_deref())
+                .await?;
             self.server
                 .cancel_transaction_with_message(
                     None,
@@ -3535,11 +4498,11 @@ impl nos_north::tls::Core for ServerCore {
                     &identity.name,
                 )
                 .await?;
-            if let Some(session) = identity.session {
+            if let Some(slot) = session_slot.or(identity.session) {
                 self.confirmations_session
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&session);
+                    .remove(&slot);
             }
             Ok(())
         })
@@ -3569,6 +4532,19 @@ impl nos_north::tls::Core for ServerCore {
             let Some(name) = name else {
                 return Err(unconnected_operation_error("RPC/action without name"));
             };
+            let op_target = match &device {
+                Some(dev_id) => nos_north::tls::NorthboundTarget::Device {
+                    id: dev_id.clone(),
+                    path: entry.operation.clone(),
+                },
+                None => nos_north::tls::NorthboundTarget::Server(entry.operation.clone()),
+            };
+            nos_north::tls::Core::authorize(
+                self,
+                &identity,
+                nos_north::tls::AccessAction::Execution,
+                &op_target,
+            )?;
             if entry
                 .operation
                 .steps()
@@ -3656,7 +4632,8 @@ impl nos_north::tls::Core for ServerCore {
                     if name == "check-sync" {
                         action_result_sync(&entry, &id, report.in_phase())
                     } else {
-                        action_result_compares(&entry, report.text())
+                        let diff_text = self.sanitized_drift_text(&identity, &id, &report).await?;
+                        action_result_compares(&entry, diff_text)
                             .ok_or_else(|| unconnected_operation_error("compare-config : the YANG output contains no recognized text leaf"))
                             .map(Some)
                     }
@@ -3757,7 +4734,15 @@ impl nos_north::tls::Core for ServerCore {
                     action_result_migrate(&entry, &report)
                 }
                 "sync-to" => Err(unconnected_operation_error("sync-to : no J1-J3 command")),
-                _ => Err(unconnected_operation_error("RPC/action not connected")),
+                _ => {
+                    if let Some(out) = self.execute_adapter_action(id.as_ref(), &entry).await? {
+                        return Ok(out);
+                    }
+                    if let Some(out) = self.execute_python_action(&identity, &entry).await? {
+                        return Ok(out);
+                    }
+                    Err(unconnected_operation_error("RPC/action not connected"))
+                }
             }
         })
     }
@@ -3854,6 +4839,8 @@ impl nos_north::tls::Core for ServerCore {
                     &*self.server,
                 )
                 .map_err(|e| NorthError::Storage(Box::new(e)))?;
+            self.authorize_rollback(&identity, &prepared, !annexes.is_empty())
+                .await?;
             *self
                 .rollback_annexes
                 .lock()
@@ -3898,6 +4885,43 @@ impl nos_north::tls::Core for ServerCore {
                     nos_north::tls::Listener::Cli => "cli",
                 });
             })
+    }
+
+    fn authorize_crud(
+        &self,
+        identity: &nos_north::tls::Identity,
+        access: nos_north::nacm::AccessType,
+        target: &nos_north::tls::NorthboundTarget,
+        schema: Option<&YangContext>,
+    ) -> Result<(), NorthError> {
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(());
+        };
+        nacm.authorize_node_change(identity, target.device(), target.path(), access, schema)
+            .inspect_err(|_| self.observe_nacm_listener(identity))
+    }
+
+    fn authorize_may_write(
+        &self,
+        identity: &nos_north::tls::Identity,
+        target: &nos_north::tls::NorthboundTarget,
+    ) -> Result<(), NorthError> {
+        let Some(nacm) = &self.nacm_equipements else {
+            return Ok(());
+        };
+        if nacm.may_write_any_descendant(identity, target) {
+            Ok(())
+        } else {
+            self.observe_nacm_listener(identity);
+            Err(NorthError::Protocol {
+                error_type: nos_north::errors::ErrorType::Application,
+                label: nos_north::errors::ErrorLabel::AccessDenied,
+                path: None,
+                message: "access denied".to_owned(),
+                app_tag: None,
+                info: Vec::new(),
+            })
+        }
     }
 
     fn schema_text_served(&self, module: &str) -> bool {
@@ -5216,23 +6240,54 @@ impl ServerCore {
     ) -> Result<Vec<nos_north::tls::LsaDeviceResult>, NorthError> {
         use nos_devices::drifts::SyncState;
         use nos_north::tls::{LsaAction, LsaDeviceResult, LsaDeviceStatus};
-        self.authorize_lsa(identity, action.access())?;
+        if let Some(nacm) = &self.nacm_equipements {
+            nacm.authorize_rpc(identity, "nos-lsa", "lsa-devices-action", false)
+                .inspect_err(|_| self.observe_nacm_listener(identity))?;
+        }
+        self.authorize_lsa(identity, nos_north::tls::AccessAction::Execution)?;
         if action == LsaAction::SyncFrom {
             self.keep_cluster_write()?;
         }
         let names = if devices.is_empty() {
-            self.server
-                .list_devices()
-                .await?
-                .into_iter()
-                .map(|device| device.id.as_str().to_owned())
-                .collect::<Vec<_>>()
+            let all = self.server.list_devices().await?;
+            if all.is_empty() {
+                self.authorize_lsa(identity, action.access())?;
+                Vec::new()
+            } else {
+                let allowed: Vec<String> = all
+                    .iter()
+                    .filter(|device| {
+                        self.authorize_lsa_device_target(identity, &device.id, action)
+                            .is_ok()
+                    })
+                    .map(|device| device.id.as_str().to_owned())
+                    .collect();
+                if allowed.is_empty() {
+                    return Err(NorthError::Protocol {
+                        error_type: nos_north::errors::ErrorType::Application,
+                        label: nos_north::errors::ErrorLabel::AccessDenied,
+                        path: None,
+                        message: "access denied".to_owned(),
+                        app_tag: None,
+                        info: Vec::new(),
+                    });
+                }
+                allowed
+            }
         } else {
             let mut seen = BTreeSet::new();
-            devices
+            let dedup: Vec<String> = devices
                 .into_iter()
                 .filter(|name| seen.insert(name.clone()))
-                .collect()
+                .collect();
+            for name in &dedup {
+                if let Ok(id) = DeviceId::new(name) {
+                    self.authorize_lsa_device_target(identity, &id, action)?;
+                } else {
+                    self.authorize_lsa(identity, action.access())?;
+                }
+            }
+            dedup
         };
         let result = |device: String, status, diff, reason| LsaDeviceResult {
             device,
@@ -5268,8 +6323,11 @@ impl ServerCore {
                         Ok(report) => match report.state {
                             SyncState::InPhase => result(name, LsaDeviceStatus::InSync, None, None),
                             SyncState::Drift => {
-                                let diff =
-                                    (action == LsaAction::CompareConfig).then(|| report.text());
+                                let diff = if action == LsaAction::CompareConfig {
+                                    Some(self.sanitized_drift_text(identity, &id, &report).await?)
+                                } else {
+                                    None
+                                };
                                 result(name, LsaDeviceStatus::OutOfSync, diff, None)
                             }
                             SyncState::NeverSynced => result(
@@ -5456,8 +6514,11 @@ fn device_cli_error(message: String) -> NorthError {
 
 /// The server, with the CLI user as commit author (instead of `USER`).
 struct AuthorEngine<'a> {
+    core: &'a ServerCore,
     server: &'a Server,
+    identity: &'a nos_north::tls::Identity,
     author: String,
+    sanitize_compare: bool,
 }
 
 impl Engine for AuthorEngine<'_> {
@@ -5531,7 +6592,17 @@ impl Engine for AuthorEngine<'_> {
         &self,
         id: &DeviceId,
     ) -> impl std::future::Future<Output = Result<DriftReport, NorthError>> + Send {
-        Engine::verify_drifts(self.server, id)
+        let id = id.clone();
+        async move {
+            let report = Engine::verify_drifts(self.server, &id).await?;
+            if self.sanitize_compare {
+                self.core
+                    .sanitized_drift_report(self.identity, &id, report)
+                    .await
+            } else {
+                Ok(report)
+            }
+        }
     }
 
     fn drift_detail(
@@ -5654,9 +6725,13 @@ impl ServerCore {
             self.keep_cluster_write()?;
         }
         let author = identity.name.clone();
+        let sanitize_compare = matches!(request, DeviceRequest::CompareConfig(_));
         let engine = AuthorEngine {
+            core: self,
             server: &self.server,
+            identity,
             author: author.clone(),
+            sanitize_compare,
         };
         let simple = |text: String| DeviceResult {
             text,
@@ -8002,19 +9077,17 @@ impl Server {
         target: ModificationTarget,
     ) -> Result<Plan, NorthError> {
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
-        if adapter_settings(profile).is_some() {
-            return Err(NorthError::Usage {
-                message: format!(
-                    "{id}: a device managed through an adapter is changed with the transaction commands"
-                ),
-            });
-        }
-        let effective_profile = self
-            .profile_for_device(&eq, profile)
-            .map_err(NorthError::Device)?;
-        let settings = eq
-            .offline_settings(&effective_profile)
-            .map_err(|e| NorthError::Device(Box::new(e)))?;
+        let settings = if let Some(adapter_cfg) = adapter_settings(profile) {
+            self.adapters_for(id, &profile.name, &adapter_cfg)
+                .map_err(NorthError::Device)?;
+            adapter_effective_settings(profile)
+        } else {
+            let effective_profile = self
+                .profile_for_device(&eq, profile)
+                .map_err(NorthError::Device)?;
+            eq.offline_settings(&effective_profile)
+                .map_err(|e| NorthError::Device(Box::new(e)))?
+        };
         let schema = self
             .obtain_or_rebuild_schema(&eq, profile)
             .map_err(NorthError::Device)?;
@@ -8034,11 +9107,87 @@ impl Server {
             .device_and_profile(&plan.device)
             .map_err(NorthError::Device)?;
         if adapter_settings(profile).is_some() {
-            return Err(NorthError::Usage {
-                message: format!(
-                    "{}: a device managed through an adapter is changed with the transaction commands",
-                    plan.device
-                ),
+            if let Some(expected_value) = fingerprint
+                && expected_value != plan.fingerprint
+            {
+                return Err(NorthError::Transaction(Box::new(
+                    nos_txn::errors::TxnError::DifferentFingerprint {
+                        expected_value,
+                        computed: plan.fingerprint,
+                    },
+                )));
+            }
+            let schema = self
+                .obtain_or_rebuild_schema(&eq, profile)
+                .map_err(NorthError::Device)?;
+            let before_kickers = self
+                .store
+                .read_config(&plan.device, &schema)
+                .ok()
+                .flatten()
+                .map(|stored| stored.tree)
+                .unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
+            let tx_plan = self
+                .schedule_transaction(
+                    vec![(
+                        plan.device.clone(),
+                        ModificationTarget::Wanted(plan.desired.clone()),
+                    )],
+                    None,
+                    None,
+                )
+                .await?;
+            if let Some(dev_plan) = tx_plan.plan_of(&plan.device)
+                && dev_plan.plan.version_base != plan.version_base
+            {
+                self.transactions
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&tx_plan.id);
+                let present = self
+                    .store
+                    .read_config(&plan.device, &schema)
+                    .ok()
+                    .flatten()
+                    .map(|c| c.version);
+                return Err(NorthError::Transaction(Box::new(
+                    nos_txn::errors::TxnError::ExpiredPlan {
+                        device: plan.device.clone(),
+                        base: plan.version_base,
+                        present,
+                    },
+                )));
+            }
+            let report = self
+                .apply_transaction(&tx_plan, Some(tx_plan.fingerprint), message, author)
+                .await?;
+            let outcome = match report.outcome {
+                nos_txn::transaction::TransactionResult::WasApplied { version } => {
+                    nos_txn::application::ApplicationResult::Applied(version)
+                }
+                nos_txn::transaction::TransactionResult::NothingToDo
+                | nos_txn::transaction::TransactionResult::Waiting { .. } => {
+                    nos_txn::application::ApplicationResult::NothingToDo
+                }
+            };
+            if matches!(outcome, nos_txn::application::ApplicationResult::Applied(_))
+                && let Ok(Some(after)) = self.store.read_config(&plan.device, &schema)
+                && let Ok(kicker_config) = self.running_server_kicker_tree()
+            {
+                self.dispatch_data_kickers(
+                    &kicker_config,
+                    &before_kickers,
+                    &after.tree,
+                    report.id.to_string(),
+                )
+                .await;
+            }
+            return Ok(ApplicationReport {
+                id: report.id,
+                outcome,
+                sent: report.sent.get(&plan.device).cloned().unwrap_or_default(),
+                chronology: report.chronology,
+                warnings: report.warnings,
             });
         }
         let effective_profile = self
@@ -10524,6 +11673,18 @@ impl TransactionExecutor for Server {
         };
         if let Some(key) = key.as_ref() {
             context = context.with_master_key(key);
+        }
+        let ids: Vec<DeviceId> = plan
+            .devices
+            .iter()
+            .map(|device| device.plan.device.clone())
+            .collect();
+        let participants = self
+            .adapter_participants(&ids)
+            .await
+            .map_err(|e| memory_storage_error(e.to_string()))?;
+        if let Some(participants) = participants {
+            context = context.with_participants(participants);
         }
         let options = OptionsTransaction {
             persist: Some(plan.token.clone()),
@@ -13320,7 +14481,162 @@ struct AdapterDevice {
     package: String,
     target: ConnectionTarget,
     refs: CredentialRefs,
+    digits: Option<nos_devices::identifiers::EncryptedCredentials>,
     schema: Arc<YangContext>,
+}
+
+const GNMI_DIGITS_USER_KEY: &str = "__nos_gnmi_digits_user__";
+const GNMI_DIGITS_PASS_KEY: &str = "__nos_gnmi_digits_password__";
+
+struct DigitsStoredParticipant {
+    inner: Arc<nos_adapter::participant::AdapterParticipant>,
+    backend: Arc<dyn AdapterBackend>,
+    schema: Arc<YangContext>,
+    store: Arc<Store>,
+    device: DeviceId,
+}
+
+impl DigitsStoredParticipant {
+    fn out_of_sync(&self, reason: String) -> nos_txn::errors::ExternalTxnError {
+        nos_txn::errors::ExternalTxnError::ExternalOutOfSync {
+            device: self.device.clone(),
+            reason,
+        }
+    }
+
+    async fn in_sync(&self) -> Result<bool, nos_txn::errors::ExternalTxnError> {
+        let mut report = nos_adapter::sync::check_sync(
+            &*self.backend,
+            &self.device,
+            &self.schema,
+            &self.store,
+            false,
+            false,
+        )
+        .await
+        .map_err(|error| self.out_of_sync(error.to_string()))?;
+        if report.status == nos_adapter::sync::CheckSyncStatus::Unsupported {
+            report = nos_adapter::sync::check_sync(
+                &*self.backend,
+                &self.device,
+                &self.schema,
+                &self.store,
+                true,
+                false,
+            )
+            .await
+            .map_err(|error| self.out_of_sync(error.to_string()))?;
+        }
+        match report.status {
+            nos_adapter::sync::CheckSyncStatus::InSync => Ok(true),
+            nos_adapter::sync::CheckSyncStatus::OutOfSync => Ok(false),
+            nos_adapter::sync::CheckSyncStatus::Unknown => {
+                Err(self.out_of_sync("never synchronized: run sync-from".to_owned()))
+            }
+            nos_adapter::sync::CheckSyncStatus::Unsupported
+            | nos_adapter::sync::CheckSyncStatus::Locked
+            | nos_adapter::sync::CheckSyncStatus::Error => Err(self.out_of_sync(
+                report
+                    .reason
+                    .unwrap_or_else(|| "the sync state cannot be decided".to_owned()),
+            )),
+        }
+    }
+}
+
+impl nos_txn::participant::ExternalParticipant for DigitsStoredParticipant {
+    fn device(&self) -> &DeviceId {
+        &self.device
+    }
+
+    fn guarantee(&self) -> nos_txn::participant::Guarantee {
+        self.inner.guarantee()
+    }
+
+    fn check_in_sync(
+        &self,
+    ) -> nos_txn::participant::ParticipantFuture<'_, Result<bool, nos_txn::errors::ExternalTxnError>>
+    {
+        Box::pin(self.in_sync())
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        tx_id: nos_txn::tracked::IdTransaction,
+        desired: &'a DataTree,
+        diff: &'a nos_data::diff::Difference,
+        dry_run: bool,
+    ) -> nos_txn::participant::ParticipantFuture<
+        'a,
+        Result<nos_txn::participant::PreparedExternal, nos_txn::errors::ExternalTxnError>,
+    > {
+        self.inner.prepare(tx_id, desired, diff, dry_run)
+    }
+
+    fn commit<'a>(
+        &'a self,
+        tx_id: nos_txn::tracked::IdTransaction,
+        prepared: &'a nos_txn::participant::PreparedExternal,
+    ) -> nos_txn::participant::ParticipantFuture<
+        'a,
+        Result<nos_txn::participant::CommitExternal, nos_txn::errors::ExternalTxnError>,
+    > {
+        self.inner.commit(tx_id, prepared)
+    }
+
+    fn abort<'a>(
+        &'a self,
+        tx_id: nos_txn::tracked::IdTransaction,
+        prepared: &'a nos_txn::participant::PreparedExternal,
+    ) -> nos_txn::participant::ParticipantFuture<'a, Result<(), nos_txn::errors::ExternalTxnError>>
+    {
+        self.inner.abort(tx_id, prepared)
+    }
+
+    fn revert<'a>(
+        &'a self,
+        tx_id: nos_txn::tracked::IdTransaction,
+        committed: &'a nos_txn::participant::CommitExternal,
+    ) -> nos_txn::participant::ParticipantFuture<'a, Result<(), nos_txn::errors::ExternalTxnError>>
+    {
+        self.inner.revert(tx_id, committed)
+    }
+
+    fn read_config<'a>(
+        &'a self,
+        schema: &'a Arc<YangContext>,
+    ) -> nos_txn::participant::ParticipantFuture<
+        'a,
+        Result<Option<DataTree>, nos_txn::errors::ExternalTxnError>,
+    > {
+        self.inner.read_config(schema)
+    }
+
+    fn read_fingerprint(
+        &self,
+    ) -> nos_txn::participant::ParticipantFuture<
+        '_,
+        Result<Option<String>, nos_txn::errors::ExternalTxnError>,
+    > {
+        self.inner.read_fingerprint()
+    }
+}
+
+struct CombinedParticipantRegistry {
+    base: Option<Arc<dyn nos_txn::participant::ParticipantRegistry>>,
+    direct: BTreeMap<DeviceId, Arc<dyn nos_txn::participant::ExternalParticipant>>,
+}
+
+impl nos_txn::participant::ParticipantRegistry for CombinedParticipantRegistry {
+    fn participant_for(
+        &self,
+        device: &DeviceId,
+    ) -> Option<Arc<dyn nos_txn::participant::ExternalParticipant>> {
+        self.direct
+            .get(device)
+            .cloned()
+            .or_else(|| self.base.as_ref().and_then(|b| b.participant_for(device)))
+    }
 }
 
 /// The host key fingerprint the inventory holds for a device, in the OpenSSH `SHA256:...` form that
@@ -13768,13 +15084,19 @@ impl Server {
                 secret_vars.insert(name.clone(), variable.clone());
             }
         }
+        let mut digits = None;
         if matches!(settings, Cow::Owned(_)) {
             // A gNMI profile carries no credential reference: the inventory entry of the device does.
-            if let nos_devices::inventory::CredentialsSource::Environment { user, password } =
-                &eq.identifiers
-            {
-                username_var = Some(user.clone());
-                secret_vars.insert("password".to_owned(), password.clone());
+            match &eq.identifiers {
+                nos_devices::inventory::CredentialsSource::Environment { user, password } => {
+                    username_var = Some(user.clone());
+                    secret_vars.insert("password".to_owned(), password.clone());
+                }
+                nos_devices::inventory::CredentialsSource::Digits(encrypted) => {
+                    username_var = Some(GNMI_DIGITS_USER_KEY.to_owned());
+                    secret_vars.insert("password".to_owned(), GNMI_DIGITS_PASS_KEY.to_owned());
+                    digits = Some(encrypted.clone());
+                }
             }
         }
         Ok(Some(AdapterDevice {
@@ -13788,6 +15110,7 @@ impl Server {
                 host_fingerprint: host_fingerprint_of(eq),
             },
             refs: CredentialRefs::new(username_var, secret_vars),
+            digits,
             schema,
         }))
     }
@@ -13852,12 +15175,47 @@ impl Server {
         adapter_north_error(id, &error)
     }
 
+    fn decrypt_adapter_credentials(
+        &self,
+        id: &DeviceId,
+        digits: &nos_devices::identifiers::EncryptedCredentials,
+    ) -> Result<nos_adapter::credentials::Credentials, NorthError> {
+        let key = optional_master_key()?.ok_or_else(|| {
+            NorthError::Device(Box::new(DeviceError::AbsentCredentials {
+                device: id.clone(),
+                variable: nos_devices::identifiers::MASTER_KEY_VARIABLE.to_owned(),
+            }))
+        })?;
+        let plain = nos_devices::identifiers::decrypt(digits, &key, id)
+            .map_err(|error| NorthError::Device(Box::new(error)))?;
+        let mut creds = nos_adapter::credentials::Credentials::with_username(plain.user());
+        creds.insert_secret("password", plain.password().as_bytes().to_vec());
+        Ok(creds)
+    }
+
     /// The connected backend of a device (the adapter process is started on first use).
     async fn adapter_backend(
         &self,
         adapter: &AdapterDevice,
         id: &DeviceId,
     ) -> Result<Arc<dyn AdapterBackend>, NorthError> {
+        if let Some(digits) = &adapter.digits {
+            let creds = self.decrypt_adapter_credentials(id, digits)?;
+            let connected = async {
+                let registry = adapter.shared.registry().await?;
+                let backend = registry.backend_for(&adapter.package).await?;
+                backend.connect(&adapter.target, &creds).await?;
+                Ok(backend)
+            };
+            return match connected.await {
+                Ok(backend) => {
+                    self.adapter_connection_alarm(&adapter.shared, id, None);
+                    self.attach_adapter_stream(adapter, &backend).await;
+                    Ok(backend)
+                }
+                Err(error) => Err(self.adapter_failed(adapter, id, error)),
+            };
+        }
         let connected = async {
             let registry = adapter.shared.registry().await?;
             registry
@@ -14072,11 +15430,51 @@ impl Server {
         ids: &[DeviceId],
     ) -> Result<Option<Arc<dyn nos_txn::participant::ParticipantRegistry>>, NorthError> {
         let mut view = None;
+        let mut direct: BTreeMap<DeviceId, Arc<dyn nos_txn::participant::ExternalParticipant>> =
+            BTreeMap::new();
         for id in ids {
             let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
             let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? else {
                 continue;
             };
+            if let Some(digits) = &adapter.digits {
+                let backend = self.adapter_backend(&adapter, id).await?;
+                let capabilities = backend
+                    .describe()
+                    .await
+                    .map_err(|error| self.adapter_failed(&adapter, id, error))?;
+                let digits_copy = digits.clone();
+                let dev_copy = id.clone();
+                let lookup: nos_adapter::participant::EnvLookup = Arc::new(move |name: &str| {
+                    let key = MasterKey::from_environment().ok()?;
+                    let plain =
+                        nos_devices::identifiers::decrypt(&digits_copy, &key, &dev_copy).ok()?;
+                    match name {
+                        GNMI_DIGITS_USER_KEY => Some(plain.user().to_owned()),
+                        GNMI_DIGITS_PASS_KEY => Some(plain.password().to_owned()),
+                        other => std::env::var(other).ok(),
+                    }
+                });
+                let inner = Arc::new(nos_adapter::participant::AdapterParticipant::new(
+                    Arc::clone(&backend),
+                    id.clone(),
+                    adapter.target.clone(),
+                    capabilities,
+                    Arc::clone(&adapter.schema),
+                    adapter.refs.clone(),
+                    lookup,
+                ));
+                let participant: Arc<dyn nos_txn::participant::ExternalParticipant> =
+                    Arc::new(DigitsStoredParticipant {
+                        inner,
+                        backend,
+                        schema: Arc::clone(&adapter.schema),
+                        store: Arc::clone(&self.store),
+                        device: id.clone(),
+                    });
+                direct.insert(id.clone(), participant);
+                continue;
+            }
             let registry = match adapter.shared.registry().await {
                 Ok(registry) => registry,
                 Err(error) => return Err(self.adapter_failed(&adapter, id, error)),
@@ -14098,7 +15496,14 @@ impl Server {
                 Err(error) => return Err(self.adapter_failed(&adapter, id, error)),
             }
         }
-        Ok(view)
+        if direct.is_empty() {
+            Ok(view)
+        } else {
+            Ok(Some(Arc::new(CombinedParticipantRegistry {
+                base: view,
+                direct,
+            })))
+        }
     }
 
     /// Stops every adapter process now and waits until they are gone. Dropping the server does

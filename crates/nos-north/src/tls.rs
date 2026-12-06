@@ -530,6 +530,12 @@ pub fn config_server(config: &ConfigTls) -> Result<Arc<rustls::ServerConfig>, No
     Ok(Arc::new(server))
 }
 
+/// Reads a private key file after verifying it is a regular file (not a symlink or FIFO),
+/// owned by the current process user on Unix with mode `0600` or stricter, and bounded to 1 MiB.
+pub fn read_private_key_secure(path: &std::path::Path) -> Result<Vec<u8>, NorthError> {
+    read_private_key(path)
+}
+
 /// Extracts the user name from a client certificate (DER) according to the `rules` (RFC 7589 §7, via
 /// `RFC8040-2.5-MUST-3`). `None` if no rule yields a name. The DER must already have been validated by the TLS
 /// handshake; revocation lists (CRL) are not checked in J4. Any CN/SAN syntax anomaly stops
@@ -1724,6 +1730,20 @@ pub trait Core: Send + Sync {
         version: ReadVersion,
     ) -> FutureCore<'_, Option<DataTree>>;
 
+    /// Reads an unmasked/unfiltered configuration snapshot strictly to construct the base of an
+    /// authorized write (`POST`/`PUT`/`PATCH`/`DELETE`, `copy-config`), preventing `Wanted` diffs
+    /// from erasing preexisting sensitive or NACM-hidden leaves. Must never be exposed to read
+    /// responses directly.
+    fn read_config_for_write(
+        &self,
+        identity: &Identity,
+        datastore: Datastore,
+        target: &NorthboundTarget,
+        version: ReadVersion,
+    ) -> FutureCore<'_, Option<DataTree>> {
+        self.read_config(identity, datastore, target, version)
+    }
+
     /// Reads the state data (`config false`) of a server node (`get`, `GET`). `None`: missing.
     fn read_state(
         &self,
@@ -1826,6 +1846,36 @@ pub trait Core: Send + Sync {
         _target: &NorthboundTarget,
     ) -> Result<(), NorthError> {
         Ok(())
+    }
+
+    /// Fine-grained CRUD authorization (`Create`, `Update`, `Delete`, `Read`, `Exec`) with an
+    /// optional YANG schema for `nacm:default-deny-*` evaluation. Defaults to [`Core::authorize`].
+    fn authorize_crud(
+        &self,
+        identity: &Identity,
+        access: crate::nacm::AccessType,
+        target: &NorthboundTarget,
+        _schema: Option<&YangContext>,
+    ) -> Result<(), NorthError> {
+        let action = match access {
+            crate::nacm::AccessType::Read => AccessAction::Read,
+            crate::nacm::AccessType::Exec => AccessAction::Execution,
+            crate::nacm::AccessType::Create
+            | crate::nacm::AccessType::Update
+            | crate::nacm::AccessType::Delete => AccessAction::Write,
+        };
+        self.authorize(identity, action, target)
+    }
+
+    /// Coarse pre-check verifying whether `identity` may write at least one node at or beneath
+    /// `target` before computing fine-grained edit/diff CRUD checks. Defaults to
+    /// `self.authorize(identity, AccessAction::Write, target)`.
+    fn authorize_may_write(
+        &self,
+        identity: &Identity,
+        target: &NorthboundTarget,
+    ) -> Result<(), NorthError> {
+        self.authorize(identity, AccessAction::Write, target)
     }
 
     /// Whether the core distributes the YANG text of the schema module `module`

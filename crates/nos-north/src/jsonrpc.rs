@@ -658,6 +658,10 @@ struct TransactionRpc {
     conf_mode: String,
     base: std::sync::Arc<DataTree>,
     current: std::sync::Arc<DataTree>,
+    device_trees: std::collections::BTreeMap<
+        nos_store::engine::DeviceId,
+        (std::sync::Arc<DataTree>, std::sync::Arc<DataTree>),
+    >,
     version: u64,
     revisions_in_progress: usize,
     commit_in_progress: bool,
@@ -675,6 +679,10 @@ struct TransactionCommitSnapshot {
     mode: String,
     base: std::sync::Arc<DataTree>,
     current: std::sync::Arc<DataTree>,
+    device_trees: std::collections::BTreeMap<
+        nos_store::engine::DeviceId,
+        (std::sync::Arc<DataTree>, std::sync::Arc<DataTree>),
+    >,
     valid: bool,
     fingerprint_validated: Option<PlanFingerprint>,
     no_networking_valid: bool,
@@ -690,6 +698,7 @@ impl From<&TransactionRpc> for TransactionCommitSnapshot {
             mode: transaction.mode.clone(),
             base: transaction.base.clone(),
             current: transaction.current.clone(),
+            device_trees: transaction.device_trees.clone(),
             valid: transaction.valid,
             fingerprint_validated: transaction.fingerprint_validated,
             no_networking_valid: transaction.no_networking_valid,
@@ -1101,6 +1110,11 @@ async fn execute(
                 );
             }
         }
+        let near_limit = c.sessions.count() >= c.limits.sessions_max
+            || state.session_count() >= c.limits.sessions_jsonrpc_max;
+        if near_limit {
+            purge_expired_sessions_force(c, state, true).await;
+        }
         let opening = c
             .sessions
             .open(&ident, timestamp())
@@ -1289,7 +1303,7 @@ async fn execute(
         }
         RpcMethod::KickUser => {
             let target = p.get("user");
-            let ids: Vec<u32> = c
+            let targeted: Vec<(u32, String)> = c
                 .sessions
                 .list_entries()
                 .into_iter()
@@ -1301,24 +1315,14 @@ async fn execute(
                             .and_then(Value::as_u64)
                             .is_some_and(|n| i.id as u64 == n)
                 })
-                .map(|i| i.id)
+                .map(|i| (i.id, i.identity.name))
                 .collect();
-            let other_targets =
-                c.sessions.list_entries().into_iter().any(|session| {
-                    ids.contains(&session.id) && session.identity.name != ident.name
-                });
-            let authorized = other_targets
-                && c.core
-                    .authorize(
-                        &ident,
-                        crate::tls::AccessAction::Execution,
-                        &crate::tls::NorthboundTarget::Server(DataPath::root()),
-                    )
-                    .is_ok();
-            if other_targets && !authorized {
-                return (Err(app("rpc.method.access_denied", "access denied")), None);
+            for (id, owner) in &targeted {
+                if *id != sid && c.core.authorize_session_close(&ident, owner).is_err() {
+                    return (Err(app("rpc.method.access_denied", "access denied")), None);
+                }
             }
-            for id in ids {
+            for (id, _) in targeted {
                 if id != sid {
                     c.sessions.close(id);
                     if c.core.session_terminated(id).await.is_err() {
@@ -1490,6 +1494,7 @@ async fn execute(
                                 conf_mode: conf.into(),
                                 base: base.clone(),
                                 current: base,
+                                device_trees: std::collections::BTreeMap::new(),
                                 version: 0,
                                 revisions_in_progress: 0,
                                 commit_in_progress: false,
@@ -1591,27 +1596,121 @@ async fn execute(
         | RpcMethod::GetListKeys
         | RpcMethod::CountListKeys => {
             let th = rpc_try!(th_param(p));
-            let path_text = p
+            let raw_path_text = p
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("path required"));
-            let path_text = rpc_try!(path_text);
-            let schema = c.core.schema_server();
-            let path_text = normalize_path(path_text, &schema);
-            let path =
-                rpc_try!(DataPath::parse(&path_text).map_err(|_| invalid_params("invalid path")));
-            let ss = state
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(tree) = ss
-                .get(&cookie)
-                .and_then(|s| s.transactions.get(&th))
-                .map(|t| t.current.clone())
-            else {
-                return (Err(invalid_params("unknown transaction")), None);
+            let raw_path_text = rpc_try!(raw_path_text);
+            let device_mount = extract_jsonrpc_device_config_path(raw_path_text);
+            let (target_device, schema, path_text, path) = if let Some((dev_id, sub_raw)) =
+                device_mount
+            {
+                let dev_schema = match c.core.schema_device(&dev_id).await {
+                    Ok(s) => s,
+                    Err(e) => return (Err(core_error(e)), None),
+                };
+                let normalized = if sub_raw.is_empty() || sub_raw == "/" {
+                    "/".to_owned()
+                } else {
+                    normalize_path(&sub_raw, &dev_schema)
+                };
+                let parsed = if normalized == "/" {
+                    DataPath::root()
+                } else {
+                    rpc_try!(
+                        DataPath::parse(&normalized).map_err(|_| invalid_params("invalid path"))
+                    )
+                };
+                (Some(dev_id), dev_schema, normalized, parsed)
+            } else {
+                let server_schema = c.core.schema_server();
+                let normalized = normalize_path(raw_path_text, &server_schema);
+                let parsed = rpc_try!(
+                    DataPath::parse(&normalized).map_err(|_| invalid_params("invalid path"))
+                );
+                (None, server_schema, normalized, parsed)
             };
-            drop(ss);
+            let read_auth_target = match &target_device {
+                Some(dev_id) => crate::tls::NorthboundTarget::Device {
+                    id: dev_id.clone(),
+                    path: path.clone(),
+                },
+                None => crate::tls::NorthboundTarget::Server(path.clone()),
+            };
+            if c.core
+                .authorize(&ident, crate::tls::AccessAction::Read, &read_auth_target)
+                .is_err()
+            {
+                return (
+                    if r.method == RpcMethod::Exists {
+                        Ok(json!({"exists":false}))
+                    } else {
+                        Err(app("rpc.method.access_denied", "access denied"))
+                    },
+                    None,
+                );
+            }
+            let tree = if let Some(dev_id) = &target_device {
+                let existing = {
+                    let ss = state
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(t) = ss.get(&cookie).and_then(|s| s.transactions.get(&th)) else {
+                        return (Err(invalid_params("unknown transaction")), None);
+                    };
+                    (t.db, t.device_trees.get(dev_id).map(|(_, cur)| cur.clone()))
+                };
+                if let Some(cur) = existing.1 {
+                    cur
+                } else {
+                    let loaded = match c
+                        .core
+                        .read_config(
+                            &ident,
+                            existing.0,
+                            &crate::tls::NorthboundTarget::Device {
+                                id: dev_id.clone(),
+                                path: DataPath::root(),
+                            },
+                            crate::tls::ReadVersion::Current,
+                        )
+                        .await
+                    {
+                        Ok(Some(dt)) => std::sync::Arc::new(dt),
+                        Ok(None) => std::sync::Arc::new(DataTree::new(schema.clone())),
+                        Err(e) => return (Err(core_error(e)), None),
+                    };
+                    let mut ss = state
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(t) = ss
+                        .get_mut(&cookie)
+                        .and_then(|s| s.transactions.get_mut(&th))
+                    else {
+                        return (Err(invalid_params("unknown transaction")), None);
+                    };
+                    let entry = t
+                        .device_trees
+                        .entry(dev_id.clone())
+                        .or_insert_with(|| (loaded.clone(), loaded));
+                    entry.1.clone()
+                }
+            } else {
+                let ss = state
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(tree) = ss
+                    .get(&cookie)
+                    .and_then(|s| s.transactions.get(&th))
+                    .map(|t| t.current.clone())
+                else {
+                    return (Err(invalid_params("unknown transaction")), None);
+                };
+                tree
+            };
             let keys_schema = schema
                 .node(&path_text)
                 .map(|node| {
@@ -1741,17 +1840,91 @@ async fn execute(
         }
         RpcMethod::SetValue | RpcMethod::Create | RpcMethod::Delete => {
             let th = rpc_try!(th_param(p));
-            let path_text = p
+            let raw_path_text = p
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("path required"));
-            let path_text = rpc_try!(path_text);
-            let schema = c.core.schema_server();
-            let path_text = normalize_path(path_text, &schema);
-            let path =
-                rpc_try!(DataPath::parse(&path_text).map_err(|_| invalid_params("invalid path")));
+            let raw_path_text = rpc_try!(raw_path_text);
+            let device_mount = extract_jsonrpc_device_config_path(raw_path_text);
+            let (target_device, schema, path_text, path) = if let Some((dev_id, sub_raw)) =
+                device_mount
+            {
+                if sub_raw.is_empty() || sub_raw == "/" {
+                    return (Err(invalid_params("invalid path")), None);
+                }
+                let dev_schema = match c.core.schema_device(&dev_id).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let root_dev = crate::tls::NorthboundTarget::Device {
+                            id: dev_id,
+                            path: DataPath::root(),
+                        };
+                        if c.core
+                            .authorize(&ident, crate::tls::AccessAction::Write, &root_dev)
+                            .is_err()
+                        {
+                            return (Err(app("rpc.method.access_denied", "access denied")), None);
+                        }
+                        return (Err(core_error(e)), None);
+                    }
+                };
+                let normalized = normalize_path(&sub_raw, &dev_schema);
+                let parsed = rpc_try!(
+                    DataPath::parse(&normalized).map_err(|_| invalid_params("invalid path"))
+                );
+                (Some(dev_id), dev_schema, normalized, parsed)
+            } else {
+                let server_schema = c.core.schema_server();
+                let normalized = normalize_path(raw_path_text, &server_schema);
+                let parsed = rpc_try!(
+                    DataPath::parse(&normalized).map_err(|_| invalid_params("invalid path"))
+                );
+                (None, server_schema, normalized, parsed)
+            };
             let dry = p.get("dryrun").and_then(Value::as_bool).unwrap_or(false);
             let value = p.get("value").cloned().unwrap_or(Value::Null);
+            if let Some(dev_id) = &target_device {
+                let needs_load = {
+                    let ss = state
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    ss.get(&cookie)
+                        .and_then(|s| s.transactions.get(&th))
+                        .map(|t| (t.db, !t.device_trees.contains_key(dev_id)))
+                };
+                if let Some((tx_db, true)) = needs_load {
+                    let loaded = match c
+                        .core
+                        .read_config(
+                            &ident,
+                            tx_db,
+                            &crate::tls::NorthboundTarget::Device {
+                                id: dev_id.clone(),
+                                path: DataPath::root(),
+                            },
+                            crate::tls::ReadVersion::Current,
+                        )
+                        .await
+                    {
+                        Ok(Some(dt)) => std::sync::Arc::new(dt),
+                        Ok(None) => std::sync::Arc::new(DataTree::new(schema.clone())),
+                        Err(e) => return (Err(core_error(e)), None),
+                    };
+                    let mut ss = state
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(t) = ss
+                        .get_mut(&cookie)
+                        .and_then(|s| s.transactions.get_mut(&th))
+                    {
+                        t.device_trees
+                            .entry(dev_id.clone())
+                            .or_insert_with(|| (loaded.clone(), loaded));
+                    }
+                }
+            }
             let (version, mut working) = {
                 let mut ss = state
                     .sessions
@@ -1784,11 +1957,55 @@ async fn execute(
                         None,
                     );
                 }
+                let current_tree = if let Some(dev_id) = &target_device {
+                    let Some((_, cur)) = t.device_trees.get(dev_id) else {
+                        return (Err(invalid_params("unknown device transaction")), None);
+                    };
+                    cur.clone()
+                } else {
+                    t.current.clone()
+                };
                 let version = t.version;
                 t.revisions_in_progress = t.revisions_in_progress.saturating_add(1);
-                (version, t.current.clone())
+                (version, current_tree)
             };
-            let effective_value = if r.method == RpcMethod::SetValue
+            let crud_access = match r.method {
+                RpcMethod::Create => crate::nacm::AccessType::Create,
+                RpcMethod::Delete => crate::nacm::AccessType::Delete,
+                _ if value.is_null() => crate::nacm::AccessType::Delete,
+                _ => {
+                    if working.obtain(&path).is_some() {
+                        crate::nacm::AccessType::Update
+                    } else {
+                        crate::nacm::AccessType::Create
+                    }
+                }
+            };
+            let auth_target = match &target_device {
+                Some(dev_id) => crate::tls::NorthboundTarget::Device {
+                    id: dev_id.clone(),
+                    path: path.clone(),
+                },
+                None => crate::tls::NorthboundTarget::Server(path.clone()),
+            };
+            if c.core
+                .authorize_crud(&ident, crud_access, &auth_target, Some(&schema))
+                .is_err()
+            {
+                let mut ss = state
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(t) = ss
+                    .get_mut(&cookie)
+                    .and_then(|s| s.transactions.get_mut(&th))
+                {
+                    t.revisions_in_progress = t.revisions_in_progress.saturating_sub(1);
+                }
+                return (Err(app("rpc.method.access_denied", "access denied")), None);
+            }
+            let effective_value = if target_device.is_none()
+                && r.method == RpcMethod::SetValue
                 && is_device_ned_id_path(&path)
                 && let Some(raw) = value.as_str()
                 && let Some((prefix, ident_name)) = raw.split_once(':')
@@ -1799,7 +2016,8 @@ async fn execute(
                     .find(|m| m.path_prefix == prefix)
             {
                 json!(format!("{}:{ident_name}", module.name))
-            } else if r.method == RpcMethod::SetValue
+            } else if target_device.is_none()
+                && r.method == RpcMethod::SetValue
                 && is_device_ned_id_path(&path)
                 && let Some(raw) = value.as_str()
                 && !raw.contains(':')
@@ -1823,6 +2041,7 @@ async fn execute(
                 value.clone()
             };
             // Arc::make_mut may copy the entire tree: this copy is done outside the global mutex.
+            let before_rpc_edit = (*working).clone();
             let edit_result = modify_tree_rpc(
                 std::sync::Arc::make_mut(&mut working),
                 r.method,
@@ -1830,6 +2049,56 @@ async fn execute(
                 &path_text,
                 &effective_value,
             );
+            if edit_result.is_ok()
+                && matches!(crud_access, crate::nacm::AccessType::Delete)
+                && let Ok(diff_tree) = diff(&before_rpc_edit, &working)
+            {
+                for change in diff_tree.changes() {
+                    if let nos_data::diff::ChangeKind::Deleted { old, .. } = &change.kind {
+                        let mut sub_paths = Vec::new();
+                        collect_jsonrpc_deleted_paths(old.view(), &mut sub_paths);
+                        for sub_path in sub_paths {
+                            let sub_target = match &target_device {
+                                Some(dev_id) => crate::tls::NorthboundTarget::Device {
+                                    id: dev_id.clone(),
+                                    path: sub_path,
+                                },
+                                None => crate::tls::NorthboundTarget::Server(sub_path),
+                            };
+                            if c.core
+                                .authorize_crud(
+                                    &ident,
+                                    crate::nacm::AccessType::Delete,
+                                    &sub_target,
+                                    Some(&schema),
+                                )
+                                .is_err()
+                            {
+                                let mut ss = state
+                                    .sessions
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                if let Some(t) = ss
+                                    .get_mut(&cookie)
+                                    .and_then(|s| s.transactions.get_mut(&th))
+                                {
+                                    t.revisions_in_progress =
+                                        t.revisions_in_progress.saturating_sub(1);
+                                }
+                                return (
+                                    Err(app("rpc.method.access_denied", "access denied")),
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            let reported_keypath = if let Some(dev_id) = &target_device {
+                format!("/tailf-ncs:devices/device[name='{dev_id}']/config{path_text}")
+            } else {
+                path_text.clone()
+            };
             let applied = {
                 let mut ss = state
                     .sessions
@@ -1850,9 +2119,15 @@ async fn execute(
                 }
                 if edit_result.is_ok() {
                     if !dry {
-                        t.current = working;
+                        if let Some(dev_id) = &target_device {
+                            if let Some(entry) = t.device_trees.get_mut(dev_id) {
+                                entry.1 = working;
+                            }
+                        } else {
+                            t.current = working;
+                        }
                         t.version = t.version.wrapping_add(1);
-                        t.changes.push(json!({"op":if r.method==RpcMethod::Create{"created"}else if r.method==RpcMethod::Delete||value.is_null(){"deleted"}else{"value_set"},"keypath":path_text,"value":value}));
+                        t.changes.push(json!({"op":if r.method==RpcMethod::Create{"created"}else if r.method==RpcMethod::Delete||value.is_null(){"deleted"}else{"value_set"},"keypath":reported_keypath,"value":value}));
                         t.valid = false;
                         t.fingerprint_validated = None;
                         t.no_networking_valid = false;
@@ -1972,8 +2247,8 @@ async fn execute(
                     None,
                 );
             }
-            let target = match modification_target_parts(&t.base, &t.current) {
-                Ok(target) => target,
+            let modifications = match build_jsonrpc_modifications(&t) {
+                Ok(mods) => mods,
                 Err(_) => {
                     tracing::warn!("failed to build the JSON-RPC edit");
                     return (Err(app("trans.validation_failed", "edit refused")), None);
@@ -2005,16 +2280,7 @@ async fn execute(
                     None,
                 );
             }
-            let plan = c
-                .core
-                .prepare_plan(
-                    &ident,
-                    vec![crate::tls::NorthboundModification {
-                        device: None,
-                        target,
-                    }],
-                )
-                .await;
+            let plan = c.core.prepare_plan(&ident, modifications).await;
             if !transaction_present(state, &cookie, th, version) {
                 if validation_must_release_lock(lock_was_owned)
                     && c.core
@@ -2163,26 +2429,25 @@ async fn execute(
                     None,
                 );
             }
-            let target = match modification_target_parts(&t.base, &t.current) {
-                Ok(target) => target,
+            let modifications = match build_jsonrpc_modifications(&t) {
+                Ok(mods) => mods,
                 Err(_) => {
                     tracing::warn!("failed to build the JSON-RPC edit");
                     return (Err(app("trans.validation_failed", "edit refused")), None);
                 }
             };
-            let mut plan = match c
-                .core
-                .prepare_plan(
-                    &ident,
-                    vec![crate::tls::NorthboundModification {
-                        device: None,
-                        target,
-                    }],
-                )
-                .await
-            {
+            let mut plan = match c.core.prepare_plan(&ident, modifications).await {
                 Ok(x) => x,
-                Err(_) => {
+                Err(e) => {
+                    if matches!(
+                        &e,
+                        crate::errors::NorthError::Protocol {
+                            label: crate::errors::ErrorLabel::AccessDenied,
+                            ..
+                        }
+                    ) {
+                        return (Err(app("rpc.method.access_denied", "access denied")), None);
+                    }
                     tracing::warn!("failed to recompute the JSON-RPC plan");
                     return (Err(app("trans.validation_failed", "plan refused")), None);
                 }
@@ -2651,12 +2916,53 @@ async fn execute(
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("path required"));
             let path_text = rpc_try!(path_text);
-            let schema = c.core.schema_server();
+            let device_mount = extract_jsonrpc_device_config_path(path_text);
+            let (target_device, schema, normalized_path) = if let Some((dev_id, sub_raw)) =
+                device_mount
+            {
+                if sub_raw.is_empty() || sub_raw == "/" {
+                    return (Err(invalid_params("invalid path")), None);
+                }
+                let dev_schema = match c.core.schema_device(&dev_id).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let root_dev = crate::tls::NorthboundTarget::Device {
+                            id: dev_id,
+                            path: DataPath::root(),
+                        };
+                        if c.core
+                            .authorize(&ident, crate::tls::AccessAction::Execution, &root_dev)
+                            .is_err()
+                        {
+                            return (Err(app("rpc.method.access_denied", "access denied")), None);
+                        }
+                        return (Err(core_error(e)), None);
+                    }
+                };
+                let norm = normalize_path(&sub_raw, &dev_schema);
+                (Some(dev_id), dev_schema, norm)
+            } else {
+                let server_schema = c.core.schema_server();
+                let norm = normalize_path(path_text, &server_schema);
+                (None, server_schema, norm)
+            };
             let path = rpc_try!(
-                DataPath::parse(&normalize_path(path_text, &schema))
-                    .map_err(|_| invalid_params("invalid path"))
+                DataPath::parse(&normalized_path).map_err(|_| invalid_params("invalid path"))
             );
-            let action_path = schema_path_without_predicates(&normalize_path(path_text, &schema));
+            let auth_target = match &target_device {
+                Some(dev_id) => crate::tls::NorthboundTarget::Device {
+                    id: dev_id.clone(),
+                    path: path.clone(),
+                },
+                None => crate::tls::NorthboundTarget::Server(path.clone()),
+            };
+            if c.core
+                .authorize(&ident, crate::tls::AccessAction::Execution, &auth_target)
+                .is_err()
+            {
+                return (Err(app("rpc.method.access_denied", "access denied")), None);
+            }
+            let action_path = schema_path_without_predicates(&normalized_path);
             let operation_schema = schema.node(&action_path);
             let entry = match operation_schema {
                 Ok(node) => {
@@ -2678,7 +2984,11 @@ async fn execute(
                 }
                 Err(_) => return (Err(invalid_params("unknown action")), None),
             };
-            match c.core.execute_operation(&ident, None, entry).await {
+            match c
+                .core
+                .execute_operation(&ident, target_device.as_ref(), entry)
+                .await
+            {
                 Ok(Some(out)) => {
                     match encoder_operation_json(&out, &JsonEncodingOptions::default()) {
                         Ok(result) => serde_json::from_str::<Value>(&result)
@@ -2881,14 +3191,24 @@ fn capabilities_jsonrpc() -> Value {
 }
 
 async fn purge_expired_sessions(context: &ListenersContext, state: &JsonRpcState) {
+    purge_expired_sessions_force(context, state, false).await;
+}
+
+async fn purge_expired_sessions_force(
+    context: &ListenersContext,
+    state: &JsonRpcState,
+    force: bool,
+) {
     let now = Instant::now();
     {
         let mut last = state
             .last_purge
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if last
-            .is_some_and(|instant| now.saturating_duration_since(instant) < SESSION_PURGE_INTERVAL)
+        if !force
+            && last.is_some_and(|instant| {
+                now.saturating_duration_since(instant) < SESSION_PURGE_INTERVAL
+            })
         {
             return;
         }
@@ -3060,6 +3380,15 @@ fn timestamp() -> nos_store::engine::Timestamp {
     )
 }
 fn core_error(e: crate::errors::NorthError) -> JsonRpcError {
+    if matches!(
+        &e,
+        crate::errors::NorthError::Protocol {
+            label: crate::errors::ErrorLabel::AccessDenied,
+            ..
+        }
+    ) {
+        return app("rpc.method.access_denied", "access denied");
+    }
     if let crate::errors::NorthError::Protocol {
         label: crate::errors::ErrorLabel::LockDenied,
         info,
@@ -3118,7 +3447,10 @@ fn validation_error(e: crate::errors::NorthError) -> JsonRpcError {
         rpc.data = json!({"errors":errors,"omitted":omitted});
         return rpc;
     }
-    if let crate::errors::NorthError::Protocol { message, .. } = &e {
+    if let crate::errors::NorthError::Protocol { label, message, .. } = &e {
+        if *label == crate::errors::ErrorLabel::AccessDenied {
+            return app("rpc.method.access_denied", "access denied");
+        }
         return app("trans.validation_failed", message);
     }
     if let crate::errors::NorthError::Device(dev) = &e
@@ -3455,14 +3787,93 @@ fn leaf_type_name(ty: nos_yang::schema::LeafType<'_>) -> String {
     }
 }
 
-fn modification_target_parts(
-    base: &DataTree,
-    current: &DataTree,
-) -> Result<ModificationTarget, nos_data::errors::DataError> {
-    let difference = diff(base, current)?;
-    Ok(ModificationTarget::Edition(
-        difference.in_revision(Deletion::Delete),
-    ))
+fn collect_jsonrpc_deleted_paths(view: nos_data::tree::NodeView<'_>, out: &mut Vec<DataPath>) {
+    let children = view.children();
+    let is_enclosing_np_container = matches!(
+        view.schema().kind(),
+        nos_yang::schema::NodeKind::Container { presence: false }
+    ) && !children.is_empty();
+    if !is_enclosing_np_container && !view.schema().is_key() {
+        out.push(view.path().clone());
+    }
+    for child in children {
+        collect_jsonrpc_deleted_paths(child, out);
+    }
+}
+
+fn extract_jsonrpc_device_config_path(
+    path_text: &str,
+) -> Option<(nos_store::engine::DeviceId, String)> {
+    let rest = path_text.strip_prefix('/')?;
+    let (seg1, rest) = rest.split_once('/')?;
+    if !matches!(seg1, "devices" | "ncs:devices" | "tailf-ncs:devices") {
+        return None;
+    }
+    let (raw_id, after_device) = if let Some(after_prefix) = rest
+        .strip_prefix("device{")
+        .or_else(|| rest.strip_prefix("ncs:device{"))
+        .or_else(|| rest.strip_prefix("tailf-ncs:device{"))
+    {
+        let end = after_prefix.find('}')?;
+        (&after_prefix[..end], &after_prefix[end + 1..])
+    } else {
+        let after_prefix = rest
+            .strip_prefix("device[")
+            .or_else(|| rest.strip_prefix("ncs:device["))
+            .or_else(|| rest.strip_prefix("tailf-ncs:device["))?;
+        let end = after_prefix.find(']')?;
+        let pred = after_prefix[..end].trim();
+        let val = pred
+            .strip_prefix("name=")
+            .or_else(|| pred.strip_prefix("ncs:name="))
+            .or_else(|| pred.strip_prefix("tailf-ncs:name="))?
+            .trim();
+        let unquoted = val
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .or_else(|| val.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+            .unwrap_or(val);
+        (unquoted, &after_prefix[end + 1..])
+    };
+    let after_slash = after_device.strip_prefix('/')?;
+    let (seg3, sub) = match after_slash.split_once('/') {
+        Some((c, remainder)) => (c, format!("/{remainder}")),
+        None => (after_slash, "/".to_owned()),
+    };
+    if !matches!(seg3, "config" | "ncs:config" | "tailf-ncs:config") {
+        return None;
+    }
+    let id = nos_store::engine::DeviceId::new(raw_id).ok()?;
+    Some((id, sub))
+}
+
+fn build_jsonrpc_modifications(
+    t: &TransactionCommitSnapshot,
+) -> Result<Vec<crate::tls::NorthboundModification>, nos_data::errors::DataError> {
+    let server_diff = diff(&t.base, &t.current)?;
+    let mut mods = Vec::new();
+    if !server_diff.is_empty() || t.device_trees.is_empty() {
+        mods.push(crate::tls::NorthboundModification {
+            device: None,
+            target: ModificationTarget::Edition(server_diff.in_revision(Deletion::Delete)),
+        });
+    }
+    for (dev_id, (dev_base, dev_current)) in &t.device_trees {
+        let dev_diff = diff(dev_base, dev_current)?;
+        if !dev_diff.is_empty() {
+            mods.push(crate::tls::NorthboundModification {
+                device: Some(dev_id.clone()),
+                target: ModificationTarget::Edition(dev_diff.in_revision(Deletion::Delete)),
+            });
+        }
+    }
+    if mods.is_empty() {
+        mods.push(crate::tls::NorthboundModification {
+            device: None,
+            target: ModificationTarget::Edition(server_diff.in_revision(Deletion::Delete)),
+        });
+    }
+    Ok(mods)
 }
 
 fn is_list_entry(path_prefix: &DataPath, candidate: &DataPath) -> bool {

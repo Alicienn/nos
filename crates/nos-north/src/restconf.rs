@@ -70,6 +70,32 @@ async fn process_jsonrpc(
     client_address: Option<Extension<SocketAddr>>,
     request: Request,
 ) -> Response {
+    if request.uri().to_string().len() > context.limits.max_uri_length {
+        return http_error(
+            NorthError::Limit {
+                limit: "longueur-uri".to_owned(),
+                maximum: context.limits.max_uri_length as u64,
+            },
+            414,
+        );
+    }
+    let headers_size = request
+        .headers()
+        .iter()
+        .fold(0usize, |checksum, (name, value)| {
+            checksum
+                .saturating_add(name.as_str().len())
+                .saturating_add(value.as_bytes().len())
+        });
+    if headers_size > context.limits.max_headers_size {
+        return http_error(
+            NorthError::Limit {
+                limit: "taille-entetes".to_owned(),
+                maximum: context.limits.max_headers_size as u64,
+            },
+            431,
+        );
+    }
     let (parts, body) = request.into_parts();
     let maximum = context.limits.message_max_size;
     let body = match tokio::time::timeout(
@@ -347,11 +373,7 @@ async fn process_http(
         );
         return response;
     }
-    let uri = if path == "/restconf/data/ietf-restconf-monitoring:restconf-state" {
-        "/restconf/data/ietf-restconf-monitoring:restconf-state/capabilities".to_owned()
-    } else {
-        parts.uri.to_string()
-    };
+    let uri = parts.uri.to_string();
     let req = data::RestconfRequest {
         method,
         uri,
@@ -518,6 +540,51 @@ impl HttpsServer {
     }
 }
 
+struct AddressPermit {
+    counts: Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>,
+    ip: std::net::IpAddr,
+}
+
+impl AddressPermit {
+    fn try_acquire(
+        counts: &Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>,
+        ip: std::net::IpAddr,
+        maximum: usize,
+    ) -> Option<Self> {
+        if maximum == 0 {
+            return None;
+        }
+        let mut guard = counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = guard.entry(ip).or_insert(0);
+        if *current >= maximum {
+            return None;
+        }
+        *current = current.saturating_add(1);
+        drop(guard);
+        Some(Self {
+            counts: Arc::clone(counts),
+            ip,
+        })
+    }
+}
+
+impl Drop for AddressPermit {
+    fn drop(&mut self) {
+        let mut guard = self
+            .counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(current) = guard.get_mut(&self.ip) {
+            *current = current.saturating_sub(1);
+            if *current == 0 {
+                guard.remove(&self.ip);
+            }
+        }
+    }
+}
+
 /// Starts the HTTPS server with mandatory TLS.
 pub async fn start_https(
     address: SocketAddr,
@@ -539,6 +606,7 @@ pub async fn start_https(
     let max_connections = Arc::new(tokio::sync::Semaphore::new(
         context.limits.max_https_connections,
     ));
+    let per_address = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let limits = context.limits.clone();
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
@@ -556,6 +624,13 @@ pub async fn start_https(
                         }
                     };
                     let Ok(permit) = max_connections.clone().try_acquire_owned() else { continue };
+                    let Some(addr_permit) = AddressPermit::try_acquire(
+                        &per_address,
+                        peer.ip(),
+                        limits.max_connections_per_address,
+                    ) else {
+                        continue;
+                    };
                     // Without TCP_NODELAY, Nagle and delayed ACK add ~40 ms per exchange (WP530).
                     if socket.set_nodelay(true).is_err() {
                         continue;
@@ -566,15 +641,15 @@ pub async fn start_https(
                     let limits = limits.clone();
                     connections.spawn(async move {
                         let _permit = permit;
+                        let _addr_permit = addr_permit;
                         if let Ok(Ok(stream)) = tokio::time::timeout(limits.handshake_timeout, acceptor.accept(socket)).await {
-                                let client_address = Extension(peer);
                                 let identity_certificate = stream.get_ref().1.peer_certificates().and_then(|certificates| certificates.first()).cloned();
                                 let identity = if let Some(certificate) = identity_certificate {
                                     let auth = context.authenticator.clone();
                                     let address = peer.ip();
                                     tokio::task::spawn_blocking(move || auth.identity_from_certificate(certificate.as_ref(), address, Listener::Restconf)).await.ok().and_then(Result::ok)
                                 } else { None };
-                                let service_router = app.layer(Extension(client_address));
+                                let service_router = app.layer(Extension(peer));
                                 let service_router = if let Some(identity) = identity { service_router.layer(Extension(identity)) } else { service_router };
                                 let service = hyper_util::service::TowerToHyperService::new(service_router);
                                 if stream.get_ref().1.alpn_protocol() == Some(b"h2") {

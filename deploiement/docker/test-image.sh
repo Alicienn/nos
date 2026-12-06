@@ -7,7 +7,10 @@ projet="nos-wp821-$$"
 
 nettoyer() {
   docker compose -p "$projet" -f "$racine/deploiement/docker/compose-grappe.yaml" down -v --remove-orphans >/dev/null 2>&1 || true
-  rm -rf -- "$temporaire"
+  if [[ -d "$temporaire" ]]; then
+    docker run --rm --user 0:0 -v "$temporaire:/tls" --entrypoint chown nos-server:essai -R "$(id -u):$(id -g)" /tls >/dev/null 2>&1 || true
+    rm -rf -- "$temporaire"
+  fi
 }
 trap nettoyer EXIT INT TERM
 
@@ -18,6 +21,7 @@ echo "Building the image nos-server:essai"
 docker build -q -t nos-server:essai -f "$racine/deploiement/docker/Dockerfile" "$racine"
 
 uid="$(docker run --rm --entrypoint id nos-server:essai -u)"
+gid="$(docker run --rm --entrypoint id nos-server:essai -g)"
 [[ "$uid" != 0 ]] || { echo "the image runs as root" >&2; exit 1; }
 docker run --rm --entrypoint python nos-server:essai -c \
   'import grpc, google.protobuf, ncs; assert grpc.__version__ == "1.85.1"; assert google.protobuf.__version__ == "7.36.2"; print(ncs.__nos_compat__)'
@@ -30,39 +34,46 @@ else
 fi
 
 if docker run --rm --entrypoint sh nos-server:essai -c \
-  'grep -rlIE "BEGIN [A-Z ]*PRIVATE KEY|mot_de_passe: *[^$ ]" /opt /etc/nos 2>/dev/null | grep -q .'; then
+  'grep -rlIE "BEGIN [A-Z ]*PRIVATE KEY|(password|mot_de_passe): *[^$ ]" /opt /etc/nos 2>/dev/null | grep -q .'; then
   echo "a secret was detected in the image" >&2
   exit 1
 fi
 
+chmod 755 "$temporaire"
 for noeud in nos-1 nos-2 nos-3; do
   dossier="$temporaire/$noeud"
-  mkdir -m 700 -p "$dossier"
+  mkdir -m 755 -p "$dossier"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
     -subj "/CN=$noeud" -keyout "$dossier/serveur.cle" \
     -out "$dossier/serveur.pem" >/dev/null 2>&1
   ssh-keygen -q -t ed25519 -N '' -f "$dossier/hote.cle"
+  chmod 600 "$dossier/serveur.cle" "$dossier/hote.cle"
+  chmod 644 "$dossier/serveur.pem"
   cat >"$dossier/config.yaml" <<'YAML'
 version: 1
-portes:
+listeners:
   restconf:
-    adresse: 127.0.0.1
+    address: 0.0.0.0
     port: 8888
-    certificat: /run/nos-tls/serveur.pem
-    cle: /run/nos-tls/serveur.cle
+    certificate: /run/nos-tls/serveur.pem
+    key: /run/nos-tls/serveur.cle
   netconf:
-    adresse: 127.0.0.1
+    address: 0.0.0.0
     port: 830
-    cle_hote: /run/nos-tls/hote.cle
+    host_key: /run/nos-tls/hote.cle
   cli:
-    adresse: 127.0.0.1
+    address: 0.0.0.0
     port: 2024
-    cle_hote: /run/nos-tls/hote.cle
-metriques:
-  adresse: 127.0.0.1:9464
+    host_key: /run/nos-tls/hote.cle
+metrics:
+  address: 127.0.0.1:9464
   tls: false
 YAML
+  chmod 644 "$dossier/config.yaml"
 done
+if [[ "$(id -u)" != "$uid" || "$(id -g)" != "$gid" ]]; then
+  docker run --rm --user 0:0 -v "$temporaire:/tls" --entrypoint chown nos-server:essai -R "$uid:$gid" /tls
+fi
 
 export NOS_DOCKER_TEST_DIR="$temporaire"
 docker compose -p "$projet" -f "$racine/deploiement/docker/compose-grappe.yaml" up -d
