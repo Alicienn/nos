@@ -653,6 +653,8 @@ struct Active {
     /// the data of the service instances of a service commit). Nothing is written when the element
     /// does not end well.
     top_annexes: Vec<TopAnnex>,
+    /// Expected commit numbers of `top_annexes` captured at deposit time for freshness verification.
+    expected_annex_versions: BTreeMap<String, Option<CommitNumber>>,
 }
 
 /// An annex of the top store: its key and its new content (`None` removes it).
@@ -673,6 +675,7 @@ struct Inner {
     alarms: Arc<dyn AlarmQueueSignal>,
     clock: Mutex<Arc<dyn Clock>>,
     data: Mutex<Data>,
+    top_write_lock: Mutex<()>,
     change: watch::Sender<u64>,
     wake: Notify,
     started: AtomicBool,
@@ -987,7 +990,7 @@ fn encode(active: &Active) -> Result<Vec<u8>, LsaError> {
         put_opt_u64(&mut b, c.rollback_item_id.map(|v| v.0));
     }
     // Trailing section, absent from the records written before it existed.
-    if !active.top_annexes.is_empty() {
+    if !active.top_annexes.is_empty() || !active.expected_annex_versions.is_empty() {
         let n = u32::try_from(active.top_annexes.len()).map_err(|_| invalid("too many annexes"))?;
         b.extend_from_slice(&n.to_le_bytes());
         for (key, bytes) in &active.top_annexes {
@@ -998,6 +1001,15 @@ fn encode(active: &Active) -> Result<Vec<u8>, LsaError> {
                     put_field(&mut b, bytes)?;
                 }
                 None => b.push(0),
+            }
+        }
+        if !active.expected_annex_versions.is_empty() {
+            let v_count = u32::try_from(active.expected_annex_versions.len())
+                .map_err(|_| invalid("too many annex versions"))?;
+            b.extend_from_slice(&v_count.to_le_bytes());
+            for (key, ver) in &active.expected_annex_versions {
+                put_field(&mut b, key.as_bytes())?;
+                put_opt_u64(&mut b, ver.map(|c| c.0));
             }
         }
     }
@@ -1210,6 +1222,7 @@ fn decode(bytes: &[u8]) -> Result<Active, LsaError> {
         }
     }
     let mut top_annexes = Vec::new();
+    let mut expected_annex_versions = BTreeMap::new();
     if r.remaining() != 0 {
         let count = r.u32()?;
         if count > r.remaining() / 5 {
@@ -1225,7 +1238,18 @@ fn decode(bytes: &[u8]) -> Result<Active, LsaError> {
             top_annexes.push((key, bytes));
         }
         if r.remaining() != 0 {
-            return Err(corrupted("trailing bytes"));
+            let v_count = r.u32()?;
+            if v_count > r.remaining() / 5 {
+                return Err(corrupted("invalid annex version count"));
+            }
+            for _ in 0..v_count {
+                let key = r.text(4096)?;
+                let ver = r.opt_u64()?.map(CommitNumber);
+                expected_annex_versions.insert(key, ver);
+            }
+            if r.remaining() != 0 {
+                return Err(corrupted("trailing bytes"));
+            }
         }
     }
     Ok(Active {
@@ -1244,6 +1268,7 @@ fn decode(bytes: &[u8]) -> Result<Active, LsaError> {
         finalizing: false,
         bytes: bytes.len(),
         top_annexes,
+        expected_annex_versions,
     })
 }
 
@@ -1812,6 +1837,7 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
         services: Vec<String>,
         nodes: BTreeMap<LowerNodeId, LowerNodeChange>,
         annexes: Vec<TopAnnex>,
+        expected_annex_versions: BTreeMap<String, Option<CommitNumber>>,
     }
     let snap = {
         let mut d = inner.data();
@@ -1832,6 +1858,7 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
             message: a.message.clone(),
             services: a.services.clone(),
             annexes: a.top_annexes.clone(),
+            expected_annex_versions: a.expected_annex_versions.clone(),
             nodes: a
                 .nodes
                 .iter()
@@ -1935,14 +1962,24 @@ async fn finalize(inner: &Inner, client: &dyn LowerQueueClient, id: IdElement) -
         rolled_back: rolled_back.clone(),
         rollback_failed: rollback_failed.clone(),
     };
+    // Service memory/data annexes describe the whole service instance across all touched lower
+    // nodes; never delete or overwrite them when any lower node failed (`Active::top_annexes`).
+    let effective_annexes: &[TopAnnex] = if failed.is_empty() {
+        &snap.annexes
+    } else {
+        &[]
+    };
     let written = write_top_store(
         inner,
-        id,
-        &snap.author,
-        &snap.message,
-        groups,
-        &snap.annexes,
-        &record,
+        TopStoreWrite {
+            id,
+            author: &snap.author,
+            message: &snap.message,
+            groups,
+            annexes: effective_annexes,
+            expected_annex_versions: &snap.expected_annex_versions,
+            record: &record,
+        },
     );
 
     let mut d = inner.data();
@@ -2064,15 +2101,27 @@ fn decode_annexes(bytes: &[u8]) -> Result<Vec<TopAnnex>, LsaError> {
 
 /// Writes the accepted changes into the top store and removes the durable queue record in the
 /// last commit, so that an element is never both recorded as done and still queued.
-fn write_top_store(
-    inner: &Inner,
+struct TopStoreWrite<'a> {
     id: IdElement,
-    author: &str,
-    message: &str,
+    author: &'a str,
+    message: &'a str,
     groups: Vec<Vec<(DeviceId, Vec<u8>)>>,
-    annexes: &[TopAnnex],
-    record: &LsaCompletedElement,
-) -> Result<(), LsaError> {
+    annexes: &'a [TopAnnex],
+    expected_annex_versions: &'a BTreeMap<String, Option<CommitNumber>>,
+    record: &'a LsaCompletedElement,
+}
+
+fn write_top_store(inner: &Inner, req: TopStoreWrite<'_>) -> Result<(), LsaError> {
+    let TopStoreWrite {
+        id,
+        author,
+        message,
+        groups,
+        annexes,
+        expected_annex_versions,
+        record,
+    } = req;
+    let _serial = keep(&inner.top_write_lock);
     // The element leaves the active set and its completed record appears in the same commit.
     let delete = || -> Result<Vec<Operation>, LsaError> {
         Ok(vec![
@@ -2085,8 +2134,66 @@ fn write_top_store(
             done_op(record)?,
         ])
     };
+    let prepare_annex_changes = |changes: &mut Vec<DeviceChange>| -> Result<(), LsaError> {
+        if annexes.is_empty() {
+            return Ok(());
+        }
+        let view = inner.store.reading().map_err(|_| storage_error())?;
+        if view
+            .read_annex(&previous_key(id))
+            .map_err(|_| storage_error())?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let mut held = Vec::with_capacity(annexes.len());
+        for (key, _) in annexes {
+            if let Some(expected_ver) = expected_annex_versions.get(key) {
+                let current_ver = view.commit_number_annex(key).map_err(|_| storage_error())?;
+                if current_ver != *expected_ver {
+                    return Err(storage_error());
+                }
+            }
+            let value = view.read_annex(key).map_err(|_| storage_error())?;
+            held.push((key.clone(), value));
+        }
+        changes.push(DeviceChange::Annex {
+            key: previous_key(id),
+            bytes: Some(encode_annexes(&held)?),
+        });
+        for (key, bytes) in annexes {
+            changes.push(DeviceChange::Annex {
+                key: key.clone(),
+                bytes: bytes.clone(),
+            });
+        }
+        Ok(())
+    };
     let author = author_of(author);
-    if groups.is_empty() {
+
+    // Filter out any devices whose accepted change was already committed on an earlier attempt
+    // (idempotent recovery if a later `NotAtomic` group failed on the first try).
+    let mut pending_groups = Vec::with_capacity(groups.len());
+    for group in groups {
+        let mut remaining = Vec::with_capacity(group.len());
+        for (device, bytes) in group {
+            let already_written = inner
+                .store
+                .read_annex(&accepted_key(id, &device))
+                .map_err(|_| storage_error())?
+                .is_some();
+            if !already_written {
+                remaining.push((device, bytes));
+            }
+        }
+        if !remaining.is_empty() {
+            pending_groups.push(remaining);
+        }
+    }
+
+    if pending_groups.is_empty() {
+        let mut changes = Vec::new();
+        prepare_annex_changes(&mut changes)?;
         return inner
             .store
             .validate_commit_with(
@@ -2094,51 +2201,33 @@ fn write_top_store(
                     author,
                     message: message.to_owned(),
                     timestamp: inner.now(),
-                    changes: Vec::new(),
+                    changes,
                 },
                 delete()?,
             )
             .map(|_| ())
             .map_err(|_| storage_error());
     }
-    let last = groups.len() - 1;
-    for (index, group) in groups.into_iter().enumerate() {
+
+    let last = pending_groups.len() - 1;
+    for (index, group) in pending_groups.into_iter().enumerate() {
         let mut changes = Vec::new();
         for (device, bytes) in group {
-            // The accepted change is kept as an annex of its own. It is never written as the
-            // inventory record of the device: that record has its own format (read back by the
-            // inventory), and replacing it with the payload corrupted the whole inventory.
             changes.push(DeviceChange::Annex {
                 key: accepted_key(id, &device),
                 bytes: Some(bytes),
             });
-            // The commit still names the device, so that the history of the device shows it. A
-            // registered device gets its own record back unchanged. A device the store does not
-            // know gets a removal, which the store accepts, writes to the journal and otherwise
-            // ignores: nothing is invented in the inventory.
-            let record = inner
+            let record_bytes = inner
                 .store
                 .read_record(&device)
                 .map_err(|_| storage_error())?;
-            changes.push(DeviceChange::Record { device, record });
-        }
-        if index == last && !annexes.is_empty() {
-            // What the annexes hold now is kept with the element: its rollback writes it back.
-            let mut held = Vec::with_capacity(annexes.len());
-            for (key, _) in annexes {
-                let value = inner.store.read_annex(key).map_err(|_| storage_error())?;
-                held.push((key.clone(), value));
-            }
-            changes.push(DeviceChange::Annex {
-                key: previous_key(id),
-                bytes: Some(encode_annexes(&held)?),
+            changes.push(DeviceChange::Record {
+                device,
+                record: record_bytes,
             });
-            for (key, bytes) in annexes {
-                changes.push(DeviceChange::Annex {
-                    key: key.clone(),
-                    bytes: bytes.clone(),
-                });
-            }
+        }
+        if index == last {
+            prepare_annex_changes(&mut changes)?;
         }
         let operations = if index == last { delete()? } else { Vec::new() };
         inner
@@ -2391,6 +2480,7 @@ impl LsaQueue {
             alarms,
             clock: Mutex::new(clock),
             data: Mutex::new(data),
+            top_write_lock: Mutex::new(()),
             change,
             wake: Notify::new(),
             started: AtomicBool::new(false),
@@ -2551,6 +2641,14 @@ impl LsaQueue {
                     )
                 })
                 .collect();
+            let mut expected_annex_versions = BTreeMap::new();
+            for (key, _) in &annexes {
+                let ver = inner
+                    .store
+                    .commit_number_annex(key)
+                    .map_err(|_| storage_error())?;
+                expected_annex_versions.insert(key.clone(), ver);
+            }
             let blocked = !blockers(&d.active, id, &nodes).is_empty();
             let mut active = Active {
                 id,
@@ -2572,6 +2670,7 @@ impl LsaQueue {
                 finalizing: false,
                 bytes: 0,
                 top_annexes: annexes,
+                expected_annex_versions,
             };
             let encoded = encode(&active)?;
             active.bytes = encoded.len();
@@ -3116,9 +3215,16 @@ impl LsaQueue {
         let mut failures: Vec<LowerNodeFailure> = Vec::new();
         for (node, item) in targets {
             match client.queue_item_rollback(&node, item).await {
-                Ok(new_item) => {
-                    reverted.insert(node, new_item);
-                }
+                Ok(new_item) => match wait_rollback_item(inner, client, &node, new_item).await {
+                    Ok(()) => {
+                        reverted.insert(node, new_item);
+                    }
+                    Err(reason) => failures.push(LowerNodeFailure {
+                        lower_node: node,
+                        device: None,
+                        reason,
+                    }),
+                },
                 Err(error) => failures.push(LowerNodeFailure {
                     lower_node: node,
                     device: None,
@@ -3329,14 +3435,24 @@ fn sync_outcome(inner: &Inner, id: IdElement) -> Option<Result<LsaCompletedEleme
     let d = inner.data();
     match d.active.get(&id) {
         Some(a) => match &a.phase {
-            Phase::Locked(_) | Phase::Failed(_) => {
-                let failure = a.nodes.values().find_map(|n| n.change.failure.clone())?;
-                Some(Err(LsaError::LowerFailed {
-                    id,
-                    lower_node: failure.lower_node,
-                    device: failure.device,
-                    reason: failure.reason,
-                }))
+            Phase::Locked(reason) | Phase::Failed(reason) => {
+                if let Some(failure) = a.nodes.values().find_map(|n| n.change.failure.clone()) {
+                    Some(Err(LsaError::LowerFailed {
+                        id,
+                        lower_node: failure.lower_node,
+                        device: failure.device,
+                        reason: failure.reason,
+                    }))
+                } else if let Some(first_node) = a.nodes.keys().next().cloned() {
+                    Some(Err(LsaError::LowerFailed {
+                        id,
+                        lower_node: first_node,
+                        device: None,
+                        reason: reason.clone(),
+                    }))
+                } else {
+                    Some(Err(LsaError::ElementNotLocked { id }))
+                }
             }
             _ => None,
         },
@@ -3545,6 +3661,7 @@ mod tests {
                 ("service/memory/a".to_owned(), Some(vec![1, 2, 3])),
                 ("service/data/a".to_owned(), None),
             ],
+            expected_annex_versions: BTreeMap::new(),
         }
     }
 
@@ -3951,5 +4068,227 @@ mod tests {
         );
         assert_eq!(reopened.clear().unwrap(), 1);
         assert_eq!(reopened.state(clear_id), None);
+    }
+
+    #[tokio::test]
+    async fn lsa_queue_sync_unblocks_on_lock_without_failure_waits_rollback_and_protects_partial_annexes()
+     {
+        struct ScriptedLower {
+            unknown_on_poll: AtomicBool,
+            fail_node_b: AtomicBool,
+            fail_rollback_poll: AtomicBool,
+        }
+        impl LowerQueueClient for ScriptedLower {
+            fn submit_commit_queued<'a>(
+                &'a self,
+                n: &'a LowerNodeId,
+                _: &'a LowerCommitRequest,
+            ) -> Pin<Box<dyn Future<Output = Result<LowerItemId, LowerClientError>> + Send + 'a>>
+            {
+                let fail_b = self.fail_node_b.load(Ordering::SeqCst) && n.as_str() == "low-b";
+                Box::pin(async move {
+                    if fail_b {
+                        Err(LowerClientError::Rejected {
+                            reason: "node b rejected".to_owned(),
+                        })
+                    } else {
+                        Ok(LowerItemId(10))
+                    }
+                })
+            }
+            fn queue_item_status<'a>(
+                &'a self,
+                _: &'a LowerNodeId,
+                item_id: LowerItemId,
+            ) -> Pin<Box<dyn Future<Output = Result<LowerItemStatus, LowerClientError>> + Send + 'a>>
+            {
+                let unknown = self.unknown_on_poll.load(Ordering::SeqCst);
+                let fail_rb =
+                    self.fail_rollback_poll.load(Ordering::SeqCst) && item_id == LowerItemId(99);
+                Box::pin(async move {
+                    if unknown {
+                        return Err(LowerClientError::UnknownItem { item_id });
+                    }
+                    Ok(LowerItemStatus {
+                        item_id,
+                        state: if fail_rb {
+                            LowerItemState::Failed
+                        } else {
+                            LowerItemState::Completed
+                        },
+                        waiting_for: Vec::new(),
+                        failed_devices: Vec::new(),
+                    })
+                })
+            }
+            fn queue_item_rollback<'a>(
+                &'a self,
+                _: &'a LowerNodeId,
+                _: LowerItemId,
+            ) -> Pin<Box<dyn Future<Output = Result<LowerItemId, LowerClientError>> + Send + 'a>>
+            {
+                Box::pin(async { Ok(LowerItemId(99)) })
+            }
+        }
+
+        let Ok(store_raw) = Store::in_memory() else {
+            panic!("store");
+        };
+        let store = Arc::new(store_raw);
+        let settings = LsaSettings {
+            poll_interval: Duration::from_millis(2),
+            ..LsaSettings::default()
+        };
+        let Ok(queue) = LsaQueue::open(Arc::clone(&store), settings, Arc::new(NoAlarm)) else {
+            panic!("queue");
+        };
+        let client = Arc::new(ScriptedLower {
+            unknown_on_poll: AtomicBool::new(true),
+            fail_node_b: AtomicBool::new(false),
+            fail_rollback_poll: AtomicBool::new(false),
+        });
+        let client_dyn: Arc<dyn LowerQueueClient> =
+            Arc::clone(&client) as Arc<dyn LowerQueueClient>;
+        let Ok(handle) = queue.start(client_dyn) else {
+            panic!("start");
+        };
+
+        let Ok(node_a) = LowerNodeId::new("low-a") else {
+            panic!("node_a");
+        };
+        let Ok(node_b) = LowerNodeId::new("low-b") else {
+            panic!("node_b");
+        };
+        let payload = || LowerNodePayload {
+            base: None,
+            encoded_diff: vec![1, 2],
+            payload_xml: "<config/>".to_owned(),
+            plan_fingerprint: PlanFingerprint::from_bytes([5; 32]),
+        };
+
+        // TXN-10(1): Synchronous deposit when poll returns `UnknownItem` (`Phase::Locked` without `n.change.failure`)
+        // must immediately return `Err(LsaError::LowerFailed { .. })` instead of hanging forever!
+        let sync_res = tokio::time::timeout(
+            Duration::from_millis(500),
+            queue.deposit(
+                &*client,
+                LowerNodePlan {
+                    transaction: IdTransaction::new(),
+                    nodes: BTreeMap::from([(node_a.clone(), payload())]),
+                },
+                LsaOptions {
+                    send: Dispatch::Synchronous,
+                    mode: Some(Mode::Atomic),
+                    error_option: Some(ErrorOption::Continue),
+                    sync_timeout: None,
+                    author: "op".to_owned(),
+                    message: "test-unknown".to_owned(),
+                    comment: String::new(),
+                    services: Vec::new(),
+                },
+            ),
+        )
+        .await;
+        assert!(matches!(sync_res, Ok(Err(LsaError::LowerFailed { .. }))));
+        assert!(queue.clear().is_ok());
+
+        // CARB-01: Seed service memory annex, run `Mode::NotAtomic` partial failure (`low-a` succeeds, `low-b` fails)
+        // with a destructive `("service_memoire/s1", None)` annex -> must NOT delete `service_memoire/s1`!
+        assert!(
+            store
+                .validate_commit_with(
+                    NewCommit {
+                        author: "op".to_owned(),
+                        message: "seed".to_owned(),
+                        timestamp: Timestamp(1),
+                        changes: vec![DeviceChange::Annex {
+                            key: "service_memoire/s1".to_owned(),
+                            bytes: Some(b"alive".to_vec()),
+                        }],
+                    },
+                    Vec::new(),
+                )
+                .is_ok()
+        );
+        client.unknown_on_poll.store(false, Ordering::SeqCst);
+        client.fail_node_b.store(true, Ordering::SeqCst);
+        let Ok(LsaDepositResult::Completed(partial_done)) = queue
+            .deposit_with_annexes(
+                &*client,
+                LowerNodePlan {
+                    transaction: IdTransaction::new(),
+                    nodes: BTreeMap::from([(node_a.clone(), payload()), (node_b, payload())]),
+                },
+                LsaOptions {
+                    send: Dispatch::Synchronous,
+                    mode: Some(Mode::NotAtomic),
+                    error_option: Some(ErrorOption::Continue),
+                    sync_timeout: Some(Duration::from_secs(2)),
+                    author: "op".to_owned(),
+                    message: "partial-delete".to_owned(),
+                    comment: String::new(),
+                    services: vec!["s1".to_owned()],
+                },
+                vec![("service_memoire/s1".to_owned(), None)],
+            )
+            .await
+        else {
+            panic!("NotAtomic partial completion");
+        };
+        assert_eq!(partial_done.succeeded.len(), 1);
+        assert_eq!(partial_done.failed.len(), 1);
+        assert_eq!(
+            store.read_annex("service_memoire/s1").ok().flatten(),
+            Some(b"alive".to_vec()),
+            "CARB-01: partial NotAtomic failure must not delete service memory annex"
+        );
+
+        // TXN-10(2): Full success writes `service_memoire/s1 = v2`, then `rollback_completed` where lower rollback item
+        // finishes in `LowerItemState::Failed` must NOT restore `service_memoire/s1` prematurely!
+        client.fail_node_b.store(false, Ordering::SeqCst);
+        let Ok(LsaDepositResult::Completed(ok_done)) = queue
+            .deposit_with_annexes(
+                &*client,
+                LowerNodePlan {
+                    transaction: IdTransaction::new(),
+                    nodes: BTreeMap::from([(node_a, payload())]),
+                },
+                LsaOptions {
+                    send: Dispatch::Synchronous,
+                    mode: Some(Mode::Atomic),
+                    error_option: Some(ErrorOption::Continue),
+                    sync_timeout: Some(Duration::from_secs(2)),
+                    author: "op".to_owned(),
+                    message: "full-update".to_owned(),
+                    comment: String::new(),
+                    services: vec!["s1".to_owned()],
+                },
+                vec![("service_memoire/s1".to_owned(), Some(b"v2".to_vec()))],
+            )
+            .await
+        else {
+            panic!("full update completes");
+        };
+        assert_eq!(
+            store.read_annex("service_memoire/s1").ok().flatten(),
+            Some(b"v2".to_vec())
+        );
+
+        client.fail_rollback_poll.store(true, Ordering::SeqCst);
+        let rb_failed = queue.rollback_completed(&*client, ok_done.id).await;
+        assert!(matches!(rb_failed, Err(LsaError::RollbackFailed { .. })));
+        assert_eq!(
+            store.read_annex("service_memoire/s1").ok().flatten(),
+            Some(b"v2".to_vec()),
+            "TXN-10: failed lower rollback item must not restore top-store annex prematurely"
+        );
+
+        client.fail_rollback_poll.store(false, Ordering::SeqCst);
+        assert!(queue.rollback_completed(&*client, ok_done.id).await.is_ok());
+        assert_eq!(
+            store.read_annex("service_memoire/s1").ok().flatten(),
+            Some(b"alive".to_vec())
+        );
+        handle.stop().await;
     }
 }

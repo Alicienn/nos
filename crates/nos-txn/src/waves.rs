@@ -621,14 +621,19 @@ impl WaveDeployment {
     /// ```
     pub async fn execute<C: Connector>(
         &self,
-        _ctx: &TransactionContext<'_, C>,
-        _plan: &WavePlan,
-        _control: &dyn HealthControl,
+        ctx: &TransactionContext<'_, C>,
+        plan: &WavePlan,
+        control: &dyn HealthControl,
     ) -> Result<WavesReport, WavesError> {
-        Err(WavesError::InvalidStrategy {
-            field: "executer".to_owned(),
-            reason: "wave execution unavailable in this integration context".to_owned(),
-        })
+        use tracing::Instrument;
+        let span = tracing::info_span!(
+            WAVES_SCOPE,
+            deployment = %plan.id,
+            strategy = ?plan.strategy
+        );
+        self.execute_inner(ctx, plan, control)
+            .instrument(span)
+            .await
     }
 
     /// After a restart, resumes only the plans without a confirmed commit persisted
@@ -641,17 +646,1618 @@ impl WaveDeployment {
     ///
     /// `Persistence`.
     pub async fn resume_after_stop<C: Connector>(
-        _store: &Store,
-        _ctx: &TransactionContext<'_, C>,
-        _audit: &AuditLog,
-        _now: Timestamp,
+        store: &Store,
+        ctx: &TransactionContext<'_, C>,
+        audit: &AuditLog,
+        now: Timestamp,
     ) -> Result<WavesResumption, WavesError> {
-        Err(WavesError::InvalidStrategy {
-            field: "reprise".to_owned(),
-            reason: "persisted resumption after stop unavailable in this integration context"
-                .to_owned(),
+        resume_persisted_waves(store, ctx, audit, now).await
+    }
+}
+
+const WAVE_RECORD_MAGIC: &[u8] = b"nos-vagues-v1\0";
+
+#[derive(Clone)]
+struct PersistedWaveEntry {
+    wave: usize,
+    has_confirmed_commit: bool,
+    fallback_phase: PersistentFallbackPhase,
+    inverse_xml: BTreeMap<DeviceId, String>,
+}
+
+#[derive(Clone)]
+struct PersistedDeployment {
+    id: IdTransaction,
+    author: String,
+    state_tag: u8,
+    partial_devices: Vec<DeviceId>,
+    waves: Vec<PersistedWaveEntry>,
+}
+
+fn wave_annex_key(id: IdTransaction) -> String {
+    format!("{WAVE_ANNEX_PREFIX}{id}")
+}
+
+fn sanitize_bounded_text(raw: &str) -> String {
+    let masked = nos_store::audit::mask_text(raw, &nos_store::audit::MaskingRules::by_default());
+    if masked.len() <= FAILURE_REASON_MAX_BYTES {
+        return masked;
+    }
+    let mut end = FAILURE_REASON_MAX_BYTES;
+    while end > 0 && !masked.is_char_boundary(end) {
+        end -= 1;
+    }
+    masked[..end].to_owned()
+}
+
+fn encode_phase_tag(phase: PersistentFallbackPhase) -> u8 {
+    match phase {
+        PersistentFallbackPhase::ApplicationInProgress => 0,
+        PersistentFallbackPhase::FailureOrCancel => 1,
+        PersistentFallbackPhase::Success => 2,
+        PersistentFallbackPhase::RollbackConfirmed => 3,
+    }
+}
+
+fn decode_phase_tag(tag: u8) -> Option<PersistentFallbackPhase> {
+    match tag {
+        0 => Some(PersistentFallbackPhase::ApplicationInProgress),
+        1 => Some(PersistentFallbackPhase::FailureOrCancel),
+        2 => Some(PersistentFallbackPhase::Success),
+        3 => Some(PersistentFallbackPhase::RollbackConfirmed),
+        _ => None,
+    }
+}
+
+fn push_wave_str(buf: &mut Vec<u8>, s: &str) -> Result<(), WavesError> {
+    let n = u32::try_from(s.len()).map_err(|_| WavesError::InversePlanTooBig {
+        bytes_size: s.len(),
+        maximum: MAX_INVERSE_PLAN_BYTES,
+    })?;
+    buf.extend_from_slice(&n.to_le_bytes());
+    buf.extend_from_slice(s.as_bytes());
+    Ok(())
+}
+
+fn measured_inverse_wave_bytes(wave_entry: &PersistedWaveEntry) -> Result<usize, WavesError> {
+    let mut size = 8usize + 1 + 1 + 4;
+    for (dev, xml) in &wave_entry.inverse_xml {
+        size = size
+            .checked_add(4)
+            .and_then(|v| v.checked_add(dev.as_str().len()))
+            .and_then(|v| v.checked_add(4))
+            .and_then(|v| v.checked_add(xml.len()))
+            .ok_or(WavesError::InversePlanTooBig {
+                bytes_size: usize::MAX,
+                maximum: MAX_INVERSE_PLAN_BYTES,
+            })?;
+    }
+    if size > MAX_INVERSE_PLAN_BYTES {
+        return Err(WavesError::InversePlanTooBig {
+            bytes_size: size,
+            maximum: MAX_INVERSE_PLAN_BYTES,
+        });
+    }
+    Ok(size)
+}
+
+fn encode_persisted_deployment(dep: &PersistedDeployment) -> Result<Vec<u8>, WavesError> {
+    for w in &dep.waves {
+        let _ = measured_inverse_wave_bytes(w)?;
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(WAVE_RECORD_MAGIC);
+    out.extend_from_slice(&dep.id.value().to_le_bytes());
+    push_wave_str(&mut out, &dep.author)?;
+    out.push(dep.state_tag);
+    let p_count = u32::try_from(dep.partial_devices.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&p_count.to_le_bytes());
+    for dev in &dep.partial_devices {
+        push_wave_str(&mut out, dev.as_str())?;
+    }
+    let w_count = u32::try_from(dep.waves.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&w_count.to_le_bytes());
+    for w in &dep.waves {
+        out.extend_from_slice(&(w.wave as u64).to_le_bytes());
+        out.push(u8::from(w.has_confirmed_commit));
+        out.push(encode_phase_tag(w.fallback_phase));
+        let d_count = u32::try_from(w.inverse_xml.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&d_count.to_le_bytes());
+        for (dev, xml) in &w.inverse_xml {
+            push_wave_str(&mut out, dev.as_str())?;
+            push_wave_str(&mut out, xml)?;
+        }
+    }
+    Ok(out)
+}
+
+fn read_wave_u32(bytes: &[u8], pos: &mut usize) -> Option<usize> {
+    let end = pos.checked_add(4)?;
+    let s = bytes.get(*pos..end)?;
+    *pos = end;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
+}
+
+fn read_wave_u64(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let end = pos.checked_add(8)?;
+    let s = bytes.get(*pos..end)?;
+    *pos = end;
+    let mut arr = [0u8; 8];
+    arr.copy_from_slice(s);
+    Some(u64::from_le_bytes(arr))
+}
+
+fn read_wave_str(bytes: &[u8], pos: &mut usize) -> Option<String> {
+    let len = read_wave_u32(bytes, pos)?;
+    let end = pos.checked_add(len)?;
+    let raw = bytes.get(*pos..end)?;
+    *pos = end;
+    String::from_utf8(raw.to_vec()).ok()
+}
+
+fn decode_persisted_deployment(bytes: &[u8]) -> Result<PersistedDeployment, WavesError> {
+    let corrupted = || {
+        WavesError::Persistence(Box::new(nos_store::errors::StorageError::Corrupted {
+            table: "annexes".to_owned(),
+            key: WAVE_ANNEX_PREFIX.to_owned(),
+            reason: "corrupted wave deployment annex".to_owned(),
+        }))
+    };
+    if !bytes.starts_with(WAVE_RECORD_MAGIC) {
+        return Err(corrupted());
+    }
+    let mut pos = WAVE_RECORD_MAGIC.len();
+    let id = IdTransaction::from_value(read_wave_u64(bytes, &mut pos).ok_or_else(corrupted)?);
+    let author = read_wave_str(bytes, &mut pos).ok_or_else(corrupted)?;
+    let state_tag = *bytes.get(pos).ok_or_else(corrupted)?;
+    pos += 1;
+    let p_count = read_wave_u32(bytes, &mut pos).ok_or_else(corrupted)?;
+    if p_count > DEVICES_MAX {
+        return Err(corrupted());
+    }
+    let mut partial_devices = Vec::with_capacity(p_count);
+    for _ in 0..p_count {
+        let s = read_wave_str(bytes, &mut pos).ok_or_else(corrupted)?;
+        let dev = DeviceId::new(&s).map_err(|e| WavesError::Persistence(Box::new(e)))?;
+        partial_devices.push(dev);
+    }
+    let w_count = read_wave_u32(bytes, &mut pos).ok_or_else(corrupted)?;
+    if w_count > WAVES_MAX {
+        return Err(corrupted());
+    }
+    let mut waves = Vec::with_capacity(w_count);
+    for _ in 0..w_count {
+        let wave_u64 = read_wave_u64(bytes, &mut pos).ok_or_else(corrupted)?;
+        let wave = usize::try_from(wave_u64).map_err(|_| corrupted())?;
+        let hc_byte = *bytes.get(pos).ok_or_else(corrupted)?;
+        pos += 1;
+        let has_confirmed_commit = match hc_byte {
+            0 => false,
+            1 => true,
+            _ => return Err(corrupted()),
+        };
+        let phase_byte = *bytes.get(pos).ok_or_else(corrupted)?;
+        pos += 1;
+        let fallback_phase = decode_phase_tag(phase_byte).ok_or_else(corrupted)?;
+        let d_count = read_wave_u32(bytes, &mut pos).ok_or_else(corrupted)?;
+        if d_count > DEVICES_MAX {
+            return Err(corrupted());
+        }
+        let mut inverse_xml = BTreeMap::new();
+        for _ in 0..d_count {
+            let dev_str = read_wave_str(bytes, &mut pos).ok_or_else(corrupted)?;
+            let dev = DeviceId::new(&dev_str).map_err(|e| WavesError::Persistence(Box::new(e)))?;
+            let xml = read_wave_str(bytes, &mut pos).ok_or_else(corrupted)?;
+            inverse_xml.insert(dev, xml);
+        }
+        waves.push(PersistedWaveEntry {
+            wave,
+            has_confirmed_commit,
+            fallback_phase,
+            inverse_xml,
+        });
+    }
+    if pos != bytes.len() {
+        return Err(corrupted());
+    }
+    Ok(PersistedDeployment {
+        id,
+        author,
+        state_tag,
+        partial_devices,
+        waves,
+    })
+}
+
+fn persist_deployment_state(
+    store: &Store,
+    timestamp: Timestamp,
+    dep: &PersistedDeployment,
+) -> Result<(), WavesError> {
+    let encoded = encode_persisted_deployment(dep)?;
+    let author = if dep.author.is_empty() {
+        "nos-waves".to_owned()
+    } else {
+        dep.author.clone()
+    };
+    store
+        .validate_commit(nos_store::engine::NewCommit {
+            author,
+            message: format!("wave state {}", dep.id),
+            timestamp,
+            changes: vec![nos_store::engine::DeviceChange::Annex {
+                key: wave_annex_key(dep.id),
+                bytes: Some(encoded),
+            }],
+        })
+        .map(|_| ())
+        .map_err(|e| WavesError::Persistence(Box::new(e)))
+}
+
+fn set_driver_state(driver: &WaveDriver, state: DeploymentState) {
+    let mut guard = match driver._internal.state.lock() {
+        Ok(guard) => guard,
+        Err(poison) => poison.into_inner(),
+    };
+    *guard = state;
+    driver._internal.notification.notify_waiters();
+}
+
+fn record_wave_audit(
+    audit: Option<&AuditLog>,
+    actor: &ActorIdentity,
+    timestamp: Timestamp,
+    deployment_id: IdTransaction,
+    kind: nos_store::audit::EventKind,
+    outcome: nos_store::audit::Outcome,
+    detail: &str,
+) -> Result<(), WavesError> {
+    let Some(log) = audit else {
+        return Ok(());
+    };
+    let mut event = nos_store::audit::AuditEvent::new(timestamp, actor.clone(), kind);
+    event.transaction = Some(deployment_id.to_string());
+    event.outcome = outcome;
+    let cleaned = sanitize_bounded_text(detail);
+    if !cleaned.is_empty() {
+        event.details.push(cleaned);
+    }
+    log.record(&event)
+        .map(|_| ())
+        .map_err(|e| WavesError::Audit(Box::new(e)))
+}
+
+fn context_for_wave<'a, C: Connector>(
+    ctx: &'a TransactionContext<'a, C>,
+    audit: Option<&'a AuditLog>,
+) -> TransactionContext<'a, C> {
+    TransactionContext {
+        store: ctx.store,
+        inventory: nos_devices::inventory::Inventory::on(ctx.store),
+        connector: ctx.connector,
+        locks: ctx.locks,
+        provider: ctx.provider,
+        clock: ctx.clock,
+        master_key: ctx.master_key,
+        returned: ctx.returned,
+        settings: ctx.settings.clone(),
+        rules: None,
+        audit,
+        participants: ctx.participants.clone(),
+    }
+}
+
+type InverseApplyFailure = (Option<Box<crate::errors::TxnError>>, Vec<DeviceId>);
+
+async fn apply_inverse_map<C: Connector>(
+    wave_ctx: &TransactionContext<'_, C>,
+    author: &str,
+    message: &str,
+    timeout: Duration,
+    inverse: &BTreeMap<DeviceId, ModificationTarget>,
+) -> Result<(), InverseApplyFailure> {
+    if inverse.is_empty() {
+        return Ok(());
+    }
+    let mut txn = crate::transaction::Transaction::new_value();
+    for (dev, target) in inverse {
+        if let Err(e) = txn.modify(dev.clone(), target.clone()) {
+            let all: Vec<DeviceId> = inverse.keys().cloned().collect();
+            return Err((Some(Box::new(e)), all));
+        }
+    }
+    let opts = crate::transaction::OptionsTransaction::new_items(author, message);
+    let plan = match txn.schedule(wave_ctx, &opts) {
+        Ok(plan) => plan,
+        Err(e) => {
+            let all: Vec<DeviceId> = inverse.keys().cloned().collect();
+            return Err((Some(Box::new(e)), all));
+        }
+    };
+    match tokio::time::timeout(timeout, txn.apply(wave_ctx, &plan, &opts)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(crate::errors::TxnError::IncompleteAbandon { devices, cause, .. })) => {
+            let mut devs = devices;
+            devs.sort();
+            devs.dedup();
+            Err((Some(cause), devs))
+        }
+        Ok(Err(e)) => {
+            let all: Vec<DeviceId> = inverse.keys().cloned().collect();
+            Err((Some(Box::new(e)), all))
+        }
+        Err(_) => {
+            let all: Vec<DeviceId> = inverse.keys().cloned().collect();
+            Err((None, all))
+        }
+    }
+}
+
+fn decode_inverse_targets<C: Connector>(
+    ctx: &TransactionContext<'_, C>,
+    inverse_xml: &BTreeMap<DeviceId, String>,
+) -> Result<BTreeMap<DeviceId, ModificationTarget>, Vec<DeviceId>> {
+    use nos_data::codec_xml::{DecodingOptions, decoder_xml};
+    let mut targets = BTreeMap::new();
+    let mut failed = Vec::new();
+    for (dev, xml) in inverse_xml {
+        let step = (|| -> Result<ModificationTarget, ()> {
+            let eq = ctx.inventory.obtain(dev).map_err(|_| ())?.ok_or(())?;
+            let schema = ctx.provider.schema(&eq).map_err(|_| ())?;
+            let tree = decoder_xml(&schema, xml.as_bytes(), &DecodingOptions::default())
+                .map_err(|_| ())?;
+            Ok(ModificationTarget::Wanted(tree))
+        })();
+        match step {
+            Ok(target) => {
+                targets.insert(dev.clone(), target);
+            }
+            Err(()) => failed.push(dev.clone()),
+        }
+    }
+    if failed.is_empty() {
+        Ok(targets)
+    } else {
+        failed.sort();
+        failed.dedup();
+        Err(failed)
+    }
+}
+
+impl WaveDeployment {
+    async fn execute_inner<C: Connector>(
+        &self,
+        ctx: &TransactionContext<'_, C>,
+        plan: &WavePlan,
+        control: &dyn HealthControl,
+    ) -> Result<WavesReport, WavesError> {
+        use nos_data::codec_xml::{EncodingOptions, encoder_xml};
+        use nos_store::audit::{EventKind, Outcome};
+        use tracing::Instrument;
+
+        let invalid = |field: &str, reason: &str| WavesError::InvalidStrategy {
+            field: field.to_owned(),
+            reason: reason.to_owned(),
+        };
+
+        if self.modifications.len() > DEVICES_MAX {
+            return Err(invalid("equipements", "more than 10,000 devices"));
+        }
+        if plan.waves.len() > WAVES_MAX {
+            return Err(invalid("vagues", "more than 1,000 waves"));
+        }
+        if plan.waves.is_empty() && self.modifications.is_empty() {
+            set_driver_state(&self.driver, DeploymentState::Finished);
+            return Ok(WavesReport {
+                id: plan.id,
+                state: DeploymentState::Finished,
+                confirmed_waves: Vec::new(),
+                devices: BTreeMap::new(),
+                health: BTreeMap::new(),
+            });
+        }
+        if plan.waves.is_empty() {
+            return Err(invalid("vagues", "wave plan must not be empty"));
+        }
+
+        let mut seen = std::collections::BTreeSet::new();
+        for (idx, w) in plan.waves.iter().enumerate() {
+            if w.number_value != idx + 1 {
+                return Err(invalid(
+                    "vagues",
+                    "waves must be numbered sequentially from 1",
+                ));
+            }
+            if w.devices.is_empty() {
+                return Err(invalid("vagues", "a wave must not be empty"));
+            }
+            for dev in &w.devices {
+                if !self.modifications.contains_key(dev) {
+                    return Err(WavesError::UnknownTarget {
+                        device: dev.clone(),
+                    });
+                }
+                if !seen.insert(dev.clone()) {
+                    return Err(invalid("vagues", "duplicate device across waves"));
+                }
+            }
+            self.options.verify(w.devices.len())?;
+        }
+        if seen.len() != self.modifications.len() {
+            return Err(invalid(
+                "vagues",
+                "wave plan does not cover all deployment devices",
+            ));
+        }
+
+        let effective_audit: Option<&AuditLog> = self.audit.as_deref().or(ctx.audit);
+        let wave_ctx = context_for_wave(ctx, effective_audit);
+
+        let mut device_outcomes: BTreeMap<DeviceId, IssueDevice> = self
+            .modifications
+            .keys()
+            .map(|d| (d.clone(), IssueDevice::NotTouched))
+            .collect();
+        let mut health_map: BTreeMap<usize, BTreeMap<DeviceId, Result<HealthResult, HealthError>>> =
+            BTreeMap::new();
+        let mut confirmed_waves: Vec<usize> = Vec::new();
+        let mut confirmed_inverses: Vec<(usize, BTreeMap<DeviceId, ModificationTarget>)> =
+            Vec::new();
+
+        let mut persisted = PersistedDeployment {
+            id: plan.id,
+            author: self.actor.user.clone(),
+            state_tag: 0,
+            partial_devices: Vec::new(),
+            waves: Vec::with_capacity(plan.waves.len()),
+        };
+
+        for (wave_idx, wave) in plan.waves.iter().enumerate() {
+            if self.driver._internal.cancellation.load(Ordering::Acquire) {
+                return self
+                    .finish_cancellation(
+                        &wave_ctx,
+                        effective_audit,
+                        &mut persisted,
+                        &confirmed_inverses,
+                        &mut device_outcomes,
+                        wave.number_value,
+                    )
+                    .await;
+            }
+
+            set_driver_state(
+                &self.driver,
+                DeploymentState::InProgress {
+                    wave: wave.number_value,
+                },
+            );
+
+            let wave_span = tracing::info_span!(
+                WAVE_SCOPE,
+                number_value = wave.number_value,
+                devices = wave.devices.len()
+            );
+
+            let mut inverse_targets: BTreeMap<DeviceId, ModificationTarget> = BTreeMap::new();
+            let mut inverse_xml: BTreeMap<DeviceId, String> = BTreeMap::new();
+            let mut all_support_confirmed = true;
+
+            for dev in &wave.devices {
+                let eq = ctx
+                    .inventory
+                    .obtain(dev)
+                    .map_err(|e| WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(crate::errors::TxnError::Device(Box::new(e))),
+                    })?
+                    .ok_or_else(|| WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(crate::errors::TxnError::UnknownDevice {
+                            device: dev.clone(),
+                        }),
+                    })?;
+                let schema = ctx
+                    .provider
+                    .schema(&eq)
+                    .map_err(|e| WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(e),
+                    })?;
+                let settings = ctx
+                    .provider
+                    .settings(&eq)
+                    .map_err(|e| WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(e),
+                    })?;
+                let copy = ctx
+                    .store
+                    .read_config(dev, &schema)
+                    .map_err(|e| WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(crate::errors::TxnError::Storage(e)),
+                    })?
+                    .ok_or_else(|| WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(crate::errors::TxnError::DeviceNotSynchronized {
+                            device: dev.clone(),
+                        }),
+                    })?;
+                let has_external_participant = ctx
+                    .participants
+                    .as_ref()
+                    .and_then(|r| r.participant_for(dev))
+                    .is_some();
+                if has_external_participant
+                    || !matches!(
+                        crate::transaction::mode_protection(&eq, &settings),
+                        crate::transaction::ModeProtection::ConfirmedCandidate {
+                            with_persist: true
+                        }
+                    )
+                {
+                    all_support_confirmed = false;
+                }
+                let xml = encoder_xml(&copy.tree, &EncodingOptions::default());
+                inverse_xml.insert(dev.clone(), xml);
+                inverse_targets.insert(dev.clone(), ModificationTarget::Wanted(copy.tree));
+            }
+
+            let wave_entry = PersistedWaveEntry {
+                wave: wave.number_value,
+                has_confirmed_commit: all_support_confirmed,
+                fallback_phase: PersistentFallbackPhase::ApplicationInProgress,
+                inverse_xml,
+            };
+            let _ = measured_inverse_wave_bytes(&wave_entry)?;
+
+            let mut txn = crate::transaction::Transaction::new_value();
+            for dev in &wave.devices {
+                if let Some(target) = self.modifications.get(dev) {
+                    txn.modify(dev.clone(), target.clone()).map_err(|e| {
+                        WavesError::Application {
+                            wave: wave.number_value,
+                            source: Box::new(e),
+                        }
+                    })?;
+                }
+            }
+            let mut txn_opts = crate::transaction::OptionsTransaction::new_items(
+                &self.actor.user,
+                &format!("wave {}", wave.number_value),
+            );
+            if all_support_confirmed {
+                txn_opts.confirmed = Some(self.options.confirmation_timeout);
+            }
+            let txn_plan =
+                txn.schedule(&wave_ctx, &txn_opts)
+                    .map_err(|e| WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(e),
+                    })?;
+
+            let empty_devices = BTreeMap::new();
+            let (permissions_ref, devices_ref) = match &ctx.rules {
+                Some((_, rctx)) => (rctx.permissions, &rctx.devices),
+                None => (None, &empty_devices),
+            };
+            let rule_ctx = crate::rules::RuleContext {
+                actor: Some(&self.actor),
+                permissions: permissions_ref,
+                mode: crate::rules::DeploymentMode::Waves,
+                devices: devices_ref.clone(),
+            };
+            let verdicts = self
+                .rules
+                .evaluate(&txn_plan, &rule_ctx)
+                .map_err(WavesError::Rules)?;
+            let blocking = crate::rules::blocking_rules(&verdicts);
+            if !blocking.is_empty() {
+                if self.options.policy == FailurePolicy::WholeDeployment
+                    && !confirmed_inverses.is_empty()
+                {
+                    self.rollback_confirmed_waves(
+                        &wave_ctx,
+                        effective_audit,
+                        &mut persisted,
+                        &confirmed_inverses,
+                        &mut device_outcomes,
+                    )
+                    .await?;
+                }
+                set_driver_state(
+                    &self.driver,
+                    DeploymentState::Failed {
+                        reason: sanitize_bounded_text(&format!(
+                            "wave {} blocked by rules",
+                            wave.number_value
+                        )),
+                    },
+                );
+                return Err(WavesError::Rule {
+                    wave: wave.number_value,
+                    rules: blocking,
+                });
+            }
+
+            persisted.waves.push(wave_entry);
+            persist_deployment_state(ctx.store, ctx.clock.now(), &persisted)?;
+            record_wave_audit(
+                effective_audit,
+                &self.actor,
+                ctx.clock.now(),
+                plan.id,
+                EventKind::Wave,
+                Outcome::Success,
+                &format!("start wave {}", wave.number_value),
+            )?;
+
+            let apply_res = tokio::time::timeout(
+                self.options.max_application_timeout,
+                txn.apply(&wave_ctx, &txn_plan, &txn_opts)
+                    .instrument(wave_span.clone()),
+            )
+            .await;
+
+            let apply_report = match apply_res {
+                Ok(Ok(rep)) => rep,
+                Ok(Err(txn_err)) => {
+                    if let Some(last) = persisted.waves.last_mut() {
+                        last.fallback_phase = PersistentFallbackPhase::FailureOrCancel;
+                    }
+                    persisted.state_tag = 2;
+                    let _ = persist_deployment_state(ctx.store, ctx.clock.now(), &persisted);
+                    let _ = record_wave_audit(
+                        effective_audit,
+                        &self.actor,
+                        ctx.clock.now(),
+                        plan.id,
+                        EventKind::Wave,
+                        Outcome::Failure {
+                            cause: sanitize_bounded_text(&txn_err.to_string()),
+                        },
+                        &format!("apply failure wave {}", wave.number_value),
+                    );
+                    if let crate::errors::TxnError::IncompleteAbandon { ref devices, .. } = txn_err
+                    {
+                        let mut unknown = devices.clone();
+                        unknown.sort();
+                        unknown.dedup();
+                        for d in &unknown {
+                            device_outcomes.insert(d.clone(), IssueDevice::Unknown);
+                        }
+                        persisted.state_tag = 3;
+                        persisted.partial_devices = unknown.clone();
+                        let _ = persist_deployment_state(ctx.store, ctx.clock.now(), &persisted);
+                        set_driver_state(
+                            &self.driver,
+                            DeploymentState::Partial {
+                                devices: unknown.clone(),
+                            },
+                        );
+                        return Err(WavesError::RollbackFailed { devices: unknown });
+                    }
+                    if !all_support_confirmed {
+                        if let Err((_, failed_devs)) = apply_inverse_map(
+                            &wave_ctx,
+                            &self.actor.user,
+                            &format!("rollback wave {}", wave.number_value),
+                            self.options.max_resumption_timeout,
+                            &inverse_targets,
+                        )
+                        .await
+                        {
+                            persisted.state_tag = 3;
+                            persisted.partial_devices = failed_devs.clone();
+                            let _ =
+                                persist_deployment_state(ctx.store, ctx.clock.now(), &persisted);
+                            set_driver_state(
+                                &self.driver,
+                                DeploymentState::Partial {
+                                    devices: failed_devs.clone(),
+                                },
+                            );
+                            return Err(WavesError::RollbackFailed {
+                                devices: failed_devs,
+                            });
+                        }
+                        if let Some(last) = persisted.waves.last_mut() {
+                            last.fallback_phase = PersistentFallbackPhase::RollbackConfirmed;
+                        }
+                    }
+                    if self.options.policy == FailurePolicy::WholeDeployment
+                        && !confirmed_inverses.is_empty()
+                    {
+                        self.rollback_confirmed_waves(
+                            &wave_ctx,
+                            effective_audit,
+                            &mut persisted,
+                            &confirmed_inverses,
+                            &mut device_outcomes,
+                        )
+                        .await?;
+                    }
+                    set_driver_state(
+                        &self.driver,
+                        DeploymentState::Failed {
+                            reason: sanitize_bounded_text(&txn_err.to_string()),
+                        },
+                    );
+                    return Err(WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(txn_err),
+                    });
+                }
+                Err(_) => {
+                    let timeout_err = crate::errors::TxnError::DeviceFailure {
+                        device: wave.devices[0].clone(),
+                        step: "apply".to_owned(),
+                        source: Box::new(nos_connect::errors::ConnectionError::TimeoutExceeded {
+                            operation: "wave_apply".to_owned(),
+                            duration: self.options.max_application_timeout,
+                        }),
+                        effect: crate::errors::EffectOnDevice::Uncertain,
+                    };
+                    if let Some(last) = persisted.waves.last_mut() {
+                        last.fallback_phase = PersistentFallbackPhase::FailureOrCancel;
+                    }
+                    persisted.state_tag = 2;
+                    let _ = persist_deployment_state(ctx.store, ctx.clock.now(), &persisted);
+                    if self.options.policy == FailurePolicy::WholeDeployment
+                        && !confirmed_inverses.is_empty()
+                    {
+                        self.rollback_confirmed_waves(
+                            &wave_ctx,
+                            effective_audit,
+                            &mut persisted,
+                            &confirmed_inverses,
+                            &mut device_outcomes,
+                        )
+                        .await?;
+                    }
+                    set_driver_state(
+                        &self.driver,
+                        DeploymentState::Failed {
+                            reason: "wave application timeout exceeded".to_owned(),
+                        },
+                    );
+                    return Err(WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(timeout_err),
+                    });
+                }
+            };
+
+            let pending_wait_id = match apply_report.outcome {
+                crate::transaction::TransactionResult::NothingToDo => {
+                    if let Some(last) = persisted.waves.last_mut() {
+                        last.fallback_phase = PersistentFallbackPhase::Success;
+                    }
+                    persist_deployment_state(ctx.store, ctx.clock.now(), &persisted)?;
+                    for dev in &wave.devices {
+                        device_outcomes.insert(dev.clone(), IssueDevice::Confirmed);
+                    }
+                    confirmed_waves.push(wave.number_value);
+                    confirmed_inverses.push((wave.number_value, BTreeMap::new()));
+                    continue;
+                }
+                crate::transaction::TransactionResult::Waiting { .. } => Some(apply_report.id),
+                crate::transaction::TransactionResult::WasApplied { .. } => None,
+            };
+
+            if !self.options.observation_timeout.is_zero() {
+                let notified = self.driver._internal.notification.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !self.driver._internal.cancellation.load(Ordering::Acquire) {
+                    tokio::select! {
+                        _ = tokio::time::sleep(self.options.observation_timeout) => {}
+                        _ = &mut notified => {}
+                    }
+                }
+            }
+
+            if self.driver._internal.cancellation.load(Ordering::Acquire) {
+                self.cancel_current_wave(
+                    &wave_ctx,
+                    wave.number_value,
+                    pending_wait_id,
+                    &inverse_targets,
+                    &mut persisted,
+                    &mut device_outcomes,
+                )
+                .await?;
+                return self
+                    .finish_cancellation(
+                        &wave_ctx,
+                        effective_audit,
+                        &mut persisted,
+                        &confirmed_inverses,
+                        &mut device_outcomes,
+                        wave.number_value,
+                    )
+                    .await;
+            }
+
+            let wave_probes = self.run_wave_probes(&wave.devices, control).await;
+            let mut sick: Vec<DeviceId> = wave_probes
+                .iter()
+                .filter_map(|(dev, res)| match res {
+                    Ok(hr) if hr.healthy => None,
+                    _ => Some(dev.clone()),
+                })
+                .collect();
+            sick.sort();
+            health_map.insert(wave.number_value, wave_probes);
+
+            if self.driver._internal.cancellation.load(Ordering::Acquire) {
+                self.cancel_current_wave(
+                    &wave_ctx,
+                    wave.number_value,
+                    pending_wait_id,
+                    &inverse_targets,
+                    &mut persisted,
+                    &mut device_outcomes,
+                )
+                .await?;
+                return self
+                    .finish_cancellation(
+                        &wave_ctx,
+                        effective_audit,
+                        &mut persisted,
+                        &confirmed_inverses,
+                        &mut device_outcomes,
+                        wave.number_value,
+                    )
+                    .await;
+            }
+
+            let decision_span = tracing::info_span!(
+                WAVE_DECISION_SCOPE,
+                wave = wave.number_value,
+                decision = tracing::field::Empty
+            );
+            let within_tolerance = !sick.is_empty()
+                && sick.len() < wave.devices.len()
+                && sick.len().saturating_mul(100)
+                    <= wave
+                        .devices
+                        .len()
+                        .saturating_mul(usize::from(self.options.threshold_tolerance));
+
+            if sick.is_empty() {
+                decision_span.record("decision", "confirmer");
+                if let Some(wait_id) = pending_wait_id {
+                    let confirm_opts =
+                        crate::confirmed::OptionsConfirmation::new_items(&self.actor.user);
+                    let confirm_res = tokio::time::timeout(
+                        self.options.max_rpc_confirmation_timeout,
+                        crate::confirmed::confirm(&wave_ctx, Some(wait_id), &confirm_opts)
+                            .instrument(decision_span),
+                    )
+                    .await;
+                    match confirm_res {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(crate::errors::TxnError::IncompleteAbandon { devices, .. })) => {
+                            let mut devs = devices;
+                            devs.sort();
+                            devs.dedup();
+                            persisted.state_tag = 3;
+                            persisted.partial_devices = devs.clone();
+                            let _ =
+                                persist_deployment_state(ctx.store, ctx.clock.now(), &persisted);
+                            set_driver_state(
+                                &self.driver,
+                                DeploymentState::Partial {
+                                    devices: devs.clone(),
+                                },
+                            );
+                            return Err(WavesError::RollbackFailed { devices: devs });
+                        }
+                        Ok(Err(e)) => {
+                            if let Some(last) = persisted.waves.last_mut() {
+                                last.fallback_phase = PersistentFallbackPhase::FailureOrCancel;
+                            }
+                            let _ =
+                                persist_deployment_state(ctx.store, ctx.clock.now(), &persisted);
+                            if self.options.policy == FailurePolicy::WholeDeployment
+                                && !confirmed_inverses.is_empty()
+                            {
+                                self.rollback_confirmed_waves(
+                                    &wave_ctx,
+                                    effective_audit,
+                                    &mut persisted,
+                                    &confirmed_inverses,
+                                    &mut device_outcomes,
+                                )
+                                .await?;
+                            }
+                            set_driver_state(
+                                &self.driver,
+                                DeploymentState::Failed {
+                                    reason: sanitize_bounded_text(&e.to_string()),
+                                },
+                            );
+                            return Err(WavesError::Application {
+                                wave: wave.number_value,
+                                source: Box::new(e),
+                            });
+                        }
+                        Err(_) => {
+                            let mut devs = wave.devices.clone();
+                            devs.sort();
+                            persisted.state_tag = 3;
+                            persisted.partial_devices = devs.clone();
+                            let _ =
+                                persist_deployment_state(ctx.store, ctx.clock.now(), &persisted);
+                            set_driver_state(
+                                &self.driver,
+                                DeploymentState::Partial {
+                                    devices: devs.clone(),
+                                },
+                            );
+                            return Err(WavesError::RollbackFailed { devices: devs });
+                        }
+                    }
+                }
+                if let Some(last) = persisted.waves.last_mut() {
+                    last.fallback_phase = PersistentFallbackPhase::Success;
+                }
+                persist_deployment_state(ctx.store, ctx.clock.now(), &persisted)?;
+                record_wave_audit(
+                    effective_audit,
+                    &self.actor,
+                    ctx.clock.now(),
+                    plan.id,
+                    EventKind::Wave,
+                    Outcome::Success,
+                    &format!("confirmed wave {}", wave.number_value),
+                )?;
+                for dev in &wave.devices {
+                    device_outcomes.insert(dev.clone(), IssueDevice::Confirmed);
+                }
+                confirmed_waves.push(wave.number_value);
+                confirmed_inverses.push((wave.number_value, inverse_targets));
+            } else if within_tolerance {
+                decision_span.record("decision", "isoler_et_reappliquer");
+                let sick_set: std::collections::BTreeSet<_> = sick.iter().cloned().collect();
+                let healthy_devs: Vec<DeviceId> = wave
+                    .devices
+                    .iter()
+                    .filter(|d| !sick_set.contains(*d))
+                    .cloned()
+                    .collect();
+
+                if let Some(wait_id) = pending_wait_id {
+                    self.cancel_current_wave(
+                        &wave_ctx,
+                        wave.number_value,
+                        Some(wait_id),
+                        &inverse_targets,
+                        &mut persisted,
+                        &mut device_outcomes,
+                    )
+                    .await?;
+                    let mut sub_txn = crate::transaction::Transaction::new_value();
+                    for dev in &healthy_devs {
+                        if let Some(target) = self.modifications.get(dev) {
+                            sub_txn.modify(dev.clone(), target.clone()).map_err(|e| {
+                                WavesError::Application {
+                                    wave: wave.number_value,
+                                    source: Box::new(e),
+                                }
+                            })?;
+                        }
+                    }
+                    let mut sub_opts = crate::transaction::OptionsTransaction::new_items(
+                        &self.actor.user,
+                        &format!("wave {} healthy subset", wave.number_value),
+                    );
+                    sub_opts.confirmed = Some(self.options.confirmation_timeout);
+                    let sub_plan = sub_txn.schedule(&wave_ctx, &sub_opts).map_err(|e| {
+                        WavesError::Application {
+                            wave: wave.number_value,
+                            source: Box::new(e),
+                        }
+                    })?;
+                    let sub_rep = tokio::time::timeout(
+                        self.options.max_resumption_timeout,
+                        sub_txn.apply(&wave_ctx, &sub_plan, &sub_opts),
+                    )
+                    .await
+                    .map_err(|_| WavesError::RollbackFailed {
+                        devices: healthy_devs.clone(),
+                    })?
+                    .map_err(|e| WavesError::Application {
+                        wave: wave.number_value,
+                        source: Box::new(e),
+                    })?;
+                    if matches!(
+                        sub_rep.outcome,
+                        crate::transaction::TransactionResult::Waiting { .. }
+                    ) {
+                        let confirm_opts =
+                            crate::confirmed::OptionsConfirmation::new_items(&self.actor.user);
+                        tokio::time::timeout(
+                            self.options.max_rpc_confirmation_timeout,
+                            crate::confirmed::confirm(&wave_ctx, Some(sub_rep.id), &confirm_opts),
+                        )
+                        .await
+                        .map_err(|_| WavesError::RollbackFailed {
+                            devices: healthy_devs.clone(),
+                        })?
+                        .map_err(|e| WavesError::Application {
+                            wave: wave.number_value,
+                            source: Box::new(e),
+                        })?;
+                    }
+                } else {
+                    let sick_inverse: BTreeMap<DeviceId, ModificationTarget> = inverse_targets
+                        .iter()
+                        .filter(|(d, _)| sick_set.contains(*d))
+                        .map(|(d, t)| (d.clone(), t.clone()))
+                        .collect();
+                    if let Err((maybe_err, failed_devs)) = apply_inverse_map(
+                        &wave_ctx,
+                        &self.actor.user,
+                        &format!("isolate sick wave {}", wave.number_value),
+                        self.options.max_resumption_timeout,
+                        &sick_inverse,
+                    )
+                    .await
+                    {
+                        for d in &failed_devs {
+                            device_outcomes.insert(d.clone(), IssueDevice::Unknown);
+                        }
+                        persisted.state_tag = 3;
+                        persisted.partial_devices = failed_devs.clone();
+                        let _ = persist_deployment_state(ctx.store, ctx.clock.now(), &persisted);
+                        set_driver_state(
+                            &self.driver,
+                            DeploymentState::Partial {
+                                devices: failed_devs.clone(),
+                            },
+                        );
+                        return match maybe_err {
+                            Some(e) if failed_devs.is_empty() => Err(WavesError::Rollback {
+                                wave: wave.number_value,
+                                source: e,
+                            }),
+                            _ => Err(WavesError::RollbackFailed {
+                                devices: failed_devs,
+                            }),
+                        };
+                    }
+                }
+
+                let healthy_inverse: BTreeMap<DeviceId, ModificationTarget> = inverse_targets
+                    .into_iter()
+                    .filter(|(d, _)| !sick_set.contains(d))
+                    .collect();
+                if let Some(last) = persisted.waves.last_mut() {
+                    last.inverse_xml.retain(|d, _| !sick_set.contains(d));
+                    last.fallback_phase = PersistentFallbackPhase::Success;
+                }
+                persist_deployment_state(ctx.store, ctx.clock.now(), &persisted)?;
+                for dev in &sick {
+                    device_outcomes.insert(dev.clone(), IssueDevice::Isolate);
+                }
+                for dev in &healthy_devs {
+                    device_outcomes.insert(dev.clone(), IssueDevice::Confirmed);
+                }
+                confirmed_waves.push(wave.number_value);
+                confirmed_inverses.push((wave.number_value, healthy_inverse));
+            } else {
+                decision_span.record("decision", "retour_arriere");
+                if let Some(last) = persisted.waves.last_mut() {
+                    last.fallback_phase = PersistentFallbackPhase::FailureOrCancel;
+                }
+                persisted.state_tag = 2;
+                persist_deployment_state(ctx.store, ctx.clock.now(), &persisted)?;
+                record_wave_audit(
+                    effective_audit,
+                    &self.actor,
+                    ctx.clock.now(),
+                    plan.id,
+                    EventKind::Rollback,
+                    Outcome::Failure {
+                        cause: format!("unhealthy devices in wave {}", wave.number_value),
+                    },
+                    &format!("rollback wave {}", wave.number_value),
+                )?;
+
+                self.cancel_current_wave(
+                    &wave_ctx,
+                    wave.number_value,
+                    pending_wait_id,
+                    &inverse_targets,
+                    &mut persisted,
+                    &mut device_outcomes,
+                )
+                .await?;
+
+                if self.options.policy == FailurePolicy::WholeDeployment
+                    && !confirmed_inverses.is_empty()
+                {
+                    self.rollback_confirmed_waves(
+                        &wave_ctx,
+                        effective_audit,
+                        &mut persisted,
+                        &confirmed_inverses,
+                        &mut device_outcomes,
+                    )
+                    .await?;
+                }
+
+                set_driver_state(
+                    &self.driver,
+                    DeploymentState::Failed {
+                        reason: format!("negative health check in wave {}", wave.number_value),
+                    },
+                );
+                return Err(WavesError::HealthFailure {
+                    wave: wave.number_value,
+                    devices: sick,
+                });
+            }
+
+            let is_last_wave = wave_idx + 1 == plan.waves.len();
+            if !is_last_wave
+                && (self.options.pause_between_waves
+                    || self.driver._internal.pause.load(Ordering::Acquire))
+            {
+                self.driver.pause();
+                loop {
+                    let notified = self.driver._internal.notification.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if self.driver._internal.cancellation.load(Ordering::Acquire) {
+                        return self
+                            .finish_cancellation(
+                                &wave_ctx,
+                                effective_audit,
+                                &mut persisted,
+                                &confirmed_inverses,
+                                &mut device_outcomes,
+                                wave.number_value,
+                            )
+                            .await;
+                    }
+                    if !self.driver._internal.pause.load(Ordering::Acquire) {
+                        break;
+                    }
+                    notified.await;
+                }
+            }
+        }
+
+        persisted.state_tag = 1;
+        persist_deployment_state(ctx.store, ctx.clock.now(), &persisted)?;
+        set_driver_state(&self.driver, DeploymentState::Finished);
+        Ok(WavesReport {
+            id: plan.id,
+            state: DeploymentState::Finished,
+            confirmed_waves,
+            devices: device_outcomes,
+            health: health_map,
         })
     }
+
+    async fn run_wave_probes(
+        &self,
+        devices: &[DeviceId],
+        control: &dyn HealthControl,
+    ) -> BTreeMap<DeviceId, Result<HealthResult, HealthError>> {
+        use tracing::Instrument;
+        let semaphore = tokio::sync::Semaphore::new(self.options.parallelism_health.max(1));
+        let timeout = self.options.health_timeout;
+        let mut futs = Vec::with_capacity(devices.len());
+        for dev in devices {
+            let semaphore = &semaphore;
+            futs.push(async move {
+                let Ok(_permit) = semaphore.acquire().await else {
+                    return (dev.clone(), Err(HealthError::Probe));
+                };
+                let span = tracing::info_span!(
+                    HEALTH_CONTROL_SCOPE,
+                    device = %dev,
+                    probe = tracing::field::Empty,
+                    outcome = tracing::field::Empty
+                );
+                let outcome = match tokio::time::timeout(timeout, control.check(dev))
+                    .instrument(span.clone())
+                    .await
+                {
+                    Ok(Ok(mut res)) => {
+                        res.probe = sanitize_bounded_text(&res.probe);
+                        res.detail = sanitize_bounded_text(&res.detail);
+                        span.record("probe", res.probe.as_str());
+                        span.record("outcome", if res.healthy { "sain" } else { "malsain" });
+                        Ok(res)
+                    }
+                    Ok(Err(err)) => {
+                        span.record("outcome", "erreur");
+                        Err(err)
+                    }
+                    Err(_) => {
+                        span.record("outcome", "delai_depasse");
+                        Err(HealthError::TimeoutExceeded)
+                    }
+                };
+                (dev.clone(), outcome)
+            });
+        }
+        let mut out = BTreeMap::new();
+        for fut in futs {
+            let (dev, res) = fut.await;
+            out.insert(dev, res);
+        }
+        out
+    }
+
+    async fn cancel_current_wave<C: Connector>(
+        &self,
+        wave_ctx: &TransactionContext<'_, C>,
+        wave_number: usize,
+        pending_wait_id: Option<IdTransaction>,
+        inverse_targets: &BTreeMap<DeviceId, ModificationTarget>,
+        persisted: &mut PersistedDeployment,
+        device_outcomes: &mut BTreeMap<DeviceId, IssueDevice>,
+    ) -> Result<(), WavesError> {
+        if let Some(wait_id) = pending_wait_id {
+            let cancel_opts = crate::confirmed::OptionsConfirmation::new_items(&self.actor.user);
+            let res = tokio::time::timeout(
+                self.options.max_resumption_timeout,
+                crate::confirmed::cancel(wave_ctx, Some(wait_id), &cancel_opts),
+            )
+            .await;
+            match res {
+                Ok(Ok(_)) => {
+                    for dev in inverse_targets.keys() {
+                        device_outcomes.insert(dev.clone(), IssueDevice::Restores);
+                    }
+                    if let Some(last) = persisted.waves.last_mut() {
+                        last.fallback_phase = PersistentFallbackPhase::RollbackConfirmed;
+                    }
+                    persist_deployment_state(wave_ctx.store, wave_ctx.clock.now(), persisted)?;
+                    Ok(())
+                }
+                Ok(Err(crate::errors::TxnError::IncompleteAbandon { devices, .. })) => {
+                    let mut devs = devices;
+                    devs.sort();
+                    devs.dedup();
+                    for dev in &devs {
+                        device_outcomes.insert(dev.clone(), IssueDevice::Unknown);
+                    }
+                    persisted.state_tag = 3;
+                    persisted.partial_devices = devs.clone();
+                    let _ =
+                        persist_deployment_state(wave_ctx.store, wave_ctx.clock.now(), persisted);
+                    set_driver_state(
+                        &self.driver,
+                        DeploymentState::Partial {
+                            devices: devs.clone(),
+                        },
+                    );
+                    Err(WavesError::RollbackFailed { devices: devs })
+                }
+                Ok(Err(e)) => {
+                    let mut devs: Vec<DeviceId> = inverse_targets.keys().cloned().collect();
+                    devs.sort();
+                    for dev in &devs {
+                        device_outcomes.insert(dev.clone(), IssueDevice::Unknown);
+                    }
+                    persisted.state_tag = 3;
+                    persisted.partial_devices = devs.clone();
+                    let _ =
+                        persist_deployment_state(wave_ctx.store, wave_ctx.clock.now(), persisted);
+                    set_driver_state(&self.driver, DeploymentState::Partial { devices: devs });
+                    Err(WavesError::Rollback {
+                        wave: wave_number,
+                        source: Box::new(e),
+                    })
+                }
+                Err(_) => {
+                    let mut devs: Vec<DeviceId> = inverse_targets.keys().cloned().collect();
+                    devs.sort();
+                    for dev in &devs {
+                        device_outcomes.insert(dev.clone(), IssueDevice::Unknown);
+                    }
+                    persisted.state_tag = 3;
+                    persisted.partial_devices = devs.clone();
+                    let _ =
+                        persist_deployment_state(wave_ctx.store, wave_ctx.clock.now(), persisted);
+                    set_driver_state(
+                        &self.driver,
+                        DeploymentState::Partial {
+                            devices: devs.clone(),
+                        },
+                    );
+                    Err(WavesError::RollbackFailed { devices: devs })
+                }
+            }
+        } else {
+            match apply_inverse_map(
+                wave_ctx,
+                &self.actor.user,
+                &format!("rollback wave {wave_number}"),
+                self.options.max_resumption_timeout,
+                inverse_targets,
+            )
+            .await
+            {
+                Ok(()) => {
+                    for dev in inverse_targets.keys() {
+                        device_outcomes.insert(dev.clone(), IssueDevice::Restores);
+                    }
+                    if let Some(last) = persisted.waves.last_mut() {
+                        last.fallback_phase = PersistentFallbackPhase::RollbackConfirmed;
+                    }
+                    persist_deployment_state(wave_ctx.store, wave_ctx.clock.now(), persisted)?;
+                    Ok(())
+                }
+                Err((maybe_err, failed_devs)) => {
+                    for dev in &failed_devs {
+                        device_outcomes.insert(dev.clone(), IssueDevice::Unknown);
+                    }
+                    persisted.state_tag = 3;
+                    persisted.partial_devices = failed_devs.clone();
+                    let _ =
+                        persist_deployment_state(wave_ctx.store, wave_ctx.clock.now(), persisted);
+                    set_driver_state(
+                        &self.driver,
+                        DeploymentState::Partial {
+                            devices: failed_devs.clone(),
+                        },
+                    );
+                    if let Some(e) = maybe_err
+                        && failed_devs.is_empty()
+                    {
+                        Err(WavesError::Rollback {
+                            wave: wave_number,
+                            source: e,
+                        })
+                    } else {
+                        Err(WavesError::RollbackFailed {
+                            devices: failed_devs,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    async fn rollback_confirmed_waves<C: Connector>(
+        &self,
+        wave_ctx: &TransactionContext<'_, C>,
+        effective_audit: Option<&AuditLog>,
+        persisted: &mut PersistedDeployment,
+        confirmed_inverses: &[(usize, BTreeMap<DeviceId, ModificationTarget>)],
+        device_outcomes: &mut BTreeMap<DeviceId, IssueDevice>,
+    ) -> Result<(), WavesError> {
+        use nos_store::audit::{EventKind, Outcome};
+        let mut unknown_devices = Vec::new();
+        for (wave_num, inv_map) in confirmed_inverses.iter().rev() {
+            if inv_map.is_empty() {
+                continue;
+            }
+            match apply_inverse_map(
+                wave_ctx,
+                &self.actor.user,
+                &format!("selective rollback wave {wave_num}"),
+                self.options.max_resumption_timeout,
+                inv_map,
+            )
+            .await
+            {
+                Ok(()) => {
+                    for dev in inv_map.keys() {
+                        device_outcomes.insert(dev.clone(), IssueDevice::Restores);
+                    }
+                    for w in &mut persisted.waves {
+                        if w.wave == *wave_num {
+                            w.fallback_phase = PersistentFallbackPhase::RollbackConfirmed;
+                        }
+                    }
+                    persist_deployment_state(wave_ctx.store, wave_ctx.clock.now(), persisted)?;
+                    record_wave_audit(
+                        effective_audit,
+                        &self.actor,
+                        wave_ctx.clock.now(),
+                        persisted.id,
+                        EventKind::Rollback,
+                        Outcome::Success,
+                        &format!("selective rollback confirmed wave {wave_num}"),
+                    )?;
+                }
+                Err((_, failed_devs)) => {
+                    for dev in &failed_devs {
+                        device_outcomes.insert(dev.clone(), IssueDevice::Unknown);
+                        unknown_devices.push(dev.clone());
+                    }
+                }
+            }
+        }
+        if !unknown_devices.is_empty() {
+            unknown_devices.sort();
+            unknown_devices.dedup();
+            persisted.state_tag = 3;
+            persisted.partial_devices = unknown_devices.clone();
+            let _ = persist_deployment_state(wave_ctx.store, wave_ctx.clock.now(), persisted);
+            set_driver_state(
+                &self.driver,
+                DeploymentState::Partial {
+                    devices: unknown_devices.clone(),
+                },
+            );
+            return Err(WavesError::RollbackFailed {
+                devices: unknown_devices,
+            });
+        }
+        Ok(())
+    }
+
+    async fn finish_cancellation<C: Connector>(
+        &self,
+        wave_ctx: &TransactionContext<'_, C>,
+        effective_audit: Option<&AuditLog>,
+        persisted: &mut PersistedDeployment,
+        confirmed_inverses: &[(usize, BTreeMap<DeviceId, ModificationTarget>)],
+        device_outcomes: &mut BTreeMap<DeviceId, IssueDevice>,
+        wave_number: usize,
+    ) -> Result<WavesReport, WavesError> {
+        use nos_store::audit::{EventKind, Outcome};
+        if self.options.policy == FailurePolicy::WholeDeployment && !confirmed_inverses.is_empty() {
+            self.rollback_confirmed_waves(
+                wave_ctx,
+                effective_audit,
+                persisted,
+                confirmed_inverses,
+                device_outcomes,
+            )
+            .await?;
+        }
+        persisted.state_tag = 4;
+        persist_deployment_state(wave_ctx.store, wave_ctx.clock.now(), persisted)?;
+        record_wave_audit(
+            effective_audit,
+            &self.actor,
+            wave_ctx.clock.now(),
+            persisted.id,
+            EventKind::Wave,
+            Outcome::Failure {
+                cause: format!("cancelled at wave {wave_number}"),
+            },
+            &format!("cancelled wave {wave_number}"),
+        )?;
+        set_driver_state(&self.driver, DeploymentState::Cancelled);
+        Err(WavesError::Cancelled { wave: wave_number })
+    }
+}
+
+async fn resume_persisted_waves<C: Connector>(
+    store: &Store,
+    ctx: &TransactionContext<'_, C>,
+    audit: &AuditLog,
+    now: Timestamp,
+) -> Result<WavesResumption, WavesError> {
+    use nos_store::audit::{ActorIdentity, EntryListener, EventKind, Outcome};
+
+    let keys = store
+        .annex_keys(WAVE_ANNEX_PREFIX)
+        .map_err(|e| WavesError::Persistence(Box::new(e)))?;
+    let mut failed_items = Vec::new();
+    let mut partials = Vec::new();
+    let wave_ctx = context_for_wave(ctx, Some(audit));
+
+    for key in keys {
+        let Some(bytes) = store
+            .read_annex(&key)
+            .map_err(|e| WavesError::Persistence(Box::new(e)))?
+        else {
+            continue;
+        };
+        let mut dep = decode_persisted_deployment(&bytes)?;
+        let eligible_indices: Vec<usize> = dep
+            .waves
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                (!w.has_confirmed_commit
+                    && matches!(
+                        w.fallback_phase,
+                        PersistentFallbackPhase::ApplicationInProgress
+                            | PersistentFallbackPhase::FailureOrCancel
+                    ))
+                .then_some(i)
+            })
+            .collect();
+        if eligible_indices.is_empty() {
+            continue;
+        }
+
+        let actor_name = if dep.author.is_empty() {
+            "nos-waves"
+        } else {
+            dep.author.as_str()
+        };
+        let actor = ActorIdentity::new_value(actor_name, EntryListener::Internal)
+            .map_err(|e| WavesError::Audit(Box::new(e)))?;
+        let mut unrecovered = Vec::new();
+        let timeout = ctx
+            .settings
+            .decision_timeout
+            .max(ctx.settings.prepare_timeout);
+
+        for idx in eligible_indices.into_iter().rev() {
+            let xml_map = dep.waves[idx].inverse_xml.clone();
+            let wave_num = dep.waves[idx].wave;
+            match decode_inverse_targets(&wave_ctx, &xml_map) {
+                Ok(targets) => {
+                    match apply_inverse_map(
+                        &wave_ctx,
+                        actor_name,
+                        &format!("resume rollback wave {wave_num}"),
+                        timeout,
+                        &targets,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            dep.waves[idx].fallback_phase =
+                                PersistentFallbackPhase::RollbackConfirmed;
+                        }
+                        Err((_, devs)) => {
+                            unrecovered.extend(devs);
+                        }
+                    }
+                }
+                Err(devs) => {
+                    unrecovered.extend(devs);
+                }
+            }
+        }
+
+        if unrecovered.is_empty() {
+            dep.state_tag = 2;
+            dep.partial_devices.clear();
+            persist_deployment_state(store, now, &dep)?;
+            record_wave_audit(
+                Some(audit),
+                &actor,
+                now,
+                dep.id,
+                EventKind::Rollback,
+                Outcome::Success,
+                "resumed wave rollback after stop",
+            )?;
+            failed_items.push(dep.id);
+        } else {
+            unrecovered.sort();
+            unrecovered.dedup();
+            dep.state_tag = 3;
+            dep.partial_devices = unrecovered;
+            persist_deployment_state(store, now, &dep)?;
+            record_wave_audit(
+                Some(audit),
+                &actor,
+                now,
+                dep.id,
+                EventKind::Rollback,
+                Outcome::Failure {
+                    cause: "partial wave rollback replay after stop".to_owned(),
+                },
+                "partial resumption after stop",
+            )?;
+            partials.push(dep.id);
+        }
+    }
+
+    Ok(WavesResumption {
+        failed_items,
+        partials,
+    })
 }
 
 #[cfg(test)]
@@ -969,5 +2575,383 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(driver.state(), DeploymentState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn execute_and_resume_after_stop_handle_waves_rollback_and_persistence() {
+        let Ok(store) = Store::in_memory() else {
+            panic!("in-memory store");
+        };
+        let store = Arc::new(store);
+        let Ok(audit) =
+            AuditLog::open(Arc::clone(&store), nos_store::audit::ConfigAudit::default())
+        else {
+            panic!("audit log");
+        };
+        let audit = Arc::new(audit);
+        let Ok(builder) = nos_yang::context::ContextBuilder::new().add_module_text(
+            r#"
+            module wave-test {
+              yang-version 1.1;
+              namespace "urn:nos:test:wave";
+              prefix wt;
+              container system {
+                leaf hostname { type string; }
+              }
+            }
+            "#,
+            nos_yang::context::FormatSource::Yang,
+        ) else {
+            panic!("valid yang");
+        };
+        let Ok(compiled) = builder.compile() else {
+            panic!("compiled yang");
+        };
+        let schema = Arc::new(compiled);
+
+        struct WaveTestClock;
+        impl crate::transaction::Clock for WaveTestClock {
+            fn now(&self) -> Timestamp {
+                Timestamp(1_900_000_000_000)
+            }
+        }
+        struct WaveTestProvider(
+            Arc<nos_yang::context::YangContext>,
+            nos_connect::profile::EffectiveSettings,
+        );
+        impl crate::transaction::DeviceProvider for WaveTestProvider {
+            fn schema(
+                &self,
+                _device: &nos_devices::inventory::Device,
+            ) -> Result<Arc<nos_yang::context::YangContext>, crate::errors::TxnError> {
+                Ok(Arc::clone(&self.0))
+            }
+            fn settings(
+                &self,
+                _device: &nos_devices::inventory::Device,
+            ) -> Result<nos_connect::profile::EffectiveSettings, crate::errors::TxnError>
+            {
+                Ok(self.1.clone())
+            }
+        }
+        struct MemParticipant(DeviceId);
+        impl crate::participant::ExternalParticipant for MemParticipant {
+            fn device(&self) -> &DeviceId {
+                &self.0
+            }
+            fn guarantee(&self) -> crate::participant::Guarantee {
+                crate::participant::Guarantee::TwoPhase
+            }
+            fn check_in_sync(
+                &self,
+            ) -> crate::participant::ParticipantFuture<
+                '_,
+                Result<bool, crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async { Ok(true) })
+            }
+            fn prepare<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _desired: &'a nos_data::tree::DataTree,
+                _diff: &'a nos_data::diff::Difference,
+                _dry_run: bool,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<crate::participant::PreparedExternal, crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async move {
+                    Ok(crate::participant::PreparedExternal {
+                        device: self.0.clone(),
+                        token: "tok".to_owned(),
+                        native_plan: vec![crate::participant::NativeStep {
+                            text: "apply".to_owned(),
+                            sensitive: false,
+                        }],
+                        nothing_to_do: false,
+                        warnings: Vec::new(),
+                    })
+                })
+            }
+            fn commit<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _prepared: &'a crate::participant::PreparedExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<crate::participant::CommitExternal, crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async move {
+                    Ok(crate::participant::CommitExternal {
+                        device: self.0.clone(),
+                        revert_token: "rev".to_owned(),
+                        steps_applied: 1,
+                        fingerprint: None,
+                    })
+                })
+            }
+            fn abort<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _prepared: &'a crate::participant::PreparedExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<(), crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+            fn revert<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _committed: &'a crate::participant::CommitExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<(), crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct MapRegistry(BTreeMap<DeviceId, Arc<dyn crate::participant::ExternalParticipant>>);
+        impl crate::participant::ParticipantRegistry for MapRegistry {
+            fn participant_for(
+                &self,
+                device: &DeviceId,
+            ) -> Option<Arc<dyn crate::participant::ExternalParticipant>> {
+                self.0.get(device).cloned()
+            }
+        }
+        struct SelectiveHealth(Option<DeviceId>);
+        impl HealthControl for SelectiveHealth {
+            fn check<'a>(&'a self, device: &'a DeviceId) -> FutureHealth<'a> {
+                let healthy = self.0.as_ref() != Some(device);
+                Box::pin(async move {
+                    Ok(HealthResult {
+                        healthy,
+                        probe: "bgp".to_owned(),
+                        detail: if healthy {
+                            "established".to_owned()
+                        } else {
+                            "peer down password=topsecret".to_owned()
+                        },
+                    })
+                })
+            }
+        }
+
+        let Ok(profile) = nos_connect::profile::DeviceProfile::from_yaml(
+            "name: wave-prof\nbrand: ex\nmodel: m\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"wave-test\"]\ntarget_datastore: running\nread_filters:\n  - '<system xmlns=\"urn:nos:test:wave\"/>'\n",
+        ) else {
+            panic!("profile");
+        };
+        let Ok(caps) = nos_connect::netconf_client::Capabilities::from_uris(&[
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]) else {
+            panic!("caps");
+        };
+        let Ok(settings) = profile.effective_settings(&caps) else {
+            panic!("settings");
+        };
+
+        let devs = ids(2);
+        let mut init_xml_map = BTreeMap::new();
+        let Ok(path) = nos_data::path::DataPath::parse("/wave-test:system/hostname") else {
+            panic!("path");
+        };
+        for dev in &devs {
+            let Ok(device) = nos_devices::inventory::Device::new(
+                dev.as_str(),
+                "127.0.0.1",
+                "wave-prof",
+                nos_devices::inventory::CredentialsSource::Environment {
+                    user: "NOS_TEST_USER".to_owned(),
+                    password: "NOS_TEST_PASSWORD".to_owned(),
+                },
+                "SHA256:wave",
+            ) else {
+                panic!("device");
+            };
+            let device = device.with_capabilities(vec![
+                "urn:ietf:params:netconf:base:1.0".to_owned(),
+                "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+            ]);
+            assert!(
+                nos_devices::inventory::Inventory::on(&store)
+                    .add(device, &["wave-prof".to_owned()], "op", Timestamp(1))
+                    .is_ok()
+            );
+            let mut base_tree = nos_data::tree::DataTree::new(Arc::clone(&schema));
+            assert!(base_tree.define_text(&path, "initial").is_ok());
+            let empty = nos_data::tree::DataTree::new(Arc::clone(&schema));
+            let Ok(d) = nos_data::diff::diff(&empty, &base_tree) else {
+                panic!("diff");
+            };
+            assert!(
+                store
+                    .validate_commit(nos_store::engine::NewCommit {
+                        author: "op".to_owned(),
+                        message: "init".to_owned(),
+                        timestamp: Timestamp(2),
+                        changes: vec![nos_store::engine::DeviceChange::Config {
+                            device: dev.clone(),
+                            base: None,
+                            difference: d,
+                        }],
+                    })
+                    .is_ok()
+            );
+            let xml = nos_data::codec_xml::encoder_xml(
+                &base_tree,
+                &nos_data::codec_xml::EncodingOptions::default(),
+            );
+            init_xml_map.insert(dev.clone(), xml.into_bytes());
+        }
+
+        let mut part_map: BTreeMap<DeviceId, Arc<dyn crate::participant::ExternalParticipant>> =
+            BTreeMap::new();
+        for dev in &devs {
+            part_map.insert(dev.clone(), Arc::new(MemParticipant(dev.clone())));
+        }
+        let _ = init_xml_map;
+        let registry: Arc<dyn crate::participant::ParticipantRegistry> =
+            Arc::new(MapRegistry(part_map));
+        let provider = WaveTestProvider(Arc::clone(&schema), settings);
+        let connector = nos_connect::netconf_client::NetconfConnector::new();
+        let locks = crate::locks::LockManager::new();
+        let clock = WaveTestClock;
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock)
+            .with_participants(registry)
+            .with_audit(&audit);
+
+        let mut mods = BTreeMap::new();
+        for dev in &devs {
+            let mut next_tree = nos_data::tree::DataTree::new(Arc::clone(&schema));
+            assert!(next_tree.define_text(&path, "deployed-v1").is_ok());
+            mods.insert(dev.clone(), ModificationTarget::Wanted(next_tree));
+        }
+        let Ok(actor) = ActorIdentity::new_value("wave-op", EntryListener::Internal) else {
+            panic!("actor");
+        };
+        let fast_opts = WaveOptions {
+            confirmation_timeout: Duration::from_secs(30),
+            observation_timeout: Duration::ZERO,
+            health_timeout: Duration::from_millis(50),
+            max_application_timeout: Duration::from_secs(2),
+            max_resumption_timeout: Duration::from_secs(2),
+            max_rpc_confirmation_timeout: Duration::from_secs(1),
+            ..WaveOptions::default()
+        };
+        let Ok(plan1) = WaveDeployment::build(WavesStrategy::FixedSize(1), devs.clone()) else {
+            panic!("plan1");
+        };
+        let dep1 = WaveDeployment {
+            modifications: mods,
+            options: fast_opts.clone(),
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: WaveDriver::new(),
+        };
+        let Ok(rep1) = dep1.execute(&ctx, &plan1, &SelectiveHealth(None)).await else {
+            panic!("healthy wave deployment succeeds");
+        };
+        assert_eq!(rep1.state, DeploymentState::Finished);
+        assert_eq!(rep1.confirmed_waves, vec![1, 2]);
+        assert_eq!(rep1.devices.get(&devs[0]), Some(&IssueDevice::Confirmed));
+        assert_eq!(rep1.devices.get(&devs[1]), Some(&IssueDevice::Confirmed));
+
+        // Second deployment: wave 2 fails health check -> WholeDeployment rolls back wave 1 + wave 2!
+        let mut mods2 = BTreeMap::new();
+        for dev in &devs {
+            let mut next_tree = nos_data::tree::DataTree::new(Arc::clone(&schema));
+            assert!(next_tree.define_text(&path, "deployed-v2").is_ok());
+            mods2.insert(dev.clone(), ModificationTarget::Wanted(next_tree));
+        }
+        let Ok(plan2) = WaveDeployment::build(WavesStrategy::FixedSize(1), devs.clone()) else {
+            panic!("plan2");
+        };
+        let dep2 = WaveDeployment {
+            modifications: mods2,
+            options: fast_opts,
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor,
+            driver: WaveDriver::new(),
+        };
+        let err2 = dep2
+            .execute(&ctx, &plan2, &SelectiveHealth(Some(devs[1].clone())))
+            .await;
+        assert!(matches!(
+            err2,
+            Err(WavesError::HealthFailure { wave: 2, .. })
+        ));
+        for dev in &devs {
+            let Ok(Some(stored)) = store.read_config(dev, &schema) else {
+                panic!("stored config present");
+            };
+            let xml = nos_data::codec_xml::encoder_xml(
+                &stored.tree,
+                &nos_data::codec_xml::EncodingOptions::default(),
+            );
+            assert!(
+                xml.contains("deployed-v1"),
+                "WholeDeployment must restore wave 1 and wave 2 back to deployed-v1, got {xml}"
+            );
+        }
+
+        // Simulate abrupt stop during an unconfirmed wave (`ApplicationInProgress`) and verify `resume_after_stop`:
+        let mut crashed_tree = nos_data::tree::DataTree::new(Arc::clone(&schema));
+        assert!(crashed_tree.define_text(&path, "crashed-mid-wave").is_ok());
+        let mut pre_crash_tree = nos_data::tree::DataTree::new(Arc::clone(&schema));
+        assert!(pre_crash_tree.define_text(&path, "deployed-v1").is_ok());
+        let pre_crash_xml = nos_data::codec_xml::encoder_xml(
+            &pre_crash_tree,
+            &nos_data::codec_xml::EncodingOptions::default(),
+        );
+        let mut crash_txn = crate::transaction::Transaction::new_value();
+        assert!(
+            crash_txn
+                .modify(devs[0].clone(), ModificationTarget::Wanted(crashed_tree))
+                .is_ok()
+        );
+        let crash_opts = crate::transaction::OptionsTransaction::new_items("op", "crash");
+        let Ok(crash_plan) = crash_txn.schedule(&ctx, &crash_opts) else {
+            panic!("crash plan");
+        };
+        assert!(
+            crash_txn
+                .apply(&ctx, &crash_plan, &crash_opts)
+                .await
+                .is_ok()
+        );
+        let crash_id = IdTransaction::new();
+        let crash_dep = PersistedDeployment {
+            id: crash_id,
+            author: "wave-op".to_owned(),
+            state_tag: 0,
+            partial_devices: Vec::new(),
+            waves: vec![PersistedWaveEntry {
+                wave: 1,
+                has_confirmed_commit: false,
+                fallback_phase: PersistentFallbackPhase::ApplicationInProgress,
+                inverse_xml: BTreeMap::from([(devs[0].clone(), pre_crash_xml)]),
+            }],
+        };
+        assert!(persist_deployment_state(&store, Timestamp(3), &crash_dep).is_ok());
+        let Ok(resumption) =
+            WaveDeployment::resume_after_stop(&store, &ctx, &audit, Timestamp(4)).await
+        else {
+            panic!("resume_after_stop succeeds");
+        };
+        assert_eq!(resumption.failed_items, vec![crash_id]);
+        assert!(resumption.partials.is_empty());
+        let Ok(Some(restored)) = store.read_config(&devs[0], &schema) else {
+            panic!("restored config");
+        };
+        let restored_xml = nos_data::codec_xml::encoder_xml(
+            &restored.tree,
+            &nos_data::codec_xml::EncodingOptions::default(),
+        );
+        assert!(restored_xml.contains("deployed-v1"));
     }
 }

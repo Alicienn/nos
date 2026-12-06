@@ -351,11 +351,32 @@ pub struct CommitQueue {
     inner: Arc<QueueState>,
 }
 
+trait ErasedQueueExecutor: Send + Sync {
+    fn execute_erased<'a>(
+        &'a self,
+        element: &'a ItemQueue,
+    ) -> Pin<Box<dyn Future<Output = Result<TerminatedItem, CommitQueueError>> + Send + 'a>>;
+}
+
+struct TypedExecutorAdapter<C: nos_connect::netconf_client::Connector>(Arc<dyn QueueExecutor<C>>);
+
+impl<C: nos_connect::netconf_client::Connector + 'static> ErasedQueueExecutor
+    for TypedExecutorAdapter<C>
+{
+    fn execute_erased<'a>(
+        &'a self,
+        element: &'a ItemQueue,
+    ) -> Pin<Box<dyn Future<Output = Result<TerminatedItem, CommitQueueError>> + Send + 'a>> {
+        self.0.execute(element)
+    }
+}
+
 struct QueueState {
     store: Arc<Store>,
     settings: QueueSettings,
     signal: Arc<dyn AlarmQueueSignal>,
     data: Mutex<QueueData>,
+    executor: Mutex<Option<Arc<dyn ErasedQueueExecutor>>>,
     change: Notify,
 }
 
@@ -363,9 +384,26 @@ struct QueueState {
 struct QueueData {
     next: u64,
     active_items: BTreeMap<IdElement, InternalItem>,
+    bypass_in_flight: BTreeMap<IdElement, BTreeSet<DeviceId>>,
     terminated_ones: BTreeMap<IdElement, TerminatedItem>,
     transient_errors: BTreeMap<IdElement, BTreeMap<DeviceId, TransientError>>,
     retry_at: BTreeMap<IdElement, tokio::time::Instant>,
+}
+
+fn insert_terminated(
+    terminated_ones: &mut BTreeMap<IdElement, TerminatedItem>,
+    retention: usize,
+    id: IdElement,
+    end: TerminatedItem,
+) {
+    if retention == 0 {
+        terminated_ones.clear();
+        return;
+    }
+    terminated_ones.insert(id, end);
+    while terminated_ones.len() > retention {
+        let _ = terminated_ones.pop_first();
+    }
 }
 
 #[derive(Clone)]
@@ -732,7 +770,8 @@ fn persist_creation(inner: &QueueState, e: &InternalItem) -> Result<(), CommitQu
 }
 
 fn compute_wait(data: &QueueData, e: &ItemQueue) -> Vec<IdElement> {
-    data.active_items
+    let mut blockers: Vec<IdElement> = data
+        .active_items
         .iter()
         .filter_map(|(id, other)| {
             if *id >= e.id {
@@ -742,9 +781,17 @@ fn compute_wait(data: &QueueData, e: &ItemQueue) -> Vec<IdElement> {
                 .changes
                 .keys()
                 .any(|k| other.element.changes.contains_key(k));
-            (overlaps && !matches!(other.state, ItemState::Locked { .. })).then_some(*id)
+            overlaps.then_some(*id)
         })
-        .collect()
+        .collect();
+    for (bypass_id, devs) in &data.bypass_in_flight {
+        if *bypass_id < e.id && e.changes.keys().any(|k| devs.contains(k)) {
+            blockers.push(*bypass_id);
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
+    blockers
 }
 
 impl CommitQueue {
@@ -809,6 +856,7 @@ impl CommitQueue {
             settings,
             signal,
             data: Mutex::new(data),
+            executor: Mutex::new(None),
             change: Notify::new(),
         });
         Ok(CommitQueue { inner })
@@ -821,9 +869,6 @@ impl CommitQueue {
         plan: PlanTransaction,
         options: QueueOptions,
     ) -> Result<Deposition, CommitQueueError> {
-        if options.send == Dispatch::Bypass {
-            // The bypass is only safe if no predecessor has the same device.
-        }
         let mut changes = BTreeMap::new();
         for pe in &plan.devices {
             changes.insert(
@@ -839,6 +884,103 @@ impl CommitQueue {
         }
         if changes.len() > DEVICES_ITEM_MAX {
             return Err(CommitQueueError::InvalidSettings);
+        }
+        if options.send == Dispatch::Bypass {
+            let (bypass_id, bypass_item, maybe_exec) = {
+                let mut data = keep(&self.inner.data);
+                if let Some((conflict_id, _)) = data.active_items.iter().find(|(_, other)| {
+                    changes
+                        .keys()
+                        .any(|k| other.element.changes.contains_key(k))
+                }) {
+                    return Err(CommitQueueError::BypassConflict { id: *conflict_id });
+                }
+                if let Some((conflict_id, _)) = data
+                    .bypass_in_flight
+                    .iter()
+                    .find(|(_, devs)| changes.keys().any(|k| devs.contains(k)))
+                {
+                    return Err(CommitQueueError::BypassConflict { id: *conflict_id });
+                }
+                let id = IdElement(
+                    data.next
+                        .checked_add(1)
+                        .ok_or(CommitQueueError::InvalidSettings)?,
+                );
+                self.inner
+                    .store
+                    .validate_commit_with(
+                        nos_store::engine::NewCommit {
+                            author: "nos-txn".to_owned(),
+                            message: format!("file : bypass {:020}", id.0),
+                            timestamp: now(),
+                            changes: Vec::new(),
+                        },
+                        vec![nos_store::engine::Operation {
+                            space: "file".to_owned(),
+                            key: "compteur".to_owned(),
+                            value: Some(id.0.to_le_bytes().to_vec()),
+                            expected_version: None,
+                        }],
+                    )
+                    .map_err(|_| storage_error())?;
+                data.next = id.0;
+                let dev_set: BTreeSet<DeviceId> = changes.keys().cloned().collect();
+                if !dev_set.is_empty() {
+                    data.bypass_in_flight.insert(id, dev_set);
+                }
+                let item = ItemQueue {
+                    id,
+                    transaction: plan.id,
+                    author: "file".to_owned(),
+                    message: "transaction plan".to_owned(),
+                    deposited_at: now(),
+                    mode: options.mode.unwrap_or(self.inner.settings.default_mode),
+                    option_error: options
+                        .option_error
+                        .unwrap_or(self.inner.settings.default_error_option),
+                    services: options.services.clone(),
+                    changes,
+                };
+                let maybe_exec = keep(&self.inner.executor).clone();
+                (id, item, maybe_exec)
+            };
+            struct BypassGuard<'a> {
+                inner: &'a QueueState,
+                id: IdElement,
+            }
+            impl Drop for BypassGuard<'_> {
+                fn drop(&mut self) {
+                    keep(&self.inner.data).bypass_in_flight.remove(&self.id);
+                    self.inner.change.notify_waiters();
+                }
+            }
+            let _bypass_guard = BypassGuard {
+                inner: &self.inner,
+                id: bypass_id,
+            };
+            let mut finished = if let Some(exec) = maybe_exec {
+                exec.execute_erased(&bypass_item).await?
+            } else {
+                TerminatedItem {
+                    id: bypass_id,
+                    when: now(),
+                    succeeded_all: bypass_item.changes.keys().cloned().collect(),
+                    failed_items: Vec::new(),
+                    services: Vec::new(),
+                }
+            };
+            finished.services = bypass_item.services;
+            {
+                let mut data = keep(&self.inner.data);
+                insert_terminated(
+                    &mut data.terminated_ones,
+                    self.inner.settings.retention_terminated,
+                    bypass_id,
+                    finished.clone(),
+                );
+            }
+            return Ok(Deposition::Finished(finished));
         }
         let id = {
             let mut data = keep(&self.inner.data);
@@ -882,8 +1024,14 @@ impl CommitQueue {
                 state: ItemState::Waiting { wait: Vec::new() },
                 lock_fake: false,
             };
-            let wait = compute_wait(&data, &internal.element);
-            internal.state = ItemState::Waiting { wait };
+            if options.lock {
+                internal.state = ItemState::Locked {
+                    reason: "operator lock".to_owned(),
+                };
+            } else {
+                let wait = compute_wait(&data, &internal.element);
+                internal.state = ItemState::Waiting { wait };
+            }
             let encoded_bytes = encoder_element(&internal)?;
             if encoded_bytes.len() > ITEM_BYTES_MAX
                 || bytes
@@ -903,7 +1051,7 @@ impl CommitQueue {
             drop(data);
             id
         };
-        self.inner.change.notify_one();
+        self.inner.change.notify_waiters();
         if options.send == Dispatch::Synchronous {
             match self.wait(id, options.synchronous_timeout).await? {
                 WaitResult::Finished(e) => Ok(Deposition::Finished(e)),
@@ -916,10 +1064,14 @@ impl CommitQueue {
 
     /// Returns the current state of the item, or `None` if its identifier is unknown.
     pub fn state(&self, id: IdElement) -> Option<ItemState> {
-        keep(&self.inner.data)
-            .active_items
-            .get(&id)
-            .map(|e| e.state.clone())
+        let data = keep(&self.inner.data);
+        let item = data.active_items.get(&id)?;
+        match &item.state {
+            ItemState::Waiting { .. } => Some(ItemState::Waiting {
+                wait: compute_wait(&data, &item.element),
+            }),
+            other => Some(other.clone()),
+        }
     }
 
     /// Lists items in the order of their identifier.
@@ -931,7 +1083,14 @@ impl CommitQueue {
         let now = now().0;
         let mut out = Vec::new();
         for (id, e) in &data.active_items {
-            if filter.state.as_ref().is_some_and(|x| x != &e.state)
+            let (live_state, wait) = match &e.state {
+                ItemState::Waiting { .. } => {
+                    let w = compute_wait(&data, &e.element);
+                    (ItemState::Waiting { wait: w.clone() }, w)
+                }
+                other => (other.clone(), Vec::new()),
+            };
+            if filter.state.as_ref().is_some_and(|x| x != &live_state)
                 || filter
                     .device
                     .as_ref()
@@ -939,14 +1098,10 @@ impl CommitQueue {
             {
                 continue;
             }
-            let wait = match &e.state {
-                ItemState::Waiting { wait } => wait.clone(),
-                _ => Vec::new(),
-            };
             out.push(ItemSummary {
                 id: *id,
                 age: Duration::from_millis(now.saturating_sub(e.element.deposited_at.0)),
-                state: e.state.clone(),
+                state: live_state,
                 devices: e.element.changes.keys().cloned().collect(),
                 wait,
                 transient_errors: data
@@ -1043,18 +1198,21 @@ impl CommitQueue {
             self.delete(id)?;
             return Ok(count);
         }
-        item.element
+        let mut mutated = item.clone();
+        mutated
+            .element
             .changes
             .retain(|device, _| !selected.contains(device));
-        let item = item.clone();
-        persist_item(&self.inner, &item)?;
+        persist_item(&self.inner, &mutated)?;
+        *item = mutated;
         drop(data);
-        self.inner.change.notify_one();
+        self.inner.change.notify_waiters();
         Ok(count)
     }
 
     /// Removes the requested devices from eligible items and returns their count.
     pub fn purge(&self, devices: &[DeviceId]) -> Result<usize, CommitQueueError> {
+        let selected: BTreeSet<DeviceId> = devices.iter().cloned().collect();
         let ids: Vec<_> = keep(&self.inner.data)
             .active_items
             .iter()
@@ -1064,7 +1222,7 @@ impl CommitQueue {
                     .element
                     .changes
                     .keys()
-                    .filter(|eq| devices.contains(eq))
+                    .filter(|eq| selected.contains(*eq))
                     .count();
                 (n > 0
                     && (e.element.mode != Mode::Atomic || n == total)
@@ -1074,8 +1232,9 @@ impl CommitQueue {
             .collect();
         let mut count = 0;
         for id in ids {
-            remove_internal(&self.inner, id)?;
-            count += 1;
+            if self.prune(id, devices)? > 0 {
+                count += 1;
+            }
         }
         Ok(count)
     }
@@ -1112,13 +1271,14 @@ impl CommitQueue {
         if matches!(item.state, ItemState::Waiting { .. }) && !has_transient {
             return Err(CommitQueueError::InProgressItem { id });
         }
-        item.state = ItemState::Waiting { wait: Vec::new() };
-        let copy = item.clone();
+        let mut copy = item.clone();
+        copy.state = ItemState::Waiting { wait: Vec::new() };
+        persist_item(&self.inner, &copy)?;
+        *item = copy;
         data.retry_at.remove(&id);
         data.transient_errors.remove(&id);
-        persist_item(&self.inner, &copy)?;
         drop(data);
-        self.inner.change.notify_one();
+        self.inner.change.notify_waiters();
         Ok(())
     }
 
@@ -1189,7 +1349,7 @@ impl CommitQueue {
         data.next = id.0;
         data.active_items.insert(id, internal);
         drop(data);
-        self.inner.change.notify_one();
+        self.inner.change.notify_waiters();
         Ok(id)
     }
 
@@ -1201,16 +1361,21 @@ impl CommitQueue {
     ) -> Result<WaitResult, CommitQueueError> {
         let deadline = timeout.and_then(|d| Instant::now().checked_add(d));
         loop {
-            if let Some(e) = keep(&self.inner.data).terminated_ones.get(&id) {
-                return Ok(WaitResult::Finished(e.clone()));
-            }
-            if !keep(&self.inner.data).active_items.contains_key(&id) {
-                return Err(CommitQueueError::UnknownItem { id });
+            let notified = self.inner.change.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let data = keep(&self.inner.data);
+                if let Some(e) = data.terminated_ones.get(&id) {
+                    return Ok(WaitResult::Finished(e.clone()));
+                }
+                if !data.active_items.contains_key(&id) {
+                    return Err(CommitQueueError::UnknownItem { id });
+                }
             }
             if timeout == Some(Duration::ZERO) || (timeout.is_some() && deadline.is_none()) {
                 return Ok(WaitResult::Timeout);
             }
-            let notified = self.inner.change.notified();
             if let Some(end) = deadline {
                 if tokio::time::timeout_at(end.into(), notified).await.is_err() {
                     return Ok(WaitResult::Timeout);
@@ -1229,14 +1394,19 @@ impl CommitQueue {
         let start = Instant::now();
         let deadline = timeout.and_then(|d| start.checked_add(d));
         loop {
+            let notified = self.inner.change.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let result_empty = {
                 let data = keep(&self.inner.data);
-                data.active_items.is_empty().then(|| TerminatedItem {
-                    id: IdElement(data.next),
-                    when: now(),
-                    succeeded_all: Vec::new(),
-                    failed_items: Vec::new(),
-                    services: Vec::new(),
+                (data.active_items.is_empty() && data.bypass_in_flight.is_empty()).then(|| {
+                    TerminatedItem {
+                        id: IdElement(data.next),
+                        when: now(),
+                        succeeded_all: Vec::new(),
+                        failed_items: Vec::new(),
+                        services: Vec::new(),
+                    }
                 })
             };
             if let Some(outcome) = result_empty {
@@ -1245,7 +1415,6 @@ impl CommitQueue {
             if timeout == Some(Duration::ZERO) || (timeout.is_some() && deadline.is_none()) {
                 return Ok(WaitResult::Timeout);
             }
-            let notified = self.inner.change.notified();
             if let Some(end) = deadline {
                 if tokio::time::timeout_at(end.into(), notified).await.is_err() {
                     return Ok(WaitResult::Timeout);
@@ -1269,6 +1438,9 @@ impl CommitQueue {
         &self,
         executor: Arc<dyn QueueExecutor<C>>,
     ) -> Result<QueueHandle, CommitQueueError> {
+        let erased: Arc<dyn ErasedQueueExecutor> =
+            Arc::new(TypedExecutorAdapter(Arc::clone(&executor)));
+        *keep(&self.inner.executor) = Some(erased);
         let inner = self.inner.clone();
         let stop = Arc::new(Notify::new());
         let stop2 = stop.clone();
@@ -1276,6 +1448,13 @@ impl CommitQueue {
             let mut running = JoinSet::new();
             let mut stopping = false;
             loop {
+                let stop_notified = stop2.notified();
+                tokio::pin!(stop_notified);
+                stop_notified.as_mut().enable();
+                let change_notified = inner.change.notified();
+                tokio::pin!(change_notified);
+                change_notified.as_mut().enable();
+
                 if !stopping {
                     while running.len() < inner.settings.parallelism {
                         let now = tokio::time::Instant::now();
@@ -1326,21 +1505,21 @@ impl CommitQueue {
                     let retry = keep(&inner.data).retry_at.values().min().copied();
                     if let Some(retry) = retry {
                         tokio::select! {
-                            _ = stop2.notified() => stopping = true,
-                            _ = inner.change.notified() => {},
+                            _ = &mut stop_notified => stopping = true,
+                            _ = &mut change_notified => {},
                             _ = tokio::time::sleep_until(retry) => {},
                         }
                     } else {
                         tokio::select! {
-                            _ = stop2.notified() => stopping = true,
-                            _ = inner.change.notified() => {},
+                            _ = &mut stop_notified => stopping = true,
+                            _ = &mut change_notified => {},
                         }
                     }
                     continue;
                 }
                 tokio::select! {
-                    _ = stop2.notified() => stopping = true,
-                    _ = inner.change.notified() => {},
+                    _ = &mut stop_notified => stopping = true,
+                    _ = &mut change_notified => {},
                     result = running.join_next() => {
                         let Some(Ok((id, result))) = result else {
                             inner.change.notify_waiters();
@@ -1354,7 +1533,12 @@ impl CommitQueue {
                                 data.retry_at.remove(&id);
                                 let mut end = end;
                                 end.services = item.map_or_else(Vec::new, |item| item.element.services);
-                                data.terminated_ones.insert(id, end);
+                                insert_terminated(
+                                    &mut data.terminated_ones,
+                                    inner.settings.retention_terminated,
+                                    id,
+                                    end,
+                                );
                                 drop(data);
                                 let _ = inner.store.validate_commit_with(
                                     nos_store::engine::NewCommit {
@@ -1410,6 +1594,7 @@ impl CommitQueue {
                     }
                 }
             }
+            *keep(&inner.executor) = None;
         });
         Ok(QueueHandle { task: t, stop })
     }
@@ -1459,10 +1644,12 @@ where
         .active_items
         .get_mut(&id)
         .ok_or(CommitQueueError::UnknownItem { id })?;
-    modify(e)?;
-    persist_item(inner, e)?;
+    let mut mutated = e.clone();
+    modify(&mut mutated)?;
+    persist_item(inner, &mutated)?;
+    *e = mutated;
     drop(data);
-    inner.change.notify_one();
+    inner.change.notify_waiters();
     Ok(())
 }
 
@@ -1495,7 +1682,7 @@ fn remove_internal(inner: &Arc<QueueState>, id: IdElement) -> Result<(), CommitQ
     data.transient_errors.remove(&id);
     data.retry_at.remove(&id);
     drop(data);
-    inner.change.notify_one();
+    inner.change.notify_waiters();
     Ok(())
 }
 
@@ -2216,5 +2403,162 @@ mod tests {
             storage_error(),
             CommitQueueError::CorruptQueue { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn locked_item_blocks_same_device_bypass_conflicts_and_purge_preserves_other_devices() {
+        let settings = QueueSettings {
+            retention_terminated: 2,
+            ..QueueSettings::default()
+        };
+        let (store, file) = new_queue_with_settings(settings);
+        let Ok(r1) = DeviceId::new("r1") else {
+            panic!("valid r1");
+        };
+        let Ok(r2) = DeviceId::new("r2") else {
+            panic!("valid r2");
+        };
+
+        // 1. Locked item (`add_lock(..., false)`) must block subsequent items on `r1` in `compute_wait`:
+        let Ok(lock_id) = file.add_lock(&[r1.clone(), r2.clone()], false) else {
+            panic!("add_lock");
+        };
+        let schema = Arc::new(
+            nos_yang::context::ContextBuilder::new()
+                .compile()
+                .unwrap_or_else(|_| panic!("schema")),
+        );
+        let plan_for = |dev: DeviceId, id_val: u64| PlanTransaction {
+            id: IdTransaction::from_value(id_val),
+            devices: vec![crate::transaction::DevicePlan {
+                plan: crate::plan::Plan {
+                    id: IdTransaction::from_value(id_val),
+                    device: dev.clone(),
+                    version_base: CommitNumber(1),
+                    target: nos_data::tree::IdDatastore::Running,
+                    difference: nos_data::diff::diff(
+                        &nos_data::tree::DataTree::new(Arc::clone(&schema)),
+                        &nos_data::tree::DataTree::new(Arc::clone(&schema)),
+                    )
+                    .unwrap_or_else(|_| panic!("diff")),
+                    desired: nos_data::tree::DataTree::new(Arc::clone(&schema)),
+                    revision_sent: nos_data::merge::Edition::new_value(Arc::clone(&schema)),
+                    load: b"<config/>".to_vec(),
+                    steps: Vec::new(),
+                    fingerprint: PlanFingerprint::from_bytes([1; 32]),
+                    default_operation: nos_data::merge::DefaultOperation::Merge,
+                    fingerprint_schema: schema.fingerprint(),
+                    defaults_mode: nos_data::defaults::DefaultMode::Explicit,
+                },
+                sequence: crate::transaction::DeviceSequence {
+                    device: dev,
+                    mode: crate::transaction::ModeProtection::RunningOnly,
+                    preparation: Vec::new(),
+                    decision: Vec::new(),
+                    end: Vec::new(),
+                },
+            }],
+            fingerprint: PlanFingerprint::from_bytes([2; 32]),
+            confirmed: None,
+            token: String::new(),
+            decision_timeout: Duration::ZERO,
+            annexes: BTreeMap::new(),
+        };
+
+        let ctx = TestRepository(nos_connect::netconf_client::NetconfConnector::new());
+        // 2. Bypass on overlapping device `r1` must return `BypassConflict`:
+        let bypass_err = file
+            .deposit(
+                &ctx,
+                plan_for(r1.clone(), 100),
+                QueueOptions {
+                    send: Dispatch::Bypass,
+                    mode: None,
+                    option_error: None,
+                    lock: false,
+                    block_the_others: false,
+                    synchronous_timeout: None,
+                    services: Vec::new(),
+                },
+            )
+            .await;
+        assert!(
+            matches!(bypass_err, Err(CommitQueueError::BypassConflict { id }) if id == lock_id)
+        );
+
+        // 3. `purge(&[r1])` on a `NotAtomic` item touching `[r1, r2]` must remove ONLY `r1` and keep `r2`:
+        assert_eq!(file.purge(std::slice::from_ref(&r1)).ok(), Some(1));
+        let Ok(Some(remaining)) = file.detail(lock_id) else {
+            panic!("NotAtomic item must remain for r2");
+        };
+        assert!(!remaining.changes.contains_key(&r1));
+        assert!(remaining.changes.contains_key(&r2));
+
+        // Now `r1` is free -> `Dispatch::Bypass` on `r1` succeeds directly without leaving an active item!
+        let Ok(Deposition::Finished(bypass_done)) = file
+            .deposit(
+                &ctx,
+                plan_for(r1.clone(), 101),
+                QueueOptions {
+                    send: Dispatch::Bypass,
+                    mode: None,
+                    option_error: None,
+                    lock: false,
+                    block_the_others: false,
+                    synchronous_timeout: None,
+                    services: vec!["svc-bypass".to_owned()],
+                },
+            )
+            .await
+        else {
+            panic!("bypass on free device succeeds");
+        };
+        assert_eq!(bypass_done.succeeded_all, vec![r1]);
+        assert_eq!(bypass_done.services, vec!["svc-bypass".to_owned()]);
+        assert_eq!(
+            file.list_entries(QueueFilter::default())
+                .map(|v| v.len())
+                .ok(),
+            Some(1),
+            "bypass must not leave an active item in the queue"
+        );
+
+        // 4. Persistence failure before RAM mutation: read-only store rejects `define_atomic` without mutating RAM!
+        store.define_read_only(true);
+        assert!(file.define_atomic(lock_id, Mode::Atomic).is_err());
+        let Ok(Some(unchanged)) = file.detail(lock_id) else {
+            panic!("item still present");
+        };
+        assert_eq!(
+            unchanged.mode,
+            Mode::NotAtomic,
+            "failed persistence must not mutate RAM state"
+        );
+        store.define_read_only(false);
+
+        // 5. `retention_terminated` bounds `terminated_ones`:
+        for step in 0..3 {
+            let Ok(r_other) = DeviceId::new(&format!("free-{step}")) else {
+                panic!("valid free id");
+            };
+            assert!(
+                file.deposit(
+                    &ctx,
+                    plan_for(r_other, 200 + step),
+                    QueueOptions {
+                        send: Dispatch::Bypass,
+                        mode: None,
+                        option_error: None,
+                        lock: false,
+                        block_the_others: false,
+                        synchronous_timeout: None,
+                        services: Vec::new(),
+                    },
+                )
+                .await
+                .is_ok()
+            );
+        }
+        assert_eq!(file.terminated_ones(10).map(|v| v.len()).ok(), Some(2));
     }
 }

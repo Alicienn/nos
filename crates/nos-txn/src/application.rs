@@ -1440,35 +1440,37 @@ async fn apply_plan_internal<C: Connector>(
         use nos_store::audit::{
             ActorIdentity, AuditEvent, EntryListener, EventKind, OperationPath, TouchPath,
         };
-        let actor = ActorIdentity::new_value(&options.author, EntryListener::Internal)
-            .map_err(|e| TxnError::Audit(Box::new(e)))?;
-        let mut event = AuditEvent::new(options.timestamp, actor, EventKind::Commit);
-        event.transaction = Some(plan.id.to_string());
-        for change in plan.difference.changes() {
-            if event.paths.len() >= 10_000 {
-                return Err(TxnError::Audit(Box::new(
-                    nos_store::errors::AuditError::LimitExceeded {
-                        field: "chemins".to_owned(),
-                        maximum: 10_000,
-                    },
-                )));
+        (|| -> Result<CommitNumber, TxnError> {
+            let actor = ActorIdentity::new_value(&options.author, EntryListener::Internal)
+                .map_err(|e| TxnError::Audit(Box::new(e)))?;
+            let mut event = AuditEvent::new(options.timestamp, actor, EventKind::Commit);
+            event.transaction = Some(plan.id.to_string());
+            for change in plan.difference.changes() {
+                if event.paths.len() >= 10_000 {
+                    return Err(TxnError::Audit(Box::new(
+                        nos_store::errors::AuditError::LimitExceeded {
+                            field: "chemins".to_owned(),
+                            maximum: 10_000,
+                        },
+                    )));
+                }
+                let operation = match change.kind {
+                    nos_data::diff::ChangeKind::Created { .. } => OperationPath::Create,
+                    nos_data::diff::ChangeKind::Deleted { .. } => OperationPath::Delete,
+                    _ => OperationPath::Modify,
+                };
+                event.paths.push(TouchPath {
+                    device: Some(plan.device.clone()),
+                    path: change.path.to_string(),
+                    operation,
+                    value: None,
+                });
             }
-            let operation = match change.kind {
-                nos_data::diff::ChangeKind::Created { .. } => OperationPath::Create,
-                nos_data::diff::ChangeKind::Deleted { .. } => OperationPath::Delete,
-                _ => OperationPath::Modify,
-            };
-            event.paths.push(TouchPath {
-                device: Some(plan.device.clone()),
-                path: change.path.to_string(),
-                operation,
-                value: None,
-            });
-        }
-        audit
-            .validate_commit_audited(new_commit, &[event])
-            .map(|(number_value, _)| number_value)
-            .map_err(|e| TxnError::Audit(Box::new(e)))
+            audit
+                .validate_commit_audited(new_commit, &[event])
+                .map(|(number_value, _)| number_value)
+                .map_err(|e| TxnError::Audit(Box::new(e)))
+        })()
     } else {
         store.validate_commit(new_commit).map_err(TxnError::Storage)
     };
@@ -1897,16 +1899,22 @@ pub async fn prepare_device<C: Connector>(
                             state = DeviceState::ProvisionalCommit;
                             Ok(())
                         }
-                        Err(e) => Err(TxnError::DeviceFailure {
-                            device: parameters.plan.device.clone(),
-                            step: "commit".into(),
-                            effect: TS::CommitConfirmed {
+                        Err(e) => {
+                            let effect = TS::CommitConfirmed {
                                 timeout,
                                 with_persist,
                             }
-                            .effect_after_failure(&e, false),
-                            source: Box::new(e),
-                        }),
+                            .effect_after_failure(&e, false);
+                            if effect != EffectOnDevice::Unchanged {
+                                state = DeviceState::ProvisionalCommit;
+                            }
+                            Err(TxnError::DeviceFailure {
+                                device: parameters.plan.device.clone(),
+                                step: "commit".into(),
+                                effect,
+                                source: Box::new(e),
+                            })
+                        }
                     }
                 }
                 TS::Reread => match reread_device(&mut session, parameters).await {
@@ -1933,39 +1941,30 @@ pub async fn prepare_device<C: Connector>(
         .await
         {
             Ok(action) => action,
-            Err(_) => Err(TxnError::DeviceFailure {
-                device: parameters.plan.device.clone(),
-                step: match *step {
-                    TS::LockAction(_) => "verrou",
-                    TS::Edit(_) => "envoi",
-                    TS::Validate(_) => "validation",
-                    TS::CommitConfirmed { .. } => "commit",
-                    TS::Reread | TS::CheckSync => "controle_synchro",
-                    _ => "abandon",
-                }
-                .into(),
-                effect: match *step {
+            Err(_) => {
+                let timeout_cause = ConnectionError::TimeoutExceeded {
+                    operation: operation.into(),
+                    duration: parameters.prepare_timeout,
+                };
+                let effect = match *step {
                     TS::Edit(ds) => TS::Edit(ds).effect_after_failure(
-                        &ConnectionError::TimeoutExceeded {
-                            operation: operation.into(),
-                            duration: parameters.prepare_timeout,
-                        },
+                        &timeout_cause,
                         session.capabilities().rollback_on_error,
                     ),
                     TS::CommitConfirmed {
                         timeout,
                         with_persist,
-                    } => TS::CommitConfirmed {
-                        timeout,
-                        with_persist,
+                    } => {
+                        let eff = TS::CommitConfirmed {
+                            timeout,
+                            with_persist,
+                        }
+                        .effect_after_failure(&timeout_cause, false);
+                        if eff != EffectOnDevice::Unchanged {
+                            state = DeviceState::ProvisionalCommit;
+                        }
+                        eff
                     }
-                    .effect_after_failure(
-                        &ConnectionError::TimeoutExceeded {
-                            operation: operation.into(),
-                            duration: parameters.prepare_timeout,
-                        },
-                        false,
-                    ),
                     // A re-read that times out once the edit or the provisional commit was sent
                     // says nothing about what the device holds now: the effect is uncertain (P8).
                     TS::Reread
@@ -1974,12 +1973,22 @@ pub async fn prepare_device<C: Connector>(
                         EffectOnDevice::Uncertain
                     }
                     _ => EffectOnDevice::Unchanged,
-                },
-                source: Box::new(ConnectionError::TimeoutExceeded {
-                    operation: operation.into(),
-                    duration: parameters.prepare_timeout,
-                }),
-            }),
+                };
+                Err(TxnError::DeviceFailure {
+                    device: parameters.plan.device.clone(),
+                    step: match *step {
+                        TS::LockAction(_) => "verrou",
+                        TS::Edit(_) => "envoi",
+                        TS::Validate(_) => "validation",
+                        TS::CommitConfirmed { .. } => "commit",
+                        TS::Reread | TS::CheckSync => "controle_synchro",
+                        _ => "abandon",
+                    }
+                    .into(),
+                    effect,
+                    source: Box::new(timeout_cause),
+                })
+            }
         };
         if let Err(error) = action {
             if let Some(barrier) = &parameters.sync_control {

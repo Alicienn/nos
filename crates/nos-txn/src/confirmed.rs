@@ -284,13 +284,20 @@ pub fn confirmations_state(
     let mut closures: BTreeMap<IdTransaction, BTreeSet<DeviceId>> = BTreeMap::new();
     for entry in log {
         if let Some(brand) = parse_wait_message(&entry.message) {
+            let preserve_in_confirmation = active_items
+                .get(&brand.id)
+                .is_some_and(|existing| existing.state == ConfirmationState::InConfirmation);
             active_items.insert(
                 brand.id,
                 ConfirmationInProgress {
                     brand,
                     author: entry.author,
                     commit: entry.number_value,
-                    state: ConfirmationState::Waiting,
+                    state: if preserve_in_confirmation {
+                        ConfirmationState::InConfirmation
+                    } else {
+                        ConfirmationState::Waiting
+                    },
                 },
             );
             continue;
@@ -318,13 +325,16 @@ pub fn confirmations_state(
             }
         }
         if let Some(m) = crate::transaction::parse_device_message(&entry.message)
-            && matches!(m.kind, crate::transaction::DeviceBrandKind::Closure { .. })
+            && match &m.kind {
+                crate::transaction::DeviceBrandKind::Closure { .. } => true,
+                crate::transaction::DeviceBrandKind::Failure { effect } => effect == "inchange",
+            }
         {
             closures.entry(m.id).or_default().insert(m.device);
             if active_items.get(&m.id).is_some_and(|a| {
                 closures
                     .get(&m.id)
-                    .is_some_and(|e| e.len() >= a.brand.devices.len())
+                    .is_some_and(|e| a.brand.devices.iter().all(|d| e.contains(d)))
             }) {
                 active_items.remove(&m.id);
             }
@@ -488,23 +498,41 @@ pub async fn confirm<C: Connector>(
     let mut changes = Vec::new();
     let mut touched = Vec::new();
     for id_device in &waiting.brand.devices {
-        let device = ctx
-            .inventory
-            .obtain(id_device)
-            .map_err(|e| TxnError::Device(Box::new(e)))?
-            .ok_or_else(|| TxnError::UnknownDevice {
-                device: id_device.clone(),
-            })?;
-        let schema = ctx.provider.schema(&device)?;
-        let settings = ctx.provider.settings(&device)?;
-        let copy = ctx
-            .store
-            .read_config(id_device, &schema)
-            .map_err(TxnError::Storage)?
-            .ok_or_else(|| TxnError::DeviceNotSynchronized {
-                device: id_device.clone(),
-            })?;
-        let target = ctx.ssh_target(&device)?;
+        let setup_res = (|| {
+            let device = ctx
+                .inventory
+                .obtain(id_device)
+                .map_err(|e| TxnError::Device(Box::new(e)))?
+                .ok_or_else(|| TxnError::UnknownDevice {
+                    device: id_device.clone(),
+                })?;
+            let schema = ctx.provider.schema(&device)?;
+            let settings = ctx.provider.settings(&device)?;
+            let copy = ctx
+                .store
+                .read_config(id_device, &schema)
+                .map_err(TxnError::Storage)?
+                .ok_or_else(|| TxnError::DeviceNotSynchronized {
+                    device: id_device.clone(),
+                })?;
+            let target = ctx.ssh_target(&device)?;
+            Ok::<_, TxnError>((device, schema, settings, copy, target))
+        })();
+        let (device, schema, settings, copy, target) = match setup_res {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                let failed_items =
+                    rollback_confirmation(ctx, &waiting, token, &log, &options.author).await;
+                if !failed_items.is_empty() {
+                    return Err(TxnError::IncompleteAbandon {
+                        transaction: waiting.brand.id,
+                        devices: failed_items,
+                        cause: Box::new(err),
+                    });
+                }
+                return Err(err);
+            }
+        };
         let h_target = hash_target_start(&log, waiting.brand.id, id_device);
         let params = crate::application::ResumptionParameters {
             device: &device,
@@ -528,9 +556,12 @@ pub async fn confirm<C: Connector>(
                     settings.defaults_mode,
                 );
                 if !h_target.is_some_and(|cible_attendue| h == cible_attendue) {
-                    let err = TxnError::VerificationFailed {
-                        device: id_device.clone(),
-                        difference: diff(&copy.tree, &reread_entry).map_err(TxnError::Data)?,
+                    let err = match diff(&copy.tree, &reread_entry) {
+                        Ok(difference) => TxnError::VerificationFailed {
+                            device: id_device.clone(),
+                            difference,
+                        },
+                        Err(data_err) => TxnError::Data(data_err),
                     };
                     let failed_items =
                         rollback_confirmation(ctx, &waiting, token, &log, &options.author).await;
@@ -543,13 +574,24 @@ pub async fn confirm<C: Connector>(
                     }
                     return Err(err);
                 }
-                add_change_confirmation(
+                if let Err(err) = add_change_confirmation(
                     &mut changes,
                     id_device,
                     copy.version,
                     &copy.tree,
                     &reread_entry,
-                )?;
+                ) {
+                    let failed_items =
+                        rollback_confirmation(ctx, &waiting, token, &log, &options.author).await;
+                    if !failed_items.is_empty() {
+                        return Err(TxnError::IncompleteAbandon {
+                            transaction: waiting.brand.id,
+                            devices: failed_items,
+                            cause: Box::new(err),
+                        });
+                    }
+                    return Err(err);
+                }
                 touched.push(id_device.clone());
             }
             Err(e) => {
@@ -558,7 +600,7 @@ pub async fn confirm<C: Connector>(
                 let reread_entry = if cancellation_succeeded {
                     None
                 } else {
-                    reread_after_confirmation::<C>(ctx, &device, &schema).await
+                    reread_after_confirmation::<C>(ctx, &device, &settings, &schema).await
                 };
                 let hash_matches = reread_entry.as_ref().is_some_and(|reread_entry| {
                     h_target.is_some_and(|expected_value| {
@@ -571,13 +613,25 @@ pub async fn confirm<C: Connector>(
                 if confirmation_applied_after_error(cancellation_succeeded, hash_matches)
                     && let Some(reread_entry) = reread_entry
                 {
-                    add_change_confirmation(
+                    if let Err(err) = add_change_confirmation(
                         &mut changes,
                         id_device,
                         copy.version,
                         &copy.tree,
                         &reread_entry,
-                    )?;
+                    ) {
+                        let failed_items =
+                            rollback_confirmation(ctx, &waiting, token, &log, &options.author)
+                                .await;
+                        if !failed_items.is_empty() {
+                            return Err(TxnError::IncompleteAbandon {
+                                transaction: waiting.brand.id,
+                                devices: failed_items,
+                                cause: Box::new(err),
+                            });
+                        }
+                        return Err(err);
+                    }
                     touched.push(id_device.clone());
                     continue;
                 }
@@ -590,7 +644,21 @@ pub async fn confirm<C: Connector>(
                         cause: Box::new(e),
                     });
                 }
-                return Err(e);
+                let exact_error = match e {
+                    TxnError::DeviceFailure {
+                        device,
+                        step,
+                        source,
+                        ..
+                    } => TxnError::DeviceFailure {
+                        device,
+                        step,
+                        source,
+                        effect: crate::errors::EffectOnDevice::Unchanged,
+                    },
+                    other => other,
+                };
+                return Err(exact_error);
             }
         }
     }
@@ -613,49 +681,60 @@ pub async fn confirm<C: Connector>(
         timestamp,
         changes,
     };
-    let commit = if let Some(audit) = ctx.audit {
-        let event = commit_confirmed_event(
+    let commit: Result<CommitNumber, TxnError> = if let Some(audit) = ctx.audit {
+        match commit_confirmed_event(
             &options.author,
             timestamp,
             waiting.brand.id,
             &new_commit.changes,
-        )
-        .map_err(|e| TxnError::Audit(Box::new(e)))?;
-        match audit.validate_commit_audited(new_commit, &[event]) {
-            Ok((number_value, _)) => Ok(number_value),
-            Err(e) => return Err(TxnError::Audit(Box::new(e))),
+        ) {
+            Ok(event) => audit
+                .validate_commit_audited(new_commit, &[event])
+                .map(|(number_value, _)| number_value)
+                .map_err(|e| TxnError::Audit(Box::new(e))),
+            Err(e) => Err(TxnError::Audit(Box::new(e))),
         }
     } else {
-        ctx.store.validate_commit(new_commit)
+        ctx.store
+            .validate_commit(new_commit)
+            .map_err(TxnError::Storage)
     };
     let version = match commit {
         Ok(version) => version,
-        Err(source)
-            if matches!(
-                &source,
-                nos_store::errors::StorageError::BaseObsolete { .. }
-            ) =>
-        {
-            let failed_items =
-                rollback_confirmation(ctx, &waiting, token, &log, &options.author).await;
-            if !failed_items.is_empty() {
-                return Err(TxnError::IncompleteAbandon {
-                    transaction: waiting.brand.id,
-                    devices: failed_items,
-                    cause: Box::new(TxnError::Storage(source)),
-                });
-            }
-            return Err(TxnError::Storage(source));
-        }
-        Err(source) => {
-            let Some((device, base)) = base_change else {
-                return Err(TxnError::Storage(source));
+        Err(commit_err) => {
+            let cause = match commit_err {
+                TxnError::Storage(source) => {
+                    if matches!(
+                        &source,
+                        nos_store::errors::StorageError::BaseObsolete { .. }
+                            | nos_store::errors::StorageError::Data(_)
+                            | nos_store::errors::StorageError::SchemaIncompatible { .. }
+                    ) {
+                        TxnError::Storage(source)
+                    } else if let Some((device, base)) = base_change {
+                        TxnError::UnrecordedCopy {
+                            device,
+                            base,
+                            source: Box::new(source),
+                        }
+                    } else {
+                        TxnError::Storage(source)
+                    }
+                }
+                other => other,
             };
-            return Err(TxnError::UnrecordedCopy {
-                device,
-                base,
-                source: Box::new(source),
-            });
+            if cause.copy_certainly_unchanged() {
+                let failed_items =
+                    rollback_confirmation(ctx, &waiting, token, &log, &options.author).await;
+                if !failed_items.is_empty() {
+                    return Err(TxnError::IncompleteAbandon {
+                        transaction: waiting.brand.id,
+                        devices: failed_items,
+                        cause: Box::new(cause),
+                    });
+                }
+            }
+            return Err(cause);
         }
     };
     drop(guard);
@@ -688,26 +767,16 @@ fn add_change_confirmation(
 async fn reread_after_confirmation<C: Connector>(
     ctx: &TransactionContext<'_, C>,
     device: &nos_devices::inventory::Device,
+    settings: &nos_connect::profile::EffectiveSettings,
     schema: &std::sync::Arc<nos_yang::context::YangContext>,
 ) -> Option<nos_data::tree::DataTree> {
     let target = ctx.ssh_target(device).ok()?;
     let mut session = ctx.connector.open(&target, None).await.ok()?;
-    let bytes = session
-        .read_config(nos_data::tree::IdDatastore::Running, None)
+    let tree = nos_devices::sync::read_device_config(&device.id, &mut session, settings, schema)
         .await
-        .ok()?;
-    let tree = if bytes.is_empty() {
-        nos_data::tree::DataTree::new(std::sync::Arc::clone(schema))
-    } else {
-        nos_data::codec_xml::decoder_xml(
-            schema,
-            &bytes,
-            &nos_data::codec_xml::DecodingOptions::default(),
-        )
-        .ok()?
-    };
+        .ok();
     let _ = session.close().await;
-    Some(tree)
+    tree
 }
 
 /// `true` if `cancel-commit` confirmed that a wait bearing this token still exists.
@@ -749,6 +818,11 @@ pub async fn cancel<C: Connector>(
         return Err(author_empty());
     }
     let mut waiting = select(ctx.store, ctx.clock.now(), id)?;
+    if waiting.state == ConfirmationState::InConfirmation {
+        return Err(TxnError::UnknownConfirmation {
+            transaction: Some(waiting.brand.id),
+        });
+    }
     if waiting.state == ConfirmationState::Expired {
         return Err(TxnError::ConfirmationExpired {
             transaction: waiting.brand.id,
@@ -772,6 +846,11 @@ pub async fn cancel<C: Connector>(
         )
         .await?;
     waiting = select(ctx.store, ctx.clock.now(), Some(waiting.brand.id))?;
+    if waiting.state == ConfirmationState::InConfirmation {
+        return Err(TxnError::UnknownConfirmation {
+            transaction: Some(waiting.brand.id),
+        });
+    }
     if waiting.state == ConfirmationState::Expired {
         return Err(TxnError::ConfirmationExpired {
             transaction: waiting.brand.id,
@@ -902,6 +981,11 @@ pub async fn extend<C: Connector>(
         });
     }
     let mut waiting = select(ctx.store, ctx.clock.now(), id)?;
+    if waiting.state == ConfirmationState::InConfirmation {
+        return Err(TxnError::UnknownConfirmation {
+            transaction: Some(waiting.brand.id),
+        });
+    }
     if waiting.state == ConfirmationState::Expired {
         return Err(TxnError::ConfirmationExpired {
             transaction: waiting.brand.id,
@@ -925,6 +1009,11 @@ pub async fn extend<C: Connector>(
         )
         .await?;
     waiting = select(ctx.store, ctx.clock.now(), Some(waiting.brand.id))?;
+    if waiting.state == ConfirmationState::InConfirmation {
+        return Err(TxnError::UnknownConfirmation {
+            transaction: Some(waiting.brand.id),
+        });
+    }
     if waiting.state == ConfirmationState::Expired {
         return Err(TxnError::ConfirmationExpired {
             transaction: waiting.brand.id,
@@ -980,7 +1069,7 @@ pub async fn extend<C: Connector>(
     };
     ctx.store
         .validate_commit(NewCommit {
-            author: waiting.author,
+            author: options.author.clone(),
             message: wait_message(&brand),
             timestamp: now,
             changes: Vec::new(),
@@ -1510,5 +1599,111 @@ mod tests {
                 ..
             }) if value.is_empty()
         ));
+    }
+
+    #[test]
+    fn confirmations_state_closes_on_unchanged_failure_and_protects_in_confirmation() {
+        let Ok(store) = Store::in_memory() else {
+            panic!("in-memory store");
+        };
+        let id1 = IdTransaction::from_value(901);
+        let id2 = IdTransaction::from_value(902);
+        let Ok(r1) = DeviceId::new("r1") else {
+            panic!("valid id");
+        };
+        let Ok(r2) = DeviceId::new("r2") else {
+            panic!("valid id");
+        };
+        let ts = Timestamp(1_700_000_000_000);
+
+        // TXN-02: MarkWait followed by clean rollback (`échec (effet inchange)`) on all devices
+        // must clear the wait from `confirmations_state` so no phantom confirmation remains.
+        let brand1 = MarkWait {
+            id: id1,
+            until: Timestamp(ts.0 + 60_000),
+            token: "tok-901".to_owned(),
+            devices: vec![r1.clone(), r2.clone()],
+            message: String::new(),
+        };
+        assert!(
+            store
+                .validate_commit(NewCommit {
+                    author: "alice".to_owned(),
+                    message: wait_message(&brand1),
+                    timestamp: ts,
+                    changes: Vec::new(),
+                })
+                .is_ok()
+        );
+        for dev in [&r1, &r2] {
+            assert!(
+                store
+                    .validate_commit(NewCommit {
+                        author: "alice".to_owned(),
+                        message: crate::transaction::device_failure_message(
+                            id1,
+                            dev,
+                            crate::errors::EffectOnDevice::Unchanged,
+                        ),
+                        timestamp: ts,
+                        changes: Vec::new(),
+                    })
+                    .is_ok()
+            );
+        }
+        let Ok(states1) = confirmations_state(&store, ts) else {
+            panic!("state query");
+        };
+        assert!(
+            states1.is_empty(),
+            "cleanly aborted confirmed apply must not leave phantom Waiting confirmation"
+        );
+
+        // TXN-08: Once `InConfirmation`, a subsequent `MarkWait` must not downgrade state to `Waiting`.
+        let brand2 = MarkWait {
+            id: id2,
+            until: Timestamp(ts.0 + 60_000),
+            token: "tok-902".to_owned(),
+            devices: vec![r1],
+            message: String::new(),
+        };
+        assert!(
+            store
+                .validate_commit(NewCommit {
+                    author: "alice".to_owned(),
+                    message: wait_message(&brand2),
+                    timestamp: ts,
+                    changes: Vec::new(),
+                })
+                .is_ok()
+        );
+        assert!(
+            store
+                .validate_commit(NewCommit {
+                    author: "bob".to_owned(),
+                    message: confirmation_in_progress_message(id2, "tok-902"),
+                    timestamp: ts,
+                    changes: Vec::new(),
+                })
+                .is_ok()
+        );
+        let mut brand2_extended = brand2;
+        brand2_extended.until = Timestamp(ts.0 + 120_000);
+        assert!(
+            store
+                .validate_commit(NewCommit {
+                    author: "carol".to_owned(),
+                    message: wait_message(&brand2_extended),
+                    timestamp: ts,
+                    changes: Vec::new(),
+                })
+                .is_ok()
+        );
+        let Ok(states2) = confirmations_state(&store, ts) else {
+            panic!("state query 2");
+        };
+        assert_eq!(states2.len(), 1);
+        assert_eq!(states2[0].state, ConfirmationState::InConfirmation);
+        assert_eq!(states2[0].author, "carol");
     }
 }

@@ -977,6 +977,18 @@ impl TxnError {
                     | StorageError::Corrupted { .. }
                     | StorageError::InsufficientSpace { .. }
             ),
+            TxnError::Audit(audit_err) => match audit_err.as_ref() {
+                AuditError::Write { .. } => false,
+                AuditError::FullDisk { message } => message == "audit quota reached",
+                AuditError::Storage(source) => !matches!(
+                    source,
+                    StorageError::Io { .. }
+                        | StorageError::Engine { .. }
+                        | StorageError::Corrupted { .. }
+                        | StorageError::InsufficientSpace { .. }
+                ),
+                _ => true,
+            },
             _ => true,
         }
     }

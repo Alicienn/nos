@@ -285,6 +285,7 @@ async fn cancel_or_resume<C: Connector>(
         return outcome;
     }
 
+    let _ = ready.session.close().await;
     let target = ctx.ssh_target(params.device)?;
     let resumption = crate::application::ResumptionParameters {
         device: params.device,
@@ -301,6 +302,9 @@ async fn cancel_or_resume<C: Connector>(
         overwrite: false,
         timeout,
     };
+    if !matches!(params.sequence.mode, ModeProtection::RunningOnly) {
+        let _ = crate::confirmed::clear_candidate(ctx, params.device).await;
+    }
     crate::application::return_to_copy(ctx.connector, &resumption)
         .await
         .map(|_| ())
@@ -1987,11 +1991,12 @@ impl Transaction {
                 });
             }
         }
-        for line in &external_lines {
-            let device = &line.plan.plan.device;
+        lines.retain(|(pe, ..)| !pe.plan.is_empty());
+        for line in &mut external_lines {
+            let device = line.plan.plan.device.clone();
             let current = ctx
                 .store
-                .read_config(device, &line.schema)
+                .read_config(&device, &line.schema)
                 .map_err(TxnError::Storage)?
                 .ok_or_else(|| TxnError::ExpiredPlan {
                     device: device.clone(),
@@ -1999,20 +2004,125 @@ impl Transaction {
                     present: None,
                 })?;
             if current.version != line.plan.plan.version_base {
-                return Err(TxnError::TransactionConflict {
-                    device: device.clone(),
-                    base: line.plan.plan.version_base,
-                    present: Some(current.version),
-                    branches: Vec::new(),
-                });
+                if let Some(returned) = self._returns.get(&device) {
+                    let Some(verifier) = ctx.returned else {
+                        return Err(TxnError::TransactionConflict {
+                            device: device.clone(),
+                            base: returned.base,
+                            present: Some(current.version),
+                            branches: Vec::new(),
+                        });
+                    };
+                    let recalculated_items =
+                        verifier.verify_freshness(std::slice::from_ref(returned))?;
+                    let Some(recalculated) = recalculated_items.into_iter().next() else {
+                        return Err(TxnError::TransactionConflict {
+                            device: device.clone(),
+                            base: returned.base,
+                            present: Some(current.version),
+                            branches: Vec::new(),
+                        });
+                    };
+                    let eq = ctx
+                        .inventory
+                        .obtain(&device)
+                        .map_err(|e| TxnError::Device(Box::new(e)))?
+                        .ok_or_else(|| TxnError::UnknownDevice {
+                            device: device.clone(),
+                        })?;
+                    let settings = ctx.provider.settings(&eq)?;
+                    let new_dev_plan =
+                        crate::participant::plan_external(&crate::participant::ExternalRequest {
+                            participant: &line.participant,
+                            device: &device,
+                            transaction: plan.id,
+                            allow_best_effort: self.allow_best_effort,
+                            copy: &current,
+                            desired: &recalculated.target,
+                            settings: &settings,
+                            timeout: ctx.settings.prepare_timeout,
+                        })?;
+                    line.plan = new_dev_plan.clone();
+                    line.copy = current;
+                    if let Some(in_plan) = plan
+                        .devices
+                        .iter_mut()
+                        .find(|p| p.sequence.device == device)
+                    {
+                        *in_plan = new_dev_plan;
+                    }
+                } else {
+                    return Err(TxnError::TransactionConflict {
+                        device: device.clone(),
+                        base: line.plan.plan.version_base,
+                        present: Some(current.version),
+                        branches: Vec::new(),
+                    });
+                }
             }
-            if let Some(t) = open_transactions.iter().find(|t| t.device == *device) {
+            if let Some(t) = open_transactions.iter().find(|t| t.device == device) {
                 return Err(TxnError::UnfinishedTransaction {
                     device: device.clone(),
                     transaction: t.id,
                     commit: t.commit,
                 });
             }
+        }
+        external_lines.retain(|line| !line.plan.plan.is_empty());
+        if lines.is_empty() && external_lines.is_empty() {
+            if plan.annexes.is_empty() {
+                span_root.in_scope(|| drop(_guard));
+                return Ok(TransactionReport {
+                    id: plan.id,
+                    outcome: TransactionResult::NothingToDo,
+                    devices: plan
+                        .devices
+                        .iter()
+                        .map(|e| e.sequence.device.clone())
+                        .collect(),
+                    sent: BTreeMap::new(),
+                    chronology: Chronology(Vec::new()),
+                    chronologies: BTreeMap::new(),
+                    warnings: Vec::new(),
+                });
+            }
+            let changes = plan
+                .annexes
+                .iter()
+                .map(|(key, bytes)| DeviceChange::Annex {
+                    key: key.clone(),
+                    bytes: bytes.clone(),
+                })
+                .collect();
+            let timestamp = ctx.clock.now();
+            let commit = NewCommit {
+                author: options.author.clone(),
+                message: crate::tracked::commit_message(&options.message, plan.id),
+                timestamp,
+                changes,
+            };
+            let version = if let Some(audit) = ctx.audit {
+                let event_item = commit_transaction_event(&options.author, timestamp, plan.id, &[])
+                    .map_err(|e| TxnError::Audit(Box::new(e)))?;
+                audit
+                    .validate_commit_audited(commit, &[event_item])
+                    .map(|(n, _)| n)
+                    .map_err(|e| TxnError::Audit(Box::new(e)))?
+            } else {
+                ctx.store
+                    .validate_commit(commit)
+                    .map_err(TxnError::Storage)?
+            };
+            span_root.in_scope(|| drop(_guard));
+            return Ok(TransactionReport {
+                id: plan.id,
+                outcome: TransactionResult::WasApplied { version },
+                devices: Vec::new(),
+                sent: BTreeMap::new(),
+                chronology: Chronology(Vec::new()),
+                chronologies: BTreeMap::new(),
+                warnings: Vec::new(),
+            });
         }
         crate::participant::check_externals_in_sync(&external_lines, ctx.settings.prepare_timeout)
             .await?;
@@ -2074,14 +2184,24 @@ impl Transaction {
                 devices,
                 message: options.message.clone(),
             };
-            ctx.store
-                .validate_commit(NewCommit {
-                    author: options.author.clone(),
-                    message: wait_message(&brand),
-                    timestamp: now,
-                    changes: Vec::new(),
-                })
-                .map_err(TxnError::Storage)?;
+            if let Err(e) = ctx.store.validate_commit(NewCommit {
+                author: options.author.clone(),
+                message: wait_message(&brand),
+                timestamp: now,
+                changes: Vec::new(),
+            }) {
+                for deja_pose in markers_set {
+                    let _ = mark_failure_unchanged(
+                        ctx.store,
+                        &options.author,
+                        plan.id,
+                        &deja_pose,
+                        ctx.clock.now(),
+                    );
+                }
+                guard_interruption.active = false;
+                return Err(TxnError::Storage(e));
+            }
             Some((until, plan.token.clone()))
         } else {
             None
@@ -2225,11 +2345,8 @@ impl Transaction {
                             if outcome.is_err()
                                 && let Ok(mut session) = ctx.connector.open(target, None).await
                             {
-                                let cancelable = session.cancel_commit(Some(params.token)).await;
-                                if cancelable.is_err()
-                                    && let Ok(reread_entry) =
-                                        crate::application::reread_device(&mut session, &params)
-                                            .await
+                                if let Ok(reread_entry) =
+                                    crate::application::reread_device(&mut session, &params).await
                                 {
                                     let corresponds = nos_devices::drifts::compare(
                                         &pe.plan.desired,
@@ -2435,17 +2552,18 @@ impl Transaction {
             changes,
         };
         let commit = if let Some(audit) = ctx.audit {
-            let event = commit_transaction_event(
+            match commit_transaction_event(
                 &options.author,
                 new_commit.timestamp,
                 plan.id,
                 &plan.devices,
-            )
-            .map_err(|e| TxnError::Audit(Box::new(e)))?;
-            audit
-                .validate_commit_audited(new_commit, &[event])
-                .map(|(n, _)| n)
-                .map_err(|e| TxnError::Audit(Box::new(e)))
+            ) {
+                Ok(event) => audit
+                    .validate_commit_audited(new_commit, &[event])
+                    .map(|(n, _)| n)
+                    .map_err(|e| TxnError::Audit(Box::new(e))),
+                Err(e) => Err(TxnError::Audit(Box::new(e))),
+            }
         } else {
             ctx.store
                 .validate_commit(new_commit)
@@ -2453,28 +2571,34 @@ impl Transaction {
         };
         let version = match commit {
             Ok(v) => v,
-            Err(TxnError::Storage(e)) => {
+            Err(commit_err) => {
                 let first = plan
                     .devices
                     .iter()
                     .find(|p| !p.plan.is_empty())
                     .map(|p| (p.plan.device.clone(), p.plan.version_base));
-                let Some((device, base)) = first else {
-                    return Err(TxnError::Storage(e));
-                };
-                let cause = if matches!(
-                    &e,
-                    nos_store::errors::StorageError::BaseObsolete { .. }
-                        | nos_store::errors::StorageError::Data(_)
-                        | nos_store::errors::StorageError::SchemaIncompatible { .. }
-                ) {
-                    TxnError::Storage(e)
-                } else {
-                    TxnError::UnrecordedCopy {
-                        device,
-                        base,
-                        source: Box::new(e),
+                let cause = match commit_err {
+                    TxnError::Storage(e) => {
+                        let Some((device, base)) = first else {
+                            guard_interruption.active = false;
+                            return Err(TxnError::Storage(e));
+                        };
+                        if matches!(
+                            &e,
+                            nos_store::errors::StorageError::BaseObsolete { .. }
+                                | nos_store::errors::StorageError::Data(_)
+                                | nos_store::errors::StorageError::SchemaIncompatible { .. }
+                        ) {
+                            TxnError::Storage(e)
+                        } else {
+                            TxnError::UnrecordedCopy {
+                                device,
+                                base,
+                                source: Box::new(e),
+                            }
+                        }
                     }
+                    other => other,
                 };
                 if !cause.copy_certainly_unchanged() {
                     book.release();
@@ -2529,7 +2653,6 @@ impl Transaction {
                 guard_interruption.active = false;
                 return Err(cause);
             }
-            Err(e) => return Err(e),
         };
         for (pe, _, _, _, _, _, mut ready) in prepared_list {
             for step in &pe.sequence.end {
@@ -4688,5 +4811,294 @@ mod tests_external_resumption {
             config: Some(DataTree::new(Arc::clone(&schema))),
         };
         assert!(external_device_is_unchanged(&store, &live, &device, &schema).await);
+    }
+
+    #[tokio::test]
+    async fn audit_quota_failure_rolls_back_external_participant_and_closes_markers() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct ReversibleExternal {
+            device: DeviceId,
+            reverted: Arc<AtomicBool>,
+        }
+        impl crate::participant::ExternalParticipant for ReversibleExternal {
+            fn device(&self) -> &DeviceId {
+                &self.device
+            }
+            fn guarantee(&self) -> crate::participant::Guarantee {
+                crate::participant::Guarantee::TwoPhase
+            }
+            fn check_in_sync(
+                &self,
+            ) -> crate::participant::ParticipantFuture<'_, Result<bool, ExternalTxnError>>
+            {
+                Box::pin(async { Ok(true) })
+            }
+            fn prepare<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _desired: &'a DataTree,
+                _diff: &'a nos_data::diff::Difference,
+                _dry_run: bool,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<crate::participant::PreparedExternal, ExternalTxnError>,
+            > {
+                Box::pin(async move {
+                    Ok(crate::participant::PreparedExternal {
+                        device: self.device.clone(),
+                        token: "t1".to_owned(),
+                        native_plan: vec![crate::participant::NativeStep {
+                            text: "set hostname".to_owned(),
+                            sensitive: false,
+                        }],
+                        nothing_to_do: false,
+                        warnings: Vec::new(),
+                    })
+                })
+            }
+            fn commit<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _prepared: &'a crate::participant::PreparedExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<crate::participant::CommitExternal, ExternalTxnError>,
+            > {
+                Box::pin(async move {
+                    Ok(crate::participant::CommitExternal {
+                        device: self.device.clone(),
+                        revert_token: "rev1".to_owned(),
+                        steps_applied: 1,
+                        fingerprint: None,
+                    })
+                })
+            }
+            fn abort<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _prepared: &'a crate::participant::PreparedExternal,
+            ) -> crate::participant::ParticipantFuture<'a, Result<(), ExternalTxnError>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+            fn revert<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _committed: &'a crate::participant::CommitExternal,
+            ) -> crate::participant::ParticipantFuture<'a, Result<(), ExternalTxnError>>
+            {
+                self.reverted.store(true, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct FixedClockTxn;
+        impl Clock for FixedClockTxn {
+            fn now(&self) -> Timestamp {
+                Timestamp(1_800_000_000_000)
+            }
+        }
+        struct FixedProvTxn(Arc<YangContext>, EffectiveSettings);
+        impl DeviceProvider for FixedProvTxn {
+            fn schema(&self, _device: &Device) -> Result<Arc<YangContext>, TxnError> {
+                Ok(Arc::clone(&self.0))
+            }
+            fn settings(&self, _device: &Device) -> Result<EffectiveSettings, TxnError> {
+                Ok(self.1.clone())
+            }
+        }
+        struct IdentityVerifier;
+        impl ReturnVerifier for IdentityVerifier {
+            fn verify_freshness(
+                &self,
+                returns: &[ReturnTarget],
+            ) -> Result<Vec<ReturnTarget>, TxnError> {
+                Ok(returns.to_vec())
+            }
+        }
+
+        let Ok(builder) = ContextBuilder::new().add_module_text(
+            "module txn01 { yang-version 1.1; namespace \"urn:t:txn01\"; prefix t1; container c { leaf v { type string; } } }",
+            nos_yang::context::FormatSource::Yang,
+        ) else {
+            panic!("yang module");
+        };
+        let Ok(compiled) = builder.compile() else {
+            panic!("compiled yang");
+        };
+        let schema = Arc::new(compiled);
+        let Ok(store_raw) = Store::in_memory() else {
+            panic!("store");
+        };
+        let store = Arc::new(store_raw);
+        let audit_cfg = nos_store::audit::ConfigAudit {
+            quota_bytes: Some(1), // Forces AuditError::FullDisk ("audit quota reached")
+            ..Default::default()
+        };
+        let Ok(audit) = nos_store::audit::AuditLog::open(Arc::clone(&store), audit_cfg) else {
+            panic!("audit");
+        };
+        let Ok(dev) = DeviceId::new("ext-t01") else {
+            panic!("dev");
+        };
+        let Ok(device_rec) = Device::new(
+            "ext-t01",
+            "127.0.0.1",
+            "prof-t01",
+            nos_devices::inventory::CredentialsSource::Environment {
+                user: "NOS_TEST_USER".to_owned(),
+                password: "NOS_TEST_PASSWORD".to_owned(),
+            },
+            "SHA256:t01",
+        ) else {
+            panic!("device_rec");
+        };
+        let device_rec = device_rec.with_capabilities(vec![
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]);
+        assert!(
+            Inventory::on(&store)
+                .add(device_rec, &["prof-t01".to_owned()], "alice", Timestamp(1))
+                .is_ok()
+        );
+        let empty = DataTree::new(Arc::clone(&schema));
+        let Ok(init_diff) = nos_data::diff::diff(&empty, &empty) else {
+            panic!("diff");
+        };
+        assert!(
+            store
+                .validate_commit(nos_store::engine::NewCommit {
+                    author: "alice".to_owned(),
+                    message: "init".to_owned(),
+                    timestamp: Timestamp(2),
+                    changes: vec![nos_store::engine::DeviceChange::Config {
+                        device: dev.clone(),
+                        base: None,
+                        difference: init_diff,
+                    }],
+                })
+                .is_ok()
+        );
+        let Ok(profile) = nos_connect::profile::DeviceProfile::from_yaml(
+            "name: prof-t01\nbrand: ex\nmodel: m\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"txn01\"]\ntarget_datastore: running\nread_filters:\n  - '<c xmlns=\"urn:t:txn01\"/>'\n",
+        ) else {
+            panic!("profile");
+        };
+        let Ok(caps) = nos_connect::netconf_client::Capabilities::from_uris(&[
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]) else {
+            panic!("caps");
+        };
+        let Ok(settings) = profile.effective_settings(&caps) else {
+            panic!("settings");
+        };
+
+        let reverted = Arc::new(AtomicBool::new(false));
+        let registry = Arc::new(crate::participant::InMemoryParticipantRegistry::new());
+        registry.register(Arc::new(ReversibleExternal {
+            device: dev.clone(),
+            reverted: Arc::clone(&reverted),
+        }));
+        let provider = FixedProvTxn(Arc::clone(&schema), settings);
+        let connector = nos_connect::netconf_client::NetconfConnector::new();
+        let locks = crate::locks::LockManager::new();
+        let clock = FixedClockTxn;
+        let verifier = IdentityVerifier;
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock)
+            .with_participants(registry)
+            .with_audit(&audit);
+
+        let Ok(path) = nos_data::path::DataPath::parse("/txn01:c/v") else {
+            panic!("path");
+        };
+        let mut desired = DataTree::new(Arc::clone(&schema));
+        assert!(desired.define_text(&path, "next").is_ok());
+        let mut txn = Transaction::new_value();
+        assert!(
+            txn.modify(dev.clone(), ModificationTarget::Wanted(desired.clone()))
+                .is_ok()
+        );
+        let opts = OptionsTransaction::new_items("alice", "audit-fail");
+        let Ok(plan) = txn.schedule(&ctx, &opts) else {
+            panic!("schedule");
+        };
+        let res = txn.apply(&ctx, &plan, &opts).await;
+        assert!(matches!(res, Err(TxnError::Audit(_))));
+        assert!(
+            reverted.load(Ordering::SeqCst),
+            "TXN-01: Audit failure must revert committed external participant"
+        );
+        let Ok(unfinished) = multiple_unfinished_transactions(&store) else {
+            panic!("unfinished");
+        };
+        assert!(
+            unfinished.is_empty(),
+            "TXN-01: Audit failure must close all open transaction markers"
+        );
+
+        // CARB-05: Rollback (`modify_rollback`) on external participant whose target already matches
+        // concurrent store update must filter out empty recomputed plan and return NothingToDo.
+        let mut ctx_no_audit =
+            TransactionContext::new(&store, &connector, &locks, &provider, &clock)
+                .with_participants(ctx.participants.clone().unwrap_or_else(|| {
+                    Arc::new(crate::participant::InMemoryParticipantRegistry::new())
+                }));
+        ctx_no_audit.returned = Some(&verifier);
+        // Advance store to `desired` first, then schedule rollback to `empty`, then concurrently advance store back to `empty`!
+        let Ok(Some(cur_copy)) = store.read_config(&dev, &schema) else {
+            panic!("cur_copy");
+        };
+        let Ok(d_to_desired) = nos_data::diff::diff(&empty, &desired) else {
+            panic!("diff");
+        };
+        let Ok(v_desired) = store.validate_commit(nos_store::engine::NewCommit {
+            author: "alice".to_owned(),
+            message: "set desired".to_owned(),
+            timestamp: Timestamp(3),
+            changes: vec![nos_store::engine::DeviceChange::Config {
+                device: dev.clone(),
+                base: Some(cur_copy.version),
+                difference: d_to_desired,
+            }],
+        }) else {
+            panic!("v_desired");
+        };
+        let mut rb_txn = Transaction::new_value();
+        assert!(
+            rb_txn
+                .modify_rollback(ReturnTarget {
+                    device: dev.clone(),
+                    target: empty.clone(),
+                    base: v_desired,
+                })
+                .is_ok()
+        );
+        let rb_opts = OptionsTransaction::new_items("alice", "rollback");
+        let Ok(rb_plan) = rb_txn.schedule(&ctx_no_audit, &rb_opts) else {
+            panic!("rb_plan");
+        };
+        // Concurrently update store back to `empty` so recomputed rollback plan becomes empty!
+        let Ok(d_to_empty) = nos_data::diff::diff(&desired, &empty) else {
+            panic!("diff back");
+        };
+        assert!(
+            store
+                .validate_commit(nos_store::engine::NewCommit {
+                    author: "bob".to_owned(),
+                    message: "concurrent revert".to_owned(),
+                    timestamp: Timestamp(4),
+                    changes: vec![nos_store::engine::DeviceChange::Config {
+                        device: dev,
+                        base: Some(v_desired),
+                        difference: d_to_empty,
+                    }],
+                })
+                .is_ok()
+        );
+        let Ok(rb_rep) = rb_txn.apply(&ctx_no_audit, &rb_plan, &rb_opts).await else {
+            panic!("CARB-05: rollback on external participant succeeds under freshness check");
+        };
+        assert_eq!(rb_rep.outcome, TransactionResult::NothingToDo);
     }
 }

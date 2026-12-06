@@ -262,6 +262,25 @@ fn violation(id: &DeviceId, index_value: usize, path: String, explanation: &str)
         explanation: explanation.to_owned(),
     }
 }
+fn collect_created_forbidden_values(
+    id: &DeviceId,
+    index_value: usize,
+    node: nos_data::tree::NodeView<'_>,
+    pattern: &PathPattern,
+    values: &[String],
+    vars: &BTreeMap<String, Vec<String>>,
+    violations: &mut Vec<Violation>,
+) {
+    if let Some(val) = node.value() {
+        let path = node.path().to_string();
+        if pattern.corresponds(&path, vars) && values.iter().any(|v| v == &val.canonical_form()) {
+            violations.push(violation(id, index_value, path, "forbidden value"));
+        }
+    }
+    for child in node.children() {
+        collect_created_forbidden_values(id, index_value, child, pattern, values, vars, violations);
+    }
+}
 fn device_variables(
     set: &RuleSet,
     ctx: &DeviceContext,
@@ -414,6 +433,7 @@ impl PathPattern {
         let Some(count) = fill_steps(path, &mut targets) else {
             return false;
         };
+        let mut visited = [[false; PATTERN_STEPS_MAX + 1]; PATTERN_STEPS_MAX + 1];
         fn rec(
             m: &[String],
             c: &[Option<&str>],
@@ -421,18 +441,24 @@ impl PathPattern {
             i: usize,
             j: usize,
             vars: &BTreeMap<String, Vec<String>>,
+            visited: &mut [[bool; PATTERN_STEPS_MAX + 1]; PATTERN_STEPS_MAX + 1],
         ) -> bool {
+            if visited[i][j] {
+                return false;
+            }
+            visited[i][j] = true;
             if i == m.len() {
                 return j == n;
             }
             if m[i] == "**" {
-                return rec(m, c, n, i + 1, j, vars) || (j < n && rec(m, c, n, i, j + 1, vars));
+                return rec(m, c, n, i + 1, j, vars, visited)
+                    || (j < n && rec(m, c, n, i, j + 1, vars, visited));
             }
             j < n
                 && c[j].is_some_and(|segment| segment_matches(&m[i], segment, vars))
-                && rec(m, c, n, i + 1, j + 1, vars)
+                && rec(m, c, n, i + 1, j + 1, vars, visited)
         }
-        rec(&self.steps, &targets, count, 0, 0, variables)
+        rec(&self.steps, &targets, count, 0, 0, variables, &mut visited)
     }
 
     fn matches_sub_tree(&self, path: &str, variables: &BTreeMap<String, Vec<String>>) -> bool {
@@ -440,6 +466,7 @@ impl PathPattern {
         let Some(count) = fill_steps(path, &mut targets) else {
             return false;
         };
+        let mut visited = [[false; PATTERN_STEPS_MAX + 1]; PATTERN_STEPS_MAX + 1];
         fn rec(
             m: &[String],
             c: &[Option<&str>],
@@ -447,7 +474,12 @@ impl PathPattern {
             i: usize,
             j: usize,
             v: &BTreeMap<String, Vec<String>>,
+            visited: &mut [[bool; PATTERN_STEPS_MAX + 1]; PATTERN_STEPS_MAX + 1],
         ) -> bool {
+            if visited[i][j] {
+                return false;
+            }
+            visited[i][j] = true;
             if j == n {
                 // The path is used up. Either the rest of the pattern matches nothing more
                 // (`**` only), or the pattern still requires literal steps below the path: the
@@ -460,11 +492,12 @@ impl PathPattern {
                 return false;
             }
             if m[i] == "**" {
-                return rec(m, c, n, i + 1, j, v) || rec(m, c, n, i, j + 1, v);
+                return rec(m, c, n, i + 1, j, v, visited) || rec(m, c, n, i, j + 1, v, visited);
             }
-            c[j].is_some_and(|s| segment_matches(&m[i], s, v)) && rec(m, c, n, i + 1, j + 1, v)
+            c[j].is_some_and(|s| segment_matches(&m[i], s, v))
+                && rec(m, c, n, i + 1, j + 1, v, visited)
         }
-        rec(&self.steps, &targets, count, 0, 0, variables)
+        rec(&self.steps, &targets, count, 0, 0, variables, &mut visited)
     }
 }
 
@@ -630,40 +663,57 @@ impl SecurityRule {
                 }
                 ConditionRule::ForbiddenValue { pattern, values } => {
                     for (index_value, cur_path) in changes.iter().enumerate() {
-                        if let nos_data::diff::ChangeKind::ModifiedValue { after, .. } =
-                            &cur_path.kind
-                        {
-                            let path = paths
-                                .and_then(|m| m.get(id))
-                                .and_then(|v| v.get(index_value))
-                                .map(String::as_str);
-                            let local_path;
-                            let path = match path {
-                                Some(c) => c,
-                                None => {
-                                    local_path = cur_path.path.to_string();
-                                    &local_path
+                        match &cur_path.kind {
+                            nos_data::diff::ChangeKind::ModifiedValue { after, .. } => {
+                                let path = paths
+                                    .and_then(|m| m.get(id))
+                                    .and_then(|v| v.get(index_value))
+                                    .map(String::as_str);
+                                let local_path;
+                                let path = match path {
+                                    Some(c) => c,
+                                    None => {
+                                        local_path = cur_path.path.to_string();
+                                        &local_path
+                                    }
+                                };
+                                if pattern.corresponds(path, &vars)
+                                    && values.iter().any(|v| v == &after.canonical_form())
+                                {
+                                    violations.push(violation(
+                                        id,
+                                        index_value,
+                                        path.to_owned(),
+                                        "forbidden value",
+                                    ));
                                 }
-                            };
-                            if pattern.corresponds(path, &vars)
-                                && values.iter().any(|v| v == &after.canonical_form())
-                            {
-                                violations.push(violation(
+                            }
+                            nos_data::diff::ChangeKind::Created { content, .. } => {
+                                collect_created_forbidden_values(
                                     id,
                                     index_value,
-                                    path.to_owned(),
-                                    "forbidden value",
-                                ));
+                                    content.view(),
+                                    pattern,
+                                    values,
+                                    &vars,
+                                    &mut violations,
+                                );
                             }
+                            _ => {}
                         }
                     }
                 }
                 ConditionRule::MassDeletion { percentage_max } => {
-                    let deleted = changes
+                    let deleted: u128 = changes
                         .iter()
-                        .filter(|c| matches!(c.kind, nos_data::diff::ChangeKind::Deleted { .. }))
-                        .count();
-                    if (deleted as u128).saturating_mul(100)
+                        .filter_map(|c| match &c.kind {
+                            nos_data::diff::ChangeKind::Deleted { old, .. } => {
+                                Some(old.size() as u128)
+                            }
+                            _ => None,
+                        })
+                        .sum();
+                    if deleted.saturating_mul(100)
                         > (ctx.base_size as u128).saturating_mul(u128::from(*percentage_max))
                     {
                         violations.push(violation(id, 0, String::new(), "mass deletion"));
@@ -911,6 +961,9 @@ impl Waiver {
         {
             return Err(RuleError::JustificationAbsent);
         }
+        if _actor.user == _schedule_author.user {
+            return Err(RuleError::ForbiddenWaiverPlanAuthor);
+        }
         Ok(Waiver {
             rule: _rule.to_owned(),
             actor: _actor,
@@ -944,6 +997,13 @@ pub struct RuleSet {
 }
 
 impl RuleSet {
+    pub(crate) fn effective_device_variables(
+        &self,
+        ctx: &DeviceContext,
+    ) -> Result<BTreeMap<String, Vec<String>>, RuleError> {
+        device_variables(self, ctx)
+    }
+
     /// Empty set.
     pub fn empty() -> RuleSet {
         RuleSet {
@@ -1686,5 +1746,278 @@ mod tests {
         }
         eprintln!("evaluation of 5000 changes : {duration:?}");
         assert!(duration < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn forbidden_value_detects_created_leaves_and_subtrees() {
+        use crate::tracked::IdTransaction;
+        use crate::transaction::{DevicePlan, DeviceSequence, ModeProtection};
+        use nos_data::defaults::DefaultMode;
+        use nos_data::diff::diff;
+        use nos_data::merge::{DefaultOperation, Edition};
+        use nos_data::tree::IdDatastore;
+        use nos_store::engine::CommitNumber;
+        use nos_yang::context::{ContextBuilder, FormatSource};
+
+        let model = r#"
+            module txn04-test {
+              yang-version 1.1;
+              namespace "urn:nos:test:txn04";
+              prefix t04;
+              container system {
+                leaf telnet-enabled { type string; }
+                list service {
+                  key "name";
+                  leaf name { type string; }
+                  leaf mode { type string; }
+                }
+              }
+            }
+        "#;
+        let Ok(builder) = ContextBuilder::new().add_module_text(model, FormatSource::Yang) else {
+            panic!("synthetic YANG module must parse");
+        };
+        let Ok(schema) = builder.compile() else {
+            panic!("synthetic YANG module must compile");
+        };
+        let schema = Arc::new(schema);
+        let base = DataTree::new(Arc::clone(&schema));
+        let mut desired = DataTree::new(Arc::clone(&schema));
+        let Ok(leaf_path) = nos_data::path::DataPath::parse("/txn04-test:system/telnet-enabled")
+        else {
+            panic!("valid leaf path");
+        };
+        let Ok(sub_path) =
+            nos_data::path::DataPath::parse("/txn04-test:system/service[name='legacy']/mode")
+        else {
+            panic!("valid list leaf path");
+        };
+        assert!(desired.define_text(&leaf_path, "insecure").is_ok());
+        assert!(desired.define_text(&sub_path, "cleartext").is_ok());
+
+        let Ok(difference) = diff(&base, &desired) else {
+            panic!("diff must succeed");
+        };
+        let Ok(device) = DeviceId::new("edge-txn04") else {
+            panic!("valid device id");
+        };
+        let plan_device = crate::plan::Plan {
+            id: IdTransaction::from_value(1),
+            device: device.clone(),
+            version_base: CommitNumber::FIRST,
+            target: IdDatastore::Running,
+            difference,
+            desired: desired.clone(),
+            revision_sent: Edition::new_value(Arc::clone(&schema)),
+            load: Vec::new(),
+            steps: Vec::new(),
+            fingerprint: PlanFingerprint::from_bytes([1; 32]),
+            default_operation: DefaultOperation::Merge,
+            fingerprint_schema: desired.fingerprint_schema(),
+            defaults_mode: DefaultMode::Explicit,
+        };
+        let plan = PlanTransaction {
+            id: IdTransaction::from_value(1),
+            devices: vec![DevicePlan {
+                plan: plan_device,
+                sequence: DeviceSequence {
+                    device: device.clone(),
+                    mode: ModeProtection::RunningOnly,
+                    preparation: Vec::new(),
+                    decision: Vec::new(),
+                    end: Vec::new(),
+                },
+            }],
+            fingerprint: PlanFingerprint::from_bytes([2; 32]),
+            confirmed: None,
+            token: "txn04".to_owned(),
+            decision_timeout: std::time::Duration::from_secs(30),
+            annexes: BTreeMap::new(),
+        };
+        let Ok(set) = RuleSet::compile(vec![
+            RuleDefinition {
+                name: "no-insecure-telnet".to_owned(),
+                description: "forbid insecure telnet".to_owned(),
+                severity: SeverityLevel::Blocked,
+                kind: "forbidden-value".to_owned(),
+                pattern: Some("/txn04-test:system/telnet-enabled".to_owned()),
+                operations: Vec::new(),
+                values: vec!["insecure".to_owned()],
+                threshold: None,
+                permission_exemption: None,
+                permission_waiver: None,
+            },
+            RuleDefinition {
+                name: "no-cleartext-mode".to_owned(),
+                description: "forbid cleartext mode".to_owned(),
+                severity: SeverityLevel::Blocked,
+                kind: "forbidden-value".to_owned(),
+                pattern: Some("/**/service[name=*]/mode".to_owned()),
+                operations: Vec::new(),
+                values: vec!["cleartext".to_owned()],
+                threshold: None,
+                permission_exemption: None,
+                permission_waiver: None,
+            },
+        ]) else {
+            panic!("rules must compile");
+        };
+        let context = RuleContext {
+            actor: None,
+            permissions: None,
+            mode: DeploymentMode::CommitDirect,
+            devices: BTreeMap::from([(device, DeviceContext::default())]),
+        };
+        let Ok(verdicts) = set.evaluate(&plan, &context) else {
+            panic!("rule evaluation must succeed");
+        };
+        assert_eq!(verdicts[0].issue, Issue::Blocked);
+        assert_eq!(verdicts[1].issue, Issue::Blocked);
+    }
+
+    #[test]
+    fn mass_deletion_counts_deleted_subtree_nodes_against_base_size() {
+        use crate::tracked::IdTransaction;
+        use crate::transaction::{DevicePlan, DeviceSequence, ModeProtection};
+        use nos_data::defaults::DefaultMode;
+        use nos_data::diff::diff;
+        use nos_data::merge::{DefaultOperation, Edition};
+        use nos_data::tree::IdDatastore;
+        use nos_store::engine::CommitNumber;
+        use nos_yang::context::{ContextBuilder, FormatSource};
+
+        let model = r#"
+            module txn04-mass {
+              yang-version 1.1;
+              namespace "urn:nos:test:txn04-mass";
+              prefix tm;
+              container system {
+                list item {
+                  key "id";
+                  leaf id { type string; }
+                  leaf val { type string; }
+                }
+              }
+            }
+        "#;
+        let Ok(builder) = ContextBuilder::new().add_module_text(model, FormatSource::Yang) else {
+            panic!("synthetic YANG module must parse");
+        };
+        let Ok(schema) = builder.compile() else {
+            panic!("synthetic YANG module must compile");
+        };
+        let schema = Arc::new(schema);
+        let mut base = DataTree::new(Arc::clone(&schema));
+        for idx in 0..10 {
+            let Ok(p) = nos_data::path::DataPath::parse(&format!(
+                "/txn04-mass:system/item[id='i{idx}']/val"
+            )) else {
+                panic!("valid item path");
+            };
+            assert!(base.define_text(&p, "present").is_ok());
+        }
+        let base_size = base.size();
+        let desired = DataTree::new(Arc::clone(&schema));
+        let Ok(difference) = diff(&base, &desired) else {
+            panic!("diff must succeed");
+        };
+        // Deleting `/system` produces 1 `ChangeKind::Deleted`, whose subtree holds `base_size` nodes.
+        assert_eq!(difference.changes().len(), 1);
+        let Ok(device) = DeviceId::new("edge-mass") else {
+            panic!("valid device id");
+        };
+        let plan_device = crate::plan::Plan {
+            id: IdTransaction::from_value(2),
+            device: device.clone(),
+            version_base: CommitNumber::FIRST,
+            target: IdDatastore::Running,
+            difference,
+            desired: desired.clone(),
+            revision_sent: Edition::new_value(Arc::clone(&schema)),
+            load: Vec::new(),
+            steps: Vec::new(),
+            fingerprint: PlanFingerprint::from_bytes([3; 32]),
+            default_operation: DefaultOperation::Merge,
+            fingerprint_schema: desired.fingerprint_schema(),
+            defaults_mode: DefaultMode::Explicit,
+        };
+        let plan = PlanTransaction {
+            id: IdTransaction::from_value(2),
+            devices: vec![DevicePlan {
+                plan: plan_device,
+                sequence: DeviceSequence {
+                    device: device.clone(),
+                    mode: ModeProtection::RunningOnly,
+                    preparation: Vec::new(),
+                    decision: Vec::new(),
+                    end: Vec::new(),
+                },
+            }],
+            fingerprint: PlanFingerprint::from_bytes([4; 32]),
+            confirmed: None,
+            token: "txn04-mass".to_owned(),
+            decision_timeout: std::time::Duration::from_secs(30),
+            annexes: BTreeMap::new(),
+        };
+        let Ok(set) = RuleSet::compile(vec![RuleDefinition {
+            name: "mass-deletion".to_owned(),
+            description: "30 percent max".to_owned(),
+            severity: SeverityLevel::Blocked,
+            kind: "mass-deletion".to_owned(),
+            pattern: None,
+            operations: Vec::new(),
+            values: Vec::new(),
+            threshold: Some(30),
+            permission_exemption: None,
+            permission_waiver: None,
+        }]) else {
+            panic!("rule must compile");
+        };
+        let context = RuleContext {
+            actor: None,
+            permissions: None,
+            mode: DeploymentMode::CommitDirect,
+            devices: BTreeMap::from([(
+                device,
+                DeviceContext {
+                    base_size,
+                    ..DeviceContext::default()
+                },
+            )]),
+        };
+        let Ok(verdicts) = set.evaluate(&plan, &context) else {
+            panic!("evaluation must succeed");
+        };
+        assert_eq!(verdicts[0].issue, Issue::Blocked);
+    }
+
+    #[test]
+    fn waiver_new_value_enforces_four_eyes_and_double_star_is_memoized() {
+        let Ok(same) = ActorIdentity::new_value("alice", nos_store::audit::EntryListener::Cli)
+        else {
+            panic!("valid identity");
+        };
+        let self_waiver = Waiver::new_value(
+            "aaa-protege",
+            same.clone(),
+            same,
+            "self-waiver attempt",
+            PlanFingerprint::from_bytes([5; 32]),
+            Timestamp(10),
+        );
+        assert!(matches!(
+            self_waiver,
+            Err(RuleError::ForbiddenWaiverPlanAuthor)
+        ));
+
+        let pattern_text = format!("{}/target", "/**".repeat(30));
+        let Ok(pattern) = PathPattern::parse(&pattern_text) else {
+            panic!("repeated double-star pattern must parse");
+        };
+        let deep_mismatch = format!("/{}", vec!["seg"; 40].join("/"));
+        let start = std::time::Instant::now();
+        assert!(!pattern.corresponds(&deep_mismatch, &BTreeMap::new()));
+        assert!(!pattern.matches_sub_tree(&deep_mismatch, &BTreeMap::new()));
+        assert!(start.elapsed() < std::time::Duration::from_millis(50));
     }
 }

@@ -42,11 +42,73 @@ use crate::rules::{PermissionControl, RuleSet, RuleVerdict, Waiver};
 use crate::transaction::{DeviceProvider, PlanTransaction, TransactionContext};
 use crate::waves::{WavesReport, WavesStrategy};
 
-type ProposalCache = BTreeMap<(usize, ProposalIdentifier), Proposal>;
-static CACHE_PROPOSALS: OnceLock<Mutex<ProposalCache>> = OnceLock::new();
+struct StoreProposalCache {
+    store: std::sync::Weak<Store>,
+    proposals: BTreeMap<ProposalIdentifier, Proposal>,
+}
 
-fn cache() -> &'static Mutex<ProposalCache> {
-    CACHE_PROPOSALS.get_or_init(|| Mutex::new(BTreeMap::new()))
+static CACHE_PROPOSALS: OnceLock<Mutex<Vec<StoreProposalCache>>> = OnceLock::new();
+
+fn cache() -> &'static Mutex<Vec<StoreProposalCache>> {
+    CACHE_PROPOSALS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn cache_insert(store: &Arc<Store>, proposal: Proposal) -> Result<(), ProposalError> {
+    let mut entries = cache().lock().map_err(|_| ProposalError::Concurrency)?;
+    entries.retain(|entry| entry.store.strong_count() > 0);
+    let weak = Arc::downgrade(store);
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| std::sync::Weak::ptr_eq(&entry.store, &weak))
+    {
+        entry.proposals.insert(proposal.id, proposal);
+    } else {
+        let mut proposals = BTreeMap::new();
+        proposals.insert(proposal.id, proposal);
+        entries.push(StoreProposalCache {
+            store: weak,
+            proposals,
+        });
+    }
+    Ok(())
+}
+
+fn cache_get(
+    store: &Arc<Store>,
+    id: ProposalIdentifier,
+) -> Result<Option<Proposal>, ProposalError> {
+    let mut entries = cache().lock().map_err(|_| ProposalError::Concurrency)?;
+    entries.retain(|entry| entry.store.strong_count() > 0);
+    let weak = Arc::downgrade(store);
+    Ok(entries
+        .iter()
+        .find(|entry| std::sync::Weak::ptr_eq(&entry.store, &weak))
+        .and_then(|entry| entry.proposals.get(&id).cloned()))
+}
+
+#[cfg(test)]
+fn cache_remove(store: &Arc<Store>, id: ProposalIdentifier) -> Result<(), ProposalError> {
+    let mut entries = cache().lock().map_err(|_| ProposalError::Concurrency)?;
+    entries.retain(|entry| entry.store.strong_count() > 0);
+    let weak = Arc::downgrade(store);
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| std::sync::Weak::ptr_eq(&entry.store, &weak))
+    {
+        entry.proposals.remove(&id);
+    }
+    Ok(())
+}
+
+fn cache_ids(store: &Arc<Store>) -> Result<Vec<ProposalIdentifier>, ProposalError> {
+    let mut entries = cache().lock().map_err(|_| ProposalError::Concurrency)?;
+    entries.retain(|entry| entry.store.strong_count() > 0);
+    let weak = Arc::downgrade(store);
+    Ok(entries
+        .iter()
+        .find(|entry| std::sync::Weak::ptr_eq(&entry.store, &weak))
+        .map(|entry| entry.proposals.keys().copied().collect())
+        .unwrap_or_default())
 }
 
 fn annex_key(id: ProposalIdentifier) -> String {
@@ -300,6 +362,7 @@ fn encode_proposal(proposal: &Proposal) -> Result<Vec<u8>, ProposalError> {
             .map_or(0, |commit| commit.0)
             .to_le_bytes(),
     );
+    encode_proposal_extension(&mut output, proposal)?;
     if output.len() > PROPOSAL_MAX_BYTES {
         return Err(ProposalError::LimitExceeded {
             field: "proposition_octets".to_owned(),
@@ -307,6 +370,1119 @@ fn encode_proposal(proposal: &Proposal) -> Result<Vec<u8>, ProposalError> {
         });
     }
     Ok(output)
+}
+
+const PROPOSAL_EXT_MAGIC: &[u8] = b"NPEXT1\0";
+
+fn push_u32_checked(output: &mut Vec<u8>, value: u32) -> Result<(), ProposalError> {
+    if output.len().saturating_add(4) > PROPOSAL_MAX_BYTES {
+        return Err(ProposalError::LimitExceeded {
+            field: "proposition_octets".to_owned(),
+            maximum: PROPOSAL_MAX_BYTES,
+        });
+    }
+    output.extend_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn push_u64_checked(output: &mut Vec<u8>, value: u64) -> Result<(), ProposalError> {
+    if output.len().saturating_add(8) > PROPOSAL_MAX_BYTES {
+        return Err(ProposalError::LimitExceeded {
+            field: "proposition_octets".to_owned(),
+            maximum: PROPOSAL_MAX_BYTES,
+        });
+    }
+    output.extend_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn push_u8_checked(output: &mut Vec<u8>, value: u8) -> Result<(), ProposalError> {
+    if output.len().saturating_add(1) > PROPOSAL_MAX_BYTES {
+        return Err(ProposalError::LimitExceeded {
+            field: "proposition_octets".to_owned(),
+            maximum: PROPOSAL_MAX_BYTES,
+        });
+    }
+    output.push(value);
+    Ok(())
+}
+
+fn push_raw_checked(output: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ProposalError> {
+    if output.len().saturating_add(bytes.len()) > PROPOSAL_MAX_BYTES {
+        return Err(ProposalError::LimitExceeded {
+            field: "proposition_octets".to_owned(),
+            maximum: PROPOSAL_MAX_BYTES,
+        });
+    }
+    output.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn encode_datastore_tag(ds: nos_data::tree::IdDatastore) -> u8 {
+    match ds {
+        nos_data::tree::IdDatastore::Running => 0,
+        nos_data::tree::IdDatastore::Candidate => 1,
+        nos_data::tree::IdDatastore::Startup => 2,
+        nos_data::tree::IdDatastore::Intended => 3,
+        nos_data::tree::IdDatastore::Operational => 4,
+    }
+}
+
+fn decode_datastore_tag(tag: u8) -> Result<nos_data::tree::IdDatastore, ProposalError> {
+    match tag {
+        0 => Ok(nos_data::tree::IdDatastore::Running),
+        1 => Ok(nos_data::tree::IdDatastore::Candidate),
+        2 => Ok(nos_data::tree::IdDatastore::Startup),
+        3 => Ok(nos_data::tree::IdDatastore::Intended),
+        4 => Ok(nos_data::tree::IdDatastore::Operational),
+        _ => Err(ProposalError::InvalidPlan {
+            reason: "unknown datastore tag in proposal attachment".to_owned(),
+        }),
+    }
+}
+
+fn encode_txn_step(
+    output: &mut Vec<u8>,
+    step: &crate::transaction::TransactionStep,
+) -> Result<(), ProposalError> {
+    use crate::transaction::TransactionStep as TS;
+    match *step {
+        TS::LockAction(ds) => {
+            push_u8_checked(output, 1)?;
+            push_u8_checked(output, encode_datastore_tag(ds))?;
+        }
+        TS::CheckSync => push_u8_checked(output, 2)?,
+        TS::Edit(ds) => {
+            push_u8_checked(output, 3)?;
+            push_u8_checked(output, encode_datastore_tag(ds))?;
+        }
+        TS::Validate(ds) => {
+            push_u8_checked(output, 4)?;
+            push_u8_checked(output, encode_datastore_tag(ds))?;
+        }
+        TS::CommitConfirmed {
+            timeout,
+            with_persist,
+        } => {
+            push_u8_checked(output, 5)?;
+            let nanos = timeout.as_nanos().min(u128::from(u64::MAX)) as u64;
+            push_u64_checked(output, nanos)?;
+            push_u8_checked(output, u8::from(with_persist))?;
+        }
+        TS::CommitSimple => push_u8_checked(output, 6)?,
+        TS::Confirm { with_persist } => {
+            push_u8_checked(output, 7)?;
+            push_u8_checked(output, u8::from(with_persist))?;
+        }
+        TS::Reread => push_u8_checked(output, 8)?,
+        TS::Unlock(ds) => {
+            push_u8_checked(output, 9)?;
+            push_u8_checked(output, encode_datastore_tag(ds))?;
+        }
+        TS::Cancel { with_persist } => {
+            push_u8_checked(output, 10)?;
+            push_u8_checked(output, u8::from(with_persist))?;
+        }
+        TS::Abandon => push_u8_checked(output, 11)?,
+        TS::Restore => push_u8_checked(output, 12)?,
+    }
+    Ok(())
+}
+
+fn decode_txn_step(
+    r: &mut ProposalReader<'_>,
+) -> Result<crate::transaction::TransactionStep, ProposalError> {
+    use crate::transaction::TransactionStep as TS;
+    match r.u8()? {
+        1 => Ok(TS::LockAction(decode_datastore_tag(r.u8()?)?)),
+        2 => Ok(TS::CheckSync),
+        3 => Ok(TS::Edit(decode_datastore_tag(r.u8()?)?)),
+        4 => Ok(TS::Validate(decode_datastore_tag(r.u8()?)?)),
+        5 => {
+            let nanos = r.u64()?;
+            let with_persist = r.bool_flag()?;
+            Ok(TS::CommitConfirmed {
+                timeout: std::time::Duration::from_nanos(nanos),
+                with_persist,
+            })
+        }
+        6 => Ok(TS::CommitSimple),
+        7 => Ok(TS::Confirm {
+            with_persist: r.bool_flag()?,
+        }),
+        8 => Ok(TS::Reread),
+        9 => Ok(TS::Unlock(decode_datastore_tag(r.u8()?)?)),
+        10 => Ok(TS::Cancel {
+            with_persist: r.bool_flag()?,
+        }),
+        11 => Ok(TS::Abandon),
+        12 => Ok(TS::Restore),
+        _ => Err(ProposalError::InvalidPlan {
+            reason: "unknown transaction step in proposal attachment".to_owned(),
+        }),
+    }
+}
+
+fn encode_proposal_extension(
+    output: &mut Vec<u8>,
+    proposal: &Proposal,
+) -> Result<(), ProposalError> {
+    use nos_data::codec_xml::{EncodingOptions, encoder_edition_xml};
+    use nos_store::format::{LogEntry, RecordedChange, RecordedCommit, encode_entry};
+    use nos_yang::context::{SchemaFingerprint, YangContext};
+
+    push_raw_checked(output, PROPOSAL_EXT_MAGIC)?;
+    let mut schemas: BTreeMap<SchemaFingerprint, Arc<YangContext>> = BTreeMap::new();
+    for target in proposal.content.modifications.values() {
+        let schema = match target {
+            ModificationTarget::Wanted(tree) => Arc::clone(tree.schema()),
+            ModificationTarget::Edition(edition) => Arc::clone(&edition.schema),
+        };
+        schemas.entry(schema.fingerprint()).or_insert(schema);
+    }
+    if let Some(plan) = &proposal.plan {
+        for pe in &plan.devices {
+            let schema = Arc::clone(pe.plan.desired.schema());
+            schemas.entry(schema.fingerprint()).or_insert(schema);
+        }
+    }
+    let schema_count = u32::try_from(schemas.len()).map_err(|_| ProposalError::LimitExceeded {
+        field: "schemas_proposition".to_owned(),
+        maximum: u32::MAX as usize,
+    })?;
+    push_u32_checked(output, schema_count)?;
+    for (fp, schema) in &schemas {
+        push_raw_checked(output, &fp.bytes())?;
+        let modules = schema.modules_ref();
+        let mod_count = u32::try_from(modules.len()).map_err(|_| ProposalError::LimitExceeded {
+            field: "modules_proposition".to_owned(),
+            maximum: u32::MAX as usize,
+        })?;
+        push_u32_checked(output, mod_count)?;
+        for m in modules {
+            add_text(output, &m.name)?;
+            match &m.revision {
+                Some(rev) => {
+                    push_u8_checked(output, 1)?;
+                    add_text(output, rev)?;
+                }
+                None => push_u8_checked(output, 0)?,
+            }
+            push_u8_checked(output, u8::from(m.implemented))?;
+            let feat_count = u32::try_from(m.active_features.len()).map_err(|_| {
+                ProposalError::LimitExceeded {
+                    field: "features_proposition".to_owned(),
+                    maximum: u32::MAX as usize,
+                }
+            })?;
+            push_u32_checked(output, feat_count)?;
+            for feat in &m.active_features {
+                add_text(output, feat)?;
+            }
+            let yang = schema
+                .module_yang(&m.name)
+                .map_err(|_| ProposalError::InvalidPlan {
+                    reason: format!("cannot serialize YANG module {}", m.name),
+                })?;
+            add_text(output, &yang)?;
+        }
+    }
+
+    for target in proposal.content.modifications.values() {
+        let fp = match target {
+            ModificationTarget::Wanted(tree) => tree.fingerprint_schema(),
+            ModificationTarget::Edition(edition) => edition.schema.fingerprint(),
+        };
+        push_raw_checked(output, &fp.bytes())?;
+    }
+
+    match &proposal.content.strategy {
+        None => push_u8_checked(output, 0)?,
+        Some(WavesStrategy::Canary) => push_u8_checked(output, 1)?,
+        Some(WavesStrategy::FixedSize(size)) => {
+            push_u8_checked(output, 2)?;
+            push_u64_checked(output, *size as u64)?;
+        }
+        Some(WavesStrategy::Percentage(pct)) => {
+            push_u8_checked(output, 3)?;
+            push_u8_checked(output, *pct)?;
+        }
+        Some(WavesStrategy::Groups(groups)) => {
+            push_u8_checked(output, 4)?;
+            let group_count =
+                u32::try_from(groups.len()).map_err(|_| ProposalError::LimitExceeded {
+                    field: "groupes_vagues".to_owned(),
+                    maximum: u32::MAX as usize,
+                })?;
+            push_u32_checked(output, group_count)?;
+            for g in groups {
+                let dev_count =
+                    u32::try_from(g.len()).map_err(|_| ProposalError::LimitExceeded {
+                        field: "equipements_vague".to_owned(),
+                        maximum: u32::MAX as usize,
+                    })?;
+                push_u32_checked(output, dev_count)?;
+                for dev in g {
+                    add_text(output, dev.as_str())?;
+                }
+            }
+        }
+    }
+
+    if let Some(plan) = &proposal.plan {
+        for pe in &plan.devices {
+            let p = &pe.plan;
+            push_raw_checked(output, &p.fingerprint_schema.bytes())?;
+            push_u64_checked(output, p.id.value())?;
+            push_u64_checked(output, p.version_base.0)?;
+            push_u8_checked(output, encode_datastore_tag(p.target))?;
+            let def_op = match p.default_operation {
+                nos_data::merge::DefaultOperation::Merge => 0u8,
+                nos_data::merge::DefaultOperation::Replacement => 1u8,
+                nos_data::merge::DefaultOperation::NoneEntry => 2u8,
+            };
+            push_u8_checked(output, def_op)?;
+            let def_mode = match p.defaults_mode {
+                nos_data::defaults::DefaultMode::Reduce => 0u8,
+                nos_data::defaults::DefaultMode::Explicit => 1u8,
+                nos_data::defaults::DefaultMode::ReportAll => 2u8,
+                nos_data::defaults::DefaultMode::ReportAllBrands => 3u8,
+            };
+            push_u8_checked(output, def_mode)?;
+            push_raw_checked(output, p.fingerprint.bytes())?;
+            let step_count =
+                u32::try_from(p.steps.len()).map_err(|_| ProposalError::LimitExceeded {
+                    field: "etapes_plan".to_owned(),
+                    maximum: u32::MAX as usize,
+                })?;
+            push_u32_checked(output, step_count)?;
+            for step in &p.steps {
+                use crate::plan::PlanStep as PS;
+                match *step {
+                    PS::LockAction(ds) => {
+                        push_u8_checked(output, 1)?;
+                        push_u8_checked(output, encode_datastore_tag(ds))?;
+                    }
+                    PS::CheckSync => push_u8_checked(output, 2)?,
+                    PS::Edit(ds) => {
+                        push_u8_checked(output, 3)?;
+                        push_u8_checked(output, encode_datastore_tag(ds))?;
+                    }
+                    PS::Validate(ds) => {
+                        push_u8_checked(output, 4)?;
+                        push_u8_checked(output, encode_datastore_tag(ds))?;
+                    }
+                    PS::ValidateCandidate => push_u8_checked(output, 5)?,
+                    PS::Unlock(ds) => {
+                        push_u8_checked(output, 6)?;
+                        push_u8_checked(output, encode_datastore_tag(ds))?;
+                    }
+                }
+            }
+            let rev_xml = encoder_edition_xml(&p.revision_sent, &EncodingOptions::default())
+                .map_err(|_| ProposalError::InvalidPlan {
+                    reason: "plan revision edition not serializable".to_owned(),
+                })?;
+            add_text(output, &rev_xml)?;
+            let diff_entry = LogEntry {
+                index: 1,
+                term: 0,
+                commit: RecordedCommit {
+                    author: "proposal".to_owned(),
+                    message: String::new(),
+                    timestamp: Timestamp(0),
+                    changes: vec![RecordedChange::Config {
+                        device: p.device.clone(),
+                        base: Some(p.version_base),
+                        fingerprint_schema: p.fingerprint_schema,
+                        difference: p.difference.clone(),
+                    }],
+                },
+            };
+            let diff_bytes = encode_entry(&diff_entry).map_err(|_| ProposalError::InvalidPlan {
+                reason: "plan difference not serializable".to_owned(),
+            })?;
+            add_bytes(output, &diff_bytes)?;
+            let mode_tag = match pe.sequence.mode {
+                crate::transaction::ModeProtection::ConfirmedCandidate { with_persist: true } => {
+                    0u8
+                }
+                crate::transaction::ModeProtection::ConfirmedCandidate {
+                    with_persist: false,
+                } => 1u8,
+                crate::transaction::ModeProtection::CandidateSimple => 2u8,
+                crate::transaction::ModeProtection::RunningOnly => 3u8,
+            };
+            push_u8_checked(output, mode_tag)?;
+            for list in [
+                &pe.sequence.preparation,
+                &pe.sequence.decision,
+                &pe.sequence.end,
+            ] {
+                let count =
+                    u32::try_from(list.len()).map_err(|_| ProposalError::LimitExceeded {
+                        field: "sequence_equipement".to_owned(),
+                        maximum: u32::MAX as usize,
+                    })?;
+                push_u32_checked(output, count)?;
+                for s in list {
+                    encode_txn_step(output, s)?;
+                }
+            }
+        }
+        let annex_count =
+            u32::try_from(plan.annexes.len()).map_err(|_| ProposalError::LimitExceeded {
+                field: "annexes_plan".to_owned(),
+                maximum: u32::MAX as usize,
+            })?;
+        push_u32_checked(output, annex_count)?;
+        for (k, v) in &plan.annexes {
+            add_text(output, k)?;
+            match v {
+                Some(bytes) => {
+                    push_u8_checked(output, 1)?;
+                    add_bytes(output, bytes)?;
+                }
+                None => push_u8_checked(output, 0)?,
+            }
+        }
+    }
+    Ok(())
+}
+
+struct ProposalReader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ProposalReader<'a> {
+    fn invalid(reason: &str) -> ProposalError {
+        ProposalError::InvalidPlan {
+            reason: reason.to_owned(),
+        }
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    fn slice(&mut self, len: usize) -> Result<&'a [u8], ProposalError> {
+        let end = self
+            .pos
+            .checked_add(len)
+            .ok_or_else(|| Self::invalid("corrupted proposal offset"))?;
+        let s = self
+            .bytes
+            .get(self.pos..end)
+            .ok_or_else(|| Self::invalid("truncated proposal attachment"))?;
+        self.pos = end;
+        Ok(s)
+    }
+
+    fn u8(&mut self) -> Result<u8, ProposalError> {
+        Ok(self.slice(1)?[0])
+    }
+
+    fn bool_flag(&mut self) -> Result<bool, ProposalError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Self::invalid("corrupted boolean flag in proposal")),
+        }
+    }
+
+    fn u32_usize(&mut self) -> Result<usize, ProposalError> {
+        let s = self.slice(4)?;
+        Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
+    }
+
+    fn u64(&mut self) -> Result<u64, ProposalError> {
+        let s = self.slice(8)?;
+        let mut arr = [0u8; 8];
+        arr.copy_from_slice(s);
+        Ok(u64::from_le_bytes(arr))
+    }
+
+    fn u128(&mut self) -> Result<u128, ProposalError> {
+        let s = self.slice(16)?;
+        let mut arr = [0u8; 16];
+        arr.copy_from_slice(s);
+        Ok(u128::from_le_bytes(arr))
+    }
+
+    fn bytes_32(&mut self) -> Result<[u8; 32], ProposalError> {
+        let s = self.slice(32)?;
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(s);
+        Ok(arr)
+    }
+
+    fn field(&mut self) -> Result<&'a [u8], ProposalError> {
+        let n = self.u32_usize()?;
+        if n > self.remaining() || n > PROPOSAL_MAX_BYTES {
+            return Err(Self::invalid("corrupted field length in proposal"));
+        }
+        self.slice(n)
+    }
+
+    fn text(&mut self) -> Result<String, ProposalError> {
+        let raw = self.field()?;
+        String::from_utf8(raw.to_vec())
+            .map_err(|_| Self::invalid("invalid UTF-8 in proposal attachment"))
+    }
+
+    fn identity(&mut self) -> Result<ActorIdentity, ProposalError> {
+        use nos_store::audit::EntryListener;
+        let user = self.text()?;
+        let listener_text = self.text()?;
+        let listener = match listener_text.as_str() {
+            "Netconf" => EntryListener::Netconf,
+            "Restconf" => EntryListener::Restconf,
+            "Cli" => EntryListener::Cli,
+            "JsonRpc" => EntryListener::JsonRpc,
+            "Python" => EntryListener::Python,
+            "Internal" => EntryListener::Internal,
+            _ => return Err(Self::invalid("unknown actor listener in proposal")),
+        };
+        let mut id = ActorIdentity::new_value(&user, listener)
+            .map_err(|_| Self::invalid("invalid actor identity in proposal"))?;
+        if self.bool_flag()? {
+            let addr: std::net::IpAddr = self
+                .text()?
+                .parse()
+                .map_err(|_| Self::invalid("invalid actor IP address in proposal"))?;
+            id = id.with_address(Some(addr));
+        }
+        if self.bool_flag()? {
+            let session = self.text()?;
+            id = id
+                .with_session(&session)
+                .map_err(|_| Self::invalid("invalid actor session in proposal"))?;
+        }
+        Ok(id)
+    }
+}
+
+struct MapSchemasProvider(
+    BTreeMap<nos_yang::context::SchemaFingerprint, Arc<nos_yang::context::YangContext>>,
+);
+
+impl nos_store::format::SchemasProvider for MapSchemasProvider {
+    fn schema(
+        &self,
+        fingerprint: nos_yang::context::SchemaFingerprint,
+    ) -> Option<Arc<nos_yang::context::YangContext>> {
+        self.0.get(&fingerprint).cloned()
+    }
+}
+
+struct DecodedModuleSpec {
+    name: String,
+    revision: Option<String>,
+    implemented: bool,
+    features: Vec<String>,
+    yang_text: String,
+}
+
+fn rebuild_yang_context(
+    modules: &[DecodedModuleSpec],
+) -> Result<Arc<nos_yang::context::YangContext>, ProposalError> {
+    use nos_yang::context::{ContextBuilder, FormatSource};
+
+    let build_base = || -> Result<ContextBuilder, ProposalError> {
+        let mut builder = ContextBuilder::new();
+        for m in modules {
+            if m.implemented {
+                builder = builder
+                    .add_module_text(&m.yang_text, FormatSource::Yang)
+                    .map_err(|_| {
+                        ProposalReader::invalid("invalid YANG module in proposal attachment")
+                    })?;
+                if !m.features.is_empty() {
+                    let refs: Vec<&str> = m.features.iter().map(String::as_str).collect();
+                    builder = builder.activate_features(&m.name, &refs);
+                }
+            }
+        }
+        Ok(builder)
+    };
+
+    let has_non_implemented = modules.iter().any(|m| !m.implemented);
+    if !has_non_implemented && let Ok(compiled) = build_base()?.compile() {
+        return Ok(Arc::new(compiled));
+    }
+    if let Ok(compiled) = build_base()?.compile() {
+        return Ok(Arc::new(compiled));
+    }
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "nos-prop-yang-{}",
+        crate::tracked::IdTransaction::new().value()
+    ));
+    std::fs::create_dir_all(&temp_dir).map_err(|_| {
+        ProposalReader::invalid("cannot create temporary directory for YANG import")
+    })?;
+    let outcome = (|| -> Result<Arc<nos_yang::context::YangContext>, ProposalError> {
+        for m in modules {
+            if !m.implemented {
+                let filename = match &m.revision {
+                    Some(r) => format!("{}@{r}.yang", m.name),
+                    None => format!("{}.yang", m.name),
+                };
+                std::fs::write(temp_dir.join(filename), m.yang_text.as_bytes()).map_err(|_| {
+                    ProposalReader::invalid("cannot write imported YANG module for proposal")
+                })?;
+            }
+        }
+        let compiled = build_base()?
+            .search_path(&temp_dir)
+            .compile()
+            .map_err(|_| ProposalReader::invalid("cannot compile YANG schema of proposal"))?;
+        Ok(Arc::new(compiled))
+    })();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    outcome
+}
+
+fn parse_status(text: &str) -> Result<ProposalStatus, ProposalError> {
+    match text {
+        "brouillon" => Ok(ProposalStatus::Draft),
+        "plan-calcule" => Ok(ProposalStatus::ComputedPlan),
+        "en-revue" => Ok(ProposalStatus::InReview),
+        "approuvee" => Ok(ProposalStatus::Approved),
+        "rejetee" => Ok(ProposalStatus::RejectedProposal),
+        "en-deploiement" => Ok(ProposalStatus::InDeployment),
+        "deployee" => Ok(ProposalStatus::Deployed),
+        "echouee" => Ok(ProposalStatus::Unsuccessful),
+        "perimee" => Ok(ProposalStatus::Stale),
+        _ => Err(ProposalReader::invalid("unknown proposal status")),
+    }
+}
+
+fn decode_proposal(bytes: &[u8]) -> Result<Proposal, ProposalError> {
+    use nos_data::codec_xml::{DecodingOptions, decoder_edition_xml, decoder_xml};
+    use nos_store::format::{RecordedChange, decode_entry};
+    use nos_yang::context::SchemaFingerprint;
+
+    if bytes.len() > PROPOSAL_MAX_BYTES || !bytes.starts_with(b"nos-proposition-v1\0") {
+        return Err(ProposalError::InvalidPlan {
+            reason: "unknown or corrupted proposal attachment".to_owned(),
+        });
+    }
+    let mut r = ProposalReader {
+        bytes,
+        pos: b"nos-proposition-v1\0".len(),
+    };
+    let id: ProposalIdentifier = r.text()?.parse()?;
+    let status = parse_status(&r.text()?)?;
+    let title = r.text()?;
+    let author = r.identity()?;
+    let created_on = Timestamp(r.u64()?);
+
+    let mod_count = r.u32_usize()?;
+    if mod_count > r.remaining() / 5 {
+        return Err(ProposalReader::invalid("invalid modification count"));
+    }
+    let mut raw_mods: Vec<(DeviceId, u8, String)> = Vec::with_capacity(mod_count);
+    for _ in 0..mod_count {
+        let dev = DeviceId::new(&r.text()?)
+            .map_err(|_| ProposalReader::invalid("invalid device identifier in proposal"))?;
+        let kind = r.u8()?;
+        if kind != 0 && kind != 1 {
+            return Err(ProposalReader::invalid("unknown modification kind"));
+        }
+        let xml = r.text()?;
+        raw_mods.push((dev, kind, xml));
+    }
+    let _legacy_strategy_debug = r.text()?;
+
+    struct RawPlanHeader {
+        id: crate::tracked::IdTransaction,
+        fingerprint: PlanFingerprint,
+        confirmed: Option<std::time::Duration>,
+        token: String,
+        decision_timeout: std::time::Duration,
+        devices: Vec<(DeviceId, Vec<u8>, String)>,
+    }
+
+    let raw_plan = if r.bool_flag()? {
+        let plan_id = crate::tracked::IdTransaction::from_value(r.u64()?);
+        let fp = PlanFingerprint::from_bytes(r.bytes_32()?);
+        let confirmed = if r.bool_flag()? {
+            let nanos = r.u128()?;
+            Some(std::time::Duration::from_nanos(
+                nanos.min(u128::from(u64::MAX)) as u64,
+            ))
+        } else {
+            None
+        };
+        let token = r.text()?;
+        let dec_nanos = r.u128()?;
+        let decision_timeout =
+            std::time::Duration::from_nanos(dec_nanos.min(u128::from(u64::MAX)) as u64);
+        let dev_count = r.u32_usize()?;
+        if dev_count > r.remaining() / 16 {
+            return Err(ProposalReader::invalid("invalid plan device count"));
+        }
+        let mut devices = Vec::with_capacity(dev_count);
+        for _ in 0..dev_count {
+            let dev = DeviceId::new(&r.text()?)
+                .map_err(|_| ProposalReader::invalid("invalid plan device id"))?;
+            let load = r.field()?.to_vec();
+            let _display = r.text()?;
+            let desired_xml = r.text()?;
+            devices.push((dev, load, desired_xml));
+        }
+        Some(RawPlanHeader {
+            id: plan_id,
+            fingerprint: fp,
+            confirmed,
+            token,
+            decision_timeout,
+            devices,
+        })
+    } else {
+        None
+    };
+
+    let fingerprint_content = if r.bool_flag()? {
+        Some(PlanFingerprint::from_bytes(r.bytes_32()?))
+    } else {
+        None
+    };
+
+    let verdict_count = r.u32_usize()?;
+    if verdict_count > r.remaining() / 9 {
+        return Err(ProposalReader::invalid("invalid verdict count"));
+    }
+    let mut verdicts = Vec::with_capacity(verdict_count);
+    for _ in 0..verdict_count {
+        let rule = r.text()?;
+        let issue = match r.u8()? {
+            0 => crate::rules::Issue::Authorized,
+            1 => crate::rules::Issue::Warn,
+            2 => crate::rules::Issue::Blocked,
+            _ => return Err(ProposalReader::invalid("invalid verdict issue")),
+        };
+        let v_count = r.u32_usize()?;
+        if v_count > r.remaining() / 20 {
+            return Err(ProposalReader::invalid("invalid violation count"));
+        }
+        let mut violations = Vec::with_capacity(v_count);
+        for _ in 0..v_count {
+            let dev_text = r.text()?;
+            let device = if dev_text.is_empty() {
+                None
+            } else {
+                Some(
+                    DeviceId::new(&dev_text)
+                        .map_err(|_| ProposalReader::invalid("invalid violation device"))?,
+                )
+            };
+            let path_text = r.text()?;
+            let path = (!path_text.is_empty()).then_some(path_text);
+            let explanation = r.text()?;
+            let idx_raw = r.u64()?;
+            let line_index = if idx_raw == u64::MAX {
+                None
+            } else {
+                usize::try_from(idx_raw).ok()
+            };
+            violations.push(crate::rules::Violation {
+                device,
+                line_index,
+                path,
+                explanation,
+            });
+        }
+        let waiver = if r.bool_flag()? {
+            let w_rule = r.text()?;
+            let w_actor = r.identity()?;
+            let w_author = r.identity()?;
+            let w_just = r.text()?;
+            let w_fp = PlanFingerprint::from_bytes(r.bytes_32()?);
+            let w_ts = Timestamp(r.u64()?);
+            Some(Waiver {
+                rule: w_rule,
+                actor: w_actor,
+                author_plan: w_author,
+                justification: w_just,
+                fingerprint_plan: w_fp,
+                timestamp: w_ts,
+            })
+        } else {
+            None
+        };
+        verdicts.push(RuleVerdict {
+            rule,
+            issue,
+            violations,
+            waiver,
+        });
+    }
+
+    let comment_count = r.u32_usize()?;
+    if comment_count > COMMENTS_MAX || comment_count > r.remaining() / 16 {
+        return Err(ProposalReader::invalid("invalid comment count"));
+    }
+    let mut comments = Vec::with_capacity(comment_count);
+    for _ in 0..comment_count {
+        let c_author = r.identity()?;
+        let c_ts = Timestamp(r.u64()?);
+        let c_obsolete = r.bool_flag()?;
+        let c_text = r.text()?;
+        let c_line = if r.bool_flag()? {
+            let dev = DeviceId::new(&r.text()?)
+                .map_err(|_| ProposalReader::invalid("invalid comment device"))?;
+            let idx = usize::try_from(r.u64()?)
+                .map_err(|_| ProposalReader::invalid("invalid comment line index"))?;
+            Some(LineRef {
+                device: dev,
+                index_value: idx,
+            })
+        } else {
+            None
+        };
+        comments.push(PlanComment {
+            author: c_author,
+            timestamp: c_ts,
+            line: c_line,
+            obsolete: c_obsolete,
+            text: c_text,
+        });
+    }
+
+    let notice_count = r.u32_usize()?;
+    if notice_count > r.remaining() / 16 {
+        return Err(ProposalReader::invalid("invalid notice count"));
+    }
+    let mut notice = Vec::with_capacity(notice_count);
+    for _ in 0..notice_count {
+        let n_actor = r.identity()?;
+        let n_ts = Timestamp(r.u64()?);
+        let n_approved = r.bool_flag()?;
+        let pat_text = r.text()?;
+        let pattern = (!pat_text.is_empty()).then_some(pat_text);
+        let fingerprint = if r.bool_flag()? {
+            Some(PlanFingerprint::from_bytes(r.bytes_32()?))
+        } else {
+            None
+        };
+        notice.push(Notice {
+            actor: n_actor,
+            timestamp: n_ts,
+            approved: n_approved,
+            pattern,
+            fingerprint,
+        });
+    }
+
+    let waiver_count = r.u32_usize()?;
+    if waiver_count > r.remaining() / 48 {
+        return Err(ProposalReader::invalid("invalid waiver count"));
+    }
+    let mut waivers = Vec::with_capacity(waiver_count);
+    for _ in 0..waiver_count {
+        let w_rule = r.text()?;
+        let w_actor = r.identity()?;
+        let w_author = r.identity()?;
+        let w_just = r.text()?;
+        let w_fp = PlanFingerprint::from_bytes(r.bytes_32()?);
+        let w_ts = Timestamp(r.u64()?);
+        waivers.push(Waiver {
+            rule: w_rule,
+            actor: w_actor,
+            author_plan: w_author,
+            justification: w_just,
+            fingerprint_plan: w_fp,
+            timestamp: w_ts,
+        });
+    }
+
+    let commit_raw = r.u64()?;
+    let commit_deployment = (commit_raw != 0).then_some(CommitNumber(commit_raw));
+
+    if r.remaining() == 0 {
+        if raw_mods.is_empty() && raw_plan.is_none() {
+            return Ok(Proposal {
+                id,
+                title,
+                author,
+                created_on,
+                status,
+                content: ProposalContent {
+                    modifications: BTreeMap::new(),
+                    strategy: None,
+                },
+                plan: None,
+                fingerprint_content,
+                verdicts,
+                waivers,
+                comments,
+                notice,
+                commit_deployment,
+            });
+        }
+        return Err(ProposalReader::invalid(
+            "legacy proposal attachment missing schema extension",
+        ));
+    }
+
+    let ext_magic = r.slice(PROPOSAL_EXT_MAGIC.len())?;
+    if ext_magic != PROPOSAL_EXT_MAGIC {
+        return Err(ProposalReader::invalid(
+            "unknown proposal attachment extension",
+        ));
+    }
+    let schema_count = r.u32_usize()?;
+    if schema_count > r.remaining() / 36 {
+        return Err(ProposalReader::invalid("invalid schema count in proposal"));
+    }
+    let mut schemas: BTreeMap<SchemaFingerprint, Arc<nos_yang::context::YangContext>> =
+        BTreeMap::new();
+    for _ in 0..schema_count {
+        let fp = SchemaFingerprint::from_bytes(r.bytes_32()?);
+        let m_count = r.u32_usize()?;
+        if m_count > r.remaining() / 10 {
+            return Err(ProposalReader::invalid("invalid module count in proposal"));
+        }
+        let mut mods = Vec::with_capacity(m_count);
+        for _ in 0..m_count {
+            let name = r.text()?;
+            let rev = if r.bool_flag()? {
+                Some(r.text()?)
+            } else {
+                None
+            };
+            let implemented = r.bool_flag()?;
+            let f_count = r.u32_usize()?;
+            if f_count > r.remaining() / 4 {
+                return Err(ProposalReader::invalid("invalid feature count in proposal"));
+            }
+            let mut feats = Vec::with_capacity(f_count);
+            for _ in 0..f_count {
+                feats.push(r.text()?);
+            }
+            let yang = r.text()?;
+            mods.push(DecodedModuleSpec {
+                name,
+                revision: rev,
+                implemented,
+                features: feats,
+                yang_text: yang,
+            });
+        }
+        let compiled = rebuild_yang_context(&mods)?;
+        schemas.insert(fp, compiled);
+    }
+
+    let mut modifications = BTreeMap::new();
+    for (dev, kind, xml) in raw_mods {
+        let fp = SchemaFingerprint::from_bytes(r.bytes_32()?);
+        let schema = schemas
+            .get(&fp)
+            .cloned()
+            .ok_or_else(|| ProposalReader::invalid("missing YANG schema for modification"))?;
+        let target = if kind == 0 {
+            let tree = decoder_xml(&schema, xml.as_bytes(), &DecodingOptions::default())
+                .map_err(|_| ProposalReader::invalid("invalid Wanted XML in proposal"))?;
+            ModificationTarget::Wanted(tree)
+        } else {
+            let edition = decoder_edition_xml(&schema, xml.as_bytes(), &DecodingOptions::default())
+                .map_err(|_| ProposalReader::invalid("invalid Edition XML in proposal"))?;
+            ModificationTarget::Edition(edition)
+        };
+        modifications.insert(dev, target);
+    }
+
+    let strategy = match r.u8()? {
+        0 => None,
+        1 => Some(WavesStrategy::Canary),
+        2 => {
+            let sz = usize::try_from(r.u64()?)
+                .map_err(|_| ProposalReader::invalid("invalid wave size"))?;
+            Some(WavesStrategy::FixedSize(sz))
+        }
+        3 => Some(WavesStrategy::Percentage(r.u8()?)),
+        4 => {
+            let g_count = r.u32_usize()?;
+            if g_count > r.remaining() / 4 {
+                return Err(ProposalReader::invalid("invalid wave group count"));
+            }
+            let mut groups = Vec::with_capacity(g_count);
+            for _ in 0..g_count {
+                let d_count = r.u32_usize()?;
+                if d_count > r.remaining() / 4 {
+                    return Err(ProposalReader::invalid("invalid wave group device count"));
+                }
+                let mut g = Vec::with_capacity(d_count);
+                for _ in 0..d_count {
+                    let dev = DeviceId::new(&r.text()?)
+                        .map_err(|_| ProposalReader::invalid("invalid wave group device"))?;
+                    g.push(dev);
+                }
+                groups.push(g);
+            }
+            Some(WavesStrategy::Groups(groups))
+        }
+        _ => return Err(ProposalReader::invalid("unknown wave strategy tag")),
+    };
+
+    let provider = MapSchemasProvider(schemas.clone());
+    let plan = if let Some(header) = raw_plan {
+        let mut devices = Vec::with_capacity(header.devices.len());
+        for (dev, load, desired_xml) in header.devices {
+            let fp_schema = SchemaFingerprint::from_bytes(r.bytes_32()?);
+            let schema = schemas
+                .get(&fp_schema)
+                .cloned()
+                .ok_or_else(|| ProposalReader::invalid("missing YANG schema for plan device"))?;
+            let dev_plan_id = crate::tracked::IdTransaction::from_value(r.u64()?);
+            let version_base = CommitNumber(r.u64()?);
+            let target = decode_datastore_tag(r.u8()?)?;
+            let default_operation = match r.u8()? {
+                0 => nos_data::merge::DefaultOperation::Merge,
+                1 => nos_data::merge::DefaultOperation::Replacement,
+                2 => nos_data::merge::DefaultOperation::NoneEntry,
+                _ => return Err(ProposalReader::invalid("unknown default operation")),
+            };
+            let defaults_mode = match r.u8()? {
+                0 => nos_data::defaults::DefaultMode::Reduce,
+                1 => nos_data::defaults::DefaultMode::Explicit,
+                2 => nos_data::defaults::DefaultMode::ReportAll,
+                3 => nos_data::defaults::DefaultMode::ReportAllBrands,
+                _ => return Err(ProposalReader::invalid("unknown defaults mode")),
+            };
+            let dev_fp = PlanFingerprint::from_bytes(r.bytes_32()?);
+            let step_count = r.u32_usize()?;
+            if step_count > r.remaining() {
+                return Err(ProposalReader::invalid("invalid plan step count"));
+            }
+            let mut steps = Vec::with_capacity(step_count);
+            for _ in 0..step_count {
+                use crate::plan::PlanStep as PS;
+                let step = match r.u8()? {
+                    1 => PS::LockAction(decode_datastore_tag(r.u8()?)?),
+                    2 => PS::CheckSync,
+                    3 => PS::Edit(decode_datastore_tag(r.u8()?)?),
+                    4 => PS::Validate(decode_datastore_tag(r.u8()?)?),
+                    5 => PS::ValidateCandidate,
+                    6 => PS::Unlock(decode_datastore_tag(r.u8()?)?),
+                    _ => return Err(ProposalReader::invalid("unknown plan step tag")),
+                };
+                steps.push(step);
+            }
+            let rev_xml = r.text()?;
+            let revision_sent =
+                decoder_edition_xml(&schema, rev_xml.as_bytes(), &DecodingOptions::default())
+                    .map_err(|_| ProposalReader::invalid("invalid revision_sent XML"))?;
+            let diff_bytes = r.field()?;
+            let decoded_entry = decode_entry(diff_bytes, &provider)
+                .map_err(|_| ProposalReader::invalid("corrupted plan difference"))?;
+            let difference = match decoded_entry.commit.changes.into_iter().next() {
+                Some(RecordedChange::Config { difference, .. }) => difference,
+                _ => return Err(ProposalReader::invalid("missing plan difference change")),
+            };
+            let desired = decoder_xml(&schema, desired_xml.as_bytes(), &DecodingOptions::default())
+                .map_err(|_| ProposalReader::invalid("invalid desired XML in plan"))?;
+            let mode = match r.u8()? {
+                0 => crate::transaction::ModeProtection::ConfirmedCandidate { with_persist: true },
+                1 => crate::transaction::ModeProtection::ConfirmedCandidate {
+                    with_persist: false,
+                },
+                2 => crate::transaction::ModeProtection::CandidateSimple,
+                3 => crate::transaction::ModeProtection::RunningOnly,
+                _ => return Err(ProposalReader::invalid("unknown protection mode")),
+            };
+            let mut seq_lists = [Vec::new(), Vec::new(), Vec::new()];
+            for slot in &mut seq_lists {
+                let cnt = r.u32_usize()?;
+                if cnt > r.remaining() {
+                    return Err(ProposalReader::invalid("invalid sequence step count"));
+                }
+                let mut list = Vec::with_capacity(cnt);
+                for _ in 0..cnt {
+                    list.push(decode_txn_step(&mut r)?);
+                }
+                *slot = list;
+            }
+            let [preparation, decision, end] = seq_lists;
+            devices.push(crate::transaction::DevicePlan {
+                plan: crate::plan::Plan {
+                    id: dev_plan_id,
+                    device: dev.clone(),
+                    version_base,
+                    target,
+                    difference,
+                    desired,
+                    revision_sent,
+                    load,
+                    steps,
+                    fingerprint: dev_fp,
+                    default_operation,
+                    fingerprint_schema: fp_schema,
+                    defaults_mode,
+                },
+                sequence: crate::transaction::DeviceSequence {
+                    device: dev,
+                    mode,
+                    preparation,
+                    decision,
+                    end,
+                },
+            });
+        }
+        let annex_count = r.u32_usize()?;
+        if annex_count > r.remaining() / 5 {
+            return Err(ProposalReader::invalid("invalid plan annex count"));
+        }
+        let mut annexes = BTreeMap::new();
+        for _ in 0..annex_count {
+            let k = r.text()?;
+            let v = if r.bool_flag()? {
+                Some(r.field()?.to_vec())
+            } else {
+                None
+            };
+            annexes.insert(k, v);
+        }
+        Some(PlanTransaction {
+            id: header.id,
+            devices,
+            fingerprint: header.fingerprint,
+            confirmed: header.confirmed,
+            token: header.token,
+            decision_timeout: header.decision_timeout,
+            annexes,
+        })
+    } else {
+        None
+    };
+
+    if r.remaining() != 0 {
+        return Err(ProposalReader::invalid(
+            "trailing bytes in proposal attachment",
+        ));
+    }
+
+    Ok(Proposal {
+        id,
+        title,
+        author,
+        created_on,
+        status,
+        content: ProposalContent {
+            modifications,
+            strategy,
+        },
+        plan,
+        fingerprint_content,
+        verdicts,
+        waivers,
+        comments,
+        notice,
+        commit_deployment,
+    })
 }
 
 fn record_proposal(
@@ -334,11 +1510,7 @@ fn record_proposal(
         .audit
         .validate_commit_audited(commit, &[event])
         .map_err(audit_error)?;
-    let key = (Arc::as_ptr(&workflow.store) as usize, proposal.id);
-    cache()
-        .lock()
-        .map_err(|_| ProposalError::Concurrency)?
-        .insert(key, proposal.clone());
+    cache_insert(&workflow.store, proposal.clone())?;
     Ok(proposal)
 }
 
@@ -346,13 +1518,7 @@ fn load_proposal(
     workflow: &WorkflowProposal,
     id: ProposalIdentifier,
 ) -> Result<Proposal, ProposalError> {
-    let key = (Arc::as_ptr(&workflow.store) as usize, id);
-    if let Some(value) = cache()
-        .lock()
-        .map_err(|_| ProposalError::Concurrency)?
-        .get(&key)
-        .cloned()
-    {
+    if let Some(value) = cache_get(&workflow.store, id)? {
         return Ok(value);
     }
     let present = workflow
@@ -362,15 +1528,9 @@ fn load_proposal(
     let Some(bytes) = present else {
         return Err(ProposalError::Absent { id: id.to_string() });
     };
-    if !bytes.starts_with(b"nos-proposition-v1\0") {
-        return Err(ProposalError::InvalidPlan {
-            reason: "unknown or corrupted proposal attachment".to_owned(),
-        });
-    }
-    Err(ProposalError::InvalidPlan {
-        reason: "re-reading requires the YANG schema provider, missing from the workflow"
-            .to_owned(),
-    })
+    let decoded = decode_proposal(&bytes)?;
+    cache_insert(&workflow.store, decoded.clone())?;
+    Ok(decoded)
 }
 
 fn invalid_state(expected: &str, current: ProposalStatus) -> ProposalError {
@@ -437,13 +1597,45 @@ fn rules_context<'a, C: Connector>(
     }
 }
 
+fn pattern_has_unbound_variable(
+    pattern_text: &str,
+    variables: &BTreeMap<String, Vec<String>>,
+) -> bool {
+    let bytes = pattern_text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    || bytes[end] == b'_'
+                    || bytes[end] == b'-'
+                    || bytes[end] == b'.')
+            {
+                end += 1;
+            }
+            if end > start {
+                let name = &pattern_text[start..end];
+                if !variables.get(name).is_some_and(|vals| !vals.is_empty()) {
+                    return true;
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
 fn creation_contains_protected_path(
     plan: &PlanTransaction,
     violation: &crate::rules::Violation,
     pattern: &crate::rules::PathPattern,
     variables: &BTreeMap<String, Vec<String>>,
 ) -> bool {
-    if pattern.text().contains('$') && variables.is_empty() {
+    if pattern_has_unbound_variable(pattern.text(), variables) {
         return true;
     }
     let Some(pe) = violation.device.as_ref().and_then(|id| plan.plan_of(id)) else {
@@ -469,15 +1661,57 @@ fn creation_contains_protected_path(
     })
 }
 
+fn waiver_matches_plan(
+    waiver: &Waiver,
+    plan: &PlanTransaction,
+    accepted_plan_fp: Option<PlanFingerprint>,
+    accepted_content_fp: Option<PlanFingerprint>,
+) -> bool {
+    let current_content = fingerprint_content(plan);
+    if waiver.fingerprint_plan == plan.fingerprint || waiver.fingerprint_plan == current_content {
+        return true;
+    }
+    if accepted_content_fp == Some(current_content)
+        && accepted_plan_fp.is_some_and(|prev_fp| waiver.fingerprint_plan == prev_fp)
+    {
+        return true;
+    }
+    false
+}
+
+struct VerdictEvalParams<'a> {
+    plan: &'a PlanTransaction,
+    actor: &'a ActorIdentity,
+    waivers: &'a [Waiver],
+    wave_strategy: bool,
+    accepted_plan_fp: Option<PlanFingerprint>,
+    accepted_content_fp: Option<PlanFingerprint>,
+}
+
 fn evaluate_verdicts<C: Connector>(
     workflow: &WorkflowProposal,
     ctx: &TransactionContext<'_, C>,
-    plan: &PlanTransaction,
-    actor: &ActorIdentity,
-    waivers: &[Waiver],
-    wave_strategy: bool,
+    params: VerdictEvalParams<'_>,
 ) -> Result<Vec<RuleVerdict>, ProposalError> {
+    let VerdictEvalParams {
+        plan,
+        actor,
+        waivers,
+        wave_strategy,
+        accepted_plan_fp,
+        accepted_content_fp,
+    } = params;
     let context = rules_context(workflow, ctx, plan, actor, wave_strategy);
+    let mut effective_vars_by_device = BTreeMap::new();
+    for (id, dev_ctx) in &context.devices {
+        effective_vars_by_device.insert(
+            id.clone(),
+            workflow
+                .rules
+                .effective_device_variables(dev_ctx)
+                .map_err(ProposalError::Rules)?,
+        );
+    }
     let mut verdicts = workflow
         .rules
         .evaluate(plan, &context)
@@ -497,8 +1731,8 @@ fn evaluate_verdicts<C: Connector>(
                 let variables = violation
                     .device
                     .as_ref()
-                    .and_then(|id| context.devices.get(id))
-                    .map_or(&empty_variables, |device| &device.variables);
+                    .and_then(|id| effective_vars_by_device.get(id))
+                    .unwrap_or(&empty_variables);
                 creation_contains_protected_path(plan, violation, pattern, variables)
             });
             if verdict.violations.is_empty() {
@@ -508,12 +1742,16 @@ fn evaluate_verdicts<C: Connector>(
         }
     }
     for waiver in waivers {
+        let mut adapted_waiver = waiver.clone();
+        if waiver_matches_plan(waiver, plan, accepted_plan_fp, accepted_content_fp) {
+            adapted_waiver.fingerprint_plan = plan.fingerprint;
+        }
         let waiver_context = rules_context(workflow, ctx, plan, &waiver.actor, wave_strategy);
         let checks = workflow
             .rules
-            .evaluate_with_waivers(plan, &waiver_context, std::slice::from_ref(waiver))
+            .evaluate_with_waivers(plan, &waiver_context, std::slice::from_ref(&adapted_waiver))
             .map_err(ProposalError::Rules)?;
-        if let Some(verdict) = checks
+        if let Some(mut verdict) = checks
             .into_iter()
             .find(|verdict| verdict.rule == waiver.rule)
             && let Some(target) = verdicts
@@ -521,6 +1759,7 @@ fn evaluate_verdicts<C: Connector>(
                 .find(|verdict| verdict.rule == waiver.rule)
             && verdict.issue != crate::rules::Issue::Blocked
         {
+            verdict.waiver = Some(waiver.clone());
             *target = verdict;
         }
     }
@@ -533,6 +1772,7 @@ fn verdicts_for_approval(
     verdicts: &[RuleVerdict],
     waivers: &[Waiver],
     author: &ActorIdentity,
+    accepted_content_fp: Option<PlanFingerprint>,
 ) -> Result<Vec<RuleVerdict>, ProposalError> {
     let mut outcome = verdicts.to_vec();
     for waiver in waivers {
@@ -548,7 +1788,9 @@ fn verdicts_for_approval(
                 },
             ));
         };
-        if waiver.fingerprint_plan != plan.fingerprint {
+        let matches_fp = waiver.fingerprint_plan == plan.fingerprint
+            || accepted_content_fp.is_some_and(|fc| waiver.fingerprint_plan == fc);
+        if !matches_fp {
             return Err(ProposalError::Rules(
                 crate::errors::RuleError::InvalidWaiver {
                     rule: waiver.rule.clone(),
@@ -1069,20 +2311,32 @@ impl WorkflowProposal {
                 maximum: PROPOSALS_PAGE_MAX,
             });
         }
-        let path_prefix = Arc::as_ptr(&self.store) as usize;
-        let lock = cache().lock().map_err(|_| ProposalError::Concurrency)?;
-        let bound_low = after.map_or(
-            std::ops::Bound::Included((path_prefix, ProposalIdentifier(0))),
-            |cursor| std::ops::Bound::Excluded((path_prefix, cursor)),
-        );
-        let mut page = Vec::with_capacity(limit);
-        let bound_high = std::ops::Bound::Included((path_prefix, ProposalIdentifier(u64::MAX)));
-        for (_, proposal) in lock.range((bound_low, bound_high)) {
+        let mut ids = std::collections::BTreeSet::new();
+        for id in cache_ids(&self.store)? {
+            if after.is_none_or(|cursor| id > cursor) {
+                ids.insert(id);
+            }
+        }
+        let annex_keys = self
+            .store
+            .annex_keys(PROPOSAL_ANNEX_PREFIX)
+            .map_err(storage_error)?;
+        for key in annex_keys {
+            if let Some(suffix) = key.strip_prefix(PROPOSAL_ANNEX_PREFIX)
+                && let Ok(id) = suffix.parse::<ProposalIdentifier>()
+                && after.is_none_or(|cursor| id > cursor)
+            {
+                ids.insert(id);
+            }
+        }
+        let mut page = Vec::with_capacity(limit.min(ids.len()));
+        for id in ids {
             if page.len() == limit {
                 break;
             }
+            let proposal = load_proposal(self, id)?;
             if proposal.status == status.unwrap_or(proposal.status) {
-                page.push(proposal.clone());
+                page.push(proposal);
             }
         }
         Ok(page)
@@ -1117,13 +2371,18 @@ impl WorkflowProposal {
             .schedule(ctx, &options)
             .map_err(|e| ProposalError::Application(Box::new(e)))?;
         let fingerprint = fingerprint_content(&plan);
+        let previous_plan_fp = p.plan.as_ref().map(|prev| prev.fingerprint);
         let verdicts = evaluate_verdicts(
             self,
             ctx,
-            &plan,
-            &p.author,
-            &p.waivers,
-            p.content.strategy.is_some(),
+            VerdictEvalParams {
+                plan: &plan,
+                actor: &p.author,
+                waivers: &p.waivers,
+                wave_strategy: p.content.strategy.is_some(),
+                accepted_plan_fp: previous_plan_fp,
+                accepted_content_fp: p.fingerprint_content,
+            },
         )?;
         if p.fingerprint_content != Some(fingerprint) {
             for c in &mut p.comments {
@@ -1238,6 +2497,38 @@ impl WorkflowProposal {
         ) {
             return Err(invalid_state("computed-plan or in-review", p.status));
         }
+        if waiver.actor.user == p.author.user || waiver.actor.user == waiver.author_plan.user {
+            return Err(ProposalError::Rules(
+                crate::errors::RuleError::ForbiddenWaiverPlanAuthor,
+            ));
+        }
+        if waiver.author_plan.user != p.author.user {
+            return Err(ProposalError::Rules(
+                crate::errors::RuleError::InvalidWaiver {
+                    rule: waiver.rule,
+                    reason: "plan author different".to_owned(),
+                },
+            ));
+        }
+        if !self.rules.rules.iter().any(|r| r.name == waiver.rule) {
+            return Err(ProposalError::Rules(
+                crate::errors::RuleError::UnknownRule { rule: waiver.rule },
+            ));
+        }
+        if let Some(plan) = &p.plan {
+            let content_fp = p
+                .fingerprint_content
+                .unwrap_or_else(|| fingerprint_content(plan));
+            if waiver.fingerprint_plan != plan.fingerprint && waiver.fingerprint_plan != content_fp
+            {
+                return Err(ProposalError::Rules(
+                    crate::errors::RuleError::InvalidWaiver {
+                        rule: waiver.rule,
+                        reason: "plan fingerprint different".to_owned(),
+                    },
+                ));
+            }
+        }
         p.waivers.push(waiver.clone());
         record_proposal(self, p.clone(), &waiver.actor, waiver.timestamp, "waiver")
     }
@@ -1288,7 +2579,14 @@ impl WorkflowProposal {
             .plan
             .as_ref()
             .ok_or_else(|| invalid_state("computed plan", p.status))?;
-        let verdicts = verdicts_for_approval(self, plan, &p.verdicts, &p.waivers, &p.author)?;
+        let verdicts = verdicts_for_approval(
+            self,
+            plan,
+            &p.verdicts,
+            &p.waivers,
+            &p.author,
+            p.fingerprint_content,
+        )?;
         let blocked_ones = crate::rules::blocking_rules(&verdicts);
         if !blocked_ones.is_empty() {
             return Err(ProposalError::BlockedByRule {
@@ -1372,52 +2670,110 @@ impl WorkflowProposal {
             .fingerprint_content
             .ok_or_else(|| invalid_state("approved plan fingerprint", p.status))?;
         verify_health_check(p.content.strategy.is_some())?;
-        let mut transaction = crate::transaction::Transaction::new_value();
-        for (device, target) in &p.content.modifications {
-            transaction
-                .modify(device.clone(), target.clone())
-                .map_err(|error| ProposalError::Application(Box::new(error)))?;
-        }
-        let options = crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title);
-        let plan = transaction
-            .schedule(ctx, &options)
-            .map_err(|error| ProposalError::Application(Box::new(error)))?;
-        let recalculated = fingerprint_content(&plan);
-        if recalculated != approved_one {
-            p.status = ProposalStatus::Stale;
-            record_proposal(self, p, &actor, ctx.clock.now(), "staleness")?;
-            return Err(ProposalError::PlanChange {
-                approved_one,
-                recalculated,
-            });
-        }
-        p.verdicts = evaluate_verdicts(
-            self,
-            ctx,
-            &plan,
-            &actor,
-            &p.waivers,
-            p.content.strategy.is_some(),
-        )?;
-        let blocked_ones = crate::rules::blocking_rules(&p.verdicts);
-        if !blocked_ones.is_empty() {
-            return Err(ProposalError::BlockedByRule {
-                rules: blocked_ones,
-            });
-        }
-        p.status = ProposalStatus::InDeployment;
-        p = record_proposal(self, p, &actor, ctx.clock.now(), "deployment start")?;
-        let options = crate::transaction::OptionsTransaction {
-            fingerprint_expected: Some(plan.fingerprint),
-            ..crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title)
-        };
-        let outcome = match transaction.apply(ctx, &plan, &options).await {
-            Ok(r) => r,
-            Err(error) => {
-                p.status = ProposalStatus::Unsuccessful;
-                record_proposal(self, p, &actor, ctx.clock.now(), "deployment failure")?;
-                return Err(ProposalError::Application(Box::new(error)));
+        let approved_plan_fp = p.plan.as_ref().map(|prev| prev.fingerprint);
+        let lock_ids: std::collections::BTreeSet<DeviceId> =
+            p.content.modifications.keys().cloned().collect();
+        let mut outcome_opt = None;
+        for attempt in 0..DEPLOYMENT_ATTEMPTS {
+            let mut transaction = crate::transaction::Transaction::new_value();
+            for (device, target) in &p.content.modifications {
+                transaction
+                    .modify(device.clone(), target.clone())
+                    .map_err(|error| ProposalError::Application(Box::new(error)))?;
             }
+            let schedule_options =
+                crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title);
+            let plan = {
+                let _lock_guard = ctx
+                    .locks
+                    .acquire(
+                        &lock_ids,
+                        crate::tracked::IdTransaction::new(),
+                        ctx.settings.lock_timeout,
+                    )
+                    .await
+                    .map_err(|error| ProposalError::Application(Box::new(error)))?;
+                transaction
+                    .schedule(ctx, &schedule_options)
+                    .map_err(|error| ProposalError::Application(Box::new(error)))?
+            };
+            let recalculated = fingerprint_content(&plan);
+            if recalculated != approved_one {
+                p.status = ProposalStatus::Stale;
+                record_proposal(self, p, &actor, ctx.clock.now(), "staleness")?;
+                return Err(ProposalError::PlanChange {
+                    approved_one,
+                    recalculated,
+                });
+            }
+            p.verdicts = evaluate_verdicts(
+                self,
+                ctx,
+                VerdictEvalParams {
+                    plan: &plan,
+                    actor: &actor,
+                    waivers: &p.waivers,
+                    wave_strategy: p.content.strategy.is_some(),
+                    accepted_plan_fp: approved_plan_fp,
+                    accepted_content_fp: Some(approved_one),
+                },
+            )?;
+            let blocked_ones = crate::rules::blocking_rules(&p.verdicts);
+            if !blocked_ones.is_empty() {
+                if p.status != ProposalStatus::Approved {
+                    p.status = ProposalStatus::Approved;
+                    let _ = record_proposal(self, p, &actor, ctx.clock.now(), "deployment blocked");
+                }
+                return Err(ProposalError::BlockedByRule {
+                    rules: blocked_ones,
+                });
+            }
+            if p.status != ProposalStatus::InDeployment {
+                p.status = ProposalStatus::InDeployment;
+                p = record_proposal(self, p, &actor, ctx.clock.now(), "deployment start")?;
+            }
+            let apply_options = crate::transaction::OptionsTransaction {
+                fingerprint_expected: Some(plan.fingerprint),
+                ..crate::transaction::OptionsTransaction::new_items(&actor.user, &p.title)
+            };
+            match transaction.apply(ctx, &plan, &apply_options).await {
+                Ok(r) => {
+                    outcome_opt = Some(r);
+                    break;
+                }
+                Err(
+                    crate::errors::TxnError::TransactionConflict { .. }
+                    | crate::errors::TxnError::ExpiredPlan { .. },
+                ) => {
+                    if attempt + 1 >= DEPLOYMENT_ATTEMPTS {
+                        p.status = ProposalStatus::Approved;
+                        record_proposal(
+                            self,
+                            p,
+                            &actor,
+                            ctx.clock.now(),
+                            "deployment concurrency retry limit reached",
+                        )?;
+                        return Err(ProposalError::Concurrency);
+                    }
+                }
+                Err(error) => {
+                    p.status = ProposalStatus::Unsuccessful;
+                    record_proposal(self, p, &actor, ctx.clock.now(), "deployment failure")?;
+                    return Err(ProposalError::Application(Box::new(error)));
+                }
+            }
+        }
+        let Some(outcome) = outcome_opt else {
+            p.status = ProposalStatus::Approved;
+            record_proposal(
+                self,
+                p,
+                &actor,
+                ctx.clock.now(),
+                "deployment concurrency retry limit reached",
+            )?;
+            return Err(ProposalError::Concurrency);
         };
         let commit = match outcome.outcome {
             crate::transaction::TransactionResult::WasApplied { version } => Some(version),
@@ -1515,21 +2871,11 @@ mod tests {
     }
 
     fn insert_test(workflow: &WorkflowProposal, proposal: Proposal) {
-        let key = (Arc::as_ptr(&workflow.store) as usize, proposal.id);
-        let outcome = cache().lock();
-        assert!(outcome.is_ok());
-        if let Ok(mut proposals) = outcome {
-            proposals.insert(key, proposal);
-        }
+        assert!(cache_insert(&workflow.store, proposal).is_ok());
     }
 
     fn remove_test(workflow: &WorkflowProposal, id: ProposalIdentifier) {
-        let key = (Arc::as_ptr(&workflow.store) as usize, id);
-        let outcome = cache().lock();
-        assert!(outcome.is_ok());
-        if let Ok(mut proposals) = outcome {
-            proposals.remove(&key);
-        }
+        assert!(cache_remove(&workflow.store, id).is_ok());
     }
 
     // exigence: BRIEF-SIG-3
@@ -1757,7 +3103,6 @@ mod tests {
         let Some(workflow) = workflow else {
             return;
         };
-        let path_prefix = Arc::as_ptr(&workflow.store) as usize;
         let draft = proposal_test(10, ProposalStatus::Draft);
         assert!(draft.is_some(), "the test identity must be valid");
         let Some(draft) = draft else {
@@ -1773,15 +3118,9 @@ mod tests {
         let Some(second_draft) = second_draft else {
             return;
         };
-        let cache_result = cache().lock();
-        assert!(cache_result.is_ok());
-        let Ok(mut proposals) = cache_result else {
-            return;
-        };
-        proposals.insert((path_prefix, draft.id), draft);
-        proposals.insert((path_prefix, review.id), review);
-        proposals.insert((path_prefix, second_draft.id), second_draft);
-        drop(proposals);
+        insert_test(&workflow, draft);
+        insert_test(&workflow, review);
+        insert_test(&workflow, second_draft);
 
         assert!(matches!(
             workflow.list_entries(None, None, 0),
@@ -1795,12 +3134,8 @@ mod tests {
         assert!(matches!(page, Ok(ref items) if items.len() == 1 && items[0].id.value() == 10));
         let sequence = workflow.list_entries(None, Some(ProposalIdentifier::from_value(10)), 10);
         assert!(matches!(sequence, Ok(ref items) if items.len() == 2 && items[0].id.value() == 11));
-        let cleanup = cache().lock();
-        assert!(cleanup.is_ok());
-        if let Ok(mut proposals) = cleanup {
-            for id in [10, 11, 12] {
-                proposals.remove(&(path_prefix, ProposalIdentifier::from_value(id)));
-            }
+        for id in [10, 11, 12] {
+            remove_test(&workflow, ProposalIdentifier::from_value(id));
         }
     }
 
@@ -1821,18 +3156,12 @@ mod tests {
         let author = proposal.author.clone();
         let stored = record_proposal(&workflow, proposal, &author, Timestamp(30), "test creation");
         assert!(stored.is_ok());
-        let path_prefix = Arc::as_ptr(&workflow.store) as usize;
-        let cleanup = cache().lock();
-        assert!(cleanup.is_ok());
-        if let Ok(mut proposals) = cleanup {
-            proposals.remove(&(path_prefix, id));
-        }
+        remove_test(&workflow, id);
 
         let outcome = workflow.read(id);
         assert!(matches!(
             outcome,
-            Err(ProposalError::InvalidPlan { ref reason })
-                if reason.contains("YANG schema provider")
+            Ok(ref reread) if reread.id == id && reread.title == "proposition-30"
         ));
     }
 
@@ -2032,7 +3361,8 @@ mod tests {
                     author.clone(),
                     fingerprint
                 )],
-                &author
+                &author,
+                None
             ),
             Err(ProposalError::Rules(
                 crate::errors::RuleError::UnknownRule { .. }
@@ -2049,7 +3379,8 @@ mod tests {
                     author.clone(),
                     PlanFingerprint::from_bytes([0; 32])
                 )],
-                &author
+                &author,
+                None
             ),
             Err(ProposalError::Rules(
                 crate::errors::RuleError::InvalidWaiver { .. }
@@ -2066,7 +3397,8 @@ mod tests {
                     author.clone(),
                     fingerprint
                 )],
-                &author
+                &author,
+                None
             ),
             Err(ProposalError::Rules(
                 crate::errors::RuleError::ForbiddenWaiverPlanAuthor
@@ -2083,7 +3415,8 @@ mod tests {
                     other.clone(),
                     fingerprint
                 )],
-                &author
+                &author,
+                None
             ),
             Err(ProposalError::Rules(
                 crate::errors::RuleError::InvalidWaiver { .. }
@@ -2101,7 +3434,8 @@ mod tests {
                     author.clone(),
                     fingerprint
                 )],
-                &author
+                &author,
+                None
             ),
             Err(ProposalError::Rules(
                 crate::errors::RuleError::InsufficientPermissions { .. }
@@ -2119,6 +3453,7 @@ mod tests {
                 fingerprint,
             )],
             &author,
+            None,
         );
         assert!(
             matches!(valid, Ok(ref verdicts) if verdicts[0].issue == crate::rules::Issue::Warn && verdicts[0].waiver.is_some())
@@ -2600,5 +3935,200 @@ mod tests {
             Err(ProposalError::InvalidState { .. })
         ));
         remove_test(&workflow, proposal.id);
+    }
+
+    #[test]
+    fn evaluate_verdicts_preserves_management_violation_when_other_variables_exist() {
+        use crate::locks::LockManager;
+        use crate::rules::{
+            DeploymentMode, DeviceContext, Issue, RuleContext, RuleDefinition, RuleRegistry,
+            SeverityLevel,
+        };
+        use crate::transaction::{Clock, DeviceProvider, TransactionContext};
+        use nos_connect::netconf_client::{Capabilities, NetconfConnector};
+        use nos_connect::profile::DeviceProfile;
+        use nos_data::diff::diff;
+        use nos_data::path::DataPath;
+        use nos_data::tree::DataTree;
+        use nos_devices::inventory::{CredentialsSource, Device, Inventory};
+        use nos_store::engine::{DeviceChange, NewCommit};
+
+        struct TestClock;
+        impl Clock for TestClock {
+            fn now(&self) -> Timestamp {
+                Timestamp(1_000)
+            }
+        }
+        struct TestProvider(
+            Arc<nos_yang::context::YangContext>,
+            nos_connect::profile::EffectiveSettings,
+        );
+        impl DeviceProvider for TestProvider {
+            fn schema(
+                &self,
+                _: &nos_devices::inventory::Device,
+            ) -> Result<Arc<nos_yang::context::YangContext>, crate::errors::TxnError> {
+                Ok(Arc::clone(&self.0))
+            }
+            fn settings(
+                &self,
+                _: &nos_devices::inventory::Device,
+            ) -> Result<nos_connect::profile::EffectiveSettings, crate::errors::TxnError>
+            {
+                Ok(self.1.clone())
+            }
+        }
+
+        let Ok(builder) = nos_yang::context::ContextBuilder::new().add_module_text(
+            "module txn05 { yang-version 1.1; namespace \"urn:txn05\"; prefix t5; container system { list interface { key \"name\"; leaf name { type string; } leaf shutdown { type boolean; } } } }",
+            nos_yang::context::FormatSource::Yang,
+        ) else {
+            panic!("valid YANG module");
+        };
+        let Ok(schema) = builder.compile() else {
+            panic!("schema compiles");
+        };
+        let schema = Arc::new(schema);
+        let Some(mut workflow) = workflow_test() else {
+            panic!("workflow opens");
+        };
+        let Ok(rules) = RuleSet::compile(vec![RuleDefinition {
+            name: "mgmt-protected".to_owned(),
+            description: "protect management".to_owned(),
+            severity: SeverityLevel::Blocked,
+            kind: "touch".to_owned(),
+            pattern: Some("/txn05:system/interface[name=$management]/**".to_owned()),
+            operations: vec![
+                "create".to_owned(),
+                "modify".to_owned(),
+                "delete".to_owned(),
+            ],
+            values: Vec::new(),
+            threshold: None,
+            permission_exemption: None,
+            permission_waiver: None,
+        }]) else {
+            panic!("rule compiles");
+        };
+        workflow.rules = Arc::new(rules);
+
+        let Ok(dev_id) = DeviceId::new("r-mgmt") else {
+            panic!("valid device id");
+        };
+        let Ok(device) = Device::new(
+            "r-mgmt",
+            "127.0.0.1",
+            "profil-t5",
+            CredentialsSource::Environment {
+                user: "NOS_TEST_USER".to_owned(),
+                password: "NOS_TEST_PASSWORD".to_owned(),
+            },
+            "SHA256:t5",
+        ) else {
+            panic!("valid device");
+        };
+        let device = device.with_capabilities(vec![
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]);
+        assert!(
+            Inventory::on(&workflow.store)
+                .add(device, &["profil-t5".to_owned()], "tester", Timestamp(1))
+                .is_ok()
+        );
+        let empty = DataTree::new(Arc::clone(&schema));
+        let Ok(empty_diff) = diff(&empty, &empty) else {
+            panic!("empty diff");
+        };
+        assert!(
+            workflow
+                .store
+                .validate_commit(NewCommit {
+                    author: "tester".to_owned(),
+                    message: "init".to_owned(),
+                    timestamp: Timestamp(1),
+                    changes: vec![DeviceChange::Config {
+                        device: dev_id.clone(),
+                        base: None,
+                        difference: empty_diff,
+                    }],
+                })
+                .is_ok()
+        );
+        let Ok(profile) = DeviceProfile::from_yaml(
+            "name: profil-t5\nbrand: ex\nmodel: r\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"txn05\"]\ntarget_datastore: running\nread_filters:\n  - '<system xmlns=\"urn:test:txn05\"/>'\n",
+        ) else {
+            panic!("valid profile");
+        };
+        let Ok(caps) = Capabilities::from_uris(&[
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]) else {
+            panic!("valid caps");
+        };
+        let Ok(settings) = profile.effective_settings(&caps) else {
+            panic!("valid settings");
+        };
+        let provider = TestProvider(Arc::clone(&schema), settings);
+        let connector = NetconfConnector::new();
+        let locks = LockManager::new();
+        let clock = TestClock;
+        let dev_ctx = DeviceContext {
+            interfaces_management: vec!["mgmt0".to_owned()],
+            variables: BTreeMap::from([("orchestrateur".to_owned(), vec!["nos".to_owned()])]),
+            ..DeviceContext::default()
+        };
+        let rule_ctx = RuleContext {
+            actor: None,
+            permissions: None,
+            mode: DeploymentMode::CommitDirect,
+            devices: BTreeMap::from([(dev_id.clone(), dev_ctx)]),
+        };
+        let ctx = TransactionContext::new(&workflow.store, &connector, &locks, &provider, &clock)
+            .with_audit(&workflow.audit)
+            .with_rules(
+                Arc::new(RuleRegistry::new((*workflow.rules).clone())),
+                rule_ctx,
+            );
+
+        let mut desired = DataTree::new(Arc::clone(&schema));
+        let Ok(p) = DataPath::parse("/txn05:system/interface[name='mgmt0']/shutdown") else {
+            panic!("valid path");
+        };
+        assert!(desired.define_text(&p, "true").is_ok());
+        let Some(author) = identity_test("author-t5") else {
+            panic!("valid author");
+        };
+        let Ok(prop) = workflow.create(
+            ProposalContent {
+                modifications: BTreeMap::from([(dev_id, ModificationTarget::Wanted(desired))]),
+                strategy: None,
+            },
+            author.clone(),
+            "touch mgmt",
+            Timestamp(2),
+        ) else {
+            panic!("proposal created");
+        };
+        let Ok(computed) = workflow.compute_plan(&ctx, prop.id, author) else {
+            panic!("compute_plan succeeds");
+        };
+        assert_eq!(computed.verdicts.len(), 1);
+        assert_eq!(computed.verdicts[0].issue, Issue::Blocked);
+
+        //Also verify full disk persistence round-trip after cache clear (`TXN-12`):
+        remove_test(&workflow, computed.id);
+        let Ok(reloaded) = workflow.read(computed.id) else {
+            panic!("computed proposal reloads from store annex");
+        };
+        assert_eq!(reloaded.status, ProposalStatus::ComputedPlan);
+        assert_eq!(reloaded.fingerprint_content, computed.fingerprint_content);
+        assert!(reloaded.plan.is_some());
+        remove_test(&workflow, computed.id);
+        let Ok(listed) = workflow.list_entries(Some(ProposalStatus::ComputedPlan), None, 10) else {
+            panic!("list_entries reads persisted proposals");
+        };
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, computed.id);
     }
 }
