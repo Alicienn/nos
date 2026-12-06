@@ -620,16 +620,28 @@ impl ServerCertVerifier for PinnedVerifier {
         _intermediates: &[CertificateDer<'_>],
         _server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
-        _now: UnixTime,
+        now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let digest = Sha256::digest(end_entity.as_ref());
-        if constant_time_eq(digest.as_slice(), &self.expected) {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::InvalidCertificate(
+        if !constant_time_eq(digest.as_slice(), &self.expected) {
+            return Err(rustls::Error::InvalidCertificate(
                 CertificateError::ApplicationVerificationFailure,
-            ))
+            ));
         }
+        let (_, parsed) = x509_parser::parse_x509_certificate(end_entity.as_ref())
+            .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::BadEncoding))?;
+        let now_secs = i64::try_from(now.as_secs())
+            .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::Expired))?;
+        let validity = parsed.validity();
+        if now_secs < validity.not_before.timestamp() {
+            return Err(rustls::Error::InvalidCertificate(
+                CertificateError::NotValidYet,
+            ));
+        }
+        if now_secs > validity.not_after.timestamp() {
+            return Err(rustls::Error::InvalidCertificate(CertificateError::Expired));
+        }
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -1583,10 +1595,33 @@ impl RestconfClient {
 
     /// Deletes a resource (`DELETE`), with an optional `If-Match` guard.
     pub async fn delete(&self, path: &str, if_match: Option<&str>) -> Result<(), RestconfError> {
+        self.delete_with_etag(path, if_match).await.map(|_| ())
+    }
+
+    /// Deletes a resource (`DELETE`), returning any updated `ETag` sent by the server.
+    pub async fn delete_with_etag(
+        &self,
+        path: &str,
+        if_match: Option<&str>,
+    ) -> Result<Option<String>, RestconfError> {
         let target = self.data_target(path, &[])?;
         let mut call = Self::data_call("delete", Method::DELETE, target, path);
         call.if_match = if_match;
-        self.send(&call).await.map(|_| ())
+        Ok(self.send(&call).await?.etag)
+    }
+
+    async fn refresh_root_etag(&self) -> Option<String> {
+        self.get_raw(
+            "",
+            RestconfQuery {
+                content: Some(RestconfContentQuery::Config),
+                depth: Some(1),
+                fields: None,
+            },
+        )
+        .await
+        .ok()
+        .and_then(|r| r.etag)
     }
 
     /// Translates a [`Difference`] into a YANG Patch (RFC 8072) when the server announces it and
@@ -1598,8 +1633,10 @@ impl RestconfClient {
     /// sent.
     ///
     /// `if_match` guards the first request; the following ones are guarded with the `ETag`
-    /// returned by the previous response. Without YANG Patch, a failure in the middle of the
-    /// sequence leaves the earlier edits applied. Returns the last `ETag` received.
+    /// returned by the previous response (re-reading the root `ETag` or preserving the active
+    /// guard when an intermediate `204 No Content` omits the `ETag` header). Without YANG Patch,
+    /// a failure in the middle of the sequence leaves the earlier edits applied. Returns the last
+    /// `ETag` received.
     pub async fn apply_diff(
         &self,
         _ctx: &YangContext,
@@ -1618,9 +1655,17 @@ impl RestconfClient {
         let mut etag = if_match.map(str::to_owned);
         let mut last = None;
         for edit in &edits {
-            let new_etag = self.send_edit(edit, etag.as_deref()).await?;
-            etag = if guarded { new_etag.clone() } else { None };
-            last = new_etag;
+            let mut new_etag = self.send_edit(edit, etag.as_deref()).await?;
+            if guarded && new_etag.is_none() {
+                new_etag = self.refresh_root_etag().await;
+            }
+            if guarded {
+                etag = new_etag.clone().or(etag);
+                last = etag.clone();
+            } else {
+                etag = None;
+                last = new_etag;
+            }
         }
         Ok(last)
     }
@@ -2256,4 +2301,275 @@ fn modules_of(value: &Value) -> Vec<YangModuleInfo> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod south_audit_tests {
+    use super::*;
+
+    #[test]
+    fn south10_pinned_verifier_checks_not_before_and_not_after() {
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]);
+        assert!(generated.is_ok());
+        let Ok(certified) = generated else {
+            return;
+        };
+        let der = certified.cert.der();
+        let digest = Sha256::digest(der.as_ref());
+        let mut expected = [0u8; 32];
+        expected.copy_from_slice(digest.as_slice());
+
+        let parsed_res = x509_parser::parse_x509_certificate(der.as_ref());
+        assert!(parsed_res.is_ok());
+        let Ok((_, parsed)) = parsed_res else {
+            return;
+        };
+        let not_before = u64::try_from(parsed.validity().not_before.timestamp()).unwrap_or(1);
+        let not_after = u64::try_from(parsed.validity().not_after.timestamp()).unwrap_or(2);
+
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let verifier = PinnedVerifier {
+            expected,
+            algorithms: provider.signature_verification_algorithms,
+        };
+        let server_name_res = ServerName::try_from("localhost");
+        assert!(server_name_res.is_ok());
+        let Ok(server_name) = server_name_res else {
+            return;
+        };
+
+        // Valid at `not_before` and `not_after`.
+        assert!(
+            verifier
+                .verify_server_cert(
+                    der,
+                    &[],
+                    &server_name,
+                    &[],
+                    UnixTime::since_unix_epoch(Duration::from_secs(not_before)),
+                )
+                .is_ok()
+        );
+        assert!(
+            verifier
+                .verify_server_cert(
+                    der,
+                    &[],
+                    &server_name,
+                    &[],
+                    UnixTime::since_unix_epoch(Duration::from_secs(not_after)),
+                )
+                .is_ok()
+        );
+
+        // Rejected before `not_before` (`NotValidYet`).
+        let too_early = verifier.verify_server_cert(
+            der,
+            &[],
+            &server_name,
+            &[],
+            UnixTime::since_unix_epoch(Duration::from_secs(not_before.saturating_sub(1))),
+        );
+        assert!(matches!(
+            too_early,
+            Err(rustls::Error::InvalidCertificate(
+                CertificateError::NotValidYet
+            ))
+        ));
+
+        // Rejected after `not_after` (`Expired`).
+        let expired = verifier.verify_server_cert(
+            der,
+            &[],
+            &server_name,
+            &[],
+            UnixTime::since_unix_epoch(Duration::from_secs(not_after.saturating_add(1))),
+        );
+        assert!(matches!(
+            expired,
+            Err(rustls::Error::InvalidCertificate(CertificateError::Expired))
+        ));
+    }
+
+    #[tokio::test]
+    async fn south11_apply_diff_preserves_or_refreshes_etag_when_204_omits_etag() {
+        use hyper::Response;
+        use hyper::server::conn::http1 as server_http1;
+        use hyper::service::service_fn;
+        use nos_data::diff::diff;
+        use nos_yang::context::{ContextBuilder, FormatSource};
+        use tokio_rustls::TlsAcceptor;
+
+        let yang = r#"
+            module m {
+                yang-version 1.1;
+                namespace "urn:test:m";
+                prefix m;
+                container top {
+                    leaf a { type string; }
+                    leaf b { type string; }
+                }
+            }
+        "#;
+        let builder_res = ContextBuilder::new().add_module_text(yang, FormatSource::Yang);
+        assert!(builder_res.is_ok());
+        let Ok(builder) = builder_res else {
+            return;
+        };
+        let ctx_res = builder.compile();
+        assert!(ctx_res.is_ok());
+        let Ok(ctx) = ctx_res else {
+            return;
+        };
+        let ctx = Arc::new(ctx);
+        let mut before = DataTree::new(Arc::clone(&ctx));
+        let mut after = DataTree::new(Arc::clone(&ctx));
+        let pa_res = DataPath::parse("/m:top/a");
+        let pb_res = DataPath::parse("/m:top/b");
+        assert!(pa_res.is_ok() && pb_res.is_ok());
+        let (Ok(pa), Ok(pb)) = (pa_res, pb_res) else {
+            return;
+        };
+        assert!(before.define_text(&pa, "old-a").is_ok());
+        assert!(before.define_text(&pb, "old-b").is_ok());
+        assert!(after.define_text(&pa, "new-a").is_ok());
+        assert!(after.define_text(&pb, "new-b").is_ok());
+        let diff_res = diff(&before, &after);
+        assert!(diff_res.is_ok());
+        let Ok(diff) = diff_res else {
+            return;
+        };
+
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]);
+        assert!(generated.is_ok());
+        let Ok(certified) = generated else {
+            return;
+        };
+        let cert_der = certified.cert.der().clone();
+        let fp_bytes = Sha256::digest(cert_der.as_ref());
+        let fp_hex: String = fp_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let key_der = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let srv_cfg_res = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .and_then(|b| {
+                b.with_no_client_auth()
+                    .with_single_cert(vec![cert_der], key_der)
+            });
+        assert!(srv_cfg_res.is_ok());
+        let Ok(srv_cfg) = srv_cfg_res else {
+            return;
+        };
+        let acceptor = TlsAcceptor::from(Arc::new(srv_cfg));
+        let listener_res = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        assert!(listener_res.is_ok());
+        let Ok(listener) = listener_res else {
+            return;
+        };
+        let addr_res = listener.local_addr();
+        assert!(addr_res.is_ok());
+        let Ok(addr) = addr_res else {
+            return;
+        };
+
+        let seen_if_match: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_if_match);
+        let rev = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acc = acceptor.clone();
+                let seen = Arc::clone(&seen_clone);
+                let rev = Arc::clone(&rev);
+                tokio::spawn(async move {
+                    let Ok(tls) = acc.accept(tcp).await else {
+                        return;
+                    };
+                    let io = TokioIo::new(tls);
+                    let _ = server_http1::Builder::new()
+                        .serve_connection(
+                            io,
+                            service_fn(move |req: Request<Incoming>| {
+                                let seen = Arc::clone(&seen);
+                                let rev = Arc::clone(&rev);
+                                async move {
+                                    let method = req.method().clone();
+                                    let path = req.uri().path().to_owned();
+                                    let ifm = req
+                                        .headers()
+                                        .get(header::IF_MATCH)
+                                        .and_then(|v| v.to_str().ok())
+                                        .map(str::to_owned);
+                                    let _ = req.into_body().collect().await;
+                                    if method == Method::GET && path.ends_with("/.well-known/host-meta") {
+                                        let body = "<XRD xmlns='http://docs.oasis-open.org/ns/xri/xrd-1.0'><Link rel='restconf' href='/restconf'/></XRD>";
+                                        let mut resp = Response::new(Full::new(Bytes::from(body)));
+                                        resp.headers_mut().insert(
+                                            header::CONTENT_TYPE,
+                                            HeaderValue::from_static("application/xrd+xml"),
+                                        );
+                                        return Ok::<_, std::convert::Infallible>(resp);
+                                    }
+                                    if method == Method::OPTIONS {
+                                        // No YANG-Patch support -> forces sequential edits!
+                                        return Ok(Response::new(Full::new(Bytes::new())));
+                                    }
+                                    if method == Method::GET && path == "/restconf/data" {
+                                        let cur = rev.load(std::sync::atomic::Ordering::SeqCst);
+                                        let mut resp =
+                                            Response::new(Full::new(Bytes::from_static(b"{}")));
+                                        resp.headers_mut().insert(
+                                            header::CONTENT_TYPE,
+                                            HeaderValue::from_static(MEDIA_DATA),
+                                        );
+                                        if let Ok(hv) = HeaderValue::from_str(&format!("\"v{cur}\""))
+                                        {
+                                            resp.headers_mut().insert(header::ETAG, hv);
+                                        }
+                                        return Ok(resp);
+                                    }
+                                    if method == Method::PUT || method == Method::PATCH {
+                                        if let Ok(mut g) = seen.lock() {
+                                            g.push(ifm);
+                                        }
+                                        rev.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                        // RFC 8040 204 No Content WITHOUT ETag header!
+                                        let mut resp = Response::new(Full::new(Bytes::new()));
+                                        *resp.status_mut() = hyper::StatusCode::NO_CONTENT;
+                                        return Ok(resp);
+                                    }
+                                    Ok(Response::new(Full::new(Bytes::new())))
+                                }
+                            }),
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let cfg = RestconfConfig {
+            device: "r1".to_owned(),
+            base_url: format!("https://localhost:{}", addr.port()),
+            tls: RestconfTls::PinnedSha256 {
+                fingerprint_sha256: fp_hex,
+            },
+            auth: RestconfAuth::None,
+            timeout: Duration::from_secs(5),
+            max_body_bytes: RESTCONF_MAX_BODY_BYTES,
+        };
+        let client_res = RestconfClient::connect(cfg).await;
+        assert!(client_res.is_ok());
+        if let Ok(client) = client_res {
+            let final_etag = client.apply_diff(&ctx, &diff, Some("\"v0\"")).await;
+            assert_eq!(final_etag, Ok(Some("\"v2\"".to_owned())));
+            let recorded = seen_if_match.lock().map(|g| g.clone()).unwrap_or_default();
+            assert_eq!(
+                recorded,
+                vec![Some("\"v0\"".to_owned()), Some("\"v1\"".to_owned())],
+                "second edit must carry refreshed If-Match instead of None"
+            );
+        }
+        server.abort();
+    }
 }

@@ -334,8 +334,10 @@ def _convert(column: Column, raw: Any, limits: _Limits) -> tuple[str, Any]:
             raise _bad(leaf, "has a length that is not allowed")
         return "octets", data
     if family == "ip":
+        if not isinstance(raw, str):
+            raise _bad(leaf, "is not an IPv4 address")
         try:
-            return "ipaddress", str(ipaddress.IPv4Address(raw)) if isinstance(raw, str) else ""
+            return "ipaddress", str(ipaddress.IPv4Address(raw))
         except ValueError:
             raise _bad(leaf, "is not an IPv4 address") from None
     if family == "oid":
@@ -638,23 +640,24 @@ def _chunks(varbinds: list[Varbind], size: int) -> list[list[Varbind]]:
 
 async def _send(session: SnmpSession, varbinds: list[Varbind]) -> Reply:
     """Send one SET PDU through the session (its transport, retries and SNMPv3 security)."""
-    session._request_id = session._request_id % 0x7FFFFFFF + 1
-    request_id = session._request_id
-    body = b"".join(_tlv(T_SEQUENCE, _oid(parse_oid(vb.oid)) + _encode_value(vb.kind, vb.value)) for vb in varbinds)
-    pdu = _tlv(PDU_SET, _integer(request_id) + _integer(0) + _integer(0) + _tlv(T_SEQUENCE, body))
-    if session._usm is not None:
-        return await session._request_v3(pdu, request_id)
-    wire = session._wire_version
-    packet = _tlv(T_SEQUENCE, _integer(wire) + _tlv(T_OCTETS, session.credentials.community) + pdu)
+    async with session._io_lock:
+        session._request_id = session._request_id % 0x7FFFFFFF + 1
+        request_id = session._request_id
+        body = b"".join(_tlv(T_SEQUENCE, _oid(parse_oid(vb.oid)) + _encode_value(vb.kind, vb.value)) for vb in varbinds)
+        pdu = _tlv(PDU_SET, _integer(request_id) + _integer(0) + _integer(0) + _tlv(T_SEQUENCE, body))
+        if session._usm is not None:
+            return await session._request_v3_unlocked(pdu, request_id)
+        wire = session._wire_version
+        packet = _tlv(T_SEQUENCE, _integer(wire) + _tlv(T_OCTETS, session.credentials.community) + pdu)
 
-    def accept(item: bytes) -> Reply | None:
-        try:
-            reply = decode_message(item)
-        except BerError:
-            return None
-        return reply if reply.request_id == request_id and reply.pdu_tag == PDU_RESPONSE and reply.version == wire else None
+        def accept(item: bytes) -> Reply | None:
+            try:
+                reply = decode_message(item)
+            except BerError:
+                return None
+            return reply if reply.request_id == request_id and reply.pdu_tag == PDU_RESPONSE and reply.version == wire else None
 
-    return await session._exchange(packet, accept)
+        return await session._exchange_unlocked(packet, accept)
 
 
 def _refusal(chunk: list[Varbind], reply: Reply) -> str:

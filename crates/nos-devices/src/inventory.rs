@@ -1028,6 +1028,13 @@ impl<'m> Inventory<'m> {
                 reason: "invalid identity".to_owned(),
             });
         }
+        let mut tx = self
+            .store
+            .writing()
+            .map_err(|source| DeviceError::Storage {
+                device: id.clone(),
+                source,
+            })?;
         let record = self
             .store
             .read_record(id)
@@ -1041,13 +1048,6 @@ impl<'m> Inventory<'m> {
             device.capabilities = capabilities.to_vec();
         }
         let new_record = encode_record_with_ned_id(&device, Some(ned_id));
-        let mut tx = self
-            .store
-            .writing()
-            .map_err(|source| DeviceError::Storage {
-                device: id.clone(),
-                source,
-            })?;
         tx.add(DeviceChange::Record {
             device: id.clone(),
             record: None,
@@ -1851,5 +1851,110 @@ mod tests {
             .set_ned_ids(&[(r1, Some(v1)), (r2, Some(v2))], "alice", Timestamp(4))
             .expect("idempotent batch");
         assert_eq!(noop, None);
+    }
+
+    #[test]
+    fn south05_migrate_ned_id_reads_record_under_write_lock_without_toctou() {
+        let store_res = Store::in_memory();
+        assert!(store_res.is_ok());
+        let Ok(store) = store_res else {
+            return;
+        };
+        let store = std::sync::Arc::new(store);
+        let device_res = Device::new(
+            "r-mig",
+            "10.0.0.1",
+            "profile",
+            CredentialsSource::Environment {
+                user: "USER".to_owned(),
+                password: "PASS".to_owned(),
+            },
+            "fp-old",
+        );
+        assert!(device_res.is_ok());
+        let Ok(device) = device_res else {
+            return;
+        };
+        assert!(
+            Inventory::on(&store)
+                .add(device, &["profile".to_owned()], "alice", Timestamp(1))
+                .is_ok()
+        );
+        let id_res = DeviceId::new("r-mig");
+        assert!(id_res.is_ok());
+        let Ok(id) = id_res else {
+            return;
+        };
+
+        // Hold an explicit write transaction that updates `host` to `10.0.0.99`, spawn
+        // `migrate_ned_id` concurrently (which must block on `store.writing()` BEFORE reading
+        // the record), then commit the host update and verify `migrate_ned_id` preserves `10.0.0.99`!
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let store_bg = std::sync::Arc::clone(&store);
+        let id_bg = id.clone();
+        let barrier_bg = std::sync::Arc::clone(&barrier);
+
+        let tx_res = store.writing();
+        assert!(tx_res.is_ok());
+        let Ok(mut tx) = tx_res else {
+            return;
+        };
+        let handle = std::thread::spawn(move || {
+            barrier_bg.wait();
+            // Give the thread a brief moment to reach `store.writing()` while `tx` holds the lock.
+            Inventory::on(&store_bg).migrate_ned_id(
+                &id_bg,
+                "http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0",
+                None,
+                Some(&["urn:cap:v2".to_owned()]),
+                "bob",
+                Timestamp(3),
+            )
+        });
+
+        barrier.wait();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let updated_res = Device::new(
+            "r-mig",
+            "10.0.0.99",
+            "profile",
+            CredentialsSource::Environment {
+                user: "USER".to_owned(),
+                password: "PASS".to_owned(),
+            },
+            "fp-new",
+        );
+        assert!(updated_res.is_ok());
+        if let Ok(updated) = updated_res {
+            let rec = encode_record_with_ned_id(
+                &updated,
+                Some("http://tail-f.com/ns/ned-id/x-nc-1.0:x-nc-1.0"),
+            );
+            assert!(
+                tx.add(DeviceChange::Record {
+                    device: id.clone(),
+                    record: Some(rec),
+                })
+                .is_ok()
+            );
+            assert!(
+                tx.validate("alice".to_owned(), "update host".to_owned(), Timestamp(2))
+                    .is_ok()
+            );
+        }
+
+        let mig_res = handle.join();
+        assert!(matches!(mig_res, Ok(Ok(_))));
+
+        let inv = Inventory::on(&store);
+        let final_dev = inv.obtain(&id);
+        assert!(matches!(
+            final_dev,
+            Ok(Some(ref d)) if d.host == "10.0.0.99" && d.capabilities == vec!["urn:cap:v2".to_owned()]
+        ));
+        assert_eq!(
+            inv.ned_id(&id).ok().flatten().as_deref(),
+            Some("http://tail-f.com/ns/ned-id/x-nc-2.0:x-nc-2.0")
+        );
     }
 }

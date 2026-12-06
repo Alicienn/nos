@@ -47,6 +47,7 @@ impl fmt::Display for SecretBytes {
 impl Drop for SecretBytes {
     fn drop(&mut self) {
         self.0.fill(0);
+        std::hint::black_box(&mut self.0);
         self.0.clear();
     }
 }

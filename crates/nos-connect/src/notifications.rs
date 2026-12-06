@@ -593,48 +593,114 @@ impl NotificationNetconf {
         let mut depth = 0usize;
         let mut event_time = String::new();
         let mut in_time = false;
+        let mut in_content = false;
         let mut content_start = None;
         let mut content_end = None;
         let mut root = false;
+        let mut root_ns: BTreeMap<Option<String>, String> = BTreeMap::new();
         let mut child_count = 0usize;
         loop {
             let event_begin = reader.buffer_position() as usize;
             match reader.read_event() {
+                Ok(Event::DocType(_)) => {
+                    return Err(invalid("DOCTYPE declaration not allowed in notification"));
+                }
                 Ok(Event::Start(e)) => {
                     depth += 1;
                     if depth > limits.xml_max_depth {
                         return Err(invalid("XML depth exceeded"));
                     }
+                    if in_time {
+                        return Err(invalid("nested element not allowed inside eventTime"));
+                    }
                     let name = e.local_name();
                     if depth == 1 {
-                        root = name.as_ref() == "notification";
-                        let mut namespace = None;
-                        for a in e.attributes().flatten() {
-                            if a.key.as_ref() == "xmlns" {
-                                namespace = Some(a.value.as_ref().to_owned());
-                            }
+                        if root {
+                            return Err(invalid("multiple root elements"));
                         }
-                        root &= namespace.as_deref() == Some(NOTIFICATION_SPACE);
+                        root_ns = collect_xmlns(&e);
+                        let pfx = qname_prefix(e.name().as_ref());
+                        let ns = root_ns.get(&pfx).map(String::as_str);
+                        root = name.as_ref() == "notification" && ns == Some(NOTIFICATION_SPACE);
                         if !root {
                             return Err(invalid("notification root expected"));
                         }
-                    } else if depth == 2 && name.as_ref() == "eventTime" {
-                        child_count += 1;
-                        in_time = true;
                     } else if depth == 2 {
-                        child_count += 1;
-                        content_start = Some(event_begin);
+                        if child_count == 0 {
+                            if name.as_ref() != "eventTime" {
+                                return Err(invalid(
+                                    "eventTime must be the first child of notification",
+                                ));
+                            }
+                            let local_ns = collect_xmlns(&e);
+                            let pfx = qname_prefix(e.name().as_ref());
+                            let resolved = local_ns
+                                .get(&pfx)
+                                .or_else(|| root_ns.get(&pfx))
+                                .map(String::as_str);
+                            let ns_valid = match pfx {
+                                Some(_) => resolved == Some(NOTIFICATION_SPACE),
+                                None => resolved.is_none_or(|u| u == NOTIFICATION_SPACE),
+                            };
+                            if !ns_valid {
+                                return Err(invalid("invalid eventTime namespace"));
+                            }
+                            child_count = 1;
+                            in_time = true;
+                        } else if child_count == 1 {
+                            if name.as_ref() == "eventTime" {
+                                let local_ns = collect_xmlns(&e);
+                                let pfx = qname_prefix(e.name().as_ref());
+                                let resolved = local_ns
+                                    .get(&pfx)
+                                    .or_else(|| root_ns.get(&pfx))
+                                    .map(String::as_str);
+                                if resolved == Some(NOTIFICATION_SPACE) {
+                                    return Err(invalid("duplicate eventTime in notification"));
+                                }
+                            }
+                            child_count = 2;
+                            content_start = Some(event_begin);
+                            in_content = true;
+                        } else {
+                            return Err(invalid("one eventTime and one content are required"));
+                        }
                     }
                 }
                 Ok(Event::Empty(e)) => {
+                    if in_time {
+                        return Err(invalid("nested element not allowed inside eventTime"));
+                    }
                     let name = e.local_name();
-                    if depth == 1 && name.as_ref() == "eventTime" {
-                        return Err(invalid("empty eventTime"));
+                    if depth == 0 {
+                        return Err(invalid("notification root expected"));
                     }
                     if depth == 1 {
-                        child_count += 1;
-                        content_start = Some(event_begin);
-                        content_end = Some(reader.buffer_position() as usize);
+                        if child_count == 0 {
+                            if name.as_ref() == "eventTime" {
+                                return Err(invalid("empty eventTime"));
+                            }
+                            return Err(invalid(
+                                "eventTime must be the first child of notification",
+                            ));
+                        } else if child_count == 1 {
+                            if name.as_ref() == "eventTime" {
+                                let local_ns = collect_xmlns(&e);
+                                let pfx = qname_prefix(e.name().as_ref());
+                                let resolved = local_ns
+                                    .get(&pfx)
+                                    .or_else(|| root_ns.get(&pfx))
+                                    .map(String::as_str);
+                                if resolved == Some(NOTIFICATION_SPACE) {
+                                    return Err(invalid("duplicate eventTime in notification"));
+                                }
+                            }
+                            child_count = 2;
+                            content_start = Some(event_begin);
+                            content_end = Some(reader.buffer_position() as usize);
+                        } else {
+                            return Err(invalid("one eventTime and one content are required"));
+                        }
                     }
                 }
                 Ok(Event::Text(t)) if in_time => {
@@ -643,12 +709,12 @@ impl NotificationNetconf {
                             .map_err(|_| invalid("invalid eventTime text"))?,
                     );
                 }
-                Ok(Event::End(e)) => {
-                    if e.local_name().as_ref() == "eventTime" {
+                Ok(Event::End(_)) => {
+                    if depth == 2 && in_time {
                         in_time = false;
-                    }
-                    if depth == 2 && content_start.is_some() {
+                    } else if depth == 2 && in_content {
                         content_end = Some(reader.buffer_position() as usize);
+                        in_content = false;
                     }
                     depth = depth.saturating_sub(1);
                 }
@@ -661,7 +727,7 @@ impl NotificationNetconf {
             return Err(invalid("eventTime missing"));
         }
         let time = DateTime::parse(&event_time)?;
-        if child_count != 2 || content_start.is_none() {
+        if child_count != 2 || content_start.is_none() || content_end.is_none() {
             return Err(invalid("one eventTime and one content are required"));
         }
         let start = content_start.ok_or_else(|| invalid("content missing"))?;
@@ -669,7 +735,8 @@ impl NotificationNetconf {
         let payload = bytes
             .get(start..end)
             .ok_or_else(|| invalid("invalid XML content"))?;
-        let (ns, name) = root_payload(payload).ok_or_else(|| invalid("invalid content element"))?;
+        let (ns, name) =
+            root_payload(payload, &root_ns).ok_or_else(|| invalid("invalid content element"))?;
         Ok(NotificationNetconf {
             device: cap(device, 128),
             flow: cap(flow, FLOW_NAME_LENGTH_MAX),
@@ -1110,15 +1177,14 @@ impl SubscriberSession {
                     });
                 }
                 Ok(bytes) => {
-                    let s = String::from_utf8_lossy(&bytes);
-                    if s.contains("<replayComplete") {
+                    if has_local_element(&bytes, "replayComplete") {
                         return Some(NotificationEvent::ReplayTerminated);
                     }
-                    if s.contains("<notificationComplete") {
+                    if has_local_element(&bytes, "notificationComplete") {
                         self.is_closed = true;
                         return Some(NotificationEvent::NotificationsEnd);
                     }
-                    if s.contains("<rpc-reply") {
+                    if root_local_name(&bytes).as_deref() == Some("rpc-reply") {
                         continue;
                     }
                     match NotificationNetconf::parse(&self.name, NETCONF_FLOW, &bytes, &self.limits)
@@ -1156,7 +1222,7 @@ impl SubscriberSession {
         .await?;
         loop {
             let msg = t.receive().await?;
-            if String::from_utf8_lossy(&msg).contains("<notification") {
+            if root_local_name(&msg).as_deref() == Some("notification") {
                 match NotificationNetconf::parse(&self.name, NETCONF_FLOW, &msg, &self.limits) {
                     Ok(n) => self.buffer.push_back(NotificationEvent::Notification(n)),
                     Err(e) => self
@@ -1997,18 +2063,80 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (y + if m <= 2 { 1 } else { 0 }, m, d)
 }
 
-fn root_payload(bytes: &[u8]) -> Option<(Option<String>, String)> {
+fn qname_prefix(qname: &str) -> Option<String> {
+    qname.split_once(':').map(|(pfx, _)| pfx.to_owned())
+}
+
+fn collect_xmlns(elem: &quick_xml::events::BytesStart<'_>) -> BTreeMap<Option<String>, String> {
+    let mut out = BTreeMap::new();
+    for a in elem.attributes().flatten() {
+        let key: &str = a.key.as_ref();
+        let val: &str = a.value.as_ref();
+        if key == "xmlns" {
+            out.insert(None, val.to_owned());
+        } else if let Some(pfx) = key.strip_prefix("xmlns:")
+            && !pfx.is_empty()
+        {
+            out.insert(Some(pfx.to_owned()), val.to_owned());
+        }
+    }
+    out
+}
+
+fn root_local_name(bytes: &[u8]) -> Option<String> {
+    let mut r = Reader::from_reader(bytes);
+    loop {
+        match r.read_event().ok()? {
+            Event::Start(e) | Event::Empty(e) => {
+                return Some(e.local_name().as_ref().to_owned());
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+fn has_local_element(bytes: &[u8], target_local: &str) -> bool {
+    let mut r = Reader::from_reader(bytes);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => {
+                if e.local_name().as_ref() == target_local {
+                    return true;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
+}
+
+fn root_payload(
+    bytes: &[u8],
+    inherited_ns: &BTreeMap<Option<String>, String>,
+) -> Option<(Option<String>, String)> {
     let mut r = Reader::from_reader(bytes);
     loop {
         match r.read_event().ok()? {
             Event::Start(e) | Event::Empty(e) => {
                 let name = e.local_name().as_ref().to_owned();
-                let mut ns = None;
-                for a in e.attributes().flatten() {
-                    if a.key.as_ref() == "xmlns" {
-                        ns = Some(a.value.as_ref().to_owned());
-                    }
-                }
+                let local_ns = collect_xmlns(&e);
+                let pfx = qname_prefix(e.name().as_ref());
+                let ns = match pfx {
+                    Some(_) => local_ns
+                        .get(&pfx)
+                        .or_else(|| inherited_ns.get(&pfx))
+                        .filter(|v| !v.is_empty())
+                        .cloned(),
+                    None => match local_ns.get(&None) {
+                        Some(v) if !v.is_empty() => Some(v.clone()),
+                        Some(_) => None,
+                        None => inherited_ns
+                            .get(&None)
+                            .filter(|v| !v.is_empty() && v.as_str() != NOTIFICATION_SPACE)
+                            .cloned(),
+                    },
+                };
                 return Some((ns, name));
             }
             Event::Eof => return None,
@@ -2198,5 +2326,46 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(result.is_ok());
         eprintln!("WP712 size limit analysis release: {:?}", elapsed);
+    }
+
+    #[test]
+    fn south14_prefixed_notification_accepted_and_misplaced_event_time_rejected() {
+        let limits = NotificationLimits::by_default();
+
+        // Prefixed notification + prefixed payload namespace.
+        let prefixed = br#"<ncEvent:notification xmlns:ncEvent="urn:ietf:params:xml:ns:netconf:notification:1.0"><ncEvent:eventTime>2026-11-14T12:30:45Z</ncEvent:eventTime><ev:linkUp xmlns:ev="urn:example:events"><ev:ifName>eth0</ev:ifName></ev:linkUp></ncEvent:notification>"#;
+        let parsed = NotificationNetconf::parse("pe1", NETCONF_FLOW, prefixed, &limits);
+        assert!(parsed.is_ok());
+        if let Ok(n) = parsed {
+            assert_eq!(n.name, "linkUp");
+            assert_eq!(n.namespace_names.as_deref(), Some("urn:example:events"));
+            assert_eq!(
+                n.content,
+                br#"<ev:linkUp xmlns:ev="urn:example:events"><ev:ifName>eth0</ev:ifName></ev:linkUp>"#
+            );
+        }
+
+        // Misplaced `<eventTime>` AFTER content must be rejected (never corrupting `content_end`).
+        let after_content = br#"<notification xmlns="urn:ietf:params:xml:ns:netconf:notification:1.0"><linkUp><ifName>eth0</ifName></linkUp><eventTime>2026-11-14T12:30:45Z</eventTime></notification>"#;
+        assert!(NotificationNetconf::parse("pe1", NETCONF_FLOW, after_content, &limits).is_err());
+
+        // `<eventTime>` nested inside content without top-level first `<eventTime>` must be rejected.
+        let nested_only = br#"<notification xmlns="urn:ietf:params:xml:ns:netconf:notification:1.0"><linkUp><eventTime>2026-11-14T12:30:45Z</eventTime></linkUp></notification>"#;
+        assert!(NotificationNetconf::parse("pe1", NETCONF_FLOW, nested_only, &limits).is_err());
+
+        // Valid top-level `<eventTime>` + inner `<eventTime>` leaf inside content must preserve exact content boundaries.
+        let inner_same_tag = br#"<notification xmlns="urn:ietf:params:xml:ns:netconf:notification:1.0"><eventTime>2026-11-14T12:30:45Z</eventTime><audit><eventTime>inner</eventTime><tail/></audit></notification>"#;
+        let parsed_inner = NotificationNetconf::parse("pe1", NETCONF_FLOW, inner_same_tag, &limits);
+        assert!(parsed_inner.is_ok());
+        if let Ok(n) = parsed_inner {
+            assert_eq!(
+                n.content,
+                b"<audit><eventTime>inner</eventTime><tail/></audit>"
+            );
+        }
+
+        // Wrong prefix namespace on `<notification>` must be rejected.
+        let wrong_ns = br#"<ncEvent:notification xmlns:ncEvent="urn:wrong:ns"><ncEvent:eventTime>2026-11-14T12:30:45Z</ncEvent:eventTime><linkUp/></ncEvent:notification>"#;
+        assert!(NotificationNetconf::parse("pe1", NETCONF_FLOW, wrong_ns, &limits).is_err());
     }
 }

@@ -1904,6 +1904,7 @@ struct RevertRecord {
     remaining: Vec<Command>,
     /// Some step had no inverse: the revert cannot be complete.
     incomplete: bool,
+    in_progress: bool,
     done: bool,
 }
 
@@ -1912,6 +1913,7 @@ struct Book {
     counter: u64,
     prepared: HashMap<String, Prepared>,
     reverts: HashMap<String, RevertRecord>,
+    tx_reverts: HashMap<String, String>,
 }
 
 impl Book {
@@ -2834,13 +2836,18 @@ impl Tl1Backend {
         token: &str,
     ) -> Result<CommitOutcome, AdapterError> {
         let device = self.device(name)?;
+        // SOUTH-08: atomically remove the prepared entry under `device.book` BEFORE locking the
+        // session or sending TL1 commands so concurrent `commit` calls cannot double-execute.
         let steps = {
-            let book = lock(&device.book);
+            let mut book = lock(&device.book);
             match book.prepared.get(transaction_id) {
-                Some(p) if p.token == token => p.steps.clone(),
-                _ => return Err(validation(name, "unknown or stale prepared transaction")),
+                Some(p) if p.token == token => {
+                    book.prepared.remove(transaction_id).map(|p| p.steps)
+                }
+                _ => None,
             }
-        };
+        }
+        .ok_or_else(|| validation(name, "unknown or stale prepared transaction"))?;
         // The session is kept for the whole batch, so that no other command comes in between.
         let mut guard = device.slot.lock().await;
         let mut applied: Vec<Option<Command>> = Vec::new();
@@ -2855,6 +2862,9 @@ impl Tl1Backend {
                 Err(SendError::Exec(error)) => {
                     // After a timeout or a cut the fate of this command is unknown.
                     let certain = matches!(error, ExecError::Denied { .. } | ExecError::Invalid(_));
+                    if !certain {
+                        applied.push(step.inverse.clone());
+                    }
                     failure = Some((
                         device.map_exec(error, &step.command.verb, true, AdapterEffect::Unchanged),
                         !certain,
@@ -2863,7 +2873,6 @@ impl Tl1Backend {
                 }
             }
         }
-        lock(&device.book).prepared.remove(transaction_id);
         if let Some((error, uncertain)) = failure {
             let undone = device.rollback(&mut guard, &applied).await;
             let effect = if uncertain {
@@ -2873,6 +2882,33 @@ impl Tl1Backend {
             } else {
                 AdapterEffect::Modified
             };
+            if effect != AdapterEffect::Unchanged {
+                let remaining: Vec<Option<Command>> = applied.into_iter().rev().collect();
+                let incomplete = remaining.iter().any(Option::is_none);
+                let mut book = lock(&device.book);
+                let seq = book.next();
+                let revert_token = format!("tl1-rv-{seq}");
+                evict(&mut book.reverts, |r| r.seq);
+                book.reverts.insert(
+                    revert_token.clone(),
+                    RevertRecord {
+                        seq,
+                        remaining: if undone {
+                            Vec::new()
+                        } else {
+                            remaining.into_iter().flatten().collect()
+                        },
+                        incomplete,
+                        in_progress: false,
+                        done: undone && !incomplete,
+                    },
+                );
+                if book.tx_reverts.len() >= MAX_KEPT {
+                    book.tx_reverts.clear();
+                }
+                book.tx_reverts
+                    .insert(transaction_id.to_owned(), revert_token);
+            }
             return Err(with_effect(error, effect));
         }
         let remaining: Vec<Option<Command>> = applied.into_iter().rev().collect();
@@ -2889,9 +2925,15 @@ impl Tl1Backend {
                     seq,
                     remaining: remaining.into_iter().flatten().collect(),
                     incomplete,
+                    in_progress: false,
                     done: count == 0,
                 },
             );
+            if book.tx_reverts.len() >= MAX_KEPT {
+                book.tx_reverts.clear();
+            }
+            book.tx_reverts
+                .insert(transaction_id.to_owned(), revert_token.clone());
             revert_token
         };
         Ok(CommitOutcome {
@@ -2900,11 +2942,31 @@ impl Tl1Backend {
         })
     }
 
-    async fn do_revert(&self, name: &str, revert_token: &str) -> Result<(), AdapterError> {
+    async fn do_revert(
+        &self,
+        name: &str,
+        transaction_id: &str,
+        revert_token: &str,
+    ) -> Result<(), AdapterError> {
         let device = self.device(name)?;
-        let commands = {
-            let book = lock(&device.book);
-            match book.reverts.get(revert_token) {
+        // Acquire `device.slot` BEFORE checking/reserving `book.reverts` so concurrent reverts
+        // serialize cleanly and atomically reserve `in_progress` before sending TL1 commands.
+        let mut guard = device.slot.lock().await;
+        let (resolved_key, commands, incomplete) = {
+            let mut book = lock(&device.book);
+            let key = if revert_token.is_empty() {
+                book.tx_reverts.get(transaction_id).cloned()
+            } else {
+                Some(revert_token.to_owned())
+            };
+            let Some(key) = key else {
+                return Err(AdapterError::RevertFailed {
+                    device: name.to_owned(),
+                    reason: "unknown revert token".to_owned(),
+                    effect: AdapterEffect::Unchanged,
+                });
+            };
+            match book.reverts.get_mut(&key) {
                 None => {
                     return Err(AdapterError::RevertFailed {
                         device: name.to_owned(),
@@ -2913,15 +2975,38 @@ impl Tl1Backend {
                     });
                 }
                 Some(record) if record.done => return Ok(()),
-                Some(record) => (record.remaining.clone(), record.incomplete),
+                Some(record) if record.in_progress => {
+                    return Err(AdapterError::RevertFailed {
+                        device: name.to_owned(),
+                        reason: "revert already in progress".to_owned(),
+                        effect: AdapterEffect::Uncertain,
+                    });
+                }
+                Some(record) => {
+                    record.in_progress = true;
+                    (key, record.remaining.clone(), record.incomplete)
+                }
             }
         };
-        let (commands, incomplete) = commands;
-        let mut guard = device.slot.lock().await;
+        struct InProgressGuard<'a> {
+            book: &'a Mutex<Book>,
+            key: String,
+        }
+        impl Drop for InProgressGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(rec) = lock(self.book).reverts.get_mut(&self.key) {
+                    rec.in_progress = false;
+                }
+            }
+        }
+        let _in_progress = InProgressGuard {
+            book: &device.book,
+            key: resolved_key.clone(),
+        };
         for (sent, command) in commands.iter().enumerate() {
             if let Err(error) = device.send_raw(&mut guard, command, true).await {
                 // Keep what was not sent, so that a later revert goes on from there.
-                if let Some(record) = lock(&device.book).reverts.get_mut(revert_token) {
+                if let Some(record) = lock(&device.book).reverts.get_mut(&resolved_key) {
                     record.remaining = commands.iter().skip(sent).cloned().collect();
                 }
                 let reason = match error {
@@ -2939,7 +3024,7 @@ impl Tl1Backend {
                 });
             }
         }
-        if let Some(record) = lock(&device.book).reverts.get_mut(revert_token) {
+        if let Some(record) = lock(&device.book).reverts.get_mut(&resolved_key) {
             record.remaining.clear();
             record.done = true;
         }
@@ -3237,10 +3322,10 @@ impl AdapterBackend for Tl1Backend {
     fn revert<'a>(
         &'a self,
         device: &'a str,
-        _transaction_id: &'a str,
+        transaction_id: &'a str,
         revert_token: &'a str,
     ) -> BackendFuture<'a, Result<(), AdapterError>> {
-        Box::pin(async move { self.do_revert(device, revert_token).await })
+        Box::pin(async move { self.do_revert(device, transaction_id, revert_token).await })
     }
 
     fn fingerprint<'a>(

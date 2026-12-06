@@ -651,19 +651,29 @@ impl DirectDriftDetector {
             if let Some(state) = self.devices.get_mut(&eq) {
                 state.grace.retain(|f| f.deadline > now);
             }
-            for path in expires {
-                let deferred = self
-                    .devices
-                    .get_mut(&eq)
-                    .and_then(|e| e.deferred_items.remove(&path));
-                if let Some((value, received)) = deferred {
-                    let _ = self.process_delta(
-                        &eq,
-                        ObservedChange { path, value },
-                        received,
-                        &mut results,
-                    );
-                }
+            let deferred_to_recheck: Vec<(DataPath, Option<DataValue>, DateTime)> =
+                if expires.is_empty() {
+                    Vec::new()
+                } else if let Some(state) = self.devices.get_mut(&eq) {
+                    let matching_keys: Vec<DataPath> = state
+                        .deferred_items
+                        .keys()
+                        .filter(|leaf_path| expires.iter().any(|p| paths_overlap(p, leaf_path)))
+                        .cloned()
+                        .collect();
+                    let mut extracted = Vec::with_capacity(matching_keys.len());
+                    for key in matching_keys {
+                        if let Some((value, received)) = state.deferred_items.remove(&key) {
+                            extracted.push((key, value, received));
+                        }
+                    }
+                    extracted
+                } else {
+                    Vec::new()
+                };
+            for (path, value, received) in deferred_to_recheck {
+                let _ =
+                    self.process_delta(&eq, ObservedChange { path, value }, received, &mut results);
             }
             let due: Vec<(DataPath, PendingChange)> = self
                 .devices
@@ -1379,5 +1389,70 @@ mod tests {
                 interval: settings.period_sample
             }
         );
+    }
+
+    #[test]
+    fn south03_grace_expiry_rechecks_descendant_deferred_leaf_paths() {
+        let (mut detector, expected_value) = build_detector(Duration::ZERO);
+        let device = device_test();
+        let subtree_res = DataPath::parse("/m:interfaces");
+        let leaf_res = DataPath::parse("/m:interfaces/interface[name='eth0']/mtu");
+        assert!(subtree_res.is_ok() && leaf_res.is_ok());
+        let (Ok(subtree), Ok(leaf)) = (subtree_res, leaf_res) else {
+            return;
+        };
+        if let Ok(mut values) = expected_value.0.lock() {
+            values.insert(
+                (device.clone(), leaf.clone()),
+                ExpectedValue::Explicit(DataValue::Uint16(1500)),
+            );
+        }
+        assert!(
+            detector
+                .start(device.clone(), ChangeSource::GnmiOnChange)
+                .is_ok()
+        );
+        // Transaction touches parent subtree `/m:interfaces`, then ends to open grace window.
+        assert!(
+            detector
+                .transaction_start(
+                    &device,
+                    LocalTransactionId(7),
+                    vec![subtree],
+                    date_test(100),
+                )
+                .is_ok()
+        );
+        assert!(
+            detector
+                .transaction_end(&device, LocalTransactionId(7), date_test(200))
+                .is_ok()
+        );
+        // Leaf change inside `/m:interfaces` arrives during grace window -> deferred under `leaf`.
+        let during_grace = detector.process(ChangeNotification {
+            device: device.clone(),
+            received: date_test(250),
+            content: ChangeContent::Delta(vec![ObservedChange {
+                path: leaf.clone(),
+                value: Some(DataValue::Uint16(9000)),
+            }]),
+        });
+        assert!(matches!(during_grace, Ok(ref ev) if ev.is_empty()));
+
+        // Advance past grace_window (default 5s = 5_000_000_000 ns): descendant leaf must be purged
+        // from `deferred_items` and evaluated as a drift!
+        let after_grace = detector.deadline(date_test(6_000_000_000));
+        assert!(
+            after_grace
+                .iter()
+                .any(|e| matches!(e, DriftEvent::Drift(d) if d.path == leaf)),
+            "deferred leaf under expired parent grace path must be re-evaluated on deadline"
+        );
+        let remaining_deferred = detector
+            .devices
+            .get(&device)
+            .map(|s| s.deferred_items.len())
+            .unwrap_or(usize::MAX);
+        assert_eq!(remaining_deferred, 0);
     }
 }

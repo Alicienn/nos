@@ -590,6 +590,7 @@ struct DeviceState {
     connected: bool,
     prepared: HashMap<String, Prepared>,
     reverts: HashMap<String, RevertEntry>,
+    tx_reverts: HashMap<String, String>,
 }
 
 struct Inner {
@@ -628,6 +629,7 @@ impl Inner {
                         connected: false,
                         prepared: HashMap::new(),
                         reverts: HashMap::new(),
+                        tx_reverts: HashMap::new(),
                     },
                 )
             })
@@ -825,6 +827,9 @@ impl Inner {
                         done: false,
                     },
                 );
+                device
+                    .tx_reverts
+                    .insert(request.transaction_id.clone(), revert_token.clone());
                 revert_token
             };
             Ok((revert_token, steps))
@@ -848,7 +853,12 @@ impl Inner {
             if rollback == v1::RollbackStrategy::None {
                 return Err(fault(v1::FaultCode::NotSupported, "rollback not supported"));
             }
-            let Some(entry) = device.reverts.get_mut(&request.revert_token) else {
+            let key = if request.revert_token.is_empty() {
+                device.tx_reverts.get(&request.transaction_id).cloned()
+            } else {
+                Some(request.revert_token.clone())
+            };
+            let Some(entry) = key.as_deref().and_then(|k| device.reverts.get_mut(k)) else {
                 return Err(fault(v1::FaultCode::Validation, "unknown revert token"));
             };
             if entry.done {
@@ -1075,9 +1085,27 @@ impl Adapter for Service {
         let req = request.into_inner();
         let args = serde_json::json!({ "transaction_id": req.transaction_id });
         if let Some(f) = enter!(self.inner, "Commit", args_device(&req.device), args)? {
-            // A refused commit leaves nothing prepared behind.
+            let rollback = rollback_of(&self.inner.script.capabilities.rollback);
+            let record_undo = rollback != v1::RollbackStrategy::None
+                && f.effect != v1::FaultEffect::Unchanged as i32;
+            let token_if_undo = record_undo.then(|| self.inner.new_token());
+            // A refused commit leaves nothing prepared behind; if the fault effect is uncertain
+            // or modified and rollback is supported, record a transaction-keyed snapshot so a
+            // compensating `Revert` with empty `revert_token` can restore the pre-commit state.
             let _ = self.inner.with_device(&req.device, |d| {
-                d.prepared.remove(&req.transaction_id);
+                let had_prepared = d.prepared.remove(&req.transaction_id).is_some();
+                if had_prepared && let Some(revert_token) = token_if_undo.clone() {
+                    d.reverts.insert(
+                        revert_token.clone(),
+                        RevertEntry {
+                            snapshot: d.config.clone(),
+                            inverses: Vec::new(),
+                            done: false,
+                        },
+                    );
+                    d.tx_reverts
+                        .insert(req.transaction_id.clone(), revert_token);
+                }
                 Ok(())
             });
             return Ok(Response::new(v1::CommitResponse {

@@ -154,11 +154,23 @@ impl Rpc {
     }
 }
 
+type EnvReader = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+enum SessionCredentials {
+    Direct(Credentials),
+    Refs {
+        refs: crate::credentials::CredentialRefs,
+        env: EnvReader,
+    },
+}
+
 /// What is needed to replay `Connect` after a `NOT_CONNECTED` answer.
 struct Session {
     target: ConnectionTarget,
-    credentials: Credentials,
+    credentials: SessionCredentials,
 }
+
+const MAX_REVERT_HINTS: usize = 256;
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -174,6 +186,7 @@ pub struct GrpcBackend {
     /// Declared `max_changes_per_prepare` (0 until `describe` has been called).
     max_changes: AtomicU32,
     sessions: Mutex<HashMap<String, Session>>,
+    tx_reverts: Mutex<HashMap<(String, String), String>>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -261,6 +274,7 @@ impl GrpcBackend {
             config,
             max_changes: AtomicU32::new(0),
             sessions: Mutex::new(HashMap::new()),
+            tx_reverts: Mutex::new(HashMap::new()),
             dropped: Arc::new(AtomicU64::new(0)),
         })
     }
@@ -346,17 +360,32 @@ impl GrpcBackend {
     {
         match op().await {
             Err(first @ AdapterError::NotConnected { .. }) => {
+                enum ReconnectCreds {
+                    Direct(Credentials),
+                    Refs(crate::credentials::CredentialRefs, EnvReader),
+                }
                 let session = {
                     let sessions = locked(&self.sessions);
-                    sessions
-                        .get(device)
-                        .map(|s| (s.target.clone(), s.credentials.duplicate()))
+                    sessions.get(device).map(|s| {
+                        let creds = match &s.credentials {
+                            SessionCredentials::Direct(c) => ReconnectCreds::Direct(c.duplicate()),
+                            SessionCredentials::Refs { refs, env } => {
+                                ReconnectCreds::Refs(refs.clone(), Arc::clone(env))
+                            }
+                        };
+                        (s.target.clone(), creds)
+                    })
                 };
-                let Some((target, credentials)) = session else {
+                let Some((target, creds)) = session else {
                     return Err(first);
+                };
+                let credentials = match creds {
+                    ReconnectCreds::Direct(c) => c,
+                    ReconnectCreds::Refs(refs, env) => refs.resolve(&*env)?,
                 };
                 tracing::debug!(target: "nos_adapter::client", device = %device, "NOT_CONNECTED: reconnecting once");
                 self.connect_rpc(&target, &credentials).await?;
+                drop(credentials);
                 op().await
             }
             other => other,
@@ -537,7 +566,31 @@ impl AdapterBackend for GrpcBackend {
                 target.device.clone(),
                 Session {
                     target: target.clone(),
-                    credentials: credentials.duplicate(),
+                    credentials: SessionCredentials::Direct(credentials.duplicate()),
+                },
+            );
+            Ok(())
+        })
+    }
+
+    fn connect_with_refs<'a>(
+        &'a self,
+        target: &'a ConnectionTarget,
+        refs: &'a crate::credentials::CredentialRefs,
+        env: EnvReader,
+    ) -> BackendFuture<'a, Result<(), AdapterError>> {
+        Box::pin(async move {
+            let credentials = refs.resolve(&*env)?;
+            self.connect_rpc(target, &credentials).await?;
+            drop(credentials);
+            locked(&self.sessions).insert(
+                target.device.clone(),
+                Session {
+                    target: target.clone(),
+                    credentials: SessionCredentials::Refs {
+                        refs: refs.clone(),
+                        env,
+                    },
                 },
             );
             Ok(())
@@ -637,6 +690,16 @@ impl AdapterBackend for GrpcBackend {
             };
             let mut client = self.client.clone();
             let response = self.invoke(Rpc::Commit, client.commit(request)).await?;
+            if !response.revert_token.is_empty() && response.revert_token.len() <= MAX_TOKEN_BYTES {
+                let mut map = locked(&self.tx_reverts);
+                if map.len() >= MAX_REVERT_HINTS {
+                    map.clear();
+                }
+                map.insert(
+                    (device.to_owned(), transaction_id.to_owned()),
+                    response.revert_token.clone(),
+                );
+            }
             self.check_fault(Rpc::Commit, device, response.fault)?;
             check_len("revert token", response.revert_token.len(), MAX_TOKEN_BYTES)?;
             Ok(CommitOutcome {
@@ -671,10 +734,18 @@ impl AdapterBackend for GrpcBackend {
         revert_token: &'a str,
     ) -> BackendFuture<'a, Result<(), AdapterError>> {
         Box::pin(async move {
+            let effective_token = if revert_token.is_empty() {
+                locked(&self.tx_reverts)
+                    .get(&(device.to_owned(), transaction_id.to_owned()))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                revert_token.to_owned()
+            };
             let request = v1::RevertRequest {
                 device: device.to_owned(),
                 transaction_id: transaction_id.to_owned(),
-                revert_token: revert_token.to_owned(),
+                revert_token: effective_token,
             };
             let mut client = self.client.clone();
             let response = self.invoke(Rpc::Revert, client.revert(request)).await?;
@@ -965,5 +1036,121 @@ fn map_fault(fault: &v1::AdapterFault, rpc: Rpc, device: &str, deadline: Duratio
             reason: format!("{}: fault without a known code: {message}", rpc.name()),
             effect,
         },
+    }
+}
+
+#[cfg(test)]
+mod south_audit_tests {
+    use super::*;
+    use crate::credentials::CredentialRefs;
+    use crate::mock::{MockAdapter, MockScript};
+    use crate::protocol::RPC_DEADLINES;
+
+    #[tokio::test]
+    async fn south16_connect_with_refs_reresolves_rotated_secrets_on_not_connected() {
+        let script_yaml = r#"
+capabilities:
+  adapter_name: mock
+  adapter_version: "1.0.0"
+  rollback: INVERSE_COMMANDS
+devices:
+  r1:
+    config: {}
+fail_points:
+  - rpc: GetConfig
+    device: r1
+    nth: 1
+    fault:
+      code: NOT_CONNECTED
+      message: session dropped
+      effect: UNCHANGED
+"#;
+        let script_res: Result<MockScript, _> = yaml_serde::from_str(script_yaml);
+        assert!(script_res.is_ok());
+        let Ok(script) = script_res else {
+            return;
+        };
+        let sock_dir = std::env::temp_dir();
+        let token = "11".repeat(32);
+        let mock_res = MockAdapter::spawn_in_process(&sock_dir, &token, script).await;
+        assert!(mock_res.is_ok());
+        let Ok(mock) = mock_res else {
+            return;
+        };
+
+        let cfg = GrpcClientConfig {
+            socket_path: mock.socket_path().to_path_buf(),
+            token,
+            max_message_bytes: crate::protocol::MAX_MESSAGE_BYTES,
+            deadlines: RPC_DEADLINES,
+            notification_buffer: 32,
+        };
+        let backend_res = GrpcBackend::connect(cfg).await;
+        assert!(backend_res.is_ok());
+        let Ok(backend) = backend_res else {
+            return;
+        };
+
+        let mut refs = CredentialRefs {
+            username_var: Some("SOUTH16_USER".into()),
+            ..Default::default()
+        };
+        refs.secret_vars
+            .insert("password".into(), "SOUTH16_PASS".into());
+
+        let current_user = Arc::new(Mutex::new("user-v1".to_owned()));
+        let current_pass = Arc::new(Mutex::new("pass-v1".to_owned()));
+        let u_ref = Arc::clone(&current_user);
+        let p_ref = Arc::clone(&current_pass);
+        let env: EnvReader = Arc::new(move |name: &str| match name {
+            "SOUTH16_USER" => u_ref.lock().ok().map(|g| g.clone()),
+            "SOUTH16_PASS" => p_ref.lock().ok().map(|g| g.clone()),
+            _ => None,
+        });
+
+        let target = ConnectionTarget {
+            device: "r1".into(),
+            address: "10.0.0.1".into(),
+            port: 830,
+            settings_json: "{}".into(),
+            host_fingerprint: None,
+        };
+        assert!(backend.connect_with_refs(&target, &refs, env).await.is_ok());
+
+        // Verify `sessions` holds `Refs`, NOT plaintext `Direct(Credentials)`.
+        {
+            let sessions = locked(&backend.sessions);
+            assert!(matches!(
+                sessions.get("r1").map(|s| &s.credentials),
+                Some(SessionCredentials::Refs { .. })
+            ));
+        }
+
+        // Rotate username/password in the environment source, then trigger NOT_CONNECTED on GetConfig.
+        if let Ok(mut u) = current_user.lock() {
+            *u = "user-v2".to_owned();
+        }
+        if let Ok(mut p) = current_pass.lock() {
+            *p = "pass-v2".to_owned();
+        }
+        let data = backend.get_config("r1", &[]).await;
+        assert_eq!(data.as_deref(), Ok("{}"));
+
+        let connects: Vec<_> = mock
+            .journal()
+            .into_iter()
+            .filter(|e| e.rpc == "Connect")
+            .collect();
+        assert_eq!(connects.len(), 2);
+        assert_eq!(
+            connects[0].args.get("username").and_then(|v| v.as_str()),
+            Some("user-v1")
+        );
+        assert_eq!(
+            connects[1].args.get("username").and_then(|v| v.as_str()),
+            Some("user-v2"),
+            "reconnect after NOT_CONNECTED must re-resolve rotated CredentialRefs"
+        );
+        mock.stop().await;
     }
 }

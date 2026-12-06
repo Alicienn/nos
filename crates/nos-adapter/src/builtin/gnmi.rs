@@ -626,6 +626,7 @@ struct Prepared {
 
 struct Committed {
     undo: PlanSet,
+    in_progress: bool,
     reverted: bool,
 }
 
@@ -633,10 +634,12 @@ struct Committed {
 struct Transactions {
     prepared: HashMap<String, Prepared>,
     committed: HashMap<String, Committed>,
+    tx_reverts: HashMap<String, String>,
 }
 
 struct Device {
     client: tokio::sync::Mutex<ClientGnmi>,
+    revert_lock: tokio::sync::Mutex<()>,
     origin: GnmiOrigin,
     target: Option<String>,
     read_paths: Vec<GnmiPath>,
@@ -730,6 +733,7 @@ impl GnmiBackend {
         }
         Ok(Device {
             client: tokio::sync::Mutex::new(client),
+            revert_lock: tokio::sync::Mutex::new(()),
             origin: settings.origin,
             target: settings.target,
             read_paths,
@@ -967,13 +971,21 @@ impl GnmiBackend {
         .ok_or_else(|| validation(name, "unknown or already finished prepared transaction"))?;
         let revert_token = self.next_id("rv");
         if prepared.plan.is_empty() {
-            lock(&device.transactions).committed.insert(
+            let mut transactions = lock(&device.transactions);
+            transactions.committed.insert(
                 revert_token.clone(),
                 Committed {
                     undo: PlanSet::default(),
+                    in_progress: false,
                     reverted: false,
                 },
             );
+            if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
+                transactions.tx_reverts.clear();
+            }
+            transactions
+                .tx_reverts
+                .insert(transaction_id.to_owned(), revert_token.clone());
             return Ok(CommitOutcome {
                 revert_token,
                 steps_applied: 0,
@@ -987,13 +999,36 @@ impl GnmiBackend {
                 message: "the device configuration changed since the preparation".to_owned(),
             });
         }
-        device
+        let apply_res = device
             .client
             .lock()
             .await
             .apply(&prepared.plan)
             .await
-            .map_err(|e| map_error(name, &e, true))?;
+            .map_err(|e| map_error(name, &e, true));
+        if let Err(error) = apply_res {
+            if error.effect() != AdapterEffect::Unchanged {
+                let mut transactions = lock(&device.transactions);
+                if transactions.committed.len() >= MAX_KEPT_TRANSACTIONS {
+                    transactions.committed.retain(|_, c| !c.reverted);
+                }
+                transactions.committed.insert(
+                    revert_token.clone(),
+                    Committed {
+                        undo: prepared.undo,
+                        in_progress: false,
+                        reverted: false,
+                    },
+                );
+                if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
+                    transactions.tx_reverts.clear();
+                }
+                transactions
+                    .tx_reverts
+                    .insert(transaction_id.to_owned(), revert_token);
+            }
+            return Err(error);
+        }
         let steps_applied = u32::try_from(prepared.plan.operation_count()).unwrap_or(u32::MAX);
         let mut transactions = lock(&device.transactions);
         if transactions.committed.len() >= MAX_KEPT_TRANSACTIONS {
@@ -1003,30 +1038,87 @@ impl GnmiBackend {
             revert_token.clone(),
             Committed {
                 undo: prepared.undo,
+                in_progress: false,
                 reverted: false,
             },
         );
+        if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
+            transactions.tx_reverts.clear();
+        }
+        transactions
+            .tx_reverts
+            .insert(transaction_id.to_owned(), revert_token.clone());
         Ok(CommitOutcome {
             revert_token,
             steps_applied,
         })
     }
 
-    async fn do_revert(&self, name: &str, revert_token: &str) -> Result<(), AdapterError> {
+    async fn do_revert(
+        &self,
+        name: &str,
+        transaction_id: &str,
+        revert_token: &str,
+    ) -> Result<(), AdapterError> {
         let device = self.device(name)?;
-        let undo = {
-            let transactions = lock(&device.transactions);
-            match transactions.committed.get(revert_token) {
-                None => None,
+        let _revert_serial = device.revert_lock.lock().await;
+        let (resolved_key, undo) = {
+            let mut transactions = lock(&device.transactions);
+            let key = if revert_token.is_empty() {
+                transactions.tx_reverts.get(transaction_id).cloned()
+            } else {
+                Some(revert_token.to_owned())
+            };
+            let Some(key) = key else {
+                return Err(AdapterError::RevertFailed {
+                    device: name.to_owned(),
+                    reason: "unknown revert token".to_owned(),
+                    effect: AdapterEffect::Unchanged,
+                });
+            };
+            match transactions.committed.get_mut(&key) {
+                None => {
+                    return Err(AdapterError::RevertFailed {
+                        device: name.to_owned(),
+                        reason: "unknown revert token".to_owned(),
+                        effect: AdapterEffect::Unchanged,
+                    });
+                }
                 Some(c) if c.reverted => return Ok(()),
-                Some(c) => Some(c.undo.clone()),
+                Some(c) if c.in_progress => {
+                    return Err(AdapterError::RevertFailed {
+                        device: name.to_owned(),
+                        reason: "revert already in progress".to_owned(),
+                        effect: AdapterEffect::Uncertain,
+                    });
+                }
+                Some(c) => {
+                    c.in_progress = true;
+                    (key, c.undo.clone())
+                }
+            }
+        };
+        struct InProgressGuard<'a> {
+            transactions: &'a Mutex<Transactions>,
+            key: String,
+            completed: bool,
+        }
+        impl Drop for InProgressGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(entry) = lock(self.transactions).committed.get_mut(&self.key) {
+                    entry.in_progress = false;
+                    if self.completed {
+                        entry.reverted = true;
+                        entry.undo = PlanSet::default();
+                    }
+                }
             }
         }
-        .ok_or_else(|| AdapterError::RevertFailed {
-            device: name.to_owned(),
-            reason: "unknown revert token".to_owned(),
-            effect: AdapterEffect::Unchanged,
-        })?;
+        let mut guard = InProgressGuard {
+            transactions: &device.transactions,
+            key: resolved_key,
+            completed: false,
+        };
         if !undo.is_empty() {
             device.client.lock().await.apply(&undo).await.map_err(|e| {
                 AdapterError::RevertFailed {
@@ -1039,10 +1131,7 @@ impl GnmiBackend {
                 }
             })?;
         }
-        if let Some(entry) = lock(&device.transactions).committed.get_mut(revert_token) {
-            entry.reverted = true;
-            entry.undo = PlanSet::default();
-        }
+        guard.completed = true;
         Ok(())
     }
 }
@@ -1201,10 +1290,10 @@ impl AdapterBackend for GnmiBackend {
     fn revert<'a>(
         &'a self,
         device: &'a str,
-        _transaction_id: &'a str,
+        transaction_id: &'a str,
         revert_token: &'a str,
     ) -> BackendFuture<'a, Result<(), AdapterError>> {
-        Box::pin(async move { self.do_revert(device, revert_token).await })
+        Box::pin(async move { self.do_revert(device, transaction_id, revert_token).await })
     }
 
     fn fingerprint<'a>(

@@ -1686,6 +1686,7 @@ impl SubscriptionManager {
         if let Some(flow) = self.gnmi_stream.as_mut() {
             loop {
                 let limit = flow.limit_bytes();
+                let limits = flow.limits();
                 match flow.receive().await {
                     Ok(Some(response)) => {
                         use prost::Message;
@@ -1707,7 +1708,7 @@ impl SubscriptionManager {
                                 n,
                             )) => {
                                 let notification =
-                                    match crate::gnmi::decoder_notification_subscribe(n) {
+                                    match crate::gnmi::decoder_notification_subscribe(n, limits) {
                                         Ok(notification) => notification,
                                         Err(_) => {
                                             return self.event_loss(

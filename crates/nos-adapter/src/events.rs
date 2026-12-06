@@ -343,6 +343,16 @@ fn handle_notification(
         ctx.shared.count_dropped();
         return;
     }
+    if seen.is_some_and(|last| notification.sequence > last.saturating_add(1)) {
+        tracing::warn!(
+            adapter = %ctx.adapter,
+            device = %sanitize_text(device.as_str(), MAX_LOGGED_NAME_BYTES, false),
+            previous_sequence = seen.unwrap_or(0),
+            received_sequence = notification.sequence,
+            "notification sequence gap detected; requesting device resynchronization"
+        );
+        ctx.request_resync(device);
+    }
     filter
         .last_sequence
         .insert(device.as_str().to_owned(), notification.sequence);
@@ -715,4 +725,126 @@ pub async fn run_action(
         reason: "the action output does not conform to the model".to_owned(),
     })?;
     Ok(output)
+}
+
+#[cfg(test)]
+mod south_audit_tests {
+    use super::*;
+    use crate::backend::NotificationSeverity;
+    use nos_yang::context::{ContextBuilder, FormatSource};
+
+    struct NoopAlarm;
+    impl AlarmSink for NoopAlarm {
+        fn raise_alarm(&self, _: &DeviceId, _: AlarmSeverity, _: &str, _: &str) {}
+    }
+
+    struct NoopEvent;
+    impl EventSink for NoopEvent {
+        fn emit_event(&self, _: &DeviceId, _: &str, _: &str) {}
+    }
+
+    struct RecordResync(Arc<Mutex<Vec<DeviceId>>>);
+    impl ResyncSink for RecordResync {
+        fn request_resync(&self, device: &DeviceId) {
+            if let Ok(mut g) = self.0.lock() {
+                g.push(device.clone());
+            }
+        }
+    }
+
+    #[test]
+    fn south12_sequence_gap_triggers_resync_request() {
+        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container top { leaf a { type string; } } }"#;
+        let b_res = ContextBuilder::new().add_module_text(yang, FormatSource::Yang);
+        assert!(b_res.is_ok());
+        let Ok(builder) = b_res else {
+            return;
+        };
+        let c_res = builder.compile();
+        assert!(c_res.is_ok());
+        let Ok(compiled) = c_res else {
+            return;
+        };
+        let schema = Arc::new(compiled);
+
+        let resynced = Arc::new(Mutex::new(Vec::<DeviceId>::new()));
+        let cfg = HubConfig {
+            resync_debounce: Duration::ZERO,
+            ..HubConfig::default()
+        };
+        let ctx = StreamContext {
+            adapter: "test-adapter".to_owned(),
+            config: cfg,
+            alarm_sink: Arc::new(NoopAlarm),
+            event_sink: Arc::new(NoopEvent),
+            resync_sink: Arc::new(RecordResync(Arc::clone(&resynced))),
+            shared: Arc::new(Shared::new()),
+            queue: Mutex::new(VecDeque::new()),
+            wake: Notify::new(),
+            last_resync: Mutex::new(HashMap::new()),
+        };
+        let dev_res = DeviceId::new("r1");
+        assert!(dev_res.is_ok());
+        let Ok(dev) = dev_res else {
+            return;
+        };
+        let mut known = HashMap::new();
+        known.insert("r1".to_owned(), dev.clone());
+        let mut filter = Filter::default();
+
+        // First notification (seq 1): initializes last_sequence without resync.
+        handle_notification(
+            &ctx,
+            &known,
+            &schema,
+            &mut filter,
+            AdapterNotification {
+                device: "r1".to_owned(),
+                sequence: 1,
+                time_ms: 100,
+                kind: NotificationKind::Alarm,
+                severity: NotificationSeverity::Indeterminate,
+                payload_json: String::new(),
+                native_text: String::new(),
+            },
+        );
+        assert_eq!(resynced.lock().map(|g| g.len()).unwrap_or(99), 0);
+
+        // Consecutive notification (seq 2): no gap -> no resync.
+        handle_notification(
+            &ctx,
+            &known,
+            &schema,
+            &mut filter,
+            AdapterNotification {
+                device: "r1".to_owned(),
+                sequence: 2,
+                time_ms: 101,
+                kind: NotificationKind::Alarm,
+                severity: NotificationSeverity::Indeterminate,
+                payload_json: String::new(),
+                native_text: String::new(),
+            },
+        );
+        assert_eq!(resynced.lock().map(|g| g.len()).unwrap_or(99), 0);
+
+        // Gap notification (seq 5 > 2 + 1): must request resync for `r1`!
+        handle_notification(
+            &ctx,
+            &known,
+            &schema,
+            &mut filter,
+            AdapterNotification {
+                device: "r1".to_owned(),
+                sequence: 5,
+                time_ms: 102,
+                kind: NotificationKind::Alarm,
+                severity: NotificationSeverity::Indeterminate,
+                payload_json: String::new(),
+                native_text: String::new(),
+            },
+        );
+        let calls = resynced.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(calls, vec![dev]);
+    }
 }

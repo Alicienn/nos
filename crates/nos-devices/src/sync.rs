@@ -499,7 +499,28 @@ pub async fn sync_on_session<S: DeviceSession>(
     // the capabilities changed, the redb write lock is never taken (a no-op sync must not
     // serialize against every other writer).
     if !config_must_be_written {
-        let current_record = store
+        let snapshot = store.reading().map_err(|e| DeviceError::Storage {
+            device: eq.id.clone(),
+            source: e,
+        })?;
+        let present = snapshot
+            .read_config(&eq.id, schema)
+            .map_err(|e| DeviceError::Storage {
+                device: eq.id.clone(),
+                source: e,
+            })?
+            .map(|c| c.version);
+        if present != base_version {
+            return Err(DeviceError::Storage {
+                device: eq.id.clone(),
+                source: nos_store::errors::StorageError::BaseObsolete {
+                    device: eq.id.clone(),
+                    expected_value: base_version,
+                    present,
+                },
+            });
+        }
+        let current_record = snapshot
             .read_record(&eq.id)
             .map_err(|e| DeviceError::Storage {
                 device: eq.id.clone(),
@@ -522,6 +543,26 @@ pub async fn sync_on_session<S: DeviceSession>(
         device: eq.id.clone(),
         source: e,
     })?;
+
+    if !config_must_be_written {
+        let present = store
+            .read_config(&eq.id, schema)
+            .map_err(|e| DeviceError::Storage {
+                device: eq.id.clone(),
+                source: e,
+            })?
+            .map(|c| c.version);
+        if present != base_version {
+            return Err(DeviceError::Storage {
+                device: eq.id.clone(),
+                source: nos_store::errors::StorageError::BaseObsolete {
+                    device: eq.id.clone(),
+                    expected_value: base_version,
+                    present,
+                },
+            });
+        }
+    }
 
     let record_bytes = match store
         .read_record(&eq.id)
@@ -1566,6 +1607,204 @@ mod tests {
         assert_eq!(
             Inventory::on(&store).ned_id(&eq.id).unwrap().as_deref(),
             Some(expected_ned_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn south04_sync_empty_diff_detects_concurrent_store_advance_as_base_obsolete() {
+        let store_res = Store::in_memory();
+        assert!(store_res.is_ok());
+        let Ok(store) = store_res else {
+            return;
+        };
+        let store = Arc::new(store);
+        let eq_res = Device::new(
+            "pe-race",
+            "127.0.0.1",
+            "p1",
+            CredentialsSource::Environment {
+                user: "U".to_owned(),
+                password: "P".to_owned(),
+            },
+            "SHA256:abc",
+        );
+        assert!(eq_res.is_ok());
+        let Ok(eq) = eq_res else {
+            return;
+        };
+        assert!(
+            Inventory::on(&store)
+                .add(eq.clone(), &["p1".to_owned()], "admin", Timestamp(1))
+                .is_ok()
+        );
+        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container conf { leaf nom { type string; } } }"#;
+        let builder_res = ContextBuilder::new().add_module_text(yang, FormatSource::Yang);
+        assert!(builder_res.is_ok());
+        let Ok(builder) = builder_res else {
+            return;
+        };
+        let compiled_res = builder.compile();
+        assert!(compiled_res.is_ok());
+        let Ok(compiled) = compiled_res else {
+            return;
+        };
+        let schema = Arc::new(compiled);
+        let settings = EffectiveSettings {
+            target: IdDatastore::Running,
+            acquire_lock: false,
+            validate: false,
+            deletion: Deletion::Delete,
+            default_operation: DefaultOperation::Merge,
+            defaults_mode: DefaultMode::Explicit,
+            read_filters: vec!["<conf xmlns=\"urn:m\"/>".to_owned()],
+            strict_read_schema: false,
+        };
+
+        // Initial sync establishes version v1 with `<nom>v1</nom>`.
+        let mut init_session =
+            SessionMock::new(Ok(b"<conf xmlns=\"urn:m\"><nom>v1</nom></conf>".to_vec()));
+        init_session.capabilities = Capabilities {
+            base_1_0: true,
+            all_of_them: vec!["urn:ietf:params:netconf:base:1.0".to_owned()],
+            ..Capabilities::default()
+        };
+        assert!(
+            sync_on_session(
+                &mut init_session,
+                &eq,
+                Some(&settings),
+                &schema,
+                &store,
+                "admin",
+                Timestamp(2),
+            )
+            .await
+            .is_ok()
+        );
+
+        // Custom session that commits a concurrent config update (`v1` -> `v2`) in `store`
+        // WHILE `read_config` is executing on the network, yet returns the pre-commit `<nom>v1</nom>`.
+        struct RacingSession {
+            caps: Capabilities,
+            store: Arc<Store>,
+            device: DeviceId,
+            schema: Arc<YangContext>,
+        }
+        impl DeviceSession for RacingSession {
+            fn capabilities(&self) -> &Capabilities {
+                &self.caps
+            }
+            fn settings(&self) -> Option<&EffectiveSettings> {
+                None
+            }
+            async fn read_config(
+                &mut self,
+                _source: IdDatastore,
+                _filter: Option<&Filter>,
+            ) -> Result<Vec<u8>, nos_connect::errors::ConnectionError> {
+                if let Ok(Some(cur)) = self.store.read_config(&self.device, &self.schema) {
+                    let mut next = cur.tree.clone();
+                    if let Ok(path) = nos_data::path::DataPath::parse("/m:conf/nom") {
+                        let _ = next.define_text(&path, "v2");
+                    }
+                    if let Ok(d) = diff(&cur.tree, &next)
+                        && let Ok(mut tx) = self.store.writing()
+                    {
+                        let _ = tx.add(DeviceChange::Config {
+                            device: self.device.clone(),
+                            base: Some(cur.version),
+                            difference: d,
+                        });
+                        let _ = tx.validate("concurrent".to_owned(), "tx".to_owned(), Timestamp(3));
+                    }
+                }
+                Ok(b"<conf xmlns=\"urn:m\"><nom>v1</nom></conf>".to_vec())
+            }
+            async fn read_state(
+                &mut self,
+                _filter: Option<&Filter>,
+            ) -> Result<Vec<u8>, nos_connect::errors::ConnectionError> {
+                Ok(Vec::new())
+            }
+            async fn obtain_schema(
+                &mut self,
+                _id: &str,
+                _ver: Option<&str>,
+                _fmt: &str,
+            ) -> Result<String, nos_connect::errors::ConnectionError> {
+                Ok(String::new())
+            }
+            async fn edit(
+                &mut self,
+                _target: IdDatastore,
+                _cfg: &[u8],
+                _opts: &nos_connect::netconf_client::OptionsEdition,
+            ) -> Result<(), nos_connect::errors::ConnectionError> {
+                Ok(())
+            }
+            async fn validate(
+                &mut self,
+                _source: IdDatastore,
+            ) -> Result<(), nos_connect::errors::ConnectionError> {
+                Ok(())
+            }
+            async fn validate_candidate(
+                &mut self,
+            ) -> Result<(), nos_connect::errors::ConnectionError> {
+                Ok(())
+            }
+            async fn abandon(&mut self) -> Result<(), nos_connect::errors::ConnectionError> {
+                Ok(())
+            }
+            async fn acquire_lock(
+                &mut self,
+                _target: IdDatastore,
+            ) -> Result<(), nos_connect::errors::ConnectionError> {
+                Ok(())
+            }
+            async fn unlock(
+                &mut self,
+                _target: IdDatastore,
+            ) -> Result<(), nos_connect::errors::ConnectionError> {
+                Ok(())
+            }
+            fn is_usable(&self) -> bool {
+                true
+            }
+            async fn close(self) -> Result<(), nos_connect::errors::ConnectionError> {
+                Ok(())
+            }
+        }
+
+        let mut racing = RacingSession {
+            caps: Capabilities {
+                base_1_0: true,
+                all_of_them: vec!["urn:ietf:params:netconf:base:1.0".to_owned()],
+                ..Capabilities::default()
+            },
+            store: Arc::clone(&store),
+            device: eq.id.clone(),
+            schema: Arc::clone(&schema),
+        };
+        let res = sync_on_session(
+            &mut racing,
+            &eq,
+            Some(&settings),
+            &schema,
+            &store,
+            "admin",
+            Timestamp(4),
+        )
+        .await;
+        assert!(
+            matches!(
+                res,
+                Err(DeviceError::Storage {
+                    source: nos_store::errors::StorageError::BaseObsolete { .. },
+                    ..
+                })
+            ),
+            "sync_on_session must raise BaseObsolete when store config advanced during empty-diff sync, got: {res:?}"
         );
     }
 }

@@ -2644,6 +2644,21 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintVerifier {
     }
 }
 
+fn bare_host(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    let bare = bare_host(host);
+    if bare.contains(':') {
+        format!("[{bare}]:{port}")
+    } else {
+        format!("{bare}:{port}")
+    }
+}
+
 async fn connect_fingerprint(
     params: &GnmiParameters,
 ) -> Result<tonic::transport::Channel, ConnectionError> {
@@ -2686,7 +2701,7 @@ async fn connect_fingerprint(
     let mut config = config;
     config.alpn_protocols = vec![b"h2".to_vec()];
     let tls = tokio_rustls::TlsConnector::from(Arc::new(config));
-    let host = params.host.clone();
+    let host = bare_host(&params.host).to_owned();
     let name = params.tls_name.clone();
     let port = params.port;
     let connector = tower::service_fn(move |_uri: tonic::codegen::http::Uri| {
@@ -2708,12 +2723,12 @@ async fn connect_fingerprint(
             Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(flow))
         }
     });
-    let endpoint =
-        tonic::transport::Endpoint::from_shared(format!("http://{}:{}", params.host, params.port))
-            .map_err(|e| ConnectionError::DeniedOperation {
-                reason: e.to_string(),
-            })?
-            .connect_timeout(params.timeouts.connection);
+    let endpoint_uri = format!("http://{}", format_host_port(&params.host, params.port));
+    let endpoint = tonic::transport::Endpoint::from_shared(endpoint_uri)
+        .map_err(|e| ConnectionError::DeniedOperation {
+            reason: e.to_string(),
+        })?
+        .connect_timeout(params.timeouts.connection);
     match tokio::time::timeout(
         params.timeouts.connection,
         endpoint.connect_with_connector(connector),
@@ -2736,7 +2751,7 @@ async fn connect_fingerprint(
             })
         }
         Ok(Err(e)) => Err(ConnectionError::Network {
-            host: format!("{}:{}", params.host, params.port),
+            host: format_host_port(&params.host, params.port),
             message: crate::errors::cap_message(&e.to_string()),
         }),
     }
@@ -2788,9 +2803,6 @@ fn to_prefix(p: &GnmiPrefix) -> protocol::Path {
     let mut c = to_path(&p.path);
     c.target = p.target.clone().unwrap_or_default();
     c
-}
-fn from_path(p: protocol::Path) -> Result<GnmiPath, ConnectionError> {
-    from_path_with_limits(p, GnmiLimits::by_default())
 }
 fn from_path_with_limits(
     p: protocol::Path,
@@ -2958,6 +2970,7 @@ pub enum MessageGnmi {
 pub(crate) struct GnmiFlow {
     stream: tonic::Streaming<protocol::SubscribeResponse>,
     limit_bytes: usize,
+    limits: GnmiLimits,
 }
 
 impl GnmiFlow {
@@ -2976,6 +2989,10 @@ impl GnmiFlow {
 
     pub(crate) fn limit_bytes(&self) -> usize {
         self.limit_bytes
+    }
+
+    pub(crate) fn limits(&self) -> GnmiLimits {
+        self.limits
     }
 }
 
@@ -3003,8 +3020,17 @@ pub fn decoder_message_gnmi(
     bytes: &[u8],
     kind: GnmiMessageKind,
 ) -> Result<MessageGnmi, ConnectionError> {
+    decoder_message_gnmi_with_limits(bytes, kind, &GnmiLimits::by_default())
+}
+
+/// Like [`decoder_message_gnmi`], enforcing custom [`GnmiLimits`].
+pub fn decoder_message_gnmi_with_limits(
+    bytes: &[u8],
+    kind: GnmiMessageKind,
+    limits: &GnmiLimits,
+) -> Result<MessageGnmi, ConnectionError> {
     use prost::Message;
-    if bytes.len() > GnmiLimits::by_default().max_received_message {
+    if bytes.len() > limits.max_received_message {
         return Err(invalid("protobuf message too large"));
     }
     use protocol as p;
@@ -3017,7 +3043,7 @@ pub fn decoder_message_gnmi(
         GnmiMessageKind::ReadRequest => {
             let m = p::GetRequest::decode(bytes)
                 .map_err(|e| invalid(&format!("invalid protobuf GetRequest: {e}")))?;
-            if m.path.len() > GnmiLimits::by_default().max_paths {
+            if m.path.len() > limits.max_paths {
                 return Err(invalid("too many paths in GetRequest"));
             }
             let target = m.prefix.as_ref().and_then(|p| {
@@ -3027,7 +3053,7 @@ pub fn decoder_message_gnmi(
                     Some(p.target.clone())
                 }
             });
-            let prefix = from_path(m.prefix.unwrap_or_default())?;
+            let prefix = from_path_with_limits(m.prefix.unwrap_or_default(), *limits)?;
             MessageGnmi::ReadRequest(ReadRequest {
                 path_prefix: GnmiPrefix {
                     target,
@@ -3036,7 +3062,7 @@ pub fn decoder_message_gnmi(
                 paths: m
                     .path
                     .into_iter()
-                    .map(from_path)
+                    .map(|p| from_path_with_limits(p, *limits))
                     .collect::<Result<_, _>>()?,
                 data_type: match m.r#type {
                     0 => GnmiDataType::All,
@@ -3050,7 +3076,7 @@ pub fn decoder_message_gnmi(
         GnmiMessageKind::ReadResponse => {
             let m = p::GetResponse::decode(bytes)
                 .map_err(|e| invalid(&format!("invalid protobuf GetResponse: {e}")))?;
-            MessageGnmi::ReadResponse(convert_get_response(m, GnmiLimits::by_default())?)
+            MessageGnmi::ReadResponse(convert_get_response(m, *limits)?)
         }
         GnmiMessageKind::WriteRequest => {
             let m = p::SetRequest::decode(bytes)
@@ -3060,7 +3086,7 @@ pub fn decoder_message_gnmi(
                 .saturating_add(m.replace.len())
                 .saturating_add(m.update.len())
                 .saturating_add(m.union_replace.len())
-                > GnmiLimits::by_default().max_paths
+                > limits.max_paths
             {
                 return Err(invalid("too many operations in SetRequest"));
             }
@@ -3080,7 +3106,7 @@ pub fn decoder_message_gnmi(
                 updates: Vec::new(),
             };
             for path in m.delete {
-                let mut c = from_path(path)?;
+                let mut c = from_path_with_limits(path, *limits)?;
                 if c.origin == GnmiOrigin::Native {
                     c.origin = origin.clone()
                 }
@@ -3088,7 +3114,7 @@ pub fn decoder_message_gnmi(
             }
             for (items, replace) in [(m.replace, true), (m.update, false)] {
                 for u in items {
-                    let mut c = from_path(u.path.unwrap_or_default())?;
+                    let mut c = from_path_with_limits(u.path.unwrap_or_default(), *limits)?;
                     if c.origin == GnmiOrigin::Native {
                         c.origin = origin.clone()
                     }
@@ -3119,7 +3145,7 @@ pub fn decoder_message_gnmi(
                                 3 => OperationSetKind::Update,
                                 _ => return Err(invalid("unknown UpdateResult operation")),
                             },
-                            path: from_path(r.path.unwrap_or_default())?,
+                            path: from_path_with_limits(r.path.unwrap_or_default(), *limits)?,
                         })
                     })
                     .collect::<Result<_, ConnectionError>>()?,
@@ -3197,6 +3223,7 @@ fn convert_get_response(
 
 pub(crate) fn decoder_notification_subscribe(
     notification: protocol::Notification,
+    limits: GnmiLimits,
 ) -> Result<NotificationGnmi, ConnectionError> {
     convert_get_response(
         protocol::GetResponse {
@@ -3204,7 +3231,7 @@ pub(crate) fn decoder_notification_subscribe(
             error: None,
             extension: Vec::new(),
         },
-        GnmiLimits::by_default(),
+        limits,
     )?
     .pop()
     .ok_or_else(|| invalid("SubscribeResponse without notification"))
@@ -3226,6 +3253,14 @@ pub(crate) fn decoder_notification_subscribe(
 /// # Ok(()) }
 /// ```
 pub fn encoder_message_gnmi(message: &MessageGnmi) -> Result<Vec<u8>, ConnectionError> {
+    encoder_message_gnmi_with_limits(message, &GnmiLimits::by_default())
+}
+
+/// Like [`encoder_message_gnmi`], enforcing custom [`GnmiLimits`].
+pub fn encoder_message_gnmi_with_limits(
+    message: &MessageGnmi,
+    limits: &GnmiLimits,
+) -> Result<Vec<u8>, ConnectionError> {
     use prost::Message;
     use protocol as p;
     macro_rules! enc_short {
@@ -3352,7 +3387,7 @@ pub fn encoder_message_gnmi(message: &MessageGnmi) -> Result<Vec<u8>, Connection
             message: None
         }),
     };
-    if out.len() > GnmiLimits::by_default().max_sent_message {
+    if out.len() > limits.max_sent_message {
         return Err(invalid("protobuf message too large"));
     }
     Ok(out)
@@ -3909,7 +3944,7 @@ impl ClientGnmi {
                 identity.private_key_pem.expose(),
             ));
         }
-        let uri = format!("https://{}:{}", params.host, params.port);
+        let uri = format!("https://{}", format_host_port(&params.host, params.port));
         let endpoint = tonic::transport::Endpoint::from_shared(uri)
             .map_err(|e| {
                 wrap(
@@ -3950,7 +3985,7 @@ impl ClientGnmi {
                     ConnectionError::InvalidCertificate { reason: message }
                 } else {
                     ConnectionError::Network {
-                        host: format!("{}:{}", params.host, params.port),
+                        host: format_host_port(&params.host, params.port),
                         message,
                     }
                 };
@@ -4015,7 +4050,7 @@ impl ClientGnmi {
             .max_decoding_message_size(self.params.limits.transport_size())
             .max_encoding_message_size(self.params.limits.max_sent_message);
         grpc.ready().await.map_err(|e| ConnectionError::Network {
-            host: format!("{}:{}", self.params.host, self.params.port),
+            host: format_host_port(&self.params.host, self.params.port),
             message: crate::errors::cap_message(&e.to_string()),
         })?;
         struct SingleRequest(Option<protocol::SubscribeRequest>);
@@ -4051,6 +4086,7 @@ impl ClientGnmi {
         Ok(GnmiFlow {
             stream: response.into_inner(),
             limit_bytes: self.params.limits.transport_size(),
+            limits: self.params.limits,
         })
     }
 
@@ -4148,7 +4184,7 @@ impl ClientGnmi {
                 "capabilities",
                 // `ready()` fails before any sending: network error, never "uncertain result".
                 ConnectionError::Network {
-                    host: format!("{}:{}", self.params.host, self.params.port),
+                    host: format_host_port(&self.params.host, self.params.port),
                     message: crate::errors::cap_message(&e.to_string()),
                 },
             )
@@ -4259,8 +4295,9 @@ impl ClientGnmi {
             data_type,
             encoding: self.params.encoding_required,
         };
-        let bytes = encoder_message_gnmi(&MessageGnmi::ReadRequest(req))
-            .map_err(|e| wrap(&self.name, "get", e))?;
+        let bytes =
+            encoder_message_gnmi_with_limits(&MessageGnmi::ReadRequest(req), &self.params.limits)
+                .map_err(|e| wrap(&self.name, "get", e))?;
         let mut c = tonic::client::Grpc::new(self.channel.clone())
             .max_decoding_message_size(self.params.limits.transport_size())
             .max_encoding_message_size(self.params.limits.max_sent_message);
@@ -4275,7 +4312,7 @@ impl ClientGnmi {
                 "get",
                 // `ready()` fails before any sending: network error, never "uncertain result".
                 ConnectionError::Network {
-                    host: format!("{}:{}", self.params.host, self.params.port),
+                    host: format_host_port(&self.params.host, self.params.port),
                     message: crate::errors::cap_message(&e.to_string()),
                 },
             )
@@ -4379,8 +4416,11 @@ impl ClientGnmi {
                 },
             ));
         }
-        let bytes = encoder_message_gnmi(&MessageGnmi::WriteRequest(plan.clone()))
-            .map_err(|e| wrap(&self.name, "set", e))?;
+        let bytes = encoder_message_gnmi_with_limits(
+            &MessageGnmi::WriteRequest(plan.clone()),
+            &self.params.limits,
+        )
+        .map_err(|e| wrap(&self.name, "set", e))?;
         if bytes.len() > self.params.limits.max_sent_message {
             return Err(wrap(
                 &self.name,
@@ -4390,14 +4430,23 @@ impl ClientGnmi {
                 },
             ));
         }
-        let m = match decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest)
-            .map_err(|e| wrap(&self.name, "set", e))?
-        {
-            MessageGnmi::WriteRequest(p) => p,
-            _ => {
-                return Err(wrap(&self.name, "set", invalid("invalid internal request")));
-            }
+        let limits = GnmiLimits {
+            max_received_message: self
+                .params
+                .limits
+                .max_received_message
+                .max(self.params.limits.max_sent_message),
+            ..self.params.limits
         };
+        let m =
+            match decoder_message_gnmi_with_limits(&bytes, GnmiMessageKind::WriteRequest, &limits)
+                .map_err(|e| wrap(&self.name, "set", e))?
+            {
+                MessageGnmi::WriteRequest(p) => p,
+                _ => {
+                    return Err(wrap(&self.name, "set", invalid("invalid internal request")));
+                }
+            };
         let mut c = tonic::client::Grpc::new(self.channel.clone())
             .max_decoding_message_size(self.params.limits.transport_size())
             .max_encoding_message_size(self.params.limits.max_sent_message);
@@ -4410,11 +4459,34 @@ impl ClientGnmi {
                 "set",
                 // `ready()` fails before any sending: network error, never "uncertain result".
                 ConnectionError::Network {
-                    host: format!("{}:{}", self.params.host, self.params.port),
+                    host: format_host_port(&self.params.host, self.params.port),
                     message: crate::errors::cap_message(&e.to_string()),
                 },
             )
         })?;
+        if let Some(o) = &self.observer {
+            o.sent(OperationGnmi::Set, &bytes);
+        }
+        struct InvalidationGuard<'a> {
+            usable: &'a mut bool,
+            disarmed: bool,
+        }
+        impl InvalidationGuard<'_> {
+            fn disarm(&mut self) {
+                self.disarmed = true;
+            }
+        }
+        impl Drop for InvalidationGuard<'_> {
+            fn drop(&mut self) {
+                if !self.disarmed {
+                    *self.usable = false;
+                }
+            }
+        }
+        let mut usable_guard = InvalidationGuard {
+            usable: &mut self.usable,
+            disarmed: false,
+        };
         let attempt = tokio::time::timeout(
             self.params.timeouts.response,
             c.unary(
@@ -4424,12 +4496,8 @@ impl ClientGnmi {
             ),
         )
         .await;
-        if let Some(o) = &self.observer {
-            o.sent(OperationGnmi::Set, &bytes);
-        }
         let response: tonic::Response<protocol::SetResponse> = match attempt {
             Err(_) => {
-                self.usable = false;
                 return Err(wrap(
                     &self.name,
                     "set",
@@ -4465,8 +4533,8 @@ impl ClientGnmi {
                                 },
                             ));
                         };
-                        if !matches!(status.code, 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16) {
-                            self.usable = false;
+                        if matches!(status.code, 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16) {
+                            usable_guard.disarm();
                         }
                         let kind = match result.op {
                             1 => "delete",
@@ -4508,7 +4576,6 @@ impl ClientGnmi {
                         .to_ascii_lowercase()
                         .contains("failed to decode protobuf")
                 {
-                    self.usable = false;
                     return Err(wrap(
                         &self.name,
                         "set",
@@ -4520,7 +4587,6 @@ impl ClientGnmi {
                 if matches!(s.code(), tonic::Code::Unknown | tonic::Code::Cancelled)
                     && s.message() == "Timeout expired"
                 {
-                    self.usable = false;
                     return Err(wrap(
                         &self.name,
                         "set",
@@ -4534,7 +4600,6 @@ impl ClientGnmi {
                     .to_ascii_lowercase()
                     .contains("decoded message length too large")
                 {
-                    self.usable = false;
                     return Err(wrap(
                         &self.name,
                         "set",
@@ -4547,14 +4612,14 @@ impl ClientGnmi {
                     ));
                 }
                 let e = status(s, &self.params);
-                if !matches!(
+                if matches!(
                     e,
                     ConnectionError::GnmiStatus {
                         code: 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16,
                         ..
                     }
                 ) {
-                    self.usable = false;
+                    usable_guard.disarm();
                 }
                 return Err(wrap(&self.name, "set", e));
             }
@@ -4567,7 +4632,6 @@ impl ClientGnmi {
             o.received(OperationGnmi::Set, &received);
         }
         if r.response.len() != plan.operation_count() {
-            self.usable = false;
             return Err(wrap(
                 &self.name,
                 "set",
@@ -4605,7 +4669,6 @@ impl ClientGnmi {
             // in the plan: only the operation and the presence of the path are
             // checked (orchestrator decision, corrected 4th-pass instruction).
             if actual.op != *op || actual_path.is_none() {
-                self.usable = false;
                 return Err(wrap(
                     &self.name,
                     "set",
@@ -4657,8 +4720,8 @@ impl ClientGnmi {
                 .transpose()
                 .map_err(|e| wrap(&self.name, "set", e))?
                 .unwrap_or_default();
-            if !matches!(s.code, 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16) {
-                self.usable = false;
+            if matches!(s.code, 3 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 16) {
+                usable_guard.disarm();
             }
             let message = mask_secret_text(&s.message, &self.params);
             return Err(wrap(
@@ -4713,6 +4776,7 @@ impl ClientGnmi {
                 .collect::<Result<_, ConnectionError>>()
                 .map_err(|e| wrap(&self.name, "set", e))?,
         };
+        usable_guard.disarm();
         Ok(result)
     }
 
@@ -5479,5 +5543,155 @@ mod tests {
         let decoded =
             decoder_message_gnmi(&encoded, GnmiMessageKind::WriteRequest).expect("decoding");
         assert_eq!(decoded, MessageGnmi::WriteRequest(plan));
+    }
+
+    #[test]
+    fn south15_ipv6_host_formatting_and_custom_limits() {
+        assert_eq!(format_host_port("::1", 9339), "[::1]:9339");
+        assert_eq!(
+            format_host_port("[2001:db8::1]", 9339),
+            "[2001:db8::1]:9339"
+        );
+        assert_eq!(format_host_port("10.0.0.1", 9339), "10.0.0.1:9339");
+        assert_eq!(
+            format_host_port("router.example", 9339),
+            "router.example:9339"
+        );
+        assert_eq!(bare_host("[2001:db8::1]"), "2001:db8::1");
+        let uri = format!("https://{}", format_host_port("2001:db8::42", 9339));
+        assert!(tonic::transport::Endpoint::from_shared(uri).is_ok());
+
+        let mut custom = GnmiLimits::by_default();
+        custom.max_paths = 2048;
+        custom.max_sent_message = 8 * 1024 * 1024;
+        custom.max_received_message = 8 * 1024 * 1024;
+        let path_res = GnmiPath::parse("/interfaces/interface[name=eth0]", GnmiOrigin::Openconfig);
+        assert!(path_res.is_ok());
+        if let Ok(path) = path_res {
+            let plan = PlanSet {
+                target: None,
+                deletions: vec![path; 1200],
+                ..Default::default()
+            };
+            // Default max_paths (1024) rejects 1200 paths, whereas custom limits accept it.
+            let enc = encoder_message_gnmi_with_limits(&MessageGnmi::WriteRequest(plan), &custom);
+            assert!(enc.is_ok());
+            if let Ok(bytes) = enc {
+                assert!(decoder_message_gnmi(&bytes, GnmiMessageKind::WriteRequest).is_err());
+                assert!(
+                    decoder_message_gnmi_with_limits(
+                        &bytes,
+                        GnmiMessageKind::WriteRequest,
+                        &custom
+                    )
+                    .is_ok()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn south06_apply_cancellation_invalidates_session_and_notifies_observer() {
+        use std::sync::Mutex;
+        use std::time::Duration;
+        use tokio::io::AsyncReadExt;
+
+        struct RecordingObserver {
+            sent: Mutex<Vec<(OperationGnmi, usize)>>,
+        }
+        impl GnmiObserver for RecordingObserver {
+            fn sent(&self, operation: OperationGnmi, message: &[u8]) {
+                if let Ok(mut g) = self.sent.lock() {
+                    g.push((operation, message.len()));
+                }
+            }
+            fn received(&self, _operation: OperationGnmi, _message: &[u8]) {}
+        }
+
+        let listener_res = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        assert!(listener_res.is_ok());
+        let Ok(listener) = listener_res else {
+            return;
+        };
+        let addr_res = listener.local_addr();
+        assert!(addr_res.is_ok());
+        let Ok(addr) = addr_res else {
+            return;
+        };
+        // Accept TCP + HTTP/2 preface, then stall forever so `c.unary` stays pending.
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 64];
+                let _ = stream.read(&mut buf).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let ep_res = tonic::transport::Endpoint::from_shared(format!("http://{addr}"));
+        assert!(ep_res.is_ok());
+        let Ok(ep) = ep_res else {
+            return;
+        };
+        let ch_res = ep.connect().await;
+        assert!(ch_res.is_ok());
+        let Ok(channel) = ch_res else {
+            return;
+        };
+        let obs = Arc::new(RecordingObserver {
+            sent: Mutex::new(Vec::new()),
+        });
+        let dyn_obs: Arc<dyn GnmiObserver> = obs.clone();
+        let mut client = ClientGnmi {
+            name: "r1".into(),
+            capabilities: GnmiCapabilities::default(),
+            usable: true,
+            schema: None,
+            observer: Some(dyn_obs),
+            channel,
+            params: GnmiParameters {
+                device_name: "r1".into(),
+                host: "127.0.0.1".into(),
+                port: addr.port(),
+                tls_name: "localhost".into(),
+                verification: VerificationTls::Fingerprint("00".repeat(32)),
+                identity_client: None,
+                user: "u".into(),
+                password: None,
+                encoding_required: GnmiEncoding::JsonIetf,
+                timeouts: TransportTimeouts {
+                    connection: Duration::from_secs(2),
+                    response: Duration::from_secs(5),
+                },
+                limits: GnmiLimits::by_default(),
+            },
+        };
+        let path_res = GnmiPath::parse("/interfaces", GnmiOrigin::Openconfig);
+        assert!(path_res.is_ok());
+        let Ok(path) = path_res else {
+            return;
+        };
+        let plan = PlanSet {
+            deletions: vec![path],
+            ..Default::default()
+        };
+        // Cancel `apply` mid-flight after `c.ready()` has succeeded.
+        let timed = tokio::time::timeout(Duration::from_millis(80), client.apply(&plan)).await;
+        assert!(
+            timed.is_err(),
+            "apply should still be pending when cancelled"
+        );
+        assert!(
+            !client.is_usable(),
+            "dropping apply mid-flight must mark ClientGnmi unusable"
+        );
+        let sent_count = obs.sent.lock().map(|g| g.len()).unwrap_or(0);
+        assert_eq!(
+            sent_count, 1,
+            "observer must record sent Set before unary stalls"
+        );
+        assert!(matches!(
+            client.apply(&plan).await,
+            Err(ConnectionError::Operation { .. })
+        ));
+        server.abort();
     }
 }

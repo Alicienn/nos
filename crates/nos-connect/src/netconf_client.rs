@@ -1599,6 +1599,73 @@ struct RpcResponseAnalysis {
     warnings: Vec<RpcError>,
 }
 
+/// Returns `true` if `xml` contains a lexical `<!DOCTYPE` declaration outside
+/// comments (`<!-- ... -->`), `<![CDATA[ ... ]]>`, processing instructions (`<? ... ?>`),
+/// and quoted tag attribute values (`'...'` / `"..."`).
+fn contains_doctype_declaration(xml: &str) -> bool {
+    let bytes = xml.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let rest = &bytes[i..];
+        if rest.starts_with(b"<!--") {
+            i += 4;
+            while i + 3 <= len && &bytes[i..i + 3] != b"-->" {
+                i += 1;
+            }
+            i = (i + 3).min(len);
+            continue;
+        }
+        if rest.starts_with(b"<![CDATA[") {
+            i += 9;
+            while i + 3 <= len && &bytes[i..i + 3] != b"]]>" {
+                i += 1;
+            }
+            i = (i + 3).min(len);
+            continue;
+        }
+        if rest.starts_with(b"<?") {
+            i += 2;
+            while i + 2 <= len && &bytes[i..i + 2] != b"?>" {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        if rest.len() >= 9
+            && rest.starts_with(b"<!")
+            && rest[2..9].eq_ignore_ascii_case(b"DOCTYPE")
+            && rest
+                .get(9)
+                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'[')
+        {
+            return true;
+        }
+        // Normal tag `<...>` or other `<!...>`: advance to closing `>`, skipping quoted attributes.
+        i += 1;
+        let mut quote: Option<u8> = None;
+        while i < len {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'\'' || b == b'"' {
+                quote = Some(b);
+            } else if b == b'>' {
+                i += 1;
+                break;
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
 /// Parses a complete `<rpc-reply>` and checks the `message-id` and any `<rpc-error>`.
 fn parse_rpc_response(
     xml: &[u8],
@@ -1609,7 +1676,7 @@ fn parse_rpc_response(
         reason: format!("invalid UTF-8 in the response: {e}"),
     })?;
 
-    if text.contains("<!DOCTYPE") {
+    if contains_doctype_declaration(text) {
         return Err(ConnectionError::XmlInvalid {
             reason: "<!DOCTYPE declaration not allowed in <rpc-reply>".to_owned(),
         });
@@ -1622,6 +1689,11 @@ fn parse_rpc_response(
 
     loop {
         match reader.read_event_into(&mut buf) {
+            Ok(Event::DocType(_)) => {
+                return Err(ConnectionError::XmlInvalid {
+                    reason: "<!DOCTYPE declaration not allowed in <rpc-reply>".to_owned(),
+                });
+            }
             Ok(Event::Start(ref e)) => {
                 let local = e.local_name();
                 if local.as_ref() == "rpc-reply" {
@@ -3196,5 +3268,29 @@ mod review_tests {
         inherited.insert("xmlns:p".to_owned(), "urn:a\"b".to_owned());
         let out = enrich_opening_tag("<a/>", &inherited, true);
         assert_eq!(out, "<a xmlns:p=\"urn:a&quot;b\"/>");
+    }
+
+    #[test]
+    fn south14_doctype_inside_cdata_or_comment_is_accepted_real_doctype_rejected() {
+        let cdata = br#"<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="7"><data><banner><![CDATA[<!DOCTYPE html><html></html>]]></banner></data></rpc-reply>"#;
+        assert!(parse_rpc_response(cdata, 7, "r1").is_ok());
+
+        let comment = br#"<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="7"><!-- <!DOCTYPE foo> --><ok/></rpc-reply>"#;
+        assert!(parse_rpc_response(comment, 7, "r1").is_ok());
+
+        let escaped = br#"<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="7"><data><banner>&lt;!DOCTYPE html&gt;</banner></data></rpc-reply>"#;
+        assert!(parse_rpc_response(escaped, 7, "r1").is_ok());
+
+        let real_doctype = br#"<!DOCTYPE rpc-reply [<!ENTITY xxe "bad">]><rpc-reply message-id="7"><ok/></rpc-reply>"#;
+        assert!(matches!(
+            parse_rpc_response(real_doctype, 7, "r1"),
+            Err(ConnectionError::XmlInvalid { .. })
+        ));
+
+        let lower_doctype = br#"<!doctype rpc-reply><rpc-reply message-id="7"><ok/></rpc-reply>"#;
+        assert!(matches!(
+            parse_rpc_response(lower_doctype, 7, "r1"),
+            Err(ConnectionError::XmlInvalid { .. })
+        ));
     }
 }

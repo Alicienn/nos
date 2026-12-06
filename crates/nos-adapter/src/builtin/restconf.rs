@@ -606,6 +606,7 @@ struct Prepared {
 
 struct Committed {
     undo: Vec<Undo>,
+    in_progress: bool,
     reverted: bool,
 }
 
@@ -613,12 +614,14 @@ struct Committed {
 struct Transactions {
     prepared: HashMap<String, Prepared>,
     committed: HashMap<String, Committed>,
+    tx_reverts: HashMap<String, String>,
 }
 
 struct Device {
     client: RestconfClient,
     yang_patch: bool,
     stream: String,
+    revert_lock: tokio::sync::Mutex<()>,
     transactions: Mutex<Transactions>,
 }
 
@@ -854,6 +857,7 @@ impl RestconfBackend {
             client,
             yang_patch: supported,
             stream: settings.stream,
+            revert_lock: tokio::sync::Mutex::new(()),
             transactions: Mutex::new(Transactions::default()),
         })
     }
@@ -1102,13 +1106,21 @@ impl RestconfBackend {
 
         let revert_token = self.next_id("rv");
         if prepared.edits.is_empty() {
-            lock(&device.transactions).committed.insert(
+            let mut transactions = lock(&device.transactions);
+            transactions.committed.insert(
                 revert_token.clone(),
                 Committed {
                     undo: Vec::new(),
+                    in_progress: false,
                     reverted: false,
                 },
             );
+            if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
+                transactions.tx_reverts.clear();
+            }
+            transactions
+                .tx_reverts
+                .insert(transaction_id.to_owned(), revert_token.clone());
             return Ok(CommitOutcome {
                 revert_token,
                 steps_applied: 0,
@@ -1126,16 +1138,43 @@ impl RestconfBackend {
             }
         }
 
-        let steps_applied = if prepared.patch {
+        let commit_res: Result<u32, AdapterError> = if prepared.patch {
             let document = patch_document(&prepared.edits).map_err(|e| map_error(name, e, true))?;
             device
                 .client
                 .yang_patch("", &document, prepared.base_etag.as_deref())
                 .await
-                .map_err(|e| map_error(name, e, true))?;
-            1
+                .map(|_| 1)
+                .map_err(|e| map_error(name, e, true))
         } else {
-            self.commit_sequence(name, &device, &prepared).await?
+            self.commit_sequence(name, &device, &prepared).await
+        };
+
+        let steps_applied = match commit_res {
+            Ok(steps) => steps,
+            Err(error) => {
+                if error.effect() != AdapterEffect::Unchanged {
+                    let mut transactions = lock(&device.transactions);
+                    if transactions.committed.len() >= MAX_KEPT_TRANSACTIONS {
+                        transactions.committed.retain(|_, c| !c.reverted);
+                    }
+                    transactions.committed.insert(
+                        revert_token.clone(),
+                        Committed {
+                            undo: undo_of(&prepared.edits),
+                            in_progress: false,
+                            reverted: false,
+                        },
+                    );
+                    if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
+                        transactions.tx_reverts.clear();
+                    }
+                    transactions
+                        .tx_reverts
+                        .insert(transaction_id.to_owned(), revert_token);
+                }
+                return Err(error);
+            }
         };
 
         let mut transactions = lock(&device.transactions);
@@ -1146,9 +1185,16 @@ impl RestconfBackend {
             revert_token.clone(),
             Committed {
                 undo: undo_of(&prepared.edits),
+                in_progress: false,
                 reverted: false,
             },
         );
+        if transactions.tx_reverts.len() >= MAX_KEPT_TRANSACTIONS {
+            transactions.tx_reverts.clear();
+        }
+        transactions
+            .tx_reverts
+            .insert(transaction_id.to_owned(), revert_token.clone());
         Ok(CommitOutcome {
             revert_token,
             steps_applied,
@@ -1164,8 +1210,9 @@ impl RestconfBackend {
     ) -> Result<u32, AdapterError> {
         let mut etag = prepared.base_etag.clone();
         let guarded = etag.is_some();
+        let total = prepared.edits.len();
         let mut applied = 0_usize;
-        for edit in &prepared.edits {
+        for (idx, edit) in prepared.edits.iter().enumerate() {
             let result = match edit.op {
                 EditOp::Create | EditOp::Replace => {
                     device
@@ -1187,15 +1234,21 @@ impl RestconfBackend {
                         )
                         .await
                 }
-                EditOp::Delete => device
-                    .client
-                    .delete(&edit.resource, etag.as_deref())
-                    .await
-                    .map(|()| None),
+                EditOp::Delete => {
+                    device
+                        .client
+                        .delete_with_etag(&edit.resource, etag.as_deref())
+                        .await
+                }
             };
             match result {
-                Ok(new_etag) => {
-                    etag = if guarded { new_etag } else { None };
+                Ok(mut new_etag) => {
+                    // SOUTH-11: when an intermediate 204 omits ETag, refresh root ETag or preserve
+                    // the active guard instead of wiping `etag` to `None`.
+                    if guarded && new_etag.is_none() && idx + 1 < total {
+                        new_etag = self.root_etag(name, device).await.ok().flatten();
+                    }
+                    etag = if guarded { new_etag.or(etag) } else { None };
                     applied += 1;
                 }
                 Err(error) => {
@@ -1231,21 +1284,71 @@ impl RestconfBackend {
         Ok(u32::try_from(applied).unwrap_or(u32::MAX))
     }
 
-    async fn do_revert(&self, name: &str, revert_token: &str) -> Result<(), AdapterError> {
+    async fn do_revert(
+        &self,
+        name: &str,
+        transaction_id: &str,
+        revert_token: &str,
+    ) -> Result<(), AdapterError> {
         let device = self.device(name)?;
-        let undo = {
-            let transactions = lock(&device.transactions);
-            match transactions.committed.get(revert_token) {
-                None => None,
+        let _revert_serial = device.revert_lock.lock().await;
+        let (resolved_key, undo) = {
+            let mut transactions = lock(&device.transactions);
+            let key = if revert_token.is_empty() {
+                transactions.tx_reverts.get(transaction_id).cloned()
+            } else {
+                Some(revert_token.to_owned())
+            };
+            let Some(key) = key else {
+                return Err(AdapterError::RevertFailed {
+                    device: name.to_owned(),
+                    reason: "unknown revert token".to_owned(),
+                    effect: AdapterEffect::Unchanged,
+                });
+            };
+            match transactions.committed.get_mut(&key) {
+                None => {
+                    return Err(AdapterError::RevertFailed {
+                        device: name.to_owned(),
+                        reason: "unknown revert token".to_owned(),
+                        effect: AdapterEffect::Unchanged,
+                    });
+                }
                 Some(c) if c.reverted => return Ok(()),
-                Some(c) => Some(c.undo.clone()),
+                Some(c) if c.in_progress => {
+                    return Err(AdapterError::RevertFailed {
+                        device: name.to_owned(),
+                        reason: "revert already in progress".to_owned(),
+                        effect: AdapterEffect::Uncertain,
+                    });
+                }
+                Some(c) => {
+                    c.in_progress = true;
+                    (key, c.undo.clone())
+                }
+            }
+        };
+        struct InProgressGuard<'a> {
+            transactions: &'a Mutex<Transactions>,
+            key: String,
+            completed: bool,
+        }
+        impl Drop for InProgressGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(entry) = lock(self.transactions).committed.get_mut(&self.key) {
+                    entry.in_progress = false;
+                    if self.completed {
+                        entry.reverted = true;
+                        entry.undo.clear();
+                    }
+                }
             }
         }
-        .ok_or_else(|| AdapterError::RevertFailed {
-            device: name.to_owned(),
-            reason: "unknown revert token".to_owned(),
-            effect: AdapterEffect::Unchanged,
-        })?;
+        let mut guard = InProgressGuard {
+            transactions: &device.transactions,
+            key: resolved_key,
+            completed: false,
+        };
         run_undo(&device.client, &undo)
             .await
             .map_err(|e| AdapterError::RevertFailed {
@@ -1253,10 +1356,7 @@ impl RestconfBackend {
                 reason: sanitize(&e.to_string(), 256),
                 effect: AdapterEffect::Uncertain,
             })?;
-        if let Some(entry) = lock(&device.transactions).committed.get_mut(revert_token) {
-            entry.reverted = true;
-            entry.undo.clear();
-        }
+        guard.completed = true;
         Ok(())
     }
 }
@@ -1425,10 +1525,10 @@ impl AdapterBackend for RestconfBackend {
     fn revert<'a>(
         &'a self,
         device: &'a str,
-        _transaction_id: &'a str,
+        transaction_id: &'a str,
         revert_token: &'a str,
     ) -> BackendFuture<'a, Result<(), AdapterError>> {
-        Box::pin(async move { self.do_revert(device, revert_token).await })
+        Box::pin(async move { self.do_revert(device, transaction_id, revert_token).await })
     }
 
     fn fingerprint<'a>(

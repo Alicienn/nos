@@ -522,7 +522,7 @@ class RestAdapter(Adapter):
     ) -> Plan:
         """Build the HTTP plan and read the previous values."""
         dev = self._device(device)
-        token = secrets.token_hex(16)
+        token = "" if dry_run else secrets.token_hex(16)
         if not changes:
             return Plan(token=token, nothing_to_do=True)
         mapping = dev.mapping
@@ -545,8 +545,9 @@ class RestAdapter(Adapter):
                 cache[key] = await self._previous(dev, resource, variables)
             present, value = cache[key]
             undo.append(self._build_undo(dev, resource, change, variables, present, value))
-        plan = _Prepared(token, requests, undo)
-        _remember(dev.prepared, transaction_id, plan, MAX_PREPARED)
+        if not dry_run:
+            plan = _Prepared(token, requests, undo)
+            _remember(dev.prepared, transaction_id, plan, MAX_PREPARED)
         return Plan(
             token=token,
             steps=[NativeStep(_step_text(r)) for r in requests],
@@ -594,18 +595,20 @@ class RestAdapter(Adapter):
             try:
                 await dev.session.send(request.method, request.url, request.headers, request.body, request.success_codes)
             except AdapterFault as fault:
-                await self._recover(dev, plan, applied, index, fault)
+                await self._recover(dev, transaction_id, plan, applied, index, fault)
                 raise
             except Exception:  # noqa: BLE001 - anything else is an internal fault, after the same recovery
                 fault = AdapterFault("unexpected failure while sending a request", code=FaultCode.INTERNAL)
-                await self._recover(dev, plan, applied, index, fault)
+                await self._recover(dev, transaction_id, plan, applied, index, fault)
                 raise fault from None
             applied.append(index)
         revert_token = secrets.token_hex(16)
         _remember(dev.reverts, transaction_id, _Reverts(revert_token, list(plan.undo)), MAX_REVERTS)
         return CommitResult(revert_token=revert_token, steps_applied=len(applied))
 
-    async def _recover(self, dev: _Device, plan: _Prepared, applied: list[int], failed: int, fault: AdapterFault) -> None:
+    async def _recover(
+        self, dev: _Device, transaction_id: str, plan: _Prepared, applied: list[int], failed: int, fault: AdapterFault
+    ) -> None:
         """Undo the applied steps (and the failed one when its outcome is unknown); set the effect of `fault`."""
         unknown = fault.code in (FaultCode.UNREACHABLE, FaultCode.TIMEOUT, FaultCode.INTERNAL)
         if dev.rollback == "none":
@@ -619,6 +622,7 @@ class RestAdapter(Adapter):
             fault.effect = FaultEffect.UNCHANGED
         else:
             fault.effect = FaultEffect.MODIFIED if applied else FaultEffect.UNCERTAIN
+            _remember(dev.reverts, transaction_id, _Reverts(secrets.token_hex(16), list(plan.undo)), MAX_REVERTS)
 
     async def abort(self, device: str, transaction_id: str, token: str) -> None:
         """Drop the plan."""
@@ -633,7 +637,7 @@ class RestAdapter(Adapter):
         if dev.rollback == "none":
             raise NotSupported("the mapping declares rollback none: nothing can be undone")
         record = dev.reverts.get(transaction_id)
-        if record is None or not secrets.compare_digest(record.token, str(revert_token)):
+        if record is None or (revert_token != "" and not secrets.compare_digest(record.token, str(revert_token))):
             raise ValidationFailed("the revert token is unknown")
         if record.done:
             return

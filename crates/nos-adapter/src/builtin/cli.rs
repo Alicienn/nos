@@ -64,6 +64,9 @@ const MAX_ARGUMENT_CHARS: usize = 256;
 const MAX_LINE_CHARS: usize = 1_024;
 const MAX_MESSAGE_CHARS: usize = 300;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_READ_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_LOGIN_BYTES: usize = 64 * 1024;
+const TAIL_SCAN_WINDOW_BYTES: usize = 1024;
 
 // ------------------------------------------------------------------ small helpers
 
@@ -517,7 +520,10 @@ impl TransportCli for SshTransport {
     fn read(&mut self, timeout: Duration) -> Result<Vec<u8>, ConnectionError> {
         match self.incoming.recv_timeout(timeout) {
             Ok(mut bytes) => {
-                while let Ok(more) = self.incoming.try_recv() {
+                while bytes.len() < MAX_READ_CHUNK_BYTES {
+                    let Ok(more) = self.incoming.try_recv() else {
+                        break;
+                    };
                     bytes.extend(more);
                 }
                 Ok(bytes)
@@ -709,8 +715,21 @@ fn open_telnet(link: &Link) -> Result<TelnetTransport, AdapterError> {
     })
 }
 
+fn tail_slice_for_prompt(raw: &[u8]) -> &[u8] {
+    let after_newline = raw.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let mut start = after_newline.max(raw.len().saturating_sub(TAIL_SCAN_WINDOW_BYTES));
+    while start < raw.len() && (raw[start] & 0xC0) == 0x80 {
+        start += 1;
+    }
+    &raw[start..]
+}
+
 /// Reads from `transport` until the last line of the text satisfies `done`. Returns the cleaned
 /// text.
+///
+/// Enforces a strict `MAX_LOGIN_BYTES` memory ceiling on `raw` and scans only a bounded tail
+/// window per chunk (`O(1)` per read instead of `O(N^2)`), cleaning the full buffer once when
+/// `done` matches.
 fn read_until(
     transport: &mut dyn TransportCli,
     deadline: Instant,
@@ -728,14 +747,31 @@ fn read_until(
             });
         }
         match transport.read(remaining) {
-            Ok(bytes) => raw.extend(bytes),
+            Ok(bytes) => {
+                if bytes.is_empty() {
+                    return Err(unreachable_error(device, "the session closed during login"));
+                }
+                let next_len = raw.len().saturating_add(bytes.len());
+                if next_len > MAX_LOGIN_BYTES {
+                    return Err(AdapterError::LimitExceeded {
+                        limit: "CLI login banner bytes".to_owned(),
+                        value: next_len,
+                        maximum: MAX_LOGIN_BYTES,
+                    });
+                }
+                raw.extend(bytes);
+            }
             Err(ConnectionError::TimeoutExceeded { .. }) => continue,
             Err(_) => return Err(unreachable_error(device, "the session closed during login")),
         }
-        let text = clean_output(&raw);
-        let tail = text.rsplit('\n').next().unwrap_or("").trim_end();
-        if done(tail) {
-            return Ok(text);
+        let window_text = clean_output(tail_slice_for_prompt(&raw));
+        let window_tail = window_text.rsplit('\n').next().unwrap_or("").trim_end();
+        if done(window_tail) {
+            let full = clean_output(&raw);
+            let full_tail = full.rsplit('\n').next().unwrap_or("").trim_end();
+            if done(full_tail) {
+                return Ok(full);
+            }
         }
     }
 }
@@ -877,6 +913,7 @@ struct Prepared {
 struct RevertRecord {
     seq: u64,
     lines: Option<Vec<String>>,
+    in_progress: bool,
     done: bool,
 }
 
@@ -885,6 +922,7 @@ struct Book {
     counter: u64,
     prepared: HashMap<String, Prepared>,
     reverts: HashMap<String, RevertRecord>,
+    tx_reverts: HashMap<String, String>,
 }
 
 impl Book {
@@ -919,6 +957,7 @@ struct Device {
     secrets: Vec<String>,
     actions: BTreeMap<String, ActionSpec>,
     slot: tokio::sync::Mutex<Option<SupervisedCliSession>>,
+    revert_lock: tokio::sync::Mutex<()>,
     book: Mutex<Book>,
 }
 
@@ -1156,6 +1195,7 @@ impl CliBackend {
             secrets,
             actions: settings.actions,
             slot: tokio::sync::Mutex::new(Some(session)),
+            revert_lock: tokio::sync::Mutex::new(()),
             book: Mutex::new(Book::default()),
         })
     }
@@ -1272,13 +1312,37 @@ impl CliBackend {
         token: &str,
     ) -> Result<CommitOutcome, AdapterError> {
         let device = self.device(name)?;
+        // SOUTH-08: atomically consume the prepared entry under `device.book` BEFORE launching
+        // any device I/O so two concurrent `commit` calls with the same token can never execute twice.
         let difference = {
-            let book = lock(&device.book);
+            let mut book = lock(&device.book);
             match book.prepared.get(transaction_id) {
-                Some(p) if p.token == token => p.diff.clone(),
-                _ => return Err(validation(name, "unknown or stale prepared transaction")),
+                Some(p) if p.token == token => book.prepared.remove(transaction_id).map(|p| p.diff),
+                _ => None,
             }
-        };
+        }
+        .ok_or_else(|| validation(name, "unknown or stale prepared transaction"))?;
+
+        let fallback_inverse = build_cli_plan(device.plugin.as_ref(), &difference, &device.rules)
+            .ok()
+            .and_then(|plan| {
+                if plan.commands.is_empty() {
+                    Some(Vec::new())
+                } else {
+                    device
+                        .plugin
+                        .paired_inverse_commands(&difference, &plan.commands)
+                        .ok()
+                        .map(|pairs| {
+                            let mut lines = plan.enter;
+                            lines.extend(pairs.into_iter().map(|(_, inv)| inv));
+                            lines.extend(plan.validate);
+                            lines.extend(plan.exit);
+                            lines
+                        })
+                }
+            });
+
         let plugin = Arc::clone(&device.plugin);
         let work_diff = difference.clone();
         let device_name = name.to_owned();
@@ -1287,8 +1351,32 @@ impl CliBackend {
                 apply_with_return(plugin.as_ref(), session, &work_diff, &device_name)
             })
             .await;
-        lock(&device.book).prepared.remove(transaction_id);
-        let report = result?;
+        let report = match result {
+            Ok(report) => report,
+            Err(error) => {
+                if error.effect() != AdapterEffect::Unchanged {
+                    let mut book = lock(&device.book);
+                    let seq = book.next();
+                    let revert_token = format!("cli-rv-{seq}");
+                    evict(&mut book.reverts, |r| r.seq);
+                    book.reverts.insert(
+                        revert_token.clone(),
+                        RevertRecord {
+                            seq,
+                            lines: fallback_inverse,
+                            in_progress: false,
+                            done: false,
+                        },
+                    );
+                    if book.tx_reverts.len() >= MAX_KEPT {
+                        book.tx_reverts.clear();
+                    }
+                    book.tx_reverts
+                        .insert(transaction_id.to_owned(), revert_token);
+                }
+                return Err(error);
+            }
+        };
         let inverse = if report.plan.commands.is_empty() {
             Some(Vec::new())
         } else {
@@ -1313,10 +1401,16 @@ impl CliBackend {
                 revert_token.clone(),
                 RevertRecord {
                     seq,
+                    in_progress: false,
                     done: report.parts == 0,
                     lines: inverse,
                 },
             );
+            if book.tx_reverts.len() >= MAX_KEPT {
+                book.tx_reverts.clear();
+            }
+            book.tx_reverts
+                .insert(transaction_id.to_owned(), revert_token.clone());
             revert_token
         };
         Ok(CommitOutcome {
@@ -1325,11 +1419,29 @@ impl CliBackend {
         })
     }
 
-    async fn do_revert(&self, name: &str, revert_token: &str) -> Result<(), AdapterError> {
+    async fn do_revert(
+        &self,
+        name: &str,
+        transaction_id: &str,
+        revert_token: &str,
+    ) -> Result<(), AdapterError> {
         let device = self.device(name)?;
-        let lines = {
-            let book = lock(&device.book);
-            match book.reverts.get(revert_token) {
+        let _revert_serial = device.revert_lock.lock().await;
+        let (resolved_key, lines) = {
+            let mut book = lock(&device.book);
+            let key = if revert_token.is_empty() {
+                book.tx_reverts.get(transaction_id).cloned()
+            } else {
+                Some(revert_token.to_owned())
+            };
+            let Some(key) = key else {
+                return Err(AdapterError::RevertFailed {
+                    device: name.to_owned(),
+                    reason: "unknown revert token".to_owned(),
+                    effect: AdapterEffect::Unchanged,
+                });
+            };
+            match book.reverts.get_mut(&key) {
                 None => {
                     return Err(AdapterError::RevertFailed {
                         device: name.to_owned(),
@@ -1338,8 +1450,19 @@ impl CliBackend {
                     });
                 }
                 Some(record) if record.done => return Ok(()),
+                Some(record) if record.in_progress => {
+                    return Err(AdapterError::RevertFailed {
+                        device: name.to_owned(),
+                        reason: "revert already in progress".to_owned(),
+                        effect: AdapterEffect::Uncertain,
+                    });
+                }
                 Some(record) => match &record.lines {
-                    Some(lines) => lines.clone(),
+                    Some(lines) => {
+                        let cloned = lines.clone();
+                        record.in_progress = true;
+                        (key, cloned)
+                    }
                     None => {
                         return Err(AdapterError::RevertUnsupported {
                             device: name.to_owned(),
@@ -1347,6 +1470,26 @@ impl CliBackend {
                     }
                 },
             }
+        };
+        struct InProgressGuard<'a> {
+            book: &'a Mutex<Book>,
+            key: String,
+            completed: bool,
+        }
+        impl Drop for InProgressGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(rec) = lock(self.book).reverts.get_mut(&self.key) {
+                    rec.in_progress = false;
+                    if self.completed {
+                        rec.done = true;
+                    }
+                }
+            }
+        }
+        let mut guard = InProgressGuard {
+            book: &device.book,
+            key: resolved_key,
+            completed: false,
         };
         let outcome = device
             .run(true, move |session| {
@@ -1358,9 +1501,7 @@ impl CliBackend {
             .await;
         match outcome {
             Ok(()) => {
-                if let Some(record) = lock(&device.book).reverts.get_mut(revert_token) {
-                    record.done = true;
-                }
+                guard.completed = true;
                 Ok(())
             }
             Err(error) => Err(AdapterError::RevertFailed {
@@ -1609,10 +1750,10 @@ impl AdapterBackend for CliBackend {
     fn revert<'a>(
         &'a self,
         device: &'a str,
-        _transaction_id: &'a str,
+        transaction_id: &'a str,
         revert_token: &'a str,
     ) -> BackendFuture<'a, Result<(), AdapterError>> {
-        Box::pin(async move { self.do_revert(device, revert_token).await })
+        Box::pin(async move { self.do_revert(device, transaction_id, revert_token).await })
     }
 
     fn fingerprint<'a>(
@@ -1694,5 +1835,57 @@ mod tests {
         let regex = Regex::new("^(a+)+$");
         let text = format!("{}b", "a".repeat(200));
         assert!(regex.as_ref().is_ok_and(|r| !r.is_match(&text)));
+    }
+
+    #[test]
+    fn south09_read_until_enforces_memory_ceiling_and_handles_chunked_banner_linearly() {
+        use super::{
+            AdapterError, ConnectionError, Duration, Instant, MAX_LOGIN_BYTES, TransportCli,
+            ends_with_prompt, read_until,
+        };
+        use std::collections::VecDeque;
+
+        struct ChunkedTransport {
+            chunks: VecDeque<Vec<u8>>,
+        }
+        impl TransportCli for ChunkedTransport {
+            fn write(&mut self, _bytes: &[u8]) -> Result<(), ConnectionError> {
+                Ok(())
+            }
+            fn read(&mut self, _timeout: Duration) -> Result<Vec<u8>, ConnectionError> {
+                self.chunks
+                    .pop_front()
+                    .ok_or(ConnectionError::ClosedSession)
+            }
+        }
+
+        // 1. Oversized infinite stream without prompt is rejected at MAX_LOGIN_BYTES.
+        let mut flood = ChunkedTransport {
+            chunks: (0..80).map(|_| vec![b'x'; 1024]).collect(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let flood_res = read_until(&mut flood, deadline, "r1", &ends_with_prompt);
+        assert!(matches!(
+            flood_res,
+            Err(AdapterError::LimitExceeded {
+                maximum,
+                ..
+            }) if maximum == MAX_LOGIN_BYTES
+        ));
+
+        // 2. Multi-chunk banner ending with prompt returns full cleaned output accurately.
+        let mut ok_transport = ChunkedTransport {
+            chunks: (0..32)
+                .map(|i| format!("Banner line {i}\r\n").into_bytes())
+                .chain([b"router-01".to_vec(), b"# ".to_vec()])
+                .collect(),
+        };
+        let ok_res = read_until(&mut ok_transport, deadline, "r1", &ends_with_prompt);
+        assert!(ok_res.is_ok());
+        if let Ok(cleaned) = ok_res {
+            assert!(cleaned.contains("Banner line 0"));
+            assert!(cleaned.contains("Banner line 31"));
+            assert!(cleaned.trim_end().ends_with("router-01#"));
+        }
     }
 }

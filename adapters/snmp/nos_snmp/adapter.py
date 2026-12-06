@@ -16,10 +16,12 @@ from typing import Any, AsyncIterator
 
 from nos_adapter import (
     Adapter,
+    AdapterFault,
     Capabilities,
     Change,
     CommitResult,
     Credentials,
+    FaultEffect,
     FingerprintKind,
     FingerprintValue,
     NotConnected,
@@ -73,6 +75,7 @@ class SnmpAdapter(Adapter):
         self._devices: dict[str, _Device] = {}
         self._prepared: OrderedDict[tuple[str, str], tuple[str, writer.SetPlan]] = OrderedDict()
         self._reverted: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._tx_reverts: OrderedDict[tuple[str, str], str] = OrderedDict()
         self._traps = traps.TrapHub()
 
     def _device(self, device: str) -> _Device:
@@ -191,6 +194,8 @@ class SnmpAdapter(Adapter):
         """Drop the plans prepared for `device`."""
         for key in [key for key in self._prepared if key[0] == device]:
             del self._prepared[key]
+        for key in [key for key in self._tx_reverts if key[0] == device]:
+            del self._tx_reverts[key]
 
     async def get_config(self, device: str, filter: list[str]) -> dict[str, Any]:
         """Read configuration nodes."""
@@ -238,7 +243,18 @@ class SnmpAdapter(Adapter):
             raise ValidationFailed("no prepared plan matches this transaction and token")
         plan = entry[1]
         await writer.check_current(found.session, plan)
-        count, revert_token = await writer.apply_plan(found.session, plan)
+        try:
+            count, revert_token = await writer.apply_plan(found.session, plan)
+        except AdapterFault as exc:
+            if exc.effect != FaultEffect.UNCHANGED:
+                fallback = writer.encode_revert(writer.undo_sequence(list(plan.varbinds)))
+                self._tx_reverts[(device, transaction_id)] = fallback
+                while len(self._tx_reverts) > MAX_REVERTED:
+                    self._tx_reverts.popitem(last=False)
+            raise
+        self._tx_reverts[(device, transaction_id)] = revert_token
+        while len(self._tx_reverts) > MAX_REVERTED:
+            self._tx_reverts.popitem(last=False)
         return CommitResult(revert_token=revert_token, steps_applied=count)
 
     async def abort(self, device: str, transaction_id: str, token: str) -> None:
@@ -250,10 +266,11 @@ class SnmpAdapter(Adapter):
     async def revert(self, device: str, transaction_id: str, revert_token: str) -> None:
         """Write the previous values back; a token already reverted is a success and sends nothing."""
         found = self._device(device)
-        key = (device, hashlib.sha256(f"{transaction_id}|{revert_token}".encode("utf-8", "replace")).hexdigest())
+        effective_token = revert_token or self._tx_reverts.get((device, transaction_id), "")
+        key = (device, hashlib.sha256(f"{transaction_id}|{effective_token}".encode("utf-8", "replace")).hexdigest())
         if key in self._reverted:
             return
-        sequence = writer.decode_revert(revert_token, found.models)
+        sequence = writer.decode_revert(effective_token, found.models)
         await writer.undo_plan(found.session, sequence)
         self._reverted[key] = None
         while len(self._reverted) > MAX_REVERTED:

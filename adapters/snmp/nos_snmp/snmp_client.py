@@ -306,6 +306,7 @@ class SnmpSession:
         self._request_id = secrets.randbelow(1 << 30) + 1
         self._transport: asyncio.DatagramTransport | None = None
         self._protocol: _Protocol | None = None
+        self._io_lock = asyncio.Lock()
         self._usm: Any = None
         if settings.version == "v3":
             from nos_snmp import usm  # imported here: `usm` itself uses the codec of this module
@@ -330,8 +331,8 @@ class SnmpSession:
         """A fresh varbind budget for one read operation."""
         return WalkBudget(self.settings.max_walk_varbinds)
 
-    async def _exchange(self, packet: bytes, accept: Callable[[bytes], Any]) -> Any:
-        """Send `packet`, retry on silence, and return the first answer for which `accept` gives something."""
+    async def _exchange_unlocked(self, packet: bytes, accept: Callable[[bytes], Any]) -> Any:
+        """Send `packet`, retry on silence, and return the first answer for which `accept` gives something (caller holds `_io_lock`)."""
         if self._transport is None or self._protocol is None:
             raise NotConnected("the SNMP session is closed")
         loop = asyncio.get_running_loop()
@@ -357,39 +358,50 @@ class SnmpSession:
                     return found
         raise Timeout("the device did not answer in time")
 
+    async def _exchange(self, packet: bytes, accept: Callable[[bytes], Any]) -> Any:
+        """Send `packet` serialized under `_io_lock`, retry on silence, and return the matching answer."""
+        async with self._io_lock:
+            return await self._exchange_unlocked(packet, accept)
+
     async def _request(self, tag: int, oids: list[Oid], first: int = 0, second: int = 0) -> Reply:
         """Send one request, retry on silence, and return the matching response."""
-        if self._transport is None or self._protocol is None:
-            raise NotConnected("the SNMP session is closed")
-        self._request_id = self._request_id % 0x7FFFFFFF + 1
-        request_id = self._request_id
-        if self._usm is not None:
-            return await self._request_v3(encode_pdu(tag, request_id, first, second, oids), request_id)
-        packet = encode_request(self._wire_version, self.credentials.community, tag, request_id, first, second, oids)
+        async with self._io_lock:
+            if self._transport is None or self._protocol is None:
+                raise NotConnected("the SNMP session is closed")
+            self._request_id = self._request_id % 0x7FFFFFFF + 1
+            request_id = self._request_id
+            if self._usm is not None:
+                return await self._request_v3_unlocked(encode_pdu(tag, request_id, first, second, oids), request_id)
+            packet = encode_request(self._wire_version, self.credentials.community, tag, request_id, first, second, oids)
 
-        def accept(item: bytes) -> Reply | None:
-            try:
-                reply = decode_message(item)
-            except BerError:
-                return None
-            matches = reply.request_id == request_id and reply.pdu_tag == PDU_RESPONSE
-            return reply if matches and reply.version == self._wire_version else None
+            def accept(item: bytes) -> Reply | None:
+                try:
+                    reply = decode_message(item)
+                except BerError:
+                    return None
+                matches = reply.request_id == request_id and reply.pdu_tag == PDU_RESPONSE
+                return reply if matches and reply.version == self._wire_version else None
 
-        return await self._exchange(packet, accept)
+            return await self._exchange_unlocked(packet, accept)
 
-    async def _request_v3(self, pdu: bytes, request_id: int) -> Reply:
-        """SNMPv3 request: discover the engine once, then resend after a time or engine report."""
+    async def _request_v3_unlocked(self, pdu: bytes, request_id: int) -> Reply:
+        """SNMPv3 request (caller holds `_io_lock`): discover the engine once, then resend after a time or engine report."""
         usm = self._usm
         for _round in range(MAX_V3_ROUNDS):
             if not usm.ready:
                 msg_id, packet = usm.discovery_message()
-                usm.adopt_discovery(await self._exchange(packet, lambda item: usm.accept(item, msg_id, None)))
+                usm.adopt_discovery(await self._exchange_unlocked(packet, lambda item: usm.accept(item, msg_id, None)))
             msg_id, packet = usm.request_message(pdu)
-            received = await self._exchange(packet, lambda item: usm.accept(item, msg_id, request_id))
+            received = await self._exchange_unlocked(packet, lambda item: usm.accept(item, msg_id, request_id))
             if received.kind == "response":
                 return received.reply
             usm.handle_report(received)  # raises a fault, or asks for one more round
         raise RejectedByDevice("the SNMPv3 engine did not settle on a time and an identity")
+
+    async def _request_v3(self, pdu: bytes, request_id: int) -> Reply:
+        """SNMPv3 request serialized under `_io_lock`."""
+        async with self._io_lock:
+            return await self._request_v3_unlocked(pdu, request_id)
 
     @staticmethod
     def _refuse(status: int) -> None:

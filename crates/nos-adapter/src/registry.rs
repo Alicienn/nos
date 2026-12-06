@@ -96,8 +96,9 @@ impl AdapterRegistry {
             .get(device)
             .is_some_and(|(known, known_target)| *known == identity && known_target == target);
         if !current {
-            let credentials = refs.resolve(&|name| std::env::var(name).ok())?;
-            backend.connect(target, &credentials).await?;
+            backend
+                .connect_with_refs(target, refs, Arc::new(|name| std::env::var(name).ok()))
+                .await?;
             connected.insert(device.clone(), (identity, target.clone()));
         }
         Ok(backend)

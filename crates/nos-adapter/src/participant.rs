@@ -189,14 +189,16 @@ impl AdapterParticipant {
         }
     }
 
-    /// Connects the device once; the credentials are read from the environment only here.
+    /// Connects the device once; the credentials are read from the environment only here
+    /// (or re-resolved by a reconnecting backend on `NOT_CONNECTED`).
     async fn ensure_connected(&self) -> Result<(), AdapterError> {
         let mut connected = self.connected.lock().await;
         if *connected {
             return Ok(());
         }
-        let credentials = self.credential_refs.resolve(&*self.env)?;
-        self.backend.connect(&self.target, &credentials).await?;
+        self.backend
+            .connect_with_refs(&self.target, &self.credential_refs, Arc::clone(&self.env))
+            .await?;
         *connected = true;
         Ok(())
     }
@@ -331,8 +333,14 @@ impl ExternalParticipant for AdapterParticipant {
         Box::pin(async move {
             let changes =
                 changes_of(diff, desired).map_err(|e| self.prepare_failed(self.reason(&e)))?;
-            let maximum =
-                usize::try_from(self.capabilities.max_changes_per_prepare).unwrap_or(usize::MAX);
+            let declared = self.capabilities.max_changes_per_prepare;
+            let maximum = if declared == 0 {
+                crate::protocol::MAX_CHANGES_LIMIT
+            } else {
+                usize::try_from(declared)
+                    .unwrap_or(crate::protocol::MAX_CHANGES_LIMIT)
+                    .min(crate::protocol::MAX_CHANGES_LIMIT)
+            };
             if changes.len() > maximum {
                 return Err(self.prepare_failed(format!(
                     "{} changes exceed the adapter limit of {maximum} per prepare",
@@ -424,16 +432,36 @@ impl ExternalParticipant for AdapterParticipant {
                             state.out_of_sync = true;
                         }
                     }
+                    let mut message = self.reason(&error);
                     if effect == EffectOnDevice::Uncertain
                         && self.capabilities.rollback != RollbackStrategy::None
                     {
                         // One attempt to undo a commit that may have been applied; never a replay.
-                        let _ = self
-                            .backend
-                            .revert(self.device.as_str(), &id, &prepared.token)
-                            .await;
+                        // Pass an empty `revert_token` (never `prepared.token`!) so the backend
+                        // resolves any transaction-scoped revert handle via `transaction_id`.
+                        match self.backend.revert(self.device.as_str(), &id, "").await {
+                            Ok(()) => {
+                                tracing::info!(
+                                    target: "nos_adapter::participant",
+                                    device = %self.device,
+                                    transaction_id = %id,
+                                    "compensating revert after uncertain commit completed; device stays out-of-sync until checked"
+                                );
+                            }
+                            Err(revert_error) => {
+                                let rev_reason = self.reason(&revert_error);
+                                tracing::warn!(
+                                    target: "nos_adapter::participant",
+                                    device = %self.device,
+                                    transaction_id = %id,
+                                    reason = %rev_reason,
+                                    "compensating revert after uncertain commit failed"
+                                );
+                                message = clean(&format!("{message}; revert failed: {rev_reason}"));
+                            }
+                        }
                     }
-                    return Err(self.commit_failed(self.reason(&error), effect));
+                    return Err(self.commit_failed(message, effect));
                 }
             };
             let fingerprint = if self.has_fingerprint() {
@@ -567,5 +595,259 @@ impl ExternalParticipant for AdapterParticipant {
                 .map(Some)
                 .map_err(|e| self.out_of_sync_error(self.reason(&e)))
         })
+    }
+}
+
+#[cfg(test)]
+mod south_audit_tests {
+    use super::*;
+    use crate::backend::{
+        BackendFuture, CommitOutcome, FingerprintValue, NotificationStream, PingOutcome,
+        PreparedPlan,
+    };
+    use crate::credentials::Credentials;
+    use nos_data::diff::diff;
+    use nos_yang::context::{ContextBuilder, FormatSource};
+
+    struct StubBackend {
+        revert_calls: Arc<Mutex<Vec<(String, String, String)>>>,
+        fail_revert: bool,
+    }
+
+    impl AdapterBackend for StubBackend {
+        fn describe(&self) -> BackendFuture<'_, Result<Capabilities, AdapterError>> {
+            Box::pin(async {
+                Err(AdapterError::NotSupported {
+                    operation: "describe".into(),
+                })
+            })
+        }
+        fn connect<'a>(
+            &'a self,
+            _target: &'a ConnectionTarget,
+            _credentials: &'a Credentials,
+        ) -> BackendFuture<'a, Result<(), AdapterError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn disconnect<'a>(
+            &'a self,
+            _device: &'a str,
+        ) -> BackendFuture<'a, Result<(), AdapterError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn get_config<'a>(
+            &'a self,
+            _device: &'a str,
+            _filter: &'a [String],
+        ) -> BackendFuture<'a, Result<String, AdapterError>> {
+            Box::pin(async { Ok("{}".into()) })
+        }
+        fn get_state<'a>(
+            &'a self,
+            _device: &'a str,
+            _paths: &'a [String],
+        ) -> BackendFuture<'a, Result<String, AdapterError>> {
+            Box::pin(async { Ok("{}".into()) })
+        }
+        fn prepare<'a>(
+            &'a self,
+            _device: &'a str,
+            _transaction_id: &'a str,
+            _changes: &'a [Change],
+            _desired_config_json: Option<&'a str>,
+            _dry_run: bool,
+        ) -> BackendFuture<'a, Result<PreparedPlan, AdapterError>> {
+            Box::pin(async {
+                Ok(PreparedPlan {
+                    token: "prep-tok-123".into(),
+                    plan: Vec::new(),
+                    nothing_to_do: false,
+                    warnings: Vec::new(),
+                })
+            })
+        }
+        fn commit<'a>(
+            &'a self,
+            _device: &'a str,
+            _transaction_id: &'a str,
+            _token: &'a str,
+        ) -> BackendFuture<'a, Result<CommitOutcome, AdapterError>> {
+            Box::pin(async {
+                Err(AdapterError::Timeout {
+                    operation: "commit".into(),
+                    duration: std::time::Duration::from_secs(1),
+                    effect: AdapterEffect::Uncertain,
+                })
+            })
+        }
+        fn abort<'a>(
+            &'a self,
+            _device: &'a str,
+            _transaction_id: &'a str,
+            _token: &'a str,
+        ) -> BackendFuture<'a, Result<(), AdapterError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn revert<'a>(
+            &'a self,
+            device: &'a str,
+            transaction_id: &'a str,
+            revert_token: &'a str,
+        ) -> BackendFuture<'a, Result<(), AdapterError>> {
+            let calls = Arc::clone(&self.revert_calls);
+            let fail = self.fail_revert;
+            let d = device.to_owned();
+            let t = transaction_id.to_owned();
+            let r = revert_token.to_owned();
+            Box::pin(async move {
+                if let Ok(mut g) = calls.lock() {
+                    g.push((d.clone(), t, r));
+                }
+                if fail {
+                    Err(AdapterError::RevertFailed {
+                        device: d,
+                        reason: "rollback channel lost".into(),
+                        effect: AdapterEffect::Uncertain,
+                    })
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        fn fingerprint<'a>(
+            &'a self,
+            _device: &'a str,
+        ) -> BackendFuture<'a, Result<FingerprintValue, AdapterError>> {
+            Box::pin(async {
+                Ok(FingerprintValue {
+                    kind: FingerprintKind::HashOfConfig,
+                    value: "fp".into(),
+                    taken_at_ms: 1,
+                })
+            })
+        }
+        fn action<'a>(
+            &'a self,
+            _device: &'a str,
+            _path: &'a str,
+            _input_json: &'a str,
+        ) -> BackendFuture<'a, Result<String, AdapterError>> {
+            Box::pin(async { Ok("{}".into()) })
+        }
+        fn notifications<'a>(
+            &'a self,
+            _devices: &'a [String],
+        ) -> BackendFuture<'a, Result<NotificationStream, AdapterError>> {
+            Box::pin(async {
+                Err(AdapterError::NotSupported {
+                    operation: "notifications".into(),
+                })
+            })
+        }
+        fn ping(&self) -> BackendFuture<'_, Result<PingOutcome, AdapterError>> {
+            Box::pin(async {
+                Ok(PingOutcome {
+                    adapter_time_ms: 1,
+                    devices_connected: 1,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn south01_and_south02_participant_zero_max_changes_and_uncertain_revert_token() {
+        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container top { leaf a { type string; } } }"#;
+        let b_res = ContextBuilder::new().add_module_text(yang, FormatSource::Yang);
+        assert!(b_res.is_ok());
+        let Ok(builder) = b_res else {
+            return;
+        };
+        let c_res = builder.compile();
+        assert!(c_res.is_ok());
+        let Ok(compiled) = c_res else {
+            return;
+        };
+        let schema = Arc::new(compiled);
+        let before = DataTree::new(Arc::clone(&schema));
+        let mut desired = DataTree::new(Arc::clone(&schema));
+        let p_res = DataPath::parse("/m:top/a");
+        assert!(p_res.is_ok());
+        let Ok(p) = p_res else {
+            return;
+        };
+        assert!(desired.define_text(&p, "v1").is_ok());
+        let d_res = diff(&before, &desired);
+        assert!(d_res.is_ok());
+        let Ok(difference) = d_res else {
+            return;
+        };
+
+        let revert_calls = Arc::new(Mutex::new(Vec::new()));
+        let backend: Arc<dyn AdapterBackend> = Arc::new(StubBackend {
+            revert_calls: Arc::clone(&revert_calls),
+            fail_revert: true,
+        });
+        let dev_res = DeviceId::new("r1");
+        assert!(dev_res.is_ok());
+        let Ok(device) = dev_res else {
+            return;
+        };
+        let caps = Capabilities {
+            protocol_version: 1,
+            adapter_name: "stub".into(),
+            adapter_version: "1.0.0".into(),
+            atomic_commit: false,
+            rollback: RollbackStrategy::InverseCommands,
+            fingerprint: FingerprintKind::HashOfConfig,
+            fingerprint_cheap: true,
+            notifications: false,
+            state_data: false,
+            actions: false,
+            needs_full_config: false,
+            // SOUTH-02: `0` means default protocol cap (100_000), NOT 0 changes!
+            max_changes_per_prepare: 0,
+            native_plan_language: "cli".into(),
+            settings_schema_json: "{}".into(),
+        };
+        let target = ConnectionTarget {
+            device: "r1".into(),
+            address: "127.0.0.1".into(),
+            port: 22,
+            settings_json: "{}".into(),
+            host_fingerprint: None,
+        };
+        let participant = AdapterParticipant::new(
+            backend,
+            device,
+            target,
+            caps,
+            Arc::clone(&schema),
+            CredentialRefs::default(),
+            Arc::new(|_| Some("val".into())),
+        );
+        let tx_id = IdTransaction::from_value(42);
+        // SOUTH-02: prepare with 1 change succeeds when max_changes_per_prepare == 0.
+        let prep_res = participant
+            .prepare(tx_id, &desired, &difference, false)
+            .await;
+        assert!(prep_res.is_ok());
+        let Ok(prepared) = prep_res else {
+            return;
+        };
+        assert_eq!(prepared.token, "prep-tok-123");
+
+        // SOUTH-01: uncertain commit calls revert with `""` (NOT `"prep-tok-123"`!) and surfaces revert failure.
+        let commit_res = participant.commit(tx_id, &prepared).await;
+        assert!(matches!(
+            commit_res,
+            Err(ExternalTxnError::ExternalCommitFailed { ref reason, effect: EffectOnDevice::Uncertain, .. })
+                if reason.contains("revert failed") && reason.contains("rollback channel lost")
+        ));
+        let calls = revert_calls.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].2, "",
+            "prepare token must never be passed as revert_token"
+        );
     }
 }

@@ -247,18 +247,25 @@ pub async fn sync_from(
     timestamp: Timestamp,
     dry_run: bool,
 ) -> Result<SyncFromReport, AdapterError> {
-    // Fingerprint first: a change between the two reads makes the next check report out-of-sync.
-    let fingerprint = live_fingerprint(backend, device).await?;
-    let read = read_device_tree(backend, device, schema).await?;
-
-    let stored = store.read_config(device, schema).map_err(store_error)?;
+    // Invariant D3: read the stored copy and its `base` version in a single snapshot BEFORE any
+    // network call (`live_fingerprint` / `read_device_tree`), so concurrent store commits during
+    // device I/O are caught as `BaseObsolete`.
     let key = fingerprint_annex_key(device)?;
-    let stored_annex = store.read_annex(&key).map_err(store_error)?;
-
+    let (stored, stored_annex) = {
+        let snapshot = store.reading().map_err(store_error)?;
+        let stored = snapshot.read_config(device, schema).map_err(store_error)?;
+        let stored_annex = snapshot.read_annex(&key).map_err(store_error)?;
+        (stored, stored_annex)
+    };
     let (base, kept) = match stored {
         Some(config) => (Some(config.version), config.tree),
         None => (None, DataTree::new(Arc::clone(schema))),
     };
+
+    // Fingerprint first: a change between the two reads makes the next check report out-of-sync.
+    let fingerprint = live_fingerprint(backend, device).await?;
+    let read = read_device_tree(backend, device, schema).await?;
+
     let difference = diff(&kept, &read).map_err(|e| data_error(device, &e))?;
     let summary = difference.summary();
     let changes_summary = format!(
@@ -279,6 +286,17 @@ pub async fn sync_from(
         });
     }
     if config_unchanged && !annex_changed {
+        let present = store
+            .read_config(device, schema)
+            .map_err(store_error)?
+            .map(|c| c.version);
+        if present != base {
+            return Err(store_error(nos_store::errors::StorageError::BaseObsolete {
+                device: device.clone(),
+                expected_value: base,
+                present,
+            }));
+        }
         return Ok(SyncFromReport {
             version: None,
             unchanged: true,
@@ -289,7 +307,19 @@ pub async fn sync_from(
     }
 
     let mut tx = store.writing().map_err(store_error)?;
-    if !config_unchanged {
+    if config_unchanged {
+        let present = store
+            .read_config(device, schema)
+            .map_err(store_error)?
+            .map(|c| c.version);
+        if present != base {
+            return Err(store_error(nos_store::errors::StorageError::BaseObsolete {
+                device: device.clone(),
+                expected_value: base,
+                present,
+            }));
+        }
+    } else {
         tx.add(DeviceChange::Config {
             device: device.clone(),
             base,
@@ -614,4 +644,265 @@ pub async fn dry_run_native(
         reverse_steps,
         warnings,
     })
+}
+
+#[cfg(test)]
+mod south_audit_tests {
+    use super::*;
+    use crate::backend::{
+        BackendFuture, Capabilities, CommitOutcome, ConnectionTarget, FingerprintKind,
+        FingerprintValue, NotificationStream, PingOutcome, PreparedPlan,
+    };
+    use crate::credentials::Credentials;
+    use nos_yang::context::{ContextBuilder, FormatSource};
+
+    struct RacingAdapter {
+        store: Arc<Store>,
+        device: DeviceId,
+        schema: Arc<YangContext>,
+        reply_json: String,
+    }
+
+    impl AdapterBackend for RacingAdapter {
+        fn describe(&self) -> BackendFuture<'_, Result<Capabilities, AdapterError>> {
+            Box::pin(async {
+                Err(AdapterError::NotSupported {
+                    operation: "describe".into(),
+                })
+            })
+        }
+        fn connect<'a>(
+            &'a self,
+            _target: &'a ConnectionTarget,
+            _credentials: &'a Credentials,
+        ) -> BackendFuture<'a, Result<(), AdapterError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn disconnect<'a>(
+            &'a self,
+            _device: &'a str,
+        ) -> BackendFuture<'a, Result<(), AdapterError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn get_config<'a>(
+            &'a self,
+            _device: &'a str,
+            _filter: &'a [String],
+        ) -> BackendFuture<'a, Result<String, AdapterError>> {
+            let store = Arc::clone(&self.store);
+            let dev = self.device.clone();
+            let schema = Arc::clone(&self.schema);
+            let reply = self.reply_json.clone();
+            Box::pin(async move {
+                // Simulate a concurrent transaction committing in `store` DURING `get_config`.
+                if let Ok(Some(cur)) = store.read_config(&dev, &schema) {
+                    let mut next = cur.tree.clone();
+                    if let Ok(path) = DataPath::parse("/m:top/a") {
+                        let _ = next.define_text(&path, "concurrent-v2");
+                    }
+                    if let Ok(d) = diff(&cur.tree, &next)
+                        && let Ok(mut tx) = store.writing()
+                    {
+                        let _ = tx.add(DeviceChange::Config {
+                            device: dev,
+                            base: Some(cur.version),
+                            difference: d,
+                        });
+                        let _ = tx.validate("tx".into(), "concurrent".into(), Timestamp(20));
+                    }
+                }
+                Ok(reply)
+            })
+        }
+        fn get_state<'a>(
+            &'a self,
+            _device: &'a str,
+            _paths: &'a [String],
+        ) -> BackendFuture<'a, Result<String, AdapterError>> {
+            Box::pin(async { Ok("{}".into()) })
+        }
+        fn prepare<'a>(
+            &'a self,
+            _device: &'a str,
+            _transaction_id: &'a str,
+            _changes: &'a [Change],
+            _desired_config_json: Option<&'a str>,
+            _dry_run: bool,
+        ) -> BackendFuture<'a, Result<PreparedPlan, AdapterError>> {
+            Box::pin(async {
+                Err(AdapterError::NotSupported {
+                    operation: "prepare".into(),
+                })
+            })
+        }
+        fn commit<'a>(
+            &'a self,
+            _device: &'a str,
+            _transaction_id: &'a str,
+            _token: &'a str,
+        ) -> BackendFuture<'a, Result<CommitOutcome, AdapterError>> {
+            Box::pin(async {
+                Err(AdapterError::NotSupported {
+                    operation: "commit".into(),
+                })
+            })
+        }
+        fn abort<'a>(
+            &'a self,
+            _device: &'a str,
+            _transaction_id: &'a str,
+            _token: &'a str,
+        ) -> BackendFuture<'a, Result<(), AdapterError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn revert<'a>(
+            &'a self,
+            _device: &'a str,
+            _transaction_id: &'a str,
+            _revert_token: &'a str,
+        ) -> BackendFuture<'a, Result<(), AdapterError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn fingerprint<'a>(
+            &'a self,
+            _device: &'a str,
+        ) -> BackendFuture<'a, Result<FingerprintValue, AdapterError>> {
+            Box::pin(async {
+                Ok(FingerprintValue {
+                    kind: FingerprintKind::HashOfConfig,
+                    value: "fp-1".into(),
+                    taken_at_ms: 1,
+                })
+            })
+        }
+        fn action<'a>(
+            &'a self,
+            _device: &'a str,
+            _path: &'a str,
+            _input_json: &'a str,
+        ) -> BackendFuture<'a, Result<String, AdapterError>> {
+            Box::pin(async { Ok("{}".into()) })
+        }
+        fn notifications<'a>(
+            &'a self,
+            _devices: &'a [String],
+        ) -> BackendFuture<'a, Result<NotificationStream, AdapterError>> {
+            Box::pin(async {
+                Err(AdapterError::NotSupported {
+                    operation: "notifications".into(),
+                })
+            })
+        }
+        fn ping(&self) -> BackendFuture<'_, Result<PingOutcome, AdapterError>> {
+            Box::pin(async {
+                Ok(PingOutcome {
+                    adapter_time_ms: 1,
+                    devices_connected: 1,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn carbon04_sync_from_reads_base_before_network_and_detects_concurrent_commit() {
+        let store_res = Store::in_memory();
+        assert!(store_res.is_ok());
+        let Ok(store) = store_res else {
+            return;
+        };
+        let store = Arc::new(store);
+        let dev_res = DeviceId::new("r-d3");
+        assert!(dev_res.is_ok());
+        let Ok(device) = dev_res else {
+            return;
+        };
+        let yang = r#"module m { yang-version 1.1; namespace "urn:m"; prefix m; container top { leaf a { type string; } } }"#;
+        let b_res = ContextBuilder::new().add_module_text(yang, FormatSource::Yang);
+        assert!(b_res.is_ok());
+        let Ok(builder) = b_res else {
+            return;
+        };
+        let c_res = builder.compile();
+        assert!(c_res.is_ok());
+        let Ok(compiled) = c_res else {
+            return;
+        };
+        let schema = Arc::new(compiled);
+
+        // Seed inventory record + initial config v1 (`"v1"`).
+        if let Ok(mut tx) = store.writing() {
+            let _ = tx.add(DeviceChange::Record {
+                device: device.clone(),
+                record: Some(b"rec".to_vec()),
+            });
+            let empty = DataTree::new(Arc::clone(&schema));
+            let mut v1 = DataTree::new(Arc::clone(&schema));
+            if let Ok(p) = DataPath::parse("/m:top/a") {
+                let _ = v1.define_text(&p, "v1");
+            }
+            if let Ok(d) = diff(&empty, &v1) {
+                let _ = tx.add(DeviceChange::Config {
+                    device: device.clone(),
+                    base: None,
+                    difference: d,
+                });
+            }
+            if let Ok(key) = fingerprint_annex_key(&device) {
+                let _ = tx.add(DeviceChange::Annex {
+                    key,
+                    bytes: Some(b"fp-1".to_vec()),
+                });
+            }
+            assert!(
+                tx.validate("init".into(), "seed".into(), Timestamp(10))
+                    .is_ok()
+            );
+        }
+
+        // Case 1: device returns `"v1"` (unchanged vs pre-read base) while a concurrent commit
+        // advances store to `"concurrent-v2"` during `get_config`. Must fail with stale base!
+        let adapter_same = RacingAdapter {
+            store: Arc::clone(&store),
+            device: device.clone(),
+            schema: Arc::clone(&schema),
+            reply_json: r#"{"m:top":{"a":"v1"}}"#.to_owned(),
+        };
+        let res_same = sync_from(
+            &adapter_same,
+            &device,
+            &schema,
+            &store,
+            "sync",
+            Timestamp(30),
+            false,
+        )
+        .await;
+        assert!(
+            res_same.is_err(),
+            "CARBON-04: concurrent commit during unchanged sync_from must fail on stale base"
+        );
+
+        // Case 2: device returns `"device-v3"` (changed vs pre-read base) while another concurrent
+        // commit advances store during `get_config`. Must ALSO fail on stale base!
+        let adapter_diff = RacingAdapter {
+            store: Arc::clone(&store),
+            device: device.clone(),
+            schema: Arc::clone(&schema),
+            reply_json: r#"{"m:top":{"a":"device-v3"}}"#.to_owned(),
+        };
+        let res_diff = sync_from(
+            &adapter_diff,
+            &device,
+            &schema,
+            &store,
+            "sync",
+            Timestamp(40),
+            false,
+        )
+        .await;
+        assert!(
+            res_diff.is_err(),
+            "CARBON-04: concurrent commit during changed sync_from must fail on stale base"
+        );
+    }
 }

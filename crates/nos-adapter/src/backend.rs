@@ -12,6 +12,9 @@ pub use nos_txn::participant::{Guarantee, NativeStep, RollbackStrategy};
 /// Boxed `Send` future returned by `AdapterBackend` methods for object safety (`Arc<dyn AdapterBackend>`).
 pub type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Shared environment variable lookup closure used to resolve [`CredentialRefs`](crate::credentials::CredentialRefs).
+pub type EnvLookupFn = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// Boxed stream of notifications returned by [`AdapterBackend::notifications`].
 pub type NotificationStream =
     Pin<Box<dyn Stream<Item = Result<AdapterNotification, AdapterError>> + Send>>;
@@ -267,6 +270,24 @@ pub trait AdapterBackend: Send + Sync {
         target: &'a ConnectionTarget,
         credentials: &'a Credentials,
     ) -> BackendFuture<'a, Result<(), AdapterError>>;
+
+    /// Connects and authenticates to a device using [`CredentialRefs`](crate::credentials::CredentialRefs)
+    /// resolved via `env`.
+    ///
+    /// Backends that support automatic reconnection (such as `GrpcBackend`) override this method
+    /// to retain only the environment variable references rather than plaintext secrets at rest,
+    /// re-resolving them if a later `NOT_CONNECTED` requires reconnecting.
+    fn connect_with_refs<'a>(
+        &'a self,
+        target: &'a ConnectionTarget,
+        refs: &'a crate::credentials::CredentialRefs,
+        env: EnvLookupFn,
+    ) -> BackendFuture<'a, Result<(), AdapterError>> {
+        Box::pin(async move {
+            let credentials = refs.resolve(&*env)?;
+            self.connect(target, &credentials).await
+        })
+    }
 
     /// Closes the device session in the adapter (`Disconnect`).
     fn disconnect<'a>(&'a self, device: &'a str) -> BackendFuture<'a, Result<(), AdapterError>>;
